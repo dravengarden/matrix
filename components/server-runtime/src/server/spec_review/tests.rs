@@ -268,7 +268,7 @@ if (process.cwd() !== import.meta.dir || process.env.SPEC_FIXTURE_DOTENV !== und
   throw new Error("non-isolated evaluator launch");
 }
 if (process.argv[2] === "version") {
-  console.log(JSON.stringify({version:"fixture",api_version:2,features:["spec-v1"]}));
+  console.log(JSON.stringify({version:"fixture",features:["spec"]}));
 } else {
   if (process.argv.slice(2).join(" ") !== "spec eval-bundle --stdin") throw new Error("unexpected arguments");
   JSON.parse(await Bun.stdin.text());
@@ -432,7 +432,7 @@ async fn pinned_fixture() -> Option<Fixture> {
     vasco
         .version()
         .await
-        .expect("the pinned dev shell Vasco must support spec-v1");
+        .expect("the pinned dev shell Vasco must advertise the spec feature");
     let fixture = Fixture::new(vasco);
     fixture.local();
     fixture.init_git();

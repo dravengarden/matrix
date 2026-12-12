@@ -28,15 +28,19 @@ Code read authority, including when that workspace is remote.
 
 ### req-7h3m2m: Vasco discovery compatibility
 
-Workspace discovery accepts Vasco API versions 2 and 3 only with the
-advertised `spec-v1` feature. Invalid configuration or malformed index output
-is diagnosed per workspace; warnings do not hide active specs.
+Workspace discovery and Controller spec review run the host's `vasco` from
+`PATH` and require it to advertise the `spec` feature in
+`vasco version --format=json`. Until every host runs Vasco with unversioned
+feature names, the legacy `spec-v1` name is also accepted. Workspace
+discovery diagnoses invalid configuration or malformed index output per
+workspace. Warnings do not hide active specs.
 
-- Verified-by: `test:components/server-code/src/server/code_context.rs::spec_v1_projects_active_specs_on_api_v2_and_v3`
+- Verified-by: `test:components/server-code/src/server/code_context.rs::spec_feature_projects_active_specs`
 - Verified-by: `test:components/server-code/src/server/code_context.rs::harness_fallback_requires_the_advertised_spec_feature`
 - Verified-by: `test:components/server-code/src/server/code_context.rs::spec_config_failure_and_malformed_index_are_diagnosed_per_workspace`
 - Verified-by: `test:components/server-code/src/server/code_context.rs::spec_index_warnings_do_not_hide_active_specs`
-- Verified-by: `test:components/server-code/src/server/code_context.rs::unsupported_api_versions_are_diagnosed_even_with_spec_v1`
+- Verified-by: `test:components/server-code/src/server/code_context.rs::incompatible_features_are_diagnosed_across_workspaces`
+- Verified-by: `test:components/server-runtime/src/server/spec_review/vasco.rs::version_requires_the_spec_feature`
 
 ### req-7h3m2n: Selection and immutable closure
 
