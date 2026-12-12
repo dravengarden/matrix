@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 mod fork;
 mod git_transport;
-mod reclaim;
+pub mod reclaim;
 mod storage;
 
 use fork::{copy_fork_state, resolve_fork_base};

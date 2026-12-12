@@ -1,3 +1,4 @@
+use super::worktree_deletions::ISOLATED_WEB;
 use crate::store::observed_sql as sql;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -717,7 +718,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
             "DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) \
              AND deleted_at_ms IS NOT NULL \
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?2) <= ?3 \
-             {SQLITE_PURGE_GUARDS_SQL} RETURNING id, owner_user_id, machine_id, execution_binding"
+             {SQLITE_PURGE_GUARDS_SQL} RETURNING id, owner_user_id, machine_id, execution_binding, {ISOLATED_WEB}"
         );
         let rows = sql::query_as(&delete_sql)
             .bind(&purging_json)

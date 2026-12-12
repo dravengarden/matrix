@@ -265,35 +265,36 @@ current agent.
 
 ### req-v8h2sk: Permanent deletion reclaims only safe Session worktrees
 
-- After permanent deletion through Trash purge or direct deletion, the Controller targets the
-  execution Machine recorded for the Session, even when the runtime ran elsewhere. Reversible Trash,
-  reset, hibernation and closing an execution environment alone never authorize source removal.
-- The execution Machine uses the same cleanup path for colocated and split Sessions. Require a
-  terminal deletion journal fence, the per-Session lifecycle gate, settled launches, confirmed owner
-  exit and a validated Session-owned linked Git worktree. Revalidate the captured directory identity
-  before removal. Preserve shared, caller-owned and in-place directories, and refuse paths that pass
-  through a symlink or point to a replacement directory. A continuation only nominates a root. It
-  cannot grant authority.
-- Keep the existing marked build-artifact cleanup. Remove the worktree only when Git confirms no
-  staged, unstaged or untracked changes outside those artifacts and HEAD is reachable from origin's
-  default branch or the corresponding pushed branch on origin. A local branch or configured upstream
-  alone is insufficient. Use non-forced Git worktree removal and preserve branch refs.
-- On retention emit one structured event per decision with Session ID, path and reason. Use `dirty`
-  for local changes, `unpushed` for an unpublished HEAD and `check_failed` when safety cannot be
-  established. A failed Git or remote check preserves the worktree. Keep bounded cleanup retries for
-  transient failures.
-- At Controller startup and on the six-hour purge cadence, reconcile bounded pages of permanent
-  deletions against worktrees still reported by connected execution Machines. Advance across pages
-  so retained entries cannot starve later ones. Include pre-upgrade deletions with durable terminal
-  evidence. Preserve outstanding cleanup evidence through row purge. A missing Session row,
-  directory name or disconnected broker alone cannot establish permanent deletion.
-- Reissue the same cleanup only for confirmed matches. Repeated delivery, a lost reply and an
-  already absent worktree have no duplicate removal effect. Skip disconnected Machines. Negotiate
-  support before sending new requests, log and skip older Machines and retry on later passes. Retain
-  schema-one writer admission and previous-protocol connectivity.
-
+- After permanent deletion through Trash purge or direct deletion, the Controller targets the execution
+  Machine recorded for the Session, even when the runtime ran elsewhere. Reversible Trash, reset,
+  hibernation and closing an execution environment alone never authorize source removal.
+- The execution Machine uses the same cleanup path for colocated and split Sessions. Require a terminal
+  deletion journal fence, the per-Session lifecycle gate, settled launches, confirmed owner exit and a
+  validated Session-owned linked Git worktree. Revalidate the captured directory identity before removal.
+  Preserve shared, caller-owned and in-place directories, and refuse paths that pass through a symlink or
+  point to a replacement directory. A continuation only nominates a root. It cannot grant authority.
+- Keep the existing marked build-artifact cleanup. Remove the worktree only when Git confirms no staged,
+  unstaged or untracked changes outside those artifacts and HEAD is reachable from origin's default branch
+  or the corresponding pushed branch on origin. A local branch or configured upstream alone is insufficient.
+  Use non-forced Git worktree removal and preserve branch refs.
+- On retention emit one structured event per decision with Session ID, path and reason. Use `dirty` for
+  local changes, `unpushed` for an unpublished HEAD and `check_failed` when safety cannot be established. A
+  failed Git or remote check preserves the worktree. Keep bounded cleanup retries for transient failures.
+- At Controller startup and on the six-hour purge cadence, reconcile bounded pages of permanent deletions
+  against worktrees still reported by connected execution Machines. Advance across pages so retained entries
+  cannot starve later ones. Include pre-upgrade deletions with durable terminal evidence. Preserve
+  outstanding cleanup evidence through row purge. A missing Session row, directory name or disconnected
+  broker alone cannot establish permanent deletion.
+- Reissue the same cleanup only for confirmed matches. Repeated delivery, a lost reply and an already absent
+  worktree have no duplicate removal effect. Skip disconnected Machines. Negotiate support before sending
+  new requests, log and skip older Machines and retry on later passes. Retain schema-one writer admission
+  and previous-protocol connectivity.
 - Verified-by: check:check-compact
 - Verified-by: `test:components/machine/src/machine_cli/execution/worktree_cleanup.rs::deleted_session_worktree_split_reclaims_stopped_checkout_once`
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::deleted_session_worktree_routes_to_execution_and_reconciles_after_hard_purge`
 - Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::deleted_session_worktree_skips_disconnected_and_old_peers`
 - Verified-by: `test:components/store/src/session_workspace/reclaim.rs::deleted_session_worktree_retains_local_changes_and_unpublished_commits`
+- Verified-by: `test:components/machine/src/machine_cli/execution/worktree_cleanup.rs::deleted_session_worktree_web_without_binding_requires_absent_marker`
+- Verified-by: `test:components/machine/src/machine_cli/execution/worktree_cleanup.rs::deleted_session_worktree_split_refuses_symlinked_parent_before_effects`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::deleted_session_worktree_web_placement_survives_hard_purge`
+- Verified-by: `test:components/server-runtime/src/server/session_trash/worktree_cleanup.rs::deleted_session_worktree_archived_delete_and_purge_exclude_clear`

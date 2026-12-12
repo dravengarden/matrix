@@ -1,7 +1,9 @@
 //! Bounded checkout inventory and routing into the broker's terminal cleanup.
 use super::*;
 use crate::machine_protocol::execution::{CLEANUP_PAGE, CleanupOperation, WorktreeCandidate};
-use crate::session_workspace::{CleanupWorkspace, capture_cleanup_workspace};
+use crate::session_workspace::{
+    CleanupWorkspace, capture_cleanup_workspace, reclaim::ReclaimTarget,
+};
 
 #[derive(Default)]
 pub(super) struct Inventory {
@@ -14,7 +16,7 @@ type Cursor = Box<dyn Iterator<Item = std::io::Result<std::fs::DirEntry>> + Send
 struct Observation {
     candidate: WorktreeCandidate,
     workspace: CleanupWorkspace,
-    source: Option<PathBuf>,
+    source: ReclaimTarget,
 }
 
 impl Manager {
@@ -23,6 +25,10 @@ impl Manager {
         let root = self.worktrees.for_cleanup(id)?;
         let checkout = root.join(id);
         let workspace = capture_cleanup_workspace(root, id, &checkout)?;
+        if checkout.canonicalize()? != checkout {
+            workspace.log_retention("check_failed");
+            anyhow::bail!("noncanonical checkout");
+        }
         let journaled = self
             .broker_state
             .as_ref()
@@ -39,9 +45,9 @@ impl Manager {
                         && binding.environment.machine_id == self.machine_id
                         && binding.managed.is_none()
                         && binding.workspace.is_isolated_for(id)
-                        && Path::new(&binding.workspace.cwd)
-                            .canonicalize()?
-                            .starts_with(checkout.canonicalize()?),
+                        && Path::new(&binding.workspace.cwd).starts_with(&checkout)
+                        && Path::new(&binding.workspace.cwd).canonicalize()?
+                            == Path::new(&binding.workspace.cwd),
                     "foreign execution workspace"
                 );
                 // closed.json is only intent. stopped.json is written after
@@ -50,21 +56,22 @@ impl Manager {
                     .map_err(|reason| anyhow::anyhow!("execution stop unconfirmed: {reason:?}"))?;
                 (
                     binding.runtime.machine_id,
-                    binding.environment.incarnation,
+                    Some(binding.environment.incarnation),
                     Some(PathBuf::from(binding.workspace.source_path)),
                 )
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (
-                self.machine_id.clone(),
-                workspace.colocated_incarnation()?,
-                None,
-            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (self.machine_id.clone(), None, None)
+            }
             Err(error) => return Err(error.into()),
         };
+        let source = workspace
+            .observe_source(source)
+            .inspect_err(|_| workspace.log_retention("check_failed"))?;
         let candidate = WorktreeCandidate {
             session_id: id.to_owned(),
             runtime,
-            incarnation,
+            incarnation: incarnation.unwrap_or_else(|| source.incarnation().to_owned()),
             journaled,
             root_identity: serde_json::to_string(&workspace.root_identity()?)?,
         };
@@ -128,6 +135,7 @@ impl Manager {
                     return refused;
                 };
                 if current.candidate != candidate {
+                    current.workspace.log_retention("check_failed");
                     return refused;
                 }
                 let pending = Arc::clone(&self.cleanup.pending);
@@ -178,17 +186,21 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn deleted_session_worktree_split_reclaims_stopped_checkout_once() {
-        let temp = tempfile::tempdir().unwrap();
-        let state = temp.path().canonicalize().unwrap();
-        let id = "sess-backlog";
-        let (view, _owner) = DurableStateView::cleanup_fixture(&state);
-        let manager = Manager::new(Some("svc-1".into()), "hawk".into(), &state, None, false)
+    async fn fixture(
+        state: &Path,
+        id: &str,
+    ) -> (
+        Manager,
+        DurableStateView,
+        impl Sized,
+        crate::session_workspace::PreparedWorkspace,
+    ) {
+        let (view, owner) = DurableStateView::cleanup_fixture(state);
+        let manager = Manager::new(Some("svc-1".into()), "hawk".into(), state, None, false)
             .unwrap()
             .with_broker_state(view.clone());
         let source = state.join("source");
-        git(&state, &["init", "-b", "main", "source"]);
+        git(state, &["init", "-b", "main", "source"]);
         git(
             &source,
             &[
@@ -202,7 +214,7 @@ mod tests {
                 "base",
             ],
         );
-        git(&state, &["clone", "--bare", "source", "remote"]);
+        git(state, &["clone", "--bare", "source", "remote"]);
         git(
             &source,
             &[
@@ -222,6 +234,126 @@ mod tests {
         )
         .await
         .unwrap();
+        (manager, view, owner, prepared)
+    }
+
+    async fn drain(manager: &Manager) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !manager.cleanup.pending.lock().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn deleted_session_worktree_web_without_binding_requires_absent_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().canonicalize().unwrap();
+        let id = "sess-web";
+        let (manager, view, _owner, prepared) = fixture(&state, id).await;
+        let path = PathBuf::from(prepared.path);
+        let candidate = manager.observe_checkout(id).unwrap().candidate;
+        assert_eq!(candidate.runtime, "hawk");
+        assert_eq!(candidate.incarnation, "@unattested-web");
+        let marker = state
+            .join("source/.git/worktrees")
+            .join(id)
+            .join("cowboy-colocated.json");
+        let reclaim = || {
+            manager.worktree_cleanup(CleanupOperation::Reclaim {
+                candidate: candidate.clone(),
+            })
+        };
+        std::fs::write(&marker, "{").unwrap();
+        assert!(manager.observe_checkout(id).is_err());
+        assert!(matches!(reclaim(), Response::Refused { .. }));
+        let attestation = |session: &str| {
+            serde_json::json!({"schema":1,"session_id":session,
+            "preparation_id":"prep-1", "worktree_incarnation":"a".repeat(32)})
+            .to_string()
+        };
+        std::fs::write(&marker, attestation("sess-other")).unwrap();
+        assert!(manager.observe_checkout(id).is_err());
+        std::fs::write(&marker, attestation(id)).unwrap();
+        assert_eq!(
+            manager.observe_checkout(id).unwrap().candidate.incarnation,
+            "a".repeat(32)
+        );
+        assert!(matches!(reclaim(), Response::Refused { .. }));
+        assert!(!view.terminal(id).unwrap());
+        std::fs::remove_file(marker).unwrap();
+        assert_eq!(reclaim(), Response::CleanupAccepted);
+        drain(&manager).await;
+        assert!(view.terminal(id).unwrap());
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn deleted_session_worktree_split_refuses_symlinked_parent_before_effects() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().canonicalize().unwrap();
+        let id = "sess-link";
+        let (manager, view, _owner, prepared) = fixture(&state, id).await;
+        let checkout = PathBuf::from(&prepared.path);
+        let (dir, mut contract) =
+            super::super::user_mcp_manager_tests::write_test_contract(&manager.root, id);
+        contract.binding.workspace.cwd = prepared.path;
+        contract.binding.workspace.source_path = prepared.source_path;
+        std::fs::write(
+            dir.join("contract.json"),
+            serde_json::to_vec(&contract).unwrap(),
+        )
+        .unwrap();
+        write_close_marker(&dir, "stopped.json", &contract.binding).unwrap();
+        let target = checkout.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(
+            target.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+        std::fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+        std::fs::write(target.join("artifact"), "keep").unwrap();
+        let observed = manager.observe_checkout(id).unwrap();
+        let waiting = manager.observe_checkout(id).unwrap();
+        let root = manager.worktrees.primary();
+        let moved = state.join("moved");
+        std::fs::rename(root, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, root).unwrap();
+        assert!(manager.observe_checkout(id).is_err());
+        assert!(matches!(
+            manager.worktree_cleanup(CleanupOperation::Reclaim {
+                candidate: observed.candidate
+            }),
+            Response::Refused { .. }
+        ));
+        // Also simulate the substitution after the second observation,
+        // while the queued job is waiting for its lifecycle gate.
+        assert!(
+            view.reclaim_worktree(id, observed.workspace, observed.source)
+                .await
+                .is_err()
+        );
+        assert!(!view.terminal(id).unwrap());
+        // If the journal was already committed before the substitution,
+        // the post-exit guard must still preserve the marked target.
+        view.assert_changed_source_refused_after_exit(id, &waiting.workspace, &waiting.source)
+            .await;
+        assert_eq!(
+            std::fs::read_to_string(target.join("artifact")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleted_session_worktree_split_reclaims_stopped_checkout_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().canonicalize().unwrap();
+        let id = "sess-backlog";
+        let (manager, view, _owner, prepared) = fixture(&state, id).await;
+        let source = state.join("source");
         let checkout = PathBuf::from(&prepared.path);
         let (dir, mut contract) =
             super::super::user_mcp_manager_tests::write_test_contract(&manager.root, id);
@@ -265,13 +397,7 @@ mod tests {
         std::fs::remove_dir(&checkout).unwrap();
         std::fs::rename(&moved, &checkout).unwrap();
         assert_eq!(reclaim().await, Response::CleanupAccepted);
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !manager.cleanup.pending.lock().is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        drain(&manager).await;
         assert!(view.terminal(id).unwrap());
         assert!(!checkout.exists());
         assert!(source.join(".git").exists());

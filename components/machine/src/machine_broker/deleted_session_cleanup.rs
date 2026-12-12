@@ -1,5 +1,6 @@
 //! Reclaim deleted Session artifacts only after the process owner is collected.
 use super::*;
+use crate::session_workspace::reclaim::ReclaimTarget;
 
 impl Broker {
     /// Replay only terminal IDs already committed to the admitted deletion
@@ -125,11 +126,35 @@ impl Broker {
         Ok(())
     }
 
+    /// The owner wait can outlive a checkout or an ancestor. Revalidate
+    /// before the first destructive effect, including Cargo cleanup.
+    async fn reclaim_after_exit(
+        self: &Arc<Self>,
+        id: &str,
+        workspace: &crate::session_workspace::CleanupWorkspace,
+        reclaim: Option<&ReclaimTarget>,
+    ) -> Result<Option<Vec<PathBuf>>> {
+        if let Some(target) = reclaim {
+            self.require_cleanup_writer(id, true)?;
+            if workspace.verify_source(target).await.is_err() {
+                workspace.log_retention("check_failed");
+                self.retire_cleanup_continuation(id).await;
+                return Ok(None);
+            }
+        }
+        let removed = crate::session_workspace::cleanup_build_artifacts(workspace).await?;
+        if let Some(target) = reclaim {
+            self.require_cleanup_writer(id, true)?;
+            workspace.reclaim_source(target).await;
+        }
+        Ok(Some(removed))
+    }
+
     async fn cleanup_deleted_worktree(
         self: &Arc<Self>,
         session_id: &str,
         command_id: &str,
-        reclaim: Option<&Source>,
+        reclaim: Option<&ReclaimTarget>,
     ) {
         let broker = self;
         let (attempt_limit, first_delay) = *broker.cleanup_retry.lock();
@@ -187,12 +212,7 @@ impl Broker {
                     .confirm_deleted_session_owner_exit(session_id)
                     .await?;
                 broker.workers.lock().remove(session_id);
-                let removed = crate::session_workspace::cleanup_build_artifacts(&workspace.workspace)
-                .await?;
-                if let Some(source) = reclaim {
-                    broker.require_cleanup_writer(session_id, true)?;
-                    workspace.workspace.reclaim_source(source.path.as_deref()).await;
-                }
+                let removed = broker.reclaim_after_exit(session_id, &workspace.workspace, reclaim).await?;
                 if broker
                     .deleted_session_workspaces
                     .lock()
@@ -201,7 +221,7 @@ impl Broker {
                 {
                     broker.deleted_session_workspaces.lock().remove(session_id);
                 }
-                Ok(Some(removed))
+                Ok(removed)
             }
             .await;
 
@@ -277,10 +297,6 @@ impl Broker {
     }
 }
 
-struct Source {
-    path: Option<PathBuf>,
-}
-
 impl Broker {
     fn require_cleanup_writer(&self, id: &str, committed: bool) -> Result<()> {
         let journal = self.deletion_journal.lock();
@@ -316,7 +332,7 @@ impl DurableStateView {
         &self,
         id: &str,
         workspace: crate::session_workspace::CleanupWorkspace,
-        path: Option<PathBuf>,
+        target: ReclaimTarget,
     ) -> Result<()> {
         let broker = self
             .0
@@ -346,6 +362,10 @@ impl DurableStateView {
                 .is_some_and(|store| store.conflicts(id, root)),
             "prior cleanup observed a different worktree"
         );
+        workspace
+            .verify_source(&target)
+            .await
+            .inspect_err(|_| workspace.log_retention("check_failed"))?;
         broker.record_deletion(id).await?;
         broker.require_cleanup_writer(id, true)?;
         let command_id = format!("reclaim-{id}");
@@ -359,7 +379,7 @@ impl DurableStateView {
         );
         drop(guard);
         broker
-            .cleanup_deleted_worktree(id, &command_id, Some(&Source { path }))
+            .cleanup_deleted_worktree(id, &command_id, Some(&target))
             .await;
         Ok(())
     }
@@ -401,6 +421,25 @@ mod tests {
     }
 
     impl DurableStateView {
+        pub(crate) async fn assert_changed_source_refused_after_exit(
+            &self,
+            id: &str,
+            workspace: &crate::session_workspace::CleanupWorkspace,
+            target: &ReclaimTarget,
+        ) {
+            let broker = self.0.lock().as_ref().unwrap().upgrade().unwrap();
+            let gate = broker.session_lifecycle_gate(id);
+            let _guard = gate.lock().await;
+            broker.record_deletion(id).await.unwrap();
+            assert!(
+                broker
+                    .reclaim_after_exit(id, workspace, Some(target))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
         pub(crate) fn cleanup_fixture(state: &Path) -> (Self, impl Sized) {
             let broker = broker(state, true);
             broker.attach_deletion_journal(

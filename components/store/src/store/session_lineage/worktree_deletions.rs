@@ -17,8 +17,21 @@ pub enum Evidence {
     },
 }
 
-fn placement(id: &str, runtime: String, raw: Option<String>) -> Option<Evidence> {
-    let record: ExecutionBinding = serde_json::from_str(&raw?).ok()?;
+fn placement(
+    id: &str,
+    runtime: String,
+    raw: Option<String>,
+    isolated_web: bool,
+) -> Option<Evidence> {
+    let Some(raw) = raw else {
+        return isolated_web.then(|| Evidence::Deleted {
+            execution: runtime.clone(),
+            runtime,
+            incarnation: crate::UNATTESTED_WEB_WORKTREE.into(),
+        });
+    };
+    // An unreadable or in-place binding must never fall back to Web.
+    let record: ExecutionBinding = serde_json::from_str(&raw).ok()?;
     let (execution, incarnation) = if let Some(local) = record.colocated() {
         if local.pending.session_id != id
             || local.pending.machine_id != runtime
@@ -47,17 +60,23 @@ fn placement(id: &str, runtime: String, raw: Option<String>) -> Option<Evidence>
     })
 }
 
+// One projection for the live lookup and DELETE RETURNING on both backends.
+// The Machine independently proves ownership of a linked checkout.
+pub(super) const ISOLATED_WEB: &str = "origin = 'web' AND workspace_source_path IS NOT NULL
+    AND workspace_source_path <> '' AND cwd <> workspace_source_path
+    AND cwd <> ''";
+
 impl Store {
     pub async fn worktree_deletion(&self, id: &str) -> Result<Evidence> {
         // Absolute deadlines can still be rolled back by plugin uninstall.
         // Wait for the DELETE receipt on those rows.
-        let current: Option<(bool, String, Option<String>)> = match &self.backend {
-            StorageBackend::Postgres(db) => sql::query_as("SELECT deleted_at IS NOT NULL AND purge_after_at IS NULL, machine_id, execution_binding::text FROM sessions WHERE id=$1").bind(id).fetch_optional(&db.pool).await?,
-            StorageBackend::Sqlite(db) => sql::query_as("SELECT deleted_at_ms IS NOT NULL AND purge_after_at_ms IS NULL, machine_id, execution_binding FROM sessions WHERE id=?1").bind(id).fetch_optional(&db.pool).await?,
+        let current: Option<(bool, String, Option<String>, bool)> = match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_as(&format!("SELECT deleted_at IS NOT NULL AND purge_after_at IS NULL, machine_id, execution_binding::text, {ISOLATED_WEB} FROM sessions WHERE id=$1")).bind(id).fetch_optional(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_as(&format!("SELECT deleted_at_ms IS NOT NULL AND purge_after_at_ms IS NULL, machine_id, execution_binding, {ISOLATED_WEB} FROM sessions WHERE id=?1")).bind(id).fetch_optional(&db.pool).await?,
         };
-        if let Some((deleted, runtime, raw)) = current {
+        if let Some((deleted, runtime, raw, isolated_web)) = current {
             return Ok(if deleted {
-                placement(id, runtime, raw).unwrap_or(Evidence::LiveOrUnsupported)
+                placement(id, runtime, raw, isolated_web).unwrap_or(Evidence::LiveOrUnsupported)
             } else {
                 Evidence::LiveOrUnsupported
             });
@@ -105,7 +124,7 @@ impl Store {
     }
 }
 
-type DeletedRow = (String, Option<String>, String, Option<String>);
+type DeletedRow = (String, Option<String>, String, Option<String>, bool);
 macro_rules! archive {
     ($name:ident, $database:ty, $query:literal) => {
         pub(super) async fn $name(
@@ -113,12 +132,12 @@ macro_rules! archive {
             rows: Vec<DeletedRow>,
         ) -> Result<Vec<(String, Option<String>)>> {
             let mut result = Vec::with_capacity(rows.len());
-            for (id, owner, runtime, raw) in rows {
+            for (id, owner, runtime, raw, isolated_web) in rows {
                 if let Some(Evidence::Deleted {
                     runtime,
                     execution,
                     incarnation,
-                }) = placement(&id, runtime, raw)
+                }) = placement(&id, runtime, raw, isolated_web)
                 {
                     sql::query($query)
                         .bind(&id)
@@ -149,5 +168,5 @@ archive!(
 // terminal decisions. Ordinary lineage, cache facts and missing rows
 // carry no such authority.
 const HISTORICAL: &str = "SELECT EXISTS (SELECT 1 FROM archived_lineage_segments
-    WHERE source_session_id = $1 AND reason = 'purge') OR EXISTS (
+    WHERE source_session_id = $1 AND reason IN ('delete', 'purge')) OR EXISTS (
     SELECT 1 FROM session_duplicate_receipts WHERE destination_session_id = $1 AND state = 'deleted')";

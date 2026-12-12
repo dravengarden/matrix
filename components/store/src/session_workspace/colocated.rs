@@ -253,13 +253,36 @@ struct Marker {
     include_uncommitted: Option<bool>,
 }
 
+pub(super) fn cleanup_incarnation(bytes: &[u8], id: &str) -> Result<String> {
+    let marker: Marker = serde_json::from_slice(bytes)?;
+    anyhow::ensure!(
+        marker.valid_identity(id)
+            && !marker.preparation_id.is_empty()
+            && marker.preparation_id.len() <= 256
+            && marker
+                .preparation_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+            && match marker.base_session_id.as_deref() {
+                Some(base) => base != id && validate_session_id(base).is_ok(),
+                None => marker.include_uncommitted.is_none(),
+            },
+        "invalid colocated worktree marker"
+    );
+    Ok(marker.worktree_incarnation)
+}
+
 impl Marker {
     fn matches(&self, pending: &ColocatedPendingV1) -> bool {
-        self.schema == 1
-            && self.session_id == pending.session_id
+        self.valid_identity(&pending.session_id)
             && self.preparation_id == pending.preparation_id
             && self.base_session_id == pending.base_session_id
             && self.include_uncommitted == pending.include_uncommitted
+    }
+
+    fn valid_identity(&self, id: &str) -> bool {
+        self.schema == 1
+            && self.session_id == id
             && self.worktree_incarnation.len() == 32
             && self
                 .worktree_incarnation

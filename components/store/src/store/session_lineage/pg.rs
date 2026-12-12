@@ -1,3 +1,4 @@
+use super::worktree_deletions::ISOLATED_WEB;
 use crate::store::observed_sql as sql;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -738,7 +739,7 @@ pub(in crate::store) async fn purge_deleted_pg(
             "DELETE FROM sessions WHERE id = ANY($1::text[]) \
              AND deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $2::int)) < now() \
-             {PG_PURGE_GUARDS_SQL} RETURNING id, owner_user_id, machine_id, execution_binding::text"
+             {PG_PURGE_GUARDS_SQL} RETURNING id, owner_user_id, machine_id, execution_binding::text, {ISOLATED_WEB}"
         );
         let rows = sql::query_as(&delete_sql)
             .bind(&purging)

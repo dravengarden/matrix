@@ -14,6 +14,23 @@ pub(super) async fn common_dir(path: &Path) -> Result<PathBuf> {
     .canonicalize()?)
 }
 
+#[derive(PartialEq, Eq)]
+struct Registration {
+    git_dir: PathBuf,
+    incarnation: String,
+}
+
+pub struct ReclaimTarget {
+    registration: Registration,
+    source: Option<PathBuf>,
+}
+
+impl ReclaimTarget {
+    pub fn incarnation(&self) -> &str {
+        &self.registration.incarnation
+    }
+}
+
 impl CleanupWorkspace {
     fn checkout(&self) -> Result<PathBuf> {
         self.verify()?;
@@ -25,53 +42,89 @@ impl CleanupWorkspace {
         Ok(path)
     }
 
-    /// Colocated preparation stores its ownership marker in the private
-    /// per-worktree Git directory, never in the checked-out source.
-    pub fn colocated_incarnation(&self) -> Result<String> {
+    /// Capture registration as well as the directory object. An absent
+    /// marker is valid for ordinary Web preparation. A present marker must
+    /// decode with the same closed schema as colocated preparation.
+    fn registration(&self) -> Result<Registration> {
         let checkout = self.checkout()?;
         let git_dir = linked_dir(&checkout)?;
+        let head = git_dir.join("HEAD");
+        let meta = head.symlink_metadata()?;
+        ensure!(
+            meta.is_file()
+                && meta.len() <= 8192
+                && std::fs::read_to_string(head)?.trim_end()
+                    == format!("ref: refs/heads/cowboy/{}", self.session_id),
+            "foreign session branch"
+        );
         let marker = git_dir.join("cowboy-colocated.json");
-        let meta = marker.symlink_metadata()?;
-        ensure!(
-            meta.is_file() && meta.len() <= 8192,
-            "invalid worktree marker"
-        );
-        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(marker)?)?;
-        ensure!(
-            value["schema"] == 1 && value["session_id"] == self.session_id,
-            "foreign marker"
-        );
-        Ok(value["worktree_incarnation"]
-            .as_str()
-            .filter(|id| !id.is_empty() && id.len() <= 256)
-            .context("missing incarnation")?
-            .into())
+        let incarnation = match marker.symlink_metadata() {
+            Ok(meta) => {
+                ensure!(
+                    meta.is_file() && meta.len() <= 8192,
+                    "invalid worktree marker"
+                );
+                colocated::cleanup_incarnation(&std::fs::read(marker)?, &self.session_id)?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                crate::UNATTESTED_WEB_WORKTREE.to_owned()
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Registration {
+            git_dir,
+            incarnation,
+        })
     }
 
-    pub async fn reclaim_source(&self, source: Option<&Path>) -> Option<&'static str> {
-        let reason = match self.try_reclaim(source).await {
+    pub fn observe_source(&self, source: Option<PathBuf>) -> Result<ReclaimTarget> {
+        let registration = self.registration()?;
+        ensure!(
+            source.is_none() || registration.incarnation == crate::UNATTESTED_WEB_WORKTREE,
+            "unexpected colocated marker for split checkout"
+        );
+        Ok(ReclaimTarget {
+            registration,
+            source,
+        })
+    }
+
+    pub fn log_retention(&self, reason: &'static str) {
+        tracing::warn!(session = %self.session_id, path = %self.worktree_root.join(&self.session_id).display(), reason, "retained deleted session worktree");
+    }
+
+    pub async fn verify_source(&self, target: &ReclaimTarget) -> Result<()> {
+        let path = self.checkout()?;
+        let common = common_dir(&path).await?;
+        ensure!(
+            target.registration.git_dir.parent() == Some(common.join("worktrees").as_path()),
+            "not a registered linked checkout"
+        );
+        if let Some(source) = &target.source {
+            ensure!(common_dir(source).await? == common, "foreign source");
+        }
+        ensure!(
+            self.registration()? == target.registration,
+            "checkout changed"
+        );
+        Ok(())
+    }
+
+    pub async fn reclaim_source(&self, target: &ReclaimTarget) -> Option<&'static str> {
+        let reason = match self.try_reclaim(target).await {
             Ok(None) => return None,
             Ok(Some(reason)) => reason,
             Err(_) => "check_failed",
         };
-        tracing::warn!(session = %self.session_id, path = %self.worktree_root.join(&self.session_id).display(), reason, "retained deleted session worktree");
+        self.log_retention(reason);
         Some(reason)
     }
 
-    async fn try_reclaim(&self, source: Option<&Path>) -> Result<Option<&'static str>> {
+    async fn try_reclaim(&self, target: &ReclaimTarget) -> Result<Option<&'static str>> {
+        self.verify_source(target).await?;
         let _lock = acquire_session_lock(&self.worktree_root, &self.session_id).await?;
         let path = self.checkout()?;
-        let git_dir = linked_dir(&path)?;
         let common = common_dir(&path).await?;
-        ensure!(
-            git_dir.parent() == Some(common.join("worktrees").as_path()),
-            "not a registered linked checkout"
-        );
-        if let Some(source) = source {
-            ensure!(common_dir(source).await? == common, "foreign source");
-        } else {
-            self.colocated_incarnation()?;
-        }
         let branch = format!("refs/heads/cowboy/{}", self.session_id);
         let head = revision(&path, &branch).await?;
         if dirty(&path).await? {
@@ -87,10 +140,7 @@ impl CleanupWorkspace {
         if dirty(&path).await? {
             return Ok(Some("dirty"));
         }
-        ensure!(
-            linked_dir(&self.checkout()?)? == git_dir,
-            "checkout changed"
-        );
+        self.verify_source(target).await?;
         git_output(
             &common,
             [
@@ -113,6 +163,16 @@ fn linked_dir(path: &Path) -> Result<PathBuf> {
         text.trim_end()
             .strip_prefix("gitdir: ")
             .context("invalid gitdir")?,
+    );
+    let commondir = dir.join("commondir");
+    let meta = commondir.symlink_metadata()?;
+    ensure!(meta.is_file() && meta.len() <= 8192, "invalid commondir");
+    let common = dir
+        .join(std::fs::read_to_string(commondir)?.trim_end())
+        .canonicalize()?;
+    ensure!(
+        dir.parent() == Some(common.join("worktrees").as_path()),
+        "invalid linked checkout"
     );
     let back = dir.join("gitdir");
     let metadata = back.symlink_metadata()?;
@@ -275,10 +335,11 @@ mod tests {
         let marker = linked_dir(&path).unwrap().join("cowboy-colocated.json");
         std::fs::write(
             marker,
-            br#"{"schema":1,"session_id":"sess-keep","worktree_incarnation":"one"}"#,
+            br#"{"schema":1,"session_id":"sess-keep","preparation_id":"prep-1","worktree_incarnation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
         )
         .unwrap();
-        let attempt = || workspace.reclaim_source(None);
+        let target = workspace.observe_source(None).unwrap();
+        let attempt = || workspace.reclaim_source(&target);
         std::fs::create_dir(path.join("target")).unwrap();
         std::fs::write(path.join("target/unmarked"), "local").unwrap();
         assert_eq!(attempt().await, Some("dirty"));

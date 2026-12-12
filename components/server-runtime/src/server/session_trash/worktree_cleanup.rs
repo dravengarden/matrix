@@ -264,10 +264,68 @@ mod tests {
             root_identity: "test".into(),
         };
         assert!(!authorized(state, "hawk", &candidate).await);
-        state.store.as_ref().unwrap().execute_for_test(
-            "INSERT INTO archived_lineage_segments (segment_id,source_session_id,title,provider,before_seq,reason,created_at_ms)
-             VALUES ('segment','sess-missing','test','codex',1,'purge',1)"
-        ).await.unwrap();
-        assert!(authorized(state, "hawk", &candidate).await);
+    }
+
+    #[tokio::test]
+    async fn deleted_session_worktree_archived_delete_and_purge_exclude_clear() {
+        let fixture = document_fixture().await;
+        let store = fixture.state.store.as_ref().unwrap();
+        for reason in ["clear", "delete", "purge"] {
+            store.execute_for_test(&format!(
+                "INSERT INTO archived_lineage_segments (segment_id,source_session_id,title,provider,before_seq,reason,created_at_ms)
+                 VALUES ('segment-{reason}','sess-{reason}','test','codex',1,'{reason}',1)"
+            )).await.unwrap();
+            assert_eq!(
+                store
+                    .worktree_deletion(&format!("sess-{reason}"))
+                    .await
+                    .unwrap(),
+                if reason == "clear" {
+                    Evidence::Missing
+                } else {
+                    Evidence::ArchivedPurge
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn deleted_session_worktree_web_placement_survives_hard_purge() {
+        let fixture = document_fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        for id in ["sess-web", "sess-shared", "sess-api", "sess-no-source"] {
+            fixture.add(id, "codex", false).await;
+            store.delete_session(id).await.unwrap();
+            state.hub.detach_session(id);
+        }
+        store.execute_for_test("UPDATE sessions SET deleted_at_ms=1,
+            origin=CASE WHEN id='sess-api' THEN 'api' ELSE 'web' END,
+            workspace_source_path=CASE WHEN id='sess-no-source' THEN NULL WHEN id='sess-shared' THEN cwd ELSE '/source' END").await.unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                assert_eq!(store.purge_deleted(3).await.unwrap(), 4);
+            }
+            let mut candidate = WorktreeCandidate {
+                session_id: "sess-web".into(),
+                runtime: "hawk".into(),
+                incarnation: "@unattested-web".into(),
+                root_identity: "root".into(),
+                journaled: false,
+            };
+            assert!(authorized(state, "hawk", &candidate).await);
+            candidate.incarnation = "a".repeat(32);
+            assert!(!authorized(state, "hawk", &candidate).await);
+            for id in ["sess-api", "sess-shared", "sess-no-source"] {
+                assert_eq!(
+                    store.worktree_deletion(id).await.unwrap(),
+                    if pass == 0 {
+                        Evidence::LiveOrUnsupported
+                    } else {
+                        Evidence::Missing
+                    }
+                );
+            }
+        }
     }
 }

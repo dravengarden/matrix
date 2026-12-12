@@ -8,6 +8,11 @@
 
 #![allow(clippy::len_without_is_empty, clippy::new_without_default)]
 
+/// Outside the execution binding ID alphabet, so a missing Web marker
+/// can never match an attested worktree or a split environment.
+#[cfg(any(feature = "full", feature = "machine-host"))]
+const UNATTESTED_WEB_WORKTREE: &str = "@unattested-web";
+
 #[cfg(feature = "full")]
 pub mod account_controls;
 #[cfg(feature = "full")]
