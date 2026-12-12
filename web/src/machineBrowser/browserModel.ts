@@ -116,6 +116,7 @@ export type BrowserEvent =
       target?: BrowserTarget | undefined;
     }
   | { type: "detach" }
+  | { type: "resume_hidden"; target: BrowserTarget; now: number }
   | { type: "stream_state"; state: BrowserStateEvent }
   | {
       type: "viewer_ended";
@@ -529,6 +530,7 @@ export function reduceBrowser(model: BrowserModel, event: BrowserEvent): Browser
   const next = countFailure(model, event, reduceEvent(model, event));
   const transition =
     event.type === "result" ||
+    event.type === "resume_hidden" ||
     next.viewer !== model.viewer ||
     next.awaitingOpen !== model.awaitingOpen;
   if (!transition) return next;
@@ -681,6 +683,14 @@ function reduceEvent(model: BrowserModel, event: BrowserEvent): BrowserModel {
         notice: "",
       };
     }
+    case "resume_hidden":
+      // The old attachment was deliberately closed. Never reclaim a display
+      // and never act on a poll issued while the panel was hidden.
+      if (model.viewer || model.busy || model.awaitingOpen) return model;
+      return {
+        ...model,
+        resume: { target: event.target, since: event.now, attempts: 0, fresh: false },
+      };
     case "detach":
       return { ...model, viewer: undefined, resume: undefined };
     case "stream_state": {

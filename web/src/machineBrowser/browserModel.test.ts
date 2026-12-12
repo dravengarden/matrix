@@ -822,3 +822,19 @@ test("a reconnect is bounded in attempts and time, and final ends never resume",
     undefined,
   );
 });
+
+test("showing a hidden panel requires a fresh pinned read and respects deliberate stops", () => {
+  const detached = reduceBrowser(viewing(), { type: "detach" });
+  const hidden = observed(detached, event("hibernated", { reason: "grace" }));
+  const shownAgain = reduceBrowser(hidden, { type: "resume_hidden", target: shown(), now: 10_000 });
+  assertEquals(pinnedMachine(shownAgain), "ovh");
+  const stale = reduceBrowser(shownAgain, { type: "read", read: read(event("detached")), issued: hidden.epoch, now: 10_001 });
+  assertEquals(resumeStep(stale, 10_002), "wait");
+  const next = (state: BrowserStateEvent) => resumeStep(observed(shownAgain, state, 10_003), 10_004);
+  assertEquals(next(event("detached")), "attach");
+  assertEquals(next(event("attached", { attachment_id: "att-me" })), "other_device");
+  assertEquals(next(event("hibernated", { reason: "grace" })), "open");
+  for (const reason of ["deadline", "owner_request", "reclaim", "failed", "revoked"]) {
+    assertEquals(next(event("hibernated", { reason })), "stopped", reason);
+  }
+});

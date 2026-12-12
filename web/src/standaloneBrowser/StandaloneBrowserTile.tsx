@@ -20,6 +20,7 @@ import {
   browserViewport,
   standaloneBrowserEndpoint,
 } from "../machineBrowser/api";
+import { resumeHiddenStandalone } from "./resumeHidden";
 import { useViewerVisibility } from "../machineBrowser/viewerVisibility";
 import { isBrowserRelease } from "../machineBrowser/desktopBrowserLayout";
 import { releaseLabel } from "../machineBrowser/DesktopBrowserModal";
@@ -35,6 +36,7 @@ import {
   navigateBrowser,
   normalizeStartUrl,
   openBrowser,
+  readBrowserState,
 } from "./api";
 import { refreshBrowsersSoon, useStandaloneBrowsers } from "./store";
 import { documentNotice } from "../documents/DocumentNotifications";
@@ -42,7 +44,7 @@ import { documentNotice } from "../documents/DocumentNotifications";
 const MachineBrowserViewer = lazy(() => import("../machineBrowser/MachineBrowserViewer"));
 
 type Phase =
-  | { readonly kind: "hidden" }
+  | { readonly kind: "hidden" | "checking"; readonly machine: string }
   | { readonly kind: "idle" }
   | { readonly kind: "opening" }
   | {
@@ -127,11 +129,11 @@ function useStandaloneViewer(id: string, touch: boolean) {
     ready,
     () => {
       if (phase.kind !== "open") return false;
-      setPhase({ kind: "hidden" });
+      setPhase({ kind: "hidden", machine: phase.target.machine_id });
       return true;
     },
     () => {
-      if (phase.kind === "hidden") open(false).catch(failed);
+      if (phase.kind === "hidden") setPhase({ ...phase, kind: "checking" });
     },
   );
   useEffect(() => {
@@ -145,6 +147,35 @@ function useStandaloneViewer(id: string, touch: boolean) {
     setPhase({ kind: "ended", message, resumable });
     refreshBrowsersSoon();
   }, []);
+
+  useEffect(() => {
+    if (!ready || phase.kind !== "checking") return;
+    const abort = new AbortController();
+    const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(15_000)]);
+    readBrowserState(id, phase.machine, signal).then(
+      (state) => {
+        if (abort.signal.aborted) return;
+        const step = resumeHiddenStandalone(state);
+        if (step === "attach" && state) {
+          generation.current += 1;
+          setPhase({
+            kind: "open",
+            target: { machine_id: phase.machine, instance: state.instance },
+            generation: generation.current,
+            takeover: false,
+          });
+        } else if (step === "open") {
+          open(false).catch(failed);
+        } else {
+          onEnded("The browser could not resume automatically.", true);
+        }
+      },
+      (error: unknown) => {
+        if (!abort.signal.aborted) onEnded(errorText(error), true);
+      },
+    );
+    return () => abort.abort();
+  }, [ready, phase, id, onEnded, open]);
 
   const hibernate = () => {
     if (phase.kind !== "open") return;

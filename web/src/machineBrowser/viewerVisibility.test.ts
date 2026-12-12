@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
-import { viewerVisibility } from "./viewerVisibility";
+import { canDetachHiddenViewer, viewerVisibility } from "./viewerVisibility";
 
 test("hidden_view_detaches_after_ten_minutes", () => {
   const actions: string[] = [];
@@ -38,4 +38,10 @@ test("hidden_view_detaches_after_ten_minutes", () => {
   view.update(false, true);
   view.dispose();
   assertEquals(expire, undefined);
+});
+
+test("sign-in verification stays attached when hidden", () => {
+  assertEquals(canDetachHiddenViewer(true, "sign_in"), false);
+  assertEquals(canDetachHiddenViewer(true), true);
+  assertEquals(canDetachHiddenViewer(false, "tab"), false);
 });

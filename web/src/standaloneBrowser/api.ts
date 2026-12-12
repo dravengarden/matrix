@@ -139,6 +139,28 @@ export function deleteBrowser(row: StandaloneBrowser): Promise<{ deleted: boolea
   });
 }
 
+/** A return from hidden needs this Machine's state, not the list cache. */
+export async function readBrowserState(
+  id: string,
+  machine: string,
+  signal: AbortSignal,
+): Promise<BrowserStateEvent | null> {
+  const row = await call<StandaloneBrowser & { gate: string; machine_available: boolean }>(
+    `${base(id)}/state`,
+    { signal },
+  );
+  if (
+    row.browser_id !== id ||
+    row.machine_id !== machine ||
+    row.deleting ||
+    row.pending_reset ||
+    row.gate !== "enabled" ||
+    !row.machine_available
+  )
+    return null;
+  return state(row.state);
+}
+
 export async function openBrowser(id: string, viewport: BrowserViewport): Promise<StandaloneOpen> {
   const opened = await call<StandaloneOpen>(`${base(id)}/open`, {
     method: "POST",

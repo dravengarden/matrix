@@ -737,13 +737,20 @@ hibernated ──open──▶ starting ──ready──▶ detached ◀──a
   of `inactive_file`), because the used part is already deducted from every
   headroom sample. Before every start the Machine reverts runtime unit
   overrides and checks the resulting cgroup `memory.max` after activation.
-  A mismatch stops the unit. When charged usage comes within 128 MiB of
+  The Machine rounds byte limits down to whole native pages before admission.
+  A mismatch stops the unit and fences all new grants until confirmed exit.
+  Opens and growth require measured headroom. Missing samples alone never
+  trigger memory eviction. Workers keep their unmeasured fallback.
+  Growth waits for restart inventory to account for every survivor, including
+  background retries. When charged usage comes within 128 MiB of
   `MemoryHigh`, supervision may reserve another 256 MiB under the same
   floor, up to `memory_max`. Under the lifecycle lock it checks the active
   invocation before and after setting both limits and reads back
   `memory.max`. Failure reverts the override and refunds the step.
   If the previous limit cannot be confirmed, the Machine stops the browser
-  and retains the charge until exit. A denied reservation leaves the unit
+  and retains the charge until exit. Otherwise failed raises back off from
+  5 seconds to a minute per instance, with at most one warning per minute
+  until a successful raise resets the backoff. A denied reservation leaves the unit
   throttled at its current limits. While browsers run, the Machine logs
   user-slice memory PSI `some avg60` and outstanding ledger bytes each minute. The schema rejects
   `memory_reserve > memory_high` and `memory_high > memory_max`.
@@ -1188,7 +1195,9 @@ properties they were started with; bounds enforced by the schema):
 
 A cold worker waiting for memory logs its wait and uses the same graceful
 make-room path as a browser open, longest-detached first. It retries after
-each stop and keeps its 512 MiB floor. The Machine logs each hibernation.
+each stop and keeps its 512 MiB floor. The Machine checks that the worker
+is still waiting under the lifecycle and state locks before entering
+`stopping` and logs each hibernation.
 
 Reclaim ordering: the Controller's memory reclaim hibernates running browsers
 nobody is using on a Machine before it selects any session: a browser counts
@@ -1272,9 +1281,11 @@ exist.
 ## Viewer (core web)
 
 After ten continuous minutes with the document hidden or the Stage frame
-out of view, the panel closes its viewer attachment. Normal detached grace
-and reclaim apply. Showing the view opens the same browser again without
-taking over another viewer.
+out of view, the panel closes its viewer attachment. Sign-in verification
+panels stay attached. Normal detached grace and reclaim apply. On return,
+the panel reads the original Machine's state, attaches to a detached browser
+without takeover, and reopens a hibernated one only after grace or when no
+reason was recorded. Owner stops, deadlines, failures and reclaim stand.
 
 The viewer is core code in the main bundle, same origin, no iframe: a canvas,
 an RFB decoder running in a Worker (the CSP already allows `worker-src 'self'

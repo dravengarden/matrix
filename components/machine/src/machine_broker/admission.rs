@@ -41,7 +41,9 @@ impl Broker {
         &self,
         session_id: &str,
     ) -> crate::launch_ledger::Admission {
-        let cancelled = || self.cancelled_sessions.lock().contains(session_id);
+        let sessions = Arc::clone(&self.cancelled_sessions);
+        let session_id = session_id.to_owned();
+        let cancelled = move || sessions.lock().contains(&session_id);
         if let Some(browsers) = &self.browsers {
             browsers
                 .reserve_memory(

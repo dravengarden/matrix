@@ -429,7 +429,7 @@ struct Broker {
     launching: Mutex<HashSet<String>>,
     preconnect_rolls: Mutex<HashSet<String>>,
     awaiting_reconnect: Mutex<HashSet<String>>,
-    cancelled_sessions: Mutex<HashSet<String>>,
+    cancelled_sessions: Arc<Mutex<HashSet<String>>>,
     /// Tombstoned by a reset whose old worker stop is unconfirmed, with whether
     /// the next reset's declaration has arrived (`recycle`). A leaf lock.
     reset_fenced_sessions: Mutex<HashMap<String, bool>>,
@@ -535,7 +535,7 @@ impl Broker {
             launching: Mutex::new(HashSet::new()),
             preconnect_rolls: Mutex::new(HashSet::new()),
             awaiting_reconnect: Mutex::new(HashSet::new()),
-            cancelled_sessions: Mutex::new(HashSet::new()),
+            cancelled_sessions: Arc::default(),
             reset_fenced_sessions: Mutex::new(HashMap::new()),
             rejected_adopt_declarations: Mutex::new(HashMap::new()),
             staged_reset_declarations: Mutex::new(HashMap::new()),

@@ -1,4 +1,10 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
+
+export type ViewerPurpose = "tab" | "sign_in";
+
+export function canDetachHiddenViewer(open: boolean, purpose: ViewerPurpose = "tab"): boolean {
+  return open && purpose === "tab";
+}
 
 const HIDDEN_MS = 10 * 60_000;
 
@@ -76,4 +82,14 @@ export function useViewerVisibility(
       visibility.dispose();
     };
   }, [enabled, frame]);
+}
+
+export function usePageVisible(): boolean {
+  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    const update = (): void => setVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return visible;
 }

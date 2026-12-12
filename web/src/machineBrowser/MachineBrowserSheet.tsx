@@ -11,7 +11,13 @@ import { RetirePlacements } from "./RetirePlacements";
 import { Sheet } from "../Sheet";
 import { useMachineBrowserMachines } from "./useMachineBrowserMachines";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
-import { type BrowserViewport, browserReasonText, browserStateLabel, browserViewport } from "./api";
+import {
+  type BrowserTarget,
+  type BrowserViewport,
+  browserReasonText,
+  browserStateLabel,
+  browserViewport,
+} from "./api";
 import {
   type BrowserChromeState,
   type ViewerControls,
@@ -58,7 +64,12 @@ import {
   sharedIdentityLabel,
   takeLatch,
 } from "./shareRules";
-import { useViewerVisibility } from "./viewerVisibility";
+import {
+  type ViewerPurpose,
+  canDetachHiddenViewer,
+  usePageVisible,
+  useViewerVisibility,
+} from "./viewerVisibility";
 import { useSharedBrowser } from "./useSharedBrowser";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
 import { type MachineBrowserController, useMachineBrowser } from "./useMachineBrowser";
@@ -75,6 +86,8 @@ export interface MachineBrowserSheetProps {
   dataset: string;
   /** Open or attach as soon as the state is known. */
   autoOpen?: boolean | undefined;
+  /** Verification links use ordinary tab units, but must stay attached. */
+  purpose?: ViewerPurpose | undefined;
   /** A link to show once in the account's ordinary tab browser: when
    * `machine` is named (for example a Provider sign-in's verification URL),
    * opens are pinned to that Machine; without `machine` (for example a
@@ -165,16 +178,6 @@ function useAutoEntry(
     if (!link || !shownLink || !takeLatch(latch, "linked")) return;
     browser.navigate(link.url, shownLink.target, shownLink.attachmentId, expectedIdentity);
   }, [browser, expectedIdentity, latch, link, shownLink]);
-}
-
-function usePageVisible(): boolean {
-  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
-  useEffect(() => {
-    const update = (): void => setVisible(document.visibilityState === "visible");
-    document.addEventListener("visibilitychange", update);
-    return () => document.removeEventListener("visibilitychange", update);
-  }, []);
-  return visible;
 }
 
 /** Reconnect after a dropped viewer (`resumeStep`), only while the panel is
@@ -420,13 +423,22 @@ function usePanelAttachment(
   linkUpgradeRequired: boolean,
 ) {
   const { model } = browser;
-  const hiddenMachine = useRef<string | undefined>(undefined);
+  const hiddenTarget = useRef<BrowserTarget | undefined>(undefined);
+  const { refresh } = browser;
+  const pending = model.resume;
+  useEffect(() => {
+    // Wait for the reducer to bind reads to the original Machine.
+    if (pending && pending.target === hiddenTarget.current && !pending.fresh) {
+      hiddenTarget.current = undefined;
+      refresh();
+    }
+  }, [pending, refresh]);
   useViewerVisibility(
     areaRef,
-    props.open,
+    canDetachHiddenViewer(props.open, props.purpose),
     () => {
       if (!model.viewer) return false;
-      hiddenMachine.current = model.viewer.target.machine_id;
+      hiddenTarget.current = model.viewer.target;
       commands.detach();
       return true;
     },
@@ -437,7 +449,8 @@ function usePanelAttachment(
         !model.busy &&
         !resumeBlockedByIdentity(props.boundIdentity, identity, linkUpgradeRequired)
       ) {
-        commands.open(hiddenMachine.current, identity);
+        const target = hiddenTarget.current;
+        if (target) browser.dispatch({ type: "resume_hidden", target, now: Date.now() });
       }
     },
   );

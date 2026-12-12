@@ -224,13 +224,14 @@ impl BrowserManager {
         settings: &Settings,
         until: Instant,
     ) -> Option<crate::launch_ledger::Reservation> {
+        let manager = Arc::clone(self);
         let budget = match self
             .reserve_memory(
                 Some(account_id),
                 (settings.memory_reserve, settings.memory_initial),
                 settings.session_reserve,
                 until,
-                || self.starts.draining(),
+                move || manager.starts.draining(),
             )
             .await
         {
@@ -373,7 +374,8 @@ impl BrowserManager {
                 .map_err(Failure::internal)?;
             cgroup_dir = status.cgroup_dir();
             invocation_id = Some(status.invocation_id.clone()).filter(|id| !id.is_empty());
-            unit::verify_budget(cgroup_dir.as_deref(), launch.limits.memory_max)
+            capacity
+                .verify_started_budget(cgroup_dir.as_deref(), launch.limits.memory_max)
                 .map_err(Failure::internal)?;
             let readiness = Duration::from_millis(plan.contract.launch.readiness_timeout_ms);
             let mut control = Control::connect(&runtime_dir, readiness)

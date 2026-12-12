@@ -430,3 +430,91 @@ async fn the_resource_report_counts_running_instances_by_cgroup_and_budget() {
     assert!(fixture.manager.providers.inventory().is_err());
     assert_eq!(fixture.manager.resources(), Some(held));
 }
+
+#[tokio::test]
+async fn unresolved_inventory_blocks_growth_even_during_background_retry() {
+    let fixture = fixture_headroom(None, Duration::from_secs(600), None, || Some(8 << 30)).await;
+    hold_budget(&fixture, 1024 * MIB);
+    std::fs::write(
+        fixture.cgroup.join("memory.current"),
+        (900 * MIB).to_string(),
+    )
+    .unwrap();
+    std::fs::write(fixture.cgroup.join("memory.high"), (896 * MIB).to_string()).unwrap();
+    fixture.units.list(None);
+    assert!(fixture.manager.reconcile_units().await.is_err());
+    assert!(fixture.manager.inventory_unresolved());
+    fixture.manager.grow_if_needed(&fixture.instance);
+    assert_eq!(fixture.manager.ledger.reserved_bytes(), 1024 * MIB);
+    assert!(
+        fixture
+            .manager
+            .slot(&fixture.account)
+            .lifecycle
+            .try_lock()
+            .is_ok()
+    );
+    fixture.units.list(Some(&[]));
+    eventually("inventory recovered", || {
+        !fixture.manager.inventory_unresolved()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn missing_headroom_does_not_evict_a_detached_browser() {
+    let fixture = fixture().await;
+    room_and_deadline::idle_for_a_minute(&fixture);
+    let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let result = fixture
+        .manager
+        .reserve_memory(
+            Some(&account),
+            (BUDGET, BUDGET),
+            FLOOR_BYTES,
+            Instant::now() + Duration::from_millis(100),
+            || false,
+        )
+        .await;
+    assert_eq!(result, Admission::Exhausted);
+    assert_eq!(fixture.instance.live.lock().phase, Phase::Detached);
+    assert!(fixture.units.terminations().is_empty());
+}
+
+#[tokio::test]
+async fn cancelled_or_dropped_worker_wait_cannot_stop_a_browser_after_lock_contention() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for drop_wait in [false, true] {
+        let fixture = fixture_headroom(None, Duration::from_secs(600), None, || Some(0)).await;
+        room_and_deadline::idle_for_a_minute(&fixture);
+        let slot = fixture.manager.slot(&fixture.account);
+        let lock = slot.lifecycle.lock().await;
+        let flag = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&flag);
+        let mut wait = Box::pin(fixture.manager.reserve_memory(
+            None,
+            (BUDGET, BUDGET),
+            FLOOR_BYTES,
+            Instant::now() + Duration::from_secs(2),
+            move || cancelled.load(Ordering::SeqCst),
+        ));
+        tokio::select! {
+            biased;
+            _ = &mut wait => panic!("admission did not wait"),
+            () = tokio::task::yield_now() => {}
+        }
+        if drop_wait {
+            drop(wait);
+            drop(lock);
+        } else {
+            flag.store(true, Ordering::SeqCst);
+            drop(lock);
+            assert_eq!(wait.await, Admission::Cancelled);
+        }
+        let _settled = tokio::time::timeout(Duration::from_secs(1), slot.lifecycle.lock())
+            .await
+            .unwrap();
+        assert_eq!(fixture.instance.live.lock().phase, Phase::Detached);
+        assert!(fixture.units.terminations().is_empty());
+    }
+}

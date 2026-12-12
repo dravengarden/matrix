@@ -108,6 +108,7 @@ export function LinkBrowserEntry({
           owner={owner}
           dataset={dataset}
           account={{ id: account, label, browserEnabled: true }}
+          purpose="sign_in"
           link={{ url, machine, expectedBrowser }}
         />
       )}

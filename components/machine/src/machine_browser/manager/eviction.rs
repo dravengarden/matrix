@@ -44,7 +44,11 @@ struct Room {
 
 enum Need {
     Slots(usize),
-    Memory { minimum: u64, floor: u64 },
+    Memory {
+        minimum: u64,
+        floor: u64,
+        waiter: Weak<dyn Fn() -> bool + Send + Sync>,
+    },
 }
 
 /// How long an open with `plan` may wait for room: never more than every
@@ -161,23 +165,30 @@ impl BrowserManager {
         (minimum, maximum): (u64, u64),
         floor: u64,
         until: Instant,
-        cancelled: impl Fn() -> bool,
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
     ) -> Admission {
+        let cancelled: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(cancelled);
         let mut tried = Vec::new();
         let mut waited = false;
         loop {
             if cancelled() {
                 return Admission::Cancelled;
             }
-            if let Some(reservation) =
+            let attempt = if opener.is_some() {
                 self.ledger
                     .try_reserve(minimum, maximum, floor, self.headroom)
-            {
-                return Admission::Reserved {
-                    reservation,
-                    waited,
-                };
-            }
+            } else {
+                self.ledger.try_worker(minimum, maximum, self.headroom)
+            };
+            let refusal = match attempt {
+                Ok(reservation) => {
+                    return Admission::Reserved {
+                        reservation,
+                        waited,
+                    };
+                }
+                Err(refusal) => refusal,
+            };
             let now = Instant::now();
             if now >= until {
                 return Admission::Exhausted;
@@ -191,7 +202,8 @@ impl BrowserManager {
                 );
             }
             waited = true;
-            if !self.starts.draining()
+            if refusal == crate::launch_ledger::Refusal::Short
+                && !self.starts.draining()
                 && let Some((victim, since)) =
                     self.takeable(opener, until, &tried).into_iter().next()
                 && since + EVICTION_SETTLE <= now
@@ -199,7 +211,11 @@ impl BrowserManager {
                 tried.push(Arc::clone(&victim));
                 let room = Room {
                     opener: opener.cloned(),
-                    need: Need::Memory { minimum, floor },
+                    need: Need::Memory {
+                        minimum,
+                        floor,
+                        waiter: Arc::downgrade(&cancelled),
+                    },
                     until,
                     tried: Vec::new(),
                 };
@@ -237,8 +253,8 @@ impl BrowserManager {
                                 .len();
                             (1..=able).contains(&self.missing_slots(limit))
                         }
-                        Need::Memory { minimum, floor } => {
-                            !self.ledger.can_reserve(minimum, floor, self.headroom)
+                        Need::Memory { minimum, floor, .. } => {
+                            self.ledger.memory_short(minimum, floor, self.headroom)
                         }
                     };
                     if needed && !self.starts.draining() {
@@ -248,6 +264,13 @@ impl BrowserManager {
                     }
                 },
                 |live| {
+                    // A timed-out or dropped waiter no longer owns a stop.
+                    // Check cancellation under both locks at the transition.
+                    if let Need::Memory { waiter, .. } = &room.need
+                        && waiter.upgrade().is_none_or(|cancelled| cancelled())
+                    {
+                        return Err(Kept);
+                    }
                     if still_idle(live, EVICTION_SETTLE, since) && Instant::now() < room.until {
                         Ok(())
                     } else {

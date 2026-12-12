@@ -39,6 +39,7 @@ struct Entry {
     bytes: u64,
     /// The cgroup whose usage already counts against the headroom.
     cgroup: Option<PathBuf>,
+    fenced: bool,
 }
 
 impl Entry {
@@ -119,6 +120,19 @@ impl Reservation {
             .bytes = self.bytes;
     }
 
+    /// An unverified unit limit can exceed the grant. Block all new
+    /// admissions, including unmeasured workers, until confirmed exit
+    /// drops this reservation.
+    pub(crate) fn fence(&self) {
+        self.ledger
+            .held
+            .lock()
+            .entries
+            .get_mut(&self.id)
+            .expect("live reservation")
+            .fenced = true;
+    }
+
     /// From now on, credit `cgroup`'s usage against this reservation (see
     /// [`charged_bytes`]): the reservation then holds only what that
     /// cgroup may still grow into.
@@ -135,7 +149,28 @@ impl Drop for Reservation {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Short,
+    Unmeasured,
+    Fenced,
+}
+
 impl Held {
+    fn grant(&self, headroom: Option<u64>, min: u64, max: u64, floor: u64) -> Result<u64, Refusal> {
+        if self.entries.values().any(|entry| entry.fenced) {
+            return Err(Refusal::Fenced);
+        }
+        let available = headroom.ok_or(Refusal::Unmeasured)?;
+        Ledger::grant(
+            available.saturating_sub(floor.saturating_sub(FLOOR_BYTES)),
+            self.outstanding(),
+            min,
+            max,
+        )
+        .ok_or(Refusal::Short)
+    }
+
     fn outstanding(&self) -> u64 {
         self.entries.values().fold(0u64, |total, entry| {
             total.saturating_add(entry.outstanding())
@@ -150,6 +185,7 @@ impl Held {
             Entry {
                 bytes,
                 cgroup: None,
+                fenced: false,
             },
         );
         id
@@ -227,7 +263,7 @@ impl Ledger {
             if stop() {
                 return Admission::Cancelled;
             }
-            if let Some(reservation) = self.try_reserve(min, max, FLOOR_BYTES, &headroom) {
+            if let Ok(reservation) = self.try_worker(min, max, &headroom) {
                 return Admission::Reserved {
                     reservation,
                     waited,
@@ -241,30 +277,50 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn try_reserve(
+    /// Only workers retain the legacy fallback on unmeasured Devices.
+    pub(crate) fn try_worker(
         &'static self,
         min: u64,
         max: u64,
-        floor: u64,
         headroom: impl FnOnce() -> Option<u64>,
-    ) -> Option<Reservation> {
+    ) -> Result<Reservation, Refusal> {
         let mut held = self.held.lock();
-        let bytes = grant_with_floor(headroom(), held.outstanding(), min, max, floor)?;
-        Some(Reservation {
+        let bytes = match held.grant(headroom(), min, max, FLOOR_BYTES) {
+            Ok(bytes) => bytes,
+            Err(Refusal::Unmeasured) => max,
+            Err(other) => return Err(other),
+        };
+        Ok(Reservation {
             ledger: self,
             id: held.insert(bytes),
             bytes,
         })
     }
 
-    pub(crate) fn can_reserve(
+    pub(crate) fn try_reserve(
+        &'static self,
+        min: u64,
+        max: u64,
+        floor: u64,
+        headroom: impl FnOnce() -> Option<u64>,
+    ) -> Result<Reservation, Refusal> {
+        let mut held = self.held.lock();
+        let bytes = held.grant(headroom(), min, max, floor)?;
+        Ok(Reservation {
+            ledger: self,
+            id: held.insert(bytes),
+            bytes,
+        })
+    }
+
+    pub(crate) fn memory_short(
         &self,
         bytes: u64,
         floor: u64,
         headroom: impl FnOnce() -> Option<u64>,
     ) -> bool {
         let held = self.held.lock();
-        grant_with_floor(headroom(), held.outstanding(), bytes, bytes, floor).is_some()
+        held.grant(headroom(), bytes, bytes, floor) == Err(Refusal::Short)
     }
 
     /// Reserve `bytes` whatever the headroom: memory a running unit (one that
@@ -276,24 +332,6 @@ impl Ledger {
             id,
             bytes,
         }
-    }
-}
-
-fn grant_with_floor(
-    headroom: Option<u64>,
-    reserved: u64,
-    min: u64,
-    max: u64,
-    floor: u64,
-) -> Option<u64> {
-    match headroom {
-        None => Some(max),
-        Some(bytes) => Ledger::grant(
-            bytes.checked_sub(floor.saturating_sub(FLOOR_BYTES))?,
-            reserved,
-            min,
-            max,
-        ),
     }
 }
 
@@ -329,7 +367,7 @@ mod tests {
             .try_reserve(BROWSER_RESERVE, BROWSER, floor, headroom)
             .unwrap();
         assert_eq!(budget.bytes(), BROWSER_RESERVE);
-        assert!(MEMORY.try_reserve(1, 1, floor, headroom).is_none());
+        assert!(MEMORY.try_reserve(1, 1, floor, headroom).is_err());
         assert!(matches!(
             MEMORY
                 .reserve(WORKER, headroom, || false, Duration::ZERO, POLL)
@@ -340,9 +378,23 @@ mod tests {
         assert!(
             MEMORY
                 .try_reserve(WORKER, WORKER, 0, || Some(WORKER + FLOOR_BYTES - 1))
-                .is_none()
+                .is_err()
         );
         assert_eq!(MEMORY.reserved_bytes(), 0);
+    }
+
+    #[test]
+    fn missing_measurement_only_admits_workers_and_never_signals_shortage() {
+        static MEMORY: Ledger = Ledger::new();
+        assert_eq!(
+            MEMORY.try_reserve(BROWSER_RESERVE, BROWSER, FLOOR_BYTES, || None),
+            Err(Refusal::Unmeasured)
+        );
+        assert!(!MEMORY.memory_short(BROWSER_RESERVE, FLOOR_BYTES, || None));
+        assert_eq!(
+            MEMORY.try_worker(WORKER, WORKER, || None).unwrap().bytes(),
+            WORKER
+        );
     }
 
     #[test]

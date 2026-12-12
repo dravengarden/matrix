@@ -3,6 +3,34 @@
 
 use super::*;
 
+#[derive(Default)]
+pub(super) struct GrowthRetry {
+    delay: Duration,
+    retry_at: Option<Instant>,
+    warn_at: Option<Instant>,
+}
+
+impl GrowthRetry {
+    fn ready(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// Back off independently for each unit, warning at most once a minute.
+    fn failed(&mut self, now: Instant) -> bool {
+        self.delay = (self.delay * 2).clamp(Duration::from_secs(5), Duration::from_secs(60));
+        self.retry_at = Some(now + self.delay);
+        if self.warn_at.is_some_and(|at| now < at) {
+            return false;
+        }
+        self.warn_at = Some(now + Duration::from_secs(60));
+        true
+    }
+
+    fn succeeded(&mut self) {
+        *self = Self::default();
+    }
+}
+
 impl BrowserManager {
     pub(super) fn spawn_supervisor(self: &Arc<Self>, instance: &Arc<Instance>) {
         let manager = Arc::downgrade(self);
@@ -174,12 +202,23 @@ impl BrowserManager {
 
     /// Never stall lease expiry or periodic checks on systemd. Only one
     /// task can own a step, from admission through the read-back.
-    fn grow_if_needed(&self, instance: &Arc<Instance>) {
+    pub(super) fn grow_if_needed(&self, instance: &Arc<Instance>) {
+        // Adopted instances start supervision while later survivors may
+        // still be absent from the ledger, including during retry passes.
+        if self.inventory_unresolved() {
+            return;
+        }
         let slot = self.slot(&instance.account_id);
         let Ok(lifecycle) = Arc::clone(&slot.lifecycle).try_lock_owned() else {
             return;
         };
-        if instance.live.lock().phase == Phase::Stopping || instance.copy_running() {
+        {
+            let live = instance.live.lock();
+            if live.phase == Phase::Stopping || !live.growth_retry.ready(Instant::now()) {
+                return;
+            }
+        }
+        if instance.copy_running() {
             return;
         }
         let Some(budget) = instance
@@ -211,7 +250,9 @@ impl BrowserManager {
             )
             .await
             {
-                tracing::warn!(%error, browser_instance = %instance.instance_id, "browser budget growth failed");
+                if instance.live.lock().growth_retry.failed(Instant::now()) {
+                    tracing::warn!(%error, browser_instance = %instance.instance_id, "browser budget growth failed");
+                }
                 if unit::verify_budget(Some(&instance.cgroup_dir), budget).is_ok() {
                     return;
                 }
@@ -219,6 +260,7 @@ impl BrowserManager {
                 // The stop refunds both grants on confirmed exit.
                 latch_forced(&instance, Reason::Failed);
             } else {
+                instance.live.lock().growth_retry.succeeded();
                 tracing::info!(browser_instance = %instance.instance_id, budget_bytes = limits.memory_max, "browser budget grew");
             }
             if let Some(slot) = instance.capacity.lock().as_mut() {
@@ -530,12 +572,31 @@ fn growth_step(
     {
         return None;
     }
-    ledger.try_reserve(STEP, STEP, settings.session_reserve, headroom)
+    ledger
+        .try_reserve(STEP, STEP, settings.session_reserve, headroom)
+        .ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn growth_failures_back_off_and_limit_warnings_until_success() {
+        let mut retry = GrowthRetry::default();
+        let mut now = Instant::now();
+        for delay in [5, 10, 20, 40, 60, 60] {
+            assert!(retry.ready(now));
+            assert_eq!(retry.failed(now), delay == 5 || delay == 60);
+            now += Duration::from_secs(delay);
+            assert!(!retry.ready(now - Duration::from_millis(1)));
+        }
+        assert!(retry.failed(now));
+        retry.succeeded();
+        assert!(retry.ready(now));
+        assert!(retry.failed(now));
+        assert!(retry.ready(now + Duration::from_secs(5)));
+    }
 
     #[test]
     fn budget_grows_in_reserved_steps_and_never_past_session_reserve() {
@@ -561,6 +622,7 @@ mod tests {
         .unwrap();
         assert!(step(budget.bytes(), || Some(8 << 30)).is_none());
         current(832);
+        assert!(step(budget.bytes(), || None).is_none());
         assert!(step(budget.bytes(), || Some((2560 << 20) - 1)).is_none());
         let held = step(budget.bytes(), || Some(2560 << 20)).unwrap();
         assert_eq!(MEMORY.reserved_bytes(), 512 << 20);

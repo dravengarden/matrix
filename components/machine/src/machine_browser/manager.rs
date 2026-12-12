@@ -164,6 +164,7 @@ struct Live {
     last_scan: Instant,
     /// Consecutive periodic socket scans the ptrace access check denied.
     scan_denied: u8,
+    growth_retry: supervision::GrowthRetry,
     /// A navigation the launcher never answered may still land: the
     /// instance serves no further navigation and is on its way to a stop.
     /// Set under the navigation lock.
@@ -297,6 +298,7 @@ impl Instance {
                 last_periodic: Instant::now(),
                 last_scan: Instant::now(),
                 scan_denied: 0,
+                growth_retry: supervision::GrowthRetry::default(),
                 navigation_unsettled: false,
             }),
             copy: parking_lot::Mutex::new(None),

@@ -34,6 +34,18 @@ pub struct Settings {
     pub ipv4_per_unit: bool,
 }
 
+/// The kernel represents cgroup memory limits in whole native pages.
+/// Round down so neither the ledger nor systemd exceeds a configured cap.
+#[allow(unsafe_code)]
+fn page_bytes() -> u64 {
+    // SAFETY: sysconf reads a process-independent constant with no pointers.
+    let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    u64::try_from(size)
+        .ok()
+        .filter(|size| *size > 0)
+        .expect("native page size")
+}
+
 impl Settings {
     #[must_use]
     pub fn from_config(handle: Option<&Handle>) -> Self {
@@ -41,18 +53,20 @@ impl Settings {
             || std::sync::Arc::new(Config::defaults(Scope::Device)),
             Handle::current,
         );
+        let page = page_bytes();
+        let aligned = |bytes: u64| bytes - bytes % page;
         let integer =
             |key: &crate::config::Key<i64>| u32::try_from(config.get(key)).unwrap_or(u32::MAX);
         Self {
             max_instances: integer(&schema::DEVICE_BROWSER_MAX_INSTANCES),
-            memory_initial: match config.get(&schema::DEVICE_BROWSER_MEMORY_INITIAL) {
+            memory_initial: aligned(match config.get(&schema::DEVICE_BROWSER_MEMORY_INITIAL) {
                 0 => config.get(&schema::DEVICE_BROWSER_MEMORY_MAX),
                 bytes => bytes,
-            },
+            }),
             session_reserve: config.get(&schema::DEVICE_BROWSER_SESSION_RESERVE),
-            memory_max: config.get(&schema::DEVICE_BROWSER_MEMORY_MAX),
-            memory_high: config.get(&schema::DEVICE_BROWSER_MEMORY_HIGH),
-            memory_reserve: config.get(&schema::DEVICE_BROWSER_MEMORY_RESERVE),
+            memory_max: aligned(config.get(&schema::DEVICE_BROWSER_MEMORY_MAX)),
+            memory_high: aligned(config.get(&schema::DEVICE_BROWSER_MEMORY_HIGH)),
+            memory_reserve: aligned(config.get(&schema::DEVICE_BROWSER_MEMORY_RESERVE)),
             cpu_quota_percent: integer(&schema::DEVICE_BROWSER_CPU_QUOTA),
             tasks_max: integer(&schema::DEVICE_BROWSER_TASKS_MAX),
             hibernate_after: config.get(&schema::DEVICE_BROWSER_HIBERNATE_AFTER),
@@ -82,6 +96,33 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_budget_matches_the_ledger_launch_and_cgroup() {
+        static LEDGER: crate::launch_ledger::Ledger = crate::launch_ledger::Ledger::new();
+        for key in ["memory_initial", "memory_max"] {
+            let text = format!("schema = 1\n[browser]\n{key} = \"1.6GiB\"\n");
+            let config = crate::config::check_text(Scope::Device, &text, None)
+                .config
+                .unwrap();
+            let settings = Settings::from_config(Some(&Handle::new(config)));
+            let raw = crate::config::parse_bytes("1.6GiB").unwrap();
+            let expected = raw - raw % page_bytes();
+            let budget = LEDGER
+                .try_reserve(
+                    settings.memory_reserve,
+                    settings.memory_initial,
+                    settings.session_reserve,
+                    || Some(8 << 30),
+                )
+                .unwrap();
+            assert_eq!(budget.bytes(), expected);
+            assert_eq!(LEDGER.reserved_bytes(), expected);
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("memory.max"), expected.to_string()).unwrap();
+            super::super::unit::verify_budget(Some(dir.path()), budget.bytes()).unwrap();
+        }
+    }
 
     #[test]
     fn defaults_match_the_design_table() {

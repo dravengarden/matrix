@@ -34,6 +34,16 @@ impl CapacityGuard {
         self.memory.as_ref().map(Reservation::bytes)
     }
 
+    pub(super) fn verify_started_budget(
+        &self,
+        dir: Option<&Path>,
+        expected: u64,
+    ) -> anyhow::Result<()> {
+        super::unit::verify_budget(dir, expected).inspect_err(|_| {
+            self.memory.as_ref().expect("admitted start").fence();
+        })
+    }
+
     pub(super) fn grow(&mut self, step: Reservation) {
         self.memory
             .as_mut()
@@ -91,6 +101,28 @@ impl CapacityLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mismatched_start_fences_admission_until_retained_slot_drops() {
+        static MEMORY: crate::launch_ledger::Ledger = crate::launch_ledger::Ledger::new();
+        let ledger = Arc::new(CapacityLedger::default());
+        let dir = tempfile::tempdir().unwrap();
+        for actual in ["2147483648", "max"] {
+            let slot = ledger.force_reserve().with_memory(MEMORY.force(1 << 30));
+            std::fs::write(dir.path().join("memory.max"), actual).unwrap();
+            assert!(
+                slot.verify_started_budget(Some(dir.path()), 1 << 30)
+                    .is_err()
+            );
+            slot.charge_memory_to(dir.path());
+            let attempt = || MEMORY.try_reserve(1 << 30, 1 << 30, 0, || Some(8 << 30));
+            assert_eq!(attempt(), Err(crate::launch_ledger::Refusal::Fenced));
+            assert!(MEMORY.try_worker(1, 1, || None).is_err());
+            assert!(!MEMORY.memory_short(1, 0, || Some(0)));
+            drop(slot);
+            assert!(attempt().is_ok());
+        }
+    }
 
     #[test]
     fn slots_are_reserved_atomically_and_released_on_drop() {
