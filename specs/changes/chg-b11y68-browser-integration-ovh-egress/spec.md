@@ -91,7 +91,10 @@ folded in below).
      `InstanceRecord`, reports it in `StateEvent`, and its policy bind check
      verifies exactly the artifact the contract maps that variant to. The new
      Plugin release (with `policy-guarded.json` and the contract map) is
-     published only after step 1 is deployed.
+     published only after step 1 is deployed. On each host the Machine is
+     upgraded before the Plugin is installed, and a default open passes the
+     mapped file through the existing `--policy-file` flag rather than a new
+     flag, so an older launcher never sees an unknown argument.
    - **Step 3, Controller enable:** the Controller sends
      `Open.policy_variant = guarded` for every browser on a non-pinned Machine
      whose protocol is N+1 and whose installed Plugin declares the variant.
