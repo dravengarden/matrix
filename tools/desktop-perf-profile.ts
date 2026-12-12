@@ -35,6 +35,28 @@ if (data) {
   };
 }
 
+// Count actual CM6 DOM lifetimes during diagnostic boot only. A view can
+// already be detached by the time the mutation observer runs.
+const countColdEditors = `
+const editors = new Set();
+const observer = new MutationObserver(records => {
+  for (const record of records) for (const node of record.addedNodes) {
+    if (!(node instanceof Element)) continue;
+    if (node.matches(".cm-editor")) editors.add(node);
+    for (const editor of node.querySelectorAll(".cm-editor")) editors.add(editor);
+  }
+});
+observer.observe(document, {childList: true, subtree: true});
+globalThis.finishColdEditors = () => {
+  observer.disconnect();
+  const total = editors.size;
+  const discardedDisabled = [...editors].filter(editor => !editor.isConnected &&
+    editor.querySelector('.cm-content[contenteditable="false"]')).length;
+  editors.clear();
+  return {total, discardedDisabled};
+};
+`;
+
 const page = await openFixturePage(
   endpoint,
   "desktop-perf",
@@ -43,7 +65,7 @@ const page = await openFixturePage(
 history.replaceState(null, "", location.pathname + "?sessions=${sessionCount}&jank=${jank ? 1 : 0}");
 localStorage.setItem("cowboy:theme-system-default-v1", "1");
 localStorage.setItem("cowboy-theme-mode", ${JSON.stringify(process.env.PERF_THEME ?? "light")});
-${jank ? reactHookScript : ""};
+${jank ? reactHookScript + countColdEditors : ""};
 globalThis.CowboyDeviceProof = { proof: async () => "fixture", resetChallenge() {}, install() {} };
 </script><script type="module">
 let result;
@@ -448,6 +470,15 @@ async function main() {
     "({sessions:cowboyPerf.sessions.length,rows:document.querySelectorAll('[data-desktop-session-row]').length,folders:document.querySelectorAll('[data-desktop-folder-row]').length,opened:document.querySelector('[data-desktop-transcript-scroller][data-transcript-session]')?.dataset.transcriptSession, busy:cowboyPerf.sessions.filter(s=>s.status==='busy').length})",
   );
   console.log("fixture", JSON.stringify(distribution));
+  if (jank) {
+    const cold = await page.evaluate<{ total: number; discardedDisabled: number }>(
+      "finishColdEditors()",
+    );
+    console.log("cold editors", JSON.stringify(cold));
+    await writeFile(join(out, "cold-editors.json"), JSON.stringify(cold));
+    if (!data && (cold.total === 0 || cold.discardedDisabled > 0))
+      throw new Error("Expected a mounted prompt without a discarded disabled CM6 view");
+  }
   const results = [];
   const host_noise = [];
   let invalid =

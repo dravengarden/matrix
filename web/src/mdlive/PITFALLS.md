@@ -3514,3 +3514,14 @@ of the owner's physical macOS input method. Do not claim physical OS IME
 acceptance from Chromium or Firefox. The fix is contained in the
 Desktop-only Vim runtime; no Mobile/touch extensions, contenteditable
 attributes, Obsidian-derived editing, or #69 caret paths changed.
+
+### Desktop cold Vim startup (2026-12-12)
+
+The first Prompt started the Vim import only after constructing a disabled
+CM6 view. The Desktop workspace now starts the shared import while sessions
+restore when Vim is enabled. The isolated 250-session fixture went from three
+CM6 views to two on cold startup, with zero discarded disabled views in three
+runs. A slow chunk can still lose the race. Keep the existing disabled fallback
+and initial interactive EditorState boundary so Vim never attaches during
+native composition. The diagnostic Desktop profile counts cold views before
+typing. This change leaves touch editors and the physical iPhone issue alone.

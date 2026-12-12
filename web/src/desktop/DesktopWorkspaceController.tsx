@@ -1,3 +1,5 @@
+import { getVimSetting } from "../vimSetting";
+import { preloadDesktopVimRuntime } from "./vim/runtimeLoader";
 import { presentUiResponse } from "@cowboy/app-shell";
 import { isDesktopSplitterId } from "./desktopSplitterKeyboard";
 import { activeDesktopComposerScope } from "./editorInsert";
@@ -444,15 +446,7 @@ function useDesktopWorkspaceFocusSync(state: ReturnType<typeof useDesktopWorkspa
   }, [focusedPane, focusedRegion]);
 }
 
-export function DesktopWorkspaceProvider({
-  children,
-}: {
-  children: React.ReactNode;
-}): React.JSX.Element {
-  const state = useDesktopWorkspaceFocus();
-  useDesktopWorkspaceFocusSync(state);
-  const { focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes } = state;
-  useLayoutEffect(() => { presentUiResponse("view"); }, [focusedPane, collapsedPanes]);
+function useWorkspaceActions(state: ReturnType<typeof useDesktopWorkspaceFocus>) {
   const latest = useRef(state);
   latest.current = state;
   const actions = useMemo<DesktopWorkspaceActions>(
@@ -470,6 +464,24 @@ export function DesktopWorkspaceProvider({
     }),
     [],
   );
+  return { latest, actions };
+}
+
+export function DesktopWorkspaceProvider({
+  children,
+}: {
+  children: React.ReactNode;
+}): React.JSX.Element {
+  const state = useDesktopWorkspaceFocus();
+  useDesktopWorkspaceFocusSync(state);
+  const { focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes } = state;
+  useLayoutEffect(() => { presentUiResponse("view"); }, [focusedPane, collapsedPanes]);
+  // Overlap the lazy chunk with session restoration. A cold composer still
+  // owns the disabled fallback if it wins the race or the import fails.
+  useEffect(() => {
+    if (getVimSetting()) void preloadDesktopVimRuntime().catch((error: unknown) => globalThis.reportError(error));
+  }, []);
+  const { latest, actions } = useWorkspaceActions(state);
   const value = useMemo<DesktopWorkspaceContextValue>(
     () => ({ ...actions, focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes }),
     [actions, focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes],

@@ -886,7 +886,7 @@ mod tests {
         // Claude keeps the path-derived critical row.
         let mut claude = intent();
         claude.provider = Some("claude-code".into());
-        assert_eq!(resolve(&claude, &ctx)["binding"]["preset"], "opus-max");
+        assert_eq!(resolve(&claude, &ctx)["binding"]["preset"], "opus-high");
     }
 
     #[tokio::test]
