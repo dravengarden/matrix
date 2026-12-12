@@ -41,10 +41,11 @@ schema versions for structured payloads.
 Add nullable agent_id, agent_revision and backend_id columns to session_agents.
 Read them by (session_id, agent_no), preserving all legacy nulls and frame
 checks. Do not repurpose agent_no as a product Agent id.
-Register all six in S/store/copy.rs:19,154–156, after dependencies, with
+Register all six in S/store/copy.rs:19,156–158 (e4e8b1509), after dependencies, with
 column/type mappings including JSON and null handling. Detect broken,
 cross-owner and unsupported records on use. Never merge partial data with
-a different revision. Leave existing migrations and serialized values intact.
+a different revision. Leave existing migrations and serialized values intact. The standalone browser
+tables already present on e4e8b1509 keep their existing copy behavior.
 
 Tests: migrate populated and empty databases twice through normal startup,
 read missing, valid, malformed, wrong-owner and dangling rows, reject

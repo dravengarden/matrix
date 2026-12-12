@@ -9,7 +9,7 @@ permission checks. General Browser policy stays with chg-9c8gx3 (req-sbr4a5).
 Decisions 34–35 introduce no override or translation
 surface here.
 
-### Inventory and test matrix at cef10bdc0
+### Inventory and test matrix at e4e8b1509
 
 Paths below use A = `components/server-agent-api/src/server/agent_api`,
 P = `components/server-accounts/src/server/provider_accounts`,
@@ -35,12 +35,27 @@ closed to `BeginRevocation` and `BindIdentity`.
 | Login | HTTP only | POST /:id/credentials R:62 P/portable.rs:130 | Direct secret submission establishes the same portable access. Require a person before commit. |
 | Transition | `transition_plan` A/account_actions.rs:119,212 | No HTTP plan route. P/transitions.rs:60 | Person only. No new agent intent even with a valid target login receipt. |
 | Revoke | `revoke` A/account_actions.rs:172 | POST /:id/revocation R:33 P/lifecycle.rs:122 | Person only before starting revocation. |
-| Browser | `browser_reset` A/control/browser_routes.rs:34 | POST /:id/browser/reset R:110 P/browser.rs:1455 | Person only for all reachable placement types, including retained profiles. |
+| Browser | `browser_reset` A/control/browser_routes.rs:34 | POST /:id/browser/reset R:111 P/browser.rs:1465 | Person only for all reachable placement types, including retained profiles. |
 | Recovery | `transition_reconcile`, `reconcile` A/account_actions.rs:120,132 | POST /:id/revocation/reconcile R:39 P/lifecycle.rs:163. Transition recovery P/transitions.rs:111 has no HTTP counterpart. | Keep existing operation recovery, including stop retries. Never create a plan or start revocation via resume. |
 | Recovery | `login_cancel`, `login_cancel_request` A/account_actions.rs:160,159 | DELETE /login-operations/{operation} R:43 P/login.rs:200 and /:id/logins/{request} R:52 P/login/continuation.rs:40 | Keep scoped cancellation. |
-| Browser | `browser_open`, `browser_navigate`, `browser_snapshot`, `browser_hibernate` A/control/browser_routes.rs:14,19,24,29 | POST /:id/browser/{open,navigate,snapshot,hibernate} R:89,93,101,105 P/browser.rs:1317,1342,1409,1432 | Preserve account and shared rules. POST /:id/browser/resize and GET /:id/browser/stream R:97,114 unchanged. |
-| Reads | `list`, `transition_status`, `revocation_status`, `logins`, `login_status`, `usage`, `browser`, `login_options` A.rs:402,409,426,437,451,478–480 and receipt A/actions.rs:1339 | GET root, /usage, /:id/usage, /:id/revocation, /login-operations/{operation}, /:id/logins, /:id/logins/{request}, /:id/login, /:id/browser R:10,16,20,33,43,48,52,66,85 | Keep redacted reads including MCP-only transition status. Keep `cache_metrics` A/control/context_routes.rs:70 and `components/server-routes/src/lib.rs:210`. |
+| Browser | `browser_open`, `browser_navigate`, `browser_snapshot`, `browser_hibernate` A/control/browser_routes.rs:14,19,24,29 | POST /:id/browser/{open,navigate,snapshot,hibernate} R:90,94,102,106 P/browser.rs:1327,1352,1419,1442 | Preserve account and shared rules. POST /:id/browser/resize and GET /:id/browser/stream R:98,115 unchanged. |
+| Reads | `list`, `transition_status`, `revocation_status`, `logins`, `login_status`, `usage`, `browser`, `login_options` A.rs:402,409,426,437,451,478,479,487 and receipt A/actions.rs:1339 | GET root, /usage, /:id/usage, /:id/revocation, /login-operations/{operation}, /:id/logins, /:id/logins/{request}, /:id/login, /:id/browser R:10,16,20,33,43,48,52,66,86 | Keep redacted reads including MCP-only transition status. Keep `cache_metrics` A/control/context_routes.rs:70 and `components/server-routes/src/lib.rs:210`. |
 | Usage | `usage.account_reset`, `usage.account_reset_schedule`, `usage.account_reset_cancel` A/control/account_routes.rs:20,25,30 | POST /:id/usage/reset R:24, PUT and DELETE /:id/usage/reset/schedule R:28, POST /:id/usage R:20 | Keep existing checks for usage operations. Browser reset is a separate operation. |
+
+### Standalone browser regression cases
+
+Preserve req-sbr4a5. In `components/server-accounts/src/server/standalone_browsers.rs:22–29`
+the human guard separately excludes automation devices. Exercise that
+combination even with a Person caller at both this guard and the new
+account guards. For standalone mutations and viewer upgrades preserve
+`human_required`. The new `owner_only_preference` refusal applies to the
+Service patch and protected account actions. No standalone mutation enters MCP.
+
+| Existing entry | Cases for `account_http_caller_matrix` and `retained_card_placement_matrix` |
+| --- | --- |
+| GET /api/browsers R:126, GET /api/browsers/{browser_id}/state R:138 | Preserve scoped reads and the redacted `browsers.list` at A.rs:480. No Machine key in the result. |
+| POST /api/browsers R:126, PATCH and DELETE /api/browsers/{browser_id} R:132 | Preserve authorized human operations and refuse automation, including with the Service gate open. |
+| POST /api/browsers/{browser_id}/{open,navigate,resize,snapshot,hibernate,reset} R:142,146,150,154,158,162 and GET /api/browsers/{browser_id}/stream R:166 | Preserve human checks, viewer reauthorization and gate-dependent availability. Derive the same profile key with `components/store/src/store/standalone_browsers.rs:29`, seed its placement and prove even a person cannot read, stop or reset it via the retired-card branch at P/browser.rs:205. |
 
 ### Service writer and test cases
 
@@ -53,9 +68,9 @@ Keep `configuration.service` (A/control/config_routes.rs:16) and schema reads.
 
 | `src/config/schema.rs` | Service suite |
 | --- | --- |
-| 346,353,360,367,384 | Deny `accounts.native_claude_sessions`, `accounts.native_claude_login`, `accounts.antigravity_admitted`, `accounts.antigravity_orchestrator_grants`, `accounts.machine_browser`. Cover the `accounts.native_claude_` family. |
-| 377,391 | Preserve validation for ignored `accounts.antigravity_admission` and operational `accounts.revocation_retry_interval`. Neither grants access. |
-| Absent at this revision | Reserve `browsers.standalone` in the classifier now. Exercise refusal before unknown-key validation. Leave registration to chg-9c8gx3. |
+| 347,354,361,368,385 | Deny `accounts.native_claude_sessions`, `accounts.native_claude_login`, `accounts.antigravity_admitted`, `accounts.antigravity_orchestrator_grants`, `accounts.machine_browser`. Cover the `accounts.native_claude_` family. |
+| 378,392 | Preserve validation for ignored `accounts.antigravity_admission` and operational `accounts.revocation_retry_interval`. Neither grants access. |
+| 402 | Deny `browsers.standalone` for true, false and null. Verify that the live gate and existing viewer authorization remain unchanged on refusal. |
 
 
 ## Delta
@@ -79,7 +94,8 @@ Keep `configuration.service` (A/control/config_routes.rs:16) and schema reads.
   start login, promote credentials, plan a transition, revoke, log out or
   reset a browser fail with `owner_only_preference`. Equivalent HTTP writes
   including credential submission return 403 with that code for every
-  non-person. An owner principal, revision and confirmation flag confer no
+  non-person and for any automation device even with inconsistent caller
+  metadata. An owner principal, revision and confirmation flag confer no
   exception. Person writes retain the existing authorization and concurrency
   checks. Reads, ordinary account rename, disabling, blocking, unadmitting,
   retrying stop fences and cancelling or reconciling existing operations
@@ -108,6 +124,8 @@ precedence. A retired card permits state, stop and person-only reset,
 never open. UUID version alone admits nothing.
 
 - Verified-by: test:components/server-accounts/src/server/provider_accounts/browser.rs::a_retired_card_browser_can_be_stopped_and_reset_but_never_opened
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::only_a_person_drives_a_standalone_browser
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::standalone_and_account_browsers_never_resolve_each_other
 - Verified-by: manual:planned R1 — test:components/store/src/store/provider_accounts/legacy_cards.rs::only_exact_owner_card_keys_match
 - Verified-by: manual:planned R1 — test:components/server-accounts/src/server/provider_accounts/browser.rs::retained_card_placement_matrix
 
@@ -142,7 +160,7 @@ current and stale revisions and confirm true, no domain receipt, mutation,
 credential access, stop, reset or Machine dispatch. Verify allowed writes
 reach their effect, reads retain redaction and cross-owner or invalid
 requests still fail. Preserve prior receipts without replaying effects.
-Align discovery examples at `components/server-runtime/src/agent_api.rs:198`
+Align discovery examples at `components/server-runtime/src/agent_api.rs:199`
 and `agent_api/control.rs:21,121–126` with the refusal.
 
 `service_person_key_matrix` exercises every row at admission and dispatch,
@@ -152,5 +170,5 @@ successful unrelated patches, prior operator-only keys and owner admission.
 unknown card, default, v4 and unrelated v8 at
 `components/store/src/store/provider_accounts/legacy_cards.rs:34,53`.
 `retained_card_placement_matrix` exercises P/browser.rs:183,247 and P/browser/legacy.rs:15–28 with
-and without placement, including a general-shaped v8 with placement, adopted
+and without placement, including an actual standalone key with placement, adopted
 and shared keys, and state, hibernate, open and reset permissions.
