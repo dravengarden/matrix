@@ -131,7 +131,15 @@ impl VascoCli {
             result => (primary, result),
         };
         let version_diagnostic = match cli_json::<VascoVersion>(executable, &args, output) {
-            Ok(version) if !version.features.iter().any(|feature| feature == "spec") => {
+            // `vasco` resolves from PATH, so its revision follows the host configuration
+            // rather than Matrix's flake pin. Accept the pre-unversioned `spec-v1` name
+            // until every host runs current Vasco.
+            Ok(version)
+                if !version
+                    .features
+                    .iter()
+                    .any(|feature| matches!(feature.as_str(), "spec" | "spec-v1")) =>
+            {
                 Some(format!(
                     "{} does not advertise the spec feature required for workspace discovery",
                     executable.display()
@@ -427,7 +435,12 @@ exit "$(cat "$response.status")"
 
     #[test]
     fn spec_feature_projects_active_specs() {
-        for version in [SPEC_VERSION, r#"{"features":["dsl","spec","doc-graph"]}"#] {
+        for version in [
+            SPEC_VERSION,
+            r#"{"features":["dsl","spec","doc-graph"]}"#,
+            // Host Vasco from before unversioned capability discovery.
+            r#"{"api_version":3,"features":["dsl-v1","spec-v1"]}"#,
+        ] {
             let fixture = Fixture::new();
             install_cli(&fixture.vasco, version);
             install_cli(&fixture.harness, "{}");
@@ -570,7 +583,7 @@ exit "$(cat "$response.status")"
 
     #[test]
     fn incompatible_features_are_diagnosed_across_workspaces() {
-        for version in [r#"{"features":["spec-v1"]}"#, r#"{"features":["specify"]}"#] {
+        for version in [r#"{"features":["spec-v2"]}"#, r#"{"features":["specify"]}"#] {
             let fixture = Fixture::new();
             install_cli(&fixture.vasco, version);
             let matrix = fixture.project("matrix");
