@@ -12,7 +12,6 @@ pub use snapshot::{BufferSnapshot, SourceState};
 
 #[derive(Deserialize)]
 struct VascoVersion {
-    api_version: u32,
     #[serde(default)]
     features: Vec<String>,
 }
@@ -132,14 +131,9 @@ impl VascoCli {
             result => (primary, result),
         };
         let version_diagnostic = match cli_json::<VascoVersion>(executable, &args, output) {
-            Ok(version) if !matches!(version.api_version, 2 | 3) => Some(format!(
-                "{} API version {} is incompatible with Vasco API 2/3 spec discovery",
-                executable.display(),
-                version.api_version
-            )),
-            Ok(version) if !version.features.iter().any(|feature| feature == "spec-v1") => {
+            Ok(version) if !version.features.iter().any(|feature| feature == "spec") => {
                 Some(format!(
-                    "{} does not advertise spec-v1 required for Vasco spec discovery",
+                    "{} does not advertise the spec feature required for workspace discovery",
                     executable.display()
                 ))
             }
@@ -317,8 +311,7 @@ mod discovery_tests {
     use std::io::Write as _;
     use std::process::Stdio;
 
-    const SPEC_V2_VERSION: &str = r#"{"api_version":2,"features":["dsl-v1","spec-v1"]}"#;
-    const SPEC_V3_VERSION: &str = r#"{"api_version":3,"features":["spec-v1"]}"#;
+    const SPEC_VERSION: &str = r#"{"features":["spec"]}"#;
 
     fn reply(path: &FsPath, json: &str, status: u8) {
         std::fs::write(path.with_extension("json"), json).unwrap();
@@ -433,11 +426,11 @@ exit "$(cat "$response.status")"
     }
 
     #[test]
-    fn spec_v1_projects_active_specs_on_api_v2_and_v3() {
-        for version in [SPEC_V2_VERSION, SPEC_V3_VERSION] {
+    fn spec_feature_projects_active_specs() {
+        for version in [SPEC_VERSION, r#"{"features":["dsl","spec","doc-graph"]}"#] {
             let fixture = Fixture::new();
             install_cli(&fixture.vasco, version);
-            install_cli(&fixture.harness, r#"{"api_version":1}"#);
+            install_cli(&fixture.harness, "{}");
             active_spec(&fixture.columbus, "chg-ab12cd");
             let matrix = fixture.project("matrix");
             active_spec(&matrix, "chg-ef34gh");
@@ -469,13 +462,7 @@ exit "$(cat "$response.status")"
 
     #[test]
     fn harness_fallback_requires_the_advertised_spec_feature() {
-        for (missing_feature, supported) in [
-            (
-                r#"{"api_version":2,"features":["dsl-v1"]}"#,
-                SPEC_V2_VERSION,
-            ),
-            (r#"{"api_version":3}"#, SPEC_V3_VERSION),
-        ] {
+        for missing_feature in [r#"{"features":["dsl"]}"#, "{}"] {
             let fixture = Fixture::new();
             install_cli(&fixture.harness, missing_feature);
             let matrix = fixture.project("matrix");
@@ -483,15 +470,14 @@ exit "$(cat "$response.status")"
             let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
             assert!(workspace.workspace.active_work_items.is_empty());
             assert!(
-                workspace
-                    .work_item_diagnostic
-                    .unwrap()
-                    .contains("does not advertise spec-v1 required for Vasco spec discovery")
+                workspace.work_item_diagnostic.unwrap().contains(
+                    "does not advertise the spec feature required for workspace discovery"
+                )
             );
             // A compatible executable under the old name is also accepted.
             reply(
                 &fixture.harness.with_file_name("harness-cli-version"),
-                supported,
+                SPEC_VERSION,
                 0,
             );
             let workspace = fixture.discover().workspace(&matrix, Some("matrix"));
@@ -505,7 +491,7 @@ exit "$(cat "$response.status")"
     #[test]
     fn spec_config_failure_and_malformed_index_are_diagnosed_per_workspace() {
         let fixture = Fixture::new();
-        install_cli(&fixture.vasco, SPEC_V3_VERSION);
+        install_cli(&fixture.vasco, SPEC_VERSION);
         active_spec(&fixture.columbus, "chg-ab12cd");
         let matrix = fixture.project("matrix");
         std::fs::create_dir(matrix.join("specs")).unwrap();
@@ -543,7 +529,7 @@ exit "$(cat "$response.status")"
     #[test]
     fn spec_index_warnings_do_not_hide_active_specs() {
         let fixture = Fixture::new();
-        install_cli(&fixture.vasco, SPEC_V2_VERSION);
+        install_cli(&fixture.vasco, SPEC_VERSION);
         let matrix = fixture.project("matrix");
         std::fs::create_dir(matrix.join("specs")).unwrap();
         reply(
@@ -583,21 +569,17 @@ exit "$(cat "$response.status")"
     }
 
     #[test]
-    fn unsupported_api_versions_are_diagnosed_even_with_spec_v1() {
-        for api_version in [1, 4] {
+    fn incompatible_features_are_diagnosed_across_workspaces() {
+        for version in [r#"{"features":["spec-v1"]}"#, r#"{"features":["specify"]}"#] {
             let fixture = Fixture::new();
-            install_cli(
-                &fixture.vasco,
-                &serde_json::json!({"api_version": api_version, "features": ["spec-v1"]})
-                    .to_string(),
-            );
+            install_cli(&fixture.vasco, version);
             let matrix = fixture.project("matrix");
             active_spec(&matrix, "chg-ef34gh");
             let discovery = fixture.discover();
             let workspace = discovery.workspace(&matrix, Some("matrix"));
             assert!(workspace.workspace.active_work_items.is_empty());
             let diagnostic = format!(
-                "{} API version {api_version} is incompatible with Vasco API 2/3 spec discovery",
+                "{} does not advertise the spec feature required for workspace discovery",
                 fixture.vasco.display()
             );
             assert_eq!(
