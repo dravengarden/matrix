@@ -122,13 +122,20 @@ A **standalone browser** is an owner-scoped row in a new table
 | `owner_user_id`, `browser_id` | primary key; `browser_id` is `brw-<6>` (`short_id::mint_s("brw")`, req-g10005) |
 | `label` | owner-visible name, 1–80 characters after the folder-name normalization rule; default `Browser N` |
 | `machine_id`, `instance_id` | the fixed placement; `instance_id` is derived exactly as for accounts from `(owner, key, machine)` |
-| `start_url` | optional; `http`/`https`, ≤ 2048 bytes, printable ASCII without quotes or backslashes (the launcher's `navigate` rules); used once, at the first successful open |
-| `first_opened_ms` | null until the first open answers `ready`; the start URL is navigated only while it is null |
+| `start_url` | optional; it must pass both the Machine's `validate_url` (`components/wire/src/machine_protocol/machine_browser.rs`: `https://` only, ≤ 2048 bytes, no whitespace or control bytes) and the launcher's `navigate` rules (printable ASCII, no quotes or backslashes), and it must parse with a non-empty host. Create and the Controller enforce the same intersection. `http://` is refused in v1 because protocol 45 cannot navigate it |
+| `start_navigation_ms` | null until the start page's single navigation is durably claimed (see Lifecycle); never reset |
+| `pending_reset_request_id`, `pending_reset_expected_revision` | a Clear data request persisted before dispatch, so the same request id can be retried until the Machine settles it |
 | `folder_id` | nullable Sessions-tree folder (top level when null or when the folder no longer exists or is in Trash) |
 | `position` | ordering key inside its folder, so the row lands right after the item the owner created it from |
 | `profile_revision` | last revision the Machine reported (expected revision for reset) |
 | `created_ms`, `revision` | creation time and optimistic-concurrency revision for rename, move and delete |
-| `deleting_ms`, `delete_operation_id` | durable deletion fence (see Lifecycle) |
+| `deleting_ms`, `revoke_operation_id` | durable deletion fence (see Lifecycle). `revoke_operation_id` is the Machine revoke id, derived by the Controller as `sbrv-` ‖ the first 16 hex characters of `sha256("cowboy-standalone-browser-revoke-v1\0" ‖ owner ‖ "\0" ‖ browser_id ‖ "\0" ‖ deleting_ms)`. It never equals a client operation id or a reset request id |
+
+Owner-scoped operation receipts live in a second table,
+`standalone_browser_operations (owner_user_id, operation_id, request_hash,
+result, created_ms)`, written in the same transaction as each create, rename,
+move or delete. A replay with the same request hash returns the stored result;
+a different hash is `operation_reused`. Rows are pruned after 7 days.
 
 The **browser key** is
 `sha256("cowboy-standalone-browser-v1\0" ‖ owner ‖ "\0" ‖ browser_id)[..16]`
@@ -145,8 +152,14 @@ the existing reclaim rules, and answers `capacity` when nothing is idle.
 ### Placement and capability
 
 - At creation the owner picks a Machine from `capable_machines`: Machines
-  whose current connection speaks protocol ≥ 45 and reports an available
-  browser capability, computed by the existing `capable_machines` helper. The
+  whose current connection speaks protocol ≥ 45 and reports a capability
+  with `available: true` **and `max_instances > 0`**. `Capability.available`
+  comes from host checks alone, so a Device configured with
+  `browser.max_instances = 0` would otherwise be offered and then refuse
+  every open. The standalone eligibility check adds the capacity condition
+  to the existing `capable_machines` helper and applies it to create and to
+  every open. Hibernate, clear data, delete and reconciliation never require
+  it. The
   default is the Machine of the owner's most recently created standalone
   browser if it is still capable, else the single capable Machine, else the
   first in Machine order. With no capable Machine the Browser tab shows why
@@ -173,29 +186,64 @@ created ──open──▶ (Machine lifecycle: starting → detached ⇄ attach
   the coordinator keeps for accounts). The Controller re-reads the row
   (exists, owned, not deleting), checks the Service gate, checks the
   capability against the exact connection it dispatches on, and sends
-  `BrowserOpen{account_id: key, purpose: Tab}`. When the open answers
-  `ready` and `first_opened_ms` is null, it sends `BrowserNavigate` with
-  `start_url` (if any) and sets `first_opened_ms` in the same lock scope. A
-  navigate failure is reported to the viewer but does not fail the open.
+  `BrowserOpen{account_id: key, purpose: Tab}`. An open succeeds when the
+  Machine answers a `BrowserState` of `detached` or `attached`. (`ready` is a
+  launcher event and never reaches the Controller.)
+- **Start page, at most once.** After a successful open, still under the
+  lifecycle lock, if `start_url` is set and `start_navigation_ms` is null,
+  the Controller first commits `start_navigation_ms` (the durable claim) and
+  only then sends `BrowserNavigate`. A crash or connection loss after the
+  claim never repeats the navigation. The outcome is reported to the viewer
+  as `navigated`, `failed` or `uncertain` ("the start page may not have
+  opened"), and none of them fails the open or re-arms the claim. Delivery is
+  at most once by design.
 - **Close the tab** detaches the viewer. The Machine hibernates after its
   detached grace and publishes the profile snapshot, exactly as for accounts.
 - **Hibernate** (explicit), **Navigate**, **Resize** and **Snapshot** reuse
   the account browser's instance-command path with the standalone
   authorization.
-- **Clear data** sends `BrowserReset` with the expected profile revision. It
-  wipes cookies and storage and keeps the row, label and placement.
-- **Delete**: one transaction sets `deleting_ms` and `delete_operation_id`
-  (revision-checked). The row then shows "Deleting…", refuses every open,
-  attach and command except retrying the delete, and ends any live viewer at
-  its next check. The Controller sends
-  `BrowserRevoke{account_id: key, operation_id}` (unconditional and
-  idempotent on the Machine: stop the unit, delete
-  `accounts/<key>/browser`). It deletes the row only after the Machine
-  confirms. A reconciler (started like `shares::start_deletion_reconciler`)
-  resumes pending deletions at Controller start and when the placement
-  Machine connects. The Machine keeps `accounts/<key>/browser-state.json` (a
-  few hundred bytes) as its fence record. This matches account revocation
-  and is accepted.
+- **Clear data**: under the lifecycle lock, the Controller persists
+  `pending_reset_request_id` (a Controller-minted `sbrs-` id) and
+  `pending_reset_expected_revision` before it dispatches `BrowserReset`.
+  It then retries with that same id and revision (on reconnect, from the
+  reconciler, or on the owner's retry) until the Machine reports a terminal
+  outcome for that id: completed with an advanced `profile_revision`, or
+  `superseded`. Only a terminal outcome clears the fields. The Machine
+  persists a pending reset before wiping, and it answers `busy` to any other
+  operation id until that reset settles
+  (`components/machine/src/machine_browser/manager/lifecycle.rs`), so a
+  reset id that was lost would block every later reset and revoke. Clear
+  data keeps the row, label and placement.
+- **Delete** follows the share deletion pattern
+  (`browser/shares.rs` deletion and resume path):
+  1. One revision-checked transaction sets `deleting_ms` and the derived
+     `revoke_operation_id`, and writes the operation receipt. From then on
+     every open, attach and command except delete retries is refused.
+  2. In the same request, the Controller cancels registered and pending
+     viewers of the browser directly, as account disable does. The relay
+     checks that cancellation before forwarding each frame in either
+     direction, so no frame crosses after the fence commits.
+  3. Every revoke attempt (the first, the reconciler and retries) takes the
+     key's lifecycle lock, re-reads the row (still deleting, same
+     `revoke_operation_id`), and settles any pending reset first with its
+     own id (step above). Only then does it send
+     `BrowserRevoke{account_id: key, operation_id: revoke_operation_id}` on
+     the placement Machine's current connection. Because opens take the same
+     lock and re-check the fence, an open admitted before the fence has
+     either reached the Machine (and is stopped by the revoke) or is refused.
+  4. The row is deleted only on a correlated terminal receipt: a
+     `hibernated` answer (reason `revoked`) for that `revoke_operation_id` on the connection
+     that was current when the revoke was sent, with an advanced
+     `profile_revision`. `busy`, `failed`, a timeout, a connection change or
+     any other uncertainty keeps the row deleting for the next attempt. The
+     Machine deduplicates by operation id without checking the operation
+     kind, so the domain-separated derived id is what keeps a reset's
+     receipt or a client id from passing as revoke evidence.
+  A reconciler (started like `shares::start_deletion_reconciler`) resumes
+  pending deletions and pending resets at Controller start and when the
+  placement Machine connects. The Machine keeps
+  `accounts/<key>/browser-state.json` (a few hundred bytes) as its fence
+  record. This matches account revocation and is accepted.
 - **Reconnect inventory.** `refresh_placements` loads standalone placements
   for the connecting Machine together with `browser_placements`, and passes
   their keys to `placements_loaded` and `query_machine`. Session selection,
@@ -227,9 +275,17 @@ created ──open──▶ (Machine lifecycle: starting → detached ⇄ attach
     a derived key that equals a registry account id, a share key or a legacy
     card key of the same owner. This is defense in depth: the hash domains
     are distinct, but adopted legacy cards also use version 8 ids.
-  - Responses report the instance under the `brw-` id, never the key; the
-    `InstanceRef` the client echoes is translated back to the key, as shares
-    translate member ids.
+  - Clients never see the key. The account wire types cannot carry a `brw-`
+    id: `InstanceRef.account_id` and the viewer's outbound
+    `BrowserStateEvent` are typed `ProviderAccountId`
+    (`components/wire/src/provider_account.rs`,
+    `components/wire/src/machine_protocol/machine_browser.rs`), so standalone
+    routes use their own client-facing types, `StandaloneInstanceRef
+    {browser_id, instance_id, incarnation}` and `StandaloneStateEvent`. Every
+    echoed `browser_id` must equal the route's `{id}`
+    (`browser_instance_mismatch` otherwise). Translation to and from the key
+    happens only at the Machine boundary, for the initial viewer state and for
+    every later relayed state update. Account DTOs are unchanged.
 - **No Provider coupling.** A standalone browser has no account, family,
   share membership, login binding or Provider network gate. Revoking or
   disabling any Provider account, or disabling `accounts.machine_browser`,
@@ -257,9 +313,22 @@ created ──open──▶ (Machine lifecycle: starting → detached ⇄ attach
   deadline, 25 s heartbeat, lease renewals). The subject check becomes
   "row exists, owned, not deleting; gate open; Machine connection current
   and capable". It is evaluated at pairing, on every renewal and heartbeat,
-  and on each relayed frame for the gate. Owner credentials never reach the
-  Machine; the stream token binds the owner principal, device, `brw-` id,
-  key, instance, incarnation, attachment and `ConnectionToken`, as today.
+  and (for the gate and the direct cancellation that delete triggers) on each
+  relayed frame. Owner credentials never reach the Machine. The stream token
+  binds the owner principal, device, `brw-` id, key, instance, incarnation,
+  attachment and `ConnectionToken`, as today.
+- **Human caller only.** A static product API bearer resolves to
+  `RequestCaller::Automation` with no device identity
+  (`components/server-auth/src/server/product_auth_api.rs`), and the account
+  viewer refuses only automation *devices*
+  (`browser/viewer.rs`). Every standalone mutation (create, rename/move,
+  open, navigate, resize, snapshot, hibernate, clear data, delete) and the
+  stream upgrade therefore require `caller == Person`: a cookie session
+  whose `principal_class` is `human`, or a non-automation device identity.
+  Any other caller gets `403 human_required`. Continuing authorization
+  re-checks the same caller class, not only the user id, on every
+  revalidation. `GET /api/browsers` and the MCP `browsers.list` read are the
+  only routes open to automation callers.
 - **Service gate.** A new Service configuration setting
   `browsers.standalone` (`"enabled" | "not_enabled"`, default
   `not_enabled`, reload class `Live`), owned by the Controller config file
@@ -276,9 +345,9 @@ created ──open──▶ (Machine lifecycle: starting → detached ⇄ attach
 
 | Route | Effect |
 |---|---|
-| `GET /api/browsers` | the owner's rows: id, label, Machine, folder, position, deleting, `first_opened`, cached state and reason, `capable_machines`, gate state, `limit` |
-| `POST /api/browsers` | create `{operation_id, label?, machine_id, start_url?, folder_id?, after?}`; idempotent by `operation_id` |
-| `PATCH /api/browsers/{id}` | rename or move `{expected_revision, label?, folder_id?, after?}` |
+| `GET /api/browsers` | the owner's rows: id, `revision`, label, Machine, folder, position, deleting, pending reset, `start_navigated`, cached state and reason, `capable_machines`, gate state, `limit` |
+| `POST /api/browsers` | create `{operation_id, label?, machine_id, start_url?, folder_id?, after?}`; idempotent through the durable operation receipt (same request hash → stored result, different → `operation_reused`); answers the full row including `revision` |
+| `PATCH /api/browsers/{id}` | rename or move `{operation_id, expected_revision, label?, folder_id?, after?}`; answers the row with its new `revision` (`revision_conflict` with the current row otherwise) |
 | `GET /api/browsers/{id}/state` | live state (asks the Machine when stopped, as the account state read does) |
 | `POST /api/browsers/{id}/{open,navigate,resize,snapshot,hibernate,reset}` | same bodies as the account routes, with the instance named by `brw-` id |
 | `DELETE /api/browsers/{id}` | `{operation_id, expected_revision}`; answers `deleting` until the Machine confirms |
@@ -307,8 +376,9 @@ reason. Fields, in `J` order:
 1. **Name** (title field; opens in Insert, like Session's title). The
    placeholder is the default `Browser N`.
 2. **Start page**, an optional URL. A bare host gets `https://` prepended
-   by the client and is validated against the launcher rules before Create
-   is enabled.
+   by the client. An explicit `http://` is refused with "HTTPS only". The
+   value must pass the Machine-and-launcher intersection above before
+   Create is enabled.
 3. **Machine**, a compact choice among `capable_machines` with the default
    rule above. It is hidden when exactly one Machine is capable, and the
    chosen Machine is then shown as hint text.
@@ -417,13 +487,25 @@ hidden.
    keyboard capture/release, the FOCUS.md Create section update, Storybook
    stories for the tab and the tile.
 4. **S4 Acceptance and enablement** (operations): enable the gate on the
-   Controller and run the acceptance below on OVH. Mobile sheet wiring
+   Controller and run the acceptance below on OVH. Simultaneous standalone
+   and account browsers need `browser.max_instances >= 2` on OVH (Open
+   question 4). An attached browser is never reclaimed, so at 1 slot the
+   acceptance instead runs the isolation checks sequentially and adds two
+   capacity tests: an open refused with `capacity` while the other identity
+   is attached, and an open that reclaims the other identity once it is
+   detached. Mobile sheet wiring
    follows here or slips per the UI note.
 
 ## Migration / Compatibility
 
 - New tables only. No existing row, migration or account path changes
-  meaning. Rollback of the Controller leaves the table unread. Running units
+  meaning. Rollback of the Controller leaves the table unread. A
+  predecessor Controller rejects the unknown `browsers.standalone` key at
+  startup even when its value is `not_enabled`. A rollback therefore first
+  removes the key from the Service config (or restores the predecessor's
+  config file) and runs the predecessor's `cowboy config check` on it, and
+  only then activates the predecessor. The rollback runbook in
+  `docs/configuration.md` records this step. Running units
   of a rolled-back Controller are still hibernated by the Machine's own
   grace and runtime cap; their profiles stay on the Machine until a forward
   Controller deletes them.
@@ -468,20 +550,30 @@ holds; only Machine capacity and memory reclaim are shared.
 
 A standalone browser opens only on its creation Machine, which must be
 connected with protocol 45 or newer and an available browser capability.
-It runs under the same launcher, namespaces, sealed confinement, Machine
-network policy and capacity rules as every Machine browser, and its profile
-persists as published snapshots under its own key. The first open that
-reaches `ready` navigates to the start URL once. Clear data resets the
-profile with the expected revision.
+Creation and every open also require the Machine's reported
+`max_instances` to be positive. It runs under the same launcher, namespaces,
+sealed confinement, Machine network policy and capacity rules as every
+Machine browser, and its profile persists as published snapshots under its
+own key. The start URL is limited to the intersection of the Machine's
+and the launcher's URL rules (HTTPS only). After the first open answers
+`detached` or `attached`, the start URL is navigated at most once, behind
+a durable claim committed before dispatch. Clear data resets the profile
+with the expected revision, behind a persisted request id that is retried
+until it settles.
 
-- Verified-by: manual:S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, and persistence across hibernate and reopen
+- Verified-by: manual:S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and either simultaneous operation at max_instances >= 2 or the sequential checks plus the capacity refusal and reclaim tests at 1
 
 ### ADDED req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms
 
 Delete durably fences the row in one revision-checked transaction, refuses
-every later open, attach and command, ends live viewers, and sends an
-idempotent revoke to the placement Machine. The row is removed only after
-the Machine confirms. Pending deletions resume after a Controller restart
+every later open, attach and command, and cancels live and pending viewers
+directly so that no frame is relayed after the fence. Every revoke attempt
+holds the browser key's lifecycle lock (the same lock opens take), settles
+any persisted Clear data request with its own id first, and uses a
+Controller-derived, domain-separated revoke operation id. The row is
+removed only on a correlated terminal revoke receipt from the placement
+Machine's current connection. `busy`, failure or uncertainty keeps it
+deleting. Pending deletions and resets resume after a Controller restart
 and when the Machine reconnects. Closing the Service gate never blocks
 hibernate, clear data, delete or reconciliation.
 
@@ -490,13 +582,17 @@ hibernate, clear data, delete or reconciliation.
 ### ADDED req-sbr4a5: Standalone browsers are owner-only and gated
 
 Every standalone route is an owner product route with device identity and,
-for the viewer upgrade, the Origin check. The viewer relay keeps the account
+for the viewer upgrade, the Origin check. Every mutation and the viewer
+upgrade require a human caller; automation bearers and automation devices
+are refused (`human_required`), and continuing authorization re-checks the
+caller class. Clients address instances only by `brw-` id through
+standalone-specific types. The viewer relay keeps the account
 viewer's continuing authorization and re-checks ownership, deletion, the
 `browsers.standalone` Service gate (default `not_enabled`, independent of
 `accounts.machine_browser`) and the Machine connection. Matrix MCP exposes
 only a read-only list; open, navigate and create are not agent actions.
 
-- Verified-by: manual:S2 adds route classification and viewer tests that end a live viewer on delete, gate close and Machine reconnect
+- Verified-by: manual:S2 adds route classification and viewer tests that end a live viewer on delete (no frame forwarded after the fence), gate close and Machine reconnect, refuse automation callers (static bearer and automation device) with human_required, and reject a mismatched echoed browser_id
 
 ### ADDED req-sbr4a6: Desktop Create offers Browser as the third tab
 
@@ -535,3 +631,17 @@ never an account. Mobile shows no Browser tab in v1.
    standalone browser can reclaim an idle account browser, and the reverse
    holds too) or raise it to 2 (recommended if OVH memory allows; Device
    setting, live reload, no maintenance).
+
+## Design review record
+
+One design review round (`call-5hj06n7t`, Astra 6.3 High, risk high,
+verdict request changes: 5 high and 7 medium). All 12 findings were checked
+against the code and folded in. They cover: revokes serialized with opens
+under the lifecycle lock; a persisted Clear data request id settled before
+revoke; a derived, domain-separated revoke id with a correlated terminal
+receipt; a human-caller requirement; the config-key rollback step; an
+HTTPS-only start page; a durable at-most-once start-page claim keyed on
+`detached`/`attached`; standalone-specific client DTOs; `max_instances > 0`
+eligibility; durable operation receipts and `revision` in responses;
+direct viewer cancellation on delete; and the capacity-aware OVH acceptance.
+The reviewer confirmed that the host-network description is accurate.
