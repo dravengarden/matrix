@@ -60,11 +60,12 @@ copy, and open unchanged legacy values with predecessor decoders.
 
 At `components/provider-sdk/src/lib.rs:19–27,50–96,1070–1104,1332,1716–1723`
 and `components/provider-ui/src/index.ts:32–39,311`, separate the highest
-readable contract from legacy authoring and emission defaults. Use private reader constants in this slice. Existing signed ranges
-covering Controller 2 and Machine 4 must remain usable through their legacy
-decoder, including when maxima exclude 3 or 5. A new contract requires
-support on each participating host. Preserve signature, dependency, schema
-and inventory checks. No blanket range widening or rewriting signed bytes.
+readable schema from legacy authoring and emission defaults. Use private
+reader constants in this slice. Existing signed ranges covering Controller
+2 and Machine 4 remain usable through their legacy decoder even when the
+maxima are exactly 2 and 4. Machine Provider contract 4 stays fixed
+throughout R2, independently of the Machine protocol ceiling. Preserve
+signature, dependency, schema and inventory checks. No blanket range widening or rewriting signed bytes.
 
 Gate the new grammar before typed conversion and fingerprinting, following
 the SDK feature floors at `components/provider-sdk/src/lib.rs:1602–1670`
@@ -73,11 +74,29 @@ Package 2/auth 1 stays closed to all new metadata, even empty arrays or
 null fields and even at a newer SDK. Require package 3 **and** auth 2
 **and** SDK >=3.10.0 within the supported 3.x authoring interval for Backend
 or per-method metadata. Require signed Controller/Machine ranges including
-3/5. Reject partial upgrades, unsupported ranges and SDK downgrades in
+3/4. Reject partial upgrades, unsupported ranges and SDK downgrades in
 raw, historical, authoring, UI and installation readers. Historical validation
 retains its existing SDK ceiling exception only. Validate the originating
 package before UI projection, retaining the SDK and auth version checks on
 the projection. Keep runtime binding 2 and old package/auth emission 2/1.
+
+**Per-entry Web compatibility.** At `components/provider-ui/src/index.ts:502–521,
+2937–2945`, replace both comparisons and the error detail using
+`PROVIDER_PACKAGE_SCHEMA_VERSION` with the specific entry's Provider
+package schema. Match the inclusive inventory interval exactly as Rust
+does at `components/provider-sdk/src/lib.rs:1396–1404`. Read optional
+`ProviderCatalogEntry.provider_package_schema` sourced only from verified
+`ProviderPackage.package_schema` (`src/provider_catalog.rs:23–56`).
+Neither the outer Plugin's `compatibility_requirements.package_schema`
+nor the local decoder maximum identifies the Provider package. Legacy
+rows lack the field and imply 2 only for the legacy grammar. Reject missing
+schema on Backend metadata, null, malformed or contradictory values.
+R2 does not emit this new catalog field. Test future entries as fixtures.
+Preserve the separate SDK, runtime, UI, host and signed Machine contract
+checks, including :2987–2997. A schema 2 entry must still pass on 2..2
+and 2..3, while schema 3 fails on 2..2 and passes on 2..3 when otherwise
+compatible. Test both entries in one catalog, including disagreement with
+the outer Plugin schema and a signed maximum Machine contract of 4.
 
 Decode a nonempty `backends[]` with unique ids, method lists and availability
 per Backend. A Backend carries vendor, methods, projections, sidecars,
@@ -242,16 +261,79 @@ and `CLAUDE_CONFIG_DIR`, admission leases (components/machine/src/machine_plugin
 only. `src/project_placement.rs:13,43–91` reads host restrictions by runtime,
 Backend and optional kind, preserving `claude-code=ovh` as the Anthropic pin.
 
-**Worker CLI and pinning.** Accept optional `--backend-id` in
-`src/bin/cowboy-acp-worker.rs:17–27,188–193` and propagate through
-`src/worker.rs:49–54,569–607` to every provider preparation mode. The
-Machine builder `components/machine/src/machine_broker/worker_launch.rs:315,365`
-never supplies it on legacy launches or in R2. The package probe also
-remains unchanged. A future explicit launch requires a capable worker.
-Use the authenticated launch binding for custody, never environment or
-CLI inference. Validate the pair in `src/worker/execution_launch.rs:53`
-when constructing the worker declaration. Keep legacy declarations
-byte-identical. The Hub must match the declared Backend and custody to
+**Retained-worker probe.** Accept optional `--backend-id` in
+`src/bin/cowboy-acp-worker.rs:17–27`. Keep it visible in `--help`.
+At `components/machine/src/machine_broker/worker_launch.rs:247–270,681–715`,
+resolve the exact executable from the requested immutable generation.
+Before an explicit Backend launch, call `worker_accepts_argument(worker,
+"--backend-id")` following the delegation guard, checking the exact flag
+token and caching only by immutable worker path. Require that generation
+to support the authenticated scope frame too (a distinct
+`--check-capability backend-launch-v1` at `src/bin/cowboy-acp-worker.rs:66–84,
+100–113`). A missing flag, unknown capability, timeout or probe error
+refuses before spawn or auth projection. Never substitute another generation,
+drop a required argument or use the package parser probe as evidence of
+CLI support. Legacy launches skip both new probes and receive no extra descriptor. The R2 builder
+(:298–370) never emits the flag or scope frame. Only fixtures exercise
+the explicit path until a later writer release.
+
+**Authenticated custody carrier.** The worker builds its own `StartSession`.
+It does not receive the broker's in-memory declaration. Define a closed
+`WorkerLaunchScopeV1` with version 1, launch UUID, session id, agent number,
+worker generation, provider id, release version and digest, Account id,
+auth and effective credential generations, `backend_id` and `custody`.
+The broker takes custody from the admitted, authenticated launch after
+checking the frozen Account and method. Neither CLI arguments nor the
+environment convey or establish custody.
+
+For an explicit launch, extend the broker-owned one-shot startup pipe
+(`components/machine/src/machine_broker/systemd_exit.rs:63–87`,
+M/account_stop/worker_exit.rs:605–655). On systemd, keep the existing
+launch token and append a bounded length-prefixed scope frame on the
+same private stdin before closing it. Direct launches require an equivalent
+private child stdin pipe from the broker, with a fresh per-spawn UUID.
+The broker alone owns the write end. Bind it to the exact child and active
+journal reservation. Release only under the existing admission lock after
+rechecking fences, scope, generation, native/portable evidence and launch
+identity. Require a Machine signature over the domain-separated frame
+(`cowboy.worker.launch-scope.v1`) and the launch UUID. Verify against the
+public half of the enrolled Machine identity (W/machine_auth.rs:41–94,
+`identity_ed25519.pub`). For the future explicit launch path, the trusted
+host launcher must supply a separate read-only, per-spawn descriptor
+containing that pinned public key and the expected reservation UUID,
+independent of the signed stdin frame. Consume it once and close it before
+Provider setup. Never accept a verification key or expected UUID from the
+scope frame, argv or environment. The worker never loads or creates the
+Machine private key. Use test descriptors only in R2.
+If the trusted key, authenticated pipe or live reservation cannot be
+established, refuse the explicit launch. Do not expose the pipe or signing
+key to the Provider. Legacy systemd retains its exact 37-byte token and
+legacy direct launch has no new stdin dependency.
+
+At `src/bin/cowboy-acp-worker.rs:114–123,188–193` and
+`src/worker/startup_gate.rs:8–20`, consume and verify the frame before
+provider preparation. Reject EOF, malformed or extra data, replay, wrong
+signature, stale UUID, or mismatch with launch identity, package, Account,
+generation or CLI Backend selector. Preserve the verified pair in
+`WorkerArgs` (`src/worker.rs:49–54`). In `src/worker/execution_launch.rs:53–90`
+use that pair in the worker's own declaration, including its agent number.
+Legacy absence leaves both fields omitted and the declaration byte-identical.
+No production R2 path creates, signs or forwards an extended declaration.
+
+**Backend selection and pinning.** Thread that verified scope through
+`src/worker.rs:564–607` into ordinary, managed, automation and delegation
+preparation. At `src/provider/mod.rs:476,504–635` have
+`prepare_package_launch` resolve exactly one available Backend from the
+verified package before opening a home, preparing auth, selecting arguments
+or starting any sidecar. Use the same selection for launch profile, commands,
+sidecars, credential directories, projection, environment, runtime capabilities
+and presets. Pass that selection to `provider::behavior` (:1015–1022) and
+its callers so configuration and permission behavior match the launched
+Backend. Reject missing, unavailable, ambiguous or wrong-runtime selections
+and package-less explicit launches. Keep the package-level and legacy
+behavior fallbacks only for old inputs.
+
+The Hub must match the declared Backend and custody to
 the pinned session agent before accepting frames, snapshots, native
 projection, reload, adoption or repin (`src/core/hub_provider_pins.rs:335,
 400,483,652–703`). Do not relax this for default accounts or let a
@@ -301,7 +383,14 @@ and `components/machine/src/machine_cli/command_provider_auth.rs:714`.
 Include vault roll, login/secret export, usage and CAS refresh. A shared schema cannot change
 custody. Preserve named-only and default-account exceptions.
 
-Tests: absent, invalid and explicit CLI flags, identical legacy argv,
+Tests: fixture workers supporting neither probe, just the flag and both
+capabilities, misleading flag prefixes, timeout and generation changes.
+Check both spawn modes, token-only legacy input, missing/truncated, forged
+and replayed frames, conflicting CLI and environment hints, and correct
+declaration round-trip with a mixed-custody package. Give two Backends
+different sidecars, auth projection and permission behavior. Assert the
+chosen settings agree in all four launch modes and that refusal starts no
+sidecar. Cover absent, invalid and explicit CLI flags, identical legacy argv,
 launch declaration and Hub rejection on Backend/custody mismatch, symlink
 boundaries, both scanner roots, Backend-only accounts, duplicate lineage,
 old scanner over a seeded sidecar directory, reboot and stale launch,
@@ -397,20 +486,27 @@ no fallback launch, additional capacity claim or circuit-latch reset.
 
 Only after all reader tests pass, advance `PROVIDER_SDK_VERSION` from
 3.9.0 to 3.10.0 via the Rust crate version and TypeScript mirror. Set
-reader maxima package 3, auth 2, Controller 3, Machine 5 together. Preserve
-the legacy validator and writer constants. Coordinate the Machine protocol
-76 reader ceiling with slice 4. Never send new data fields in this release.
+reader maxima package 3, auth 2 and Controller 3 together. Preserve
+`MACHINE_CONTRACT_VERSION`, `PROVIDER_MACHINE_CONTRACT_VERSION` and
+`ProviderContractInventory.machine_contract` at **4 in every R2 slice**
+for every peer. Preserve the legacy validator and writer defaults. The
+Machine protocol 76 reader ceiling in slice 4 is a separate version axis.
 
-`ProviderContractInventory` (SDK :1265–1342) offers one `machine_contract`.
-The first Machine hello (`components/machine/src/machine_cli.rs:1346`,
-W/machine_protocol.rs:491) cannot assume peer support. Keep the entire
-legacy inventory for unknown or pre-R2 peers (SDK 3.9.0, package 2..2,
-runtime binding 2..2, machine_contract 4). Never advertise 5 to them.
-Use the 3.10.0, 2..3, contract 5 capability only with positively negotiated
-floor support on both sides. If negotiation is unavailable keep 4 on wire.
-Do not cache a peer choice across reconnects. On a floor host validate
-legacy package claims against 2/4 separately, including pre-transfer
-checks, without pretending that an older Machine supports new metadata.
+**One signed inventory.** W/machine_protocol/frame.rs:8–24 and
+`components/machine/src/machine_cli.rs:1310–1375` send Challenge, signed
+Hello, then Welcome. The challenge identifies no Controller capability.
+W/machine_protocol/challenge_proof.rs:65–85 binds the inventory values.
+Construct one peer-independent inventory before computing that proof.
+No post-Welcome substitution, negotiation branch or reconnect upgrade.
+Keep the closed SDK inventory shape (:1265–1342) and proof framing unchanged.
+In slice 7 advertise SDK 3.10.0 and widen only the existing package range
+from 2..2 to 2..3, with runtime binding 2..2. Package 3 implies the auth 2
+reader under slice 2. Do not add an auth range to the signed inventory.
+Pass the same values through `MachineSummary.provider_contracts`. Old
+Controllers and Web clients can continue checking schema 2 and contract 4.
+No R2 component requires the wider interval or any new capability to
+serve legacy traffic. Never infer a new writer or permission to transfer
+a future package from the presence of the reader.
 
 Append one immutable release after the then-active `components/registry.json`
 entry (3.243.0 at e4e8b1509), update `active_release`, source digests,
@@ -423,8 +519,11 @@ versions, component_release pins, component links and source digests,
 manifests and lockfiles together. Preserve unrelated pins and prior releases.
 No publishing, signing for distribution, installation or activation.
 
-Tests: mixed-version hello in both directions, reconnect to a predecessor,
-old signed package with max 4, refusal of a new package by an old inventory,
+Tests: verify the same signed Hello with old and new Controller readers,
+including after reconnect. Feed its MachineSummary to pre-R2 Web and
+confirm shipped Providers with max_machine_contract 4 remain compatible.
+Assert 4 on every inventory path and check per-entry Rust/Web parity,
+refusal of a new package by an old inventory,
 unknown-key rejection and no new payloads after the bump. Run pinned
 `just plugin-check` (including closure, registry and worker input checks)
 and `just check-compact` on the final tree.
@@ -437,6 +536,7 @@ serializers never gain extension keys, including explicit nulls.
 
 | Strict types and location | Strategy |
 | --- | --- |
+| Slice 5 `WorkerLaunchScopeV1` | New closed input on the explicit private launch pipe only. No extension to the old token, argv or worker journal for legacy launches. |
 | W/session_agent_advance.rs:13–73 `AgentRef`, `ExitProof`, `AdvanceReceipt`, `Journal` | Keep protocol-73 receipts unchanged. Match both endpoints against independently pinned session-agent scope, never a shared inferred Backend. |
 | W/execution_environment.rs `BindingV1`, `ManagedBindingV1`, `RuntimeLocation`, `ManagedChildV1`, `PreparationV1`, `RecoveryV1`, `EnvironmentLocation`, `WorkspaceLocation`, execution_environment/automation_run.rs `AutomationRunV1`, colocated.rs `ColocatedPendingV1`, `ColocatedBindingV1` | Preserve serialized execution bindings, including queued and restored launches. Compare against external snapshot and placement. |
 | `src/legacy_provider_release.rs` `LegacyProviderRelease`, SDK delegation_profiles.rs `CodexDelegationConfig`, W/worker_task.rs `TerminalTarget`, `components/machine/src/account_admission/policy.rs` `PolicyFile` | Keep release, delegation, worker target and host policy decoders unchanged. Namespace admission in the resolved key. |
@@ -446,7 +546,7 @@ serializers never gain extension keys, including explicit nulls.
 | `components/server-runtime/src/server/automations/` api.rs `StageRequest`, `OperationRequest`, api/approval.rs `IntentRequest`, `ChallengeRequest`, `ConsumeChallengeRequest` | Preserve client inputs. Validate the versioned digest and server-owned side table without accepting a snapshot from a caller. |
 | W/mcp_binding.rs `Binding`, `ProcessProfile`, `AppGrant`, `AppCapabilities`, `TransportRequest`, `RelayRequest`, `RelayAction`, `NativeDescriptor`, `NativeBridgeCapabilities`, `NativeLaunchPlan`, `NativeLaunchBinding` | Do not extend saved bindings or plans. Refuse additional MCP constraints at the automation boundary. |
 | W/execution_protocol.rs `RuntimeRequest`, `RuntimeReply`, `LaunchContract`, `ManagedExecution`, `Executor`, `Scope`, `Request`, `Command`, `Invocation`, `Response`, `Outcome`, `Event` | Scope stays external to closed runtime messages. |
-| SDK lib.rs:42,1265 `ProviderPackage`, `ProviderContractInventory` | Dispatch on package schema and choose an existing inventory shape per negotiated peer, without extension keys. |
+| SDK lib.rs:42,1265 `ProviderPackage`, `ProviderContractInventory` | Dispatch on the signed package schema. Keep one closed inventory shape and wire contract 4 for all peers. Only the existing package interval widens. |
 | SDK lib.rs and native_identity.rs:14,28 `StandardProviderSource`, `RuntimeContract`, `RuntimeBinding`, `RuntimeSidecar`, `RuntimeSidecarTransport`, `AgentRuntimeBinding`, `AuthExecutor`, `AuthComponent`, `AuthPreflight`, `CredentialFile`, `NativeLogoutRecipe`, `NativeIdentityRecipe` | Reuse the closed historical payloads. Separate versioned method and Backend DTOs own new metadata. |
 | `src/generation_retention.rs:17,44,122,154,188` `Request`, `UninstalledRequest`, `AuthRequest`, `NativeAuthRetention`, `NamedAccountAuthOutcome` | Only the named request has an extended reader. Keep legacy retention commands, nested variants and responses byte-compatible. |
 | W/provider_account.rs:180,197,210,264,292,333 `WorkerExitObservation`, `LoginStopObservation`, `NativeLogoutObservation`, `AccountFenceObservation`, `AccountRemoveObservation`, `NativeConversationPurgeObservation` | Correlate via outer MachineEvent fields only. |
@@ -480,7 +580,7 @@ historical packages still undergo structural validation.
 | Provider package / runtime binding | 2–3 / 2 |
 | UI / host presentation | 1–2 / 1–2 |
 | Logic / auth | 1 / 1–2 |
-| Controller / Machine Provider contract | legacy 2 / 4, Backend 3 / 5 |
+| Controller / Machine Provider contract | legacy 2 / 4, Backend reader 3 / 4 |
 
 Fingerprints, closed schemas, assets, runtime bindings, exact dependency
 links, platform and authentication contracts are validated independently of
@@ -493,11 +593,16 @@ constraints and identity extractor. Signed data never names Machines.
 Old packages remain readable through their original contracts. The floor
 does not emit new manifest fields or require new packages. Backend metadata
 requires SDK 3.10.0 or newer in the compatible major, package 3, auth 2
-and support for 3/5. Unknown and pre-floor peers retain contract 4 and
-legacy package inventory. Capability advances follow decoder deployment
-within the build sequence and share one registry release with their closure.
+and support for 3/4. Every signed Hello and projected MachineSummary
+retains `machine_contract=4`. Express reader support through the existing
+package interval 2..3 and keep 2..2 peers usable. Web checks each signed
+Provider entry's package schema against that interval. Only a legacy
+entry without a schema defaults to 2. Advance SDK and schema capabilities
+in the final registry release with their component and Plugin closure.
 
-- Verified-by: manual:planned R2 slice 7 — test:components/wire/src/machine_protocol.rs::provider_inventory_negotiates_legacy_floor
+- Verified-by: manual:planned R2 slice 7 — test:components/wire/src/machine_protocol.rs::signed_provider_inventory_keeps_contract_four
+- Verified-by: manual:planned R2 slice 2 — test:web/src/providerSdk.test.ts::Provider compatibility uses each catalog entry package schema
+- Verified-by: manual:planned R2 slice 7 — test:web/src/providerSdk.test.ts::legacy MachineSummary accepts contract four Providers
 
 - Verified-by: manual:planned R2 slice 2 — test:components/provider-sdk/src/lib.rs::backend_manifest_reader_matrix
 - Verified-by: manual:planned R2 slice 2 — test:web/src/providerSdk.test.ts::Backend reader preserves legacy projections
@@ -558,7 +663,16 @@ replica write even without an active package. Keep legacy signatures
 and payload formats unchanged. Protocol 76 carries optional paired scope
 on enclosing commands and events, unused by R2 writers. Explicit homes
 and auth material live in sibling Backend trees outside `providers/`.
-Worker declarations and Hub pins must agree on scope.
+An explicit worker launch requires the retained executable's Backend flag
+and authenticated launch-frame capability. Verify Account custody from
+the broker's signed per-launch frame before preparing any Provider. Use
+one verified Backend for package launch, behavior, the worker's own
+declaration and Hub pin checks. Legacy workers receive no new arguments
+or frames.
+
+- Verified-by: manual:planned R2 slice 5 — test:components/machine/src/machine_broker/worker_launch.rs::retained_worker_requires_backend_flag_and_scope_reader
+- Verified-by: manual:planned R2 slice 5 — test:src/worker/startup_gate.rs::worker_scope_authenticates_custody_and_launch
+- Verified-by: manual:planned R2 slice 5 — test:src/provider/mod.rs::package_launch_and_behavior_select_the_same_backend
 
 - Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::agent_one_keeps_the_legacy_slot_formats
 - Verified-by: manual:planned R2 slice 3 — test:components/machine/src/machine_plugins.rs::portable_source_tuple_matrix
