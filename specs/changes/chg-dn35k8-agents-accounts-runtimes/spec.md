@@ -49,6 +49,7 @@ and round 3 (Neon `call-c8qjepwv`) are folded in.
 | **Binding snapshot** | system | The concrete `{agent_id, agent_revision, runtime, backend, account, model, effort, placement}` an execution resolved to; immutable |
 | **Session** | system | Conversation; its existing kinds stay (interactive, automation run, managed-call child, delegated, subagent, swarm member, workflow agent, superagent, system) |
 | **Route** | owner | A role mapped to owner-ordered Agents, filtered by the routing table |
+| **Browser** | owner | A named, Machine-local persistent browser profile (`brw-` id); Accounts link to it |
 
 "Provider" leaves the product vocabulary. Terminology from approved
 architectures is kept: `chg-y04py9` session agents (`session_agents`, keyed by
@@ -254,25 +255,67 @@ Identifiers, tables and files keep their names.
     resolution (Agent revision, Account, model, effort); material drift needs
     a new approval. Routes never auto-select a gated execution.
 
+### Browsers
+
+Owner request (2026-12-12): browsers become their own entity and Accounts
+link to them. `chg-9c8gx3` (standalone remote browser, approved, being
+implemented) ships the first Browser kind and is not changed by this section;
+this section is the integration it left open.
+
+24. A **Browser** is one owner-named persistent profile on one Machine:
+    `brw-` id, label, Machine, Machine-wire key, linked Accounts, state.
+    Today's three kinds become one entity without moving any profile:
+    - a standalone browser (`chg-9c8gx3`) is a Browser with no links;
+    - an Account's own browser becomes a Browser linked to that Account,
+      keeping the account-id key;
+    - a browser share becomes a Browser linked to its members, keeping the
+      share key.
+    New Browsers use the standalone key domain. Keys stay Machine-wire only;
+    the Machine protocol does not change.
+25. An Account has at most one **linked Browser** (`browser_id`), the one its
+    sign-in, vendor console and usage pages open in; by default its own
+    Browser. A Browser may be linked to several Accounts under the existing
+    share rules, generalized: at most one Account per account-usage family,
+    and a family binding stays on the Browser after its Account unlinks or is
+    revoked until a Machine-confirmed Clear data (the profile may still hold
+    its cookies). The family table stays code-owned and versioned
+    (`browser_families.rs`), keyed by Account vendor and credential schema
+    instead of Provider id.
+26. Linking applies the account-browser gates to that Browser
+    (`accounts.machine_browser`, the Provider network gate, revocation and
+    viewer ending); an unlinked Browser has none of them, as in `chg-9c8gx3`.
+    Linking a Browser that already holds other cookies is the owner's explicit
+    choice and is shown as such.
+27. Revocation keeps today's semantics: revoking an Account revokes and
+    clears only a Browser linked to that Account alone; a Browser linked to
+    other Accounts (or that is also used standalone) keeps its profile, drops
+    the link and keeps the family binding. Deleting a Browser with links
+    first shows the Accounts that will lose their Browser.
+28. Linking, unlinking and deleting Browsers are person-only (Decision 33);
+    agents cannot open or drive Browsers in this change.
+
 ### Product surfaces
 
-24. **Agents** is a primary navigation destination: one card per Agent (name,
+29. **Agents** is a primary navigation destination: one card per Agent (name,
     Runtime · model · Account chips, health, usage roll-up, placement) with
     New session, Edit, Duplicate, Archive. "New agent": Runtime → compatible
     Account (or inline sign-in) → model/effort → name.
-25. **Settings → Accounts**: vendor groups; separate cards per Account kind.
+30. **Settings → Accounts**: vendor groups; separate cards per Account kind.
     Subscription cards show plan and identity, custody, quota windows and
     reset, Agents using it, Re-authenticate. API-key cards show masked suffix,
     compatible Runtimes, month-to-date spend against an owner-set allowance,
     Agents using it, Rotate key. Credential state and controls are shown
-    separately.
-26. **Settings → Routes & gates** and **Settings → Runtimes** (advanced).
-27. **New session**: folder (fills its default Agent) → Agent → optional
+    separately. Every Account card shows its linked Browser (Open, Change).
+31. **Settings → Routes & gates** and **Settings → Runtimes** (advanced).
+    Browsers keep the `chg-9c8gx3` Sessions-tree rows and Stage tab, now
+    showing linked Account chips; account browsers and shares appear there
+    as Browsers instead of inside account cards.
+32. **New session**: folder (fills its default Agent) → Agent → optional
     override chip within the Agent's policy → Start.
 
 ### Matrix MCP
 
-28. **Authority split.** Matrix MCP requests are agent-authenticated
+33. **Authority split.** Matrix MCP requests are agent-authenticated
     (`RequestCaller::Agent`) even though they act under the owner's
     principal. They may read Accounts (redacted), Agents, Runtimes, Routes and
     gates, and execute against them. They are refused, with the person-only
@@ -283,18 +326,20 @@ Identifiers, tables and files keep their names.
     `accounts.transition_plan`, and `configuration.service_set` writes to
     widening `accounts.*` Service keys such as `antigravity_admitted`,
     `antigravity_orchestrator_grants`, `machine_browser` and
-    `native_claude_*`); and destructive Account writes (`accounts.revoke`,
+    `native_claude_*`); Browser link, unlink and delete; and destructive
+    Account writes (`accounts.revoke`,
     `accounts.control` logout, `accounts.browser_reset`), which need a person
     caller or a browser confirmation, not just `expected_revision`. The
     refusal is enforced in both the MCP adapter and the underlying HTTP
     handlers. Narrowing writes
     (disable, block) stay agent-callable. The refusal ships in the reader-floor
     release, not at the switch.
-29. Per-call overrides from MCP only narrow: equal or lower effort, subset of
+34. Per-call overrides from MCP only narrow: equal or lower effort, subset of
     tools, MCP bindings and skills, lower budgets; never a different Account,
     Runtime, Backend or model, whatever `allow_session_override` says.
-30. Reads: `agents.list/get`, `accounts.list/usage`, `runtimes.list`,
-    `routes.list`; `models.resolve` returns the chosen Agent and its binding.
+35. Reads: `agents.list/get`, `accounts.list/usage`, `runtimes.list`,
+    `routes.list`, `browsers.list` (labels, Machine, links, state; never
+    keys); `models.resolve` returns the chosen Agent and its binding.
     Execution: `sessions.create({agent|route, overrides?})`,
     `calls.start({purpose, agent|route, risk?})`,
     `sessions.delegate({agent|route})`, `automations.*({target})` (still
@@ -307,7 +352,7 @@ Identifiers, tables and files keep their names.
 
 ### Boundaries
 
-31. The Controller resolves Agents and Routes and sends Machines concrete
+36. The Controller resolves Agents and Routes and sends Machines concrete
     `(runtime, backend)`, credential projection and placement. Machines learn
     `backend_id` (10) but nothing about Agents or Routes.
 
@@ -356,7 +401,14 @@ Identifiers, tables and files keep their names.
    package with `backend_id`; new sessions use it; legacy packages stay for
    pinned sessions (11). Host `RuntimeRestrictions` are rewritten to Backend
    keys in the same deploy, fail-closed (4).
-6. **Cleanup and downgrade barrier.** After the rollback window, a release
+6. **Browser unification** (after `chg-9c8gx3` ships and after step 2).
+   Add Browser records and Account `browser_id` additively: one Browser per
+   existing account browser (account-id key) and per share (share key), with
+   links and family bindings copied from share members and bindings;
+   standalone rows join as Browsers without links. Account and share routes
+   keep working as projections until cleanup. No profile is moved, copied or
+   reset, and the Machine protocol is unchanged.
+7. **Cleanup and downgrade barrier.** After the rollback window, a release
    marks the downgrade barrier (no rollback below it), then drops
    provider-keyed defaults, legacy cards, legacy projections, authored twins
    and hard-coded provider lists. Versioned readers for old vault bundles and
@@ -364,7 +416,7 @@ Identifiers, tables and files keep their names.
 
 Supersedes the deferred, unmerged Matrix draft `chg-rcnnd4` (provider-neutral
 calls) and Columbus `chg-ty9hns` G.24-G.25 (account card and spend card).
-Builds on `chg-y04py9` (the in-place switch needs its S1-S3 phases; until S2
+Builds on `chg-9c8gx3` (Browser entity, step 6), `chg-y04py9` (the in-place switch needs its S1-S3 phases; until S2
 ships only "continue in a new session" is offered) and `chg-tn61bc` (Routes are
 its resolver with Agents as candidates). Each migration step is its own change
 specification with its own design review.
@@ -377,7 +429,9 @@ changes that follow this architecture will carry requirement deltas for
 `specs/domains/accounts/preferences-and-controls.md`,
 `specs/domains/execution/managed-calls-and-delegation.md`,
 `specs/domains/execution/automations.md`,
-`specs/domains/provider-contracts.md`, `specs/architecture/session-agents.md`
+`specs/domains/provider-contracts.md`, `specs/architecture/session-agents.md`,
+`docs/machine-browser.md` (shared browser profiles), the standalone browser
+Living Spec that `chg-9c8gx3` creates
 and the model-routing Living Spec that `chg-tn61bc` creates.
 
 ## Verification
