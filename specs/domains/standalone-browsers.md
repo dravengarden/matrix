@@ -94,8 +94,9 @@ Session `1`, Folder `2` and Browser `3`, with the existing tab grammar. The
 Browser form has Name, optional Start page, Machine (hidden when only one is
 capable) and a network notice. Create adds a Sessions-tree row next to the
 current item, using the same location rule as Session and Folder, and opens
-the browser as a focused Stage work tab that names the browser and Machine,
-never an account. Mobile shows no Browser tab in v1.
+the browser as a focused Desktop workspace tab (`browser:<id>`, rendered in
+the main pane) that names the browser and Machine, never an account. Mobile
+shows no Browser tab and no browser rows in v1.
 
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::start_pages_are_https_pages_the_machine_and_the_launcher_accept
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
