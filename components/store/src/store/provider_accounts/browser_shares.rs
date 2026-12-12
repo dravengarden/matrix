@@ -800,9 +800,7 @@ impl Store {
                     }
                 }
             }
-            sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
-                .bind(owner).bind(key.as_str()).bind(machine_id).bind(instance_id).bind(now_ms)
-                .execute(&mut *tx).await?;
+            super::browser_placements::admit_placement!(tx, owner, &key, machine_id, instance_id, now_ms);
             sql::commit(tx).await?;
         }} }
         match &self.backend {

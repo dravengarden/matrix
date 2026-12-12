@@ -526,6 +526,7 @@ export function createMachineBrowserApi(
 export const machineBrowserApi: MachineBrowserApi = createMachineBrowserApi();
 
 const ERROR_TEXT: Record<string, string> = {
+  browser_retirement_pending: "This profile cannot reopen while its retirement is pending.",
   browser_machine_restricted: "This browser can run only on a Machine pinned for its Provider.",
   browser_destination_guard_unavailable: "This Machine cannot enforce the required browser policy.",
   machine_browser_not_enabled: "Machine browsers are not enabled on this Matrix Service.",

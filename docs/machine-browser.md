@@ -588,7 +588,9 @@ Machine. This person-only request uses the reset endpoint with
 revokes that profile and removes its placement only after the Machine confirms
 revocation. Before dispatch, the Controller persists the operation ID and
 original revision. A retry uses both even if inventory already reported the
-new revision. A shared profile is deleted for every member. A subsequent open
+new revision. Until confirmation removes the placement, both own and shared
+opens on that Machine fail with `browser_retirement_pending`, even if host
+policy temporarily allows the Machine again. A shared profile is deleted for every member. A subsequent open
 starts fresh on an allowed Machine. No profile is transferred.
 
 ### Durable placement, reset and revocation

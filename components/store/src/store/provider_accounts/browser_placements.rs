@@ -52,6 +52,8 @@ pub enum Refusal {
     ShareChanged,
     /// The share's browser already lives on another Machine.
     ShareElsewhere,
+    /// A revoke may have completed on the Machine without a Controller receipt.
+    RetirementPending,
 }
 
 impl Refusal {
@@ -61,9 +63,31 @@ impl Refusal {
             Self::BrowserNotEnabled => "browser_not_enabled",
             Self::ShareChanged => "browser_share_changed",
             Self::ShareElsewhere => "browser_not_placed",
+            Self::RetirementPending => "browser_retirement_pending",
         }
     }
 }
+
+// Both open paths take the placement row lock through the upsert. Check
+// the retirement slot in a separate statement *after* acquiring that lock:
+// a concurrent begin_browser_retirement may have committed while we waited.
+// Roll back the tentative open so it cannot outlive a cached revoke reply.
+macro_rules! admit_placement {
+    ($tx:ident, $owner:expr, $account:expr, $machine:expr, $instance:expr, $now:expr) => {{
+        let account = $account;
+        sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
+            .bind($owner).bind(account.as_str()).bind($machine).bind($instance).bind($now)
+            .execute(&mut *$tx).await?;
+        let slot = $crate::store::provider_accounts::browser_placements::retirement_slot(account, $machine);
+        let pending: i64 = sql::query_scalar("SELECT COUNT(*) FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            .bind($owner).bind(slot).fetch_one(&mut *$tx).await?;
+        if pending != 0 {
+            sql::rollback($tx).await?;
+            return Ok(Err(Refusal::RetirementPending));
+        }
+    }};
+}
+pub(super) use admit_placement;
 
 impl Store {
     /// Persist the Machine operation before dispatch. A lost reply may have
@@ -142,9 +166,7 @@ impl Store {
                 Some(_) => {}
                 None => return Ok(Err(Refusal::AccountUnavailable)),
             }
-            sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
-                .bind(owner).bind(account.as_str()).bind(machine_id).bind(instance_id).bind(now_ms)
-                .execute(&mut *tx).await?;
+            admit_placement!(tx, owner, account, machine_id, instance_id, now_ms);
             sql::commit(tx).await?;
         }} }
         match &self.backend {

@@ -2827,41 +2827,7 @@ async fn first_placement_ignores_restricted_native_generations_for_own_and_bound
     }
     for id in [&claude, &codex] {
         if id == &codex {
-            let mut share = None;
-            for (op, change) in [
-                ("create", None),
-                ("bind", Some((&claude, true))),
-                ("leave", Some((&claude, false))),
-                ("join", Some((&codex, true))),
-            ] {
-                let change = match change {
-                    None => Change::CreateBrowserShare {
-                        label: "Share".into(),
-                    },
-                    Some((member, join)) => Change::SetBrowserShare {
-                        member: Member::account(member.clone()),
-                        share_id: if join { share.clone() } else { None },
-                    },
-                };
-                let rev = store.provider_accounts(OWNER).await.unwrap().revision;
-                let MutationResult::Applied(receipt) = store
-                    .mutate_browser_shares(
-                        OWNER,
-                        op,
-                        &Mutation {
-                            expected_revision: rev,
-                            change,
-                        },
-                    )
-                    .await
-                    .unwrap()
-                else {
-                    panic!("share setup: {op}")
-                };
-                if share.is_none() {
-                    share = receipt.browser_share_id;
-                }
-            }
+            bind_anthropic_share(&store, &claude, &codex).await;
         }
         let resolved = admit(&state, OWNER, id).await.unwrap();
         assert_eq!(resolved.shared().is_some(), id == &codex);
@@ -2956,5 +2922,189 @@ async fn state_admission_follows_running_then_admitted_placement() {
         }
         let read = state_value(&state, OWNER, &id, None).await.unwrap();
         assert!(read["admission"].is_null(), "{read}");
+    }
+}
+
+async fn bind_anthropic_share(
+    store: &Store,
+    claude: &ProviderAccountId,
+    codex: &ProviderAccountId,
+) {
+    let mut share = None;
+    for (op, change) in [
+        ("create", None),
+        ("bind", Some((claude, true))),
+        ("leave", Some((claude, false))),
+        ("join", Some((codex, true))),
+    ] {
+        let change = match change {
+            None => Change::CreateBrowserShare {
+                label: "Share".into(),
+            },
+            Some((member, join)) => Change::SetBrowserShare {
+                member: Member::account(member.clone()),
+                share_id: if join { share.clone() } else { None },
+            },
+        };
+        let rev = store.provider_accounts(OWNER).await.unwrap().revision;
+        let MutationResult::Applied(receipt) = store
+            .mutate_browser_shares(
+                OWNER,
+                op,
+                &Mutation {
+                    expected_revision: rev,
+                    change,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("share setup: {op}")
+        };
+        if share.is_none() {
+            share = receipt.browser_share_id;
+        }
+    }
+}
+
+#[tokio::test]
+async fn lost_retirement_reply_fences_reallowed_own_and_shared_opens_until_replay() {
+    use crate::machine_protocol::machine_browser::Event;
+    use crate::store::provider_accounts::browser_placements::Placement;
+
+    for shared in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (restricted, store) =
+            restricted_state(root.path(), &["claude-code=alpha".into()]).await;
+        let claude = add_account(&store, "claude", "claude-code", "Claude").await;
+        let id = if shared {
+            let codex = add_account(&store, "codex", "codex", "Codex").await;
+            bind_anthropic_share(&store, &claude, &codex).await;
+            codex
+        } else {
+            claude
+        };
+        let resolved = owned_account(&restricted, OWNER, &id).await.unwrap();
+        let key = &resolved.key;
+        let row = Placement {
+            account_id: key.clone(),
+            machine_id: "beta".into(),
+            instance_id: "b-old".into(),
+            profile_revision: 1,
+            last_open_ms: 1,
+        };
+        store.upsert_browser_placement(OWNER, &row).await.unwrap();
+        let body = ResetBody {
+            retire_placement: true,
+            dataset: None,
+            machine_id: "beta".into(),
+            expected_profile_revision: 1,
+            expected_browser: resolved.identity(),
+        };
+        super::tests::two_machine_browsers(&restricted.machine_control, &restricted.browsers, key);
+        let mut event = restricted
+            .browsers
+            .state_on("beta", key.as_str())
+            .unwrap()
+            .event;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let connection = restricted.machine_control.install(
+            "beta".into(),
+            "restricted".into(),
+            false,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        restricted.browsers.connected(&connection, None);
+
+        // Lose the reply after dispatch. The Machine has already wiped the
+        // profile, and inventory has observed its advanced revision.
+        let original = tokio::select! {
+            result = placement::retire(&restricted, OWNER, &id, &body) => panic!("unexpected reply: {result:?}"),
+            command = rx.recv() => match command {
+                Some(MachineCommand::Browser{browser:Command::Revoke{operation_id,..},..}) => operation_id,
+                other => panic!("expected revoke: {other:?}"),
+            }
+        };
+        store
+            .record_browser_profile_revision(OWNER, key, "beta", 2)
+            .await
+            .unwrap();
+        let before = store.browser_placements(OWNER, key).await.unwrap();
+
+        // A fresh Controller with the same Store now permits beta.
+        let allowed_root = tempfile::tempdir().unwrap();
+        let (mut allowed, _) =
+            restricted_state(allowed_root.path(), &["claude-code=beta".into()]).await;
+        Arc::get_mut(&mut allowed).unwrap().store = Some(store.clone());
+        let (tx, mut opens) = mpsc::unbounded_channel();
+        let live = allowed.machine_control.install(
+            "beta".into(),
+            "allowed".into(),
+            false,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        allowed.browsers.connected(&live, Some(ipv4_cap()));
+        let viewport = Viewport {
+            width: 1280,
+            height: 800,
+            scale: 1,
+        };
+        let open = || {
+            open_tab(
+                &allowed,
+                OWNER,
+                &id,
+                viewport,
+                (Some("beta"), Some(&body.expected_browser)),
+            )
+        };
+        tokio::select! {
+            result = open() => assert_eq!(result.err(), Some("browser_retirement_pending")),
+            command = opens.recv() => panic!("open crossed the fence: {command:?}"),
+        }
+        assert_eq!(store.browser_placements(OWNER, key).await.unwrap(), before);
+
+        // Restrict beta again and replay the Machine's cached completion.
+        let answer = async {
+            let Some(MachineCommand::Browser {
+                request_id,
+                browser:
+                    Command::Revoke {
+                        account_id,
+                        operation_id,
+                    },
+            }) = rx.recv().await
+            else {
+                panic!("expected replay")
+            };
+            assert_eq!(&account_id, key);
+            assert_eq!(operation_id, original);
+            event.request_id = Some(request_id);
+            event.state = BrowserState::Hibernated;
+            event.reason = None;
+            event.profile_revision = Some(2);
+            restricted.machine_control.record_remote(
+                &connection,
+                MachineEvent::Browser {
+                    browser: Event::State(event),
+                },
+            );
+        };
+        let (result, ()) = tokio::join!(placement::retire(&restricted, OWNER, &id, &body), answer);
+        result.unwrap();
+        assert!(
+            store
+                .browser_placements(OWNER, key)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // A later permitted open may now create a fresh profile.
+        tokio::select! {
+            result = open() => panic!("fresh open was blocked: {result:?}"),
+            command = opens.recv() => assert!(matches!(command,Some(MachineCommand::Browser{browser:Command::Open{..},..}))),
+        }
     }
 }
