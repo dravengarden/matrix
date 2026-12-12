@@ -1,0 +1,156 @@
+# Person-only account, browser and Service writes
+
+## Goal
+
+Ship Decisions 28 and 33 of chg-dn35k8 in the first release. Close both
+entry points before introducing new readers. No new Agent, Route, gate,
+Browser or confirmation API. Keep existing execution, read redaction and
+permission checks. General Browser policy stays with chg-9c8gx3 (req-sbr4a5).
+Decisions 34–35 introduce no override or translation
+surface here.
+
+### Inventory and test matrix at cef10bdc0
+
+Paths below use A = `components/server-agent-api/src/server/agent_api`,
+P = `components/server-accounts/src/server/provider_accounts`,
+R = `components/server-accounts/src/server/routes.rs`. HTTP suffixes follow
+`/api/provider-accounts`, with `/{account_id}` abbreviated as `/:id`.
+MCP names in the table have prefix `accounts.` unless qualified otherwise.
+Each row supplies parameter cases for the named suites below.
+
+Direct actions run through A/actions.rs:1127–1136 and A/account_actions.rs:111.
+Control writes use A/control/apply.rs:44 before reservation, A/control.rs:468,
+507 and 1003 at admission and dispatch, and the product handler with the
+Agent caller from A/control.rs:61. Validate the same typed variant at both
+layers before any effect. An owner string passed to a domain function loses
+caller information. Check before that conversion. Keep public deserialization
+closed to `BeginRevocation` and `BindIdentity`.
+
+| Suite | MCP adapter | HTTP method, route and handler | Cases |
+| --- | --- | --- | --- |
+| Registry | `update` A/account_actions.rs:191 | PUT root R:10 P.rs:382 | Person only for `create`, `set_default`, true `set_enabled`, true `set_browser_enabled`, `create_browser_share`, `rename_browser_share`, `delete_browser_share`, `set_browser_share` with an id or null. Keep `rename` and both false cases including browser hibernation. See `components/store/src/store/provider_accounts.rs:78–148`. |
+| Control | `control` A/control/account_routes.rs:15 | POST /:id/controls R:72 P/controls/http.rs:47 | Person only for `admit`, `clear`, `unblock`, `logout`. Keep `unadmit`, `block`, `stop_units` with existing owner, confirmation and fence checks (enum at :12). |
+| Login | `login_start` A/account_actions.rs:73,188 | POST /:id/login R:66 P/login.rs:131 | Person only across sign-in methods. |
+| Login | `promote_native_login` A/account_actions.rs:60,188 | POST /:id/promote-native-login R:57 P/portable/promotion.rs:88 | Person only for native promotion. |
+| Login | HTTP only | POST /:id/credentials R:62 P/portable.rs:130 | Direct secret submission establishes the same portable access. Require a person before commit. |
+| Transition | `transition_plan` A/account_actions.rs:119,212 | No HTTP plan route. P/transitions.rs:60 | Person only. No new agent intent even with a valid target login receipt. |
+| Revoke | `revoke` A/account_actions.rs:172 | POST /:id/revocation R:33 P/lifecycle.rs:122 | Person only before starting revocation. |
+| Browser | `browser_reset` A/control/browser_routes.rs:34 | POST /:id/browser/reset R:110 P/browser.rs:1455 | Person only for all reachable placement types, including retained profiles. |
+| Recovery | `transition_reconcile`, `reconcile` A/account_actions.rs:120,132 | POST /:id/revocation/reconcile R:39 P/lifecycle.rs:163. Transition recovery P/transitions.rs:111 has no HTTP counterpart. | Keep existing operation recovery, including stop retries. Never create a plan or start revocation via resume. |
+| Recovery | `login_cancel`, `login_cancel_request` A/account_actions.rs:160,159 | DELETE /login-operations/{operation} R:43 P/login.rs:200 and /:id/logins/{request} R:52 P/login/continuation.rs:40 | Keep scoped cancellation. |
+| Browser | `browser_open`, `browser_navigate`, `browser_snapshot`, `browser_hibernate` A/control/browser_routes.rs:14,19,24,29 | POST /:id/browser/{open,navigate,snapshot,hibernate} R:89,93,101,105 P/browser.rs:1317,1342,1409,1432 | Preserve account and shared rules. POST /:id/browser/resize and GET /:id/browser/stream R:97,114 unchanged. |
+| Reads | `list`, `transition_status`, `revocation_status`, `logins`, `login_status`, `usage`, `browser`, `login_options` A.rs:402,409,426,437,451,478–480 and receipt A/actions.rs:1339 | GET root, /usage, /:id/usage, /:id/revocation, /login-operations/{operation}, /:id/logins, /:id/logins/{request}, /:id/login, /:id/browser R:10,16,20,33,43,48,52,66,85 | Keep redacted reads including MCP-only transition status. Keep `cache_metrics` A/control/context_routes.rs:70 and `components/server-routes/src/lib.rs:210`. |
+| Usage | `usage.account_reset`, `usage.account_reset_schedule`, `usage.account_reset_cancel` A/control/account_routes.rs:20,25,30 | POST /:id/usage/reset R:24, PUT and DELETE /:id/usage/reset/schedule R:28, POST /:id/usage R:20 | Keep existing checks for usage operations. Browser reset is a separate operation. |
+
+### Service writer and test cases
+
+`configuration.service_set` is owner-gated at A/control.rs:154. Extend the
+write gate alongside :409, then enforce on the direct dispatch path at
+A/control.rs:1055 and A/control/config_routes.rs:9,21–32 before `patch_checked`.
+There is no generic Service PUT here. Preserve the human admission handler
+P/controls/http.rs:185–221 and its constrained `unadmit` removal path.
+Keep `configuration.service` (A/control/config_routes.rs:16) and schema reads.
+
+| `src/config/schema.rs` | Service suite |
+| --- | --- |
+| 346,353,360,367,384 | Deny `accounts.native_claude_sessions`, `accounts.native_claude_login`, `accounts.antigravity_admitted`, `accounts.antigravity_orchestrator_grants`, `accounts.machine_browser`. Cover the `accounts.native_claude_` family. |
+| 377,391 | Preserve validation for ignored `accounts.antigravity_admission` and operational `accounts.revocation_retry_interval`. Neither grants access. |
+| Absent at this revision | Reserve `browsers.standalone` in the classifier now. Exercise refusal before unknown-key validation. Leave registration to chg-9c8gx3. |
+
+
+## Delta
+
+### MODIFIED req-a8k4mc @ sha256:259fbe48cb89: Person-only scopes and session-keyed agent writes
+
+- `delegation`, `skills` and `doc_translation` are person-only: the Agent API
+  refuses them with `owner_only_preference`; HTTP refuses non-person callers
+  with 403. A `doc_translation` write validates only its patched account and
+  Machine references, for a new operation
+  ([req-9d4t6f](../doc-translation.md#req-9d4t6f-translation-account-and-machine-selection)).
+- Agent operation IDs become `agent-sha256(parent_session, operation)`, and
+  the owner is re-checked from the live parent session.
+- HTTP writes must carry a `dataset` (body or `x-cowboy-dataset`) matching the
+  authenticated account, else 409 `dataset_changed`.
+- Commits announce scope and revision only to the affected user.
+
+- Account authority follows the verified `RequestCaller::is_person()` at both
+  boundaries. Agent API writes that create an Account, enable it or its
+  browser, select a default, mutate shares or links, admit, clear, unblock,
+  start login, promote credentials, plan a transition, revoke, log out or
+  reset a browser fail with `owner_only_preference`. Equivalent HTTP writes
+  including credential submission return 403 with that code for every
+  non-person. An owner principal, revision and confirmation flag confer no
+  exception. Person writes retain the existing authorization and concurrency
+  checks. Reads, ordinary account rename, disabling, blocking, unadmitting,
+  retrying stop fences and cancelling or reconciling existing operations
+  keep their current permissions.
+
+- Verified-by: test:components/server-accounts/src/server/provider_accounts.rs::http_account_edits_never_accept_authority_or_credentials
+- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/account_actions.rs::account_action_caller_matrix
+- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::account_control_caller_matrix
+- Verified-by: manual:planned R1 — test:components/server-accounts/src/server/routes.rs::account_http_caller_matrix
+
+Source: `components/server-agent-api/src/server/agent_api/actions.rs`,
+`components/server-runtime/src/server/preferences.rs`.
+
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/actions.rs::skills_scope_refuses_agents_at_both_write_layers`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/actions.rs::document_operation_identity_is_parent_scoped_and_stable`
+- Verified-by: `test:components/server-runtime/src/server/preferences.rs::skills_http_is_dataset_bound_person_only_and_migrates_by_group`
+- Verified-by: `test:components/server/src/doc_translation_preference_tests.rs::doc_translation_preferences_are_person_only_and_validated`
+
+### ADDED req-br3k92: Only owner-derived card keys admit retained browser operations
+
+In `specs/domains/accounts/provider-account-admission-and-acceptance.md`,
+a retained card must match `browser_key(owner, card)` for a member of
+`CARDS` (anthropic, deepseek, openai, xai) and have a retained placement
+for that owner. Registry accounts including adopted cards and shares take
+precedence. A retired card permits state, stop and person-only reset,
+never open. UUID version alone admits nothing.
+
+- Verified-by: test:components/server-accounts/src/server/provider_accounts/browser.rs::a_retired_card_browser_can_be_stopped_and_reset_but_never_opened
+- Verified-by: manual:planned R1 — test:components/store/src/store/provider_accounts/legacy_cards.rs::only_exact_owner_card_keys_match
+- Verified-by: manual:planned R1 — test:components/server-accounts/src/server/provider_accounts/browser.rs::retained_card_placement_matrix
+
+### ADDED req-cf3w93: Service admission and browser settings require a person
+
+In `specs/domains/platform-configuration.md`, reject an agent patch containing
+`accounts.antigravity_admitted`, `accounts.antigravity_orchestrator_grants`,
+`accounts.machine_browser`, any `accounts.native_claude_*` or
+`browsers.standalone` with `owner_only_preference` as a unit, including
+null resets and apparent reductions. Preserve typed narrowing Account
+actions, other keys' independent restrictions, discovery, host edits and
+authorized human writes.
+
+- Verified-by: test:src/config/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer
+- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::service_person_key_matrix
+
+## Verification
+
+Run the named tests with `nix develop -c just test-rust-filter` and finish
+with `nix develop -c just check-compact` on implementation. These are
+prospective test identities. Map `account_action_caller_matrix` to Registry,
+Login, Transition, Revoke, Recovery and Reads. Map `account_control_caller_matrix`
+to Control, Browser, Usage and cache reads. Run `account_http_caller_matrix`
+against every mounted counterpart independently of MCP.
+
+Use identical authorized owner fixtures with Agent, automation bearer,
+automation device, non-human session, human cookie and human device
+(`components/server-auth/src/server/product_auth_api.rs:454–476`,
+`components/store/src/delivery_origin.rs:12–30`). Exercise handlers directly
+where ingress already denies a credential. Assert the exact refusal with
+current and stale revisions and confirm true, no domain receipt, mutation,
+credential access, stop, reset or Machine dispatch. Verify allowed writes
+reach their effect, reads retain redaction and cross-owner or invalid
+requests still fail. Preserve prior receipts without replaying effects.
+Align discovery examples at `components/server-runtime/src/agent_api.rs:198`
+and `agent_api/control.rs:21,121–126` with the refusal.
+
+`service_person_key_matrix` exercises every row at admission and dispatch,
+including mixed valid patches, nulls, no file/revision change on refusal,
+successful unrelated patches, prior operator-only keys and owner admission.
+`only_exact_owner_card_keys_match` covers all four derivations, another owner,
+unknown card, default, v4 and unrelated v8 at
+`components/store/src/store/provider_accounts/legacy_cards.rs:34,53`.
+`retained_card_placement_matrix` exercises P/browser.rs:183,247 and P/browser/legacy.rs:15–28 with
+and without placement, including a general-shaped v8 with placement, adopted
+and shared keys, and state, hibernate, open and reset permissions.
