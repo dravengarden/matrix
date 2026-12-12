@@ -177,9 +177,14 @@ impl Store {
         let query = format!(
             "SELECT {COLUMNS} FROM standalone_browsers WHERE owner_user_id=$1 ORDER BY created_ms,browser_id"
         );
-        macro_rules! read { ($db:expr) => {
-            sql::query_as::<_, Row>(&query).bind(owner).fetch_all(&$db.pool).await?
-        }; }
+        macro_rules! read {
+            ($db:expr) => {
+                sql::query_as::<_, Row>(&query)
+                    .bind(owner)
+                    .fetch_all(&$db.pool)
+                    .await?
+            };
+        }
         let rows = match &self.backend {
             StorageBackend::Postgres(db) => read!(db),
             StorageBackend::Sqlite(db) => read!(db),
@@ -195,9 +200,15 @@ impl Store {
         let query = format!(
             "SELECT {COLUMNS} FROM standalone_browsers WHERE owner_user_id=$1 AND browser_id=$2"
         );
-        macro_rules! read { ($db:expr) => {
-            sql::query_as::<_, Row>(&query).bind(owner).bind(browser_id).fetch_optional(&$db.pool).await?
-        }; }
+        macro_rules! read {
+            ($db:expr) => {
+                sql::query_as::<_, Row>(&query)
+                    .bind(owner)
+                    .bind(browser_id)
+                    .fetch_optional(&$db.pool)
+                    .await?
+            };
+        }
         let row = match &self.backend {
             StorageBackend::Postgres(db) => read!(db),
             StorageBackend::Sqlite(db) => read!(db),
@@ -219,6 +230,20 @@ impl Store {
             StorageBackend::Postgres(db) => read!(db),
             StorageBackend::Sqlite(db) => read!(db),
         })
+    }
+
+    /// Every browser key placed on `machine_id`, `(owner, key)`: account and
+    /// share placements, then standalone browsers (reconnect inventory).
+    pub async fn browser_inventory_on_machine(
+        &self,
+        machine_id: &str,
+    ) -> Result<Vec<(String, ProviderAccountId)>> {
+        let mut keys = self.browser_placements_on_machine(machine_id).await?;
+        for (owner, browser_id) in self.standalone_browsers_on_machine(machine_id).await? {
+            let key = browser_key(&owner, &browser_id);
+            keys.push((owner, key));
+        }
+        Ok(keys)
     }
 
     /// Browsers with unfinished owner work (a deletion or a Clear data
@@ -294,7 +319,9 @@ impl Store {
         }} }
         match &self.backend {
             StorageBackend::Postgres(db) => write!(pg_owner_tx(&db.pool, owner).await?),
-            StorageBackend::Sqlite(db) => write!(sql::immediate(&db.pool, "standalone_browsers").await?),
+            StorageBackend::Sqlite(db) => {
+                write!(sql::immediate(&db.pool, "standalone_browsers").await?)
+            }
         }
         Ok(Mutated::Done(result))
     }
@@ -309,21 +336,27 @@ impl Store {
         update: &Update,
         now_ms: i64,
     ) -> Result<Mutated> {
-        self.mutate_row(owner, (operation_id, request_hash), (browser_id, expected_revision), now_ms, |row| {
-            if row.deleting() {
-                return Err("browser_deleting");
-            }
-            if let Some(label) = &update.label {
-                row.label.clone_from(label);
-            }
-            if let Some(folder) = &update.folder_id {
-                row.folder_id.clone_from(folder);
-            }
-            if let Some(position) = update.position {
-                row.position = position;
-            }
-            Ok(())
-        })
+        self.mutate_row(
+            owner,
+            (operation_id, request_hash),
+            (browser_id, expected_revision),
+            now_ms,
+            |row| {
+                if row.deleting() {
+                    return Err("browser_deleting");
+                }
+                if let Some(label) = &update.label {
+                    row.label.clone_from(label);
+                }
+                if let Some(folder) = &update.folder_id {
+                    row.folder_id.clone_from(folder);
+                }
+                if let Some(position) = update.position {
+                    row.position = position;
+                }
+                Ok(())
+            },
+        )
         .await
     }
 
@@ -336,13 +369,19 @@ impl Store {
         (browser_id, expected_revision): (&str, u64),
         now_ms: i64,
     ) -> Result<Mutated> {
-        self.mutate_row(owner, (operation_id, request_hash), (browser_id, expected_revision), now_ms, |row| {
-            if !row.deleting() {
-                row.deleting_ms = Some(now_ms);
-                row.revoke_operation_id = Some(revoke_operation_id(owner, browser_id, now_ms));
-            }
-            Ok(())
-        })
+        self.mutate_row(
+            owner,
+            (operation_id, request_hash),
+            (browser_id, expected_revision),
+            now_ms,
+            |row| {
+                if !row.deleting() {
+                    row.deleting_ms = Some(now_ms);
+                    row.revoke_operation_id = Some(revoke_operation_id(owner, browser_id, now_ms));
+                }
+                Ok(())
+            },
+        )
         .await
     }
 
@@ -395,7 +434,9 @@ impl Store {
         }} }
         match &self.backend {
             StorageBackend::Postgres(db) => write!(pg_owner_tx(&db.pool, owner).await?),
-            StorageBackend::Sqlite(db) => write!(sql::immediate(&db.pool, "standalone_browsers").await?),
+            StorageBackend::Sqlite(db) => {
+                write!(sql::immediate(&db.pool, "standalone_browsers").await?)
+            }
         }
     }
 
@@ -434,8 +475,12 @@ impl Store {
                 .execute(&$db.pool).await?
         }; }
         match &self.backend {
-            StorageBackend::Postgres(db) => { write!(db); }
-            StorageBackend::Sqlite(db) => { write!(db); }
+            StorageBackend::Postgres(db) => {
+                write!(db);
+            }
+            StorageBackend::Sqlite(db) => {
+                write!(db);
+            }
         }
         let Some(row) = self.standalone_browser(owner, browser_id).await? else {
             return Ok(Err("browser_not_found"));
@@ -464,8 +509,12 @@ impl Store {
                 .execute(&$db.pool).await?
         }; }
         match &self.backend {
-            StorageBackend::Postgres(db) => { write!(db); }
-            StorageBackend::Sqlite(db) => { write!(db); }
+            StorageBackend::Postgres(db) => {
+                write!(db);
+            }
+            StorageBackend::Sqlite(db) => {
+                write!(db);
+            }
         }
         Ok(())
     }
@@ -482,8 +531,12 @@ impl Store {
                 .execute(&$db.pool).await?
         }; }
         match &self.backend {
-            StorageBackend::Postgres(db) => { write!(db); }
-            StorageBackend::Sqlite(db) => { write!(db); }
+            StorageBackend::Postgres(db) => {
+                write!(db);
+            }
+            StorageBackend::Sqlite(db) => {
+                write!(db);
+            }
         }
         Ok(())
     }

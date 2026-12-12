@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import { ChatBubbleOutline, FolderOutlined } from "@mui/icons-material";
+import { ChatBubbleOutline, FolderOutlined, PublicOutlined } from "@mui/icons-material";
 import { type SegmentedTabChangeSource, SegmentedTabs } from "./SegmentedTabs";
 import { Kbd } from "./Kbd";
 import { Keycap } from "./ui/primitives/Keycap";
@@ -7,7 +7,7 @@ import { uiFocusControlChromeSx } from "./ui/primitives/focusStyles";
 import { tokenVar } from "./ui/themes/variables";
 import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
 
-export type CreateVariant = "session" | "folder";
+export type CreateVariant = "session" | "folder" | "browser";
 
 const CREATE_VARIANTS: readonly {
   value: CreateVariant;
@@ -16,6 +16,7 @@ const CREATE_VARIANTS: readonly {
 }[] = [
   { value: "session", label: "Session", icon: <ChatBubbleOutline /> },
   { value: "folder", label: "Folder", icon: <FolderOutlined /> },
+  { value: "browser", label: "Browser", icon: <PublicOutlined /> },
 ];
 
 export function createVariantTabId(variant: CreateVariant): string {
@@ -29,17 +30,20 @@ export function CreateVariantPicker({
   keyboard = false,
   digitsAvailable = false,
   cockpit = false,
+  browser = false,
 }: {
   value: CreateVariant;
   disabled: boolean;
   onChange: (value: CreateVariant, source: SegmentedTabChangeSource) => void;
-  /** Desktop: the modal grammar's tab keys (FOCUS.md "Modals"): `1`–`2`
+  /** Desktop: the modal grammar's tab keys (FOCUS.md "Modals"): `1`–`3`
    *  and `H/L`, each tab showing its digit. */
   keyboard?: boolean;
   /** The dialog is in Normal, where digits pick a tab. */
   digitsAvailable?: boolean;
   /** Create on Desktop: keep SegmentedTabs' roving/event contract. */
   cockpit?: boolean;
+  /** Offer the standalone Browser tab (`3`; Desktop, Service gate open). */
+  browser?: boolean;
 }): React.JSX.Element {
   return (
     <SegmentedTabs
@@ -50,7 +54,7 @@ export function CreateVariantPicker({
       vimKeys={keyboard}
       fullWidth={!cockpit}
       {...(cockpit ? { sx: cockpitSegmentsSx } : {})}
-      options={CREATE_VARIANTS.map(({ value, label, icon }, index) => ({
+      options={CREATE_VARIANTS.filter((variant) => browser || variant.value !== "browser").map(({ value, label, icon }, index) => ({
         value,
         icon,
         label: keyboard ? (

@@ -1,3 +1,4 @@
+import { isBrowserHash } from "./standaloneBrowser/route";
 import { startNotificationPresence } from "./notificationPresence";
 import { isPinnedDocHash, usePinnedDocRoute } from "./pinnedDocs/navigation";
 import { isEvalsHash } from "./evals/route";
@@ -41,7 +42,7 @@ if (activeSessionId !== activeSessionStore.get()) activeSessionStore.set(activeS
 
 // Hash routes for workspace items that are not a Session.
 function standaloneWorkspaceHash(hash: string): boolean {
-  return /^#drafts(?:\/|$)/.test(hash) || isPinnedDocHash(hash) || isEvalsHash(hash);
+  return /^#drafts(?:\/|$)/.test(hash) || isPinnedDocHash(hash) || isEvalsHash(hash) || isBrowserHash(hash);
 }
 
 function presentSession(): string | null {

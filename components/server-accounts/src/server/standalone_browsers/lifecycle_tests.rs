@@ -162,12 +162,12 @@ fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Scri
                     BrowserState::Detached,
                     None,
                 ),
-                Command::Navigate { instance, .. } => {
-                    event(instance, BrowserState::Detached, None)
-                }
-                Command::Hibernate { instance } => {
-                    event(instance, BrowserState::Hibernated, Some(Reason::OwnerRequest))
-                }
+                Command::Navigate { instance, .. } => event(instance, BrowserState::Detached, None),
+                Command::Hibernate { instance } => event(
+                    instance,
+                    BrowserState::Hibernated,
+                    Some(Reason::OwnerRequest),
+                ),
                 Command::Reset { account_id, .. } => event(
                     stopped(account_id),
                     BrowserState::Hibernated,
@@ -211,7 +211,11 @@ fn body(operation: &str, machine: &str, start_url: Option<&str>) -> CreateBody {
     }
 }
 
-async fn created(state: &AccountsState, owner: &str, body: CreateBody) -> records::StandaloneBrowser {
+async fn created(
+    state: &AccountsState,
+    owner: &str,
+    body: CreateBody,
+) -> records::StandaloneBrowser {
     match create(state, owner, body).await.unwrap() {
         Mutated::Done(value) => serde_json::from_value(value).unwrap(),
         other => panic!("not created: {other:?}"),
@@ -253,16 +257,28 @@ async fn a_standalone_browser_opens_on_its_machine_and_navigates_its_start_page_
     let root = tempfile::tempdir().unwrap();
     let (state, _store) = fixture_state(root.path()).await;
     let script = machine(&state, "ovh", 1);
-    let row = created(&state, OWNER, body("op-1", "ovh", Some("https://example.com/"))).await;
+    let row = created(
+        &state,
+        OWNER,
+        body("op-1", "ovh", Some("https://example.com/")),
+    )
+    .await;
     assert!(records::browser_id_valid(&row.browser_id));
     assert_eq!(row.label, "Browser 1");
     let key = lifecycle::key_of(OWNER, &row.browser_id);
 
-    let opened = lifecycle::open(&state, OWNER, &row.browser_id, viewport()).await.unwrap();
-    assert_eq!(opened["state"]["instance"]["browser_id"], row.browser_id.as_str());
+    let opened = lifecycle::open(&state, OWNER, &row.browser_id, viewport())
+        .await
+        .unwrap();
+    assert_eq!(
+        opened["state"]["instance"]["browser_id"],
+        row.browser_id.as_str()
+    );
     assert_eq!(opened["start_page"], "navigated");
     assert!(!opened.to_string().contains(key.as_str()));
-    let reopened = lifecycle::open(&state, OWNER, &row.browser_id, viewport()).await.unwrap();
+    let reopened = lifecycle::open(&state, OWNER, &row.browser_id, viewport())
+        .await
+        .unwrap();
     assert!(reopened.get("start_page").is_none());
     let commands = script.commands.lock().clone();
     let navigations = commands
@@ -304,11 +320,19 @@ async fn standalone_and_account_browsers_never_resolve_each_other() {
         );
     }
     assert_eq!(
-        lifecycle::owned(&state, "other", &row.browser_id).await.err(),
+        lifecycle::owned(&state, "other", &row.browser_id)
+            .await
+            .err(),
         Some("browser_not_found")
     );
     // No standalone placement is an account placement.
-    assert!(store.browser_placements(OWNER, &key).await.unwrap().is_empty());
+    assert!(
+        store
+            .browser_placements(OWNER, &key)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -319,13 +343,19 @@ async fn creation_needs_the_gate_and_a_machine_with_a_browser_slot() {
     let _ovh = machine(&state, "ovh", 1);
     assert_eq!(lifecycle::capable_machines(&state), vec!["ovh".to_owned()]);
     assert_eq!(
-        create(&state, OWNER, body("op-1", "zero", None)).await.err(),
+        create(&state, OWNER, body("op-1", "zero", None))
+            .await
+            .err(),
         Some("browser_machine_unavailable")
     );
     assert_eq!(
-        create(&state, OWNER, body("op-2", "ovh", Some("http://example.com/")))
-            .await
-            .err(),
+        create(
+            &state,
+            OWNER,
+            body("op-2", "ovh", Some("http://example.com/"))
+        )
+        .await
+        .err(),
         Some("invalid_start_url")
     );
     created(&state, OWNER, body("op-3", "ovh", None)).await;
@@ -338,7 +368,12 @@ async fn deletion_stays_fenced_until_the_machine_confirms_the_revocation() {
     let script = machine(&state, "ovh", 1);
     let row = created(&state, OWNER, body("op-1", "ovh", None)).await;
     let Mutated::Done(_) = store
-        .begin_standalone_browser_delete(OWNER, ("op-del", "h"), (&row.browser_id, row.revision), 50)
+        .begin_standalone_browser_delete(
+            OWNER,
+            ("op-del", "h"),
+            (&row.browser_id, row.revision),
+            50,
+        )
         .await
         .unwrap()
     else {
@@ -346,7 +381,9 @@ async fn deletion_stays_fenced_until_the_machine_confirms_the_revocation() {
     };
     // A deleting browser is never opened again.
     assert_eq!(
-        lifecycle::open(&state, OWNER, &row.browser_id, viewport()).await.err(),
+        lifecycle::open(&state, OWNER, &row.browser_id, viewport())
+            .await
+            .err(),
         Some("browser_deleting")
     );
     script.revoke_busy.store(true, Ordering::SeqCst);
@@ -354,7 +391,11 @@ async fn deletion_stays_fenced_until_the_machine_confirms_the_revocation() {
         lifecycle::drive_delete(&state, OWNER, &row.browser_id).await,
         Err("browser_delete_pending")
     );
-    assert!(lifecycle::owned(&state, OWNER, &row.browser_id).await.is_ok());
+    assert!(
+        lifecycle::owned(&state, OWNER, &row.browser_id)
+            .await
+            .is_ok()
+    );
     script.revoke_busy.store(false, Ordering::SeqCst);
     lifecycle::reconcile(&state).await;
     assert_eq!(

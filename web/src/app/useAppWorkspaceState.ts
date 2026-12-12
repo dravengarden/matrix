@@ -25,6 +25,7 @@ import { pinnedDocId } from "../pinnedDocs/model";
 import type { ReadingMode } from "../desktop/docReview/annotations";
 import { openMobileDoc, openStandalonePinnedDoc, isPinnedDocHash } from "../pinnedDocs/navigation";
 import { isEvalsHash, isEvalsTabKey, openEvalsWorkspace } from "../evals/route";
+import { browserIdOf, openBrowserWorkspace } from "../standaloneBrowser/route";
 import { openDrafts, type useDraftRoute } from "../documents/navigation";
 import {
   captureTranscriptViewportAnchor,
@@ -166,7 +167,7 @@ function createWorkspaceItemPicker(args: {
     setActiveId,
   } = args;
   function pick(id: string, mode?: ReadingMode): void {
-    const measurement = pinnedDocId(id) || isEvalsTabKey(id) ? undefined : beginSwitch(id);
+    const measurement = pinnedDocId(id) || isEvalsTabKey(id) || browserIdOf(id) ? undefined : beginSwitch(id);
     if (!draftRoute.id) {
       measurement?.accept();
       selectWorkspaceItem(id, mode);
@@ -190,7 +191,9 @@ function createWorkspaceItemPicker(args: {
     // callback made a successful tap look ignored, then changed everything
     // at once after the motion had finished.
     const pinned = pinnedDocId(id);
+    const browser = browserIdOf(id);
     if (isEvalsTabKey(id)) openEvalsWorkspace();
+    else if (browser) openBrowserWorkspace(browser);
     else if (pinned) {
       if (mobile) openMobileDoc({ kind: "pinned_doc", id: pinned });
       else openStandalonePinnedDoc(pinned, mode);

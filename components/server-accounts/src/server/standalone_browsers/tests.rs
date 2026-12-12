@@ -15,12 +15,18 @@ fn start_pages_satisfy_both_the_machine_and_the_launcher() {
     assert!(!start_url_valid("https://example.com/\"x"));
     assert!(!start_url_valid("https://example.com/a\\b"));
     assert!(!start_url_valid("https://exämple.com/"));
-    assert!(!start_url_valid(&format!("https://example.com/{}", "a".repeat(2048))));
+    assert!(!start_url_valid(&format!(
+        "https://example.com/{}",
+        "a".repeat(2048)
+    )));
 }
 
 #[test]
 fn labels_are_normalized_and_bounded() {
-    assert_eq!(normalize_label("  Docs   browser "), Some("Docs browser".into()));
+    assert_eq!(
+        normalize_label("  Docs   browser "),
+        Some("Docs browser".into())
+    );
     assert_eq!(normalize_label("   "), None);
     assert_eq!(normalize_label(&"x".repeat(81)), None);
     assert_eq!(normalize_label(&"x".repeat(80)), Some("x".repeat(80)));
@@ -42,7 +48,10 @@ fn auth(caller: crate::prompt_origin::RequestCaller) -> AuthenticatedProductRequ
 
 #[test]
 fn only_a_person_drives_a_standalone_browser() {
-    assert_eq!(human(&auth(crate::prompt_origin::RequestCaller::Person)), Ok(()));
+    assert_eq!(
+        human(&auth(crate::prompt_origin::RequestCaller::Person)),
+        Ok(())
+    );
     assert_eq!(
         human(&auth(crate::prompt_origin::RequestCaller::Automation)),
         Err("human_required")
@@ -66,7 +75,10 @@ fn clients_name_instances_by_browser_id_and_never_see_the_key() {
         shown.inbound("owner", "brw-zzzzzz").err(),
         Some("browser_instance_mismatch")
     );
-    assert_ne!(shown.inbound("other", "brw-abc123").unwrap().account_id, key);
+    assert_ne!(
+        shown.inbound("other", "brw-abc123").unwrap().account_id,
+        key
+    );
     let event = StateEvent {
         request_id: None,
         instance: InstanceRef {

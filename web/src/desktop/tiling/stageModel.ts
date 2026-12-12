@@ -6,6 +6,7 @@ import {
 } from "../../pinnedDocs/model";
 import { desktopRootKey } from "../desktopTabWorkingSet";
 import { isEvalsTabKey } from "../../evals/route";
+import { browserIdOf } from "../../standaloneBrowser/route";
 import type { SessionMeta } from "../../protocol";
 import { eligibleSidebarSession, sidebarParentId } from "../../sessions/sessionChildGroups";
 import { managedChildParent } from "../../managedCalls";
@@ -141,7 +142,7 @@ export function pinnedReviewTab(
 }
 
 export function standaloneStageKey(key: string | null | undefined): boolean {
-  return !!pinnedDocId(key) || !!key?.startsWith("draft:") || isEvalsTabKey(key);
+  return !!pinnedDocId(key) || !!key?.startsWith("draft:") || isEvalsTabKey(key) || !!browserIdOf(key);
 }
 
 export function childKeyOf(tab: WorkPaneTab | null): string | null {

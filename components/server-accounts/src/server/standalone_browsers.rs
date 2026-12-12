@@ -8,7 +8,7 @@
 use super::*;
 use crate::machine_protocol::machine_browser::{Command, Viewport};
 use crate::store::standalone_browsers::{self as records, Mutated, NewBrowser, Update};
-use lifecycle::StandaloneInstanceRef;
+use lifecycle::{StandaloneInstanceRef, logged};
 use serde_json::{Value, json};
 
 pub mod lifecycle;
@@ -67,7 +67,9 @@ fn request_hash(value: &Value) -> String {
 }
 
 fn operation_valid(operation: &str) -> bool {
-    !operation.is_empty() && operation.len() <= 128 && operation.chars().all(|c| c.is_ascii_graphic())
+    !operation.is_empty()
+        && operation.len() <= 128
+        && operation.chars().all(|c| c.is_ascii_graphic())
 }
 
 /// A mutation result as the route answers it.
@@ -115,7 +117,7 @@ pub async fn list_value(state: &AppState, owner: &str) -> Result<Value, &'static
     let rows = store
         .standalone_browsers(owner)
         .await
-        .map_err(|_| "unavailable")?;
+        .map_err(logged("unavailable"))?;
     let browsers: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -175,7 +177,10 @@ async fn create(state: &AppState, owner: &str, body: CreateBody) -> Result<Mutat
         "label": body.label, "machine_id": body.machine_id, "start_url": body.start_url,
         "folder_id": body.folder_id, "position": body.position,
     }));
-    let existing = store.standalone_browsers(owner).await.map_err(|_| "unavailable")?;
+    let existing = store
+        .standalone_browsers(owner)
+        .await
+        .map_err(logged("unavailable"))?;
     let label = match body.label.as_deref() {
         Some(label) => normalize_label(label).ok_or("invalid_label")?,
         None => format!("Browser {}", existing.len() + 1),
@@ -185,7 +190,11 @@ async fn create(state: &AppState, owner: &str, body: CreateBody) -> Result<Mutat
     {
         return Err("invalid_start_url");
     }
-    if body.folder_id.as_ref().is_some_and(|folder| folder.is_empty() || folder.len() > 128) {
+    if body
+        .folder_id
+        .as_ref()
+        .is_some_and(|folder| folder.is_empty() || folder.len() > 128)
+    {
         return Err("invalid_argument");
     }
     lifecycle::eligible(state, &body.machine_id)?;
@@ -209,7 +218,7 @@ async fn create(state: &AppState, owner: &str, body: CreateBody) -> Result<Mutat
     store
         .create_standalone_browser(owner, (&body.operation_id, &hash), &new, now)
         .await
-        .map_err(|_| "unavailable")
+        .map_err(logged("unavailable"))
 }
 
 #[derive(Deserialize)]
@@ -263,7 +272,7 @@ pub async fn http_update(
                 now_ms(),
             )
             .await
-            .map_err(|_| "unavailable")
+            .map_err(logged("unavailable"))
     }
     .await;
     respond_mutation(result)
@@ -306,7 +315,7 @@ pub async fn http_delete(
                 now_ms(),
             )
             .await
-            .map_err(|_| "unavailable")
+            .map_err(logged("unavailable"))
     }
     .await;
     let row = match fenced {
@@ -338,7 +347,11 @@ pub async fn http_state(
         let row = lifecycle::owned(&state, owner, &browser_id).await?;
         let mut value = client_row(&records::row_value(&row));
         value["state"] = lifecycle::current_state(&state, owner, &row).await;
-        value["gate"] = json!(if lifecycle::gate_open(&state) { "enabled" } else { "not_enabled" });
+        value["gate"] = json!(if lifecycle::gate_open(&state) {
+            "enabled"
+        } else {
+            "not_enabled"
+        });
         value["machine_available"] = json!(lifecycle::eligible(&state, &row.machine_id).is_ok());
         Ok(value)
     }

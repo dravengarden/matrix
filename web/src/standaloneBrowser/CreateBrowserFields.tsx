@@ -1,0 +1,146 @@
+/** The Create dialog's Browser form (chg-9c8gx3): an optional start page,
+ * the Machine (hidden when only one can run it) and the network notice. The
+ * name is the dialog's shared title field. Creating lands the browser in the
+ * dialog's folder and opens it as a Desktop workspace item. */
+import { MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { useState } from "react";
+import { uiSize } from "../ui";
+import { type StandaloneBrowser, createBrowser, normalizeStartUrl } from "./api";
+import { openBrowserWorkspace } from "./route";
+import {
+  type BrowserListState,
+  browsersCreatable,
+  refreshBrowsers,
+  useStandaloneBrowsers,
+} from "./store";
+
+const LAST_MACHINE_KEY = "cowboy.standaloneBrowser.machine";
+
+function rememberedMachine(): string | null {
+  try {
+    return globalThis.localStorage?.getItem(LAST_MACHINE_KEY) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** A private window keeps no preference. */
+function rememberMachine(machine: string): void {
+  try {
+    globalThis.localStorage?.setItem(LAST_MACHINE_KEY, machine);
+  } catch {
+    return;
+  }
+}
+
+function capableMachines(state: BrowserListState): string[] {
+  return state.status === "ready"
+    ? state.list.capable_machines.map((machine) => machine.machine_id)
+    : [];
+}
+
+/** The Browser tab's state, owned by the dialog: the shared list, the
+ * fields and the create step. */
+export function useCreateBrowser(open: boolean) {
+  const browsers = useStandaloneBrowsers(open);
+  const machines = capableMachines(browsers);
+  const [startPage, setStartPage] = useState("");
+  const [machineChoice, setMachineChoice] = useState<string | null>(null);
+  const remembered = rememberedMachine();
+  const machine =
+    (machineChoice && machines.includes(machineChoice) ? machineChoice : null) ??
+    (remembered && machines.includes(remembered) ? remembered : null) ??
+    machines[0] ??
+    null;
+  const startUrl = startPage.trim() ? normalizeStartUrl(startPage) : undefined;
+  const count = browsers.status === "ready" ? browsers.list.browsers.length : 0;
+  const limit = browsers.status === "ready" ? browsers.list.limit : 0;
+  const ready = machine !== null && startUrl !== null && count < limit;
+  return {
+    /** Whether the Browser tab exists (the Service gate is open). */
+    available: browsersCreatable(browsers),
+    machines,
+    machine,
+    setMachine: setMachineChoice,
+    startPage,
+    setStartPage,
+    startUrlInvalid: startUrl === null,
+    defaultLabel: `Browser ${count + 1}`,
+    blocked:
+      machine === null
+        ? "No Machine can run a browser right now."
+        : count >= limit
+          ? "You have reached the browser limit."
+          : null,
+    ready,
+    reset: () => {
+      setStartPage("");
+      setMachineChoice(null);
+    },
+    create: async (label: string, folder: string | null): Promise<StandaloneBrowser> => {
+      if (!machine || startUrl === null)
+        throw new Error("Choose a Machine and an https:// start page.");
+      const created = await createBrowser({
+        machine_id: machine,
+        ...(label.trim() ? { label: label.trim() } : {}),
+        ...(startUrl ? { start_url: startUrl } : {}),
+        folder_id: folder,
+      });
+      rememberMachine(machine);
+      await refreshBrowsers();
+      openBrowserWorkspace(created.browser_id);
+      return created;
+    },
+  };
+}
+
+export type CreateBrowserState = ReturnType<typeof useCreateBrowser>;
+
+export function CreateBrowserFields({
+  state,
+  disabled,
+  desktop,
+}: {
+  state: CreateBrowserState;
+  disabled: boolean;
+  desktop: boolean;
+}): React.JSX.Element {
+  return (
+    <Stack spacing={desktop ? uiSize(8) : 1.5} data-create-browser-fields>
+      <TextField
+        size={desktop ? "small" : "medium"}
+        label="Start page (optional)"
+        placeholder="https://example.com"
+        value={state.startPage}
+        disabled={disabled}
+        error={state.startUrlInvalid}
+        helperText={
+          state.startUrlInvalid
+            ? "Use an https:// address."
+            : "Opened once, the first time the browser starts."
+        }
+        onChange={(event) => state.setStartPage(event.target.value)}
+        autoComplete="off"
+      />
+      {state.machines.length > 1 ? (
+        <TextField
+          select
+          size={desktop ? "small" : "medium"}
+          label="Machine"
+          value={state.machine ?? ""}
+          disabled={disabled}
+          onChange={(event) => state.setMachine(event.target.value)}
+        >
+          {state.machines.map((machine) => (
+            <MenuItem key={machine} value={machine}>
+              {machine}
+            </MenuItem>
+          ))}
+        </TextField>
+      ) : null}
+      <Typography variant="caption" color="text.secondary" data-create-browser-notice>
+        {state.blocked ?? `Runs on ${state.machine}; pages can reach that Machine's network.`}
+      </Typography>
+    </Stack>
+  );
+}

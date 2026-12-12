@@ -152,6 +152,12 @@ export function namesInstance(state: BrowserStateEvent): boolean {
 }
 
 function validInstance(instance: Record<string, unknown>, state: unknown): boolean {
+  // A standalone browser (chg-9c8gx3) names its instance by `browser_id`;
+  // the viewer stack treats either as the opaque subject id it is shown.
+  if (instance.account_id === undefined && id(instance.browser_id)) {
+    instance.account_id = instance.browser_id;
+    delete instance.browser_id;
+  }
   if (!id(instance.account_id) || !count(instance.incarnation)) return false;
   if (instance.instance_id === "") {
     return (state === "hibernated" || state === "stopping") && instance.incarnation === 0;
@@ -291,11 +297,27 @@ function accountPath(account: string): string {
   return `/api/provider-accounts/${encodeURIComponent(account)}`;
 }
 
+/** Where a browser's routes live: an account's (`/api/provider-accounts/{id}/browser`)
+ * or a standalone browser's (`/api/browsers/{id}`). The viewer stack only
+ * needs the stream path; everything else is the owning surface's API. */
+export interface BrowserEndpoint {
+  readonly streamPath: string;
+}
+
+export function accountBrowserEndpoint(account: string): BrowserEndpoint {
+  return { streamPath: `${accountPath(account)}/browser/stream` };
+}
+
+export function standaloneBrowserEndpoint(browserId: string): BrowserEndpoint {
+  return { streamPath: `/api/browsers/${encodeURIComponent(browserId)}/stream` };
+}
+
 /** The viewer WebSocket for exactly `target`; the Controller refuses it
  * (`browser_instance_changed`) once that Machine runs another instance or
  * incarnation. The device proof must sign this exact URL. */
 export function browserStreamUrl(
-  account: string,
+  /** An account id (its account browser) or any browser's endpoint. */
+  endpoint: string | BrowserEndpoint,
   target: BrowserTarget,
   viewport: BrowserViewport,
   takeover: boolean,
@@ -311,7 +333,8 @@ export function browserStreamUrl(
   });
   if (takeover) params.set("takeover", "true");
   const protocol = origin.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${origin.host}${accountPath(account)}/browser/stream?${params.toString()}`;
+  const { streamPath } = typeof endpoint === "string" ? accountBrowserEndpoint(endpoint) : endpoint;
+  return `${protocol}//${origin.host}${streamPath}?${params.toString()}`;
 }
 
 export class MachineBrowserError extends Error {

@@ -11,6 +11,7 @@ export {
   sessionRowDependencies,
   sessionDragDependencies,
 } from "./sessionListRowFacts";
+import { SidebarBrowserRow } from "../standaloneBrowser/SidebarBrowserRow";
 import { SidebarPinnedDocRow } from "./SidebarPinnedDocRow";
 import { MOVE_CHEVRON_WIDTH, MovePickCurrentCaption } from "./SessionMovePickRows";
 import { uiHoverRow } from "../ui/primitives/hoverStyles";
@@ -642,6 +643,7 @@ export function renderSessionTreeRow(
 ): React.JSX.Element | null {
   const sharedLive = desktopRows?.live;
   if (row.kind === "pinned_doc") return <SidebarPinnedDocRow key={rowKey} row={row} ctx={ctx} />;
+  if (row.kind === "browser") return <SidebarBrowserRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child") return <SessionListChildRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child-overflow") {
     return <SessionListChildOverflowRow key={rowKey} row={row} rowKey={rowKey} ctx={ctx} />;

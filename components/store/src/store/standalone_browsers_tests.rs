@@ -116,21 +116,68 @@ async fn lifecycle(store: &Store) {
     );
     assert_eq!((renamed.label.as_str(), renamed.revision), ("Docs", 2));
     // The start page is claimed exactly once.
-    assert!(store.claim_standalone_start_navigation(OWNER, "brw-aaaaaa", 13).await.unwrap());
-    assert!(!store.claim_standalone_start_navigation(OWNER, "brw-aaaaaa", 14).await.unwrap());
+    assert!(
+        store
+            .claim_standalone_start_navigation(OWNER, "brw-aaaaaa", 13)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .claim_standalone_start_navigation(OWNER, "brw-aaaaaa", 14)
+            .await
+            .unwrap()
+    );
     // One Clear data request at a time, settled only by its own id.
-    assert!(store.begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-1", 0)).await.unwrap().is_ok());
-    assert!(store.begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-1", 0)).await.unwrap().is_ok());
+    assert!(
+        store
+            .begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-1", 0))
+            .await
+            .unwrap()
+            .is_ok()
+    );
+    assert!(
+        store
+            .begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-1", 0))
+            .await
+            .unwrap()
+            .is_ok()
+    );
     assert_eq!(
-        store.begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-2", 0)).await.unwrap().err(),
+        store
+            .begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-2", 0))
+            .await
+            .unwrap()
+            .err(),
         Some("browser_busy")
     );
-    store.settle_standalone_browser_reset(OWNER, "brw-aaaaaa", "sbrs-2", Some(9)).await.unwrap();
-    assert!(store.standalone_browser(OWNER, "brw-aaaaaa").await.unwrap().unwrap().pending_reset_request_id.is_some());
+    store
+        .settle_standalone_browser_reset(OWNER, "brw-aaaaaa", "sbrs-2", Some(9))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .standalone_browser(OWNER, "brw-aaaaaa")
+            .await
+            .unwrap()
+            .unwrap()
+            .pending_reset_request_id
+            .is_some()
+    );
     assert_eq!(store.standalone_browsers_pending().await.unwrap().len(), 1);
-    store.settle_standalone_browser_reset(OWNER, "brw-aaaaaa", "sbrs-1", Some(1)).await.unwrap();
-    let row = store.standalone_browser(OWNER, "brw-aaaaaa").await.unwrap().unwrap();
-    assert_eq!((row.pending_reset_request_id, row.profile_revision), (None, 1));
+    store
+        .settle_standalone_browser_reset(OWNER, "brw-aaaaaa", "sbrs-1", Some(1))
+        .await
+        .unwrap();
+    let row = store
+        .standalone_browser(OWNER, "brw-aaaaaa")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (row.pending_reset_request_id, row.profile_revision),
+        (None, 1)
+    );
     // The deletion fence: derived revoke id, refuses updates, kept until the
     // matching revocation is confirmed.
     let deleting = done(
@@ -150,17 +197,42 @@ async fn lifecycle(store: &Store) {
         Mutated::Refused("browser_deleting")
     );
     assert_eq!(
-        store.begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-3", 1)).await.unwrap().err(),
+        store
+            .begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-3", 1))
+            .await
+            .unwrap()
+            .err(),
         Some("browser_deleting")
     );
-    assert!(!store.claim_standalone_start_navigation(OWNER, "brw-aaaaaa", 22).await.unwrap());
+    assert!(
+        !store
+            .claim_standalone_start_navigation(OWNER, "brw-aaaaaa", 22)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         store.standalone_browsers_on_machine("ovh").await.unwrap(),
         vec![(OWNER.to_owned(), "brw-aaaaaa".to_owned())]
     );
-    assert!(!store.finish_standalone_browser_delete(OWNER, "brw-aaaaaa", "sbrv-other").await.unwrap());
-    assert!(store.finish_standalone_browser_delete(OWNER, "brw-aaaaaa", &revoke).await.unwrap());
-    assert!(store.standalone_browser(OWNER, "brw-aaaaaa").await.unwrap().is_none());
+    assert!(
+        !store
+            .finish_standalone_browser_delete(OWNER, "brw-aaaaaa", "sbrv-other")
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .finish_standalone_browser_delete(OWNER, "brw-aaaaaa", &revoke)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .standalone_browser(OWNER, "brw-aaaaaa")
+            .await
+            .unwrap()
+            .is_none()
+    );
     // The per-owner limit.
     for index in 0..MAX_BROWSERS {
         let id = format!("brw-{index:06}");

@@ -706,26 +706,11 @@ pub async fn refresh_placements(state: Arc<AppState>, connection: ConnectionToke
     }
     let mut backoff = PLACEMENT_RETRY_INITIAL;
     let placements = loop {
-        // Standalone browsers (chg-9c8gx3) are placed only in their own
-        // table; their keys join the inventory so session selection and
-        // reclaim treat a running one exactly like an account browser.
-        let standalone = store
-            .standalone_browsers_on_machine(&machine_id)
-            .await
-            .map(|rows| {
-                rows.into_iter()
-                    .map(|(owner, browser_id)| {
-                        let key = crate::store::standalone_browsers::browser_key(&owner, &browser_id);
-                        (owner, key)
-                    })
-                    .collect::<Vec<_>>()
-            });
-        match (store.browser_placements_on_machine(&machine_id).await, standalone) {
-            (Ok(mut placements), Ok(standalone)) => {
-                placements.extend(standalone);
-                break placements;
-            }
-            (Err(error), _) | (_, Err(error)) => {
+        // Standalone browsers (chg-9c8gx3) join the inventory under their
+        // own keys, so reclaim treats a running one like an account browser.
+        match store.browser_inventory_on_machine(&machine_id).await {
+            Ok(placements) => break placements,
+            Err(error) => {
                 tracing::warn!(%error, machine = %machine_id, "browser placements not refreshed; retrying");
                 tokio::time::sleep(backoff).await;
                 if !state.machine_control.is_current(&connection) {
@@ -1224,7 +1209,12 @@ async fn send_hibernate(
 
 /// Why the Controller asked a Machine to hibernate a browser; the Machine
 /// logs the same request id with the stop it carried out.
-pub(crate) fn hibernate_sent(machine_id: &str, instance: &InstanceRef, request: &str, cause: &'static str) {
+pub(crate) fn hibernate_sent(
+    machine_id: &str,
+    instance: &InstanceRef,
+    request: &str,
+    cause: &'static str,
+) {
     tracing::info!(event_name = signal_codes::SignalCode::BrowserHibernateRequested.as_str(), machine = %machine_id,
         browser_account = %instance.account_id.as_str(), browser_instance = %instance.instance_id,
         browser_request = %request, browser_cause = %cause, "browser hibernate requested");

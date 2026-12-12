@@ -1321,7 +1321,11 @@ mod tests {
                 < 1500
         );
         // +64: the standalone browsers namespace (chg-9c8gx3).
-        assert!(SDK.len() < 14 * 1024 + 64, "read SDK: {} UTF-8 bytes", SDK.len());
+        assert!(
+            SDK.len() < 14 * 1024 + 64,
+            "read SDK: {} UTF-8 bytes",
+            SDK.len()
+        );
         assert!(serde_json::to_vec(&help("read").unwrap()).unwrap().len() < MAX_RESULT_BYTES);
         // Review discovery is the most frequent action help; account and
         // preference declarations are separate topics.

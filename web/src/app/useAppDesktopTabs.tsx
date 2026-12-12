@@ -10,7 +10,7 @@ import {
 } from "../pinnedDocs/model";
 import type { SessionPinnedDoc } from "../api/pinnedDocsApi";
 import { desktopActiveWorkRoots } from "../desktop/desktopTabWorkingSet";
-import { DescriptionOutlined, InsightsOutlined } from "@mui/icons-material";
+import { DescriptionOutlined, InsightsOutlined, PublicOutlined } from "@mui/icons-material";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { DesktopTabItem } from "../desktop/DesktopTabStrip";
 import { desktopRecentItems, recordDesktopVisit, useDesktopVisits } from "../desktop/sessionVisits";
@@ -35,6 +35,8 @@ import { buildSessionTree, desktopSessionParents, displayedSessionOrder } from "
 import { useAppRailFolderSlice } from "./useAppChromeStore";
 import { liveDrafts } from "../trashModel";
 import { EVALS_TAB_KEY, isEvalsTabKey, openEvalsWorkspace, takeEvalsOpenRequest, useEvalsRoute } from "../evals/route";
+import { browserIdOf, browserKey } from "../standaloneBrowser/route";
+import { useStandaloneBrowserTabs } from "../standaloneBrowser/tabs";
 
 function buildDesktopTabItems(
   surface: "desktop" | "touch",
@@ -45,12 +47,17 @@ function buildDesktopTabItems(
   currentKey: string | null,
   activeWorkKeys: ReadonlySet<string>,
   exists: (key: string) => boolean,
+  browserTitles: ReadonlyMap<string, string> = new Map(),
 ): DesktopTabItem[] {
   if (surface !== "desktop") return [];
   return tabs.flatMap((tab): DesktopTabItem[] => {
     // The Evals workspace is a singleton tab that is never pruned as deleted.
     if (isEvalsTabKey(tab.key))
       return [{ ...tab, kind: "evals", title: "Evals", leading: <InsightsOutlined data-desktop-tab-icon /> }];
+    if (browserIdOf(tab.key))
+      return exists(tab.key) || tab.key === currentKey
+        ? [{ ...tab, kind: "browser", title: browserTitles.get(tab.key) ?? "Browser", leading: <PublicOutlined data-desktop-tab-icon /> }]
+        : [];
     const docId = pinnedDocId(tab.key);
     if (docId) {
       const doc = docs.get(docId);
@@ -179,6 +186,8 @@ export function useAppDesktopTabsAndVisits(args: {
   const docRoute = usePinnedDocRoute();
   const standaloneDoc = surface === "desktop" ? docRoute : null;
   const evalsActive = useEvalsRoute() && surface === "desktop";
+  const browserTabs = useStandaloneBrowserTabs(surface);
+  const browserActive = browserTabs.active;
   useEffect(() => {
     // A `?evals=` link read at boot opens the workspace tab on Desktop.
     if (surface === "desktop" && takeEvalsOpenRequest()) openEvalsWorkspace();
@@ -187,12 +196,12 @@ export function useAppDesktopTabsAndVisits(args: {
     ? desktopSessionParents(sessionsForView, railFolders) : new Map<string, string>(),
     [surface, sessionsForView, railFolders]);
   const activeWorkKeys = useMemo(() => surface === "desktop" ? desktopActiveWorkRoots(sessionsForView, parents) : new Set<string>(), [surface, sessionsForView, parents]);
-  const selected = draftRoute.active || standaloneDoc || evalsActive
+  const selected = draftRoute.active || standaloneDoc || evalsActive || browserActive
     ? null
     : resolveActiveSession(sessions, activeId, pendingCreatedSession, trashedSessions);
   // Desktop jump list (`␣⇥` previous, `␣O` Recent): every opened Session or
   // Draft, newest first, kept per device.
-  const workspaceItemKey = evalsActive ? EVALS_TAB_KEY : standaloneDoc ? pinnedDocKey(standaloneDoc) : draftRoute.id
+  const workspaceItemKey = evalsActive ? EVALS_TAB_KEY : browserActive ? browserKey(browserActive) : standaloneDoc ? pinnedDocKey(standaloneDoc) : draftRoute.id
     ? `draft:${draftRoute.id}`
     : selected ? desktopRootKey(selected.id, parents) : null;
   const routeChildId = selected && workspaceItemKey !== selected.id ? selected.id : null;
@@ -232,6 +241,8 @@ export function useAppDesktopTabsAndVisits(args: {
   const workspaceItemExists = useCallback(
     (key: string): boolean => {
       if (isEvalsTabKey(key)) return true;
+      const browser = browserTabs.exists(key);
+      if (browser !== undefined) return browser;
       const id = pinnedDocId(key);
       if (id) return workspacePinnedDocAvailable(workspacePins, id, railTrashFolders);
       return key.startsWith("draft:")
@@ -243,8 +254,9 @@ export function useAppDesktopTabsAndVisits(args: {
           )
         : !parents.has(key) && sessionsForView.some((session) => session.id === key);
     },
-    [draftLibrary.entries, sessionsForView, parents, workspacePins, railTrashFolders],
+    [draftLibrary.entries, sessionsForView, parents, workspacePins, railTrashFolders, browserTabs],
   );
+  const browserTitles = browserTabs.titles;
   useEffect(() => {
     // Only a complete, current picture may drop a tab as deleted.
     if (surface !== "desktop" || !sessionsLoaded || !draftLibrary.loaded || draftLibrary.error)
@@ -263,8 +275,8 @@ export function useAppDesktopTabsAndVisits(args: {
   ]);
   const desktopTabItems = useMemo(
     (): DesktopTabItem[] =>
-      buildDesktopTabItems(surface, normalizeDesktopTabs(desktopTabState, parents).tabs, draftLibrary.entries, sessionsForView, workspacePins, workspaceItemKey, activeWorkKeys, workspaceItemExists),
-    [desktopTabState, draftLibrary.entries, sessionsForView, surface, parents, workspacePins, workspaceItemKey, activeWorkKeys, workspaceItemExists],
+      buildDesktopTabItems(surface, normalizeDesktopTabs(desktopTabState, parents).tabs, draftLibrary.entries, sessionsForView, workspacePins, workspaceItemKey, activeWorkKeys, workspaceItemExists, browserTitles),
+    [desktopTabState, draftLibrary.entries, sessionsForView, surface, parents, workspacePins, workspaceItemKey, activeWorkKeys, workspaceItemExists, browserTitles],
   );
   const desktopVisitKeys = useMemo(() => desktopVisits.filter((visit) => !parents.has(visit.key)).map((visit) => visit.key), [desktopVisits, parents]);
   // The boot overlay is showing a picture of the last screen; hand over as

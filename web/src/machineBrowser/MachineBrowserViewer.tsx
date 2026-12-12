@@ -8,13 +8,15 @@
  * what happens when the session ends. */
 import { Box, Typography } from "@mui/material";
 import { useEffect, useRef } from "react";
-import type { BrowserTarget } from "./api";
+import type { BrowserEndpoint, BrowserTarget } from "./api";
 import type { ViewerControls } from "./browserChrome";
 import { useTouchKeyboard } from "./touchKeyboardBridge";
 import { type ViewerCallbacks, useViewerSession } from "./useViewerSession";
 
 export interface MachineBrowserViewerProps extends ViewerCallbacks {
   account: string;
+  /** The stream route; the account's browser when absent. */
+  endpoint?: BrowserEndpoint | undefined;
   /** The Machine and instance this viewer attaches to. */
   target: BrowserTarget;
   takeover: boolean;
@@ -59,6 +61,7 @@ export default function MachineBrowserViewer(props: MachineBrowserViewerProps): 
     containerRef,
     screenRef,
     account,
+    endpoint: props.endpoint,
     target,
     touch,
     takeover,

@@ -2470,5 +2470,20 @@
   },
   "src/worker/remote_sink.rs": {
     "call:finish_turn": 1
+  },
+  "components/server-accounts/src/server/standalone_browsers.rs": {
+    "call:begin_standalone_browser_delete": 1,
+    "call:create_standalone_browser": 1,
+    "call:update_standalone_browser": 1
+  },
+  "components/server-accounts/src/server/standalone_browsers/lifecycle.rs": {
+    "call:begin_standalone_browser_reset": 1,
+    "call:claim_standalone_start_navigation": 1,
+    "call:finish_standalone_browser_delete": 1,
+    "call:record_standalone_profile_revision": 1,
+    "call:settle_standalone_browser_reset": 1
+  },
+  "components/store/src/store/standalone_browsers.rs": {
+    "call:mutate_row": 2
   }
 }

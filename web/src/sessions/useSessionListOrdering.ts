@@ -77,6 +77,8 @@ export function useSessionListOrdering({
       return row?.kind === "draft" || row?.kind === "session" || row?.kind === "pinned_doc" ? [workspaceOrderKey(row)] : [];
     });
     reorderWorkspaceItems(workspaceOrder);
+    // Standalone browser rows (chg-9c8gx3) have no drag handle in v1.
+    if (moved.kind === "browser") return;
     if (moved.kind === "pinned_doc") {
       if ((target ?? "") !== moved.doc.sidebar_folder_id)
         void updatePinnedDoc(moved.doc.id, { promoted_to_sidebar: true, sidebar_folder_id: target ?? "" })

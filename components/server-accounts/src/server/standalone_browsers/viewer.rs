@@ -72,7 +72,11 @@ async fn admitted(
 }
 
 fn refuse(code: &'static str) -> Response {
-    (super::error_status(code), Json(json!({"error":{"code":code}}))).into_response()
+    (
+        super::error_status(code),
+        Json(json!({"error":{"code":code}})),
+    )
+        .into_response()
 }
 
 pub async fn upgrade(

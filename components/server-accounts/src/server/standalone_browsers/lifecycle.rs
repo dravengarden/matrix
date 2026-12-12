@@ -18,6 +18,14 @@ use serde_json::{Value, json};
 /// How often pending deletions and Clear data requests are retried.
 const RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Map a failure to a route code, keeping its cause in the log.
+pub fn logged<E: std::fmt::Display>(code: &'static str) -> impl FnOnce(E) -> &'static str {
+    move |error| {
+        tracing::warn!(%error, code, "standalone browser request failed");
+        code
+    }
+}
+
 pub fn gate_open(state: &AppState) -> bool {
     state
         .service_config
@@ -51,7 +59,7 @@ pub async fn owned(
     store
         .standalone_browser(owner, browser_id)
         .await
-        .map_err(|_| "unavailable")?
+        .map_err(logged("unavailable"))?
         .ok_or("browser_not_found")
 }
 
@@ -81,8 +89,14 @@ pub fn eligible_on(state: &AppState, connection: &ConnectionToken) -> bool {
 
 /// The current connection of an eligible Machine.
 pub fn eligible(state: &AppState, machine_id: &str) -> Result<ConnectionToken, &'static str> {
-    let connection = machine_browser::connection_for(state, machine_id)
-        .map_err(|_| "browser_machine_unavailable")?;
+    let connection = machine_browser::connection_for(state, machine_id).map_err(|refused| {
+        tracing::debug!(
+            refused,
+            machine_id,
+            "standalone browser Machine not connected"
+        );
+        "browser_machine_unavailable"
+    })?;
     if eligible_on(state, &connection) {
         Ok(connection)
     } else {
@@ -111,16 +125,18 @@ pub async fn key_conflict(
     let registry = store
         .provider_accounts(owner)
         .await
-        .map_err(|_| "unavailable")?;
+        .map_err(logged("unavailable"))?;
     let shares = store
         .browser_shares(owner)
         .await
-        .map_err(|_| "unavailable")?;
+        .map_err(logged("unavailable"))?;
     let conflict = registry.accounts.iter().any(|account| &account.id == key)
         || shares.shares.iter().any(|share| &share.browser_key == key)
         || crate::store::provider_accounts::legacy_cards::CARDS
             .iter()
-            .any(|card| &crate::store::provider_accounts::legacy_cards::browser_key(owner, card) == key);
+            .any(|card| {
+                &crate::store::provider_accounts::legacy_cards::browser_key(owner, card) == key
+            });
     if conflict {
         Err("browser_key_conflict")
     } else {
@@ -133,9 +149,9 @@ pub async fn key_conflict(
 /// non-empty host.
 pub fn start_url_valid(url: &str) -> bool {
     crate::machine_protocol::machine_browser::validate_url(url).is_ok()
-        && url
-            .bytes()
-            .all(|byte| (0x21..0x7f).contains(&byte) && byte != b'"' && byte != b'\'' && byte != b'\\')
+        && url.bytes().all(|byte| {
+            (0x21..0x7f).contains(&byte) && byte != b'"' && byte != b'\'' && byte != b'\\'
+        })
         && url["https://".len()..]
             .split(['/', '?', '#'])
             .next()
@@ -189,7 +205,7 @@ pub async fn open(
     browser_id: &str,
     viewport: Viewport,
 ) -> Result<Value, &'static str> {
-    viewport.validate().map_err(|_| "invalid_viewport")?;
+    viewport.validate().map_err(logged("invalid_viewport"))?;
     let key = key_of(owner, browser_id);
     let _lifecycle = state
         .browsers
@@ -394,7 +410,9 @@ pub fn cached_state(state: &AppState, owner: &str, row: &StandaloneBrowser) -> V
         .browsers
         .state_on(&row.machine_id, key.as_str())
         .filter(|observed| state.machine_control.is_current(&observed.connection))
-        .map_or(Value::Null, |observed| present(&row.browser_id, &observed.event))
+        .map_or(Value::Null, |observed| {
+            present(&row.browser_id, &observed.event)
+        })
 }
 
 /// Clear data: persist the request, then settle it with the Machine. A
@@ -421,15 +439,21 @@ pub async fn reset(
         let store = state.store.as_ref().ok_or("unavailable")?;
         let request = format!(
             "sbrs-{}",
-            &random_machine_token().map_err(|_| "unavailable")?[..16]
+            &random_machine_token().map_err(logged("unavailable"))?[..16]
         );
         store
-            .begin_standalone_browser_reset(owner, browser_id, (&request, expected_profile_revision))
+            .begin_standalone_browser_reset(
+                owner,
+                browser_id,
+                (&request, expected_profile_revision),
+            )
             .await
-            .map_err(|_| "unavailable")??
+            .map_err(logged("unavailable"))??
     };
     match settle_reset(state, owner, &row).await? {
-        ResetOutcome::Cleared(revision) => Ok(json!({"cleared": true, "profile_revision": revision})),
+        ResetOutcome::Cleared(revision) => {
+            Ok(json!({"cleared": true, "profile_revision": revision}))
+        }
         ResetOutcome::Superseded(revision) => Err(if revision.is_some() {
             "browser_profile_changed"
         } else {
@@ -458,7 +482,7 @@ async fn settle_reset(
     };
     let key = key_of(owner, &row.browser_id);
     let connection = machine_browser::connection_for(state, &row.machine_id)
-        .map_err(|_| "browser_reset_pending")?;
+        .map_err(logged("browser_reset_pending"))?;
     let event = state
         .machine_control
         .browser_command(
@@ -487,7 +511,7 @@ async fn settle_reset(
     store
         .settle_standalone_browser_reset(owner, &row.browser_id, &request, event.profile_revision)
         .await
-        .map_err(|_| "unavailable")?;
+        .map_err(logged("unavailable"))?;
     Ok(outcome)
 }
 
@@ -521,7 +545,7 @@ pub async fn drive_delete(
         settle_reset(state, owner, &row).await?;
     }
     let connection = machine_browser::connection_for(state, &row.machine_id)
-        .map_err(|_| "browser_delete_pending")?;
+        .map_err(logged("browser_delete_pending"))?;
     let event = state
         .machine_control
         .browser_command(
@@ -550,7 +574,7 @@ pub async fn drive_delete(
     store
         .finish_standalone_browser_delete(owner, browser_id, &operation_id)
         .await
-        .map_err(|_| "unavailable")
+        .map_err(logged("unavailable"))
 }
 
 /// Resume every pending deletion and Clear data request: at start and then

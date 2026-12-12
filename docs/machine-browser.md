@@ -2122,6 +2122,24 @@ shared: every card keeps its own browser exactly as above.
   Service announces `provider_accounts` to every open client, and the
   panel's own client re-reads its inventory and settings at once.
 
+## Standalone browsers
+
+Owner-created general-purpose browsers (chg-9c8gx3, `specs/domains/standalone-browsers.md`
+once closed) run on this same runtime without being account browsers. Each one
+is a `standalone_browsers` row (`brw-` id, label, fixed Machine, optional https
+start page, Sessions-tree folder) and reaches the Machine under its own key,
+`sha256("cowboy-standalone-browser-v1\0" ‖ owner ‖ "\0" ‖ browser_id)` as a
+version 8 UUID, exactly as shares do: the Machine, protocol 45, the Plugin and
+the host policy are unchanged. Standalone keys never enter `browser_placements`,
+revocation plans or shares, and the account routes refuse them; the
+`/api/browsers` routes refuse account, share and other owners' ids. Every
+mutation and the viewer need a human caller. They are gated by the Service
+setting `browsers.standalone` (default off), independent of
+`accounts.machine_browser`, and share `browser.max_instances` and memory
+reclaim with account browsers. Their network is the account browsers': the
+Machine's egress, outbound TCP only, no listeners, no UDP, and no network
+namespace, so a page can reach the Machine's loopback and private networks.
+
 ## Security and privacy
 
 - While the owner is attached, Matrix forwards their keystrokes, pointer
