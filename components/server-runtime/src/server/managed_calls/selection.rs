@@ -977,15 +977,16 @@ mod tests {
         let mut preference = ReviewPreferences::default();
         let routine = candidates(&claude, "claude-code", &preference, false);
         let all = reviewers(&claude, "claude-code", &preference);
-        // Opus is the automatic Claude reviewer; Fable needs a high-risk call.
-        assert_eq!(ids(routine.clone()), ["opus-high", "opus-default"]);
-        assert_eq!(review_preset(&routine, &all, None).unwrap(), "opus-high");
+        // Opus at default effort is the automatic Claude reviewer; Fable
+        // needs a high-risk call.
+        assert_eq!(ids(routine.clone()), ["opus-default", "opus-high"]);
+        assert_eq!(review_preset(&routine, &all, None).unwrap(), "opus-default");
         assert_eq!(
             review_preset(&routine, &all, Some("fable-max")),
             Err("preset_outside_tier")
         );
         let high = candidates(&claude, "claude-code", &preference, true);
-        assert_eq!(ids(high.clone())[0], "opus-high");
+        assert_eq!(ids(high.clone())[0], "opus-default");
         assert_eq!(
             review_preset(&high, &all, Some("fable-max")).unwrap(),
             "fable-max"
@@ -994,7 +995,7 @@ mod tests {
             review_preset(&high, &all, Some("sonnet-high")),
             Err("review_model_not_allowed")
         );
-        // With opus-max present, routine stays on opus-high and refuses
+        // With opus-max present, routine stays on opus-default and refuses
         // opus-max.
         let claude_with_max = json!([
             {"id":"fable-max","values":{"model":"claude-fable-5-2[1m]","effort":"max"}},
@@ -1004,18 +1005,19 @@ mod tests {
         ]);
         let routine_with_max = candidates(&claude_with_max, "claude-code", &preference, false);
         let all_with_max = reviewers(&claude_with_max, "claude-code", &preference);
-        assert_eq!(ids(routine_with_max.clone()), ["opus-high", "opus-default"]);
+        assert_eq!(ids(routine_with_max.clone()), ["opus-default", "opus-high"]);
         assert_eq!(
             review_preset(&routine_with_max, &all_with_max, Some("opus-max")),
             Err("preset_outside_tier")
         );
-        // High risk routes automatically to opus-high; opus-max stays
-        // nameable explicitly but is automatic only for the critical class.
+        // High risk also routes automatically to opus-default; opus-high is
+        // automatic only for the critical class and opus-max never is, but
+        // both stay nameable explicitly.
         let high_with_max = candidates(&claude_with_max, "claude-code", &preference, true);
-        assert_eq!(ids(high_with_max.clone())[0], "opus-high");
+        assert_eq!(ids(high_with_max.clone())[0], "opus-default");
         assert_eq!(
             review_preset(&high_with_max, &all_with_max, None).unwrap(),
-            "opus-high"
+            "opus-default"
         );
         assert_eq!(
             review_preset(&high_with_max, &all_with_max, Some("opus-max")).unwrap(),
