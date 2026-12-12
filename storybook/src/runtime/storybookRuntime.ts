@@ -350,7 +350,23 @@ async function handleStorybookApi(
       gate: "enabled",
       limit: 4,
       capable_machines: [{ machine_id: "ovh" }, { machine_id: "hawk" }],
-      browsers: [],
+      browsers: mockCowboyServer.getScenario() === "workspace" ? [{
+        browser_id: "brw-abc123", label: "Research", machine_id: "ovh",
+        folder_id: "fld-cowboy", position: 1, revision: 1, profile_revision: 0,
+        start_url: null, start_navigated: false, deleting: false, pending_reset: false,
+        created_ms: 1, state: null,
+      }] : [],
+    });
+  }
+
+  if (pathname === "/api/browsers/brw-abc123/open" && method === "POST") {
+    return jsonResponse({
+      machine_id: "ovh",
+      state: {
+        instance: { browser_id: "brw-abc123", instance_id: "b-1", incarnation: 1 },
+        state: "detached",
+        observed_at_ms: 1,
+      },
     });
   }
 

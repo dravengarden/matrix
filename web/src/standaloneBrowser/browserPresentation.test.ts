@@ -6,6 +6,9 @@ import { controlsFor, type ViewerControls } from "../machineBrowser/browserChrom
 import { INITIAL_BROWSER_MODEL } from "../machineBrowser/browserModel";
 import { clipboardMenuItems } from "../machineBrowser/useBrowserChrome";
 import { CreateBrowserFields, type CreateBrowserState } from "./CreateBrowserFields";
+import type { SessionListRowsContext } from "../sessions/SessionListRows";
+import { buildSessionListRowStyles } from "../sessions/sessionListRowStyles";
+import { SidebarBrowserRow } from "./SidebarBrowserRow";
 import { StandaloneBrowserTouch } from "./StandaloneBrowserTouch";
 
 const noop = () => {};
@@ -120,4 +123,36 @@ test("standalone touch tools bind only the browser stream and show no account co
   for (const item of items) item.onSelect();
   assertEquals(events, ["paste", "copy"]);
   assertEquals(clipboardMenuItems(0, false, noop, noop)[0]?.disabled, true);
+});
+
+test("mobile_browser_rows_offer_open_only", () => {
+  for (const desktop of [false, true]) {
+    const ctx = {
+      desktop,
+      styles: buildSessionListRowStyles(desktop, false),
+      sortable: { registerItem: () => noop, itemStyle: () => ({}) },
+    } as unknown as SessionListRowsContext;
+    const html = renderToStaticMarkup(
+      createElement(SidebarBrowserRow, {
+        ctx,
+        row: {
+          kind: "browser",
+          depth: 1,
+          folder: "f",
+          browser: {
+            browser_id: id,
+            label: "Research",
+            machine_id: "ovh",
+            folder_id: "f",
+            running: true,
+            deleting: false,
+          },
+        },
+      }),
+    );
+    assert(html.includes('data-workspace-kind="browser"'));
+    assert(html.includes("Research"));
+    assert(html.includes("Running · ovh"));
+    assertEquals(html.includes('aria-label="Actions for Research"'), desktop);
+  }
 });

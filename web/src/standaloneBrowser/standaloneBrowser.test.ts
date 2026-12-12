@@ -75,3 +75,33 @@ test("browser_rows_join_the_sessions_tree_in_their_folder", () => {
   // A folder that no longer exists files the browser at the top level.
   assertEquals(tree.folderOf.get("browser:brw-abc123"), null);
 });
+
+test("mobile_browser_rows_follow_folder_expansion_and_keep_the_standalone_key", () => {
+  const folder = { id: "f", name: "Work", parent: null, position: 0, project: null };
+  const browser = {
+    browser_id: "brw-abc123",
+    label: "Research",
+    machine_id: "ovh",
+    folder_id: folder.id,
+    deleting: false,
+    running: true,
+  };
+  const rows = (collapsed: string[]) =>
+    buildSessionTree(
+      [],
+      { folders: [folder], placement: {} },
+      new Set(collapsed),
+      [],
+      [],
+      undefined,
+      [],
+      [browser],
+    ).rows;
+  assertEquals(rows(["f"]).map(sessionTreeRowKey), ["folder:f"]);
+  const expanded = rows([]);
+  assertEquals(expanded.map(sessionTreeRowKey), ["folder:f", "browser:brw-abc123"]);
+  assertEquals(expanded[1]?.depth, 1);
+  const row = expanded[1];
+  assert(row?.kind === "browser");
+  assertEquals(browserIdOf(sessionTreeRowKey(row)), browser.browser_id);
+});

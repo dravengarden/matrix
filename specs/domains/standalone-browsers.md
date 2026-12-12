@@ -102,9 +102,16 @@ Browser form has Name, optional Start page, Machine (hidden when only one is
 capable) and a network notice. Create adds a Sessions-tree row next to the
 current item, using the same location rule as Session and Folder, and opens
 the browser as a focused Desktop workspace tab (`browser:<id>`, rendered in
-the main pane) that names the browser and Machine, never an account. Mobile
-shows no Browser tab and no browser rows in v1.
+the main pane) that names the browser and Machine, never an account.
+
+Mobile Create keeps its existing tabs. Mobile Sessions lists the owner's
+existing standalone browsers in their folders. Tapping a browser row closes
+the drawer and opens that browser over the current session. Closing the
+viewer detaches and returns to the session. The row opens only the standalone
+browser route. The viewer names the browser and Machine and offers the
+touch keyboard, navigation, paste, address paste and remote clipboard.
 
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::start_pages_are_https_pages_the_machine_and_the_launcher_accept
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
-- Verified-by: manual:the rendered Desktop flow (Create tab 3, Sessions row, workspace tab viewer) awaits an owner check; the 2026-12-12 OVH acceptance drove the same routes through a human device credential
+- Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::CreateBrowser
+- Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::MobileTile

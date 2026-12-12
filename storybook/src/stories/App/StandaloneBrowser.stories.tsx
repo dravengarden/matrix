@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from "react";
-import { Box, Button, Typography } from "@mui/material";
+import React from "react";
+import { Box } from "@mui/material";
 import { CreateDialog } from "@cowboy/web/sessions/CreateSessionDialog";
 import { StandaloneBrowserTouch } from "@cowboy/web/standaloneBrowser/StandaloneBrowserTouch";
-import type { MachineBrowserViewerProps } from "@cowboy/web/machineBrowser/MachineBrowserViewer";
+import LocalDisplay from "../../runtime/LocalBrowserDisplay";
 import { SurfaceScope } from "@cowboy/web/surface/SurfaceProfile";
 import preview from "../../../.storybook/preview";
 
@@ -27,38 +27,6 @@ const viewer = {
     instance: { account_id: id, instance_id: "b-1", incarnation: 1 },
   },
 };
-
-// Only the remote framebuffer is simulated. Commands stay inside this story.
-function LocalDisplay({
-  account,
-  target,
-  onControls,
-  onKeyboard,
-  onRemoteClipboard,
-}: MachineBrowserViewerProps) {
-  const [action, setAction] = useState("Example page");
-  useEffect(() => {
-    let keyboard = false;
-    onControls({
-      account,
-      target,
-      attachmentId: "demo",
-      chord: setAction,
-      paste: (text) => setAction(`Pasted: ${text}`),
-      openAddress: setAction,
-      toggleKeyboard: () => onKeyboard((keyboard = !keyboard)),
-    });
-    return () => onControls(undefined);
-  }, [account, target, onControls, onKeyboard]);
-  return (
-    <Box sx={{ flex: 1, p: 3, bgcolor: "background.default", overflowWrap: "anywhere" }}>
-      <Typography variant="h6">{action}</Typography>
-      <Button onClick={() => onRemoteClipboard("https://example.com/")}>
-        Copy link in remote browser
-      </Button>
-    </Box>
-  );
-}
 
 export const MobileTile = meta.story({
   parameters: {
