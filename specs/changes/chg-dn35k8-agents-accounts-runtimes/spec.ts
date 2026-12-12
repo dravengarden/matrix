@@ -15,4 +15,11 @@ export default defineSpecChange({
     at: "2026-12-12T12:07:59.156Z",
     by: "draven <dravengarden@gmail.com>",
   },
+  amendments: [
+    {
+      reason: "Owner request: make the Anthropic (Claude) identity pin an explicit cross-cutting invariant every phase must prove",
+      at: "2026-12-12T13:39:47.820Z",
+      priorDigest: "sha256:304a907f6f9c09d0693a0596de54c1f17814d9fc38e07cf3d5528a5b51752bb4",
+    },
+  ],
 });
