@@ -33,6 +33,7 @@ import {
   providerPresentationEntry,
   serviceAuthenticationProviderEntries,
   subscribeProviderCatalog,
+  withoutInvalidProviderEntries,
 } from "./providerCatalogRegistry.ts";
 
 test("native identity recipes require the new SDK and bounded native output paths", () => {
@@ -807,6 +808,74 @@ test("Provider Catalog distinguishes typed unbound packages from installable rel
   assertThrows(() => validateProviderCatalog(leaked), Error, "exposed a private Provider contract");
   catalog.providers[0]!.release_state = "ready";
   assertThrows(() => validateProviderCatalog(catalog), Error, "not content addressed");
+});
+
+function readyCatalogEntry(ui: ProviderUiManifest, digit: string) {
+  return {
+    provider_id: ui.id,
+    provider_version: ui.version,
+    package_digest: `sha256:${digit.repeat(64)}`,
+    artifact_digest: `sha256:${digit.repeat(64)}`,
+    authentication_scope: "none-v1",
+    release_state: "ready",
+    publisher: ui.publisher,
+    contract_fingerprint: `sha256:${digit.repeat(64)}`,
+    supported_platforms: [{ os: "linux", architecture: "x86_64" }],
+    manifest: ui,
+  };
+}
+
+test("Provider Catalog skips one unrenderable release instead of rejecting every Provider", () => {
+  const fixture = uiManifest();
+  // A release whose only sign-in method is native-only reaches the Catalog
+  // with an empty public method list (matrix-pi-gemini 0.1.1).
+  const broken = structuredClone(fixture);
+  broken.version = "0.0.1";
+  broken.authentication = { ...broken.authentication, required: true, methods: [] };
+  const payload = {
+    providers: [readyCatalogEntry(fixture, "4"), readyCatalogEntry(broken, "5")],
+    authentications: [],
+    authentication_executors: [],
+  };
+  assertThrows(() => validateProviderCatalog(payload), Error, "no UI authentication method");
+  const warn = console.warn;
+  const warnings: unknown[] = [];
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  try {
+    const catalog = validateProviderCatalog(withoutInvalidProviderEntries(payload));
+    assertEquals(
+      catalog.providers.map((provider) => provider.provider_version),
+      [fixture.version],
+    );
+    assertEquals(warnings.length, 1);
+  } finally {
+    console.warn = warn;
+  }
+});
+
+test("every authenticated Provider package keeps a public sign-in method", async () => {
+  const { readdir, readFile } = await import("node:fs/promises");
+  const root = new URL("../../plugins/", import.meta.url);
+  for (const dir of await readdir(root, { withFileTypes: true })) {
+    if (!dir.isDirectory()) continue;
+    let raw: string;
+    try {
+      raw = await readFile(new URL(`${dir.name}/provider.json`, root), "utf8");
+    } catch {
+      continue;
+    }
+    const authentication = (JSON.parse(raw) as {
+      authentication?: { required?: boolean; methods?: Array<{ native_identity?: unknown }> };
+    }).authentication;
+    if (!authentication?.required) continue;
+    // The Catalog strips native-identity methods; without a portable twin the
+    // published UI contract has no method and the Web UI must drop the release.
+    assertEquals(
+      (authentication.methods ?? []).some((method) => method.native_identity == null),
+      true,
+      `${dir.name} needs a sign-in method without native_identity`,
+    );
+  }
 });
 
 test("Provider Catalog preserves presentation for historical SDK releases", () => {
