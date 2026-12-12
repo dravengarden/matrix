@@ -7,7 +7,8 @@ redesign accounts, agent runtimes, the named binding between them, sessions,
 and the targets of automations, cron, delegation and reviews from a global
 view, including the Matrix MCP surface. Three independent proposals (Claude
 Opus, GPT Astra 6.3 High, Gemini 4 Neon) converged on the model below; the
-owner decided the open points on 2026-12-12.
+owner decided the open points on 2026-12-12. Design review round 1 (Astra
+`call-yswm6n49`, Neon `call-tj79nt9r`) is folded in.
 
 ### What is wrong today (origin/main 7bbbdcb6a)
 
@@ -19,7 +20,7 @@ owner decided the open points on 2026-12-12.
 | Native identity methods need a "portable twin"; a Provider whose only method had an identity broke the Providers page ("Authenticated Provider has no UI authentication method") | `components/wire/src/provider_account/portable_contract.rs`; `src/provider_catalog.rs:568-578` |
 | The account for managed calls, delegation and most automations is implicit (`resolve_for_create(provider, None)`); folder defaults have no account | `managed_calls/coordinator/readiness.rs:433-450`; `control/delegate.rs:368-410`; `session_folders/defaults.rs:8-21` |
 | Presets are `provider/preset` strings referenced by folders, delegation and Skill Config | `components/store/src/store/preferences/skills.rs`; `folder_defaults.rs:99` |
-| Hard-coded provider lists and four unrelated "family" notions (browser vendor, call harness prefix, model string, usage provider) | `components/wire/src/provider_account.rs:382-431`; `agent_tools.rs:25-122`; `browser_families.rs:14-22` |
+| Placement and vendor-request pins are keyed by `provider_id` (`claude-code=ovh`), so they cannot express "the Anthropic subscription of Claude Code" separately from another vendor behind the same harness | `src/project_placement.rs:9-89`; `components/wire/src/provider_account.rs:382,431-442` |
 
 ## Options & Trade-offs
 
@@ -31,7 +32,8 @@ owner decided the open points on 2026-12-12.
    Rejected.
 4. **Four nouns with one reference direction (chosen).** Account (credential)
    and Runtime (signed harness) are bound under an owner-named **Agent**; every
-   execution path names an Agent (or a Route that resolves to one).
+   execution path names an Agent (or a Route that resolves to one), and every
+   execution stores the concrete binding it resolved to.
 
 ## Decision & Invariants
 
@@ -39,23 +41,22 @@ owner decided the open points on 2026-12-12.
 
 | Noun | Owner | Is |
 |---|---|---|
-| **Account** | owner | One credential: `vendor`, `kind` (`subscription` \| `api_key`), `credential_schema`, `custody` (`portable` \| `machine_native` + Machines), label, identity, state (`active`, `expiring`, `needs_reauth`, `blocked`, `revoking`, `revoked`), usage view |
+| **Account** | owner | One credential, extending today's account row (same immutable id): `vendor`, `kind` (`subscription` \| `api_key`), `credential_schema`, `custody` (immutable), label, identity, credential state, usage view |
 | **Runtime** | signed package | A harness (Claude Code, Codex, Antigravity, Pi, DeepSeek Harness, Grok) with `backends[]` |
-| **Backend** | inside a Runtime | `{vendor, accepted credential schemas, auth methods, projection and sidecars, placement constraints, model catalog with lineage, presets, usage collector}` |
-| **Agent** | owner | A named, owner-unique execution identity: Runtime + Backend + Account + default model/effort + policy |
-| **Session** | system | An instance of an Agent; `kind` = `interactive` \| `automation` \| `call` \| `delegation` |
-| **Run** | system | One execution of an automation, cron job or workflow step |
-| **Route** | owner | A role and risk class mapped to an ordered list of Agents |
+| **Backend** | inside a Runtime | Stable id `<runtime>.<backend>` (`claude-code.anthropic`) with `{vendor, auth methods, projection and sidecars, model catalog with lineage, presets, usage collector}` |
+| **Agent** | owner | A named, owner-unique, revisioned execution identity: Runtime + Backend + Account + default model/effort + policy |
+| **Binding snapshot** | system | The concrete `{agent_id, agent_revision, runtime, backend, account, model, effort, placement}` an execution resolved to; immutable |
+| **Session** | system | Conversation; its existing kinds stay (interactive, automation run, managed-call child, delegated, subagent, swarm member, workflow agent, superagent, system) |
+| **Route** | owner | A role mapped to owner-ordered Agents, filtered by the routing table |
 
-"Provider" leaves the product vocabulary. Two approved architectures use
-"agent" for other things and are renamed in prose only (identifiers, tables
-and files keep their names until a later cleanup):
-
-- `chg-y04py9` session agents (`session_agents`, the per-session sequence of
-  Provider/account/native-conversation entries) become **session segments**;
-  a segment snapshots the Agent binding it was created from.
-- `chg-tn61bc` agent cards (`models/agents/<role>.json`, role contracts)
-  become **role cards**.
+"Provider" leaves the product vocabulary. Terminology from approved
+architectures is kept: `chg-y04py9` session agents (`session_agents`, keyed by
+`(session_id, agent_no)` and reused on switch-back) and their activation
+spans (`session_agent_segments`) keep their meaning; in prose they are
+**session bindings** to avoid the product noun "Agent". `session_agents`
+gains nullable `agent_id`, `agent_revision` and `backend_id`. `chg-tn61bc`
+agent cards (`models/agents/<role>.json`) are called **role cards** in prose.
+Identifiers, tables and files keep their names.
 
 ### Accounts
 
@@ -64,155 +65,270 @@ and files keep their names until a later cleanup):
    and Pi); OAuth sign-ins use client-scoped schemas
    (`google.pi_ultra_oauth.v1` and `google.antigravity_oauth.v1` are different
    grants).
-2. There is no `default` account and no per-provider default. Accounts are
-   named; references use immutable ids.
-3. Custody: every Account is portable (one sign-in, every Machine) except
-   where its Backend declares `machine_native` custody with placement
-   constraints. Claude Code's Anthropic subscription is `machine_native` on
-   OVH; nothing in this change weakens `claude-code=ovh`.
-4. A sign-in method is declared once with `{kind, credential_schema, custody,
-   flow, identity_extractor}`; the portable twin duplication disappears, and a
-   Runtime without a usable method for an Account kind shows an upgrade
-   requirement instead of a broken form.
-5. Expiry and re-consent move an Account to `needs_reauth`; re-authentication
-   keeps the Account id and refuses a silent identity change.
+2. New Accounts are named; there is no new `default` account and no
+   per-provider default. Existing ids never change and are never merged: an
+   existing account row becomes an Account by gaining the new columns, so
+   sessions, session bindings, native generations, revocations, Machine
+   journals, browser profiles and shares, Service config keys
+   (`accounts.antigravity_*`), doc translation and superagent references stay
+   valid. Retired card-family `default` rows stay history-only under
+   `req-a8k2pa`.
+3. **Custody is declared per sign-in method and frozen on the Account.**
+   A method declares `{kind, credential_schema, custody (portable |
+   machine_native), requires_host_placement_pin, service_admission_required,
+   network constraints, identity_extractor}`. `machine_native` Accounts never
+   enter the Service vault and never project portably, even through another
+   Backend that accepts the same schema. Claude Code's Anthropic subscription
+   is `machine_native` with `requires_host_placement_pin`; an Anthropic API
+   key on the same Backend is `portable`.
+4. **Host placement stays host-owned and fails closed.** Concrete Machine ids
+   live in the host's `RuntimeRestrictions`, now keyed by
+   `(runtime, backend[, credential kind])`; legacy `claude-code=ovh` maps to
+   `claude-code.anthropic`. Login, refresh, runtime launch, usage collection,
+   vendor requests and resets for a method with
+   `requires_host_placement_pin` are refused when no pin is configured. Signed
+   packages never name Machines.
+5. A method is declared once; portable twins are no longer authored. Old
+   method ids, `portable_schema` values and `portable_contract` fingerprints
+   stay readable (versioned readers, dual acceptance) so existing vault
+   bundles, Machine replicas and CAS refresh keep working; a bundle is
+   re-sealed under the new method id only after a verified read, keeping one
+   refresh lineage. A Runtime without a usable method for an Account kind
+   shows an upgrade requirement instead of a broken form.
+6. **Credential state is separate from operational controls.** The credential
+   lifecycle (`unset`, `ready`, `expiring`, `needs_reauth`, `revoking`,
+   `revoked`) is new; the existing `account_controls` states (disabled,
+   rate-limited, suspended, blocked, verification required, location
+   unsupported, unknown refusal, needs attention), their severity
+   monotonicity, revision checks, stop fences and Service admission are kept
+   unchanged and orthogonal. Re-authentication changes only the credential
+   lifecycle and never clears an owner or control state. The UI shows both.
+7. Identity fingerprints become versioned: migrated Accounts keep
+   `v1:<legacy provider_id>` fingerprints and upgrade to
+   `v2:<credential_schema>` on a verified re-authentication; re-auth keeps the
+   Account id and refuses a verified identity change. `owner_declared_v1`
+   methods cannot verify subject changes and say so in the UI.
+8. OVH native profiles keep working across the manifest change: native
+   release compatibility compares an explicit native-layout carry-over digest
+   instead of the whole `authentication` object, so restructuring the manifest
+   does not invalidate existing native homes.
 
 ### Runtimes and backends
 
-6. One signed package per harness. Vendor variants are Backends inside it:
-   Claude Code {Anthropic, DeepSeek via gateway}, Codex {OpenAI, DeepSeek via
-   gateway}, Pi {OpenAI, DeepSeek via gateway, Google AI Ultra}. A Backend can
-   be marked unavailable without blocking the Runtime's other Backends.
-7. Placement, custody, read-only and executor profiles, structured output and
-   model lineage are manifest declarations; Matrix core holds no provider,
-   vendor or model list for these decisions.
+9. One signed package per harness; vendor variants are Backends: Claude Code
+   {Anthropic, DeepSeek via gateway}, Codex {OpenAI, DeepSeek via gateway},
+   Pi {OpenAI, DeepSeek via gateway, Google AI Ultra}. A Backend can be marked
+   unavailable without blocking its siblings.
+10. **Backend is a namespace everywhere `provider_id` is one today.**
+    `backend_id` is added to Controller↔Machine launch, auth envelopes, native
+    login, fences, `account_admission` locks, worker journals, vault and
+    replica paths, isolated homes (`req-6m3v9f`: per-Backend
+    `CLAUDE_CONFIG_DIR`/`CODEX_HOME`) and `session_agents` frame verification
+    (`req-sg1a02`). Older Machines get the legacy provider's single Backend.
+    A legacy `provider_id` maps to exactly one `(runtime, backend)`.
+11. Sessions created on a legacy package stay on it: legacy packages remain
+    installed and runnable for pinned sessions until those sessions exit or
+    are switched; `session_upgrade_target` never crosses a legacy package into
+    a consolidated one implicitly.
+12. Model lineage, structured output, executor and read-only profiles are
+    manifest declarations. Browser-share families stay a code-owned,
+    versioned table (`browser_families.rs`) so a manifest update cannot mix
+    cookies across identity providers.
 
 ### Agents
 
-8. An Agent binds `{runtime, backend, account, model, effort}` plus policy:
-   `allow_session_override` (`none` \| `effort_only` \| `allowlist` \| `any`),
-   placement defaults, tools and MCP bindings, skills, budgets and concurrency,
-   and permitted roles. Compatibility is validated when the Agent is saved.
-9. The owner can change an Agent's Account (or model) directly. New sessions,
-   and the next Run of automations and cron jobs, use the change immediately.
-10. A running or hibernated session keeps the binding snapshot of its active
-    segment and shows a notice when its Agent changed. Nothing changes until
-    the owner chooses:
-    - **switch at the next turn** — the `chg-y04py9` in-place switch: once the
-      session is dormant, a new segment is created from the Agent's current
-      binding, keeping session id, transcript, queue and owned work, with the
-      cache-rebuild confirmation. Offered where that switch is admitted
-      (owner-interactive session, same Machine, Machine capability present,
-      its preconditions hold);
+13. An Agent binds `{runtime, backend, account, model, effort}` plus policy:
+    `allow_session_override` (`none` \| `effort_only` \| `allowlist` \| `any`,
+    honoured for human UI only), placement constraints, tools and MCP
+    bindings, skills, budgets and concurrency, permitted roles, and
+    `unattended_eligible` (derived from Runtime and Backend, as today's
+    automation eligibility). Compatibility is validated on save. Every save
+    creates a new `agent_revision`.
+14. **Precedence:** an explicit request and the Folder defaults
+    (`Machine`, `RuntimeMachine`, `McpBindings`) override Agent defaults only
+    inside the Agent's constraints; Agent placement constraints, capability
+    policy and gates are upper bounds that nothing below the owner widens.
+15. The owner can change an Agent's Account, model or other fields directly.
+    New interactive sessions use the new revision immediately. Effects on
+    other executions follow 16–19.
+16. **Interactive sessions.** A running or hibernated session keeps its
+    binding snapshot and shows a notice when its Agent changed. Nothing changes
+    until the owner chooses:
+    - **switch at the next turn** — the `chg-y04py9` in-place switch: once
+      dormant, the session activates a session binding for the Agent's current
+      revision (reusing a previous session binding when its binding matches,
+      `req-sg1a03`), keeping session id, transcript, queue and owned work,
+      with the cache-rebuild confirmation; offered only where that switch is
+      admitted (owner-interactive, same Machine, capability, preconditions);
     - **continue in a new session with context** — the existing linked-context
-      copy, for every case the switch does not admit.
-    Managed-call children, automation-run, orchestrated and system sessions are
-    never switched; they finish or fail on their snapshot, and the next Run
-    uses the Agent's current binding. When an Account becomes unusable
-    (blocked, quota exhausted, re-auth needed), dependent sessions pause with
-    the options above. Matrix never switches accounts on its own.
+      copy, for every case the switch does not admit. Because that copy
+      refuses queued or in-flight work, the dialog first asks the owner to
+      move parked prompts to the new session or discard them; it is never
+      offered for non-interactive kinds.
+17. **Automations and cron.** Owner approval (`req-e1000m`) binds the resolved
+    binding snapshot (Agent revision, runtime, backend, account, model, effort,
+    placement, tools, MCP bindings, skills), recorded in an additive side
+    table; approved `canonical_config_json` and `definition_digest` are never
+    rewritten. Route targets are resolved to a concrete unattended-eligible
+    Agent when the revision is staged, never at run time. On an Agent edit:
+    a different Account with the same Backend and credential schema, or a
+    model/effort that stays inside the approved class and gates, is adopted by
+    the next Run; any other change (runtime, backend, placement, tools, MCP
+    bindings, skills, a gated execution) pauses the automation until the owner
+    re-approves in the browser. Each Run snapshots its binding before account
+    capacity admission; retries and recovery reuse that snapshot.
+18. **Managed calls, delegation and orchestrated children.** They are never
+    switched. `inherit` means the parent's active session binding, not its
+    Agent's current revision. A continued call keeps the child's snapshot
+    (`chg-tn61bc`). Workflow steps, swarm members and subagents inherit only in
+    this change (their engines track one account per workflow for leases,
+    stop fences and revocation). When the snapshot's Account is unusable they
+    fail with a typed `account_unavailable` result and the parent decides.
+19. When an Account becomes unusable, interactive sessions pause with the
+    options in 16, automations pause, and children follow 18. Matrix never
+    switches accounts on its own.
 
 ### Targets, routing and gates
 
-11. Every execution entry point takes one target type:
-    `{agent} | {route, risk?} | {inherit}` — sessions.create, calls.start (ask,
-    review, design review, analysis), sessions.delegate, automations, cron,
-    workflow steps (default `inherit`), folder defaults and Skill Config slots.
-12. Routes reuse the `chg-tn61bc` resolver (`selection::resolve`) rather than
-    adding a second one. Its roles (role cards: `reviewer`, `design-reviewer`,
-    `analyst`, `context-asker`, `implementer`, `explorer`, `ui-designer`) and
-    risk classes (`routine`, `elevated`, `critical`) are unchanged, plus the
-    product roles `interactive` and `automation`. What changes is the
-    candidate unit: the Skill Config Provider order and the `provider/preset`
-    rows of `models/routing.json` become an owner-ordered Agent list per
-    (role, class); class ceilings, role-card `requires`/`avoid`, caller
-    exclusion and the profile still filter it, now evaluated on each Agent's
-    resolved runtime, model and effort plus its Account health and budget.
-    The first runnable Agent wins; none gives the existing typed refusal.
-    Receipts record the chosen Agent and its binding snapshot. "auto" means
-    "use the Route".
-13. Approval gates evaluate the resolved execution, `max(Agent gate, policy
-    gate(model lineage, model, effort))`, through the server-verified channels
-    of `chg-tn61bc`: Astra at max effort needs explicit owner approval, Fable
-    needs an explicit owner request, wherever offered and whatever the Agent
-    is called. Routes never auto-select a gated execution.
-14. Accounts, Agents, Routes and gates are owner-only: Matrix MCP agent callers
-    can read them (credentials redacted) and can only narrow per call.
+20. Execution entry points take one target: `{agent} | {route, risk?} |
+    {inherit}` — sessions.create, calls.start (ask, review, design review,
+    analysis, `image.generate`, `image.edit`), sessions.delegate, automations,
+    cron, folder defaults and Skill Config slots. Image calls keep the
+    `ImageV1` runtime profile and image-specific Tools permissions and accept
+    only Agents whose Backend declares the image capability.
+21. **Routes are the `chg-tn61bc` resolver with Agents as candidates.** The
+    routing table (`models/routing.json`, reviewed in the upgrade flow) stays
+    the eligibility authority: per Backend (formerly Provider), role and class
+    it lists the permitted (model, effort) rows, delegation complexity
+    (`simple`/`standard`/`complex`), `quota_conserve_tiers`, `escalate_to`
+    and the `req-cx63rc` path-derived caps. The owner supplies only the
+    preference order of Agents (replacing the Skill Config Provider order and
+    delegation `executors`). The resolver walks Agents in owner order, keeps
+    those whose resolved (backend, model, effort) matches an eligible row for
+    the role, class and complexity, and keeps the delegation family fixed
+    before admission. Caller exclusion compares resolved model lineage
+    (`models/models.json`), never the Runtime id.
+22. **Named Agents are not a bypass.** An `{agent}` target from Matrix MCP is
+    still subject to `CallsPolicy`, the class ceiling (`req-rk3cqs`
+    `preset_outside_class`) and the gates. Saving an Agent never pre-authorizes
+    AI callers.
+23. **Gates** evaluate the resolved execution through the server-verified
+    channels of `chg-tn61bc`: every Astra effort outside `{low, medium, high,
+    default, none, minimal}` needs explicit human approval (`req-cx63rb`), and
+    Fable needs an explicit owner request (no `ask:true`). A human starting an
+    interactive session in the UI is itself that approval. Automations cannot
+    target a gated execution. Pending approvals bind the displayed immutable
+    resolution (Agent revision, Account, model, effort); material drift needs
+    a new approval. Routes never auto-select a gated execution.
 
 ### Product surfaces
 
-15. **Agents** is a primary navigation destination: one card per Agent (name,
+24. **Agents** is a primary navigation destination: one card per Agent (name,
     Runtime · model · Account chips, health, usage roll-up, placement) with
     New session, Edit, Duplicate, Archive. "New agent": Runtime → compatible
     Account (or inline sign-in) → model/effort → name.
-16. **Settings → Accounts**: vendor groups; separate cards per Account kind.
+25. **Settings → Accounts**: vendor groups; separate cards per Account kind.
     Subscription cards show plan and identity, custody, quota windows and
     reset, Agents using it, Re-authenticate. API-key cards show masked suffix,
     compatible Runtimes, month-to-date spend against an owner-set allowance,
-    Agents using it, Rotate key.
-17. **Settings → Routes & gates** and **Settings → Runtimes** (advanced).
-18. **New session**: folder (fills its default Agent) → Agent → optional
+    Agents using it, Rotate key. Credential state and controls are shown
+    separately.
+26. **Settings → Routes & gates** and **Settings → Runtimes** (advanced).
+27. **New session**: folder (fills its default Agent) → Agent → optional
     override chip within the Agent's policy → Start.
 
 ### Matrix MCP
 
-19. Reads: `agents.list/get`, `accounts.list/usage` (redacted),
-    `runtimes.list`, `routes.list`; `models.resolve` (from `chg-tn61bc`)
-    returns the chosen Agent as well as its binding. Owner-only actions: `accounts.*`,
-    `agents.create/update/archive`, `routes.set`, `gates.set`. Execution:
-    `sessions.create({agent|route, overrides?})`, `calls.start({purpose,
-    agent|route, risk?})`, `sessions.delegate({agent|route})`,
-    `automations.*({target})`, `folders.defaults_set({default_agent})`. Legacy
-    `provider`/`provider_account_id`/`preset` inputs are translated to Agents
-    with a deprecation notice during migration.
+28. **Authority split.** Matrix MCP requests are agent-authenticated
+    (`RequestCaller::Agent`) even though they act under the owner's
+    principal. They may read Accounts (redacted), Agents, Runtimes, Routes and
+    gates, and execute against them; they may not create, update or archive
+    Agents, set Routes or gates, or widen Accounts. Those mutations need the
+    human-authenticated Web/CLI path (or a browser confirmation ceremony like
+    automation approval). Existing MCP `accounts.*` actions keep only their
+    non-widening parts (usage and status reads, already-gated revocation);
+    the rest are deprecated with a notice.
+29. Per-call overrides from MCP only narrow: equal or lower effort, subset of
+    tools, MCP bindings and skills, lower budgets; never a different Account,
+    Runtime, Backend or model, whatever `allow_session_override` says.
+30. Reads: `agents.list/get`, `accounts.list/usage`, `runtimes.list`,
+    `routes.list`; `models.resolve` returns the chosen Agent and its binding.
+    Execution: `sessions.create({agent|route, overrides?})`,
+    `calls.start({purpose, agent|route, risk?})`,
+    `sessions.delegate({agent|route})`, `automations.*({target})` (still
+    subject to browser approval). Legacy `provider`/`provider_account_id`/
+    `preset` inputs are translated (Migration step 2) with a deprecation
+    notice.
 
 ### Boundaries
 
-20. The Controller resolves Agents and Routes; Machines and workers keep
-    receiving concrete runtime, credential projection and placement and need
-    no Agent awareness. Legacy manifests are projected into Runtime/Backend
-    descriptors by a Controller adapter until their packages are replaced.
+31. The Controller resolves Agents and Routes and sends Machines concrete
+    `(runtime, backend)`, credential projection and placement. Machines learn
+    `backend_id` (10) but nothing about Agents or Routes.
 
 ## Migration / Compatibility
 
-1. **Reader floor:** Controller, Web, Machine host and worker accept the new
-   manifest fields (backends, unified auth methods) and the new stored records
-   without emitting them; persisted formats that validation would otherwise
-   reject (managed-call records, Skill Config, Tools policy) become
-   structural. Deployed everywhere first.
-2. **Additive data:** add Account (vendor, kind, credential_schema, custody),
-   Agent, Route and gate records beside the legacy registry. Mint named
-   Accounts for the legacy `default` lineage; merge only proven shared grants.
-   Generate one Agent per `(provider, account, preset)` combination in use
-   (names from today's labels: `claude`, `codex`, `neon`, ...). Translate
-   folder defaults, automations, cron, Skill Config and review routing into
-   Agent or Route targets; report ambiguous references to the owner.
-3. **Shadow:** resolve every live decision both ways (account, model,
-   placement, tools, gates) and record mismatches; switch gate is zero
+1. **Reader floor (first release, everywhere).** Controller, Web, Machine host
+   and worker read, without emitting: Backend manifests, unified methods with
+   per-method custody, `backend_id` on the wire and in paths (defaulting to the
+   legacy single Backend), versioned method/fingerprint/identity readers, and
+   the new stored records. Persisted formats with
+   `#[serde(deny_unknown_fields)]` (`provider_accounts` `Account`/`Registry`,
+   `StoredProviderAuthentication`, `AutomationSpecV1`, managed-call records,
+   Skill Config, Tools policy) only gain additive tables or columns; new tables
+   are registered in `store/copy.rs` for PG/SQLite parity; `provider-sdk`
+   contract versions advance per `req-6m3v9e`.
+2. **Additive data.** Add Account columns, Agent (with revisions), Route,
+   gate and binding-snapshot records beside the legacy registry. Mint named
+   Accounts only for live non-card `default` lineages (Pi family), with the
+   Machine root-vault wipe acknowledgement of `retirement.rs`; card-family
+   defaults stay history-only. Translate legacy inputs deterministically:
+   `(provider, account resolved by today's rule including shared-scope
+   defaults, preset, config option map)` → one generated Agent; names are
+   unique (`codex`, then `codex-sol-medium`, then a numeric suffix).
+   Folder defaults (with inheritance), automations (side table), cron, Skill
+   Config, Tools target restrictions and routing preferences become Agent or
+   Route targets. Any reference that does not map to exactly one Agent blocks
+   the switch and is shown to the owner.
+3. **Shadow.** Resolve every live decision both ways (account, model,
+   placement, tools, gates, class) and record mismatches; switch gate is zero
    unexpected mismatches for 3 days plus a deterministic conformance matrix
-   covering low-frequency paths.
-4. **Switch:** UI and MCP move to Agents; legacy inputs translate with
-   deprecation notices; harness packages are consolidated (one per harness).
-5. **Cleanup:** drop provider-keyed defaults, legacy cards, portable twins and
-   hard-coded lists after the rollback window.
+   covering low-frequency paths (automations, image calls, continuations,
+   escalation, quota-conserve).
+4. **Switch.** UI and MCP move to Agents; legacy inputs translate with
+   deprecation notices. During the rollback window the Controller keeps
+   writing the legacy fields (`provider_id`, `provider_account_id`, preset,
+   automation revision) as a synchronized projection of every new binding
+   snapshot, so a rollback to the reader-floor release keeps running sessions,
+   automations and pending operations; a test suite covers rollback after
+   post-switch Agent edits and with pending approvals and runs.
+5. **Harness consolidation** (per harness, after 4). Publish the consolidated
+   package with `backend_id`; new sessions use it; legacy packages stay for
+   pinned sessions (11). Host `RuntimeRestrictions` are rewritten to Backend
+   keys in the same deploy, fail-closed (4).
+6. **Cleanup and downgrade barrier.** After the rollback window, a release
+   marks the downgrade barrier (no rollback below it), then drops
+   provider-keyed defaults, legacy cards, legacy projections, authored twins
+   and hard-coded provider lists. Versioned readers for old vault bundles and
+   fingerprints stay.
 
-Supersedes the deferred, unmerged Matrix draft `chg-rcnnd4` (provider-neutral calls)
-and Columbus `chg-ty9hns` G.24-G.25 (account card and spend card). Builds on
-`chg-y04py9` (the in-place switch needs its S1-S3 phases; until S2 ships only
-"continue in a new session" is offered) and `chg-tn61bc` (Routes are its
-resolver with Agents as candidates; migration step 2 translates its routing
-rows and Skill Config Provider order).
+Supersedes the deferred, unmerged Matrix draft `chg-rcnnd4` (provider-neutral
+calls) and Columbus `chg-ty9hns` G.24-G.25 (account card and spend card).
+Builds on `chg-y04py9` (the in-place switch needs its S1-S3 phases; until S2
+ships only "continue in a new session" is offered) and `chg-tn61bc` (Routes are
+its resolver with Agents as candidates). Each migration step is its own change
+specification with its own design review.
 
 ## Delta
 
 No Living Spec text changes until the switch release; the implementation
 changes that follow this architecture will carry requirement deltas for
 `specs/domains/accounts/provider-accounts-and-isolation.md`,
+`specs/domains/accounts/preferences-and-controls.md`,
 `specs/domains/execution/managed-calls-and-delegation.md`,
 `specs/domains/execution/automations.md`,
 `specs/domains/provider-contracts.md`, `specs/architecture/session-agents.md`
-(segment terminology) and the model-routing Living Spec that `chg-tn61bc`
-creates.
+and the model-routing Living Spec that `chg-tn61bc` creates.
 
 ## Verification
 
