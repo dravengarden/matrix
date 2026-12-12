@@ -275,7 +275,7 @@ pub(super) fn action_hint(action: &str, code: &str) -> String {
         "invalid_argument" if topic == "control" => "check the write input contract with matrix.control.describe(name)",
         "invalid_argument" if action == "receipts.get" => "matrix_receipt takes exactly domain and the original operation",
         "invalid_argument" => "check the declared argument names, types and bounds",
-        "owner_only_preference" => "only the person who owns the preferences may change this scope; read it instead",
+        "owner_only_preference" => "only the person with authority over this change may make it directly. An agent cannot retry it on their behalf",
         "swarm_worker_mutation_forbidden" | "swarm_worker_policy_missing" => "use only operations permitted by the swarm worker's own policy; let the coordinator perform other effects",
         "subagent_mutation_forbidden" | "workflow_agent_mutation_forbidden" => "use only the assigned child operations; report other requested effects to the parent",
         "would_interrupt_caller" => "do not interrupt, reset or remove the currently executing session; arrange the change after its turn",

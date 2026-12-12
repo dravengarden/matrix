@@ -600,15 +600,14 @@ mod promotion_tests {
                 json!({"domain":"promotions","operation":operation}),
             )
             .await;
+            assert_eq!(result["error"]["code"], "owner_only_preference", "{result}");
             if role == AdminRole::Owner {
                 assert_eq!(status, StatusCode::OK);
                 assert_eq!(body, expected);
-                assert_eq!(result["value"], expected, "{result}");
                 assert_eq!(receipt["value"], expected, "{receipt}");
             } else {
                 assert_eq!(status, StatusCode::FORBIDDEN);
                 assert_eq!(body["error"]["code"], "permission_denied");
-                assert_eq!(result["error"]["code"], "permission_denied", "{result}");
                 assert_eq!(receipt["error"]["code"], "permission_denied", "{receipt}");
             }
         }
@@ -620,5 +619,99 @@ mod promotion_tests {
             store.first_vault_sign_in(OWNER, &account).await.unwrap(),
             Some(2)
         );
+    }
+}
+
+#[tokio::test]
+async fn mounted_provider_auth_alias_caller_matrix() {
+    use crate::server::{AccountTestClient, capability_exposure::test_support::Fixture};
+    for pins in [vec![], vec!["claude-code=ovh".into()]] {
+        let fixture = Fixture::with_pins(
+            Arc::new(cowboy_server_agent_api::server::agent_api::Bridge),
+            Hub::new(),
+            "provider-test",
+            None,
+            None,
+            &pins,
+        )
+        .await;
+        let state = &fixture.state;
+        let routes = cowboy_server_routes::provider_routes(state).with_state(state.clone());
+        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let connection = state.machine_control.install(
+            "hawk".into(),
+            "epoch".into(),
+            false,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        for (auth, person) in crate::server::account_caller_cases() {
+            let client = AccountTestClient::new(routes.clone(), auth).await;
+            for alias in ["providers", "plugins"] {
+                for (method, suffix, body, protected) in [
+                    (
+                        "POST",
+                        "/start",
+                        json!({"machine_id":"hawk","provider_version":"1","generation_digest":"digest","method":"native"}),
+                        true,
+                    ),
+                    ("POST", "/request", json!({"code":"fixture"}), true),
+                    ("POST", "", json!({"method":"native","values":{}}), true),
+                    ("DELETE", "", Value::Null, true),
+                    ("GET", "/request", Value::Null, false),
+                    ("DELETE", "/request", Value::Null, false),
+                ] {
+                    let uri = format!("/api/{alias}/claude-code/auth{suffix}");
+                    // Even a valid, active owner request must never forward an agent's code.
+                    let active = !person && method == "POST" && suffix == "/request";
+                    if active {
+                        state.provider_auth_executors.lock().insert(
+                            "request".into(),
+                            crate::server::ProviderAuthExecutor {
+                                native_login: None,
+                                named_login: None,
+                                cancel_requested: false,
+                                owner_user_id: "owner".into(),
+                                account_id: Default::default(),
+                                machine_id: "hawk".into(),
+                                connection: connection.clone(),
+                                provider_id: "claude-code".into(),
+                                provider_version: "1".into(),
+                                generation_digest: "digest".into(),
+                                auth_contract_fingerprint: "fixture".into(),
+                                auth_method: "native".into(),
+                                expected_generation: 0,
+                                promotion_started: false,
+                                expires_at_ms: i64::MAX,
+                            },
+                        );
+                    }
+                    let (status, value) = client.send(method, &uri, body).await;
+                    if active {
+                        let executor = state
+                            .provider_auth_executors
+                            .lock()
+                            .remove("request")
+                            .unwrap();
+                        assert!(executor.active(&state.machine_control, 1));
+                    }
+                    assert!(commands.try_recv().is_err());
+                    if protected && !person {
+                        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+                        assert_eq!(value["error"]["code"], "owner_only_preference");
+                    } else {
+                        assert_ne!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+                        assert_ne!(status, StatusCode::UNPROCESSABLE_ENTITY);
+                        assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED);
+                    }
+                    assert!(state.provider_auth_executors.lock().is_empty());
+                    assert_eq!(
+                        state.supervisor.runtime_allowed("claude-code", "ovh"),
+                        !pins.is_empty()
+                    );
+                    assert!(!state.supervisor.runtime_allowed("claude-code", "hawk"));
+                }
+            }
+        }
     }
 }

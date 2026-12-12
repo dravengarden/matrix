@@ -23,11 +23,7 @@ const LABEL_MAX_CHARS: usize = 80;
 /// Only a person drives a standalone browser: a static API bearer, an
 /// automation credential or an automation device never does.
 pub fn human(auth: &AuthenticatedProductRequest) -> Result<(), &'static str> {
-    let automation_device = auth
-        .device_identity
-        .as_ref()
-        .is_some_and(crate::client_auth::DeviceAccessIdentity::is_automation);
-    if auth.caller == crate::prompt_origin::RequestCaller::Person && !automation_device {
+    if auth.is_person() {
         Ok(())
     } else {
         Err("human_required")
@@ -547,6 +543,6 @@ pub async fn http_reset(
 }
 
 #[cfg(test)]
-mod lifecycle_tests;
+pub(crate) mod lifecycle_tests;
 #[cfg(test)]
 mod tests;

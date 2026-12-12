@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, watch};
 
 const OWNER: &str = "owner";
 
-pub(super) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
+pub(crate) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
     let store = Store::connect("sqlite::memory:", root.join("artifacts"))
         .await
         .unwrap();

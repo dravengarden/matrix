@@ -17,7 +17,7 @@ pub async fn retained(
     owner: &str,
     id: &ProviderAccountId,
 ) -> Result<bool, &'static str> {
-    if !legacy_cards::is_browser_key(id) {
+    if !legacy_cards::is_browser_key(owner, id) {
         return Ok(false);
     }
     Ok(!state

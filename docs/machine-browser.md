@@ -1139,20 +1139,17 @@ current-connection check, never admin-operator authentication, and never an
 owner credential. Owner credentials, cookies and device tokens never reach the
 Machine.
 
-Enablement has two layers, both default off: the Service setting
-`accounts.machine_browser` (gate, like `accounts.native_claude_login`) and a
-per-account `browser_enabled` flag in the account registry, changed through
-`accounts.update` with `{type: "set_browser_enabled"}`. Existing accounts stay
-disabled until the owner enables each one; the first enablement is the test
-account only. A legacy default card has its own per-card enablement instead
-(`{type: "set_legacy_browser_enabled", card, enabled}` through the same
-`accounts.update` writer, also off by default); see
-[Legacy default cards](#legacy-default-cards). Owner-defined
-[shared browser profiles](#shared-browser-profiles) change through the same
-writer and never replace a member's own enablement. `GET /api/provider-accounts` reports the gate as
+Both the Service gate `accounts.machine_browser` and the per-account
+`browser_enabled` switch default to off. A person enables them. An agent
+can disable a named browser with `accounts.update` and
+`{type:"set_browser_enabled",id,enabled:false}`. Only a person may edit
+[shared browser profiles](#shared-browser-profiles), reset a profile or
+retire its placement. A retained [legacy card](#legacy-default-cards)
+requires the exact owner-derived card key and a recorded placement.
+Registry accounts and shares take precedence. `GET /api/provider-accounts` reports the gate as
 `machine_browser: "enabled" | "not_enabled"` so account cards can explain a
 closed gate without a per-account read. Matrix MCP exposes the state read (`accounts.browser`) and the
-lifecycle actions through `control.apply` with the same receipts as other
+open, navigate, snapshot and hibernate through `control.apply` with the same receipts as other
 account operations, per the MCP discovery rule in `AGENTS.md`.
 
 Device settings (Machine-enforced, `cowboy config`, reload class `Live`:
@@ -2110,12 +2107,12 @@ shared: every card keeps its own browser exactly as above.
   hibernate checks, for each target under the owner's share fence held
   through that target's command, that the change that caused it still holds
   (the member is still in that share, the browser still disabled).
-- **API.** Through `accounts.update`, with the registry revision and receipt:
+- **API.** A person uses `PUT /api/provider-accounts` with the registry revision and operation ID. Supported changes include
   `{type: "create_browser_share", label}` (the answer carries `share_id`),
   `{type: "rename_browser_share", share_id, label}`,
   `{type: "delete_browser_share", share_id}` and
-  `{type: "set_browser_share", member: {account_id} | {card}, share_id}`
-  (`null` leaves). Joining a card needs a card the Service collects.
+  `{type: "set_browser_share", member: {account_id}, share_id}`
+  (`null` leaves).
   `accounts.list` reports `browser_shares: [{share_id, label, created_ms,
   revision, deleting, members: [{member, family, account_id}],
   bound: [{family, account_id}]}]` (renaming does not change the membership

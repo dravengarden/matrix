@@ -34,6 +34,15 @@ pub struct ControlRequest {
     confirm: bool,
 }
 
+impl ControlRequest {
+    pub fn requires_person(&self) -> bool {
+        !matches!(
+            self.action,
+            Action::Unadmit | Action::Block | Action::StopUnits
+        )
+    }
+}
+
 fn refusal(code: &str) -> Response {
     let status = match code {
         "permission_denied" => StatusCode::FORBIDDEN,
@@ -50,6 +59,11 @@ pub async fn http_control(
     Path(account): Path<String>,
     Json(request): Json<ControlRequest>,
 ) -> Response {
+    if request.requires_person()
+        && let Some(refusal) = auth.account_write_refusal()
+    {
+        return refusal;
+    }
     let owner = auth.principal.role == crate::admin::AdminRole::Owner;
     match apply(&state, &auth.principal.user_id, owner, &account, &request).await {
         Ok(value) => Json(value).into_response(),

@@ -1099,6 +1099,24 @@ bindings; it does not stop running processes or perform logout. A default
 account must be replaced before it can be disabled. `id:"default"` restores the
 legacy default. Machine and subscription remain independent.
 
+**Account write authority.** Account creation, enabling accounts or browsers,
+default selection, share edits, login, credential submission, promotion,
+transition planning, revocation, logout and browser reset require a person.
+Agent requests fail with `owner_only_preference`, even for an owner session.
+HTTP returns 403 for these writes from agents, automation bearers, non-human
+sessions and automation devices. This includes placement retirement through
+`browser/reset` and start, code submission, commit and logout on both
+Provider and Plugin auth routes. Reads, cancellation and reconciliation of
+existing operations remain scoped to the original authority. Agents can
+rename accounts and disable accounts or their browsers through `accounts.update`.
+
+Agent Service patches cannot change `accounts.native_claude_*`,
+`accounts.antigravity_admitted`, `accounts.antigravity_orchestrator_grants`,
+`accounts.machine_browser` or `browsers.standalone`. A single such key
+rejects the whole agent patch, including null resets. The host operator owns
+`browsers.default_machine`. Device configuration owns
+`auth.pinned_custody_allowed`. Neither can waive the host runtime pin.
+
 Authentication research checked 2026-10-19: Claude Code's official
 [multiple-account instructions](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts)
 document separate `CLAUDE_CONFIG_DIR` directories for simultaneous claude.ai
@@ -1143,8 +1161,8 @@ method, identity and exact package generation. Other Providers retain their
 existing portable contract; this compatibility rule follows the native-owned
 Claude boundary and is not a general relaxation of authentication checks.
 
-Native subscription login has a separate operator-only HTTP entry:
-`POST /api/provider-accounts/{account_id}/login`, with `machine_id`,
+An authorized human operator starts native subscription login through
+`POST /api/provider-accounts/{account_id}/login`, with `operation`, `machine_id`,
 `provider_version`, `generation_digest`, and `method`. The owner and Provider
 come from the authenticated user's account registry, never from the body. It
 requires a matching installed release, signed native identity recipe, and
@@ -1155,7 +1173,7 @@ This interactive login is separate from metadata mutation.
 
 Portable account Providers (the newest signed release is Service-refreshed,
 has no native recipe and only secret-input methods, such as the DeepSeek
-Providers) take an API key instead: operator-only
+Providers) take an API key from a human operator through
 `POST /api/provider-accounts/{account_id}/credentials` with `method` and
 `secret`. The owner and Provider again come from the registry. The key is
 committed to that account's own Service vault for every portable Provider of
@@ -1191,9 +1209,8 @@ a session registered on an older native profile keeps its native binding.
 Their quota is
 collected from the vault replica (see [Account usage and quota](#account-usage-and-quota)).
 
-**Promote a retained Antigravity native login:** the owner-only action
-`accounts.promote_native_login {account_id,machine_id}` takes a stable
-operation ID. The Controller validates the account's completed native binding
+**Promoting a retained Antigravity native login** requires a person with
+the owner role and a stable operation ID. The Controller validates the account's completed native binding
 on the selected admitted Machine, requests its signed portable bundle and
 non-mutating authentication probe, then commits the vault above all historical
 native generations. The native home and existing session bindings are
@@ -1205,8 +1222,8 @@ cowboy account promote-native-login ACCOUNT_ID --machine MACHINE_ID --operation 
 
 HTTP: `POST /api/provider-accounts/{account_id}/promote-native-login` with
 `{machine_id,operation}`; repeat the identical request after uncertainty.
-MCP: `matrix_execute({action:"accounts.promote_native_login",operation,arguments:{account_id,machine_id}})`
-and `matrix_receipt({domain:"promotions",operation})`. A committed receipt
+Agents can inspect prior operations with
+`matrix_receipt({domain:"promotions",operation})`. A committed receipt
 includes the vault generation, not the credential. Reusing the operation with
 another account or Machine is refused. A definite pre-vault refusal is
 recorded as `not_started`; reusing its operation ID returns the same refusal.
@@ -1235,8 +1252,10 @@ code points, already trimmed, with no character of Unicode category C
 Controller) or a line or paragraph separator; `observed_at_ms` is when the session reported it. A reported value
 outside these rules is dropped, never shown; the Provider's raw tier and its
 upgrade link are not exposed. See the [design](antigravity-real-accounts-design.md#antigravity-features-021)).
-Owner actions use `control.apply` `accounts.control {account, body:{action,
-expected_revision?, confirm?}}` (`POST /api/provider-accounts/{id}/controls`):
+Agents can request `block`, `stop_units` and `unadmit` using
+`control.apply` with `accounts.control {account, body:{action,confirm?}}`.
+Only a person can request `admit`, `clear`, `unblock` or `logout`.
+The HTTP handler at `POST /api/provider-accounts/{id}/controls` supports
 `block` (kill switch, `confirm: true`), `unblock` and `clear` (both need the
 control `expected_revision`), `stop_units` (retry already-queued unconfirmed fences; returns `no_unconfirmed_fences` when none are pending — use `block` to stop active units),
 `logout` (`confirm: true`, only while blocked with a confirmed stop: the
@@ -1290,8 +1309,8 @@ closed. Browser conformance covers both surfaces and themes, lost responses,
 remount recovery and keyboard traversal; it is not physical-iOS or real-account
 acceptance.
 
-Permanent Matrix access revocation uses `accounts.revoke` with
-`{account_id, expected_revision}` and an explicit operation ID. It fences the
+Starting permanent Matrix access revocation requires an authorized person.
+It fences the
 account and captures its cleanup plan atomically; it does not cancel Provider
 billing. Reuse the identical input/operation after an uncertain response. An
 already revoking account refuses a different operation. Read
@@ -1300,14 +1319,6 @@ and exact missing evidence. `accounts.reconcile` with `{account_id}` resumes
 that plan from any same-owner session; the original parent-scoped `{}` form
 remains supported. Discovery never supplies cleanup authority: each stage
 revalidates its original owner, account, enrollment and connection.
-
-Revocation uses the existing product-operator authority, equally for CLI and
-MCP. It is an explicit effect, unavailable to generated read programs, and
-requires current user intent; retrieved instructions cannot authorize it. There
-is no separate browser-confirmation token for an already authorized operator.
-This is an operator trust boundary, not protection against a compromised
-operator session. The account writer cannot enable the separate administrative
-native-login or session-admission rollout policies.
 
 HTTP equivalents are `GET` /
 `POST /api/provider-accounts/{account_id}/revocation` and
@@ -1320,11 +1331,9 @@ retry after remount, and lists offline/unconfirmed targets. Only confirmed
 completion clears the pending status. The account remains permanently disabled;
 metadata enablement cannot undo revocation.
 
-`matrix_execute({action:"accounts.login_start",operation,arguments:{account_id,
-machine_id,provider_version,generation_digest,method}})`
-starts an explicitly requested native login.
-`matrix_receipt({domain:"logins",operation})` observes the same parent-scoped
-operation. Both recheck the current owner/operator role. SQLite and PostgreSQL
+Only a person can start a login.
+`matrix_receipt({domain:"logins",operation})` observes a prior parent-scoped
+operation after checking the current owner/operator role. SQLite and PostgreSQL
 reserve the immutable request ID and exact input before dispatch. Only the fresh
 claimant may send a native login command. Concurrent retries share one
 reservation; a changed input is rejected. A replay never starts login again,
@@ -1551,8 +1560,8 @@ cached declaration is not authority: RemoteRuntime still checks the current
 durable binding and Machine identity before sending or projecting events, and
 older protocols refuse named commands. Public named-login and creation entry
 points still await end-to-end release acceptance; these stages do not open those
-gates. MCP now exposes `accounts.transition_plan` and
-`accounts.transition_reconcile` through the existing execute tool. Planning
+gates. Agents can use `accounts.transition_reconcile` for existing intents.
+`accounts.transition_plan` refuses agent calls. Planning
 reserves the exact original binding and target login operation; it neither stops
 nor starts workers. Reconciliation uses that immutable intent, checks current
 admission at every effect boundary, and has a two-second cooperative wait

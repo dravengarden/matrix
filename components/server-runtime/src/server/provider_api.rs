@@ -43,9 +43,13 @@ pub async fn api_provider_catalog_refresh(State(state): State<Arc<AppState>>) ->
 
 pub async fn api_provider_auth_commit(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthenticatedProductRequest>,
     Path(provider_id): Path<String>,
     Json(request): Json<ProviderAuthCommitRequest>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     if crate::provider_account::no_default_account(&provider_id) {
         return (StatusCode::BAD_REQUEST, "named_account_required").into_response();
     }
@@ -128,8 +132,12 @@ pub async fn api_provider_auth_commit(
 
 pub async fn api_provider_auth_logout(
     State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthenticatedProductRequest>,
     Path(provider_id): Path<String>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     let scope = match state.provider_auth.status(&provider_id) {
         Some(status) => status.authentication_scope,
         None => {
@@ -194,12 +202,45 @@ fn default_login_refusal(
     .then_some("authentication method is not available for the default account")
 }
 
+async fn authentication_machine(
+    state: &Arc<AppState>,
+    provider_id: &str,
+    request: &ProviderAuthStartRequest,
+) -> Option<String> {
+    let candidates = state.machine_control.connected_machine_ids();
+    for machine_id in candidates {
+        if request
+            .machine_id
+            .as_ref()
+            .is_some_and(|id| id != &machine_id)
+        {
+            continue;
+        }
+        if !state.supervisor.runtime_allowed(provider_id, &machine_id) {
+            continue;
+        }
+        if current_machine_plugin(state, &machine_id, provider_id)
+            .await
+            .is_ok_and(|installed| {
+                installed.plugin_version == request.provider_version
+                    && installed.generation_digest == request.generation_digest
+            })
+        {
+            return Some(machine_id);
+        }
+    }
+    None
+}
+
 pub async fn api_provider_auth_start(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
     Path(provider_id): Path<String>,
     Json(request): Json<ProviderAuthStartRequest>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     let Some(package) = state.provider_catalog.package(
         &provider_id,
         &request.provider_version,
@@ -241,31 +282,7 @@ pub async fn api_provider_auth_start(
             &auth.principal.user_id,
         );
     }
-    let candidates = state.machine_control.connected_machine_ids();
-    let mut executor = None;
-    for machine_id in candidates {
-        if request
-            .machine_id
-            .as_ref()
-            .is_some_and(|id| id != &machine_id)
-        {
-            continue;
-        }
-        if !state.supervisor.runtime_allowed(&provider_id, &machine_id) {
-            continue;
-        }
-        if current_machine_plugin(&state, &machine_id, &provider_id)
-            .await
-            .is_ok_and(|installed| {
-                installed.plugin_version == request.provider_version
-                    && installed.generation_digest == request.generation_digest
-            })
-        {
-            executor = Some(machine_id);
-            break;
-        }
-    }
-    let Some(machine_id) = executor else {
+    let Some(machine_id) = authentication_machine(&state, &provider_id, &request).await else {
         return (
             StatusCode::CONFLICT,
             "No permitted connected Machine has this exact Agent Plugin release installed for temporary authentication",
@@ -466,6 +483,9 @@ pub async fn api_provider_auth_submit(
     Path((provider_id, request_id)): Path<(String, String)>,
     Json(request): Json<ProviderAuthSubmitRequest>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     submit_provider_auth_code(
         &state.provider_auth_executors,
         &state.machine_control,

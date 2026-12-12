@@ -399,6 +399,24 @@ pub struct AuthenticatedProductRequest {
 }
 
 impl AuthenticatedProductRequest {
+    pub fn is_person(&self) -> bool {
+        self.caller.is_person()
+            && !self
+                .device_identity
+                .as_ref()
+                .is_some_and(crate::client_auth::DeviceAccessIdentity::is_automation)
+    }
+
+    pub fn account_write_refusal(&self) -> Option<Response> {
+        (!self.is_person()).then(|| {
+            (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"error":{"code":"owner_only_preference"}})),
+            )
+                .into_response()
+        })
+    }
+
     /// Complete authentication by atomically observing current permissions.
     /// Handlers may share this observation, but must never recapture it.
     #[allow(clippy::result_unit_err)]
@@ -750,5 +768,132 @@ pub fn machine_diagnostic_event_visible(event: &crate::machine_protocol::Machine
             !request_id.starts_with("provider-login-")
         }
         _ => true,
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn account_caller_cases() -> Vec<(AuthenticatedProductRequest, bool)> {
+    use crate::prompt_origin::RequestCaller::{self, Automation, Person};
+    [
+        (RequestCaller::agent("parent"), None, None, false),
+        (Automation, None, None, false),
+        (Automation, Some("automation"), None, false),
+        (Person, Some("automation"), None, false),
+        (Automation, None, Some("automation"), false),
+        (Person, None, Some("human"), true),
+        (Person, Some("human"), None, true),
+    ]
+    .into_iter()
+    .map(|(caller, device, cookie, allowed)| {
+        (
+            AuthenticatedProductRequest {
+                principal: ProductPrincipal {
+                    user_id: "owner".into(),
+                    username: "owner".into(),
+                    role: crate::admin::AdminRole::Owner,
+                },
+                caller,
+                cookie_session: cookie.map(|class| crate::store::ProductUserSession {
+                    token_hash: String::new(),
+                    session_id: "fixture".into(),
+                    user_id: "owner".into(),
+                    client_kind: "web".into(),
+                    principal_class: class.into(),
+                    created_at_ms: 1,
+                    expires_at_ms: i64::MAX,
+                    last_seen_at_ms: 1,
+                    user_agent: None,
+                    passkey_verified_at_ms: None,
+                    primary_authenticated_at_ms: 1,
+                    primary_auth_method: None,
+                    revoked_at_ms: None,
+                    revoke_reason: None,
+                    auth_provider_id: None,
+                    auth_issuer: None,
+                    auth_subject: None,
+                    auth_sid: None,
+                    id_token_ciphertext: None,
+                }),
+                device_identity: device.map(|class| crate::client_auth::DeviceAccessIdentity {
+                    device_id: "fixture".into(),
+                    user_id: "owner".into(),
+                    principal_class: class.into(),
+                    client_kind: "cli".into(),
+                    scopes: vec![],
+                }),
+                permissions: None,
+            },
+            allowed,
+        )
+    })
+    .collect()
+}
+
+/// Exercise mounted routes with a verified identity, independently of ingress policy.
+#[cfg(feature = "test-support")]
+pub struct AccountTestClient {
+    base: String,
+    task: tokio::task::JoinHandle<()>,
+    client: reqwest::Client,
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for AccountTestClient {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl AccountTestClient {
+    pub async fn new(router: Router, auth: AuthenticatedProductRequest) -> Self {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router
+                    .layer(Extension(auth))
+                    .into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        Self {
+            base,
+            task,
+            client: reqwest::Client::new(),
+        }
+    }
+
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = self
+            .client
+            .request(method.parse().unwrap(), format!("{}{path}", self.base));
+        if path.contains("/stream?") {
+            request = request
+                .header("connection", "upgrade")
+                .header("upgrade", "websocket")
+                .header("sec-websocket-version", "13")
+                .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        }
+        let response = request.json(&body).send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        let value = serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text));
+        // A handler may return a structured 422. A plain Axum rejection
+        // means the fixture never reached the handler.
+        assert!(
+            status != StatusCode::UNPROCESSABLE_ENTITY || value["error"]["code"].is_string(),
+            "{method} {path}: {value}"
+        );
+        assert_ne!(status, StatusCode::METHOD_NOT_ALLOWED, "{method} {path}");
+        (status, value)
     }
 }

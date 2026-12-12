@@ -36,6 +36,17 @@ impl Fixture {
         url: Option<&str>,
         shutdown: Option<watch::Receiver<bool>>,
     ) -> Self {
+        Self::with_pins(agent_api, hub, service, url, shutdown, &[]).await
+    }
+
+    pub async fn with_pins(
+        agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>,
+        hub: Hub,
+        service: &str,
+        url: Option<&str>,
+        shutdown: Option<watch::Receiver<bool>>,
+        pins: &[String],
+    ) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
@@ -92,12 +103,12 @@ impl Fixture {
         let provider_catalog = Arc::new(
             crate::provider_catalog::ProviderCatalog::open(path, plugin_catalog.clone()).unwrap(),
         );
-        let supervisor = Arc::new(Supervisor::new(
-            hub.clone(),
-            path.to_owned(),
-            0,
-            runtime_router.clone(),
-        ));
+        let supervisor = Arc::new(
+            Supervisor::new(hub.clone(), path.to_owned(), 0, runtime_router.clone())
+                .with_runtime_restrictions(Arc::new(
+                    crate::project_placement::RuntimeRestrictions::parse(pins).unwrap(),
+                )),
+        );
         let state = AppState::build(state::AppStateInputs {
             service_id: service.into(),
             service_config_path: path.join("service.toml"),

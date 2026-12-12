@@ -152,6 +152,9 @@ pub async fn http_commit(
     Path(account_id): Path<ProviderAccountId>,
     body: Result<Json<Credentials>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     let result = match body {
         Ok(Json(request)) => commit(&state, &auth.principal.user_id, &account_id, &request).await,
         Err(_) => Err("invalid_request"),

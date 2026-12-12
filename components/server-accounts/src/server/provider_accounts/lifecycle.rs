@@ -125,6 +125,9 @@ pub async fn http_start(
     Path(account_id): Path<ProviderAccountId>,
     Json(input): Json<Start>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     if !sync_dataset::matches(&state.service_id, &auth.principal, &input.dataset) {
         return response(Err("dataset_changed"));
     }

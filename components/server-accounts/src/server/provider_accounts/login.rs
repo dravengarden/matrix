@@ -134,6 +134,9 @@ pub async fn start(
     Path(account_id): Path<ProviderAccountId>,
     Json(request): Json<Start>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     let operation = match http_operation(&request.operation) {
         Ok(operation) => operation,
         Err(code) => {
@@ -637,7 +640,7 @@ async fn pinned_sign_in_fails_closed_without_restriction() {
             "browser_machine_restricted"
         );
 
-        // accounts.login_start dispatches the typed MCP input directly to start_operation.
+        // The domain guard also protects internal callers independently of HTTP.
         let input = serde_json::from_value(json!({"account_id":id,"machine_id":"alpha","provider_version":"1","generation_digest":"digest","method":"native"})).unwrap();
         let operation = format!("mcp-{provider}");
         assert_eq!(

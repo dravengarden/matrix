@@ -229,8 +229,9 @@ launch of a dormant agent.
 
 Credentials and native session state are never moved between subscriptions or
 runtime Machines. A renewed login of the *same* subscription on the same
-Machine is the explicit account transition (`accounts.transition_plan` /
-`accounts.transition_reconcile`, see [agent API](agent-api.md)); it stops the
+Machine requires an explicit account transition. An agent can reconcile an
+existing plan using `accounts.transition_reconcile` but cannot create one
+(see [agent API](agent-api.md)). Reconciliation stops the
 worker and rebinds the session to the newer login without starting a worker,
 and is not a subscription switch. The native agent cwd is a private runtime entry, while tools
 execute in the bound target worktree; the binding is created once per session.

@@ -4838,3 +4838,21 @@ fn oidc_origin_policy_admits_both_https_transition_hosts_without_cross_site_acce
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn provider_auth_alias_caller_matrix() {
+    for (auth, allowed) in account_caller_cases() {
+        let refusal = auth.account_write_refusal();
+        assert_eq!(refusal.is_none(), allowed);
+        if let Some(response) = refusal {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["error"]["code"],
+                "owner_only_preference"
+            );
+        }
+    }
+}
