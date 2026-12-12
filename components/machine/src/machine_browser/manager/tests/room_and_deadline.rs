@@ -15,7 +15,14 @@ async fn reserve(
     account: &ProviderAccountId,
     max_instances: u32,
 ) -> Result<CapacityGuard, Reason> {
-    manager.reserve_slot(account, &plan(), max_instances).await
+    manager
+        .reserve_slot(
+            account,
+            &plan(),
+            max_instances,
+            BrowserManager::admission_deadline(&plan()),
+        )
+        .await
 }
 
 fn spawn_reserve(
@@ -28,7 +35,7 @@ fn spawn_reserve(
 }
 
 /// The fixture's instance has been detached for a minute.
-fn idle_for_a_minute(fixture: &Fixture) {
+pub(super) fn idle_for_a_minute(fixture: &Fixture) {
     fixture.instance.live.lock().detached_since =
         Some(Instant::now().checked_sub(Duration::from_secs(60)).unwrap());
 }
@@ -46,7 +53,7 @@ fn view(fixture: &Fixture, attachment: &str) {
 
 /// Read the launcher's next command, which must be a stop asking for a
 /// stop-time copy, and answer it as a flushed, copied stop.
-async fn answer_graceful_stop(launcher: &mut tokio::net::UnixStream) {
+pub(super) async fn answer_graceful_stop(launcher: &mut tokio::net::UnixStream) {
     let mut reader = tokio::io::BufReader::new(&mut *launcher);
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))

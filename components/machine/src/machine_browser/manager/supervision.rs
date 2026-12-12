@@ -160,6 +160,7 @@ impl BrowserManager {
                 }
             }
         }
+        self.grow_if_needed(instance);
         // None once the graceful stop ahead of the cap is due, which makes
         // its own copy (the admission of a periodic copy refuses it too, on
         // the time it has under the lifecycle lock).
@@ -169,6 +170,61 @@ impl BrowserManager {
             self.spawn_snapshot(instance);
         }
         false
+    }
+
+    /// Never stall lease expiry or periodic checks on systemd. Only one
+    /// task can own a step, from admission through the read-back.
+    fn grow_if_needed(&self, instance: &Arc<Instance>) {
+        let slot = self.slot(&instance.account_id);
+        let Ok(lifecycle) = Arc::clone(&slot.lifecycle).try_lock_owned() else {
+            return;
+        };
+        if instance.live.lock().phase == Phase::Stopping || instance.copy_running() {
+            return;
+        }
+        let Some(budget) = instance
+            .capacity
+            .lock()
+            .as_ref()
+            .and_then(CapacityGuard::memory_bytes)
+        else {
+            return;
+        };
+        let Some(step) = growth_step(
+            self.ledger,
+            &instance.settings,
+            budget,
+            &instance.cgroup_dir,
+            self.headroom,
+        ) else {
+            return;
+        };
+        let instance = Arc::clone(instance);
+        tokio::spawn(async move {
+            let _lifecycle = lifecycle;
+            let limits = admitted_limits(&instance.settings, budget + step.bytes());
+            if let Err(error) = unit::raise(
+                &instance.unit,
+                &instance.invocation_id,
+                &instance.cgroup_dir,
+                limits,
+            )
+            .await
+            {
+                tracing::warn!(%error, browser_instance = %instance.instance_id, "browser budget growth failed");
+                if unit::verify_budget(Some(&instance.cgroup_dir), budget).is_ok() {
+                    return;
+                }
+                // A failed revert must never leave an uncharged raised limit.
+                // The stop refunds both grants on confirmed exit.
+                latch_forced(&instance, Reason::Failed);
+            } else {
+                tracing::info!(browser_instance = %instance.instance_id, budget_bytes = limits.memory_max, "browser budget grew");
+            }
+            if let Some(slot) = instance.capacity.lock().as_mut() {
+                slot.grow(step);
+            }
+        });
     }
 
     /// Cheap confinement evidence: pins, socket scan and runtime directory.
@@ -448,4 +504,74 @@ pub(super) fn expire_attachment(instance: &Instance, attachment_id: &str, now: I
     live.phase = Phase::Detached;
     live.detached_since = Some(now);
     true
+}
+
+const STEP: u64 = 256 << 20;
+
+fn growth_step(
+    ledger: &'static Ledger,
+    settings: &Settings,
+    budget: u64,
+    dir: &Path,
+    headroom: fn() -> Option<u64>,
+) -> Option<crate::launch_ledger::Reservation> {
+    if budget.checked_add(STEP)? > settings.memory_max {
+        return None;
+    }
+    let used = crate::launch_ledger::charged_bytes(dir)?;
+    // An adopted unit may have started with a different high watermark.
+    let high = std::fs::read_to_string(dir.join("memory.high"))
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    if used.saturating_add(128 << 20) < high
+        || admitted_limits(settings, budget + STEP).memory_high < high
+    {
+        return None;
+    }
+    ledger.try_reserve(STEP, STEP, settings.session_reserve, headroom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budget_grows_in_reserved_steps_and_never_past_session_reserve() {
+        static MEMORY: Ledger = Ledger::new();
+        let settings = Settings {
+            memory_initial: 1 << 30,
+            session_reserve: 2 << 30,
+            ..Settings::from_config(None)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut budget = MEMORY.force(settings.memory_initial);
+        budget.charge_to(dir.path());
+        let step = |bytes, sample| growth_step(&MEMORY, &settings, bytes, dir.path(), sample);
+        let current = |mib: u64| {
+            std::fs::write(dir.path().join("memory.current"), (mib << 20).to_string()).unwrap()
+        };
+        std::fs::write(dir.path().join("memory.high"), (896 << 20).to_string()).unwrap();
+        current(800);
+        std::fs::write(
+            dir.path().join("memory.stat"),
+            format!("inactive_file {}", 64 << 20),
+        )
+        .unwrap();
+        assert!(step(budget.bytes(), || Some(8 << 30)).is_none());
+        current(832);
+        assert!(step(budget.bytes(), || Some((2560 << 20) - 1)).is_none());
+        let held = step(budget.bytes(), || Some(2560 << 20)).unwrap();
+        assert_eq!(MEMORY.reserved_bytes(), 512 << 20);
+        drop(held);
+        assert_eq!(MEMORY.reserved_bytes(), 256 << 20);
+        budget.absorb(step(budget.bytes(), || Some(2560 << 20)).unwrap());
+        assert_eq!(budget.bytes(), 1280 << 20);
+        assert_eq!(MEMORY.reserved_bytes(), 512 << 20);
+        current(1600);
+        assert!(step(settings.memory_max - 1, || Some(8 << 30)).is_none());
+        drop(budget);
+        assert_eq!(MEMORY.reserved_bytes(), 0);
+    }
 }

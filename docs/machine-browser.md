@@ -674,7 +674,7 @@ hibernated ──open──▶ starting ──ready──▶ detached ◀──a
   nobody is viewing: an instance stays for `browser.hibernate_after` after
   its viewer left, so an owner who closed one account's browser and opened
   another's would otherwise be refused (`capacity`) until that grace ran
-  out. An open that finds every slot taken therefore makes room first: each
+  out. An open that finds every slot taken or too little memory makes room first: each
   `detached` instance of another account that no snapshot copy keeps busy,
   longest-detached first, is hibernated gracefully (reason `reclaim`, its
   stop-time snapshot published exactly as when its grace runs out) once it
@@ -696,7 +696,7 @@ hibernated ──open──▶ starting ──ready──▶ detached ◀──a
   while the open is still waiting. So a viewer that attached meanwhile
   keeps its browser, and no stop begins after the open answered. The open
   waits at most 15 s for room, settle included, and never more than every
-  bounded step of a start that succeeds (memory admission, `systemd-run`
+  bounded step of a start that succeeds (unit revert, `systemd-run`
   and its status reads, activation, the control connection and readiness)
   leaves of what the Controller waits for its answer: a stop that began
   finishes by itself (an instance that entered `stopping` is never left
@@ -707,15 +707,16 @@ hibernated ──open──▶ starting ──ready──▶ detached ◀──a
   one step under the ledger lock, with exact refunds and the existing floor
   preserved), so a browser and a worker can never both count the same
   headroom. An open is admitted with a **memory budget**: the largest
-  amount up to `browser.memory_max` that the Device headroom (the tightest
+  amount up to `browser.memory_initial` (zero uses `browser.memory_max`) that the Device headroom (the tightest
   of host `MemAvailable` and every finite cgroup limit from
   `cowboy-agents.slice` up, less usage net of `inactive_file`, and zero
   while a stalled scope has less than a quarter of its limit left) covers
-  beside every outstanding reservation and the 512 MiB floor, rounded down
+  beside every outstanding reservation and the larger of 512 MiB and
+  `browser.session_reserve`, rounded down
   to whole MiB. The open is refused (`Reason::Memory`) when not even
   `browser.memory_reserve` (default 768 MiB, about the resident working
   set; a live Chromium, Xvnc and window manager measure about 640 MiB)
-  fits within a 15 s wait; the refusal logs the measured headroom, the
+  fits within the same 15 s wait for slots and memory; the refusal logs the measured headroom, the
   outstanding reservations, the requested minimum and maximum and the floor
   at INFO. `active_file` is not credited: it is recently referenced cache
   whose reclaim would refault. The budget becomes the unit's `MemoryMax`,
@@ -734,8 +735,17 @@ hibernated ──open──▶ starting ──ready──▶ detached ◀──a
   reservation is charged to it: the ledger then counts only the part of the
   budget the unit has not used yet (budget less its `memory.current` net
   of `inactive_file`), because the used part is already deducted from every
-  headroom sample. A running unit's `MemoryMax` is never raised; a larger
-  budget needs a new open. The schema rejects
+  headroom sample. Before every start the Machine reverts runtime unit
+  overrides and checks the resulting cgroup `memory.max` after activation.
+  A mismatch stops the unit. When charged usage comes within 128 MiB of
+  `MemoryHigh`, supervision may reserve another 256 MiB under the same
+  floor, up to `memory_max`. Under the lifecycle lock it checks the active
+  invocation before and after setting both limits and reads back
+  `memory.max`. Failure reverts the override and refunds the step.
+  If the previous limit cannot be confirmed, the Machine stops the browser
+  and retains the charge until exit. A denied reservation leaves the unit
+  throttled at its current limits. While browsers run, the Machine logs
+  user-slice memory PSI `some avg60` and outstanding ledger bytes each minute. The schema rejects
   `memory_reserve > memory_high` and `memory_high > memory_max`.
 - The unit is `systemd-run --user --collect --unit cowboy-browser-<instance>
   --slice cowboy-agents.slice -p Delegate=yes -p KillMode=control-group
@@ -1164,6 +1174,8 @@ properties they were started with; bounds enforced by the schema):
 | `browser.max_instances` | 1 | 0–4 | running instances per Machine; an open on a full Machine hibernates an instance nobody is viewing |
 | `browser.memory_max` / `browser.memory_high` | 2048 MiB / 1536 MiB | 1–6 GiB | upper bounds of the unit limits (the admitted budget and the `MemoryHigh` derived from it), including every tmpfs page; `memory_high <= memory_max` |
 | `browser.memory_reserve` | 768 MiB | 256 MiB–6 GiB, `<= memory_high` | smallest admitted budget: an open that cannot reserve this much is refused |
+| `browser.memory_initial` | 0 | 0 or `memory_reserve`–`memory_max` | initial grant cap, zero uses `memory_max` |
+| `browser.session_reserve` | 512 MiB | 512 MiB–8 GiB | headroom kept for sessions at open and growth |
 | `browser.cpu_quota_percent` | 200 | 50–400 | unit CPU quota in percent of one CPU |
 | `browser.tasks_max` | 512 | 128–2048 | unit task limit |
 | `browser.hibernate_after` | 120 s | 30 s–30 min | detached grace |
@@ -1173,6 +1185,10 @@ properties they were started with; bounds enforced by the schema):
 | `browser.snapshot_interval` | 10 min | 1 min–1 h, or off | periodic frozen snapshot while attached |
 | `browser.staging_max_bytes` | 1 GiB | 256 MiB–8 GiB | Machine-wide snapshot staging budget |
 | `browser.max_width` / `browser.max_height` | 2560 / 1600 | 320–4096 / 480–4096 | resize bound |
+
+A cold worker waiting for memory logs its wait and uses the same graceful
+make-room path as a browser open, longest-detached first. It retries after
+each stop and keeps its 512 MiB floor. The Machine logs each hibernation.
 
 Reclaim ordering: the Controller's memory reclaim hibernates running browsers
 nobody is using on a Machine before it selects any session: a browser counts
@@ -1254,6 +1270,11 @@ mixed-load measurements in [Acceptance](#acceptance-before-any-real-account)
 exist.
 
 ## Viewer (core web)
+
+After ten continuous minutes with the document hidden or the Stage frame
+out of view, the panel closes its viewer attachment. Normal detached grace
+and reclaim apply. Showing the view opens the same browser again without
+taking over another viewer.
 
 The viewer is core code in the main bundle, same origin, no iframe: a canvas,
 an RFB decoder running in a Worker (the CSP already allows `worker-src 'self'
@@ -2284,7 +2305,7 @@ the text above:
 - The launch ledger is `components/machine/src/launch_ledger.rs`: one
   byte-weighted reservation set, checked and changed under one lock, shared
   by cold worker launches (512 MiB each, until ready) and browser instances
-  (their admitted budget, `reserve_within(memory_reserve, memory_max)`),
+  (their admitted budget, `try_reserve(memory_reserve, memory_initial, session_reserve, headroom)`),
   with a 512 MiB floor and exact refunds on drop. A browser's reservation
   rides on its `CapacityGuard`, so every path that releases the
   `max_instances` slot on confirmed exit releases the budget with it.

@@ -153,8 +153,9 @@ impl BrowserManager {
         // own asynchronous steps, so concurrent opens for other accounts
         // cannot pass the limit together. A full Machine first hibernates
         // instances nobody is viewing (`reserve_slot`).
+        let until = Self::admission_deadline(&plan);
         let capacity = match self
-            .reserve_slot(&account_id, &plan, settings.max_instances)
+            .reserve_slot(&account_id, &plan, settings.max_instances, until)
             .await
         {
             Ok(capacity) => capacity,
@@ -173,7 +174,7 @@ impl BrowserManager {
         let incarnation = u64::try_from(unix_ms()).unwrap_or(1).max(next);
         let deadline_ms = unix_ms()
             .saturating_add(i64::try_from(settings.max_runtime.as_millis()).unwrap_or(i64::MAX));
-        let Some(budget) = self.admit_memory(&account_id, &settings).await else {
+        let Some(budget) = self.admit_memory(&account_id, &settings, until).await else {
             return hibernated(Reason::Memory);
         };
         let launch_began = Instant::now();
@@ -211,26 +212,25 @@ impl BrowserManager {
         instance.state(Some(request_id.to_owned()))
     }
 
-    /// The admitted budget: at most `memory_max`, at least
+    /// The admitted budget: at most `memory_initial`, at least
     /// `memory_reserve`, never more than the headroom left beside every
     /// outstanding reservation and the floor. It becomes the unit's
     /// MemoryMax and is held with the capacity slot until the unit's exit
     /// is confirmed, so the browser can never take shared memory beyond
     /// what was admitted. `None` when no headroom appeared in time.
     async fn admit_memory(
-        &self,
+        self: &Arc<Self>,
         account_id: &ProviderAccountId,
         settings: &Settings,
+        until: Instant,
     ) -> Option<crate::launch_ledger::Reservation> {
         let budget = match self
-            .ledger
-            .reserve_within(
-                settings.memory_reserve,
-                settings.memory_max,
-                self.headroom,
+            .reserve_memory(
+                Some(account_id),
+                (settings.memory_reserve, settings.memory_initial),
+                settings.session_reserve,
+                until,
                 || self.starts.draining(),
-                MEMORY_WAIT,
-                MEMORY_POLL,
             )
             .await
         {
@@ -243,8 +243,8 @@ impl BrowserManager {
                     headroom_bytes = (self.headroom)(),
                     reserved_bytes = self.ledger.reserved_bytes(),
                     requested_min_bytes = settings.memory_reserve,
-                    requested_max_bytes = settings.memory_max,
-                    floor_bytes = FLOOR_BYTES,
+                    requested_max_bytes = settings.memory_initial,
+                    floor_bytes = settings.session_reserve.max(FLOOR_BYTES),
                     waited_secs = MEMORY_WAIT.as_secs(),
                     "browser open refused: no memory headroom"
                 );
@@ -373,6 +373,8 @@ impl BrowserManager {
                 .map_err(Failure::internal)?;
             cgroup_dir = status.cgroup_dir();
             invocation_id = Some(status.invocation_id.clone()).filter(|id| !id.is_empty());
+            unit::verify_budget(cgroup_dir.as_deref(), launch.limits.memory_max)
+                .map_err(Failure::internal)?;
             let readiness = Duration::from_millis(plan.contract.launch.readiness_timeout_ms);
             let mut control = Control::connect(&runtime_dir, readiness)
                 .await

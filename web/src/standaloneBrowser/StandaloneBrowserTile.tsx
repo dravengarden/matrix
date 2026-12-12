@@ -20,6 +20,7 @@ import {
   browserViewport,
   standaloneBrowserEndpoint,
 } from "../machineBrowser/api";
+import { useViewerVisibility } from "../machineBrowser/viewerVisibility";
 import { isBrowserRelease } from "../machineBrowser/desktopBrowserLayout";
 import { releaseLabel } from "../machineBrowser/DesktopBrowserModal";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
@@ -41,6 +42,7 @@ import { documentNotice } from "../documents/DocumentNotifications";
 const MachineBrowserViewer = lazy(() => import("../machineBrowser/MachineBrowserViewer"));
 
 type Phase =
+  | { readonly kind: "hidden" }
   | { readonly kind: "idle" }
   | { readonly kind: "opening" }
   | {
@@ -120,6 +122,18 @@ function useStandaloneViewer(id: string, touch: boolean) {
   );
 
   const ready = row !== undefined && !row.deleting;
+  useViewerVisibility(
+    frameRef,
+    ready,
+    () => {
+      if (phase.kind !== "open") return false;
+      setPhase({ kind: "hidden" });
+      return true;
+    },
+    () => {
+      if (phase.kind === "hidden") open(false).catch(failed);
+    },
+  );
   useEffect(() => {
     if (ready && phase.kind === "idle") open(false).catch(failed);
   }, [open, phase.kind, ready]);

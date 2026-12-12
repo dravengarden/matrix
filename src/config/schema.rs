@@ -815,6 +815,10 @@ pub const DEVICE_BROWSER_MEMORY_MAX: Key<u64> = Key::new(Scope::Device, "browser
 pub const DEVICE_BROWSER_MEMORY_HIGH: Key<u64> = Key::new(Scope::Device, "browser.memory_high");
 pub const DEVICE_BROWSER_MEMORY_RESERVE: Key<u64> =
     Key::new(Scope::Device, "browser.memory_reserve");
+pub const DEVICE_BROWSER_MEMORY_INITIAL: Key<u64> =
+    Key::new(Scope::Device, "browser.memory_initial");
+pub const DEVICE_BROWSER_SESSION_RESERVE: Key<u64> =
+    Key::new(Scope::Device, "browser.session_reserve");
 pub const DEVICE_BROWSER_CPU_QUOTA: Key<i64> = Key::new(Scope::Device, "browser.cpu_quota_percent");
 pub const DEVICE_BROWSER_TASKS_MAX: Key<i64> = Key::new(Scope::Device, "browser.tasks_max");
 pub const DEVICE_BROWSER_HIBERNATE_AFTER: Key<Duration> =
@@ -1085,6 +1089,26 @@ pub static DEVICE_FIELDS: &[Field] = &[
         default: Value::Bytes(768 << 20),
         reload: Reload::Live,
         doc: "Smallest memory budget a browser open is admitted with: about the\nresident working set of Chromium, Xvnc and the window manager. An open is\nrefused when the Device launch ledger cannot reserve at least this beside\nworker starts and the floor. Never above memory_high.",
+    },
+    Field {
+        key: "browser.memory_initial",
+        kind: Kind::Bytes {
+            min: 0,
+            max: 6 << 30,
+        },
+        default: Value::Bytes(0),
+        reload: Reload::Live,
+        doc: "Initial budget cap. Zero uses memory_max. Otherwise choose a value\nbetween memory_reserve and memory_max.",
+    },
+    Field {
+        key: "browser.session_reserve",
+        kind: Kind::Bytes {
+            min: 512 << 20,
+            max: 8 << 30,
+        },
+        default: Value::Bytes(512 << 20),
+        reload: Reload::Live,
+        doc: "Headroom kept for sessions when admitting or growing a browser.",
     },
     Field {
         key: "browser.cpu_quota_percent",

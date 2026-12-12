@@ -5,6 +5,64 @@
 use crate::machine_protocol::HostResources;
 use std::path::Path;
 
+pub(super) fn capacity(
+    args: &super::Args,
+    device_config: &crate::config::Handle,
+) -> super::MachineCapacity {
+    use super::*;
+    MachineCapacity {
+        max_sessions: args
+            .max_sessions
+            .unwrap_or_else(|| {
+                u32::try_from(device_config.get(&crate::config::schema::DEVICE_MAX_SESSIONS))
+                    .unwrap_or(u32::MAX)
+            })
+            .max(1),
+        draining: args
+            .draining
+            .unwrap_or_else(|| device_config.get(&crate::config::schema::DEVICE_DRAINING)),
+    }
+}
+
+fn user_slice_psi() -> Option<f64> {
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let manager =
+        Path::new("/sys/fs/cgroup").join(user_manager_root(&cgroup)?.trim_start_matches('/'));
+    let pressure = std::fs::read_to_string(manager.parent()?.join("memory.pressure")).ok()?;
+    pressure
+        .lines()
+        .find_map(|line| line.strip_prefix("some "))?
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix("avg60="))?
+        .parse()
+        .ok()
+}
+
+pub(super) fn log_browser_pressure(
+    manager: std::sync::Weak<crate::machine_browser::BrowserManager>,
+) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let Some(manager) = manager.upgrade() else {
+                return;
+            };
+            if let Some(resources) = manager.resources()
+                && resources.running > 0
+            {
+                tracing::info!(
+                    psi_some_avg60 = user_slice_psi(),
+                    reserved_bytes = crate::launch_ledger::LEDGER.reserved_bytes(),
+                    browsers = resources.running,
+                    "browser memory pressure in user slice"
+                );
+            }
+        }
+    });
+}
+
 /// `(total, available, swap_total, swap_free)` in bytes from `/proc/meminfo`.
 fn parse_meminfo(text: &str) -> Option<(u64, u64, u64, u64)> {
     let field = |name: &str| -> Option<u64> {

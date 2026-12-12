@@ -761,7 +761,18 @@ impl Checker<'_> {
                     _ => None,
                 })
         };
-        for &(lower, upper) in self.scope.byte_order() {
+        let initial = "browser.memory_initial";
+        let bounds = [
+            ("browser.memory_reserve", initial),
+            (initial, "browser.memory_max"),
+        ];
+        let explicit = effective(&self.values, initial).is_some_and(|bytes| bytes != 0);
+        for &(lower, upper) in self
+            .scope
+            .byte_order()
+            .iter()
+            .chain(bounds.iter().filter(|_| explicit))
+        {
             let (Some(low), Some(high)) = (
                 effective(&self.values, lower),
                 effective(&self.values, upper),

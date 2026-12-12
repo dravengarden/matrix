@@ -558,6 +558,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
         args.artifact_public_key.as_deref(),
         bootstrap_acp_generation.clone(),
     )?);
+    let capacity = host_resources::capacity(&args, &device_config);
     let (providers, _code_maintenance, browsers) =
         start_plugin_runtime(&args, &device_config).await?;
     // Reader floor 6a420ff5 is accepted for both components and Hawk's cold
@@ -738,24 +739,13 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
         workspaces: Arc::clone(&workspaces),
         components: Arc::clone(&components),
         providers,
-        browsers,
+        browsers: Arc::clone(&browsers),
         zed_adapter_socket: zed_adapter_socket.clone(),
         code_adapter_socket: code_adapter_socket.clone(),
         worktree_roots: worktree_roots.clone(),
         state_dir: args.state_dir.clone(),
         // Explicit command-line or environment values win over the file.
-        capacity: MachineCapacity {
-            max_sessions: args
-                .max_sessions
-                .unwrap_or_else(|| {
-                    u32::try_from(device_config.get(&crate::config::schema::DEVICE_MAX_SESSIONS))
-                        .unwrap_or(u32::MAX)
-                })
-                .max(1),
-            draining: args
-                .draining
-                .unwrap_or_else(|| device_config.get(&crate::config::schema::DEVICE_DRAINING)),
-        },
+        capacity,
         local: args.local,
         provider_usage: provider_usage.clone(),
         device_config: device_config.clone(),
@@ -779,6 +769,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     );
     let result = tokio::try_join!(
         crate::machine_broker::run_with_deletion_reader(
+            browsers,
             broker,
             args.state_dir.join("session-deletions"),
             args.state_dir.join("session-cleanups"),
@@ -826,6 +817,7 @@ async fn start_plugin_runtime(
         host_resources::memory_headroom_bytes,
     )?;
     browsers.reconcile_at_start().await;
+    host_resources::log_browser_pressure(Arc::downgrade(&browsers));
     Ok((providers, code_maintenance, browsers))
 }
 

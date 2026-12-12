@@ -102,6 +102,8 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::DEVICE_BROWSER_MAX_INSTANCES);
     assert_key(&schema::DEVICE_BROWSER_MEMORY_MAX);
     assert_key(&schema::DEVICE_BROWSER_MEMORY_HIGH);
+    assert_key(&schema::DEVICE_BROWSER_MEMORY_INITIAL);
+    assert_key(&schema::DEVICE_BROWSER_SESSION_RESERVE);
     assert_key(&schema::DEVICE_BROWSER_MEMORY_RESERVE);
     assert_key(&schema::DEVICE_BROWSER_CPU_QUOTA);
     assert_key(&schema::DEVICE_BROWSER_TASKS_MAX);
@@ -416,6 +418,41 @@ fn legacy_glob_pattern_limits_are_preserved_for_each_key() {
                 "{table}.{key} = {encoded}"
             );
         }
+    }
+}
+
+#[test]
+fn memory_initial_zero_keeps_existing_byte_order_valid() {
+    let device = |body: &str| {
+        check_text(
+            Scope::Device,
+            &format!("schema = 1\n[browser]\n{body}"),
+            None,
+        )
+    };
+    let defaults = device("").config.unwrap();
+    assert_eq!(defaults.get(&schema::DEVICE_BROWSER_MEMORY_INITIAL), 0);
+    assert_eq!(
+        defaults.get(&schema::DEVICE_BROWSER_SESSION_RESERVE),
+        512 << 20
+    );
+    assert!(
+        device("memory_initial = \"0B\"\nmemory_high = \"1GiB\"\nmemory_max = \"1GiB\"").is_valid()
+    );
+    for value in ["768MiB", "1GiB", "2GiB"] {
+        assert!(device(&format!("memory_initial = \"{value}\"")).is_valid());
+    }
+    for value in ["767MiB", "3GiB"] {
+        assert_eq!(
+            codes(&device(&format!("memory_initial = \"{value}\""))),
+            vec!["out-of-order"]
+        );
+    }
+    for value in ["511MiB", "9GiB"] {
+        assert_eq!(
+            codes(&device(&format!("session_reserve = \"{value}\""))),
+            vec!["out-of-range"]
+        );
     }
 }
 

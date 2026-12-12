@@ -106,6 +106,19 @@ impl Reservation {
         self.bytes
     }
 
+    /// Fold a separately admitted step into the same charged entry. Only
+    /// this entry receives credit for the unit's cgroup usage.
+    pub(crate) fn absorb(&mut self, step: Self) {
+        assert!(std::ptr::eq(self.ledger, step.ledger));
+        let mut held = self.ledger.held.lock();
+        held.entries.remove(&step.id);
+        self.bytes += step.bytes;
+        held.entries
+            .get_mut(&self.id)
+            .expect("live reservation")
+            .bytes = self.bytes;
+    }
+
     /// From now on, credit `cgroup`'s usage against this reservation (see
     /// [`charged_bytes`]): the reservation then holds only what that
     /// cgroup may still grow into.
@@ -214,23 +227,11 @@ impl Ledger {
             if stop() {
                 return Admission::Cancelled;
             }
-            {
-                let mut held = self.held.lock();
-                let granted = match headroom() {
-                    None => Some(max),
-                    Some(available) => Self::grant(available, held.outstanding(), min, max),
+            if let Some(reservation) = self.try_reserve(min, max, FLOOR_BYTES, &headroom) {
+                return Admission::Reserved {
+                    reservation,
+                    waited,
                 };
-                if let Some(bytes) = granted {
-                    let id = held.insert(bytes);
-                    return Admission::Reserved {
-                        reservation: Reservation {
-                            ledger: self,
-                            id,
-                            bytes,
-                        },
-                        waited,
-                    };
-                }
             }
             if tokio::time::Instant::now() >= deadline {
                 return Admission::Exhausted;
@@ -238,6 +239,32 @@ impl Ledger {
             waited = true;
             tokio::time::sleep(poll).await;
         }
+    }
+
+    pub(crate) fn try_reserve(
+        &'static self,
+        min: u64,
+        max: u64,
+        floor: u64,
+        headroom: impl FnOnce() -> Option<u64>,
+    ) -> Option<Reservation> {
+        let mut held = self.held.lock();
+        let bytes = grant_with_floor(headroom(), held.outstanding(), min, max, floor)?;
+        Some(Reservation {
+            ledger: self,
+            id: held.insert(bytes),
+            bytes,
+        })
+    }
+
+    pub(crate) fn can_reserve(
+        &self,
+        bytes: u64,
+        floor: u64,
+        headroom: impl FnOnce() -> Option<u64>,
+    ) -> bool {
+        let held = self.held.lock();
+        grant_with_floor(headroom(), held.outstanding(), bytes, bytes, floor).is_some()
     }
 
     /// Reserve `bytes` whatever the headroom: memory a running unit (one that
@@ -249,6 +276,24 @@ impl Ledger {
             id,
             bytes,
         }
+    }
+}
+
+fn grant_with_floor(
+    headroom: Option<u64>,
+    reserved: u64,
+    min: u64,
+    max: u64,
+    floor: u64,
+) -> Option<u64> {
+    match headroom {
+        None => Some(max),
+        Some(bytes) => Ledger::grant(
+            bytes.checked_sub(floor.saturating_sub(FLOOR_BYTES))?,
+            reserved,
+            min,
+            max,
+        ),
     }
 }
 
@@ -273,6 +318,32 @@ mod tests {
     /// Observed on OVH: memory.high 10.2 GB less (memory.current 9.59 GB
     /// minus inactive_file 2.37 GB), about 2.78 GiB.
     const OBSERVED_HEADROOM: u64 = 10_200_000_000 - (9_590_000_000 - 2_370_000_000);
+
+    #[tokio::test]
+    async fn browser_admission_keeps_session_reserve_and_workers_keep_floor() {
+        static MEMORY: Ledger = Ledger::new();
+        let floor = 2 << 30;
+        let headroom = || Some(floor + BROWSER_RESERVE + WORKER);
+        let worker = MEMORY.force(WORKER);
+        let budget = MEMORY
+            .try_reserve(BROWSER_RESERVE, BROWSER, floor, headroom)
+            .unwrap();
+        assert_eq!(budget.bytes(), BROWSER_RESERVE);
+        assert!(MEMORY.try_reserve(1, 1, floor, headroom).is_none());
+        assert!(matches!(
+            MEMORY
+                .reserve(WORKER, headroom, || false, Duration::ZERO, POLL)
+                .await,
+            Admission::Reserved { .. }
+        ));
+        drop((worker, budget));
+        assert!(
+            MEMORY
+                .try_reserve(WORKER, WORKER, 0, || Some(WORKER + FLOOR_BYTES - 1))
+                .is_none()
+        );
+        assert_eq!(MEMORY.reserved_bytes(), 0);
+    }
 
     #[test]
     fn a_start_needs_its_bytes_beside_every_reservation_plus_the_floor() {

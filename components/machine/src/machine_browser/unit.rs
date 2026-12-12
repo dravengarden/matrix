@@ -164,14 +164,7 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
 /// # Errors
 /// Returns when a unit of that name still exists or `systemd-run` fails.
 pub async fn start(launch: &Launch<'_>) -> Result<()> {
-    let existing = show(launch.unit).await?;
-    ensure!(
-        existing.load_state == "not-found",
-        "browser unit {} already exists (LoadState={}, ActiveState={})",
-        launch.unit,
-        existing.load_state,
-        existing.active_state
-    );
+    prepare_start(&RuntimeUnit(launch.unit)).await?;
     let output = run_bounded(
         Command::new("systemd-run").args(systemd_run_arguments(launch)),
         SYSTEMCTL_TIMEOUT,
@@ -185,6 +178,102 @@ pub async fn start(launch: &Launch<'_>) -> Result<()> {
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
+}
+
+trait Properties {
+    async fn status(&self) -> Result<UnitStatus>;
+    async fn revert(&self) -> Result<()>;
+    async fn set(&self, limits: Limits) -> Result<()>;
+}
+
+struct RuntimeUnit<'a>(&'a str);
+
+impl Properties for RuntimeUnit<'_> {
+    async fn status(&self) -> Result<UnitStatus> {
+        show(self.0).await
+    }
+    async fn revert(&self) -> Result<()> {
+        let output = systemctl(&["--user", "revert", self.0]).await?;
+        ensure!(
+            output.status.success(),
+            "reverting {}: {}",
+            self.0,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+    async fn set(&self, limits: Limits) -> Result<()> {
+        let output = systemctl(&[
+            "--user",
+            "set-property",
+            "--runtime",
+            self.0,
+            &format!("MemoryMax={}", limits.memory_max),
+            &format!("MemoryHigh={}", limits.memory_high),
+        ])
+        .await?;
+        ensure!(
+            output.status.success(),
+            "setting {}: {}",
+            self.0,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+}
+
+async fn prepare_start(unit: &impl Properties) -> Result<()> {
+    let existing = unit.status().await?;
+    ensure!(
+        existing.load_state == "not-found",
+        "browser unit already exists (LoadState={}, ActiveState={})",
+        existing.load_state,
+        existing.active_state
+    );
+    unit.revert().await
+}
+
+pub(super) fn verify_budget(dir: Option<&Path>, expected: u64) -> Result<()> {
+    let dir = dir.context("missing browser cgroup")?;
+    let actual = std::fs::read_to_string(dir.join("memory.max"))?;
+    ensure!(
+        actual.trim().parse::<u64>()? == expected,
+        "browser memory.max differs from grant of {expected}"
+    );
+    Ok(())
+}
+
+pub(super) async fn raise(unit: &str, invocation: &str, dir: &Path, limits: Limits) -> Result<()> {
+    raise_checked(&RuntimeUnit(unit), invocation, dir, limits).await
+}
+
+async fn raise_checked(
+    unit: &impl Properties,
+    invocation: &str,
+    dir: &Path,
+    limits: Limits,
+) -> Result<()> {
+    let check = |status: UnitStatus| -> Result<()> {
+        ensure!(
+            !invocation.is_empty()
+                && status.active_state == "active"
+                && status.invocation_id == invocation,
+            "browser invocation changed or inactive"
+        );
+        Ok(())
+    };
+    let result = async {
+        check(unit.status().await?)?;
+        unit.set(limits).await?;
+        let readback = verify_budget(Some(dir), limits.memory_max);
+        check(unit.status().await?)?;
+        readback
+    }
+    .await;
+    if result.is_err() {
+        unit.revert().await?;
+    }
+    result
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -617,6 +706,70 @@ pub async fn wait_frozen(dir: &Path, timeout: Duration) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn raise_is_invocation_bound_and_stale_dropins_are_reverted_before_start() {
+        use std::cell::Cell;
+        #[derive(Default)]
+        struct Fake {
+            id: Cell<&'static str>,
+            next: Cell<&'static str>,
+            sets: Cell<u32>,
+            reverts: Cell<u32>,
+        }
+        impl Properties for Fake {
+            async fn status(&self) -> Result<UnitStatus> {
+                Ok(UnitStatus {
+                    load_state: if self.id.get().is_empty() {
+                        "not-found"
+                    } else {
+                        "loaded"
+                    }
+                    .into(),
+                    active_state: "active".into(),
+                    invocation_id: self.id.get().into(),
+                    ..UnitStatus::default()
+                })
+            }
+            async fn set(&self, _: Limits) -> Result<()> {
+                self.sets.set(self.sets.get() + 1);
+                self.id.set(self.next.get());
+                Ok(())
+            }
+            async fn revert(&self) -> Result<()> {
+                self.reverts.set(self.reverts.get() + 1);
+                Ok(())
+            }
+        }
+        let fake = Fake::default();
+        prepare_start(&fake).await.unwrap();
+        assert_eq!(fake.reverts.get(), 1);
+        let dir = tempfile::tempdir().unwrap();
+        let limits = Limits {
+            memory_max: 1 << 30,
+            memory_high: 896 << 20,
+            cpu_quota_percent: 200,
+            tasks_max: 128,
+            max_runtime: Duration::from_secs(600),
+        };
+        let raise = || raise_checked(&fake, "a", dir.path(), limits);
+        fake.id.set("b");
+        assert!(raise().await.is_err());
+        assert_eq!(fake.sets.get(), 0);
+        fake.id.set("a");
+        fake.next.set("a");
+        assert!(raise().await.is_err());
+        std::fs::write(dir.path().join("memory.max"), "1").unwrap();
+        assert!(raise().await.is_err());
+        std::fs::write(dir.path().join("memory.max"), limits.memory_max.to_string()).unwrap();
+        fake.next.set("b");
+        assert!(raise().await.is_err());
+        assert_eq!(fake.reverts.get(), 5);
+        fake.id.set("a");
+        fake.next.set("a");
+        raise().await.unwrap();
+        assert_eq!(fake.reverts.get(), 5);
+    }
 
     #[test]
     fn cgroup_exit_is_confirmed_only_by_an_empty_or_removed_cgroup() {

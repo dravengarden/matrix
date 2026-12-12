@@ -474,7 +474,7 @@ impl BrowserManager {
     /// The capacity slot and memory budget of a unit that may still be
     /// alive (a restart survivor, adopted or not), counted whatever the
     /// current limit and headroom. The budget is the unit's own `MemoryMax`
-    /// (`memory_max`, never raised), or `browser.memory_max` when it is not
+    /// (including any admitted growth), or `browser.memory_max` when it is not
     /// known; once the unit's `cgroup` is known its usage is credited
     /// against it. Without headroom for it the budget is reserved anyway:
     /// the unit's pages are already resident and every later admission must

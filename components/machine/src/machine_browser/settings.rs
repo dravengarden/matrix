@@ -10,6 +10,8 @@ use crate::config::{Config, Handle, Scope, schema};
 pub struct Settings {
     pub max_instances: u32,
     /// Upper bound of an open's admitted budget (the unit's `MemoryMax`).
+    pub memory_initial: u64,
+    pub session_reserve: u64,
     pub memory_max: u64,
     /// Upper bound of the unit's `MemoryHigh`.
     pub memory_high: u64,
@@ -43,6 +45,11 @@ impl Settings {
             |key: &crate::config::Key<i64>| u32::try_from(config.get(key)).unwrap_or(u32::MAX);
         Self {
             max_instances: integer(&schema::DEVICE_BROWSER_MAX_INSTANCES),
+            memory_initial: match config.get(&schema::DEVICE_BROWSER_MEMORY_INITIAL) {
+                0 => config.get(&schema::DEVICE_BROWSER_MEMORY_MAX),
+                bytes => bytes,
+            },
+            session_reserve: config.get(&schema::DEVICE_BROWSER_SESSION_RESERVE),
             memory_max: config.get(&schema::DEVICE_BROWSER_MEMORY_MAX),
             memory_high: config.get(&schema::DEVICE_BROWSER_MEMORY_HIGH),
             memory_reserve: config.get(&schema::DEVICE_BROWSER_MEMORY_RESERVE),
@@ -82,6 +89,7 @@ mod tests {
         assert_eq!(settings.max_instances, 1);
         assert_eq!(settings.memory_max, 2 << 30);
         assert_eq!(settings.memory_high, 1536 << 20);
+        assert_eq!(settings.memory_initial, settings.memory_max);
         assert_eq!(settings.memory_reserve, 768 << 20);
         assert!(settings.memory_reserve <= settings.memory_high);
         assert!(settings.memory_high <= settings.memory_max);

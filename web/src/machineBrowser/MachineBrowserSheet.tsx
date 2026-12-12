@@ -11,12 +11,7 @@ import { RetirePlacements } from "./RetirePlacements";
 import { Sheet } from "../Sheet";
 import { useMachineBrowserMachines } from "./useMachineBrowserMachines";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
-import {
-  type BrowserViewport,
-  browserReasonText,
-  browserStateLabel,
-  browserViewport,
-} from "./api";
+import { type BrowserViewport, browserReasonText, browserStateLabel, browserViewport } from "./api";
 import {
   type BrowserChromeState,
   type ViewerControls,
@@ -63,6 +58,7 @@ import {
   sharedIdentityLabel,
   takeLatch,
 } from "./shareRules";
+import { useViewerVisibility } from "./viewerVisibility";
 import { useSharedBrowser } from "./useSharedBrowser";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
 import { type MachineBrowserController, useMachineBrowser } from "./useMachineBrowser";
@@ -416,6 +412,39 @@ export interface MachineBrowserPanelProps extends MachineBrowserSheetProps {
   entry: EntryLatch;
 }
 
+function usePanelAttachment(
+  props: MachineBrowserPanelProps,
+  browser: MachineBrowserController,
+  commands: BrowserCommands,
+  areaRef: RefObject<HTMLDivElement | null>,
+  linkUpgradeRequired: boolean,
+) {
+  const { model } = browser;
+  const hiddenMachine = useRef<string | undefined>(undefined);
+  useViewerVisibility(
+    areaRef,
+    props.open,
+    () => {
+      if (!model.viewer) return false;
+      hiddenMachine.current = model.viewer.target.machine_id;
+      commands.detach();
+      return true;
+    },
+    () => {
+      const identity = model.observedIdentity ?? model.read?.browser_identity;
+      if (
+        !model.viewer &&
+        !model.busy &&
+        !resumeBlockedByIdentity(props.boundIdentity, identity, linkUpgradeRequired)
+      ) {
+        commands.open(hiddenMachine.current, identity);
+      }
+    },
+  );
+  useAutoEntry(props, browser, commands);
+  useResume(props.open, browser, commands, props.boundIdentity, linkUpgradeRequired);
+}
+
 function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element {
   const { open, onClose, account, owner, dataset, link, enabling = false } = props;
   const surface = useSurfaceProfile();
@@ -441,8 +470,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
     link !== undefined &&
     linkRequiresControllerUpgrade(model.read, link.expectedBrowser ?? props.boundIdentity);
   const commands = browserCommands(browser, areaRef, touch, link, props.entry, linkUpgradeRequired);
-  useAutoEntry(props, browser, commands);
-  useResume(open, browser, commands, props.boundIdentity, linkUpgradeRequired);
+  usePanelAttachment(props, browser, commands, areaRef, linkUpgradeRequired);
   useCapWarning(open, browser);
   const ui = useBrowserChrome(account.id, model);
   const paste = useDevicePaste(ui.controls);

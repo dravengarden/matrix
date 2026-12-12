@@ -34,6 +34,13 @@ impl CapacityGuard {
         self.memory.as_ref().map(Reservation::bytes)
     }
 
+    pub(super) fn grow(&mut self, step: Reservation) {
+        self.memory
+            .as_mut()
+            .expect("running browser budget")
+            .absorb(step);
+    }
+
     /// Credit the unit's cgroup usage against its held budget.
     pub(super) fn charge_memory_to(&self, cgroup: &Path) {
         if let Some(memory) = &self.memory {

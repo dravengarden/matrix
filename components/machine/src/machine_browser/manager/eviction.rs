@@ -34,25 +34,29 @@ struct Kept;
 
 /// The open an idle instance would make room for.
 struct Room {
-    opener: ProviderAccountId,
-    /// `browser.max_instances` as the open read it.
-    limit: usize,
+    opener: Option<ProviderAccountId>,
+    need: Need,
     /// When the open stops waiting.
     until: Instant,
     /// The instances the open decided about so far, this one included.
     tried: Vec<Arc<Instance>>,
 }
 
+enum Need {
+    Slots(usize),
+    Memory { minimum: u64, floor: u64 },
+}
+
 /// How long an open with `plan` may wait for room: never more than every
 /// bounded step of a start that succeeds leaves of what the caller waits
-/// for (memory admission; `unit::start`'s status read and `systemd-run`;
+/// for (`unit::start`'s status read, revert and `systemd-run`;
 /// activation with its last status read; the control connection and
 /// readiness), so making room is never what lets a browser start behind a
 /// caller that gave up. A start that fails answers a failure whenever it
 /// answers, its termination included.
 fn room_wait(plan: &MachineBrowserRuntimePlan) -> Duration {
     let readiness = Duration::from_millis(plan.contract.launch.readiness_timeout_ms);
-    let start = MEMORY_WAIT + unit::SYSTEMCTL_TIMEOUT * 3 + UNIT_START_TIMEOUT + readiness * 2;
+    let start = unit::SYSTEMCTL_TIMEOUT * 4 + UNIT_START_TIMEOUT + readiness * 2;
     MAKE_ROOM_WAIT.min(OPEN_ANSWER_WITHIN.saturating_sub(start))
 }
 
@@ -83,6 +87,7 @@ impl BrowserManager {
         account_id: &ProviderAccountId,
         plan: &MachineBrowserRuntimePlan,
         max_instances: u32,
+        until: Instant,
     ) -> Result<CapacityGuard, Reason> {
         if let Some(slot) = self.capacity.try_reserve(max_instances) {
             return Ok(slot);
@@ -92,7 +97,6 @@ impl BrowserManager {
             return Err(Reason::NotAvailable);
         }
         self.preflight_record(account_id, plan)?;
-        let until = Instant::now() + room_wait(plan);
         // Instances this open already decided about, stopped or kept.
         let mut tried: Vec<Arc<Instance>> = Vec::new();
         loop {
@@ -102,7 +106,7 @@ impl BrowserManager {
             if self.starts.draining() {
                 return Err(Reason::NotAvailable);
             }
-            let idle = self.takeable(account_id, until, &tried);
+            let idle = self.takeable(Some(account_id), until, &tried);
             let Some((victim, since)) = idle.first().cloned() else {
                 break;
             };
@@ -121,8 +125,8 @@ impl BrowserManager {
             let stop = tokio::spawn({
                 let manager = Arc::clone(self);
                 let room = Room {
-                    opener: account_id.clone(),
-                    limit,
+                    opener: Some(account_id.clone()),
+                    need: Need::Slots(limit),
                     until,
                     tried: tried.clone(),
                 };
@@ -145,6 +149,72 @@ impl BrowserManager {
         })
     }
 
+    pub(super) fn admission_deadline(plan: &MachineBrowserRuntimePlan) -> Instant {
+        Instant::now() + room_wait(plan).min(MEMORY_WAIT)
+    }
+
+    /// A free slot does not guarantee free memory. Recheck after every
+    /// graceful stop and keep polling when no settled victim is available.
+    pub(crate) async fn reserve_memory(
+        self: &Arc<Self>,
+        opener: Option<&ProviderAccountId>,
+        (minimum, maximum): (u64, u64),
+        floor: u64,
+        until: Instant,
+        cancelled: impl Fn() -> bool,
+    ) -> Admission {
+        let mut tried = Vec::new();
+        let mut waited = false;
+        loop {
+            if cancelled() {
+                return Admission::Cancelled;
+            }
+            if let Some(reservation) =
+                self.ledger
+                    .try_reserve(minimum, maximum, floor, self.headroom)
+            {
+                return Admission::Reserved {
+                    reservation,
+                    waited,
+                };
+            }
+            let now = Instant::now();
+            if now >= until {
+                return Admission::Exhausted;
+            }
+            if !waited && opener.is_none() {
+                tracing::info!(
+                    requested_bytes = minimum,
+                    reserved_bytes = self.ledger.reserved_bytes(),
+                    headroom_bytes = (self.headroom)(),
+                    "worker launch waiting for memory headroom"
+                );
+            }
+            waited = true;
+            if !self.starts.draining()
+                && let Some((victim, since)) =
+                    self.takeable(opener, until, &tried).into_iter().next()
+                && since + EVICTION_SETTLE <= now
+            {
+                tried.push(Arc::clone(&victim));
+                let room = Room {
+                    opener: opener.cloned(),
+                    need: Need::Memory { minimum, floor },
+                    until,
+                    tried: Vec::new(),
+                };
+                let manager = Arc::clone(self);
+                let stop =
+                    tokio::spawn(async move { manager.make_room(&victim, since, &room).await });
+                // Once stopping, the snapshot and termination must finish even
+                // if the admission times out.
+                let _ = tokio::time::timeout_at(until, stop).await;
+            } else {
+                tokio::time::sleep_until(until.min(now + MEMORY_POLL)).await;
+            }
+        }
+    }
+
     /// Hibernate `victim` for the open `room` describes, unless by the time
     /// the stop would change anything a copy runs, no slot is missing any
     /// more or this stop with the instances still takeable would not free
@@ -160,10 +230,18 @@ impl BrowserManager {
                 Reason::Reclaim,
                 LifecycleWait::Until,
                 || {
-                    let missing = self.missing_slots(room.limit);
-                    // This one and those not decided about yet.
-                    let able = 1 + self.takeable(&room.opener, room.until, &room.tried).len();
-                    if (1..=able).contains(&missing) && !self.starts.draining() {
+                    let needed = match room.need {
+                        Need::Slots(limit) => {
+                            let able = 1 + self
+                                .takeable(room.opener.as_ref(), room.until, &room.tried)
+                                .len();
+                            (1..=able).contains(&self.missing_slots(limit))
+                        }
+                        Need::Memory { minimum, floor } => {
+                            !self.ledger.can_reserve(minimum, floor, self.headroom)
+                        }
+                    };
+                    if needed && !self.starts.draining() {
                         Ok(())
                     } else {
                         Err(Kept)
@@ -178,14 +256,14 @@ impl BrowserManager {
                 },
             )
             .await;
-        let opener = &room.opener;
+        let opener = room.opener.as_ref().map(ProviderAccountId::as_str);
         if let Ok(Some(event)) = stopped {
             tracing::info!(event_name = signal_codes::SignalCode::BrowserOpenMadeRoom.as_str(),
-                browser_account = %opener.as_str(),
+                browser_account = opener, worker = opener.is_none(),
                 evicted_account = %victim.account_id.as_str(),
                 evicted_instance = %victim.instance_id,
                 evicted_state = ?event.state,
-                "idle browser stopped to make room for an open");
+                "idle browser stopped to make room for admission");
             self.send_state(event);
         }
     }
@@ -200,7 +278,7 @@ impl BrowserManager {
     /// about yet (`tried`), longest-detached first.
     fn takeable(
         &self,
-        opener: &ProviderAccountId,
+        opener: Option<&ProviderAccountId>,
         until: Instant,
         tried: &[Arc<Instance>],
     ) -> Vec<(Arc<Instance>, Instant)> {
@@ -216,11 +294,11 @@ impl BrowserManager {
     /// Running instances of other accounts that nobody is viewing and that
     /// no snapshot copy keeps busy, each with the start of its detached
     /// interval, longest-detached first.
-    fn idle_instances(&self, except: &ProviderAccountId) -> Vec<(Arc<Instance>, Instant)> {
+    fn idle_instances(&self, except: Option<&ProviderAccountId>) -> Vec<(Arc<Instance>, Instant)> {
         let mut idle: Vec<_> = self
             .running()
             .into_iter()
-            .filter(|instance| instance.account_id != *except && !instance.copy_running())
+            .filter(|instance| Some(&instance.account_id) != except && !instance.copy_running())
             .filter_map(|instance| {
                 let since = {
                     let live = instance.live.lock();
@@ -240,6 +318,13 @@ impl BrowserManager {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn memory_short_open_and_worker_wait_hibernate_detached_browsers_first() {
+        for worker in [false, true] {
+            super::super::tests::check_memory_reclaim(worker).await;
+        }
+    }
+
     #[test]
     fn the_wait_for_room_fits_what_the_start_leaves_of_the_caller_s_wait() {
         let mut plan = super::super::tests::plan();
@@ -250,7 +335,7 @@ mod tests {
         plan.contract.launch.readiness_timeout_ms = 60_000;
         assert_eq!(room_wait(&plan), Duration::ZERO);
         // In between, only what is left.
-        plan.contract.launch.readiness_timeout_ms = 37_000;
+        plan.contract.launch.readiness_timeout_ms = 39_500;
         assert_eq!(room_wait(&plan), Duration::from_secs(1));
     }
 }

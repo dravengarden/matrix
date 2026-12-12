@@ -30,6 +30,7 @@ use crate::runtime_wire::{PROTOCOL_VERSION, write_frame};
 
 mod account_unit;
 mod account_worker;
+mod admission;
 mod automation_worker;
 pub(crate) use mcp_launch::{ManagedResumeProbe, probe_worker_managed_resume};
 mod cleanups;
@@ -81,40 +82,7 @@ const DIRECT_WORKER_EXIT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Longest a worker start waits for a live Provider installation that fences
 /// its Plugin; an upgrade normally resolves in about a minute.
 const PROVIDER_INSTALL_LAUNCH_WAIT: Duration = Duration::from_secs(300);
-/// Memory a cold worker launch may still claim while it starts. Measured on
-/// OVH (2026-10-15): worker cgroup peaks p50 391 MiB, max 554 MiB.
-const LAUNCH_RESERVE_BYTES: u64 = 512 << 20;
-/// Cold launches that may be starting at once.
-const LAUNCH_CONCURRENCY: usize = 2;
-/// How long a launch waits for headroom before it is refused: the
-/// Controller's own startup deadlines are 150-180 s, and its memory reclaim
-/// acts within a heartbeat or two of headroom falling below 1 GiB.
-const LAUNCH_ADMISSION_WAIT: Duration = Duration::from_secs(60);
-const LAUNCH_ADMISSION_POLL: Duration = Duration::from_secs(1);
-/// Launch refusal detail. The Controller classifies "out of memory" as
-/// resource exhaustion, and a memory refusal never quarantines a generation.
-const LAUNCH_REFUSED_FOR_MEMORY: &str =
-    "worker launch refused: out of memory headroom on this Device";
-
-static LAUNCH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(LAUNCH_CONCURRENCY);
-
-/// An admitted cold launch: holds a launch slot and its memory reservation
-/// until the worker is ready or the launch ends. The reservation lives in the
-/// Device-wide byte ledger shared with Machine browser starts.
-struct LaunchAdmission {
-    _slot: tokio::sync::SemaphorePermit<'static>,
-    _reservation: crate::launch_ledger::Reservation,
-}
-
-/// The Device's headroom for launch admission. Tests do not gate on the
-/// memory of the host that runs them.
-fn launch_headroom() -> Option<u64> {
-    if cfg!(test) {
-        None
-    } else {
-        crate::machine_cli::host_resources::memory_headroom_bytes()
-    }
-}
+use admission::{LAUNCH_ADMISSION_WAIT, LAUNCH_REFUSED_FOR_MEMORY, LAUNCH_SLOTS, LaunchAdmission};
 const PROVIDER_INSTALL_LAUNCH_POLL: Duration = Duration::from_millis(250);
 
 fn worker_generation_failure_allows_fallback(error: &anyhow::Error) -> bool {
@@ -438,6 +406,7 @@ const CUTOVER_PRIORITY_POLL: Duration = Duration::from_millis(100);
 
 /// Half the CPUs, between 2 and 8: native Provider startup is CPU-bound.
 struct Broker {
+    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
     args: MachineBrokerArgs,
     /// Rollout replacements (generation cutovers and Provider rolls) start at
     /// most this many native runtimes at once: a credential rotation used to
@@ -554,6 +523,7 @@ impl Broker {
                 account_unit::cutover_concurrency(),
             )),
             args,
+            browsers: None,
             controller: Mutex::new(None),
             workers: Mutex::new(HashMap::new()),
             pending_commands: Mutex::new(HashMap::new()),
@@ -2659,15 +2629,7 @@ impl Broker {
             .await
             .context("launch admission is closed")?;
         let started = Instant::now();
-        let outcome = crate::launch_ledger::LEDGER
-            .reserve(
-                LAUNCH_RESERVE_BYTES,
-                launch_headroom,
-                || self.cancelled_sessions.lock().contains(session_id),
-                LAUNCH_ADMISSION_WAIT,
-                LAUNCH_ADMISSION_POLL,
-            )
-            .await;
+        let outcome = self.reserve_launch_memory(session_id).await;
         let waited_ms = started.elapsed().as_millis();
         match outcome {
             crate::launch_ledger::Admission::Reserved {
@@ -3448,6 +3410,7 @@ async fn run(args: MachineBrokerArgs) -> Result<()> {
 /// Default production builds stay read-only. The dedicated writer build must
 /// pass its component owner's exact selection and reader-floor admission.
 pub async fn run_with_deletion_reader(
+    browsers: Arc<crate::machine_browser::BrowserManager>,
     args: MachineBrokerArgs,
     path: PathBuf,
     cleanup_path: PathBuf,
@@ -3533,6 +3496,7 @@ pub async fn run_with_deletion_reader(
         continuations,
         Some(incarnations),
         runtime_cleanup,
+        Some(browsers),
         durable_state,
     )
     .await
@@ -3552,6 +3516,7 @@ async fn run_broker(
         continuations,
         incarnations,
         None,
+        None,
         durable_state,
     )
     .await
@@ -3563,6 +3528,7 @@ async fn run_broker_with_runtime_cleanup(
     continuations: Option<cleanups::Store>,
     incarnations: Option<incarnations::Store>,
     runtime_cleanup: Option<runtime_cleanup::RuntimeCleanup>,
+    browsers: Option<Arc<crate::machine_browser::BrowserManager>>,
     durable_state: DurableStateView,
 ) -> Result<()> {
     let providers = Arc::clone(&args.provider_store);
@@ -3571,6 +3537,7 @@ async fn run_broker_with_runtime_cleanup(
         .context("joining account stop recovery read")??;
     let mut broker = Broker::new(args);
     broker.runtime_cleanup = runtime_cleanup;
+    broker.browsers = browsers;
     let broker = Arc::new(broker);
     if let Some(host_ipv4_only) = broker.args.host_ipv4_only_egress.as_ref() {
         match host_ipv4_only::verify_host_cgroup_ipv4_only(host_ipv4_only).await {

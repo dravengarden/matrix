@@ -70,6 +70,15 @@ async fn fixture_network(
     runtime_left: Duration,
     network: Option<BrowserNetwork>,
 ) -> Fixture {
+    fixture_headroom(device_toml, runtime_left, network, || None).await
+}
+
+async fn fixture_headroom(
+    device_toml: Option<&str>,
+    runtime_left: Duration,
+    network: Option<BrowserNetwork>,
+    headroom: fn() -> Option<u64>,
+) -> Fixture {
     let device_config = device_toml.map(|text| {
         let report = crate::config::check_text(crate::config::Scope::Device, text, None);
         crate::config::Handle::new(report.config.expect("valid Device configuration"))
@@ -92,7 +101,7 @@ async fn fixture_network(
         &state,
         Arc::new(store),
         device_config,
-        || None,
+        headroom,
         Box::leak(Box::new(Ledger::new())),
         Arc::clone(&units) as Arc<dyn UnitControl>,
     )
@@ -693,4 +702,33 @@ async fn a_capability_change_during_the_hello_reaches_the_controller() {
         Some(capability) => assert_eq!(event, Event::Capability(capability)),
         None => assert_eq!(event, Event::CapabilityLost),
     }
+}
+
+pub(super) async fn check_memory_reclaim(worker: bool) {
+    let mut fixture =
+        fixture_headroom(None, Duration::from_secs(600), None, || Some(2 << 30)).await;
+    fixture.units.make_stoppable("cowboy-browser-inst-1");
+    room_and_deadline::idle_for_a_minute(&fixture);
+    let manager = &fixture.manager;
+    let spare = manager.capacity.try_reserve(2).unwrap();
+    let slot = fixture.instance.capacity.lock().take().unwrap();
+    *fixture.instance.capacity.lock() = Some(slot.with_memory(manager.ledger.force(1536 << 20)));
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let min = if worker { 512 << 20 } else { 768 << 20 };
+    let admission = manager.reserve_memory(
+        (!worker).then_some(&account),
+        (min, min),
+        FLOOR_BYTES,
+        Instant::now() + Duration::from_secs(5),
+        || false,
+    );
+    let (result, ()) = tokio::join!(
+        admission,
+        room_and_deadline::answer_graceful_stop(&mut fixture.launcher)
+    );
+    assert!(matches!(result, Admission::Reserved { waited: true, .. }));
+    assert_eq!(manager.ledger.reserved_bytes(), min);
+    assert_eq!(manager.capacity.used(), 1);
+    drop((spare, result));
+    assert_eq!(manager.ledger.reserved_bytes(), 0);
 }

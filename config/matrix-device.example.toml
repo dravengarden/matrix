@@ -117,6 +117,13 @@ schema = 1
 # worker starts and the floor. Never above memory_high.
 # size string such as "1.5GiB", from 256MiB to 6GiB; applies live.
 # memory_reserve = "768MiB"
+# Initial budget cap. Zero uses memory_max. Otherwise choose a value
+# between memory_reserve and memory_max.
+# size string such as "1.5GiB", from 0B to 6GiB; applies live.
+# memory_initial = "0B"
+# Headroom kept for sessions when admitting or growing a browser.
+# size string such as "1.5GiB", from 512MiB to 8GiB; applies live.
+# session_reserve = "512MiB"
 # CPUQuota of one browser unit in percent of one CPU.
 # integer from 50 to 400; applies live.
 # cpu_quota_percent = 200
