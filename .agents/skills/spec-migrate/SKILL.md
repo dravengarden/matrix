@@ -35,9 +35,9 @@ Follow `paths.conventions` / `exemplars.md`; if paths are absent, never scan arb
 
 ## Preflight (no repository edits)
 
-1. Verify `vasco version --format=json` reports API 3 and `spec-v1` (use
+1. Verify `vasco version --format=json` lists `spec` in `features` (use
    the repo's pinned dev shell or an installed Vasco). Check for
-   `doc-graph-v1` for read-only navigation before any spec scaffold exists.
+   `doc-graph` for read-only navigation before any spec scaffold exists.
 2. Confirm a clean, isolated branch or worktree and identify the repository's
    existing verification gate. Read its existing guidance and toolchain pins.
 3. If the repository needs a Vasco pin, propose adding it to its existing
@@ -47,7 +47,7 @@ Follow `paths.conventions` / `exemplars.md`; if paths are absent, never scan arb
 ## Stage 1 — Read-only audit and triage
 
 Inspect existing Markdown, source modules, and tests without editing them.
-With `doc-graph-v1`, start with:
+With `doc-graph`, start with:
 
 - `vasco doc find --scope=docs --format=json` to inventory non-spec Markdown.
   Use `--in=headings`, `--in=frontmatter`, and `--text=<term>` to narrow it.

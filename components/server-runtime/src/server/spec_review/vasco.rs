@@ -55,19 +55,21 @@ impl Vasco {
     pub async fn version(&self) -> Result<&str, &'static str> {
         self.version
             .get_or_try_init(|| async {
-                let runtime = self
-                    .runtime
-                    .as_ref()
-                    .ok_or("Vasco spec-v1 is not installed")?;
+                let runtime = self.runtime.as_ref().ok_or("Vasco is not installed")?;
                 let json = runtime
                     .run(&["version", "--format=json"], &[], false)
                     .await?;
                 let version: Version = serde_json::from_slice(&json)
                     .map_err(|_| "Vasco version response is unavailable")?;
-                if !matches!(version.api_version, 2 | 3)
-                    || !version.features.iter().any(|feature| feature == "spec-v1")
+                // The Controller runs the host's `vasco` from PATH, whose revision follows
+                // the host configuration rather than Matrix's flake pin. Accept the
+                // pre-unversioned `spec-v1` name until every host runs current Vasco.
+                if !version
+                    .features
+                    .iter()
+                    .any(|feature| matches!(feature.as_str(), "spec" | "spec-v1"))
                 {
-                    return Err("Vasco does not support API v2/v3 spec-v1");
+                    return Err("Vasco does not advertise the spec feature");
                 }
                 Ok(version.version)
             })
@@ -102,10 +104,7 @@ impl Vasco {
         if let Some(hit) = self.lookup(&key) {
             return Ok(hit);
         }
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or("Vasco spec-v1 is not installed")?;
+        let runtime = self.runtime.as_ref().ok_or("Vasco is not installed")?;
         let bytes = runtime
             .run(&["spec", "eval-bundle", "--stdin"], &json, true)
             .await?;
@@ -151,7 +150,6 @@ pub(in crate::server) fn bundle_hash(head: Option<&str>, json: &[u8]) -> String 
 #[derive(Deserialize)]
 struct Version {
     version: String,
-    api_version: u32,
     #[serde(default)]
     features: Vec<String>,
 }
@@ -293,33 +291,23 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn version_requires_supported_api_and_spec_v1() {
+    async fn version_requires_the_spec_feature() {
         let bun = absolute_program("bun").expect("pinned Bun must be available");
         let temp = tempfile::tempdir().unwrap();
         let script = temp.path().join("vasco.js");
-        let unsupported = Err("Vasco does not support API v2/v3 spec-v1");
+        let unsupported = Err("Vasco does not advertise the spec feature");
         for (json, expected) in [
             (
-                r#"{"version":"v2","api_version":2,"features":["dsl-v1","spec-v1"]}"#,
-                Ok("v2"),
+                r#"{"version":"1.0.0","features":["dsl","spec"]}"#,
+                Ok("1.0.0"),
             ),
             (
-                r#"{"version":"v3","api_version":3,"features":["spec-v1"]}"#,
-                Ok("v3"),
+                r#"{"version":"1.0.0","api_version":3,"features":["dsl-v1","spec-v1"]}"#,
+                Ok("1.0.0"),
             ),
-            (
-                r#"{"version":"v1","api_version":1,"features":["spec-v1"]}"#,
-                unsupported,
-            ),
-            (
-                r#"{"version":"v4","api_version":4,"features":["spec-v1"]}"#,
-                unsupported,
-            ),
-            (
-                r#"{"version":"v2","api_version":2,"features":["dsl-v1"]}"#,
-                unsupported,
-            ),
-            (r#"{"version":"v3","api_version":3}"#, unsupported),
+            (r#"{"version":"1.0.0","features":["spec-v2"]}"#, unsupported),
+            (r#"{"version":"1.0.0","features":["dsl"]}"#, unsupported),
+            (r#"{"version":"1.0.0"}"#, unsupported),
         ] {
             std::fs::write(
                 &script,

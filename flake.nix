@@ -24,9 +24,9 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  # Pinned Vasco SDD & workspace CLI (API v3 with DocGraph, schema, check/fix, doc mv).
+  # Pinned Vasco SDD & workspace CLI (discover capabilities by feature name).
   inputs.vasco = {
-    url = "github:dravengarden/vasco/134d21fb6309e546d8526443d593bba9376ed2ee";
+    url = "github:dravengarden/vasco/2db2cf5d616a76e24b27f72da40ac7127fe82956";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
