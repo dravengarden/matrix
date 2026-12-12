@@ -3,6 +3,15 @@
 
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopMode {
+    Forced,
+    /// Publish even a crash-consistent copy and flag unsaved state.
+    Graceful,
+    /// A replacement Open must restore a flushed copy or fail.
+    Replacement,
+}
+
 impl BrowserManager {
     /// None permits a fresh launch after a confirmed, flushed stop.
     /// Otherwise this Open is answered here, including on a failed stop.
@@ -38,7 +47,7 @@ impl BrowserManager {
             browser_account = %existing.account_id.as_str(), running = ?existing.network,
             requested = ?network, "browser instance replaced for its network policy");
         let stopped = self
-            .stop_instance(existing, Reason::Superseded, true, None)
+            .stop_instance(existing, Reason::Superseded, StopMode::Replacement, None)
             .await;
         if stopped.state != State::Hibernated {
             return refuse(Reason::Busy);
@@ -498,8 +507,13 @@ impl BrowserManager {
     ) -> StateEvent {
         match self.current(reference) {
             Ok(instance) => {
-                self.stop_instance(&instance, Reason::OwnerRequest, true, Some(request_id))
-                    .await
+                self.stop_instance(
+                    &instance,
+                    Reason::OwnerRequest,
+                    StopMode::Graceful,
+                    Some(request_id),
+                )
+                .await
             }
             Err(event) => (*event).with_request(request_id),
         }
@@ -513,11 +527,11 @@ impl BrowserManager {
         &self,
         instance: &Arc<Instance>,
         reason: Reason,
-        graceful: bool,
+        mode: StopMode,
         request_id: Option<&str>,
     ) -> StateEvent {
         let Ok(event) = self
-            .stop_instance_if(instance, reason, graceful, request_id, || {
+            .stop_instance_if(instance, reason, mode, request_id, || {
                 Ok::<(), std::convert::Infallible>(())
             })
             .await;
@@ -531,14 +545,12 @@ impl BrowserManager {
         &self,
         instance: &Arc<Instance>,
         reason: Reason,
-        graceful: bool,
+        mode: StopMode,
         request_id: Option<&str>,
         authorized: impl FnOnce() -> Result<(), E>,
     ) -> Result<StateEvent, E> {
-        self.stop_instance_when(instance, reason, graceful, request_id, authorized, |_| {
-            Ok(())
-        })
-        .await
+        self.stop_instance_when(instance, reason, mode, request_id, authorized, |_| Ok(()))
+            .await
     }
 
     /// [`Self::stop_instance_if`] that additionally evaluates `still` on the
@@ -549,32 +561,24 @@ impl BrowserManager {
         &self,
         instance: &Arc<Instance>,
         reason: Reason,
-        graceful: bool,
+        mode: StopMode,
         request_id: Option<&str>,
         authorized: impl FnOnce() -> Result<(), E>,
         still: impl FnOnce(&Live) -> Result<(), E>,
     ) -> Result<StateEvent, E> {
-        let (reason, graceful) = if graceful {
-            match self.await_copy_idle(instance).await {
-                Ok(()) => (reason, true),
-                Err(forced) => (forced, false),
-            }
+        let (reason, mode) = if mode != StopMode::Forced
+            && let Err(forced) = self.await_copy_idle(instance).await
+        {
+            (forced, StopMode::Forced)
         } else {
-            (reason, false)
+            (reason, mode)
         };
         let slot = self.slot(&instance.account_id);
         let mut lifecycle = Some(Arc::clone(&slot.lifecycle).lock_owned().await);
         // Nothing below awaits before the phase changes.
         authorized()?;
-        self.stop_locked_when(
-            instance,
-            reason,
-            graceful,
-            request_id,
-            &mut lifecycle,
-            still,
-        )
-        .await
+        self.stop_locked_when(instance, reason, mode, request_id, &mut lifecycle, still)
+            .await
     }
 
     /// A graceful stop that never waits for a snapshot copy, for callers
@@ -606,9 +610,16 @@ impl BrowserManager {
         }
         // Nothing below awaits before the phase changes.
         authorized()?;
-        self.stop_locked_when(instance, reason, true, None, &mut lifecycle, still)
-            .await
-            .map(Some)
+        self.stop_locked_when(
+            instance,
+            reason,
+            StopMode::Graceful,
+            None,
+            &mut lifecycle,
+            still,
+        )
+        .await
+        .map(Some)
     }
 
     /// Stop while the caller holds the account lifecycle lock. Any running
@@ -621,12 +632,12 @@ impl BrowserManager {
         &self,
         instance: &Arc<Instance>,
         reason: Reason,
-        graceful: bool,
+        mode: StopMode,
         request_id: Option<&str>,
         lifecycle: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
     ) -> StateEvent {
         let Ok(event) = self
-            .stop_locked_when(instance, reason, graceful, request_id, lifecycle, |_| {
+            .stop_locked_when(instance, reason, mode, request_id, lifecycle, |_| {
                 Ok::<(), std::convert::Infallible>(())
             })
             .await;
@@ -639,7 +650,7 @@ impl BrowserManager {
         &self,
         instance: &Arc<Instance>,
         reason: Reason,
-        graceful: bool,
+        mode: StopMode,
         request_id: Option<&str>,
         lifecycle: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
         still: impl FnOnce(&Live) -> Result<(), E>,
@@ -666,7 +677,8 @@ impl BrowserManager {
             (was, before, idle_ms, forced)
         };
         // A latched forced stop overrides a graceful one decided earlier.
-        let (reason, graceful) = forced.map_or((reason, graceful), |forced| (forced, false));
+        let (reason, mode) = forced.map_or((reason, mode), |forced| (forced, StopMode::Forced));
+        let graceful = mode != StopMode::Forced;
         if already_stopping {
             let registered = self
                 .slot(&instance.account_id)
@@ -709,7 +721,7 @@ impl BrowserManager {
         let mut published = None;
         if graceful {
             match self
-                .stop_with_snapshot(instance, lifecycle, reason == Reason::Superseded)
+                .stop_with_snapshot(instance, lifecycle, mode == StopMode::Replacement)
                 .await
             {
                 Ok(Some((generation, flushed))) => {
@@ -975,7 +987,7 @@ impl BrowserManager {
             // The fence is raised: the copy, if any, is interrupted with the
             // unit and its staging abandoned.
             let event = self
-                .stop_locked(&instance, reason, false, None, &mut lifecycle)
+                .stop_locked(&instance, reason, StopMode::Forced, None, &mut lifecycle)
                 .await;
             self.send_state(event);
         }

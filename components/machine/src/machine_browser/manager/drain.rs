@@ -119,7 +119,13 @@ impl BrowserManager {
                 || authority().context("uninstall authority ended during the browser drain");
             authorized()?;
             let event = self
-                .stop_instance_if(&instance, Reason::Reclaim, true, None, authorized)
+                .stop_instance_if(
+                    &instance,
+                    Reason::Reclaim,
+                    StopMode::Graceful,
+                    None,
+                    authorized,
+                )
                 .await?;
             self.send_state(event);
         }

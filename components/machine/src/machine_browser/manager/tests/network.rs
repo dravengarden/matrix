@@ -173,20 +173,7 @@ async fn policy_replacement_publishes_only_flushed_snapshots_in_both_directions(
             VIEW,
             (new, PolicyVariant::Default),
         );
-        let stop = async {
-            let command = confirmation::next_command(&mut f.launcher).await;
-            assert_eq!(command["command"], "stop");
-            assert!(f.units.terminations().is_empty());
-            let generation = command["snapshot_generation"].as_u64().unwrap();
-            let staged =
-                state_file::staging_root(&dir).join(state_file::generation_name(generation));
-            std::fs::write(staged.join("Cookies"), "marker").unwrap();
-            let reply = serde_json::json!({"id":command["id"],"ok":true,"graceful":flushed,"snapshot":{"bytes":6,"entries":1}});
-            f.launcher
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .unwrap();
-        };
+        let stop = copy_on_stop(&mut f.launcher, &f.units, &dir, flushed);
         let (answer, ()) = tokio::join!(open, stop);
         assert_eq!(f.units.terminations().len(), 1);
         let record = state_file::read_control(&dir).unwrap();
@@ -204,4 +191,47 @@ async fn policy_replacement_publishes_only_flushed_snapshots_in_both_directions(
             assert_eq!(answer.reason, Some(Reason::Failed));
         }
     }
+}
+
+async fn copy_on_stop(
+    launcher: &mut tokio::net::UnixStream,
+    units: &FakeUnits,
+    dir: &Path,
+    flushed: bool,
+) {
+    let command = confirmation::next_command(launcher).await;
+    assert_eq!(command["command"], "stop");
+    assert!(units.terminations().is_empty());
+    let generation = command["snapshot_generation"].as_u64().unwrap();
+    let staged = state_file::staging_root(dir).join(state_file::generation_name(generation));
+    std::fs::write(staged.join("Cookies"), "marker").unwrap();
+    let reply = serde_json::json!({"id":command["id"],"ok":true,"graceful":flushed,"snapshot":{"bytes":6,"entries":1}});
+    launcher
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn force_all_startup_preserves_a_crash_consistent_copy_and_reports_unsaved_state() {
+    let mut f = fixture_on(Some("schema = 1\n[browser]\nipv4_only = true\n")).await;
+    assert!(!f.manager.survivor_serves(f.instance.network, true));
+    f.manager.slot(&f.account).instance.lock().take();
+    f.units.make_stoppable("cowboy-browser-inst-1");
+    let dir = f.manager.account_dir(&f.account).unwrap();
+    let (event, ()) = tokio::join!(
+        f.manager.stop_unproven_survivor(&f.instance),
+        copy_on_stop(&mut f.launcher, &f.units, &dir, false),
+    );
+    assert_eq!(event.state, State::Hibernated);
+    assert_eq!(event.reason, Some(Reason::Superseded));
+    assert!(event.unsaved_state_lost);
+    assert_eq!(f.units.terminations().len(), 1);
+    let record = state_file::read_control(&dir).unwrap();
+    assert_eq!(event.snapshot_generation, record.current_generation);
+    let restored = snapshot::current_snapshot(&dir, &record).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(restored.join("Cookies")).unwrap(),
+        "marker"
+    );
 }

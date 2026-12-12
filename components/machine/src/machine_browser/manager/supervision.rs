@@ -46,13 +46,15 @@ impl BrowserManager {
         // waiter that counted the last denial) is enforced here.
         let latched = instance.latched_reason();
         if let Some(reason) = latched {
-            let event = self.stop_instance(instance, reason, false, None).await;
+            let event = self
+                .stop_instance(instance, reason, StopMode::Forced, None)
+                .await;
             self.send_state(event);
             return true;
         }
         if now >= instance.deadline() {
             let event = self
-                .stop_instance(instance, Reason::Deadline, false, None)
+                .stop_instance(instance, Reason::Deadline, StopMode::Forced, None)
                 .await;
             self.send_state(event);
             return true;
@@ -105,7 +107,9 @@ impl BrowserManager {
         if claim_scan(instance, now)
             && let Err(reason) = self.recheck_periodic_async(instance).await
         {
-            let event = self.stop_instance(instance, reason, false, None).await;
+            let event = self
+                .stop_instance(instance, reason, StopMode::Forced, None)
+                .await;
             self.send_state(event);
             return true;
         }
@@ -136,7 +140,7 @@ impl BrowserManager {
                     drop(control);
                     tracing::warn!(event_name = signal_codes::SignalCode::BrowserProcessExited.as_str(), browser_instance = %instance.instance_id, %process, exit_code = ?code, "browser process exited");
                     let event = self
-                        .stop_instance(instance, Reason::Failed, false, None)
+                        .stop_instance(instance, Reason::Failed, StopMode::Forced, None)
                         .await;
                     self.send_state(event);
                     return true;
@@ -149,7 +153,7 @@ impl BrowserManager {
                     drop(control);
                     tracing::warn!(event_name = signal_codes::SignalCode::BrowserControlFailed.as_str(), %error, browser_instance = %instance.instance_id, "launcher control socket failed");
                     let event = self
-                        .stop_instance(instance, Reason::Failed, false, None)
+                        .stop_instance(instance, Reason::Failed, StopMode::Forced, None)
                         .await;
                     self.send_state(event);
                     return true;

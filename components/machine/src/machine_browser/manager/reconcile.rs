@@ -261,10 +261,7 @@ impl BrowserManager {
                     instance = %record.instance_id, running = ?instance.network,
                     enforced = ?self.enforced_network, identified,
                     "surviving browser unit not proven to run the Device network policy; stopping");
-                let slot = self.slot(&instance.account_id);
-                let mut lifecycle = Some(Arc::clone(&slot.lifecycle).lock_owned().await);
-                self.stop_locked(&instance, Reason::Superseded, true, None, &mut lifecycle)
-                    .await;
+                self.stop_unproven_survivor(&instance).await;
                 Ok(())
             }
             Ok(instance) => {
@@ -279,6 +276,21 @@ impl BrowserManager {
                     .await
             }
         }
+    }
+
+    /// Startup must stop this unit even if Chromium cannot flush. Preserve
+    /// the launcher's crash-consistent copy for recovery when available.
+    pub(super) async fn stop_unproven_survivor(&self, instance: &Arc<Instance>) -> StateEvent {
+        let slot = self.slot(&instance.account_id);
+        let mut lifecycle = Some(Arc::clone(&slot.lifecycle).lock_owned().await);
+        self.stop_locked(
+            instance,
+            Reason::Superseded,
+            StopMode::Graceful,
+            None,
+            &mut lifecycle,
+        )
+        .await
     }
 
     /// Whether an adopted survivor that recorded `network` may be registered:
@@ -525,7 +537,13 @@ impl BrowserManager {
                 let running = slot.instance.lock().clone();
                 if let Some(instance) = running {
                     let event = self
-                        .stop_locked(&instance, Reason::Revoked, false, None, &mut lifecycle)
+                        .stop_locked(
+                            &instance,
+                            Reason::Revoked,
+                            StopMode::Forced,
+                            None,
+                            &mut lifecycle,
+                        )
                         .await;
                     self.send_state(event);
                 }

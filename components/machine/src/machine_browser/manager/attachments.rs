@@ -27,7 +27,7 @@ impl BrowserManager {
             Ok(()) => {}
             Err(Recheck::Stop(violation)) => {
                 return self
-                    .stop_instance(&instance, violation, false, Some(request_id))
+                    .stop_instance(&instance, violation, StopMode::Forced, Some(request_id))
                     .await;
             }
             // Refused, not stopped: periodic supervision decides.
@@ -287,7 +287,7 @@ impl BrowserManager {
             Ok(()) => {}
             Err(Recheck::Stop(violation)) => {
                 return self
-                    .stop_instance(&instance, violation, false, Some(request_id))
+                    .stop_instance(&instance, violation, StopMode::Forced, Some(request_id))
                     .await;
             }
             // Refused, not stopped: periodic supervision decides.
@@ -342,7 +342,7 @@ impl BrowserManager {
                 .state(Some(request_id.to_owned()))
                 .with_reason(Reason::Superseded)),
             Err(Navigation::Violation(reason)) => Ok(self
-                .stop_instance(&instance, reason, false, Some(request_id))
+                .stop_instance(&instance, reason, StopMode::Forced, Some(request_id))
                 .await),
             Err(Navigation::Rejected) => Ok(instance
                 .state(Some(request_id.to_owned()))

@@ -503,7 +503,7 @@ async fn a_latched_stop_ignores_renewed_use_and_later_callers_see_its_outcome() 
         .stop_instance_when(
             &fixture.instance,
             Reason::Grace,
-            true,
+            StopMode::Graceful,
             None,
             || Ok::<(), ()>(()),
             |_| Err(()),
@@ -516,7 +516,12 @@ async fn a_latched_stop_ignores_renewed_use_and_later_callers_see_its_outcome() 
     // A competing stop that waited reports the same terminal outcome.
     let later = fixture
         .manager
-        .stop_instance(&fixture.instance, Reason::OwnerRequest, true, Some("h2"))
+        .stop_instance(
+            &fixture.instance,
+            Reason::OwnerRequest,
+            StopMode::Graceful,
+            Some("h2"),
+        )
         .await;
     assert_eq!(later.state, State::Hibernated);
     assert_eq!(later.reason, Some(Reason::ConfinementUnverified));
@@ -549,7 +554,12 @@ async fn a_latch_set_while_termination_is_pending_is_the_reported_reason() {
     // The unit does not exit yet: the stop is retained for a retry.
     let retained = fixture
         .manager
-        .stop_instance(&fixture.instance, Reason::OwnerRequest, false, Some("h1"))
+        .stop_instance(
+            &fixture.instance,
+            Reason::OwnerRequest,
+            StopMode::Forced,
+            Some("h1"),
+        )
         .await;
     assert_eq!(retained.reason, Some(Reason::Failed));
     // The third denial lands while termination is still pending.
@@ -569,7 +579,12 @@ async fn a_latch_set_while_termination_is_pending_is_the_reported_reason() {
     // A later caller sees the same finalized outcome.
     let later = fixture
         .manager
-        .stop_instance(&fixture.instance, Reason::OwnerRequest, true, Some("h2"))
+        .stop_instance(
+            &fixture.instance,
+            Reason::OwnerRequest,
+            StopMode::Graceful,
+            Some("h2"),
+        )
         .await;
     assert_eq!(later.state, State::Hibernated);
     assert_eq!(later.reason, Some(Reason::ConfinementUnverified));
@@ -597,7 +612,7 @@ async fn a_definite_recheck_finding_is_latched_against_renewal() {
         .stop_instance_when(
             &fixture.instance,
             Reason::Grace,
-            true,
+            StopMode::Graceful,
             None,
             || Ok::<(), ()>(()),
             |_| Err(()),
