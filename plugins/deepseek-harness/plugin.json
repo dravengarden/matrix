@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "deepseek-harness",
-  "version": "1.0.129",
-  "component_release": "3.243.0",
+  "version": "1.0.130",
+  "component_release": "3.244.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.27.0"
+      "version": "1.28.0"
     },
     {
       "id": "cowboy.plugin-api",

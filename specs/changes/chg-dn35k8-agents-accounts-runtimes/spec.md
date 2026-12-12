@@ -60,6 +60,20 @@ gains nullable `agent_id`, `agent_revision` and `backend_id`. `chg-tn61bc`
 agent cards (`models/agents/<role>.json`) are called **role cards** in prose.
 Identifiers, tables and files keep their names.
 
+### Anthropic identity pin (cross-cutting, owner requirement)
+
+0. An Anthropic (Claude) subscription identity is used only from the
+   host-pinned Machine (today OVH): sign-in, refresh, runtime launch, every
+   model request, usage collection, quota reset and browser sessions holding
+   its cookies, through every path this change touches — Agent saves and
+   edits, Route resolution, account switches and "continue in a new session",
+   automations, managed calls and delegation, Backend consolidation, the
+   reader floor, shadow resolution, rollback and cleanup. Every check fails
+   closed (no configured pin means refused, never allowed), no migration,
+   compatibility default or legacy projection may weaken it, and every phase
+   specification of this change carries a test row proving it for the paths
+   it changes. Browser placement and destination rules are `chg-b11y68`.
+
 ### Accounts
 
 1. Credential compatibility is decided by `credential_schema`, never by vendor

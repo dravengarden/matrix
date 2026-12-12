@@ -503,7 +503,7 @@ export function CreateDialog({
                             : "Clear to auto-name from the first message"}
                     />
                     </CreateFormPane>
-                    {variant === "browser" ? <CreateFormPane desktop={desktop} pane="browser" label="Browser">
+                    {variant === "browser" ? <CreateFormPane desktop={desktop} pane="browser" label="Browser" entry="input" entryMode="input">
                         <CreateBrowserFields state={browser} disabled={creating} desktop={desktop} />
                     </CreateFormPane> : variant === "folder" ? <CreateFormPane desktop={desktop} pane="directory" label="Directory">
                         <WorkspacePicker
@@ -657,6 +657,7 @@ export function CreateDialog({
                     onClose={creating ? (): void => {} : closeLevel}
                     title={dialogTitle}
                     paperRef={createPaperRef}
+                    threeTabs={!folderOnly && browser.available && !editingFolderDefault}
                     wide={variant === "session" && !editingFolderDefault}
                     editingFolderDefault={editingFolderDefault}
                     creating={creating}

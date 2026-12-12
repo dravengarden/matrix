@@ -270,6 +270,7 @@ impl BrowserManager {
         };
         let empty = hibernated_event("", account_id, "", reason, None);
         Some(StateEvent {
+            policy_variant: None,
             instance: instance.unwrap_or(empty.instance.clone()),
             state: State::Stopping,
             ..empty
@@ -300,6 +301,7 @@ impl BrowserManager {
                     None,
                 );
                 StateEvent {
+                    policy_variant: None,
                     instance: reference,
                     unsaved_state_lost: outcome.unsaved,
                     ..event

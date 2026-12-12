@@ -27,6 +27,43 @@ mod leases;
 mod watch_lifetime;
 
 #[test]
+fn machine_browser_catalog_reads_legacy_and_guarded_runtime_contracts() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/machine-browser");
+    let manifest: PluginManifest =
+        serde_json::from_slice(&fs::read(root.join("plugin.json")).unwrap()).unwrap();
+    let mut contract: cowboy_plugin_sdk::MachineBrowserContract =
+        serde_json::from_slice(&fs::read(root.join("contract.json")).unwrap()).unwrap();
+    let read = |contract| {
+        let package = PluginPackage::new(
+            manifest.clone(),
+            manifest.component_release.clone(),
+            cowboy_plugin_sdk::PluginPayload::MachineBrowser(contract),
+        )
+        .unwrap();
+        PluginPackage::from_bytes(&package.canonical_bytes().unwrap()).unwrap()
+    };
+    let current = read(contract.clone());
+    let runtime = &current.machine_browser().unwrap().runtime;
+    let paths = runtime.policy_variants.as_ref().unwrap();
+    assert_eq!(paths["default"], runtime.policy.file);
+    assert_eq!(
+        paths["guarded"],
+        "usr/share/cowboy-browser/policy-guarded.json"
+    );
+    contract.runtime.policy_variants = None;
+    let legacy = read(contract);
+    assert!(
+        legacy
+            .machine_browser()
+            .unwrap()
+            .runtime
+            .policy_variants
+            .is_none()
+    );
+    assert_ne!(legacy.contract_fingerprint, current.contract_fingerprint);
+}
+
+#[test]
 fn catalog_inspects_historical_signed_matrix_memory_release() {
     let root = tempfile::tempdir().unwrap();
     let fixture =

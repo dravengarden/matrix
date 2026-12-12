@@ -142,6 +142,7 @@ async fn fixture_network(
         last_snapshot: None,
         capacity: manager.capacity.try_reserve(1),
         network,
+        policy_variant: None,
     }));
     *manager.slot(&account).instance.lock() = Some(Arc::clone(&instance));
     Fixture {
@@ -411,7 +412,7 @@ async fn a_retired_sign_in_open_is_refused_and_touches_no_instance() {
             "inst-1".into(),
             sign_in(),
             viewport,
-            None,
+            (None, PolicyVariant::Default),
         )
         .await;
     assert_eq!(refused.state, State::Hibernated);
@@ -437,7 +438,7 @@ async fn a_retired_sign_in_open_is_refused_and_touches_no_instance() {
             "inst-2".into(),
             sign_in(),
             viewport,
-            None,
+            (None, PolicyVariant::Default),
         )
         .await;
     assert_eq!(refused.reason, Some(Reason::NotAvailable));
@@ -539,7 +540,7 @@ async fn an_open_never_reuses_a_unit_with_another_network_policy() {
             "inst-1".into(),
             Purpose::Tab,
             viewport,
-            None,
+            (None, PolicyVariant::Default),
         )
         .await;
     assert_eq!(reused.instance.incarnation, fixture.instance.incarnation);
@@ -556,7 +557,7 @@ async fn an_open_never_reuses_a_unit_with_another_network_policy() {
             "inst-1".into(),
             Purpose::Tab,
             viewport,
-            Some(BrowserNetwork::Ipv4OnlyV1),
+            (Some(BrowserNetwork::Ipv4OnlyV1), PolicyVariant::Default),
         )
         .await;
     assert_eq!(replaced.state, State::Hibernated);
@@ -602,7 +603,7 @@ async fn an_ipv4_only_device_runs_every_unit_ipv4_only_and_reports_it() {
             "inst-1".into(),
             Purpose::Tab,
             viewport,
-            None,
+            (None, PolicyVariant::Default),
         )
         .await;
     assert_eq!(replaced.state, State::Hibernated);
@@ -662,6 +663,7 @@ async fn a_capability_change_during_the_hello_reaches_the_controller() {
     let stale = match &current {
         Some(_) => None,
         None => Some(Capability {
+            guarded_policy: None,
             plugin_id: "machine-browser".into(),
             plugin_version: "0.0.0".into(),
             generation_digest: "sha256:00".into(),

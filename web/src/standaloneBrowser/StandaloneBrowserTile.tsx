@@ -1,12 +1,13 @@
-/** A standalone Machine browser (chg-9c8gx3) as a Desktop workspace item:
- * one compact header naming the browser and its Machine (never an account),
- * then the shared Machine browser viewer on the browser's own stream route.
+/** A standalone Machine browser (chg-9c8gx3) in a workspace or mobile sheet.
+ * The compact Desktop header and touch toolbar both name the browser and
+ * Machine and use the browser's own stream route.
  * With focus in the remote frame every key belongs to the page; the release
  * chord returns focus to Matrix. Closing the tab only detaches: the Machine
  * hibernates the browser after its grace and keeps its profile. */
 import {
   BedtimeOutlined,
   ContentCopyOutlined,
+  CloseRounded,
   OpenInBrowserOutlined,
   SwapHorizOutlined,
 } from "@mui/icons-material";
@@ -21,6 +22,10 @@ import {
 } from "../machineBrowser/api";
 import { isBrowserRelease } from "../machineBrowser/desktopBrowserLayout";
 import { releaseLabel } from "../machineBrowser/DesktopBrowserModal";
+import { useSurfaceProfile } from "../surface/SurfaceProfile";
+import { devicePortrait, useTouchInput } from "../machineBrowser/inputProfile";
+import { leaveBrowserWorkspace } from "./route";
+import { StandaloneBrowserTouch } from "./StandaloneBrowserTouch";
 import { isMac } from "../platform";
 import { ChromeAction, Notice, uiSize } from "../ui";
 import {
@@ -69,7 +74,7 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "The browser request failed.";
 }
 
-export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element {
+function useStandaloneViewer(id: string, touch: boolean) {
   const browsers = useStandaloneBrowsers();
   const row =
     browsers.status === "ready"
@@ -77,10 +82,7 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
       : undefined;
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [notice, setNotice] = useState<string | null>(null);
-  const [address, setAddress] = useState("");
-  const [remoteClip, setRemoteClip] = useState<string | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
-  const headerRef = useRef<HTMLDivElement | null>(null);
   const generation = useRef(0);
 
   const open = useCallback(
@@ -92,8 +94,8 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
         const opened = await openBrowser(
           id,
           browserViewport(frame?.width ?? 1280, frame?.height ?? 800, {
-            touch: false,
-            portrait: false,
+            touch,
+            portrait: devicePortrait(),
           }),
         );
         generation.current += 1;
@@ -114,7 +116,7 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
       }
       refreshBrowsersSoon();
     },
-    [id],
+    [id, touch],
   );
 
   const ready = row !== undefined && !row.deleting;
@@ -130,8 +132,47 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
     refreshBrowsersSoon();
   }, []);
 
-  const release = releaseTo(headerRef);
+  const hibernate = () => {
+    if (phase.kind !== "open") return;
+    hibernateBrowser(id, phase.target).finally(refreshBrowsersSoon).catch(failed);
+    onEnded("The browser was hibernated.", true);
+  };
 
+  return {
+    browsers,
+    row,
+    phase,
+    ready,
+    frameRef,
+    notice,
+    setNotice,
+    onState,
+    onEnded,
+    open,
+    hibernate,
+  };
+}
+
+export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element {
+  const mobile = useSurfaceProfile().kind !== "desktop";
+  const touch = useTouchInput(mobile);
+  const compact = !mobile && !touch;
+  const {
+    browsers,
+    row,
+    phase,
+    ready,
+    frameRef,
+    notice,
+    setNotice,
+    onState,
+    onEnded,
+    open,
+    hibernate,
+  } = useStandaloneViewer(id, touch);
+  const [address, setAddress] = useState("");
+  const [remoteClip, setRemoteClip] = useState<string | null>(null);
+  const headerRef = useRef<HTMLDivElement | null>(null);
   const go = async () => {
     const url = normalizeStartUrl(address);
     if (!url || phase.kind !== "open") {
@@ -146,57 +187,77 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
     }
   };
 
-  if (browsers.status === "ready" && !row) {
-    return <Notice tone="warning">This browser no longer exists.</Notice>;
+  const missing = browsers.status === "ready" && !row;
+  const unavailable = browsers.status === "unavailable";
+  const close = !compact && (
+    <ChromeAction label="Close browser" icon={<CloseRounded />} onClick={leaveBrowserWorkspace} />
+  );
+  if (missing || unavailable) {
+    return (
+      <Stack>
+        {close}
+        <Notice tone="warning">
+          {missing ? "This browser no longer exists." : "Browsers are unavailable."}
+        </Notice>
+      </Stack>
+    );
   }
   const label = row?.label ?? "Browser";
   const machine = row?.machine_id ?? "";
   return (
     <Box
       data-standalone-browser={id}
-      onKeyDownCapture={release}
+      onKeyDownCapture={compact ? releaseTo(headerRef) : undefined}
       sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
     >
-      <BrowserTileHeader
-        headerRef={headerRef}
-        title={`Browser · ${label}`}
-        machine={machine}
-        address={address}
-        setAddress={setAddress}
-        open={phase.kind === "open"}
-        onGo={() => go().catch(failed)}
-        remoteClip={remoteClip}
-        onHibernate={
-          phase.kind === "open"
-            ? () => {
-                hibernateBrowser(id, phase.target).finally(refreshBrowsersSoon).catch(failed);
-                setPhase({
-                  kind: "ended",
-                  message: "The browser was hibernated.",
-                  resumable: true,
-                });
-              }
-            : undefined
-        }
-      />
+      {phase.kind !== "open" && close}
+      {compact && (
+        <BrowserTileHeader
+          headerRef={headerRef}
+          title={`Browser · ${label}`}
+          machine={machine}
+          address={address}
+          setAddress={setAddress}
+          open={phase.kind === "open"}
+          onGo={() => go().catch(failed)}
+          remoteClip={remoteClip}
+          onHibernate={phase.kind === "open" ? hibernate : undefined}
+        />
+      )}
       {notice && <Notice tone="warning">{notice}</Notice>}
       <Box ref={frameRef} sx={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
         {phase.kind === "open" ? (
           <Suspense fallback={null}>
-            <MachineBrowserViewer
-              key={phase.generation}
-              account={id}
-              endpoint={standaloneBrowserEndpoint(id)}
-              target={phase.target}
-              takeover={phase.takeover}
-              touch={false}
-              onControls={() => undefined}
-              onKeyboard={() => undefined}
-              onState={onState}
-              onEnded={onEnded}
-              onRemoteClipboard={setRemoteClip}
-              onNotice={setNotice}
-            />
+            {compact ? (
+              <MachineBrowserViewer
+                key={phase.generation}
+                account={id}
+                endpoint={standaloneBrowserEndpoint(id)}
+                target={phase.target}
+                takeover={phase.takeover}
+                touch={touch}
+                onControls={() => undefined}
+                onKeyboard={() => undefined}
+                onState={onState}
+                onEnded={onEnded}
+                onRemoteClipboard={setRemoteClip}
+                onNotice={setNotice}
+              />
+            ) : (
+              <StandaloneBrowserTouch
+                key={phase.generation}
+                id={id}
+                label={label}
+                viewer={phase}
+                Viewer={MachineBrowserViewer}
+                touch={touch}
+                onState={onState}
+                onEnded={onEnded}
+                onNotice={setNotice}
+                onHibernate={hibernate}
+                onClose={leaveBrowserWorkspace}
+              />
+            )}
           </Suspense>
         ) : (
           <BrowserTileStatus

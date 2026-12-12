@@ -362,6 +362,7 @@ fn a_member_sees_and_names_the_share_instance_as_its_own_card() {
     let share_id = uuid::Uuid::new_v4().to_string();
     let pika = resolved("openai", true, &share_id);
     let event = StateEvent {
+        policy_variant: None,
         request_id: None,
         instance: InstanceRef {
             account_id: pika.key.clone(),
@@ -543,6 +544,7 @@ fn a_reset_names_the_browser_identity_its_caller_observed() {
 
 fn event_of(resolved: &Resolved) -> StateEvent {
     StateEvent {
+        policy_variant: None,
         request_id: None,
         instance: InstanceRef {
             account_id: resolved.key.clone(),

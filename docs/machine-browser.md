@@ -562,6 +562,37 @@ without a snapshot, keeps the last published generation, and reports
 the failure rather than success. Pending persistence never extends an
 instance's authority to run.
 
+### Identity pinning and destination policy
+
+The Controller checks each pinned Provider against its own host restrictions
+for named browser placement and login, including Antigravity. It checks the current
+members and retained family bindings of a share, including a retired card.
+Anthropic identities require explicit permission for `claude-code`
+on the target Machine. Missing restrictions refuse them
+everywhere with `browser_machine_restricted`. Unreadable bindings continue
+to block the share until reset. Reconciliation ends viewers and hibernates
+violations, including units discovered after restart.
+
+Outside the Machines permitted for `claude-code`, protocol 77 and an installed signed runtime advertising
+`guarded_policy` are required. The Controller sends `policy_variant = guarded`
+and requires the same report on a running instance, otherwise refusing with
+`browser_destination_guard_unavailable`. The Machine maps the variant to the
+signed artifact through `--policy-file` and verifies that exact bind on launch
+and adoption. The guarded policy blocks claude.ai, claude.com, anthropic.com and
+their subdomains and removes the Claude shortcut. Deploy Controller readers,
+then Machines and the Plugin, then enable the Controller checks.
+
+The account Browser sheet offers **Retire placement** for each restricted
+Machine. This person-only request uses the reset endpoint with
+`retire_placement: true`, the observed identity and placement revision. It
+revokes that profile and removes its placement only after the Machine confirms
+revocation. Before dispatch, the Controller persists the operation ID and
+original revision. A retry uses both even if inventory already reported the
+new revision. Until confirmation removes the placement, both own and shared
+opens on that Machine fail with `browser_retirement_pending`, even if host
+policy temporarily allows the Machine again. A shared profile is deleted for every member. A subsequent open
+starts fresh on an allowed Machine. No profile is transferred.
+
 ### Durable placement, reset and revocation
 
 The Controller keeps a durable browser placement
@@ -1089,8 +1120,8 @@ framing. Counters record bytes and frames.
 
 | Route | Effect |
 |---|---|
-| `GET /api/provider-accounts/{account}/browser` | state, geometry, scale, deadline, snapshot generation and time, Machine, reasons; `machine_id=` keeps the read on that Machine; `choose_machine` (no placement and no native credentials anywhere: the first open must name a Machine) and `capable_machines` (`[{machine_id}]`, Machines whose current connection speaks the browser protocol and reported an available browser capability) |
-| `POST /api/provider-accounts/{account}/browser/open` | open as `Tab` (no URL body); an optional `machine_id` opens only on that Machine: `browser_not_placed` unless the account has a placement or native credentials there (an account with neither anywhere, never signed in, may name its first Machine), `browser_machine_unavailable` when it is not connected or cannot run browsers (never another Machine) |
+| `GET /api/provider-accounts/{account}/browser` | state, geometry, scale, deadline, snapshot generation and time, Machine, reasons; `machine_id=` keeps the read on that Machine; `choose_machine` (no placement and no credential Machine admitted by the identity gate) and `capable_machines` (`[{machine_id}]`, Machines whose current connection speaks the browser protocol and reported an available browser capability) |
+| `POST /api/provider-accounts/{account}/browser/open` | open as `Tab` (no URL body); an optional `machine_id` opens only on that Machine: `browser_not_placed` unless the account has a placement or native credentials there (an unplaced account with no admitted credential Machine may name its first eligible Machine), `browser_machine_unavailable` when it is not connected or cannot run browsers (never another Machine) |
 | `POST .../browser/navigate` | owner-supplied `https` URL, bounded; names `machine_id` and `instance`; an optional `attachment_id` navigates only while that attachment is current |
 | `POST .../browser/resize` | bounded geometry; carries the attachment, `machine_id` and `instance` |
 | `POST .../browser/snapshot`, `POST .../browser/hibernate` | lifecycle of the named `machine_id` and `instance` (incarnation included) |
@@ -1765,11 +1796,11 @@ matching nonempty systemd invocation ID. With both switches off the Machine
 advertises no guarantee. Legacy Controllers keep both existing wire shapes.
 
 With only `browser.ipv4_per_unit = true`, the Machine omits browser
-capability from hello. After negotiating protocol 76 it publishes the
+capability from hello. After negotiating protocol 78 it publishes the
 capability before running instances. Ordinary availability needs the base
 sealed profile. `Capability.supports_ipv4_only` additionally requires
 the IPv4 variant in enforce mode. Only restricted opens fail when that
-variant is missing. A Machine with a pre-76 Controller stays connected
+variant is missing. A Machine with a pre-78 Controller stays connected
 for other work and permits only browser observation and cleanup. A new
 Controller accepts older force-all evidence at protocol 48 or later.
 Plain opens retain the protocol 45 floor. With no positive guarantee the
@@ -1951,7 +1982,7 @@ shared: every card keeps its own browser exactly as above.
   The admission re-reads the share's placements under the owner lock, so of
   two concurrent first opens on different Machines only one is placed (the
   other gets `browser_not_placed`).
-  Its first Machine follows the opening member's credential Machines (else the
+  Its first Machine follows the opening member's admitted credential Machines (else the
   first-Machine chooser), skipping Machines the share's gate refuses.
   Members' own placements are never reused.
 - **Machine gate and network policy.** Every share requires IPv4, even a
@@ -2122,13 +2153,23 @@ shared: every card keeps its own browser exactly as above.
 
 ## Standalone browsers
 
+All Claude and Anthropic browsing, including sign-in, verification and
+ordinary use in standalone browsers, must run on OVH through its approved
+native public egress. Never open those pages on Hawk, Falcon or the viewer
+device. Use a separate standalone browser for each Claude account.
+
+The host-only Service setting `browsers.default_machine` names the preferred
+Machine for a new standalone browser and the first candidate for an unplaced,
+unpinned account browser. The empty default leaves placement unchanged.
+Create preselects the configured Machine when capable and shows the egress
+and site restrictions of a guarded selection. Existing placements stay put.
+
 Owner-created general-purpose browsers (chg-9c8gx3, `specs/domains/standalone-browsers.md`
 once closed) run on this same runtime without being account browsers. Each one
 is a `standalone_browsers` row (`brw-` id, label, fixed Machine, optional https
 start page, Sessions-tree folder) and reaches the Machine under its own key,
 `sha256("cowboy-standalone-browser-v1\0" ‖ owner ‖ "\0" ‖ browser_id)` as a
-version 8 UUID, exactly as shares do: the Machine, protocol 45, the Plugin and
-the host policy are unchanged. Standalone keys never enter `browser_placements`,
+version 8 UUID, exactly as shares do. The destination checks above apply. Standalone keys never enter `browser_placements`,
 revocation plans or shares, and the account routes refuse them; the
 `/api/browsers` routes refuse account, share and other owners' ids. Every
 mutation and the viewer need a human caller. They are gated by the Service
@@ -2327,7 +2368,8 @@ the text above:
   `GET .../browser` returns `{machine_id, state, placements, admission}`,
   where `admission` is the refusal code (`machine_browser_not_enabled`,
   `browser_not_enabled`, `account_unavailable`) or null. Opens choose the
-  account's placement Machine, else a Machine holding its native generation
+  account's placement Machine, then an eligible configured default for an
+  unplaced unpinned browser, then a Machine holding its native generation
   (for a legacy card, its default credentials); an open naming `machine_id`
   uses only that Machine.
   Authority is split: open, attach, navigate, resize and snapshot need launch

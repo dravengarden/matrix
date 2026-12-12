@@ -211,7 +211,12 @@ pub async fn start_operation(
     // but does not launch a native login. Unsupported releases consume no ID.
     let (executor, package) = prepare(state, owner, input.account_id.clone(), &start)
         .await
-        .map_err(|_| "login_not_available")?;
+        .map_err(|error| match error.as_str() {
+            super::super::browser::families::RESTRICTED => {
+                super::super::browser::families::RESTRICTED
+            }
+            _ => "login_not_available",
+        })?;
     let claim = store
         .claim_provider_login(owner, operation, &input)
         .await

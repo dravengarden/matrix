@@ -20,6 +20,27 @@ pub struct Placement {
     pub last_open_ms: i64,
 }
 
+/// A pending revoke is scoped to one placement, independent of its mutable
+/// last-open timestamp and later inventory observations.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Retirement {
+    pub operation_id: String,
+    pub before_revision: u64,
+}
+
+// The separator is outside valid_id, so caller operation IDs cannot collide.
+pub(super) fn retirement_slot(account: &ProviderAccountId, machine: &str) -> String {
+    format!("browser-retire:{}:{machine}", account.as_str())
+}
+
+#[derive(Serialize, Deserialize)]
+struct PendingRetirement {
+    // All owner-wide scans of the operation ledger read a Receipt.
+    #[serde(flatten)]
+    receipt: super::Receipt,
+    retirement: Retirement,
+}
+
 /// Why the owner lock refused to admit a placement; the open fails with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -31,6 +52,8 @@ pub enum Refusal {
     ShareChanged,
     /// The share's browser already lives on another Machine.
     ShareElsewhere,
+    /// A revoke may have completed on the Machine without a Controller receipt.
+    RetirementPending,
 }
 
 impl Refusal {
@@ -40,11 +63,77 @@ impl Refusal {
             Self::BrowserNotEnabled => "browser_not_enabled",
             Self::ShareChanged => "browser_share_changed",
             Self::ShareElsewhere => "browser_not_placed",
+            Self::RetirementPending => "browser_retirement_pending",
         }
     }
 }
 
+// Both open paths take the placement row lock through the upsert. Check
+// the retirement slot in a separate statement *after* acquiring that lock:
+// a concurrent begin_browser_retirement may have committed while we waited.
+// Roll back the tentative open so it cannot outlive a cached revoke reply.
+macro_rules! admit_placement {
+    ($tx:ident, $owner:expr, $account:expr, $machine:expr, $instance:expr, $now:expr) => {{
+        let account = $account;
+        sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
+            .bind($owner).bind(account.as_str()).bind($machine).bind($instance).bind($now)
+            .execute(&mut *$tx).await?;
+        let slot = $crate::store::provider_accounts::browser_placements::retirement_slot(account, $machine);
+        let pending: i64 = sql::query_scalar("SELECT COUNT(*) FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+            .bind($owner).bind(slot).fetch_one(&mut *$tx).await?;
+        if pending != 0 {
+            sql::rollback($tx).await?;
+            return Ok(Err(Refusal::RetirementPending));
+        }
+    }};
+}
+pub(super) use admit_placement;
+
 impl Store {
+    /// Persist the Machine operation before dispatch. A lost reply may have
+    /// already advanced the placement through asynchronous inventory.
+    pub async fn begin_browser_retirement(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+        machine: &str,
+        expected: u64,
+    ) -> Result<Option<Retirement>> {
+        let slot = retirement_slot(account, machine);
+        macro_rules! begin { ($db:expr) => {{
+            let mut tx = sql::begin(&$db.pool).await?;
+            let revision: Option<i64> = sql::query_scalar("UPDATE browser_placements SET profile_revision=profile_revision WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3 RETURNING profile_revision")
+                .bind(owner).bind(account.as_str()).bind(machine).fetch_optional(&mut *tx).await?;
+            let Some(revision) = revision else { return Ok(None) };
+            let current = u64::try_from(revision)?;
+            let existing: Option<String> = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(&slot).fetch_optional(&mut *tx).await?;
+            let pending = if let Some(value) = existing {
+                serde_json::from_str::<PendingRetirement>(&value)?
+            } else {
+                if current != expected { return Ok(None); }
+                let pending = PendingRetirement {
+                    receipt: super::Receipt { account_id: account.clone(), ..Default::default() },
+                    retirement: Retirement {
+                        operation_id: format!("revoke-{}", uuid::Uuid::new_v4().simple()),
+                        before_revision: current,
+                    },
+                };
+                sql::query("INSERT INTO provider_account_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
+                    .bind(owner).bind(&slot).bind(&pending.retirement.operation_id)
+                    .bind(serde_json::to_string(&pending)?).execute(&mut *tx).await?;
+                pending
+            };
+            if expected != current && expected != pending.retirement.before_revision { return Ok(None); }
+            sql::commit(tx).await?;
+            Some(pending.retirement)
+        }} }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => begin!(db),
+            StorageBackend::Sqlite(db) => begin!(db),
+        })
+    }
+
     /// Commit the placement an open is about to create, before the open is
     /// dispatched, under the owner lock that revocation capture takes. A
     /// revocation that begins afterwards captures it; one that began before
@@ -77,9 +166,7 @@ impl Store {
                 Some(_) => {}
                 None => return Ok(Err(Refusal::AccountUnavailable)),
             }
-            sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
-                .bind(owner).bind(account.as_str()).bind(machine_id).bind(instance_id).bind(now_ms)
-                .execute(&mut *tx).await?;
+            admit_placement!(tx, owner, account, machine_id, instance_id, now_ms);
             sql::commit(tx).await?;
         }} }
         match &self.backend {
@@ -153,6 +240,15 @@ impl Store {
             .collect())
     }
 
+    /// Include offline Machines when auditing placements at Controller startup.
+    pub async fn browser_placement_machines(&self) -> Result<Vec<String>> {
+        let query = "SELECT DISTINCT machine_id FROM browser_placements";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
+        })
+    }
+
     /// Every placement on one Machine, across owners: what a reconnected
     /// Machine is asked about.
     pub async fn browser_placements_on_machine(
@@ -204,6 +300,8 @@ impl Store {
             let mut tx = sql::begin(&$db.pool).await?;
             sql::query("DELETE FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
                 .bind(owner).bind(account.as_str()).bind(machine_id).execute(&mut *tx).await?;
+            sql::query("DELETE FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(retirement_slot(account, machine_id)).execute(&mut *tx).await?;
             sql::query("DELETE FROM browser_pending_navigations WHERE owner_user_id=$1 AND browser_key=$2 AND machine_id=$3")
                 .bind(owner).bind(account.as_str()).bind(machine_id).execute(&mut *tx).await?;
             sql::commit(tx).await?;

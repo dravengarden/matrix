@@ -232,6 +232,8 @@
           file.name == "plugin.json" || file.name == "provider.json" ||
           file.name == "contract.json" || file.name == "pack.json"
         ) ./plugins)
+        ./plugins/machine-browser/policy.json
+        ./plugins/machine-browser/policy-guarded.json
         ./components/registry.json
         ./components/registry-archive.json
         ./components/plugin-contract/schema.json
@@ -686,7 +688,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-MfGvCoJrK5rIItXfVe4j93D34zxrFL8gU9Pknq5PFds=";
+        hash = "sha256-7zuPf2WTMxTQmKb3UxGVDhNOLDjR5hpNzief9CFRZH4=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

@@ -105,7 +105,7 @@ pub const DIRECT_ERA_FENCE_PROTOCOL_VERSION: u16 = 74;
 /// vault replica scope on a private credential copy (req-9d4t6e).
 pub use portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION;
 /// Per-unit browser capabilities and observed confinement after Welcome.
-pub const BROWSER_PER_UNIT_PROTOCOL_VERSION: u16 = 76;
+pub const BROWSER_PER_UNIT_PROTOCOL_VERSION: u16 = 78;
 pub const MACHINE_PROTOCOL_VERSION: u16 = BROWSER_PER_UNIT_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;

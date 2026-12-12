@@ -16,6 +16,9 @@ pub struct Request {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    WorktreeCleanup {
+        operation: CleanupOperation,
+    },
     Inventory,
     Recover {
         session_id: String,
@@ -174,6 +177,29 @@ pub struct AutomationPreparedV1 {
     pub preflight: AutomationPreflightOutcomeV1,
 }
 
+pub const WORKTREE_CLEANUP_PROTOCOL: u16 = 76;
+pub const CLEANUP_PAGE: usize = 128;
+
+/// No caller-supplied paths. The Machine re-observes the exact checkout
+/// reported by Inspect before accepting a permanent deletion.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CleanupOperation {
+    Inspect { session_id: Option<String> },
+    Terminal { session_id: String },
+    Reclaim { candidate: WorktreeCandidate },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeCandidate {
+    pub session_id: String,
+    pub runtime: String,
+    pub incarnation: String,
+    pub root_identity: String,
+    pub journaled: bool,
+}
+
 impl Action {
     /// Managed-call actions require a Machine that understands them.
     #[must_use]
@@ -208,6 +234,7 @@ impl Action {
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self.action {
+            Action::WorktreeCleanup { .. } => "WorktreeCleanup",
             Action::Inventory => "ExecutionInventory",
             Action::Recover { .. } => "ExecutionRecovery",
             Action::PrepareRuntime { .. } => "ExecutionRuntimePrepare",
@@ -235,6 +262,13 @@ impl std::fmt::Debug for Request {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    Worktrees {
+        candidates: Vec<WorktreeCandidate>,
+    },
+    Terminal {
+        deleted: bool,
+    },
+    CleanupAccepted,
     Inventory {
         executor: Option<ExecutorInventory>,
     },
@@ -303,6 +337,9 @@ pub enum Response {
 impl std::fmt::Debug for Response {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Worktrees { .. } => "Worktrees",
+            Self::Terminal { .. } => "Terminal",
+            Self::CleanupAccepted => "CleanupAccepted",
             Self::Inventory { .. } => "ExecutionInventory",
             Self::Prepared { .. } => "ExecutionPrepared",
             Self::RuntimePrepared { .. } => "ExecutionRuntimePrepared",

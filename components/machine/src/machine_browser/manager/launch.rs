@@ -58,6 +58,44 @@ pub(super) fn admitted_limits(settings: &Settings, budget: u64) -> Limits {
     }
 }
 
+/// The plan is private to this start or adoption. Resolve the signed path
+/// once so launch and every subsequent bind check use the identical file.
+pub(super) fn select_policy(
+    mut plan: MachineBrowserRuntimePlan,
+    variant: PolicyVariant,
+) -> Result<MachineBrowserRuntimePlan> {
+    plan.contract.runtime.policy.file = policy_path(&plan, variant)?.to_owned();
+    Ok(plan)
+}
+
+pub(super) fn policy_path(
+    plan: &MachineBrowserRuntimePlan,
+    variant: PolicyVariant,
+) -> Result<&str> {
+    let runtime = &plan.contract.runtime;
+    let path = match (&runtime.policy_variants, variant) {
+        (None, PolicyVariant::Default) => &runtime.policy.file,
+        (paths, _) => paths
+            .as_ref()
+            .and_then(|paths| {
+                paths.get(match variant {
+                    PolicyVariant::Default => "default",
+                    PolicyVariant::Guarded => "guarded",
+                })
+            })
+            .context("missing browser policy variant")?,
+    };
+    let file = plan.runtime_root.join(path);
+    anyhow::ensure!(
+        file.symlink_metadata()?.is_file()
+            && file
+                .canonicalize()?
+                .starts_with(plan.runtime_root.canonicalize()?),
+        "invalid browser policy file"
+    );
+    Ok(path)
+}
+
 /// Argument vector of `cowboy-browser-launcher run` for one start.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn launch_arguments(
@@ -208,17 +246,32 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let plan = MachineBrowserRuntimePlan {
+        let root = tempfile::tempdir().unwrap();
+        let mut plan = MachineBrowserRuntimePlan {
             plugin_id: "machine-browser".into(),
             plugin_version: contract.version.clone(),
             generation_digest: "sha256:aa".into(),
             command: "cowboy-browser-launcher".into(),
-            runtime_root: PathBuf::from("/state/plugins/machine-browser/x/content"),
+            runtime_root: root.path().to_owned(),
             launcher: PathBuf::from(
                 "/state/plugins/machine-browser/x/content/usr/libexec/cowboy-browser-launcher",
             ),
             contract,
         };
+        assert!(policy_path(&plan, PolicyVariant::Guarded).is_err());
+        for file in plan
+            .contract
+            .runtime
+            .policy_variants
+            .as_ref()
+            .unwrap()
+            .values()
+        {
+            let path = root.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+        plan = select_policy(plan, PolicyVariant::Default).unwrap();
         let arguments = launch_arguments(
             &plan,
             &Settings::from_config(None),
@@ -277,6 +330,9 @@ mod tests {
             .unwrap();
         assert_eq!(text[sealed + 1], host::SEALED_PROFILE);
 
+        let index = text.iter().position(|arg| arg == "--policy-file").unwrap();
+        assert_eq!(text[index + 1], "usr/share/cowboy-browser/policy.json");
+        let plan = select_policy(plan, PolicyVariant::Guarded).unwrap();
         // An IPv4-only unit seals its children without any inet6 socket.
         let ipv4: Vec<String> = launch_arguments(
             &plan,
@@ -296,6 +352,11 @@ mod tests {
         .iter()
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
+        let index = ipv4.iter().position(|arg| arg == "--policy-file").unwrap();
+        assert_eq!(
+            ipv4[index + 1],
+            "usr/share/cowboy-browser/policy-guarded.json"
+        );
         let sealed = ipv4
             .iter()
             .position(|argument| argument == "--sealed-profile")

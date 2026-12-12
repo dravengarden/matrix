@@ -89,6 +89,7 @@ async fn change(store: &Store, op: &str, change: Change) -> Option<String> {
 
 fn event(instance: InstanceRef, network: Option<BrowserNetwork>) -> StateEvent {
     StateEvent {
+        policy_variant: None,
         request_id: None,
         instance,
         network,
@@ -158,7 +159,11 @@ async fn expect_open(
 #[tokio::test]
 async fn own_opens_follow_provider_and_shares_stay_restricted_after_antigravity_leaves() {
     let root = tempfile::tempdir().unwrap();
-    let (state, store) = fixture_state(root.path()).await;
+    let (state, store) = restricted_state(
+        root.path(),
+        &["claude-code=ovh".into(), "antigravity=ovh".into()],
+    )
+    .await;
     enroll(&state, &store).await;
     let claude = add_account(&store, "claude", "claude-code", "Claude").await;
     let ag = add_account(&store, "ag", "antigravity", "Google").await;
@@ -261,7 +266,11 @@ async fn own_opens_follow_provider_and_shares_stay_restricted_after_antigravity_
 #[tokio::test]
 async fn restricted_use_needs_current_capability_and_exact_incarnation_evidence() {
     let root = tempfile::tempdir().unwrap();
-    let (state, store) = fixture_state(root.path()).await;
+    let (state, store) = restricted_state(
+        root.path(),
+        &["claude-code=ovh".into(), "antigravity=ovh".into()],
+    )
+    .await;
     let ag = add_account(&store, "ag", "antigravity", "Google").await;
     let resolved = admit(&state, OWNER, &ag).await.unwrap();
     let install = |protocol, cap| {

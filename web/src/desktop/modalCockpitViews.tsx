@@ -116,6 +116,14 @@ export function ModalPane({
           ...(frameOverlay
             ? { "&::after": uiFocusModalPaneFrameSx(focused, restingBorder) }
             : uiFocusModalPaneSx(focused, restingBorder)),
+          // A focused cockpit field paints its own ring. Keep pane ownership
+          // and the Normal-mode frame when focus returns to the pane.
+          ...(flat && {
+            "&:has([data-cockpit-field] .MuiInputBase-root.Mui-focused)": uiFocusModalPaneSx(
+              false,
+              restingBorder,
+            ),
+          }),
           [`& ${MODAL_ITEM_SELECTOR}`]: { transition: uiFocusTransition("background-color") },
           // Selected-only controls in a pane must not look like its cursor.
           // These are the existing row/choice contracts, not new selection state.

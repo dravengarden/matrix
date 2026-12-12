@@ -72,6 +72,14 @@ must not be presented as the host's when the task concerns the actual host.
 Repository tasks use target-owned isolated worktrees. Host administration uses
 an explicit host-access scope; a repository binding alone does not grant it.
 
+## OVH public egress
+
+All Claude and Anthropic browsing, including sign-in, verification and
+ordinary use in standalone browsers, must run on OVH through its approved
+native public egress. Never open those pages on Hawk, Falcon or the viewer
+device. Use a separate standalone browser for each Claude account.
+See [Standalone browsers](machine-browser.md#standalone-browsers).
+
 ## OVH Remote audit, 2026-10-11
 
 The [deployment invariants](../specs/domains/execution/worker-and-machine-lifecycle.md#req-q4fgdy-remote-runtime-and-target-maintain-truthful-independent-authority)

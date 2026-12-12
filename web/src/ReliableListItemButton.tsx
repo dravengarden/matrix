@@ -7,12 +7,13 @@ export const ReliableListItemButton = forwardRef<
   HTMLDivElement,
   Omit<ComponentPropsWithoutRef<typeof ListItemButton>, "onClick"> & {
     onActivate: () => void;
+    beforeTouchActivate?: (() => void) | undefined;
   }
 >(function ReliableListItemButton(
-  { onActivate, sx, onPointerDownCapture, onPointerDown, onPointerEnter, onKeyDown, ...props },
+  { onActivate, beforeTouchActivate, sx, onPointerDownCapture, onPointerDown, onPointerEnter, onKeyDown, ...props },
   ref,
 ) {
-  const tap = useReliableTouchTap<HTMLDivElement>(onActivate);
+  const tap = useReliableTouchTap<HTMLDivElement>(onActivate, beforeTouchActivate);
   return (
     <ListItemButton
       {...props}

@@ -97,6 +97,15 @@ pub struct InstanceRef {
     pub incarnation: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyVariant {
+    Default,
+    Guarded,
+}
+
+pub const POLICY_VARIANT_PROTOCOL: u16 = 77;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -107,6 +116,8 @@ pub enum Command {
         viewport: Viewport,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         network: Option<BrowserNetwork>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        policy_variant: Option<PolicyVariant>,
     },
     Attach {
         instance: InstanceRef,
@@ -317,9 +328,11 @@ pub struct Geometry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateEvent {
-    /// Applied policy of this running incarnation in per-unit mode (protocol 76).
+    /// Applied policy of this running incarnation in per-unit mode (protocol 78).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<BrowserNetwork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_variant: Option<PolicyVariant>,
     /// The command this observation answers, when it answers one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -352,10 +365,12 @@ pub struct StateEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capability {
-    /// Per-unit support, sent only after negotiating protocol 76. This
+    /// Per-unit support, sent only after negotiating protocol 78. This
     /// alone says nothing about the policy of a running instance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_ipv4_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guarded_policy: Option<bool>,
     pub plugin_id: String,
     pub plugin_version: String,
     pub generation_digest: String,
@@ -467,8 +482,41 @@ mod tests {
     }
 
     #[test]
+    fn guarded_open_requires_variant_protocol_even_with_network_policy() {
+        use crate::machine_protocol::*;
+        for network in [None, Some(BrowserNetwork::Ipv4OnlyV1)] {
+            for policy_variant in [None, Some(PolicyVariant::Guarded)] {
+                let command = MachineCommand::Browser {
+                    request_id: "open".into(),
+                    browser: Command::Open {
+                        policy_variant,
+                        network,
+                        account_id: account(),
+                        instance_id: "inst-1".into(),
+                        purpose: Purpose::Tab,
+                        viewport: Viewport {
+                            width: 1280,
+                            height: 800,
+                            scale: 1,
+                        },
+                    },
+                };
+                let expected = if policy_variant.is_some() {
+                    POLICY_VARIANT_PROTOCOL
+                } else if network.is_some() {
+                    MACHINE_BROWSER_NETWORK_PROTOCOL_VERSION
+                } else {
+                    MACHINE_BROWSER_PROTOCOL_VERSION
+                };
+                assert_eq!(command.minimum_protocol(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn an_open_names_a_network_policy_only_when_set() {
         let open = |network| Command::Open {
+            policy_variant: None,
             account_id: account(),
             instance_id: "inst-1".to_owned(),
             purpose: Purpose::Tab,
@@ -495,6 +543,7 @@ mod tests {
     #[test]
     fn commands_bound_geometry_identity_and_urls() {
         let open = Command::Open {
+            policy_variant: None,
             account_id: account(),
             instance_id: "inst-1".to_owned(),
             purpose: Purpose::SignIn {
@@ -516,6 +565,7 @@ mod tests {
         };
         assert!(huge.validate().is_err());
         let scale = Command::Open {
+            policy_variant: None,
             account_id: account(),
             instance_id: "inst-1".to_owned(),
             purpose: Purpose::Tab,
@@ -613,6 +663,7 @@ mod tests {
     #[test]
     fn a_machine_enforced_network_policy_is_reported_only_when_set() {
         let capability = |network| Capability {
+            guarded_policy: None,
             plugin_id: "machine-browser".to_owned(),
             plugin_version: "1.0.0".to_owned(),
             generation_digest: "sha256:0".to_owned(),

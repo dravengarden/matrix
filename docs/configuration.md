@@ -356,7 +356,7 @@ owner configures them locally after verifying AppArmor enforcement.
 | `ipv4_only` | `ipv4_per_unit` | Machine behavior |
 | --- | --- | --- |
 | true | either | Force every unit to IPv4. At startup snapshot and stop any survivor without proof of that policy. |
-| false | true | Advertise IPv4 support when the extra sealed profile is enforced. Apply the requested policy at each open. Requires Machine protocol 76 for browser use. |
+| false | true | Advertise IPv4 support when the extra sealed profile is enforced. Apply the requested policy at each open. Requires Machine protocol 78 for browser use. |
 | false | false | Default. Advertise no IPv4 guarantee. Ordinary browsing remains available. |
 
 The Controller requires a positive guarantee for **every shared profile**

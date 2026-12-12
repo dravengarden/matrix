@@ -390,6 +390,10 @@ impl BrowserManager {
             plan.generation_digest == record.generation_digest,
             "installed generation changed"
         );
+        let plan = launch::select_policy(
+            plan,
+            record.policy_variant.unwrap_or(PolicyVariant::Default),
+        )?;
         host::check(&plan.contract.host_requirements, ipv4_only(record.network))
             .map_err(|unmet| anyhow!(unmet.0))?;
         let account_id = ProviderAccountId::try_from(record.account_id.clone())
@@ -443,6 +447,7 @@ impl BrowserManager {
             // by `adopt` once verification passed.
             capacity: None,
             network: record.network,
+            policy_variant: record.policy_variant,
         });
         let (bootstrap, sealed) = confinement_labels(instance.network);
         let verified = verify::verify(

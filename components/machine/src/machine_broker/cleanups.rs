@@ -85,6 +85,12 @@ impl Store {
         self.pending.contains_key(session_id)
     }
 
+    pub(super) fn conflicts(&self, session_id: &str, root: RootIdentity) -> bool {
+        self.pending
+            .get(session_id)
+            .is_some_and(|prior| *prior != root)
+    }
+
     pub(super) fn pending(&self) -> Vec<(String, RootIdentity)> {
         self.pending
             .iter()

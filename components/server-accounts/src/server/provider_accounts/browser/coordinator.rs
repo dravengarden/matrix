@@ -106,6 +106,7 @@ struct Inventory {
 
 #[derive(Default)]
 pub struct Coordinator {
+    pub(super) admission_changed: Arc<tokio::sync::Notify>,
     /// The current connection of each Machine, as of its hello.
     connections: parking_lot::RwLock<HashMap<String, ConnectionToken>>,
     /// Per Machine: the browser capability its current connection reported,
@@ -535,6 +536,15 @@ impl Coordinator {
             .collect();
         states.sort_by(|left, right| left.machine_id.cmp(&right.machine_id));
         states
+    }
+
+    pub(super) fn all_running(&self) -> Vec<Observed> {
+        self.states
+            .read()
+            .values()
+            .filter(|obs| obs.running())
+            .cloned()
+            .collect()
     }
 
     /// Running instances on one Machine, for memory reclaim.
@@ -1016,6 +1026,7 @@ mod tests {
 
     fn state_event(incarnation: u64, state: State, attachment: Option<&str>) -> StateEvent {
         StateEvent {
+            policy_variant: None,
             request_id: None,
             instance: InstanceRef {
                 account_id: ProviderAccountId::try_from(ACCOUNT.to_owned()).unwrap(),
@@ -1373,6 +1384,7 @@ mod tests {
     #[test]
     fn reconnect_without_browser_support_clears_previous_capability() {
         let cap = || Capability {
+            guarded_policy: None,
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.0".into(),
             generation_digest: "sha256:abc".into(),

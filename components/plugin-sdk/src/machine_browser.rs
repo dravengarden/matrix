@@ -86,6 +86,8 @@ pub struct MachineBrowserRuntime {
     pub display_server: String,
     pub helpers: Vec<String>,
     pub policy: MachineBrowserPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_variants: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +244,18 @@ fn validate_runtime(runtime: &MachineBrowserRuntime) -> Result<()> {
     ) {
         ensure!(is_relative_normal_path(path), "invalid {label} path");
         ensure!(executables.insert(path), "duplicate {label} path");
+    }
+    if let Some(paths) = &runtime.policy_variants {
+        ensure!(
+            paths.len() == 2
+                && paths.get("default") == Some(&runtime.policy.file)
+                && paths
+                    .get("guarded")
+                    .is_some_and(|path| is_relative_normal_path(path)
+                        && path != &runtime.policy.file
+                        && !executables.contains(path)),
+            "invalid Machine browser policy variants"
+        );
     }
     ensure!(
         is_relative_normal_path(&runtime.policy.file),

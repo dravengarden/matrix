@@ -20,7 +20,12 @@ async fn per_unit_support_requires_enforcement_without_disabling_regular_browsin
     let missing = tempfile::tempdir().unwrap();
     let refused = restricted
         .manager
-        .reopen(&restricted.instance, "reuse", IPV4, missing.path())
+        .reopen(
+            &restricted.instance,
+            "reuse",
+            (IPV4, PolicyVariant::Default),
+            missing.path(),
+        )
         .await
         .unwrap();
     assert_eq!(refused.reason, Some(Reason::HostRequirements));
@@ -60,6 +65,7 @@ async fn per_unit_announcement_precedes_state_and_legacy_peers_can_only_clean_up
     let endpoint = reqwest::Url::parse("https://controller.invalid/").unwrap();
     assert!(manager.hello_capability().is_none());
     let cap = Capability {
+        guarded_policy: Some(true),
         plugin_id: "machine-browser".into(),
         plugin_version: "1".into(),
         generation_digest: "d".into(),
@@ -69,7 +75,8 @@ async fn per_unit_announcement_precedes_state_and_legacy_peers_can_only_clean_up
         network: None,
         supports_ipv4_only: Some(true),
     };
-    for protocol in [FLOOR - 1, FLOOR] {
+    let guarded = crate::machine_protocol::machine_browser::POLICY_VARIANT_PROTOCOL;
+    for protocol in [guarded - 1, guarded, FLOOR] {
         *manager.hello_capability.lock() = Some(Some(cap.clone()));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let _guard = manager.attach(tx, endpoint.clone(), protocol);
@@ -90,9 +97,24 @@ async fn per_unit_announcement_precedes_state_and_legacy_peers_can_only_clean_up
         };
         assert_eq!(state.network, if protocol == FLOOR { IPV4 } else { None });
         if protocol < FLOOR {
+            let mut observation = f.instance.state(None);
+            observation.policy_variant = Some(PolicyVariant::Guarded);
+            manager.send_state(observation);
+            let MachineEvent::Browser {
+                browser: Event::State(sent),
+            } = rx.try_recv().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(
+                sent.policy_variant,
+                (protocol >= guarded).then_some(PolicyVariant::Guarded)
+            );
+            assert_eq!(sent.network, None);
             manager.dispatch(
                 "open".into(),
                 Command::Open {
+                    policy_variant: None,
                     account_id: f.account.clone(),
                     instance_id: "inst-1".into(),
                     purpose: Purpose::Tab,
@@ -149,7 +171,7 @@ async fn policy_replacement_publishes_only_flushed_snapshots_in_both_directions(
             "inst-1".into(),
             Purpose::Tab,
             VIEW,
-            new,
+            (new, PolicyVariant::Default),
         );
         let stop = async {
             let command = confirmation::next_command(&mut f.launcher).await;

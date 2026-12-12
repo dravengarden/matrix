@@ -10,7 +10,7 @@ impl BrowserManager {
         &self,
         existing: &Arc<Instance>,
         request_id: &str,
-        network: Option<BrowserNetwork>,
+        (network, variant): (Option<BrowserNetwork>, PolicyVariant),
         root: &Path,
     ) -> Option<StateEvent> {
         let refuse = |reason| {
@@ -22,7 +22,9 @@ impl BrowserManager {
                 None,
             ))
         };
-        if existing.network == network {
+        if existing.network == network
+            && existing.policy_variant.unwrap_or(PolicyVariant::Default) == variant
+        {
             // A positive capability may predate a host policy change.
             if ipv4_only(network)
                 && host::check_in(root, &existing.plan.contract.host_requirements, true).is_err()
@@ -51,6 +53,17 @@ impl BrowserManager {
         None
     }
 
+    async fn runtime_plan(&self, variant: PolicyVariant) -> Result<MachineBrowserRuntimePlan> {
+        let providers = Arc::clone(&self.providers);
+        tokio::task::spawn_blocking(move || {
+            let plan = providers
+                .machine_browser_runtime()?
+                .context("browser runtime missing")?;
+            launch::select_policy(plan, variant)
+        })
+        .await?
+    }
+
     pub(super) async fn open(
         self: &Arc<Self>,
         request_id: &str,
@@ -58,7 +71,7 @@ impl BrowserManager {
         instance_id: String,
         purpose: Purpose,
         viewport: Viewport,
-        network: Option<BrowserNetwork>,
+        (network, variant): (Option<BrowserNetwork>, PolicyVariant),
     ) -> StateEvent {
         let hibernated =
             |reason: Reason| hibernated_event(request_id, &account_id, &instance_id, reason, None);
@@ -80,7 +93,7 @@ impl BrowserManager {
                 return hibernated(Reason::Busy);
             }
             if let Some(answer) = self
-                .reopen(existing, request_id, network, Path::new("/"))
+                .reopen(existing, request_id, (network, variant), Path::new("/"))
                 .await
             {
                 return answer;
@@ -101,20 +114,13 @@ impl BrowserManager {
         let Some(_start) = self.starts.enter() else {
             return hibernated(Reason::NotAvailable);
         };
-        let providers = Arc::clone(&self.providers);
-        let plan =
-            match tokio::task::spawn_blocking(move || providers.machine_browser_runtime()).await {
-                Ok(Ok(Some(plan))) => Arc::new(plan),
-                Ok(Ok(None)) => return hibernated(Reason::NotAvailable),
-                Ok(Err(error)) => {
-                    tracing::warn!(%error, "Machine browser runtime is not usable");
-                    return hibernated(Reason::NotAvailable);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "Machine browser runtime lookup task failed");
-                    return hibernated(Reason::NotAvailable);
-                }
-            };
+        let plan = match self.runtime_plan(variant).await {
+            Ok(plan) => Arc::new(plan),
+            Err(error) => {
+                tracing::warn!(%error, "Machine browser runtime or policy unavailable");
+                return hibernated(Reason::NotAvailable);
+            }
+        };
         // Held until this open returns: the generation stays pinned until
         // the started instance (or its retained unit) pins it itself.
         let Some(_generation) = self.pins.pin(&plan) else {
@@ -171,7 +177,7 @@ impl BrowserManager {
                 &account_id,
                 &instance_id,
                 incarnation,
-                (viewport, network),
+                (viewport, network, variant),
                 deadline_ms,
                 capacity.with_memory(budget),
             )
@@ -314,7 +320,7 @@ impl BrowserManager {
         account_id: &ProviderAccountId,
         instance_id: &str,
         incarnation: u64,
-        (viewport, network): (Viewport, Option<BrowserNetwork>),
+        (viewport, network, variant): (Viewport, Option<BrowserNetwork>, PolicyVariant),
         deadline_ms: i64,
         // The instance slot, holding the admitted memory budget.
         capacity: CapacityGuard,
@@ -393,6 +399,7 @@ impl BrowserManager {
                     .zip(record.current_generation_at_ms),
                 capacity: None,
                 network,
+                policy_variant: Some(variant),
             }));
             self.verify_started(&instance, status.main_pid)?;
             state_file::write_instance(&self.state_dir, &instance.record(&self.boot_id))
@@ -774,6 +781,7 @@ impl BrowserManager {
     ) -> StateEvent {
         let last_snapshot = instance.live.lock().last_snapshot;
         StateEvent {
+            policy_variant: None,
             request_id: request_id.map(ToOwned::to_owned),
             instance: instance.reference(),
             state: State::Hibernated,
@@ -894,6 +902,7 @@ impl BrowserManager {
         let slot = self.slot(&account_id);
         let mut lifecycle = Some(Arc::clone(&slot.lifecycle).lock_owned().await);
         let hibernated = |reason: Option<Reason>, revision: Option<u64>| StateEvent {
+            policy_variant: None,
             request_id: Some(request_id.to_owned()),
             instance: InstanceRef {
                 account_id: account_id.clone(),
@@ -1006,6 +1015,7 @@ impl BrowserManager {
         // A browser that may still run is never reported absent.
         if let Some(unresolved) = self.unresolved_state(account_id) {
             return StateEvent {
+                policy_variant: None,
                 request_id: Some(request_id.to_owned()),
                 snapshot_generation: record.current_generation,
                 snapshot_at_ms: record.current_generation_at_ms,
@@ -1017,6 +1027,7 @@ impl BrowserManager {
             record.pending.is_none() && stop.profile_revision == record.profile_revision
         });
         StateEvent {
+            policy_variant: None,
             request_id: Some(request_id.to_owned()),
             instance: InstanceRef {
                 account_id: account_id.clone(),

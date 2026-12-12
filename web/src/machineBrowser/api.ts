@@ -64,6 +64,7 @@ export interface BrowserRead {
   machine_id: string | null;
   state: BrowserStateEvent | null;
   placements: BrowserPlacement[];
+  restricted_placements?: string[];
   admission: string | null;
   /** The account has no placement and no native credentials anywhere
    * (never signed in): its first open names a Machine the owner chose. */
@@ -206,6 +207,8 @@ export function validBrowserRead(value: unknown): value is BrowserRead {
     (value.admission === null || text(value.admission)) &&
     Array.isArray(value.placements) &&
     value.placements.every(validPlacement) &&
+    (value.restricted_placements === undefined ||
+      (Array.isArray(value.restricted_placements) && value.restricted_placements.every(text))) &&
     (value.choose_machine === undefined || typeof value.choose_machine === "boolean") &&
     (value.capable_machines === undefined ||
       (Array.isArray(value.capable_machines) &&
@@ -402,6 +405,7 @@ export interface MachineBrowserApi {
     signal: AbortSignal,
     /** The browser identity the reset was confirmed for (`browser_identity`). */
     expectedBrowser?: string,
+    retirePlacement?: boolean,
   ): Promise<BrowserResult>;
 }
 
@@ -496,13 +500,22 @@ export function createMachineBrowserApi(
       post(`${accountPath(account)}/browser/hibernate`, { dataset, ...targetBody(target) }, signal),
     snapshot: (account, dataset, target, signal) =>
       post(`${accountPath(account)}/browser/snapshot`, { dataset, ...targetBody(target) }, signal),
-    reset: (account, dataset, machine, expectedProfileRevision, signal, expectedBrowser) =>
+    reset: (
+      account,
+      dataset,
+      machine,
+      expectedProfileRevision,
+      signal,
+      expectedBrowser,
+      retirePlacement,
+    ) =>
       post(
         `${accountPath(account)}/browser/reset`,
         {
           dataset,
           machine_id: machine,
           expected_profile_revision: expectedProfileRevision,
+          ...(retirePlacement ? { retire_placement: true } : {}),
           ...(expectedBrowser === undefined ? {} : { expected_browser: expectedBrowser }),
         },
         signal,
@@ -513,6 +526,9 @@ export function createMachineBrowserApi(
 export const machineBrowserApi: MachineBrowserApi = createMachineBrowserApi();
 
 const ERROR_TEXT: Record<string, string> = {
+  browser_retirement_pending: "This profile cannot reopen while its retirement is pending.",
+  browser_machine_restricted: "This browser can run only on a Machine pinned for its Provider.",
+  browser_destination_guard_unavailable: "This Machine cannot enforce the required browser policy.",
   machine_browser_not_enabled: "Machine browsers are not enabled on this Matrix Service.",
   browser_not_enabled: "The browser is not enabled for this account.",
   account_unavailable: "This account is unavailable.",

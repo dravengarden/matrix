@@ -800,9 +800,7 @@ impl Store {
                     }
                 }
             }
-            sql::query("INSERT INTO browser_placements (owner_user_id,account_id,machine_id,instance_id,profile_revision,last_open_ms) VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT (owner_user_id,account_id,machine_id) DO UPDATE SET instance_id=excluded.instance_id,last_open_ms=excluded.last_open_ms")
-                .bind(owner).bind(key.as_str()).bind(machine_id).bind(instance_id).bind(now_ms)
-                .execute(&mut *tx).await?;
+            super::browser_placements::admit_placement!(tx, owner, &key, machine_id, instance_id, now_ms);
             sql::commit(tx).await?;
         }} }
         match &self.backend {
@@ -851,6 +849,8 @@ impl Store {
             anyhow::ensure!(connection_is_current(), "machine_connection_changed");
             sql::query("DELETE FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
                 .bind(owner).bind(key.as_str()).bind(machine_id).execute(&mut *tx).await?;
+            sql::query("DELETE FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(crate::store::provider_accounts::browser_placements::retirement_slot(&key, machine_id)).execute(&mut *tx).await?;
             sql::query("DELETE FROM browser_pending_navigations WHERE owner_user_id=$1 AND browser_key=$2 AND machine_id=$3")
                 .bind(owner).bind(key.as_str()).bind(machine_id).execute(&mut *tx).await?;
             let remaining: i64 = sql::query_scalar("SELECT COUNT(*) FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2")

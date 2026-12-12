@@ -302,6 +302,14 @@ pub fn fresh_effects(owner: &str, change: &Change, replay: bool) -> Vec<Effect> 
 /// Carry out the effects of a freshly applied change (never a replayed
 /// receipt). Deferred effects first check that the change still holds.
 pub fn run_effects(state: &Arc<AppState>, owner: &str, change: &Change, effects: Vec<Effect>) {
+    if matches!(
+        change,
+        Change::SetBrowserShare { .. }
+            | Change::BeginRevocation { .. }
+            | Change::DeleteBrowserShare { .. }
+    ) {
+        state.browsers.admission_changed.notify_one();
+    }
     for effect in effects {
         match effect {
             Effect::EndMemberViewers(member) => {

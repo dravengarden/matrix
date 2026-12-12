@@ -28,7 +28,8 @@ export interface StandaloneBrowser {
 export interface StandaloneBrowserList {
   readonly gate: "enabled" | "not_enabled";
   readonly limit: number;
-  readonly capable_machines: readonly { machine_id: string }[];
+  readonly default_machine?: string | null;
+  readonly capable_machines: readonly { machine_id: string; guarded?: boolean }[];
   readonly browsers: readonly StandaloneBrowser[];
 }
 
@@ -51,6 +52,7 @@ export class StandaloneBrowserError extends Error {
 
 const ERRORS: Record<string, string> = {
   standalone_browser_disabled: "Standalone browsers are turned off on this Service.",
+  browser_destination_guard_unavailable: "This Machine cannot enforce the required browser policy.",
   browser_machine_unavailable: "The browser's Machine is not available.",
   browser_limit: "You have reached the browser limit.",
   browser_deleting: "This browser is being deleted.",

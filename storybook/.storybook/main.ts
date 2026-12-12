@@ -88,6 +88,8 @@ export default defineMain({
         ],
         alias: [
           ...normalizedAlias,
+          // Keep the standalone tile's remote display and its input local to Storybook.
+          { find: /^\.\.\/machineBrowser\/MachineBrowserViewer$/, replacement: path.join(storybookRoot, "src/runtime/LocalBrowserDisplay.tsx") },
           { find: "@cowboy/app-shell", replacement: path.resolve(repoRoot, "components/app-shell/index.ts") },
           { find: "@cowboy/provider-authoring", replacement: path.resolve(repoRoot, "components/provider-authoring/index.ts") },
           { find: "@cowboy/provider-ui", replacement: path.resolve(repoRoot, "components/provider-ui/src/index.ts") },

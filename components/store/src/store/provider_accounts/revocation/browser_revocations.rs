@@ -73,6 +73,8 @@ impl Store {
                 .bind(owner).bind(operation).bind(serde_json::to_string(&receipt)?).execute(&mut *tx).await?;
             sql::query("DELETE FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
                 .bind(owner).bind(receipt.account_id.as_str()).bind(&evidence.machine_id).execute(&mut *tx).await?;
+            sql::query("DELETE FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(crate::store::provider_accounts::browser_placements::retirement_slot(&receipt.account_id, &evidence.machine_id)).execute(&mut *tx).await?;
             sql::query("DELETE FROM browser_pending_navigations WHERE owner_user_id=$1 AND browser_key=$2 AND machine_id=$3")
                 .bind(owner).bind(receipt.account_id.as_str()).bind(&evidence.machine_id).execute(&mut *tx).await?;
             sql::commit(tx).await?;

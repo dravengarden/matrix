@@ -396,6 +396,7 @@ async fn prepare(
         .iter()
         .find(|a| a.id == account_id && a.available())
         .ok_or("account_unavailable")?;
+    super::browser::families::login_allowed(state, &account.provider_id, &request.machine_id)?;
     let package = state
         .provider_catalog
         .package(
@@ -593,4 +594,67 @@ fn begin_reserved(
         "expires_at_ms":executor.expires_at_ms,"resumed":false}))).into_response();
     executors.insert(id, executor);
     response
+}
+
+#[tokio::test]
+async fn pinned_sign_in_fails_closed_without_restriction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, store) = super::browser::navigate_tests::fixture_state(dir.path()).await;
+    for provider in cowboy::project_placement::PINNED_VENDOR_PROVIDERS {
+        let id =
+            super::browser::navigate_tests::add_account(&store, provider, provider, provider).await;
+        let auth = AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: "owner".into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let request = Start {
+            operation: format!("http-{provider}"),
+            machine_id: "alpha".into(),
+            provider_version: "1".into(),
+            generation_digest: "digest".into(),
+            method: "native".into(),
+        };
+        let response = start(
+            State(state.clone()),
+            Extension(auth),
+            Path(id.clone()),
+            Json(request),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["code"],
+            "browser_machine_restricted"
+        );
+
+        // accounts.login_start dispatches the typed MCP input directly to start_operation.
+        let input = serde_json::from_value(json!({"account_id":id,"machine_id":"alpha","provider_version":"1","generation_digest":"digest","method":"native"})).unwrap();
+        let operation = format!("mcp-{provider}");
+        assert_eq!(
+            start_operation(&state, "owner", &operation, input).await,
+            Err("browser_machine_restricted")
+        );
+        assert!(
+            store
+                .provider_login_receipt("owner", &operation)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    assert_eq!(
+        super::browser::families::login_allowed(&state, "claude-code", "alpha"),
+        Err("browser_machine_restricted")
+    );
+    assert!(super::browser::families::login_allowed(&state, "codex", "alpha").is_ok());
 }

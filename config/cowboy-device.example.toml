@@ -152,7 +152,7 @@ schema = 1
 # ipv4_only = false
 # Advertise IPv4-only support for shared and restricted account browsers
 # when the sealed IPv4 profile is enforced. Other browsers stay dual-stack.
-# Requires a Controller supporting Machine protocol 76. Host owner only.
+# Requires a Controller supporting Machine protocol 78. Host owner only.
 # boolean (true or false); needs a restart.
 # ipv4_per_unit = false
 

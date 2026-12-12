@@ -9,7 +9,14 @@ mod network_tests;
 
 const OWNER: &str = "owner";
 
-async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
+pub(crate) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
+    restricted_state(root, &[]).await
+}
+
+pub(super) async fn restricted_state(
+    root: &std::path::Path,
+    pins: &[String],
+) -> (Arc<AccountsState>, Store) {
     let store = Store::connect("sqlite::memory:", root.join("artifacts"))
         .await
         .unwrap();
@@ -24,12 +31,17 @@ async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
     let service_config = crate::config::Handle::new(config);
     let hub = Hub::new();
     let runtime_router = RuntimeRouter::new();
-    let supervisor = Arc::new(Supervisor::new(
-        hub.clone(),
-        root.to_path_buf(),
-        0,
-        Arc::clone(&runtime_router),
-    ));
+    let supervisor = Arc::new(
+        Supervisor::new(
+            hub.clone(),
+            root.to_path_buf(),
+            0,
+            Arc::clone(&runtime_router),
+        )
+        .with_runtime_restrictions(Arc::new(
+            cowboy::project_placement::RuntimeRestrictions::parse(pins).unwrap(),
+        )),
+    );
     let machine_control = Arc::new(MachineControl::default());
     let plugin_catalog = Arc::new(crate::plugin_catalog::PluginCatalog::open(root, None).unwrap());
     let provider_catalog = Arc::new(
@@ -75,7 +87,12 @@ async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
     (state, store)
 }
 
-async fn add_account(store: &Store, op: &str, provider: &str, label: &str) -> ProviderAccountId {
+pub(crate) async fn add_account(
+    store: &Store,
+    op: &str,
+    provider: &str,
+    label: &str,
+) -> ProviderAccountId {
     let rev = store.provider_accounts(OWNER).await.unwrap().revision;
     let res = store
         .mutate_provider_accounts(
@@ -260,6 +277,7 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
     state.browsers.connected(
         &connection,
         Some(crate::machine_protocol::machine_browser::Capability {
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -277,6 +295,7 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
         incarnation: 3,
     };
     let observed_event = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_share.clone(),
         state: BrowserState::Attached,
@@ -409,6 +428,9 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
         &connection,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(request_id),
                 ..observed_event.clone()
             }),
@@ -455,6 +477,9 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
         &connection,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(request_id),
                 ..observed_event
             }),
@@ -532,6 +557,7 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
     state.browsers.connected(
         &connection,
         Some(crate::machine_protocol::machine_browser::Capability {
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -549,6 +575,7 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
         incarnation: 3,
     };
     let observed_event = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_share.clone(),
         state: BrowserState::Attached,
@@ -634,6 +661,9 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
         &connection,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(timed_out_req),
                 ..observed_event.clone()
             }),
@@ -788,6 +818,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
     let share_account = share_key(OWNER, &share_id);
 
     let cap = || crate::machine_protocol::machine_browser::Capability {
+        guarded_policy: Some(true),
         plugin_id: "machine-browser".into(),
         plugin_version: "1.0.1".into(),
         generation_digest: "digest".into(),
@@ -814,6 +845,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         incarnation: 3,
     };
     let observed_3 = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_3.clone(),
         state: BrowserState::Attached,
@@ -924,6 +956,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(query_req),
                 observed_at_ms: 200,
                 ..observed_3.clone()
@@ -946,6 +981,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(hib_req),
                 state: BrowserState::Stopping,
                 observed_at_ms: 210,
@@ -961,6 +999,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::OwnerRequest),
@@ -1004,6 +1045,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         incarnation: 4,
     };
     let observed_4 = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_4,
         state: BrowserState::Attached,
@@ -1086,6 +1128,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn3,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(query_req2),
                 instance: InstanceRef {
                     account_id: share_account.clone(),
@@ -1145,6 +1190,7 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
     state.browsers.connected(
         &conn,
         Some(crate::machine_protocol::machine_browser::Capability {
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -1161,6 +1207,7 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         incarnation: 3,
     };
     let observed_3 = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_3.clone(),
         state: BrowserState::Attached,
@@ -1204,6 +1251,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
             &conn,
             MachineEvent::Browser {
                 browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                    policy_variant: Some(
+                        crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                    ),
                     request_id: Some("other-reset-req".into()),
                     instance: InstanceRef {
                         account_id: grok.clone(),
@@ -1233,6 +1283,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Stopping,
                 observed_at_ms: 120,
@@ -1247,6 +1300,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 instance: InstanceRef {
                     account_id: grok.clone(),
@@ -1273,6 +1329,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::OwnerRequest),
@@ -1365,6 +1424,7 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
     state.browsers.connected(
         &conn,
         Some(crate::machine_protocol::machine_browser::Capability {
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -1381,6 +1441,7 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
         incarnation: 3,
     };
     let observed_event = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_share,
         state: BrowserState::Attached,
@@ -1552,6 +1613,9 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(nav_req),
                 observed_at_ms: 150,
                 ..observed_event
@@ -1626,8 +1690,9 @@ async fn state_with_store(root: &std::path::Path, store: Store) -> Arc<AccountsS
     })
 }
 
-fn ipv4_cap() -> crate::machine_protocol::machine_browser::Capability {
+pub(super) fn ipv4_cap() -> crate::machine_protocol::machine_browser::Capability {
     crate::machine_protocol::machine_browser::Capability {
+        guarded_policy: Some(true),
         plugin_id: "machine-browser".into(),
         plugin_version: "1.0.1".into(),
         generation_digest: "digest".into(),
@@ -1725,6 +1790,7 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
         incarnation: 3,
     };
     let observed = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running.clone(),
         state: BrowserState::Attached,
@@ -1827,6 +1893,9 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(q_req),
                 observed_at_ms: 200,
                 ..observed.clone()
@@ -1848,6 +1917,9 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(h_req),
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::OwnerRequest),
@@ -1943,6 +2015,7 @@ async fn matching_stopping_reply_keeps_fence_until_confirmed_exit() {
     );
     state.browsers.connected(&conn, Some(ipv4_cap()));
     let observed = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: InstanceRef {
             account_id: share_account.clone(),
@@ -2005,6 +2078,9 @@ async fn matching_stopping_reply_keeps_fence_until_confirmed_exit() {
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(request_id),
                 state: BrowserState::Stopping,
                 reason: Some(Reason::Failed),
@@ -2042,6 +2118,9 @@ async fn matching_stopping_reply_keeps_fence_until_confirmed_exit() {
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::Failed),
@@ -2131,6 +2210,7 @@ async fn cached_web_attachment_navigate_enforces_recorded_viewer_identity_and_fe
     );
     state.browsers.connected(&conn, Some(ipv4_cap()));
     let observed = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: InstanceRef {
             account_id: share_account.clone(),
@@ -2277,6 +2357,7 @@ async fn settled_tombstone_prevents_orphan_reconciler_from_hibernating_live_brow
         incarnation: 5,
     };
     let observed = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running.clone(),
         state: BrowserState::Attached,
@@ -2619,6 +2700,7 @@ async fn unbound_navigate_still_takes_share_lock_and_fences_share_mutations() {
     );
     state.browsers.connected(&conn, Some(ipv4_cap()));
     let observed = StateEvent {
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: InstanceRef {
             account_id: share_account.clone(),
@@ -2696,6 +2778,9 @@ async fn unbound_navigate_still_takes_share_lock_and_fences_share_mutations() {
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(nav_req),
                 observed_at_ms: 150,
                 ..observed
@@ -2718,4 +2803,344 @@ async fn unbound_navigate_still_takes_share_lock_and_fences_share_mutations() {
         .await
         .is_ok()
     );
+}
+
+fn connect_capable(state: &AccountsState, machine: &str) {
+    let connection = state.machine_control.install(
+        machine.into(),
+        "new".into(),
+        false,
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        mpsc::unbounded_channel().0,
+    );
+    state.browsers.connected(&connection, Some(ipv4_cap()));
+}
+
+#[tokio::test]
+async fn first_placement_ignores_restricted_native_generations_for_own_and_bound_share() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(root.path(), &["claude-code=beta".into()]).await;
+    for machine in ["alpha", "beta"] {
+        connect_capable(&state, machine);
+    }
+    let claude = add_account(&store, "claude", "claude-code", "Claude").await;
+    let codex = add_account(&store, "codex", "codex", "Codex").await;
+    for (id, op) in [(&claude, "native-a"), (&codex, "native-b")] {
+        // Seed historical generations only. No executor or dispatch.
+        store
+            .claim_native_provider_login(
+                OWNER,
+                op,
+                &crate::store::provider_accounts::logins::Request {
+                    account_id: id.clone(),
+                    machine_id: "alpha".into(),
+                    provider_version: "1".into(),
+                    generation_digest: "digest".into(),
+                    method: "native".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.native_generation_machines(OWNER, id).await.unwrap(),
+            ["alpha"]
+        );
+    }
+    for id in [&claude, &codex] {
+        if id == &codex {
+            bind_anthropic_share(&store, &claude, &codex).await;
+        }
+        let resolved = admit(&state, OWNER, id).await.unwrap();
+        assert_eq!(resolved.shared().is_some(), id == &codex);
+        let gate = network::gate(&state, &resolved).await.unwrap();
+        for requested in [None, Some("beta")] {
+            let (machine, _) = machine_for(&state, OWNER, &resolved, (requested, &gate))
+                .await
+                .unwrap();
+            assert_eq!(machine, "beta");
+        }
+        let read = state_value(&state, OWNER, id, None).await.unwrap();
+        assert_eq!(read["choose_machine"], true);
+        assert_eq!(read["capable_machines"], json!([{"machine_id":"beta"}]));
+    }
+}
+
+#[tokio::test]
+async fn antigravity_pin_overrides_default_without_changing_destination_guard() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(
+        root.path(),
+        &["claude-code=alpha".into(), "antigravity=beta".into()],
+    )
+    .await;
+    let config = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[accounts]\nmachine_browser = true\n[browsers]\ndefault_machine = 'alpha'\n",
+        None,
+    );
+    state.service_config.reload(&config).unwrap();
+    assert_eq!(
+        destination::default_machine(&state).as_deref(),
+        Some("alpha")
+    );
+    let id = add_account(&store, "add", "antigravity", "Google").await;
+    for machine in ["alpha", "beta"] {
+        connect_capable(&state, machine);
+    }
+    let resolved = admit(&state, OWNER, &id).await.unwrap();
+    let gate = network::gate(&state, &resolved).await.unwrap();
+    assert_eq!(
+        machine_for(&state, OWNER, &resolved, (Some("alpha"), &gate))
+            .await
+            .err(),
+        Some(families::RESTRICTED)
+    );
+    let (machine, connection) = machine_for(&state, OWNER, &resolved, (None, &gate))
+        .await
+        .unwrap();
+    assert_eq!(machine, "beta");
+    assert!(destination::policy(&state, &connection).unwrap().is_some());
+    assert_eq!(
+        families::login_allowed(&state, "antigravity", "alpha"),
+        Err(families::RESTRICTED)
+    );
+    assert!(families::login_allowed(&state, "antigravity", "beta").is_ok());
+}
+
+#[tokio::test]
+async fn state_admission_follows_running_then_admitted_placement() {
+    use crate::store::provider_accounts::browser_placements::Placement;
+    for allowed in ["alpha", "beta"] {
+        let root = tempfile::tempdir().unwrap();
+        let (state, store) =
+            restricted_state(root.path(), &[format!("claude-code={allowed}")]).await;
+        let id = add_account(&store, "add", "claude-code", "Test").await;
+        let (alpha, beta) =
+            super::tests::two_machine_browsers(&state.machine_control, &state.browsers, &id);
+        for (machine, instance) in [("alpha", alpha), ("beta", beta)] {
+            store
+                .upsert_browser_placement(
+                    OWNER,
+                    &Placement {
+                        account_id: id.clone(),
+                        machine_id: machine.into(),
+                        instance_id: instance.instance_id,
+                        profile_revision: 4,
+                        last_open_ms: 1,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        // A survivor alone cannot vouch for its Machine's current capability.
+        let read = state_value(&state, OWNER, &id, None).await.unwrap();
+        assert_eq!(read["machine_id"], "beta");
+        assert_eq!(
+            read["admission"],
+            if allowed == "beta" {
+                "browser_machine_unavailable"
+            } else {
+                families::RESTRICTED
+            }
+        );
+        let (connection, _) = state.machine_control.connection_protocol("beta").unwrap();
+        state
+            .browsers
+            .observe_capability(&connection, Some(ipv4_cap()));
+        let read = state_value(&state, OWNER, &id, None).await.unwrap();
+        assert_eq!(read["machine_id"], "beta");
+        assert_eq!(
+            read["admission"],
+            json!((allowed != "beta").then_some(families::RESTRICTED))
+        );
+        for machine in ["alpha", "beta"] {
+            connect_capable(&state, machine);
+        }
+        let read = state_value(&state, OWNER, &id, None).await.unwrap();
+        assert!(read["admission"].is_null(), "{read}");
+    }
+}
+
+async fn bind_anthropic_share(
+    store: &Store,
+    claude: &ProviderAccountId,
+    codex: &ProviderAccountId,
+) {
+    let mut share = None;
+    for (op, change) in [
+        ("create", None),
+        ("bind", Some((claude, true))),
+        ("leave", Some((claude, false))),
+        ("join", Some((codex, true))),
+    ] {
+        let change = match change {
+            None => Change::CreateBrowserShare {
+                label: "Share".into(),
+            },
+            Some((member, join)) => Change::SetBrowserShare {
+                member: Member::account(member.clone()),
+                share_id: if join { share.clone() } else { None },
+            },
+        };
+        let rev = store.provider_accounts(OWNER).await.unwrap().revision;
+        let MutationResult::Applied(receipt) = store
+            .mutate_browser_shares(
+                OWNER,
+                op,
+                &Mutation {
+                    expected_revision: rev,
+                    change,
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("share setup: {op}")
+        };
+        if share.is_none() {
+            share = receipt.browser_share_id;
+        }
+    }
+}
+
+#[tokio::test]
+async fn lost_retirement_reply_fences_reallowed_own_and_shared_opens_until_replay() {
+    use crate::machine_protocol::machine_browser::Event;
+    use crate::store::provider_accounts::browser_placements::Placement;
+
+    for shared in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (restricted, store) =
+            restricted_state(root.path(), &["claude-code=alpha".into()]).await;
+        let claude = add_account(&store, "claude", "claude-code", "Claude").await;
+        let id = if shared {
+            let codex = add_account(&store, "codex", "codex", "Codex").await;
+            bind_anthropic_share(&store, &claude, &codex).await;
+            codex
+        } else {
+            claude
+        };
+        let resolved = owned_account(&restricted, OWNER, &id).await.unwrap();
+        let key = &resolved.key;
+        let row = Placement {
+            account_id: key.clone(),
+            machine_id: "beta".into(),
+            instance_id: "b-old".into(),
+            profile_revision: 1,
+            last_open_ms: 1,
+        };
+        store.upsert_browser_placement(OWNER, &row).await.unwrap();
+        let body = ResetBody {
+            retire_placement: true,
+            dataset: None,
+            machine_id: "beta".into(),
+            expected_profile_revision: 1,
+            expected_browser: resolved.identity(),
+        };
+        super::tests::two_machine_browsers(&restricted.machine_control, &restricted.browsers, key);
+        let mut event = restricted
+            .browsers
+            .state_on("beta", key.as_str())
+            .unwrap()
+            .event;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let connection = restricted.machine_control.install(
+            "beta".into(),
+            "restricted".into(),
+            false,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        restricted.browsers.connected(&connection, None);
+
+        // Lose the reply after dispatch. The Machine has already wiped the
+        // profile, and inventory has observed its advanced revision.
+        let original = tokio::select! {
+            result = placement::retire(&restricted, OWNER, &id, &body) => panic!("unexpected reply: {result:?}"),
+            command = rx.recv() => match command {
+                Some(MachineCommand::Browser{browser:Command::Revoke{operation_id,..},..}) => operation_id,
+                other => panic!("expected revoke: {other:?}"),
+            }
+        };
+        store
+            .record_browser_profile_revision(OWNER, key, "beta", 2)
+            .await
+            .unwrap();
+        let before = store.browser_placements(OWNER, key).await.unwrap();
+
+        // A fresh Controller with the same Store now permits beta.
+        let allowed_root = tempfile::tempdir().unwrap();
+        let (mut allowed, _) =
+            restricted_state(allowed_root.path(), &["claude-code=beta".into()]).await;
+        Arc::get_mut(&mut allowed).unwrap().store = Some(store.clone());
+        let (tx, mut opens) = mpsc::unbounded_channel();
+        let live = allowed.machine_control.install(
+            "beta".into(),
+            "allowed".into(),
+            false,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        allowed.browsers.connected(&live, Some(ipv4_cap()));
+        let viewport = Viewport {
+            width: 1280,
+            height: 800,
+            scale: 1,
+        };
+        let open = || {
+            open_tab(
+                &allowed,
+                OWNER,
+                &id,
+                viewport,
+                (Some("beta"), Some(&body.expected_browser)),
+            )
+        };
+        tokio::select! {
+            result = open() => assert_eq!(result.err(), Some("browser_retirement_pending")),
+            command = opens.recv() => panic!("open crossed the fence: {command:?}"),
+        }
+        assert_eq!(store.browser_placements(OWNER, key).await.unwrap(), before);
+
+        // Restrict beta again and replay the Machine's cached completion.
+        let answer = async {
+            let Some(MachineCommand::Browser {
+                request_id,
+                browser:
+                    Command::Revoke {
+                        account_id,
+                        operation_id,
+                    },
+            }) = rx.recv().await
+            else {
+                panic!("expected replay")
+            };
+            assert_eq!(&account_id, key);
+            assert_eq!(operation_id, original);
+            event.request_id = Some(request_id);
+            event.state = BrowserState::Hibernated;
+            event.reason = None;
+            event.profile_revision = Some(2);
+            restricted.machine_control.record_remote(
+                &connection,
+                MachineEvent::Browser {
+                    browser: Event::State(event),
+                },
+            );
+        };
+        let (result, ()) = tokio::join!(placement::retire(&restricted, OWNER, &id, &body), answer);
+        result.unwrap();
+        assert!(
+            store
+                .browser_placements(OWNER, key)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // A later permitted open may now create a fresh profile.
+        tokio::select! {
+            result = open() => panic!("fresh open was blocked: {result:?}"),
+            command = opens.recv() => assert!(matches!(command,Some(MachineCommand::Browser{browser:Command::Open{..},..}))),
+        }
+    }
 }

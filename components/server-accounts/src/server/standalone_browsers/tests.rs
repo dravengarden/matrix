@@ -80,6 +80,7 @@ fn clients_name_instances_by_browser_id_and_never_see_the_key() {
         key
     );
     let event = StateEvent {
+        policy_variant: None,
         request_id: None,
         instance: InstanceRef {
             account_id: key.clone(),

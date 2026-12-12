@@ -63,6 +63,7 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::SESSIONS_CACHE_PRESERVING_OPTIONS);
     assert_key(&schema::SESSIONS_CACHE_BREAKING_OPTIONS);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
+    assert_key(&schema::BROWSERS_DEFAULT_MACHINE);
     assert_key(&schema::BROWSERS_STANDALONE);
     assert_key(&schema::PROJECTS_PICKER_HIDDEN);
     assert_key(&schema::DOC_TRANSLATION_MACHINE_ORDER);
@@ -977,6 +978,7 @@ fn experiments_policy_keys_are_operator_host_only_for_writes_and_null_resets() {
         let expected_class = if key.starts_with("experiments.")
             || key.starts_with("evals.")
             || key == "diagnostics.signal_source_catalog"
+            || key == "browsers.default_machine"
         {
             "operator_host_only"
         } else {

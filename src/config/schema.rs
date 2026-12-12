@@ -51,6 +51,8 @@ pub const ACCOUNT_ANTIGRAVITY_ADMITTED: Key<Vec<String>> =
 pub const ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS: Key<Vec<String>> =
     Key::new(Scope::Service, "accounts.antigravity_orchestrator_grants");
 pub const ACCOUNT_MACHINE_BROWSER: Key<bool> = Key::new(Scope::Service, "accounts.machine_browser");
+pub const BROWSERS_DEFAULT_MACHINE: Key<String> =
+    Key::new(Scope::Service, "browsers.default_machine");
 pub const BROWSERS_STANDALONE: Key<bool> = Key::new(Scope::Service, "browsers.standalone");
 pub const PROVIDER_ANTIGRAVITY_WRAP_UP_STEERING: Key<bool> =
     Key::new(Scope::Service, "providers.antigravity.wrap_up_steering");
@@ -397,6 +399,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Duration(Duration::from_mins(1)),
         reload: Reload::Live,
         doc: "Delay between bounded recovery pages of existing account revocation intents.\nDoes not start login, probe Providers, or declare upstream logout complete.",
+    },
+    Field {
+        key: "browsers.default_machine",
+        kind: Kind::OptionalMachine,
+        default: Value::Machine(Cow::Borrowed("")),
+        reload: Reload::Live,
+        doc: "Preferred Machine for new standalone browsers and unplaced account browsers. Empty leaves the choice to normal placement. Does not override identity restrictions.",
     },
     Field {
         key: "browsers.standalone",
@@ -1176,7 +1185,7 @@ pub static DEVICE_FIELDS: &[Field] = &[
         kind: Kind::Bool,
         default: Value::Bool(false),
         reload: Reload::Restart,
-        doc: "Advertise IPv4-only support for shared and restricted account browsers\nwhen the sealed IPv4 profile is enforced. Other browsers stay dual-stack.\nRequires a Controller supporting Machine protocol 76. Host owner only.",
+        doc: "Advertise IPv4-only support for shared and restricted account browsers\nwhen the sealed IPv4 profile is enforced. Other browsers stay dual-stack.\nRequires a Controller supporting Machine protocol 78. Host owner only.",
     },
     Field {
         key: "execution.user_mcp",

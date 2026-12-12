@@ -184,7 +184,7 @@ cowboy-provider-sdk = { version = "=3.9.0", path = "components/provider-sdk", op
 cowboy-wire = { version = "0.1.0", path = "components/wire", optional = true }
 cowboy-store = { version = "0.1.0", path = "components/store", default-features = false, optional = true }
 tempfile = "3"
-cowboy-plugin-sdk = { version = "=1.27.0", path = "components/plugin-sdk", optional = true }
+cowboy-plugin-sdk = { version = "=1.28.0", path = "components/plugin-sdk", optional = true }
 x25519-dalek = { version = "2", features = ["static_secrets"], optional = true }
 ed25519-dalek = { version = "2", optional = true }
 fs2 = "0.4"

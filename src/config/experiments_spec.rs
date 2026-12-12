@@ -20,6 +20,7 @@ impl super::Field {
         if self.key.starts_with("experiments.")
             || self.key.starts_with("evals.")
             || self.key == "diagnostics.signal_source_catalog"
+            || self.key == "browsers.default_machine"
         {
             ConfigWriteClass::OperatorHostOnly
         } else {

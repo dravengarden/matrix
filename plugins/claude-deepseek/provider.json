@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-deepseek",
-  "version": "3.1.173",
+  "version": "3.1.174",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {

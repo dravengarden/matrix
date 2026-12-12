@@ -470,3 +470,35 @@ continuations and Auto remain unavailable.
 Each phase is its own component release. Real accounts are admitted only after
 the test-account acceptance and soak. A blocked Antigravity lane must not
 affect other Providers. `gemini` stays in `plugins.disabled`.
+
+### OVH IPv6 retest — 2026-12-12
+
+**Inconclusive. Keep both IPv4 restrictions.** Direct, anonymous curl requests
+from OVH at 14:23:05 UTC used the same source addresses as on November 17.
+The table records the first response without following redirects. The API
+probe was GET `generativelanguage.googleapis.com/v1beta/models`.
+
+| Family | www.google.com | YouTube GL | gemini.google.com | Gemini API | agy ACP |
+| --- | --- | --- | --- | --- | --- |
+| IPv4 only | 200 | FR | 200 | 403 PERMISSION_DENIED | withheld |
+| IPv6 only | 302 www.google.com.hk/url, hl=zh-CN, hkredirect | US | 200 | 403 PERMISSION_DENIED | withheld |
+| Default (curl chose IPv6) | 302 www.google.com.hk/url, hl=zh-CN, hkredirect | US | 200 | 403 PERMISSION_DENIED | withheld |
+
+Both forced families returned "Permission denied on the service." Neither
+reported a location error. Anonymous API denial, Search redirects and YouTube
+locale cannot establish eligibility for a Gemini prompt.
+
+No account or model was used. No credential was copied. The [older shared-home
+analysis](antigravity-real-accounts-design.md)
+assumed non-rotation. The [later preflight](experiments/antigravity-1.5.22-native-preflight.md#p4-credential-path-and-refresh)
+left rotation unverified. The manifest now pins 1.5.29 with
+`compare_and_swap`. Matrix treats this as potentially rotating in
+`components/server-accounts/src/server/provider_accounts/usage/portable.rs`.
+An independent copy cannot publish a rotated credential back through Matrix.
+
+Before relaxing `ipv4_only_v1`, establish copy safety for the installed CLI
+or provide an isolated signed-in test identity independent of production.
+Verify a working IPv4 control and repeated IPv6 and dual-stack ACP success
+with the same eligible account, Gemini model and tiny prompt. Confirm the
+actual connection family. Print-mode free-tier eligibility can mislead.
+Verify browser sign-in separately before changing Device `browser.ipv4_only`.

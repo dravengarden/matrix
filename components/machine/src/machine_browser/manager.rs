@@ -27,8 +27,8 @@ use crate::launch_ledger::{Admission, FLOOR_BYTES, LEDGER, Ledger};
 use crate::machine_plugins::{MachineBrowserRuntimePlan, MachinePluginStore};
 use crate::machine_protocol::MachineEvent;
 use crate::machine_protocol::machine_browser::{
-    BrowserNetwork, Capability, Command, Event, Geometry, InstanceRef, LEASE_EXPIRY_MS, Purpose,
-    Reason, State, StateEvent, Viewport,
+    BrowserNetwork, Capability, Command, Event, Geometry, InstanceRef, LEASE_EXPIRY_MS,
+    PolicyVariant, Purpose, Reason, State, StateEvent, Viewport,
 };
 use crate::provider_account::ProviderAccountId;
 
@@ -93,7 +93,7 @@ const MAX_RECEIPTS: usize = 256;
 /// The Controller connection events travel on, with the endpoint streams
 /// are opened against.
 struct Uplink {
-    report_network: bool,
+    protocol: u16,
     id: u64,
     events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
     endpoint: reqwest::Url,
@@ -190,6 +190,7 @@ struct InstanceParts {
     geometry: Geometry,
     last_snapshot: Option<(u64, i64)>,
     capacity: Option<CapacityGuard>,
+    policy_variant: Option<PolicyVariant>,
     network: Option<BrowserNetwork>,
 }
 
@@ -212,6 +213,7 @@ pub struct Instance {
     plan: Arc<MachineBrowserRuntimePlan>,
     settings: Settings,
     report: ReadyReport,
+    policy_variant: Option<PolicyVariant>,
     /// The network policy the unit enforces (R3-15).
     network: Option<BrowserNetwork>,
     control: tokio::sync::Mutex<Control>,
@@ -282,6 +284,7 @@ impl Instance {
             settings: parts.settings,
             report: parts.report,
             network: parts.network,
+            policy_variant: parts.policy_variant,
             control: tokio::sync::Mutex::new(parts.control),
             navigation: tokio::sync::Mutex::new(()),
             live: parking_lot::Mutex::new(Live {
@@ -397,6 +400,7 @@ impl Instance {
             scale: self.scale,
             ready: self.report.clone(),
             network: self.network,
+            policy_variant: self.policy_variant,
         }
     }
 
@@ -404,6 +408,7 @@ impl Instance {
         let live = self.live.lock();
         let deadline_ms = self.stops_at_ms(&live);
         StateEvent {
+            policy_variant: self.policy_variant,
             request_id,
             instance: self.reference(),
             state: match live.phase {
@@ -622,7 +627,7 @@ impl BrowserManager {
             .next_uplink
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *self.uplink.lock() = Some(Uplink {
-            report_network,
+            protocol,
             id,
             events: events.clone(),
             endpoint,
@@ -752,6 +757,9 @@ impl BrowserManager {
             }
         };
         Capability {
+            guarded_policy: Some(
+                available && launch::policy_path(&plan, PolicyVariant::Guarded).is_ok(),
+            ),
             plugin_id: plan.plugin_id,
             plugin_version: plan.plugin_version,
             generation_digest: plan.generation_digest,
@@ -842,6 +850,7 @@ impl BrowserManager {
         let fenced = matches!(command, Command::Reset { .. } | Command::Revoke { .. });
         let outcome = match command {
             Command::Open {
+                policy_variant,
                 account_id,
                 instance_id,
                 purpose,
@@ -854,7 +863,7 @@ impl BrowserManager {
                     instance_id,
                     purpose,
                     viewport,
-                    network,
+                    (network, policy_variant.unwrap_or(PolicyVariant::Default)),
                 )
                 .await,
             ),
@@ -1045,8 +1054,13 @@ impl BrowserManager {
 
     fn send_state(&self, mut event: StateEvent) {
         if let Some(uplink) = self.uplink.lock().as_ref() {
-            if !uplink.report_network {
+            if !self.per_unit
+                || uplink.protocol < crate::machine_protocol::BROWSER_PER_UNIT_PROTOCOL_VERSION
+            {
                 event.network = None;
+            }
+            if uplink.protocol < crate::machine_protocol::machine_browser::POLICY_VARIANT_PROTOCOL {
+                event.policy_variant = None;
             }
             let _ = uplink.events.send(MachineEvent::Browser {
                 browser: Event::State(event),
@@ -1140,6 +1154,7 @@ fn hibernated_event(
     profile_revision: Option<u64>,
 ) -> StateEvent {
     StateEvent {
+        policy_variant: None,
         request_id: (!request_id.is_empty()).then(|| request_id.to_owned()),
         instance: InstanceRef {
             account_id: account_id.clone(),

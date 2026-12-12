@@ -1,7 +1,7 @@
 //! Network admission follows the profile key. A shared profile always
 //! needs IPv4, including after a member leaves and its cookies remain.
 //! Machine-wide guarantees and per-incarnation evidence are distinct.
-use super::{BrowserAccount, Resolved};
+use super::{BrowserAccount, Resolved, families};
 use crate::machine_control::ConnectionToken;
 use crate::machine_protocol::machine_browser::{
     BrowserNetwork, Capability, InstanceRef, StateEvent,
@@ -80,6 +80,17 @@ fn admission(
     Ok(())
 }
 
+/// One identity a share's browser serves: its family (`None` when it has
+/// none in the table), the Provider of its named account (`None` for a
+/// legacy card or a deleted account), and whether it is a current member
+/// that signs in only where its native login may run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub family: Option<String>,
+    pub provider: Option<String>,
+    pub pinned: bool,
+}
+
 fn account<'a>(registry: &'a Registry, member: &Member) -> Option<&'a Account> {
     let Member::Account(member) = member;
     registry
@@ -88,32 +99,62 @@ fn account<'a>(registry: &'a Registry, member: &Member) -> Option<&'a Account> {
         .find(|account| account.id == member.account_id)
 }
 
-impl Needs {
-    fn include(&mut self, registry: &Registry, member: &Member) {
-        if let Some(account) = account(registry, member)
-            && (named_only(&account.provider_id) || native_only(&account.provider_id))
-            && !self.pinned.contains(&account.provider_id)
-        {
-            self.pinned.push(account.provider_id.clone());
-        }
+/// The identity of `member` as a share's browser serves it; `current`:
+/// it is a member now (a former member retains its family pin only).
+pub fn identity_of(
+    member: &Member,
+    family: Option<String>,
+    registry: &Registry,
+    current: bool,
+) -> Identity {
+    let provider = account(registry, member).map(|account| account.provider_id.clone());
+    let pinned = current
+        && provider
+            .as_deref()
+            .is_some_and(|provider| named_only(provider) || native_only(provider));
+    Identity {
+        family,
+        provider,
+        pinned,
     }
+}
 
-    fn load(shares: &Shares, id: &str, registry: &Registry) -> Result<Self, &'static str> {
-        // A retired card is a known family binding. Other unreadable
-        // bindings still block all use until a confirmed reset.
-        if shares
-            .unreadable_bindings
-            .iter()
-            .any(|row| row.share_id == id && row.retired_card().is_none())
-        {
-            return Err(MACHINE_UNKNOWN);
-        }
-        let mut needs = Self::default();
-        for row in shares.members_of(id) {
-            needs.include(registry, &row.member);
-        }
-        Ok(needs)
+/// The identities share `share_id`'s browser serves: its current members
+/// (each with the family recorded at join) and every identity whose family
+/// is bound to its profile, including a retired legacy card's. A binding
+/// whose member cannot be read otherwise may hold any identity's cookies:
+/// the share is `browser_share_machine_unknown` until it is readable again or
+/// a confirmed reset releases it.
+pub fn share_identities(
+    shares: &Shares,
+    share_id: &str,
+    registry: &Registry,
+) -> Result<Vec<Identity>, &'static str> {
+    // A retired card's binding is a known identity of its own family (its
+    // network needs still apply); any other unreadable one may be anything.
+    let mut retired = Vec::new();
+    for row in shares
+        .unreadable_bindings
+        .iter()
+        .filter(|row| row.share_id == share_id)
+    {
+        row.retired_card().ok_or(MACHINE_UNKNOWN)?;
+        retired.push(Identity {
+            family: Some(row.family.clone()),
+            provider: None,
+            pinned: false,
+        });
     }
+    let current = shares
+        .members_of(share_id)
+        .into_iter()
+        .map(|row| identity_of(&row.member, Some(row.family.clone()), registry, true));
+    let bound = shares
+        .bindings
+        .iter()
+        .filter(|row| row.share_id == share_id)
+        .map(|row| identity_of(&row.member, Some(row.family.clone()), registry, false));
+    Ok(current.chain(bound).chain(retired).collect())
 }
 
 /// Whether `provider` is an active Agent Provider installation on
@@ -168,6 +209,7 @@ fn active_provider(
 /// inventory (read once, only when a member pins its Machine; `None` when
 /// it could not be read).
 pub struct ShareGate {
+    pub(super) pins: Vec<&'static str>,
     needs: Needs,
     machines: Option<Vec<MachineRecord>>,
 }
@@ -182,17 +224,34 @@ impl ShareGate {
         let (Ok(registry), Ok(shares)) = (registry, shares) else {
             return Err(MACHINE_UNKNOWN);
         };
-        Self::for_needs(state, Needs::load(&shares, share_id, &registry)?).await
+        let identities = share_identities(&shares, share_id, &registry)?;
+        Self::for_identities(state, &identities).await
     }
 
-    async fn for_needs(state: &AppState, needs: Needs) -> Result<Self, &'static str> {
+    pub async fn for_identities(
+        state: &AppState,
+        identities: &[Identity],
+    ) -> Result<Self, &'static str> {
+        let mut needs = Needs::default();
+        for identity in identities {
+            if identity.pinned
+                && let Some(provider) = &identity.provider
+                && !needs.pinned.contains(provider)
+            {
+                needs.pinned.push(provider.clone());
+            }
+        }
         let machines = if needs.pinned.is_empty() {
             None
         } else {
             let store = state.store.as_ref().ok_or("unavailable")?;
             store.list_machines().await.ok()
         };
-        Ok(Self { needs, machines })
+        Ok(Self {
+            pins: families::pinned(identities),
+            needs,
+            machines,
+        })
     }
 
     /// Whether the share's browser may live on `machine_id` now, as its
@@ -223,6 +282,7 @@ impl ShareGate {
         machine_id: &str,
         supported: Option<bool>,
     ) -> Result<(), &'static str> {
+        families::pinned_machine_allowed(state, &self.pins, machine_id)?;
         admission(&self.needs, supported, |provider| {
             let machines = self.machines.as_deref()?;
             Some(
@@ -265,6 +325,7 @@ fn own_policy(
 pub enum Gate {
     Shared(ShareGate),
     Own {
+        pins: Vec<&'static str>,
         provider: String,
         machines: Vec<MachineRecord>,
     },
@@ -294,16 +355,25 @@ pub async fn gate(state: &AppState, resolved: &Resolved) -> Result<Gate, &'stati
             })?
     };
     Ok(Gate::Own {
+        pins: families::pins(&account.provider_id),
         provider: account.provider_id.clone(),
         machines,
     })
 }
 
 impl Gate {
+    pub fn pins(&self) -> &[&'static str] {
+        match self {
+            Self::Shared(share) => &share.pins,
+            Self::Own { pins, .. } => pins,
+        }
+    }
+
     pub fn check(&self, state: &AppState, machine: &str) -> Result<(), &'static str> {
         if let Self::Shared(share) = self {
             return share.check(state, machine);
         }
+        families::pinned_machine_allowed(state, self.pins(), machine)?;
         let (conn, _) = state
             .machine_control
             .connection_protocol(machine)
@@ -321,7 +391,12 @@ impl Gate {
                 share.check_on(state, connection)?;
                 Ok(IPV4)
             }
-            Self::Own { provider, machines } => {
+            Self::Own {
+                provider,
+                machines,
+                pins,
+            } => {
+                families::pinned_machine_allowed(state, pins, connection.machine_id())?;
                 let cap = state
                     .browsers
                     .capability_on(connection)
@@ -377,7 +452,8 @@ pub async fn admitted_on(
     if !observed.connection.same(connection) {
         return Err(UNAVAILABLE);
     }
-    gate.verify(state, connection, &observed.event)
+    gate.verify(state, connection, &observed.event)?;
+    super::destination::running(state, connection, &resolved.key)
 }
 
 /// Why `member` may not join share `share_id` now, if it may not: the
@@ -397,7 +473,7 @@ pub async fn join_refusal(
         .provider_accounts(owner)
         .await
         .map_err(|_| MACHINE_UNKNOWN)?;
-    let Some(_) = browser_shares::family_of(member, &registry) else {
+    let Some(family) = browser_shares::family_of(member, &registry) else {
         return Ok(());
     };
     let placements = store
@@ -411,9 +487,9 @@ pub async fn join_refusal(
         .browser_shares(owner)
         .await
         .map_err(|_| MACHINE_UNKNOWN)?;
-    let mut needs = Needs::load(&shares, share_id, &registry)?;
-    needs.include(&registry, member);
-    let gate = ShareGate::for_needs(state, needs).await?;
+    let mut identities = share_identities(&shares, share_id, &registry)?;
+    identities.push(identity_of(member, Some(family), &registry, true));
+    let gate = ShareGate::for_identities(state, &identities).await?;
     for placement in placements {
         gate.check(state, &placement.machine_id)?;
     }
@@ -423,6 +499,39 @@ pub async fn join_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn card(family: &str) -> Identity {
+        Identity {
+            family: Some(family.to_owned()),
+            provider: None,
+            pinned: false,
+        }
+    }
+
+    fn named(family: &str, provider: &str, pinned: bool) -> Identity {
+        Identity {
+            family: Some(family.to_owned()),
+            provider: Some(provider.to_owned()),
+            pinned,
+        }
+    }
+
+    #[tokio::test]
+    async fn share_with_pinned_member_or_binding_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, _) = super::super::navigate_tests::fixture_state(root.path()).await;
+        for identity in [
+            named("anthropic", "claude-code", true),
+            named("anthropic", "claude-code", false),
+            card("anthropic"),
+        ] {
+            let gate = ShareGate::for_identities(&state, &[card("openai"), identity])
+                .await
+                .unwrap();
+            assert_eq!(gate.check(&state, "alpha"), Err(families::RESTRICTED));
+        }
+        assert!(families::pinned(&[card("openai")]).is_empty());
+    }
 
     #[test]
     fn every_share_requires_ipv4_even_without_members_or_bindings() {
@@ -494,15 +603,18 @@ mod tests {
         use crate::store::provider_accounts::browser_shares::UnreadableBinding;
         let registry = Registry::default();
         let mut shares = Shares::default();
-        assert_eq!(Needs::load(&shares, "s", &registry), Ok(Needs::default()));
+        assert_eq!(share_identities(&shares, "s", &registry), Ok(Vec::new()));
         shares.unreadable_bindings.push(UnreadableBinding {
             share_id: "s".into(),
             family: "google".into(),
             member: "account:garbled".into(),
         });
-        assert_eq!(Needs::load(&shares, "s", &registry), Err(MACHINE_UNKNOWN));
+        assert_eq!(
+            share_identities(&shares, "s", &registry),
+            Err(MACHINE_UNKNOWN)
+        );
         // Another share is unaffected.
-        assert_eq!(Needs::load(&shares, "t", &registry), Ok(Needs::default()));
+        assert_eq!(share_identities(&shares, "t", &registry), Ok(Vec::new()));
     }
 
     #[test]
@@ -515,13 +627,23 @@ mod tests {
             family: "anthropic".into(),
             member: "card:anthropic".into(),
         });
-        assert_eq!(Needs::load(&shares, "s", &registry), Ok(Needs::default()));
+        assert_eq!(
+            share_identities(&shares, "s", &registry),
+            Ok(vec![Identity {
+                family: Some("anthropic".into()),
+                provider: None,
+                pinned: false,
+            }])
+        );
         // A card member under another family is no card identity.
         shares.unreadable_bindings.push(UnreadableBinding {
             share_id: "t".into(),
             family: "openai".into(),
             member: "card:anthropic".into(),
         });
-        assert_eq!(Needs::load(&shares, "t", &registry), Err(MACHINE_UNKNOWN));
+        assert_eq!(
+            share_identities(&shares, "t", &registry),
+            Err(MACHINE_UNKNOWN)
+        );
     }
 }

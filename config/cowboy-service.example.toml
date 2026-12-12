@@ -129,6 +129,9 @@ schema = 1
 # revocation_retry_interval = "1m"
 
 [browsers]
+# Preferred Machine for new standalone browsers and unplaced account browsers. Empty leaves the choice to normal placement. Does not override identity restrictions.
+# Machine id or an empty string; applies live.
+# default_machine = ""
 # Allow owners to create and open standalone Machine browsers (not tied to any account).
 # Requires the machine_browser Plugin and its host policy on the Machine. Pages can reach
 # the Machine's network. Disabling refuses create and open and closes viewer streams;
