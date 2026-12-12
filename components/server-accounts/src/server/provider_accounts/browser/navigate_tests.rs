@@ -2783,3 +2783,178 @@ async fn unbound_navigate_still_takes_share_lock_and_fences_share_mutations() {
         .is_ok()
     );
 }
+
+fn connect_capable(state: &AccountsState, machine: &str) {
+    let connection = state.machine_control.install(
+        machine.into(),
+        "new".into(),
+        false,
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        mpsc::unbounded_channel().0,
+    );
+    state.browsers.connected(&connection, Some(ipv4_cap()));
+}
+
+#[tokio::test]
+async fn first_placement_ignores_restricted_native_generations_for_own_and_bound_share() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(root.path(), &["claude-code=beta".into()]).await;
+    for machine in ["alpha", "beta"] {
+        connect_capable(&state, machine);
+    }
+    let claude = add_account(&store, "claude", "claude-code", "Claude").await;
+    let codex = add_account(&store, "codex", "codex", "Codex").await;
+    for (id, op) in [(&claude, "native-a"), (&codex, "native-b")] {
+        // Seed historical generations only. No executor or dispatch.
+        store
+            .claim_native_provider_login(
+                OWNER,
+                op,
+                &crate::store::provider_accounts::logins::Request {
+                    account_id: id.clone(),
+                    machine_id: "alpha".into(),
+                    provider_version: "1".into(),
+                    generation_digest: "digest".into(),
+                    method: "native".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.native_generation_machines(OWNER, id).await.unwrap(),
+            ["alpha"]
+        );
+    }
+    for id in [&claude, &codex] {
+        if id == &codex {
+            let mut share = None;
+            for (op, change) in [
+                ("create", None),
+                ("bind", Some((&claude, true))),
+                ("leave", Some((&claude, false))),
+                ("join", Some((&codex, true))),
+            ] {
+                let change = match change {
+                    None => Change::CreateBrowserShare {
+                        label: "Share".into(),
+                    },
+                    Some((member, join)) => Change::SetBrowserShare {
+                        member: Member::account(member.clone()),
+                        share_id: if join { share.clone() } else { None },
+                    },
+                };
+                let rev = store.provider_accounts(OWNER).await.unwrap().revision;
+                let MutationResult::Applied(receipt) = store
+                    .mutate_browser_shares(
+                        OWNER,
+                        op,
+                        &Mutation {
+                            expected_revision: rev,
+                            change,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("share setup: {op}")
+                };
+                if share.is_none() {
+                    share = receipt.browser_share_id;
+                }
+            }
+        }
+        let resolved = admit(&state, OWNER, id).await.unwrap();
+        assert_eq!(resolved.shared().is_some(), id == &codex);
+        let gate = network::gate(&state, &resolved).await.unwrap();
+        for requested in [None, Some("beta")] {
+            let (machine, _) = machine_for(&state, OWNER, &resolved, (requested, gate.as_ref()))
+                .await
+                .unwrap();
+            assert_eq!(machine, "beta");
+        }
+        let read = state_value(&state, OWNER, id, None).await.unwrap();
+        assert_eq!(read["choose_machine"], true);
+        assert_eq!(read["capable_machines"], json!([{"machine_id":"beta"}]));
+    }
+}
+
+#[tokio::test]
+async fn antigravity_pin_overrides_default_without_changing_destination_guard() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(
+        root.path(),
+        &["claude-code=alpha".into(), "antigravity=beta".into()],
+    )
+    .await;
+    let config = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[accounts]\nmachine_browser = true\n[browsers]\ndefault_machine = 'alpha'\n",
+        None,
+    );
+    state.service_config.reload(&config).unwrap();
+    assert_eq!(
+        destination::default_machine(&state).as_deref(),
+        Some("alpha")
+    );
+    let id = add_account(&store, "add", "antigravity", "Google").await;
+    for machine in ["alpha", "beta"] {
+        connect_capable(&state, machine);
+    }
+    let resolved = admit(&state, OWNER, &id).await.unwrap();
+    let gate = network::gate(&state, &resolved).await.unwrap();
+    assert_eq!(
+        machine_for(&state, OWNER, &resolved, (Some("alpha"), gate.as_ref()))
+            .await
+            .err(),
+        Some(families::RESTRICTED)
+    );
+    let (machine, connection) = machine_for(&state, OWNER, &resolved, (None, gate.as_ref()))
+        .await
+        .unwrap();
+    assert_eq!(machine, "beta");
+    assert!(destination::policy(&state, &connection).unwrap().is_some());
+    assert_eq!(
+        families::login_allowed(&state, "antigravity", "alpha"),
+        Err(families::RESTRICTED)
+    );
+    assert!(families::login_allowed(&state, "antigravity", "beta").is_ok());
+}
+
+#[tokio::test]
+async fn state_admission_follows_running_then_admitted_placement() {
+    use crate::store::provider_accounts::browser_placements::Placement;
+    for allowed in ["alpha", "beta"] {
+        let root = tempfile::tempdir().unwrap();
+        let (state, store) =
+            restricted_state(root.path(), &[format!("claude-code={allowed}")]).await;
+        let id = add_account(&store, "add", "claude-code", "Test").await;
+        let (alpha, beta) =
+            super::tests::two_machine_browsers(&state.machine_control, &state.browsers, &id);
+        for (machine, instance) in [("alpha", alpha), ("beta", beta)] {
+            store
+                .upsert_browser_placement(
+                    OWNER,
+                    &Placement {
+                        account_id: id.clone(),
+                        machine_id: machine.into(),
+                        instance_id: instance.instance_id,
+                        profile_revision: 4,
+                        last_open_ms: 1,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let read = state_value(&state, OWNER, &id, None).await.unwrap();
+        assert_eq!(read["machine_id"], "beta");
+        assert_eq!(
+            read["admission"],
+            json!((allowed != "beta").then_some(families::RESTRICTED))
+        );
+        for machine in ["alpha", "beta"] {
+            connect_capable(&state, machine);
+        }
+        let read = state_value(&state, OWNER, &id, None).await.unwrap();
+        assert!(read["admission"].is_null(), "{read}");
+    }
+}

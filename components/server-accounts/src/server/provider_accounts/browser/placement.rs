@@ -2,6 +2,109 @@
 use super::*;
 use crate::store::provider_accounts::browser_placements::Placement;
 
+/// Existing placements precede first-placement candidates. A shared
+/// profile stays on its single Machine. Only admitted credentials constrain
+/// the first choice, and an explicit target is never silently replaced.
+/// Recheck the exact connection that will receive the command.
+pub(super) async fn machine_for(
+    state: &AppState,
+    owner: &str,
+    resolved: &Resolved,
+    (pinned, gate): (Option<&str>, Option<&network::ShareGate>),
+) -> Result<(String, ConnectionToken), &'static str> {
+    let admitted = |machine: &str| gate.map_or(Ok(()), |gate| gate.check(state, machine));
+    let admitted_on = |connection: &ConnectionToken| {
+        if let Some(gate) = gate {
+            gate.check_on(state, connection)?;
+        }
+        destination::policy(state, connection).map(|_| ())
+    };
+    let (account_id, account) = (&resolved.id, &resolved.account);
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let placements = store
+        .browser_placements(owner, &resolved.key)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "browser placement selection failed");
+            "unavailable"
+        })?;
+    let identity_pinned = gate.is_some_and(|gate| !gate.pins.is_empty());
+    let default =
+        destination::default_machine(state).filter(|_| placements.is_empty() && !identity_pinned);
+    if let Some(machine) = pinned {
+        admitted(machine)?;
+        if placed_on(&placements, machine).is_err() {
+            let mut native = credential_machines(state, owner, (account_id, account)).await?;
+            native.retain(|m| admitted(m).is_ok());
+            if (default.as_deref() != Some(machine)
+                && !first_machine_allowed(&placements, &native, machine))
+                || (resolved.shared().is_some() && !placements.is_empty())
+            {
+                return Err("browser_not_placed");
+            }
+        }
+        let Ok(connection) = connection_for(state, machine) else {
+            admitted(machine)?;
+            return Err("browser_machine_unavailable");
+        };
+        admitted_on(&connection)?;
+        if !state
+            .browsers
+            .capability_on(&connection)
+            .is_some_and(|capability| capability.available)
+        {
+            return Err("browser_machine_unavailable");
+        }
+        return Ok((machine.to_owned(), connection));
+    }
+    let single = resolved.shared().is_some() && !placements.is_empty();
+    let mut candidates: Vec<String> = placements
+        .into_iter()
+        .map(|placement| placement.machine_id)
+        .collect();
+    candidates.extend(default);
+    if !single {
+        for machine in credential_machines(state, owner, (account_id, account)).await? {
+            if admitted(&machine).is_ok() && !candidates.contains(&machine) {
+                candidates.push(machine);
+            }
+        }
+    }
+    if candidates.is_empty() && identity_pinned {
+        candidates = state.browsers.available_machines();
+    }
+    let mut seen_capable = false;
+    let mut refused = None;
+    for machine in candidates {
+        let Some((connection, protocol)) = state.machine_control.connection_protocol(&machine)
+        else {
+            if let Err(code) = admitted(&machine) {
+                refused.get_or_insert(code);
+            }
+            continue;
+        };
+        if let Err(code) = admitted_on(&connection) {
+            refused.get_or_insert(code);
+            continue;
+        }
+        if protocol < MACHINE_BROWSER_PROTOCOL_VERSION {
+            continue;
+        }
+        match state.browsers.capability_on(&connection) {
+            Some(capability) if capability.available => return Ok((machine, connection)),
+            Some(_) => seen_capable = true,
+            None => {}
+        }
+    }
+    Err(if seen_capable {
+        "browser_host_requirements"
+    } else if let Some(code) = refused {
+        code
+    } else {
+        "machine_unavailable"
+    })
+}
+
 pub(super) fn start(state: &Arc<AppState>) {
     let weak = Arc::downgrade(state);
     let changed = Arc::clone(&state.browsers.admission_changed);
@@ -34,15 +137,19 @@ pub(super) fn start(state: &Arc<AppState>) {
     });
 }
 
-async fn pinned(state: &AppState, owner: &str, key: &ProviderAccountId) -> Option<bool> {
+async fn pinned(
+    state: &AppState,
+    owner: &str,
+    key: &ProviderAccountId,
+) -> Option<Vec<&'static str>> {
     let store = state.store.as_ref()?;
     let registry = store.provider_accounts(owner).await.ok()?;
     if let Some(account) = registry.accounts.iter().find(|account| &account.id == key) {
-        return Some(families::provider_pinned(&account.provider_id));
+        return Some(families::pins(&account.provider_id));
     }
     let shares = store.browser_shares(owner).await.ok()?;
     let Some(share) = shares.by_key(key) else {
-        return Some(false);
+        return Some(Vec::new());
     };
     network::share_identities(&shares, &share.share_id, &registry)
         .ok()
@@ -60,7 +167,7 @@ pub(super) async fn reconcile(
     let _guard = fence.lock().await;
     let restricted = pinned(state, owner, key)
         .await
-        .is_none_or(|pin| families::pinned_machine_allowed(state, pin, machine).is_err());
+        .is_none_or(|pin| families::pinned_machine_allowed(state, &pin, machine).is_err());
     if startup && restricted {
         tracing::warn!(%machine, browser = %key.as_str(), "browser placement restricted by host policy or unreadable identity");
     }
@@ -95,7 +202,7 @@ pub(super) async fn retire(
     let gate = network::gate(state, &resolved)
         .await?
         .ok_or("unavailable")?;
-    if families::pinned_machine_allowed(state, gate.anthropic, machine).is_ok() {
+    if families::pinned_machine_allowed(state, &gate.pins, machine).is_ok() {
         return Err("browser_placement_allowed");
     }
     if shares::has_pending_navigation(state, owner, &key).await? {
@@ -111,15 +218,15 @@ pub(super) async fn retire(
         .into_iter()
         .find(|p| &p.machine_id == machine)
         .ok_or("browser_not_placed")?;
-    if placement.profile_revision != body.expected_profile_revision {
-        return Err("browser_identity_changed");
-    }
     let connection = connection_for(state, machine)?;
-    let operation_id = revocation::machine_operation_id(&format!(
-        "retire:{owner}:{}:{machine}:{}",
-        key.as_str(),
-        placement.last_open_ms
-    ));
+    let pending = store
+        .begin_browser_retirement(owner, &key, machine, body.expected_profile_revision)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, %machine, "browser retirement claim failed");
+            "unavailable"
+        })?
+        .ok_or("browser_identity_changed")?;
     let event = state
         .machine_control
         .browser_command(
@@ -127,7 +234,7 @@ pub(super) async fn retire(
             request_id("browser-retire"),
             Command::Revoke {
                 account_id: key,
-                operation_id,
+                operation_id: pending.operation_id,
             },
             RESET_TIMEOUT,
         )
@@ -136,7 +243,15 @@ pub(super) async fn retire(
             tracing::warn!(%error, %machine, "browser retirement unconfirmed");
             "browser_command_failed"
         })?;
-    commit(state, owner, &placement, &connection, &event).await?;
+    commit(
+        state,
+        owner,
+        &placement,
+        pending.before_revision,
+        &connection,
+        &event,
+    )
+    .await?;
     Ok(resolved.state_json(machine, &event))
 }
 
@@ -144,6 +259,7 @@ pub(super) async fn commit(
     state: &AppState,
     owner: &str,
     row: &Placement,
+    before_revision: u64,
     connection: &ConnectionToken,
     event: &StateEvent,
 ) -> Result<(), &'static str> {
@@ -155,7 +271,7 @@ pub(super) async fn commit(
         || !matches!(event.reason, Some(Reason::Revoked) | None)
         || !event
             .profile_revision
-            .is_some_and(|revision| revision > row.profile_revision)
+            .is_some_and(|revision| revision > before_revision && revision >= row.profile_revision)
     {
         return Err("browser_revocation_unconfirmed");
     }
@@ -194,7 +310,7 @@ pub(super) fn capable_machines(
 }
 
 #[tokio::test]
-async fn retirement_dispatches_revoke_only_for_a_restricted_placement() {
+async fn retirement_replays_original_revoke_only_for_a_restricted_placement() {
     use crate::machine_protocol::{MachineCommand, MachineEvent, machine_browser::Event};
     let dir = tempfile::tempdir().unwrap();
     let (state, store) =
@@ -239,17 +355,52 @@ async fn retirement_dispatches_revoke_only_for_a_restricted_placement() {
         Some("browser_placement_allowed")
     );
     body.machine_id = "beta".into();
+    // A lost first reply: the Controller restarts with only the persisted
+    // operation and an inventory report of the post-revoke revision.
+    let first = store
+        .begin_browser_retirement("owner", &id, "beta", 1)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .record_browser_profile_revision("owner", &id, "beta", 2)
+        .await
+        .unwrap();
+    let mut updated = store
+        .browser_placements("owner", &id)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    updated.last_open_ms += 1;
+    store
+        .upsert_browser_placement("owner", &updated)
+        .await
+        .unwrap();
+    let retry = store
+        .begin_browser_retirement("owner", &id, "beta", 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.before_revision, 1);
+    assert_eq!(retry.operation_id, first.operation_id);
+    body.expected_profile_revision = 2;
     let answer = async {
         let Some(MachineCommand::Browser {
             request_id,
-            browser: Command::Revoke { account_id, .. },
+            browser:
+                Command::Revoke {
+                    account_id,
+                    operation_id,
+                },
         }) = rx.recv().await
         else {
             panic!("expected revocation")
         };
         assert_eq!(account_id, id);
         event.request_id = Some(request_id);
-        event.reason = Some(Reason::Revoked);
+        assert_eq!(operation_id, first.operation_id);
+        event.reason = None;
         event.state = BrowserState::Hibernated;
         event.profile_revision = Some(2);
         state.machine_control.record_remote(
@@ -264,4 +415,15 @@ async fn retirement_dispatches_revoke_only_for_a_restricted_placement() {
     let remaining = store.browser_placements("owner", &id).await.unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].machine_id, "alpha");
+    store
+        .upsert_browser_placement("owner", &updated)
+        .await
+        .unwrap();
+    let fresh = store
+        .begin_browser_retirement("owner", &id, "beta", 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(fresh.operation_id, first.operation_id);
+    assert_eq!(fresh.before_revision, 2);
 }

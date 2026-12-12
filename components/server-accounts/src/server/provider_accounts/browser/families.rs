@@ -1,33 +1,51 @@
 use super::{AppState, network::Identity};
 use crate::store::provider_accounts::browser_families;
 
+use cowboy::project_placement::PINNED_VENDOR_PROVIDERS;
+
 pub const RESTRICTED: &str = "browser_machine_restricted";
 pub const PROVIDER: &str = "claude-code";
 
-pub fn provider_pinned(provider: &str) -> bool {
-    browser_families::provider(provider) == Some("anthropic")
+pub fn pins(provider: &str) -> Vec<&'static str> {
+    PINNED_VENDOR_PROVIDERS
+        .iter()
+        .copied()
+        .filter(|p| {
+            *p == provider
+                || (*p == PROVIDER && browser_families::provider(provider) == Some("anthropic"))
+        })
+        .collect()
 }
 
-pub fn pinned(identities: &[Identity]) -> bool {
-    identities.iter().any(|identity| {
-        identity.family.as_deref() == Some("anthropic")
-            || identity.provider.as_deref().is_some_and(provider_pinned)
-    })
+pub fn pinned(identities: &[Identity]) -> Vec<&'static str> {
+    PINNED_VENDOR_PROVIDERS
+        .iter()
+        .copied()
+        .filter(|provider| {
+            identities.iter().any(|identity| {
+                identity.provider.as_deref() == Some(*provider)
+                    || (*provider == PROVIDER && identity.family.as_deref() == Some("anthropic"))
+            })
+        })
+        .collect()
 }
 
 pub fn pinned_machine_allowed(
     state: &AppState,
-    pinned: bool,
+    providers: &[&str],
     machine: &str,
 ) -> Result<(), &'static str> {
-    if pinned && !state.supervisor.vendor_request_allowed(PROVIDER, machine) {
+    if providers
+        .iter()
+        .any(|provider| !state.supervisor.vendor_request_allowed(provider, machine))
+    {
         return Err(RESTRICTED);
     }
     Ok(())
 }
 
 pub fn login_allowed(state: &AppState, provider: &str, machine: &str) -> Result<(), &'static str> {
-    pinned_machine_allowed(state, provider_pinned(provider), machine)
+    pinned_machine_allowed(state, &pins(provider), machine)
 }
 
 #[cfg(test)]

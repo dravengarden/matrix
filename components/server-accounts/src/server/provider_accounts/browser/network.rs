@@ -282,7 +282,7 @@ fn installed(machines: &[MachineRecord], machine_id: &str, provider: &str) -> Op
 /// inventory (read once, only when a member pins its Machine; `None` when
 /// it could not be read).
 pub struct ShareGate {
-    pub(super) anthropic: bool,
+    pub(super) pins: Vec<&'static str>,
     needs: Needs,
     machines: Option<Vec<MachineRecord>>,
 }
@@ -315,7 +315,7 @@ impl ShareGate {
             store.list_machines().await.ok()
         };
         Ok(Self {
-            anthropic: families::pinned(identities),
+            pins: families::pinned(identities),
             needs,
             machines,
         })
@@ -349,7 +349,7 @@ impl ShareGate {
         machine_id: &str,
         enforced: Option<bool>,
     ) -> Result<(), &'static str> {
-        families::pinned_machine_allowed(state, self.anthropic, machine_id)?;
+        families::pinned_machine_allowed(state, &self.pins, machine_id)?;
         admission(&self.needs, enforced, |provider| {
             let machines = self.machines.as_deref()?;
             Some(
@@ -385,7 +385,10 @@ pub async fn gate(
             ShareGate::load(state, &resolved.owner, &share.share_id).await?,
         )),
         None => Ok(Some(ShareGate {
-            anthropic: matches!(&resolved.account, BrowserAccount::Named(account) if families::provider_pinned(&account.provider_id)),
+            pins: match &resolved.account {
+                BrowserAccount::Named(account) => families::pins(&account.provider_id),
+                _ => Vec::new(),
+            },
             needs: Needs::default(),
             machines: None,
         })),
@@ -504,7 +507,7 @@ mod tests {
                 .unwrap();
             assert_eq!(gate.check(&state, "alpha"), Err(families::RESTRICTED));
         }
-        assert!(!families::pinned(&[card("openai")]));
+        assert!(families::pinned(&[card("openai")]).is_empty());
     }
 
     #[test]

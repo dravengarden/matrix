@@ -526,7 +526,7 @@ export function createMachineBrowserApi(
 export const machineBrowserApi: MachineBrowserApi = createMachineBrowserApi();
 
 const ERROR_TEXT: Record<string, string> = {
-  browser_machine_restricted: "This browser can run only on a Machine pinned for Anthropic.",
+  browser_machine_restricted: "This browser can run only on a Machine pinned for its Provider.",
   browser_destination_guard_unavailable: "This Machine cannot enforce the required browser policy.",
   machine_browser_not_enabled: "Machine browsers are not enabled on this Matrix Service.",
   browser_not_enabled: "The browser is not enabled for this account.",

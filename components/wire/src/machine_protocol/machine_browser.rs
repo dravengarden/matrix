@@ -475,6 +475,38 @@ mod tests {
     }
 
     #[test]
+    fn guarded_open_requires_variant_protocol_even_with_network_policy() {
+        use crate::machine_protocol::*;
+        for network in [None, Some(BrowserNetwork::Ipv4OnlyV1)] {
+            for policy_variant in [None, Some(PolicyVariant::Guarded)] {
+                let command = MachineCommand::Browser {
+                    request_id: "open".into(),
+                    browser: Command::Open {
+                        policy_variant,
+                        network,
+                        account_id: account(),
+                        instance_id: "inst-1".into(),
+                        purpose: Purpose::Tab,
+                        viewport: Viewport {
+                            width: 1280,
+                            height: 800,
+                            scale: 1,
+                        },
+                    },
+                };
+                let expected = if policy_variant.is_some() {
+                    POLICY_VARIANT_PROTOCOL
+                } else if network.is_some() {
+                    MACHINE_BROWSER_NETWORK_PROTOCOL_VERSION
+                } else {
+                    MACHINE_BROWSER_PROTOCOL_VERSION
+                };
+                assert_eq!(command.minimum_protocol(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn an_open_names_a_network_policy_only_when_set() {
         let open = |network| Command::Open {
             policy_variant: None,

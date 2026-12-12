@@ -12,10 +12,10 @@
     "components/plugin-sdk/src/payload_validation.rs": "ad92411dc3fee34327ce408ca9750e5492a7ef7882ecf5e618944412fc96ddf7",
     "components/store/Cargo.toml": "addbf89c2b0130f83924e8245311ea7add8c01420f3994a5dc38deab2a6ba1a8",
     "components/wire/Cargo.toml": "331d0c2e5c532bc5a05b50f7008998b8ee4d5600096a2400184c30e8ed02844b",
-    "components/wire/src/machine_command_protocol.rs": "80bcf53958839f127d34872a93602989f85b2ffc394d04c57f71d254d198be84",
+    "components/wire/src/machine_command_protocol.rs": "844e2d24b5b28586cdad505337d2d9385ba84b5b18d470a87ff0bc33f2caa326",
     "components/wire/src/machine_protocol.rs": "88a5b7e2d9dd11c5c461dd43fefb9fa30545eb298d837401814ff93b3bb064b2",
     "components/wire/src/machine_protocol/execution.rs": "5b36a4db72fcdb9f63f2f81cebca2da2fd8092b54c2517b8cce291704813e750",
-    "components/wire/src/machine_protocol/machine_browser.rs": "ba6af56b6e7d9b43fb46c6d1b28b0c55bc947c88c5e4d77290dbc90c18a7ab5a",
+    "components/wire/src/machine_protocol/machine_browser.rs": "15c78a0913d769c86f97637a3d6f36afadbba61b17465c9f8ca54d75443e8517",
     "components/wire/src/machine_protocol/plugin_install.rs": "cb17ddb4924252d33f6718f58d58a2c0ed6dabcfa8e81c5b2c03e693d5fa6dd2",
     "components/wire/src/machine_protocol/portable_usage.rs": "53e419eddc08d082f36c81f41b06ff7bd49edfb722fe68a689dcc3f9751c0276"
   },

@@ -41,9 +41,9 @@ export function RetirePlacements({
   };
   return (
     <Alert severity="warning">
-      This browser requires a Machine pinned for Anthropic. Retiring a placement permanently deletes
-      its {read.share ? "shared profile for all members" : "profile"} on that Machine. You can then
-      start fresh on the pinned Machine.
+      This browser requires a Machine pinned for its Provider. Retiring a placement permanently
+      deletes its {read.share ? "shared profile for all members" : "profile"} on that Machine. You
+      can then start fresh on the pinned Machine.
       {read.placements
         .filter((row) => read.restricted_placements?.includes(row.machine_id))
         .map((row) => {

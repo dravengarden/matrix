@@ -564,15 +564,16 @@ instance's authority to run.
 
 ### Identity pinning and destination policy
 
-The Controller checks the Anthropic family of an own account and the current
+The Controller checks each pinned Provider against its own host restrictions
+for named browser placement and login, including Antigravity. It checks the current
 members and retained family bindings of a share, including a retired card.
-Only Machines explicitly permitted for `claude-code` by the host runtime
-restrictions can run these identities. Missing restrictions refuse them
+Anthropic identities require explicit permission for `claude-code`
+on the target Machine. Missing restrictions refuse them
 everywhere with `browser_machine_restricted`. Unreadable bindings continue
 to block the share until reset. Reconciliation ends viewers and hibernates
 violations, including units discovered after restart.
 
-For all other Machines protocol 77 and an installed signed runtime advertising
+Outside the Machines permitted for `claude-code`, protocol 77 and an installed signed runtime advertising
 `guarded_policy` are required. The Controller sends `policy_variant = guarded`
 and requires the same report on a running instance, otherwise refusing with
 `browser_destination_guard_unavailable`. The Machine maps the variant to the
@@ -585,7 +586,9 @@ The account Browser sheet offers **Retire placement** for each restricted
 Machine. This person-only request uses the reset endpoint with
 `retire_placement: true`, the observed identity and placement revision. It
 revokes that profile and removes its placement only after the Machine confirms
-revocation. A shared profile is deleted for every member. A subsequent open
+revocation. Before dispatch, the Controller persists the operation ID and
+original revision. A retry uses both even if inventory already reported the
+new revision. A shared profile is deleted for every member. A subsequent open
 starts fresh on an allowed Machine. No profile is transferred.
 
 ### Durable placement, reset and revocation
@@ -1115,8 +1118,8 @@ framing. Counters record bytes and frames.
 
 | Route | Effect |
 |---|---|
-| `GET /api/provider-accounts/{account}/browser` | state, geometry, scale, deadline, snapshot generation and time, Machine, reasons; `machine_id=` keeps the read on that Machine; `choose_machine` (no placement and no native credentials anywhere: the first open must name a Machine) and `capable_machines` (`[{machine_id}]`, Machines whose current connection speaks the browser protocol and reported an available browser capability) |
-| `POST /api/provider-accounts/{account}/browser/open` | open as `Tab` (no URL body); an optional `machine_id` opens only on that Machine: `browser_not_placed` unless the account has a placement or native credentials there (an account with neither anywhere, never signed in, may name its first Machine), `browser_machine_unavailable` when it is not connected or cannot run browsers (never another Machine) |
+| `GET /api/provider-accounts/{account}/browser` | state, geometry, scale, deadline, snapshot generation and time, Machine, reasons; `machine_id=` keeps the read on that Machine; `choose_machine` (no placement and no credential Machine admitted by the identity gate) and `capable_machines` (`[{machine_id}]`, Machines whose current connection speaks the browser protocol and reported an available browser capability) |
+| `POST /api/provider-accounts/{account}/browser/open` | open as `Tab` (no URL body); an optional `machine_id` opens only on that Machine: `browser_not_placed` unless the account has a placement or native credentials there (an unplaced account with no admitted credential Machine may name its first eligible Machine), `browser_machine_unavailable` when it is not connected or cannot run browsers (never another Machine) |
 | `POST .../browser/navigate` | owner-supplied `https` URL, bounded; names `machine_id` and `instance`; an optional `attachment_id` navigates only while that attachment is current |
 | `POST .../browser/resize` | bounded geometry; carries the attachment, `machine_id` and `instance` |
 | `POST .../browser/snapshot`, `POST .../browser/hibernate` | lifecycle of the named `machine_id` and `instance` (incarnation included) |
@@ -1963,7 +1966,7 @@ shared: every card keeps its own browser exactly as above.
   The admission re-reads the share's placements under the owner lock, so of
   two concurrent first opens on different Machines only one is placed (the
   other gets `browser_not_placed`).
-  Its first Machine follows the opening member's credential Machines (else the
+  Its first Machine follows the opening member's admitted credential Machines (else the
   first-Machine chooser), skipping Machines the share's gate refuses.
   Members' own placements are never reused.
 - **Machine gate and network policy.** A share's unit is one browser for

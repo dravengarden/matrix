@@ -182,6 +182,14 @@ impl MachineCommand {
             Self::Browser {
                 browser:
                     machine_browser::Command::Open {
+                        policy_variant: Some(_),
+                        ..
+                    },
+                ..
+            } => machine_browser::POLICY_VARIANT_PROTOCOL,
+            Self::Browser {
+                browser:
+                    machine_browser::Command::Open {
                         network: Some(_), ..
                     },
                 ..

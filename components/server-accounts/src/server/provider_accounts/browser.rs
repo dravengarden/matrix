@@ -15,7 +15,7 @@ use crate::provider_account::ProviderAccountId;
 use crate::store::provider_accounts::Account;
 use crate::store::provider_accounts::browser_placements::Refusal;
 use coordinator::Observed;
-use placement::capable_machines;
+use placement::{capable_machines, machine_for};
 use serde_json::{Value, json};
 
 pub mod coordinator;
@@ -378,114 +378,6 @@ pub fn named_instance(
     )
 }
 
-/// The Machine an account's browser runs on: its existing placement when it
-/// is connected and capable, else a Machine holding the account's native
-/// credential generation. Nothing else may host it. `pinned` names the only
-/// acceptable Machine (a restart reopens where it stopped) and is never
-/// replaced by another Machine: it needs the account's placement or native
-/// credential generation there, except for an account with neither anywhere
-/// (never signed in, no browser), whose owner chooses its first Machine.
-///
-/// A share has one placement: once its browser lives on a Machine, it opens
-/// only there, whichever member opens it; its first Machine follows the
-/// opening member's credentials. Members' own placements are never reused.
-/// A share's Machine must also pass its `gate` (IPv4-only identities only on
-/// Machines that enforce IPv4-only browsers, pinned members only where
-/// their Provider is installed and its native login may run): a first
-/// placement skips Machines that do not, and an existing one is refused.
-/// The gate and the capability are read from the exact connection returned,
-/// the one the open is dispatched on.
-async fn machine_for(
-    state: &AppState,
-    owner: &str,
-    resolved: &Resolved,
-    (pinned, gate): (Option<&str>, Option<&network::ShareGate>),
-) -> Result<(String, ConnectionToken), &'static str> {
-    let admitted = |machine: &str| gate.map_or(Ok(()), |gate| gate.check(state, machine));
-    let admitted_on = |connection: &ConnectionToken| {
-        if let Some(gate) = gate {
-            gate.check_on(state, connection)?;
-        }
-        destination::policy(state, connection).map(|_| ())
-    };
-    let (account_id, account) = (&resolved.id, &resolved.account);
-    let store = state.store.as_ref().ok_or("unavailable")?;
-    let placements = store
-        .browser_placements(owner, &resolved.key)
-        .await
-        .map_err(|_| "unavailable")?;
-    let default = destination::default_machine(state)
-        .filter(|_| placements.is_empty() && !gate.is_some_and(|gate| gate.anthropic));
-    if let Some(machine) = pinned {
-        admitted(machine)?;
-        if placed_on(&placements, machine).is_err() {
-            let native = credential_machines(state, owner, (account_id, account)).await?;
-            if (default.as_deref() != Some(machine)
-                && !first_machine_allowed(&placements, &native, machine))
-                || (resolved.shared().is_some() && !placements.is_empty())
-            {
-                return Err("browser_not_placed");
-            }
-        }
-        let Ok(connection) = connection_for(state, machine) else {
-            admitted(machine)?;
-            return Err("browser_machine_unavailable");
-        };
-        admitted_on(&connection)?;
-        if !state
-            .browsers
-            .capability_on(&connection)
-            .is_some_and(|capability| capability.available)
-        {
-            return Err("browser_machine_unavailable");
-        }
-        return Ok((machine.to_owned(), connection));
-    }
-    let single = resolved.shared().is_some() && !placements.is_empty();
-    let mut candidates: Vec<String> = placements
-        .into_iter()
-        .map(|placement| placement.machine_id)
-        .collect();
-    candidates.extend(default);
-    if !single {
-        for machine in credential_machines(state, owner, (account_id, account)).await? {
-            if !candidates.contains(&machine) {
-                candidates.push(machine);
-            }
-        }
-    }
-    let mut seen_capable = false;
-    let mut refused = None;
-    for machine in candidates {
-        let Some((connection, protocol)) = state.machine_control.connection_protocol(&machine)
-        else {
-            if let Err(code) = admitted(&machine) {
-                refused.get_or_insert(code);
-            }
-            continue;
-        };
-        if let Err(code) = admitted_on(&connection) {
-            refused.get_or_insert(code);
-            continue;
-        }
-        if protocol < MACHINE_BROWSER_PROTOCOL_VERSION {
-            continue;
-        }
-        match state.browsers.capability_on(&connection) {
-            Some(capability) if capability.available => return Ok((machine, connection)),
-            Some(_) => seen_capable = true,
-            None => {}
-        }
-    }
-    Err(if seen_capable {
-        "browser_host_requirements"
-    } else if let Some(code) = refused {
-        code
-    } else {
-        "machine_unavailable"
-    })
-}
-
 pub(crate) fn connection_for(
     state: &AppState,
     machine_id: &str,
@@ -502,7 +394,7 @@ pub(crate) fn connection_for(
 
 /// Whether a pinned open may create the account's placement on `machine`:
 /// the Machine holds the account's native credentials, or the account has
-/// no placement and no native credentials anywhere yet.
+/// no placement and no admitted credential Machine.
 fn first_machine_allowed(
     placements: &[crate::store::provider_accounts::browser_placements::Placement],
     native: &[String],
@@ -512,7 +404,7 @@ fn first_machine_allowed(
 }
 
 /// Whether the owner chooses the account's first browser Machine: it has no
-/// placement and no native credentials anywhere (never signed in).
+/// placement and no admitted credential Machine.
 fn owner_chooses_machine(
     placements: &[crate::store::provider_accounts::browser_placements::Placement],
     native: &[String],
@@ -610,15 +502,18 @@ pub async fn state_value(
         .await
         .map_err(|_| "unavailable")?;
     let (pinned, observed) = read_target(current_observations(state, key), &placements, machine);
-    let native = credential_machines(state, owner, (account_id, &resolved.account)).await?;
-    let choose = owner_chooses_machine(&placements, &native);
+    let mut native = credential_machines(state, owner, (account_id, &resolved.account)).await?;
     // A share is offered only what its gate admits: the chooser lists only
     // admitted Machines (none when the gate is unreadable), and a placed or
     // requested Machine that cannot host it now reports the refusal as the
     // read's admission, so no client offers an open the server refuses.
     let share_gate = network::gate(state, &resolved).await.transpose();
+    if let Some(Ok(gate)) = &share_gate {
+        native.retain(|m| gate.check(state, m).is_ok());
+    }
+    let choose = owner_chooses_machine(&placements, &native);
     let restricted: Vec<_> = placements.iter().filter(|row| {
-        matches!(&share_gate, Some(Ok(gate)) if families::pinned_machine_allowed(state, gate.anthropic, &row.machine_id).is_err())
+        matches!(&share_gate, Some(Ok(gate)) if families::pinned_machine_allowed(state, &gate.pins, &row.machine_id).is_err())
     }).map(|row| row.machine_id.clone()).collect();
     let mut capable = capable_machines(&state.browsers, &state.machine_control, |machine| {
         connection_for(state, machine)
@@ -632,25 +527,30 @@ pub async fn state_value(
     if let Some(default) = destination::default_machine(state) {
         capable.sort_by_key(|row| row["machine_id"] != default);
     }
-    // The Machine an open from this read would target: the one shown (when
-    // it holds the browser), a requested first Machine, or the placement.
-    let target = pinned
-        .as_deref()
-        .or(machine.filter(|_| choose))
-        .or_else(|| {
-            placements
-                .first()
-                .map(|placement| placement.machine_id.as_str())
-        });
-    let gate = gate.or_else(|| match (&share_gate, target) {
-        (Some(Err(code)), _) => Some(*code),
-        (Some(Ok(share_gate)), Some(target)) => share_gate.check(state, target).err(),
-        _ => None,
-    });
-    let gate = gate.or_else(|| {
-        let connection = connection_for(state, target?).ok()?;
-        destination::policy(state, &connection).err()
-    });
+    // A live observation owns its admission. With no live browser, ask the
+    // same selector as open instead of trusting the placement sort order.
+    let live = observed.as_ref().filter(|o| o.running());
+    let requested = pinned.as_deref().or(machine.filter(|_| choose));
+    let (target, refusal) = match (&share_gate, live) {
+        (Some(Err(code)), _) => (requested.map(str::to_owned), Some(*code)),
+        (gate, Some(obs)) => {
+            let refusal = gate
+                .as_ref()
+                .and_then(|g| g.as_ref().ok())
+                .and_then(|g| g.check_on(state, &obs.connection).err())
+                .or_else(|| destination::reported(state, &obs.connection, &obs.event).err());
+            (Some(obs.machine_id.clone()), refusal)
+        }
+        (_, None) if choose && requested.is_none() => (None, None),
+        (gate, None) => {
+            let check = gate.as_ref().and_then(|g| g.as_ref().ok());
+            match machine_for(state, owner, &resolved, (requested, check)).await {
+                Ok((target, _)) => (Some(target), None),
+                Err(code) => (requested.map(str::to_owned), Some(code)),
+            }
+        }
+    };
+    let gate = gate.or(refusal);
     for placement in &mut placements {
         placement.account_id = account_id.clone();
     }
@@ -658,21 +558,16 @@ pub async fn state_value(
         "choose_machine": choose, "capable_machines": capable,
         "share": resolved.shared().map(|share| share.value(owner)), "browser_identity": resolved.identity(),
         "restricted_placements": restricted, "navigate_identity_fenced": true});
-    if let Some(observed) = &observed {
+    if let Some(observed) =
+        observed.filter(|o| o.running() || target.as_ref() == Some(&o.machine_id))
+    {
         value["machine_id"] = json!(observed.machine_id);
         value["state"] = json!(resolved.present(&observed.event));
         if observed.running() {
             return Ok(value);
         }
     }
-    let machine = pinned
-        .or_else(|| observed.map(|observed| observed.machine_id))
-        .or_else(|| {
-            placements
-                .first()
-                .map(|placement| placement.machine_id.clone())
-        });
-    if let Some(machine) = machine
+    if let Some(machine) = target
         && let Some(event) = query_machine(state, &machine, key).await
     {
         value["machine_id"] = json!(machine);
@@ -1561,9 +1456,16 @@ mod tests {
             event.reason = reason;
             event.profile_revision = Some(revision);
             assert!(
-                placement::commit(&state, "owner", &row, &observed.connection, &event)
-                    .await
-                    .is_err()
+                placement::commit(
+                    &state,
+                    "owner",
+                    &row,
+                    row.profile_revision,
+                    &observed.connection,
+                    &event
+                )
+                .await
+                .is_err()
             );
             assert_eq!(
                 store.browser_placements("owner", &id).await.unwrap(),
@@ -1571,9 +1473,16 @@ mod tests {
             );
         }
         event.profile_revision = Some(3);
-        placement::commit(&state, "owner", &row, &observed.connection, &event)
-            .await
-            .unwrap();
+        placement::commit(
+            &state,
+            "owner",
+            &row,
+            row.profile_revision,
+            &observed.connection,
+            &event,
+        )
+        .await
+        .unwrap();
         assert!(
             store
                 .browser_placements("owner", &id)
