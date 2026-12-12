@@ -1,0 +1,94 @@
+---
+description: Read before changing standalone Machine browsers, their Controller routes, browser keys, deletion fence, gate or Desktop entry points.
+---
+
+# Standalone browsers
+
+Owner-created general-purpose Machine browsers that belong to no Provider
+account, browser share or legacy card. They run on the unchanged Machine
+browser runtime ([`docs/machine-browser.md`](../../docs/machine-browser.md),
+"Standalone browsers") under a Controller-derived key of their own.
+
+### req-sbr4a1: A standalone browser is an owner-scoped identity with a domain-separated Machine key
+
+A standalone browser is an owner-owned record (`brw-` id, label, fixed
+Machine, optional start URL, Sessions-tree location) that is independent of
+every Provider account, account browser share and legacy card. Its Machine
+browser key is derived from `(owner, browser_id)` in the
+`cowboy-standalone-browser-v1` domain and is never returned to clients or
+accepted by a client route. Creation refuses a key that equals an existing
+account, share or legacy key of the owner (`browser_key_conflict`) and
+enforces a per-owner limit of 8 (`browser_limit`).
+
+- Verified-by: manual:S1 adds unit tests for key derivation, domain separation against share and legacy keys, the conflict refusal and the per-owner limit
+
+### req-sbr4a2: Standalone and account browsers never resolve each other
+
+Account browser routes, resolution, placements, revocation plans and share
+membership never contain or act on a standalone key. Standalone routes act
+only on a `brw-` id owned by the requesting owner. Responses name the
+instance by the `brw-` id. Revoking, disabling or deleting a Provider
+account or share does not change a standalone browser, and the reverse also
+holds; only Machine capacity and memory reclaim are shared.
+
+- Verified-by: manual:S2 adds Controller tests showing account routes refuse a standalone key and id, standalone routes refuse account, share and other-owner ids, and an account revocation plan captures no standalone placement
+
+### req-sbr4a3: Standalone browsers run on the unchanged sealed Machine runtime
+
+A standalone browser opens only on its creation Machine, which must be
+connected with protocol 45 or newer and an available browser capability.
+Creation and every open also require the Machine's reported
+`max_instances` to be positive. It runs under the same launcher, namespaces,
+sealed confinement, Machine network policy and capacity rules as every
+Machine browser, and its profile persists as published snapshots under its
+own key. The start URL is limited to the intersection of the Machine's
+and the launcher's URL rules (HTTPS only). After the first open answers
+`detached` or `attached`, the start URL is navigated at most once, behind
+a durable claim committed before dispatch. Clear data resets the profile
+with the expected revision, behind a persisted request id that is retried
+until it settles.
+
+- Verified-by: manual:S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
+
+### req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms
+
+Delete durably fences the row in one revision-checked transaction, refuses
+every later open, attach and command, and cancels live and pending viewers
+directly so that no frame is relayed after the fence. Every revoke attempt
+holds the browser key's lifecycle lock (the same lock opens take), settles
+any persisted Clear data request with its own id first, and uses a
+Controller-derived, domain-separated revoke operation id. The row is
+removed only on a correlated terminal revoke receipt from the placement
+Machine's current connection. `busy`, failure or uncertainty keeps it
+deleting. Pending deletions and resets resume after a Controller restart
+and when the Machine reconnects. Closing the Service gate never blocks
+hibernate, clear data, delete or reconciliation.
+
+- Verified-by: manual:S1 adds store and reconciler tests for the fence, idempotent replay, Machine-offline pending state and resume on reconnect
+
+### req-sbr4a5: Standalone browsers are owner-only and gated
+
+Every standalone route is an owner product route with device identity and,
+for the viewer upgrade, the Origin check. Every mutation and the viewer
+upgrade require a human caller; automation bearers and automation devices
+are refused (`human_required`), and continuing authorization re-checks the
+caller class. Clients address instances only by `brw-` id through
+standalone-specific types. The viewer relay keeps the account
+viewer's continuing authorization and re-checks ownership, deletion, the
+`browsers.standalone` Service gate (default `not_enabled`, independent of
+`accounts.machine_browser`) and the Machine connection. Matrix MCP exposes
+only a read-only list; open, navigate and create are not agent actions.
+
+- Verified-by: manual:S2 adds route classification and viewer tests that end a live viewer on delete (no frame forwarded after the fence), gate close and Machine reconnect, refuse automation callers (static bearer and automation device) with human_required, and reject a mismatched echoed browser_id
+
+### req-sbr4a6: Desktop Create offers Browser as the third tab
+
+On Desktop, when the gate is enabled, the Create dialog's Type tabs are
+Session `1`, Folder `2` and Browser `3`, with the existing tab grammar. The
+Browser form has Name, optional Start page, Machine (hidden when only one is
+capable) and a network notice. Create adds a Sessions-tree row next to the
+current item, using the same location rule as Session and Folder, and opens
+the browser as a focused Stage work tab that names the browser and Machine,
+never an account. Mobile shows no Browser tab in v1.
+
+- Verified-by: manual:S3 adds Create dialog tests for tab digits, the hidden or disabled tab states and validation, plus Storybook stories for the tab and the Stage browser tile
