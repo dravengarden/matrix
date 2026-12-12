@@ -50,7 +50,7 @@ Source: `src/config/handle.rs`, `src/config/cli.rs`.
 
 ### req-cf3w93: Service admission and browser settings require a person
 
-In `specs/domains/platform-configuration.md`, reject an agent patch containing
+Reject an agent patch containing
 `accounts.antigravity_admitted`, `accounts.antigravity_orchestrator_grants`,
 `accounts.machine_browser`, any `accounts.native_claude_*` or
 `browsers.standalone` with `owner_only_preference` as a unit, including
@@ -67,7 +67,7 @@ independently refuse non-person writes. A missing pin authorizes no use.
 | --- | --- |
 | Owner-principal Agent, direct dispatch and HTTP bypass attempts | Both Service gates reject placement changes independently. HTTP refuses corresponding Account writes. With the pin present only its Machine remains eligible, and with it absent none becomes eligible. |
 
-- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::claude_placement_writes_refused_at_both_layers
-- Verified-by: manual:planned R1 — test:components/server-accounts/src/server/routes.rs::claude_pin_survives_direct_http_writes
-- Verified-by: test:src/config/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer
-- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::service_person_key_matrix
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::claude_placement_writes_refused_at_both_layers`
+- Verified-by: `test:components/server-accounts/src/server/routes.rs::claude_pin_survives_direct_http_writes`
+- Verified-by: `test:src/config/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::service_person_key_matrix`

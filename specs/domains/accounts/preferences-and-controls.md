@@ -49,7 +49,7 @@ Source: `components/store/src/store/preferences.rs`.
   refuses them with `owner_only_preference`; HTTP refuses non-person callers
   with 403. A `doc_translation` write validates only its patched account and
   Machine references, for a new operation
-  ([req-9d4t6f](../../domains/doc-translation.md#req-9d4t6f-translation-account-and-machine-selection)).
+  ([req-9d4t6f](../doc-translation.md#req-9d4t6f-translation-account-and-machine-selection)).
 - Agent operation IDs become `agent-sha256(parent_session, operation)`, and
   the owner is re-checked from the live parent session.
 - HTTP writes must carry a `dataset` (body or `x-cowboy-dataset`) matching the
@@ -71,11 +71,12 @@ Source: `components/store/src/store/preferences.rs`.
   keep their current permissions, including auth event reads and request
   cancellation through both aliases.
 
-- Verified-by: test:components/server-accounts/src/server/provider_accounts.rs::http_account_edits_never_accept_authority_or_credentials
-- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/account_actions.rs::account_action_caller_matrix
-- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::account_control_caller_matrix
-- Verified-by: manual:planned R1 — test:components/server-auth/src/server/product_auth_api_tests.rs::provider_auth_alias_caller_matrix
-- Verified-by: manual:planned R1 — test:components/server-accounts/src/server/routes.rs::account_http_caller_matrix
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::http_account_edits_never_accept_authority_or_credentials`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/account_actions.rs::account_action_caller_matrix`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::account_control_caller_matrix`
+- Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::provider_auth_alias_caller_matrix`
+- Verified-by: `test:components/server-accounts/src/server/routes.rs::account_http_caller_matrix`
+- Verified-by: `test:components/server/src/session_task_stop_tests.rs::mounted_provider_auth_alias_caller_matrix`
 
 Source: `components/server-agent-api/src/server/agent_api/actions.rs`,
 `components/server-runtime/src/server/preferences.rs`.

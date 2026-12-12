@@ -278,15 +278,14 @@ Source: `components/server-runtime/src/server/agent_tools.rs`,
 
 ### req-br3k92: Only owner-derived card keys admit retained browser operations
 
-In `specs/domains/accounts/provider-account-admission-and-acceptance.md`,
-a retained card must match `browser_key(owner, card)` for a member of
+A retained card must match `browser_key(owner, card)` for a member of
 `CARDS` (anthropic, deepseek, openai, xai) and have a retained placement
 for that owner. Registry accounts including adopted cards and shares take
 precedence. A retired card permits state, stop and person-only reset,
 never open. UUID version alone admits nothing.
 
-- Verified-by: test:components/server-accounts/src/server/provider_accounts/browser.rs::a_retired_card_browser_can_be_stopped_and_reset_but_never_opened
-- Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::only_a_person_drives_a_standalone_browser
-- Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::standalone_and_account_browsers_never_resolve_each_other
-- Verified-by: manual:planned R1 — test:components/store/src/store/provider_accounts/legacy_cards.rs::only_exact_owner_card_keys_match
-- Verified-by: manual:planned R1 — test:components/server-accounts/src/server/provider_accounts/browser.rs::retained_card_placement_matrix
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser.rs::a_retired_card_browser_can_be_stopped_and_reset_but_never_opened`
+- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/tests.rs::only_a_person_drives_a_standalone_browser`
+- Verified-by: `test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::standalone_and_account_browsers_never_resolve_each_other`
+- Verified-by: `test:components/store/src/store/provider_accounts/legacy_cards.rs::only_exact_owner_card_keys_match`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser.rs::retained_card_placement_matrix`
