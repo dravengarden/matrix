@@ -76,55 +76,77 @@ folded in below).
    browser started on a Machine outside the pinned Machine set (standalone,
    unpinned account and share browsers) uses the guarded variant. The guard
    is defense in depth; Decision 2 is the guarantee.
-6. **Rollout without new wire fields on old peers.** `Capability` and `Open`
-   are `deny_unknown_fields`, so B1 adds nothing to them. The Controller
-   learns guard support from the installed `machine-browser` Plugin version on
-   each Machine (the Plugin's runtime contract declares
-   `policy_variants: ["default", "guarded"]`), and selects the variant through
-   a new `Open` field only for Machines whose installed Plugin declares it
-   **and** whose Machine protocol version accepts it (a new protocol version;
-   older Machines never receive it). On a non-pinned Machine without both, the
-   Controller refuses to start any browser (`browser_destination_guard_unavailable`).
-   An instance running with the default variant on a non-pinned Machine is
-   hibernated, never reused, before a guarded open. Release order: Machine
-   (protocol) and Plugin, then Controller.
+6. **Rollout in reader-first order.** `Capability`, `Open`, `StateEvent`,
+   `InstanceRecord` and the Plugin's `MachineBrowserContract` /
+   `MachineBrowserRuntime` / `MachineBrowserPolicy` are all
+   `deny_unknown_fields`, so every new field ships behind a reader first:
+   - **Step 1, Controller reader:** the Controller's Plugin catalog accepts an
+     optional `policy_variants` map in the runtime contract
+     (`{"default": "policy.json", "guarded": "policy-guarded.json"}`,
+     artifact-relative paths) and Machine protocol version N+1 with an
+     optional `Open.policy_variant` and an optional reported
+     `policy_variant` on `StateEvent`; it emits none of them.
+   - **Step 2, Machine and Plugin:** the Machine accepts protocol N+1, passes
+     `--policy-variant` to the launcher, records the launched variant in
+     `InstanceRecord`, reports it in `StateEvent`, and its policy bind check
+     verifies exactly the artifact the contract maps that variant to. The new
+     Plugin release (with `policy-guarded.json` and the contract map) is
+     published only after step 1 is deployed.
+   - **Step 3, Controller enable:** the Controller sends
+     `Open.policy_variant = guarded` for every browser on a non-pinned Machine
+     whose protocol is N+1 and whose installed Plugin declares the variant.
+     On a non-pinned Machine without both it refuses to start, attach to or
+     command any browser (`browser_destination_guard_unavailable`).
+7. **Running and adopted instances.** On a non-pinned Machine, attach,
+   `still_admitted` and every driving command require the instance's reported
+   variant to be `guarded`; an instance that reports `default` or no variant
+   (started before step 3, or adopted after a Machine restart) is refused and
+   hibernated by the reconciler, never reused. Pinned identities follow
+   Decisions 2-3 on the pinned Machine.
 
 ### Traffic leaves from OVH by default (B1)
 
-7. A new Service setting `browsers.default_machine` (person-only per
-   `chg-zq1ncj`; set to `ovh` on this deployment) is the default Machine for
+8. A new Service setting `browsers.default_machine` (classified
+   `ConfigWriteClass::OperatorHostOnly` like other host placement settings, so
+   agent callers cannot write it; set to `ovh` on this deployment) is the default Machine for
    new standalone browsers and the first candidate for unpinned account
    browsers that have no placement yet. The Create form preselects it instead
    of the first capable or remembered Machine; choosing another Machine shows
    one line: "Traffic leaves from <Machine>; Claude and Anthropic sites are
    blocked there."
-8. Capacity is unchanged: OVH's `browser.max_instances` is a host setting
+9. Capacity is unchanged: OVH's `browser.max_instances` is a host setting
    outside this change (see Open question).
 
 ### One browser surface (B2, after B1 and after `chg-zq1ncj`)
 
-9. **A new read-only index, not a wider list.** `GET /api/browsers` and MCP
+`chg-zq1ncj` (person-only account, browser and Service writes; drafted on
+branch `cowboy/sess-avvymbra`, awaiting owner approval) makes share
+join/leave person-only. B2's Change action ships only after `chg-zq1ncj` is
+merged and deployed; until then the account card shows the linked Browser
+with Open only.
+
+10. **A new read-only index, not a wider list.** `GET /api/browsers` and MCP
    `browsers.list` stay exactly as `chg-9c8gx3` shipped them (standalone only,
    `brw-` ids, the limit of 8). A new `GET /api/browser-index` returns every
    Browser with its origin (`account`, `shared`, `general`), label, Machine(s),
    state, pinned flag and linked Account labels, with origin-scoped ids
    (account id, share id, `brw-` id) and never a Machine-wire key.
-10. **Sessions tree and Stage.** The Sessions tree and Stage tab show all
+11. **Sessions tree and Stage.** The Sessions tree and Stage tab show all
     three origins from the index. Account Browsers open through the account
     browser routes; shared Browsers open through the share's member account
     routes, exactly as account cards open them today (the owner chooses the
     member when there are several). Standalone routes, ids and limits are
     unchanged. `DesktopBrowserModal` stays for sign-in flows and mobile.
-11. **Account card.** Each Account card shows its linked Browser (own or the
+12. **Account card.** Each Account card shows its linked Browser (own or the
     share it belongs to) with Open (Stage tab) and Change (today's share
     join/leave, which `chg-zq1ncj` makes person-only; B2 ships after it).
-12. **Pinned marking.** Pinned Browsers show "OVH only" and offer no Machine
+13. **Pinned marking.** Pinned Browsers show "OVH only" and offer no Machine
     choice; Browsers on other Machines show the destination-guard note.
 
 ### Order
 
-B1 ships first (it closes a live gap): Machine protocol and Plugin release,
-then Controller. B2 is Web plus one read-only Controller route and ships
+B1 ships first (it closes a live gap) in the three steps of Decision 6:
+Controller reader, then Machine protocol and Plugin, then Controller enable. B2 is Web plus one read-only Controller route and ships
 after B1 and `chg-zq1ncj`. The Browser records of `chg-dn35k8` step 6 come
 later and reuse Decisions 1-6 unchanged.
 
