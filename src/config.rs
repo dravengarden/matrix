@@ -133,6 +133,7 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     /// Host-owned absolute input path, or an empty string to disable.
     OptionalAbsolutePath,
+    OptionalMachine,
     /// A TOML array of patterns with the field's matching syntax.
     Patterns {
         max_items: usize,
@@ -169,6 +170,7 @@ impl Kind {
                 format_bytes(*max)
             ),
             Self::Choice(options) => format!("one of {}", quoted_list(options)),
+            Self::OptionalMachine => "Machine id or an empty string".to_owned(),
             Self::OptionalAbsolutePath => "absolute path or an empty string".to_owned(),
             Self::Patterns { max_items, syntax } => {
                 format!("array of at most {max_items} {}", syntax.describe())
@@ -189,6 +191,7 @@ impl Kind {
             Self::Duration { .. }
             | Self::Bytes { .. }
             | Self::Choice(_)
+            | Self::OptionalMachine
             | Self::OptionalAbsolutePath => "string",
             Self::Patterns { .. } | Self::Identifiers { .. } | Self::McpServerNames { .. } => {
                 "array"
@@ -205,6 +208,7 @@ pub enum Value {
     Duration(Duration),
     Bytes(u64),
     Choice(&'static str),
+    Machine(std::borrow::Cow<'static, str>),
     Path(std::borrow::Cow<'static, str>),
     Patterns(Patterns),
 }
@@ -222,7 +226,9 @@ impl Value {
             Self::Duration(value) => format!("\"{}\"", format_duration(*value)),
             Self::Bytes(value) => format!("\"{}\"", format_bytes(*value)),
             Self::Choice(value) => format!("\"{value}\""),
-            Self::Path(value) => serde_json::Value::from(value.as_ref()).to_string(),
+            Self::Machine(value) | Self::Path(value) => {
+                serde_json::Value::from(value.as_ref()).to_string()
+            }
             Self::Patterns(values) => format!(
                 "[{}]",
                 values
@@ -241,7 +247,7 @@ impl Value {
             Self::Duration(value) => format_duration(*value).into(),
             Self::Bytes(value) => format_bytes(*value).into(),
             Self::Choice(value) => (*value).into(),
-            Self::Path(value) => value.as_ref().into(),
+            Self::Machine(value) | Self::Path(value) => value.as_ref().into(),
             Self::Patterns(values) => values.iter().map(AsRef::as_ref).collect(),
         }
     }
@@ -341,7 +347,7 @@ impl FromValue for String {
     fn from_value(value: &Value) -> Option<Self> {
         match value {
             Value::Choice(choice) => Some((*choice).to_owned()),
-            Value::Path(path) => Some(path.to_string()),
+            Value::Machine(path) | Value::Path(path) => Some(path.to_string()),
             _ => None,
         }
     }
@@ -942,6 +948,20 @@ enum Problem {
     Syntax(String),
 }
 
+fn parse_machine(text: &str) -> Result<Value, Problem> {
+    if text.len() <= 128
+        && text
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    {
+        Ok(Value::Machine(std::borrow::Cow::Owned(text.to_owned())))
+    } else {
+        Err(Problem::Syntax(
+            "expected Machine id or empty string".into(),
+        ))
+    }
+}
+
 fn parse_value(kind: &Kind, value: &toml::de::DeValue<'_>) -> Result<Value, Problem> {
     use toml::de::DeValue;
     match (kind, value) {
@@ -991,6 +1011,7 @@ fn parse_value(kind: &Kind, value: &toml::de::DeValue<'_>) -> Result<Value, Prob
                     quoted_list(options)
                 ))
             }),
+        (Kind::OptionalMachine, DeValue::String(text)) => parse_machine(text.as_ref()),
         (Kind::OptionalAbsolutePath, DeValue::String(text)) => {
             if text.len() <= 4096
                 && !text.chars().any(char::is_control)

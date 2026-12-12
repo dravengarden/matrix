@@ -369,10 +369,10 @@ pub async fn admitted_on(
     resolved: &Resolved,
     connection: &ConnectionToken,
 ) -> Result<(), &'static str> {
-    match gate(state, resolved).await? {
-        Some(gate) => gate.check_on(state, connection),
-        None => Ok(()),
+    if let Some(gate) = gate(state, resolved).await? {
+        gate.check_on(state, connection)?;
     }
+    super::destination::running(state, connection, &resolved.key)
 }
 
 /// Resolve the family pin for own and shared browsers.
@@ -490,14 +490,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn share_with_pinned_member_or_binding_fails_closed() {
+    #[tokio::test]
+    async fn share_with_pinned_member_or_binding_fails_closed() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, _) = super::super::navigate_tests::fixture_state(root.path()).await;
         for identity in [
             named("anthropic", "claude-code", true),
             named("anthropic", "claude-code", false),
             card("anthropic"),
         ] {
-            assert!(families::pinned(&[card("openai"), identity]));
+            let gate = ShareGate::for_identities(&state, &[card("openai"), identity])
+                .await
+                .unwrap();
+            assert_eq!(gate.check(&state, "alpha"), Err(families::RESTRICTED));
         }
         assert!(!families::pinned(&[card("openai")]));
     }

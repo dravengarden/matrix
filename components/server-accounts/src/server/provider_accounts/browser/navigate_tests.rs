@@ -275,7 +275,7 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
     state.browsers.connected(
         &connection,
         Some(crate::machine_protocol::machine_browser::Capability {
-            guarded_policy: None,
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -292,7 +292,7 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
         incarnation: 3,
     };
     let observed_event = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_share.clone(),
         state: BrowserState::Attached,
@@ -424,7 +424,9 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
         &connection,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(request_id),
                 ..observed_event.clone()
             }),
@@ -471,7 +473,9 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
         &connection,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(request_id),
                 ..observed_event
             }),
@@ -549,7 +553,7 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
     state.browsers.connected(
         &connection,
         Some(crate::machine_protocol::machine_browser::Capability {
-            guarded_policy: None,
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -566,7 +570,7 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
         incarnation: 3,
     };
     let observed_event = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_share.clone(),
         state: BrowserState::Attached,
@@ -651,7 +655,9 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
         &connection,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(timed_out_req),
                 ..observed_event.clone()
             }),
@@ -806,7 +812,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
     let share_account = share_key(OWNER, &share_id);
 
     let cap = || crate::machine_protocol::machine_browser::Capability {
-        guarded_policy: None,
+        guarded_policy: Some(true),
         plugin_id: "machine-browser".into(),
         plugin_version: "1.0.1".into(),
         generation_digest: "digest".into(),
@@ -832,7 +838,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         incarnation: 3,
     };
     let observed_3 = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_3.clone(),
         state: BrowserState::Attached,
@@ -942,7 +948,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(query_req),
                 observed_at_ms: 200,
                 ..observed_3.clone()
@@ -965,7 +973,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(hib_req),
                 state: BrowserState::Stopping,
                 observed_at_ms: 210,
@@ -981,7 +991,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::OwnerRequest),
@@ -1025,7 +1037,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         incarnation: 4,
     };
     let observed_4 = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_4,
         state: BrowserState::Attached,
@@ -1107,7 +1119,9 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         &conn3,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(query_req2),
                 instance: InstanceRef {
                     account_id: share_account.clone(),
@@ -1166,7 +1180,7 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
     state.browsers.connected(
         &conn,
         Some(crate::machine_protocol::machine_browser::Capability {
-            guarded_policy: None,
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -1182,7 +1196,7 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         incarnation: 3,
     };
     let observed_3 = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_3.clone(),
         state: BrowserState::Attached,
@@ -1225,7 +1239,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
             &conn,
             MachineEvent::Browser {
                 browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                    policy_variant: None,
+                    policy_variant: Some(
+                        crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                    ),
                     request_id: Some("other-reset-req".into()),
                     instance: InstanceRef {
                         account_id: grok.clone(),
@@ -1254,7 +1270,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Stopping,
                 observed_at_ms: 120,
@@ -1269,7 +1287,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 instance: InstanceRef {
                     account_id: grok.clone(),
@@ -1296,7 +1316,9 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::OwnerRequest),
@@ -1389,7 +1411,7 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
     state.browsers.connected(
         &conn,
         Some(crate::machine_protocol::machine_browser::Capability {
-            guarded_policy: None,
+            guarded_policy: Some(true),
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
@@ -1405,7 +1427,7 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
         incarnation: 3,
     };
     let observed_event = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running_share,
         state: BrowserState::Attached,
@@ -1576,7 +1598,9 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(nav_req),
                 observed_at_ms: 150,
                 ..observed_event
@@ -1653,7 +1677,7 @@ async fn state_with_store(root: &std::path::Path, store: Store) -> Arc<AccountsS
 
 pub(super) fn ipv4_cap() -> crate::machine_protocol::machine_browser::Capability {
     crate::machine_protocol::machine_browser::Capability {
-        guarded_policy: None,
+        guarded_policy: Some(true),
         plugin_id: "machine-browser".into(),
         plugin_version: "1.0.1".into(),
         generation_digest: "digest".into(),
@@ -1750,7 +1774,7 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
         incarnation: 3,
     };
     let observed = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running.clone(),
         state: BrowserState::Attached,
@@ -1852,7 +1876,9 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(q_req),
                 observed_at_ms: 200,
                 ..observed.clone()
@@ -1874,7 +1900,9 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
         &conn2,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(h_req),
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::OwnerRequest),
@@ -1970,7 +1998,7 @@ async fn matching_stopping_reply_keeps_fence_until_confirmed_exit() {
     );
     state.browsers.connected(&conn, Some(ipv4_cap()));
     let observed = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: InstanceRef {
             account_id: share_account.clone(),
@@ -2032,7 +2060,9 @@ async fn matching_stopping_reply_keeps_fence_until_confirmed_exit() {
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(request_id),
                 state: BrowserState::Stopping,
                 reason: Some(Reason::Failed),
@@ -2070,7 +2100,9 @@ async fn matching_stopping_reply_keeps_fence_until_confirmed_exit() {
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: None,
                 state: BrowserState::Hibernated,
                 reason: Some(Reason::Failed),
@@ -2160,7 +2192,7 @@ async fn cached_web_attachment_navigate_enforces_recorded_viewer_identity_and_fe
     );
     state.browsers.connected(&conn, Some(ipv4_cap()));
     let observed = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: InstanceRef {
             account_id: share_account.clone(),
@@ -2306,7 +2338,7 @@ async fn settled_tombstone_prevents_orphan_reconciler_from_hibernating_live_brow
         incarnation: 5,
     };
     let observed = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: running.clone(),
         state: BrowserState::Attached,
@@ -2648,7 +2680,7 @@ async fn unbound_navigate_still_takes_share_lock_and_fences_share_mutations() {
     );
     state.browsers.connected(&conn, Some(ipv4_cap()));
     let observed = StateEvent {
-        policy_variant: None,
+        policy_variant: Some(crate::machine_protocol::machine_browser::PolicyVariant::Guarded),
         request_id: None,
         instance: InstanceRef {
             account_id: share_account.clone(),
@@ -2725,7 +2757,9 @@ async fn unbound_navigate_still_takes_share_lock_and_fences_share_mutations() {
         &conn,
         MachineEvent::Browser {
             browser: crate::machine_protocol::machine_browser::Event::State(StateEvent {
-                policy_variant: None,
+                policy_variant: Some(
+                    crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                ),
                 request_id: Some(nav_req),
                 observed_at_ms: 150,
                 ..observed

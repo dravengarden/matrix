@@ -187,7 +187,7 @@ tile), verified by the Machine's policy bind check; the Controller refuses to
 start a browser there when the Machine's protocol or installed Plugin cannot
 select the variant, and never reuses a default-variant instance there.
 
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/standalone_browsers/lifecycle.rs::open_outside_pinned_machines_requires_guarded_variant
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle.rs::open_outside_pinned_machines_requires_guarded_variant
 - Verified-by: test:components/machine/src/machine_browser/verify.rs::policy_bind_accepts_only_the_launched_variant
 - Verified-by: test:components/server-accounts/src/server/provider_accounts/browser/families.rs::guarded_policy_hosts_match_pinned_families
 
@@ -197,8 +197,8 @@ In `specs/domains/standalone-browsers.md`: `browsers.default_machine` is a
 person-only Service setting; the Create form preselects it and states the
 egress and guard consequence of choosing another Machine.
 
-- Verified-by: manual:planned B1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::browsers_default_machine_is_person_only
-- Verified-by: manual:planned B1 — story:web/src/standaloneBrowser/CreateBrowserFields.stories.tsx::DefaultMachine
+- Verified-by: test:components/server-agent-api/src/server/agent_api/control_tests.rs::browsers_default_machine_is_person_only
+- Verified-by: story:web/src/standaloneBrowser/CreateBrowserFields.stories.tsx::DefaultMachine
 
 ### ADDED req-brx4p4: One read-only Browser list across origins
 

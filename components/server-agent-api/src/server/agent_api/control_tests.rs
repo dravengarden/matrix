@@ -2004,3 +2004,26 @@ async fn evals_reads_are_mode_gated_and_echo_resolved_query() {
     );
     assert!(data["resolved_query"]["complete_through_ms"].is_i64());
 }
+
+#[test]
+fn browsers_default_machine_is_person_only() {
+    use crate::config::{Scope, editable, patch};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("service.toml");
+    let text = "schema = 1\n[browsers]\ndefault_machine = 'alpha'\n";
+    std::fs::write(&path, text).unwrap();
+    let config = editable(Scope::Service, &path).unwrap();
+    let revision = config["revision"].as_str().unwrap();
+    for change in [json!("beta"), json!(null)] {
+        let error = patch(
+            Scope::Service,
+            &path,
+            revision,
+            &json!({"browsers.default_machine":change}),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), "operator_only_setting");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
+}

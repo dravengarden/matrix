@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::machine_protocol::machine_browser::{Command, Viewport};
+use crate::server::provider_accounts::browser::destination;
 use crate::store::standalone_browsers::{self as records, Mutated, NewBrowser, Update};
 use lifecycle::{StandaloneInstanceRef, logged};
 use serde_json::{Value, json};
@@ -128,11 +129,12 @@ pub async fn list_value(state: &AppState, owner: &str) -> Result<Value, &'static
         .collect();
     let machines: Vec<Value> = lifecycle::capable_machines(state)
         .into_iter()
-        .map(|machine_id| json!({ "machine_id": machine_id }))
+        .map(|machine_id| json!({ "machine_id": machine_id, "guarded": destination::guarded(state,&machine_id) }))
         .collect();
     Ok(json!({
         "gate": if lifecycle::gate_open(state) { "enabled" } else { "not_enabled" },
         "limit": records::MAX_BROWSERS,
+        "default_machine": destination::default_machine(state),
         "capable_machines": machines,
         "browsers": browsers,
     }))
@@ -143,6 +145,7 @@ pub async fn list_value(state: &AppState, owner: &str) -> Result<Value, &'static
 pub struct CreateBody {
     operation_id: String,
     label: Option<String>,
+    #[serde(default)]
     machine_id: String,
     start_url: Option<String>,
     folder_id: Option<String>,
@@ -197,7 +200,12 @@ async fn create(state: &AppState, owner: &str, body: CreateBody) -> Result<Mutat
     {
         return Err("invalid_argument");
     }
-    lifecycle::eligible(state, &body.machine_id)?;
+    let machine_id = if body.machine_id.is_empty() {
+        destination::default_machine(state).ok_or("browser_machine_unavailable")?
+    } else {
+        body.machine_id
+    };
+    lifecycle::eligible(state, &machine_id)?;
     let browser_id = crate::model::short_id::mint_s("brw");
     let key = lifecycle::key_of(owner, &browser_id);
     lifecycle::key_conflict(state, owner, &key).await?;
@@ -206,11 +214,11 @@ async fn create(state: &AppState, owner: &str, body: CreateBody) -> Result<Mutat
         instance_id: crate::server::provider_accounts::browser::instance_id(
             owner,
             &key,
-            &body.machine_id,
+            &machine_id,
         ),
         browser_id,
         label,
-        machine_id: body.machine_id,
+        machine_id,
         start_url: body.start_url,
         folder_id: body.folder_id,
         position: body.position.unwrap_or(now),

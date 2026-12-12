@@ -6,6 +6,7 @@
 //! never interleave.
 
 use super::super::*;
+use super::destination;
 use crate::machine_control::{BrowserCommandError, ConnectionToken};
 use crate::machine_protocol::machine_browser::{
     Command, InstanceRef, Purpose, Reason, State as BrowserState, StateEvent, Viewport,
@@ -97,6 +98,7 @@ pub fn eligible(state: &AppState, machine_id: &str) -> Result<ConnectionToken, &
         );
         "browser_machine_unavailable"
     })?;
+    destination::policy(state, &connection)?;
     if eligible_on(state, &connection) {
         Ok(connection)
     } else {
@@ -221,7 +223,7 @@ pub async fn open(
             &connection,
             machine_browser::request_id("browser-open"),
             Command::Open {
-                policy_variant: None,
+                policy_variant: destination::policy(state, &connection)?,
                 account_id: key.clone(),
                 instance_id: row.instance_id.clone(),
                 purpose: Purpose::Tab,
@@ -246,7 +248,7 @@ pub async fn open(
     // A deletion or a closed gate that raced the open: stop what it started.
     let still = match owned(state, owner, browser_id).await {
         Ok(now) if now.deleting() => Err("browser_deleting"),
-        Ok(_) => gate(state),
+        Ok(_) => gate(state).and_then(|()| destination::reported(state, &connection, &event)),
         Err(code) => Err(code),
     };
     let running = matches!(event.state, BrowserState::Detached | BrowserState::Attached);
@@ -295,6 +297,9 @@ async fn start_page(
             tracing::warn!(%error, "standalone start page not claimed; not navigating");
             return Some("failed");
         }
+    }
+    if destination::running(state, connection, &instance.account_id).is_err() {
+        return Some("failed");
     }
     let request = machine_browser::request_id("browser-start-page");
     let command = Command::Navigate {
@@ -367,6 +372,9 @@ pub async fn instance_command(
     let key = key_of(owner, browser_id);
     let instance = instance.inbound(owner, browser_id)?;
     let observed = machine_browser::named_instance(state, &key, machine_id, &instance)?;
+    if launch {
+        destination::running(state, &observed.connection, &key)?;
+    }
     if launch && !eligible_on(state, &observed.connection) {
         return Err("browser_machine_unavailable");
     }
@@ -623,5 +631,62 @@ pub async fn reconcile(state: &AppState) {
                 let _ = settle_reset(state, &owner, &row).await;
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn open_outside_pinned_machines_requires_guarded_variant() {
+    use super::lifecycle_tests::{body, capability, created, fixture_state, machine, viewport};
+    use crate::machine_protocol::machine_browser::{POLICY_VARIANT_PROTOCOL, PolicyVariant};
+    let root = tempfile::tempdir().unwrap();
+    let (state, _) = fixture_state(root.path()).await;
+    let script = machine(&state, "alpha", 1);
+    let row = created(&state, "owner", body("op-1", "alpha", None)).await;
+    open(&state, "owner", &row.browser_id, viewport())
+        .await
+        .unwrap();
+    assert!(matches!(
+        script.commands.lock().first(),
+        Some(Command::Open {
+            policy_variant: Some(PolicyVariant::Guarded),
+            ..
+        })
+    ));
+    let key = key_of("owner", &row.browser_id);
+    let mut obs = state.browsers.state_on("alpha", key.as_str()).unwrap();
+    for variant in [None, Some(PolicyVariant::Default)] {
+        obs.event.policy_variant = variant;
+        state
+            .browsers
+            .record_authoritative(&obs.connection, &obs.event);
+        assert_eq!(
+            destination::running(&state, &obs.connection, &key),
+            Err(destination::UNAVAILABLE)
+        );
+    }
+    destination::reconcile(&state).await;
+    assert!(matches!(
+        script.commands.lock().last(),
+        Some(Command::Hibernate { .. })
+    ));
+    for (protocol, guarded) in [
+        (POLICY_VARIANT_PROTOCOL - 1, Some(true)),
+        (POLICY_VARIANT_PROTOCOL, None),
+        (POLICY_VARIANT_PROTOCOL, Some(false)),
+    ] {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let connection =
+            state
+                .machine_control
+                .install("alpha".into(), "epoch".into(), false, protocol, tx);
+        let mut cap = capability(1);
+        cap.guarded_policy = guarded;
+        state.browsers.connected(&connection, Some(cap));
+        assert_eq!(
+            open(&state, "owner", &row.browser_id, viewport())
+                .await
+                .err(),
+            Some(destination::UNAVAILABLE)
+        );
     }
 }

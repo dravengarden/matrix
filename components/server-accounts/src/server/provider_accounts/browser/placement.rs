@@ -4,11 +4,13 @@ use crate::store::provider_accounts::browser_placements::Placement;
 
 pub(super) fn start(state: &Arc<AppState>) {
     let weak = Arc::downgrade(state);
+    let changed = Arc::clone(&state.browsers.admission_changed);
     tokio::spawn(async move {
         let mut startup = true;
         loop {
             {
                 let Some(state) = weak.upgrade() else { return };
+                destination::reconcile(&state).await;
                 let Some(store) = &state.store else { return };
                 if let Ok(machines) = store.browser_placement_machines().await {
                     for machine in machines {
@@ -24,7 +26,10 @@ pub(super) fn start(state: &Arc<AppState>) {
                     startup = false;
                 }
             }
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            tokio::select! {
+                () = changed.notified() => {},
+                () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {},
+            }
         }
     });
 }
@@ -165,4 +170,98 @@ pub(super) async fn commit(
             tracing::warn!(%error, machine = %row.machine_id, "revoked browser placement retained");
             "unavailable"
         })
+}
+
+/// The Machines a first open may choose from: connected on the browser
+/// protocol with an available browser capability on that connection, and
+/// admitted by the share's gate for a share.
+pub(super) fn capable_machines(
+    browsers: &coordinator::Coordinator,
+    control: &crate::machine_control::MachineControl,
+    admitted: impl Fn(&str) -> bool,
+) -> Vec<Value> {
+    browsers
+        .available_machines()
+        .into_iter()
+        .filter(|machine| {
+            control
+                .connection_protocol(machine)
+                .is_some_and(|(_, protocol)| protocol >= MACHINE_BROWSER_PROTOCOL_VERSION)
+                && admitted(machine)
+        })
+        .map(|machine_id| json!({ "machine_id": machine_id }))
+        .collect()
+}
+
+#[tokio::test]
+async fn retirement_dispatches_revoke_only_for_a_restricted_placement() {
+    use crate::machine_protocol::{MachineCommand, MachineEvent, machine_browser::Event};
+    let dir = tempfile::tempdir().unwrap();
+    let (state, store) =
+        navigate_tests::restricted_state(dir.path(), &["claude-code=alpha".into()]).await;
+    let id = navigate_tests::add_account(&store, "add", "claude-code", "Test").await;
+    let (_, instance) =
+        super::tests::two_machine_browsers(&state.machine_control, &state.browsers, &id);
+    let mut event = state.browsers.state_on("beta", id.as_str()).unwrap().event;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = state.machine_control.install(
+        "beta".into(),
+        "new".into(),
+        false,
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        tx,
+    );
+    state.browsers.connected(&connection, None);
+    let mut body = ResetBody {
+        retire_placement: true,
+        dataset: None,
+        machine_id: "alpha".into(),
+        expected_profile_revision: 1,
+        expected_browser: "own".into(),
+    };
+    for machine in ["alpha", "beta"] {
+        store
+            .upsert_browser_placement(
+                "owner",
+                &Placement {
+                    account_id: id.clone(),
+                    machine_id: machine.into(),
+                    instance_id: instance.instance_id.clone(),
+                    profile_revision: 1,
+                    last_open_ms: 1,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        retire(&state, "owner", &id, &body).await.err(),
+        Some("browser_placement_allowed")
+    );
+    body.machine_id = "beta".into();
+    let answer = async {
+        let Some(MachineCommand::Browser {
+            request_id,
+            browser: Command::Revoke { account_id, .. },
+        }) = rx.recv().await
+        else {
+            panic!("expected revocation")
+        };
+        assert_eq!(account_id, id);
+        event.request_id = Some(request_id);
+        event.reason = Some(Reason::Revoked);
+        event.state = BrowserState::Hibernated;
+        event.profile_revision = Some(2);
+        state.machine_control.record_remote(
+            &connection,
+            MachineEvent::Browser {
+                browser: Event::State(event),
+            },
+        );
+    };
+    let (result, ()) = tokio::join!(retire(&state, "owner", &id, &body), answer);
+    result.unwrap();
+    let remaining = store.browser_placements("owner", &id).await.unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].machine_id, "alpha");
 }

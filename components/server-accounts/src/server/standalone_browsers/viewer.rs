@@ -64,6 +64,7 @@ async fn admitted(
     connection: &ConnectionToken,
 ) -> Result<(), &'static str> {
     lifecycle::launchable(state, owner, browser_id).await?;
+    super::destination::running(state, connection, &lifecycle::key_of(owner, browser_id))?;
     if lifecycle::eligible_on(state, connection) {
         Ok(())
     } else {

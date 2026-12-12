@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, watch};
 
 const OWNER: &str = "owner";
 
-async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
+pub(super) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
     let store = Store::connect("sqlite::memory:", root.join("artifacts"))
         .await
         .unwrap();
@@ -78,9 +78,9 @@ async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
     (state, store)
 }
 
-fn capability(max_instances: u32) -> Capability {
+pub(super) fn capability(max_instances: u32) -> Capability {
     Capability {
-        guarded_policy: None,
+        guarded_policy: Some(true),
         plugin_id: "machine-browser".into(),
         plugin_version: "1.0.21".into(),
         generation_digest: "digest".into(),
@@ -93,8 +93,8 @@ fn capability(max_instances: u32) -> Capability {
 
 /// What the scripted Machine saw and how it answers revocations.
 #[derive(Default)]
-struct Script {
-    commands: parking_lot::Mutex<Vec<Command>>,
+pub(super) struct Script {
+    pub(super) commands: parking_lot::Mutex<Vec<Command>>,
     revoke_busy: AtomicBool,
 }
 
@@ -126,7 +126,7 @@ fn stopped(account_id: ProviderAccountId) -> InstanceRef {
 }
 
 /// Connect a Machine whose browser runtime answers every command.
-fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Script> {
+pub(super) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Script> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let connection = state.machine_control.install(
         id.into(),
@@ -192,7 +192,9 @@ fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Scri
                 &connection,
                 MachineEvent::Browser {
                     browser: Event::State(StateEvent {
-                        policy_variant: None,
+                        policy_variant: Some(
+                            crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
+                        ),
                         request_id: Some(request_id),
                         ..reply
                     }),
@@ -203,7 +205,7 @@ fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Scri
     script
 }
 
-fn body(operation: &str, machine: &str, start_url: Option<&str>) -> CreateBody {
+pub(super) fn body(operation: &str, machine: &str, start_url: Option<&str>) -> CreateBody {
     CreateBody {
         operation_id: operation.into(),
         label: None,
@@ -214,7 +216,7 @@ fn body(operation: &str, machine: &str, start_url: Option<&str>) -> CreateBody {
     }
 }
 
-async fn created(
+pub(super) async fn created(
     state: &AccountsState,
     owner: &str,
     body: CreateBody,
@@ -225,7 +227,7 @@ async fn created(
     }
 }
 
-fn viewport() -> Viewport {
+pub(super) fn viewport() -> Viewport {
     Viewport {
         width: 1280,
         height: 800,

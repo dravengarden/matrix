@@ -15,25 +15,6 @@ import {
   useStandaloneBrowsers,
 } from "./store";
 
-const LAST_MACHINE_KEY = "cowboy.standaloneBrowser.machine";
-
-function rememberedMachine(): string | null {
-  try {
-    return globalThis.localStorage?.getItem(LAST_MACHINE_KEY) ?? null;
-  } catch {
-    return null;
-  }
-}
-
-/** A private window keeps no preference. */
-function rememberMachine(machine: string): void {
-  try {
-    globalThis.localStorage?.setItem(LAST_MACHINE_KEY, machine);
-  } catch {
-    return;
-  }
-}
-
 function capableMachines(state: BrowserListState): string[] {
   return state.status === "ready"
     ? state.list.capable_machines.map((machine) => machine.machine_id)
@@ -43,14 +24,17 @@ function capableMachines(state: BrowserListState): string[] {
 /** The Browser tab's state, owned by the dialog: the shared list, the
  * fields and the create step. */
 export function useCreateBrowser(open: boolean) {
-  const browsers = useStandaloneBrowsers(open);
+  return useBrowserForm(useStandaloneBrowsers(open));
+}
+
+export function useBrowserForm(browsers: BrowserListState) {
   const machines = capableMachines(browsers);
   const [startPage, setStartPage] = useState("");
   const [machineChoice, setMachineChoice] = useState<string | null>(null);
-  const remembered = rememberedMachine();
+  const preferred = browsers.status === "ready" ? browsers.list.default_machine : null;
   const machine =
     (machineChoice && machines.includes(machineChoice) ? machineChoice : null) ??
-    (remembered && machines.includes(remembered) ? remembered : null) ??
+    (preferred && machines.includes(preferred) ? preferred : null) ??
     machines[0] ??
     null;
   const startUrl = startPage.trim() ? normalizeStartUrl(startPage) : undefined;
@@ -62,6 +46,9 @@ export function useCreateBrowser(open: boolean) {
     available: browsersCreatable(browsers),
     machines,
     machine,
+    guarded:
+      browsers.status === "ready" &&
+      browsers.list.capable_machines.some((row) => row.machine_id === machine && row.guarded),
     setMachine: setMachineChoice,
     startPage,
     setStartPage,
@@ -87,7 +74,6 @@ export function useCreateBrowser(open: boolean) {
         ...(startUrl ? { start_url: startUrl } : {}),
         folder_id: folder,
       });
-      rememberMachine(machine);
       await refreshBrowsers();
       openBrowserWorkspace(created.browser_id);
       return created;
@@ -142,7 +128,10 @@ export function CreateBrowserFields({
         </CockpitTextField>
       ) : null}
       <Typography variant="caption" color="text.secondary" data-create-browser-notice>
-        {state.blocked ?? `Runs on ${state.machine}; pages can reach that Machine's network.`}
+        {state.blocked ??
+          (state.guarded
+            ? `Traffic leaves from ${state.machine}; Claude and Anthropic sites are blocked there.`
+            : `Runs on ${state.machine}; pages can reach that Machine's network.`)}
       </Typography>
       <Typography variant="caption" color="text.secondary">
         Use one browser per signed-in account.

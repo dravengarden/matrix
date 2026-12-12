@@ -6,6 +6,7 @@ import { controlsFor, type ViewerControls } from "../machineBrowser/browserChrom
 import { INITIAL_BROWSER_MODEL } from "../machineBrowser/browserModel";
 import { clipboardMenuItems } from "../machineBrowser/useBrowserChrome";
 import { CreateBrowserFields, type CreateBrowserState } from "./CreateBrowserFields";
+import { DefaultMachine } from "./CreateBrowserFields.stories";
 import type { SessionListRowsContext } from "../sessions/SessionListRows";
 import { buildSessionListRowStyles } from "../sessions/sessionListRowStyles";
 import { SidebarBrowserRow } from "./SidebarBrowserRow";
@@ -18,6 +19,7 @@ test("Start page and Machine use the static Create field on Desktop and retain m
     available: true,
     machines: ["ovh", "hawk"],
     machine: "ovh",
+    guarded: false,
     setMachine: noop,
     startPage: "",
     setStartPage: noop,
@@ -37,6 +39,17 @@ test("Start page and Machine use the static Create field on Desktop and retain m
   assert(!desktop.includes("<fieldset"));
   assert(desktop.includes("Opened once, the first time the browser starts."));
   assert(desktop.includes("Runs on ovh"));
+  const configured = renderToStaticMarkup(createElement(DefaultMachine));
+  assert(configured.includes("Runs on beta"));
+  assert(configured.includes('value="beta"'));
+  const alternate = renderToStaticMarkup(
+    createElement(CreateBrowserFields, {
+      desktop: true,
+      disabled: false,
+      state: { ...state, machine: "hawk", guarded: true },
+    }),
+  );
+  assert(alternate.includes("Traffic leaves from hawk; Claude and Anthropic sites are blocked there."));
   assert(desktop.includes("Use one browser per signed-in account."));
   for (const desktop of [true, false]) {
     const error = renderToStaticMarkup(

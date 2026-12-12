@@ -562,6 +562,32 @@ without a snapshot, keeps the last published generation, and reports
 the failure rather than success. Pending persistence never extends an
 instance's authority to run.
 
+### Identity pinning and destination policy
+
+The Controller checks the Anthropic family of an own account and the current
+members and retained family bindings of a share, including a retired card.
+Only Machines explicitly permitted for `claude-code` by the host runtime
+restrictions can run these identities. Missing restrictions refuse them
+everywhere with `browser_machine_restricted`. Unreadable bindings continue
+to block the share until reset. Reconciliation ends viewers and hibernates
+violations, including units discovered after restart.
+
+For all other Machines protocol 77 and an installed signed runtime advertising
+`guarded_policy` are required. The Controller sends `policy_variant = guarded`
+and requires the same report on a running instance, otherwise refusing with
+`browser_destination_guard_unavailable`. The Machine maps the variant to the
+signed artifact through `--policy-file` and verifies that exact bind on launch
+and adoption. The guarded policy blocks claude.ai, claude.com, anthropic.com and
+their subdomains and removes the Claude shortcut. Deploy Controller readers,
+then Machines and the Plugin, then enable the Controller checks.
+
+The account Browser sheet offers **Retire placement** for each restricted
+Machine. This person-only request uses the reset endpoint with
+`retire_placement: true`, the observed identity and placement revision. It
+revokes that profile and removes its placement only after the Machine confirms
+revocation. A shared profile is deleted for every member. A subsequent open
+starts fresh on an allowed Machine. No profile is transferred.
+
 ### Durable placement, reset and revocation
 
 The Controller keeps a durable browser placement
@@ -2129,13 +2155,18 @@ ordinary use in standalone browsers, must run on OVH through its approved
 native public egress. Never open those pages on Hawk, Falcon or the viewer
 device. Use a separate standalone browser for each Claude account.
 
+The host-only Service setting `browsers.default_machine` names the preferred
+Machine for a new standalone browser and the first candidate for an unplaced,
+unpinned account browser. The empty default leaves placement unchanged.
+Create preselects the configured Machine when capable and shows the egress
+and site restrictions of a guarded selection. Existing placements stay put.
+
 Owner-created general-purpose browsers (chg-9c8gx3, `specs/domains/standalone-browsers.md`
 once closed) run on this same runtime without being account browsers. Each one
 is a `standalone_browsers` row (`brw-` id, label, fixed Machine, optional https
 start page, Sessions-tree folder) and reaches the Machine under its own key,
 `sha256("cowboy-standalone-browser-v1\0" ‖ owner ‖ "\0" ‖ browser_id)` as a
-version 8 UUID, exactly as shares do: the Machine, protocol 45, the Plugin and
-the host policy are unchanged. Standalone keys never enter `browser_placements`,
+version 8 UUID, exactly as shares do. The destination checks above apply. Standalone keys never enter `browser_placements`,
 revocation plans or shares, and the account routes refuse them; the
 `/api/browsers` routes refuse account, share and other owners' ids. Every
 mutation and the viewer need a human caller. They are gated by the Service
@@ -2334,7 +2365,8 @@ the text above:
   `GET .../browser` returns `{machine_id, state, placements, admission}`,
   where `admission` is the refusal code (`machine_browser_not_enabled`,
   `browser_not_enabled`, `account_unavailable`) or null. Opens choose the
-  account's placement Machine, else a Machine holding its native generation
+  account's placement Machine, then an eligible configured default for an
+  unplaced unpinned browser, then a Machine holding its native generation
   (for a legacy card, its default credentials); an open naming `machine_id`
   uses only that Machine.
   Authority is split: open, attach, navigate, resize and snapshot need launch
