@@ -263,6 +263,12 @@ pub struct ProviderAuthRefreshCandidate {
 
 #[derive(Debug, Default)]
 pub struct ProviderAuthRefreshObservations {
+    pub removals: Vec<(
+        crate::provider_account::ProviderAccountId,
+        String,
+        u64,
+        bool,
+    )>,
     pub candidates: Vec<ProviderAuthRefreshCandidate>,
     pub failed_provider_ids: BTreeSet<(crate::provider_account::ProviderAccountId, String)>,
 }
@@ -377,6 +383,9 @@ pub struct MachinePluginStore {
     /// for why an unchanged stamp proves the bytes are unchanged.
     runtime_proofs:
         std::sync::Arc<parking_lot::Mutex<std::collections::HashMap<String, Vec<RuntimeStamp>>>>,
+    /// Wake connection-owned observations after cleanup or renewed permission.
+    pub(crate) custody_changes: tokio::sync::watch::Sender<()>,
+    revoking: std::sync::Arc<parking_lot::Mutex<BTreeSet<&'static str>>>,
     /// The Device configuration, once the daemon has loaded it. Retention
     /// policy reads it live; without it the artifact cache is never pruned.
     device_config: std::sync::Arc<std::sync::OnceLock<crate::config::Handle>>,
@@ -484,6 +493,8 @@ impl MachinePluginStore {
             code_runtimes: std::sync::Arc::new(CodeRuntimeHost::default()),
             operations: std::sync::Arc::new(operations),
             runtime_proofs: std::sync::Arc::default(),
+            custody_changes: tokio::sync::watch::channel(()).0,
+            revoking: std::sync::Arc::default(),
             device_config: std::sync::Arc::default(),
             browser_drain: std::sync::Arc::default(),
             worker_command: std::sync::Arc::default(),
@@ -2066,6 +2077,7 @@ impl MachinePluginStore {
         self.pin_envelope_service_key(envelope)?;
         let provider_auth_root = self.auth_provider_root(&envelope.provider_id);
         let previous = self.latest_auth_envelope(&envelope.provider_id)?;
+        self.check_removed_generation(envelope)?;
         validate_auth_replica_transition(previous.as_ref(), envelope)?;
         let auth_generation_advanced = previous
             .as_ref()
@@ -3223,6 +3235,9 @@ impl MachinePluginStore {
             vec![self.clone()]
         });
         for scope in scopes {
+            if let Err(error) = scope.observe_custody(&mut observations) {
+                tracing::warn!(%error, "cannot observe account custody");
+            }
             scope.collect_auth_refresh_observations(&mut observations);
         }
         observations.candidates.sort_by(|left, right| {
@@ -6353,10 +6368,7 @@ mod tests {
         let store = std::sync::Arc::new(
             MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap(),
         );
-        let account = crate::provider_account::ProviderAccountId::try_from(
-            "00000000-0000-4000-8000-000000000001".to_owned(),
-        )
-        .unwrap();
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
         let scoped = store.for_account(&account).unwrap();
         let signer =
             crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
@@ -6412,20 +6424,42 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
         assert!(root.join("replica-current.json").exists());
         let config = Handle::new(deny().config.unwrap());
         store.use_device_config(config.clone()).unwrap();
+        store.watch_custody(|_, _| async { Ok(()) }).await.unwrap();
         assert!(!root.exists() && !default_root.exists());
         config.reload(&allow()).unwrap();
         store.apply_auth(&envelope).await.unwrap();
         assert!(root.join("replica-current.json").exists());
+        let mut changes = store.custody_changes.subscribe();
         config.reload(&deny()).unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while root.exists() {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                changes.changed().await.unwrap();
             }
         })
         .await
         .unwrap();
         assert!(store.apply_auth(&envelope).await.is_err());
         assert!(!root.exists());
+        let stale = seal_auth_for_test(&scoped, &package, &signer, 1, &bundle);
+        drop((scoped, store));
+        // Reopen with no in-memory launch or replica state.
+        let reopened =
+            MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        reopened
+            .use_device_config(Handle::new(allow().config.unwrap()))
+            .unwrap();
+        assert!(reopened.apply_auth(&stale).await.is_err());
+        assert!(reopened.apply_auth(&wipe).await.is_err());
+        assert!(!root.exists());
+        let removed = reopened
+            .auth_refresh_observations_async()
+            .await
+            .unwrap()
+            .removals;
+        assert_eq!(removed, [(account, envelope.provider_id.clone(), 2, true)]);
+        reopened.apply_auth(&envelope).await.unwrap();
+        let restored = reopened.auth_refresh_observations_async().await.unwrap();
+        assert!(restored.removals.is_empty());
     }
 
     #[test]

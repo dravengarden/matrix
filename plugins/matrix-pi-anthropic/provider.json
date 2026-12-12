@@ -64,10 +64,10 @@
     {
       "id": "haiku-low",
       "name": "Haiku · Low",
-      "detail": "Claude Haiku 4.5 · Low reasoning",
+      "detail": "Claude Haiku 5.5 · Low reasoning",
       "is_default": false,
       "values": {
-        "model": "anthropic/claude-haiku-4-5-20251001",
+        "model": "anthropic/claude-haiku-5-5",
         "reasoning_effort": "low"
       }
     }
@@ -207,9 +207,9 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.5.0",
+        "version": "0.6.0",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:a8e2911d1ad45f900ee75dfb09a91e73e8ba6e3c61364516d7a5233ea6ddd59e",
+        "integrity": "sha256:33c50ba4ab33c1b77afa9d6a84ac4caab69ed1c72b78362611ccb11fdae3ea16",
         "private": true
       },
       {

@@ -36,6 +36,19 @@ impl Drop for PendingCoreCommandGuard {
 }
 
 impl Broker {
+    pub(super) async fn watch_provider_custody(&self, view: DurableStateView) -> Result<()> {
+        self.args
+            .provider_store
+            .watch_custody(move |provider, account| {
+                let view = view.clone();
+                async move {
+                    view.stop_account_sessions(provider, &account).await?;
+                    view.account_workers_quiesced(provider, &account).await
+                }
+            })
+            .await
+    }
+
     pub(super) fn send_prompt_refusal(
         &self,
         session_id: &str,
@@ -1341,6 +1354,74 @@ mod account_fence_tests {
             }));
             let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
             (broker, account)
+        }
+
+        #[tokio::test]
+        async fn custody_removal_fences_launch_and_waits_for_worker_exit() {
+            use crate::config::{Handle, Scope, check_text};
+            let tmp = tempfile::tempdir().unwrap();
+            let (broker, account) = broker_fixture(tmp.path(), SpawnMode::Direct);
+            let store = &broker.args.provider_store;
+            let view = DurableStateView::default();
+            view.attach(&broker);
+            let provider = "matrix-pi-anthropic";
+            let config = Handle::new(
+                check_text(
+                    Scope::Device,
+                    r#"schema = 1
+[auth]
+pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
+                    None,
+                )
+                .config
+                .unwrap(),
+            );
+            store.use_device_config(config.clone()).unwrap();
+            broker.watch_provider_custody(view).await.unwrap();
+            let path = store
+                .for_account(&account)
+                .unwrap()
+                .auth_watch_root()
+                .join(provider);
+            std::fs::create_dir_all(&path).unwrap();
+            let sid = "sess-custody";
+            let launch: StartSession = serde_json::from_value(serde_json::json!({
+                "session_id": sid, "provider":provider, "provider_account_id":account,
+                "provider_version":"fixture","provider_generation_digest":"fixture",
+                "provider_auth_generation":1, "cwd":"/tmp","generation":"gen-1"
+            }))
+            .unwrap();
+            broker.sessions.lock().insert(sid.into(), launch);
+            let mut worker = Command::new("sleep")
+                .arg("60")
+                .env("ANTHROPIC_API_KEY", "fixture")
+                .kill_on_drop(true)
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            broker
+                .direct_worker_pids
+                .lock()
+                .insert(sid.into(), worker.id().unwrap());
+            config
+                .reload(&check_text(Scope::Device, "schema = 1", None))
+                .unwrap();
+            assert!(store.require_custody(provider).is_err());
+            let status = tokio::time::timeout(Duration::from_secs(20), worker.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!status.success());
+            // The owning reaper has not yet confirmed exit to the broker.
+            assert!(path.exists());
+            broker.direct_worker_pids.lock().remove(sid);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while path.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
         }
 
         async fn native_quiesced(broker: &Broker, account: &ProviderAccountId, sid: &str) -> bool {

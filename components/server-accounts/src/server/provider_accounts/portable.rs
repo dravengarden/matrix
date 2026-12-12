@@ -262,8 +262,7 @@ pub async fn commit(
     )
 }
 
-/// A portable Apply is sealed only to Machines admitted by the Provider
-/// runtime policy; a wipe must still reach every enrolled recipient.
+/// Only pinned vendors restrict portable replication. Wipes still reach all recipients.
 pub fn delivery_allowed(
     state: &AppState,
     machine: &str,
@@ -273,7 +272,9 @@ pub fn delivery_allowed(
     if account.is_default() && crate::provider_account::no_default_account(provider) {
         return false;
     }
-    state.supervisor.runtime_allowed(provider, machine)
+    state
+        .supervisor
+        .credential_delivery_allowed(provider, machine)
         || (if account.is_default() {
             Some(Arc::clone(&state.provider_auth))
         } else {

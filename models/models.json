@@ -550,10 +550,10 @@
       "verified_at": "2026-12-10",
       "source": "models/targets.toml; unverified numeric facts; plugins/antigravity/provider.json Gemini Pro Orchestrator (Neon) \u00b7 plans and delegates to subagents"
     },
-    "claude-haiku-4-5-20251001": {
+    "claude-haiku-5-5": {
       "vendor": "anthropic",
       "family": "haiku",
-      "generation": 4.5,
+      "generation": 5.5,
       "released": null,
       "context_window": null,
       "efforts": [
@@ -603,6 +603,6 @@
     "matrix-pi-anthropic/opus-medium": "claude-opus-5-5",
     "matrix-pi-anthropic/opus-high": "claude-opus-5-5",
     "matrix-pi-anthropic/sonnet-medium": "claude-sonnet-5-5",
-    "matrix-pi-anthropic/haiku-low": "claude-haiku-4-5-20251001"
+    "matrix-pi-anthropic/haiku-low": "claude-haiku-5-5"
   }
 }

@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@41d811b (just bundle): packages/extension/src/index.ts.
+// Vendored from dravengarden/matrix-pi@8992738 (just bundle): packages/extension/src/index.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 // packages/extension/src/index.ts
 import {
@@ -164,6 +164,7 @@ var FRAME_KINDS = /* @__PURE__ */ new Set([
   "exec_response",
   "context_items",
   "delivery_state",
+  "anthropic_prompt",
   "prefix_fingerprint",
   "model_request",
   "turn_settled",
@@ -275,6 +276,10 @@ function parseFrame(line) {
   if (!isRecord2(body) || typeof body.kind !== "string" || !FRAME_KINDS.has(body.kind)) {
     throw new ProtocolError("unknown frame kind");
   }
+  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || !Array.isArray(body.blocks) || !body.blocks.every(
+    (block) => isRecord2(block) && Number.isSafeInteger(block.start) && typeof block.text === "string"
+  )))
+    throw new ProtocolError("invalid prompt report");
   validateToolBody(body);
   return value;
 }
@@ -525,6 +530,9 @@ var ExtensionChannel = class _ExtensionChannel {
   turnSettled() {
     this.#send({ kind: "turn_settled" });
   }
+  reportPrompt(report) {
+    this.#send({ kind: "anthropic_prompt", ...report });
+  }
   refusal(reason) {
     if (this.#failure === void 0) this.#send({ kind: "refusal", reason });
   }
@@ -721,6 +729,7 @@ function decideWrite(rawPath, cwd, writeRoots, protectedRoots) {
 import { execFileSync } from "node:child_process";
 import { basename as basename2, dirname as dirname2, isAbsolute as isAbsolute2, relative as relative2 } from "node:path";
 import {
+  formatSkillsForPrompt,
   getDocsPath,
   getExamplesPath,
   getReadmePath,
@@ -805,7 +814,34 @@ function freezePrompt(event, target) {
   const rendered = event.systemPrompt;
   const index = rendered.lastIndexOf(marker);
   const stable = index < 0 ? rendered : (rendered.slice(0, index) + rendered.slice(index + marker.length)).trimEnd();
+  const blocks = [];
+  if (target) {
+    let cursor = 0;
+    const record = (text) => {
+      const start = stable.indexOf(text, cursor);
+      if (start < 0) throw new Error("matrix-pi: target prompt rendering changed");
+      blocks.push({ start, text });
+      cursor = start + text.length;
+    };
+    if (options.customPrompt) record(options.customPrompt);
+    if (options.appendSystemPrompt)
+      record("<addendum>\n" + options.appendSystemPrompt + "\n</addendum>");
+    for (const { path, content } of options.contextFiles) {
+      record(`<project_instructions path="${path}">
+${content}
+</project_instructions>`);
+    }
+    const readers = ["read", "bash"];
+    const reader = readers.find(
+      (name) => options.selectedTools.includes(name) && !options.hiddenTools.includes(name)
+    ) ?? (readers.some((name) => options.selectedTools.includes(name)) ? "indirect" : void 0);
+    if (reader && options.skills.length) {
+      const skills = formatSkillsForPrompt(options.skills, reader).trim();
+      if (skills) record("<skills>\n" + skills + "\n</skills>");
+    }
+  }
   return {
+    ...target ? { blocks } : {},
     stable,
     session: "<session>\n" + marker + `
 <workspace>
@@ -872,6 +908,19 @@ function explicitCache(payload, prompt, key) {
       stable,
       { role: "developer", content: prompt.session },
       ...conversation
+    ]
+  };
+}
+function anthropicCache(payload, prompt) {
+  const body = payload;
+  const system = body?.system;
+  if (!Array.isArray(system) || system.length !== 1 || system[0]?.text !== fullPrompt(prompt))
+    return payload;
+  return {
+    ...body,
+    system: [
+      { type: "text", text: prompt.stable, cache_control: { type: "ephemeral" } },
+      { type: "text", text: "\n\n" + prompt.session }
     ]
   };
 }
@@ -1371,11 +1420,13 @@ function breakpointCount(value) {
 }
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.5.0";
+var EXTENSION_VERSION = "0.6.0";
+var TARGET_PROMPT_VERSION = 1;
 var ALLOWED_PROVIDERS = /* @__PURE__ */ new Set([
   "google-ai-ultra",
   "deepseek",
-  "openai"
+  "openai",
+  "anthropic"
 ]);
 function isAllowedProvider(provider) {
   return ALLOWED_PROVIDERS.has(provider);
@@ -1453,9 +1504,14 @@ async function matrixPi(pi) {
   };
   pi.on("session_start", (_event, ctx) => {
     resync(ctx);
-    const saved = ctx.sessionManager.getEntries().find((entry) => entry.type === "custom" && entry.customType === promptEntry);
+    const saved = ctx.sessionManager.getEntries().findLast((entry) => entry.type === "custom" && entry.customType === promptEntry);
     const data = saved?.type === "custom" ? saved.data : void 0;
-    frozen = typeof data?.stable === "string" && typeof data.session === "string" && (target === void 0 || data.cwd === target.cwd) ? { stable: data.stable, session: data.session } : void 0;
+    frozen = typeof data?.stable === "string" && typeof data.session === "string" && // Legacy split entries lack the exact rendered spans. Rebuild from the bound target.
+    (target === void 0 || data.cwd === target.cwd && data.version === TARGET_PROMPT_VERSION && Array.isArray(data.blocks)) ? {
+      stable: data.stable,
+      session: data.session,
+      ...data.blocks ? { blocks: data.blocks } : {}
+    } : void 0;
     channel.hello(ctx.sessionManager.getSessionId(), EXTENSION_VERSION, PI_VERSION);
   });
   pi.on("model_select", (event, ctx) => {
@@ -1522,18 +1578,21 @@ async function matrixPi(pi) {
       frozen = freezePrompt(event, target);
       pi.appendEntry(promptEntry, {
         ...frozen,
-        ...target === void 0 ? {} : { cwd: target.cwd }
+        ...target === void 0 ? {} : { cwd: target.cwd, version: TARGET_PROMPT_VERSION }
       });
     }
     runPrompt = target === void 0 ? frozen : {
-      stable: frozen.stable,
+      ...frozen,
       session: frozen.session.replace(
         /<\/session>$/,
         `Current date (UTC): ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}
 </session>`
       )
     };
-    return { systemPrompt: fullPrompt(runPrompt) };
+    const systemPrompt = fullPrompt(runPrompt);
+    if (allowed.has("anthropic"))
+      channel.reportPrompt({ prompt: systemPrompt, blocks: runPrompt.blocks ?? [] });
+    return { systemPrompt };
   });
   pi.on("before_provider_request", (event, ctx) => {
     const reason = refusal(ctx);
@@ -1541,7 +1600,7 @@ async function matrixPi(pi) {
       channel.refusal(reason);
       return void 0;
     }
-    const payload = ctx.model?.api === "openai-responses" && runPrompt !== void 0 ? explicitCache(event.payload, runPrompt, config.promptCacheKey) : event.payload;
+    const payload = ctx.model?.api === "openai-responses" && runPrompt !== void 0 ? explicitCache(event.payload, runPrompt, config.promptCacheKey) : ctx.model?.provider === "anthropic" && runPrompt !== void 0 ? anthropicCache(event.payload, runPrompt) : event.payload;
     requestsSeen = true;
     const observation = tracker.observe(payload, frozen?.stable);
     request = {

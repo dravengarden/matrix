@@ -624,6 +624,7 @@ impl MachinePluginStore {
             "worker launch is no longer admitted"
         );
         if let Some(binding) = &receipt.binding {
+            self.require_custody(&binding.provider)?;
             self.ensure_named_account_not_fenced(&receipt.account, &binding.provider)?;
             let expected = self
                 .launch_portable_carry
@@ -1254,6 +1255,7 @@ impl MachinePluginStore {
         let Some(binding) = binding else {
             return Ok(());
         };
+        self.require_custody(&binding.provider)?;
         self.ensure_named_account_not_fenced(account, &binding.provider)?;
         if let Some(expected) = launch_portable {
             let live = self

@@ -1888,6 +1888,16 @@ async fn publish_provider_auth_observations(
     let Ok(mut observations) = providers.auth_refresh_observations_async().await else {
         return;
     };
+    if protocol >= crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION {
+        for (account_id, provider_id, auth_generation, allowed) in observations.removals {
+            let _ = events.send(MachineEvent::ProviderCustodyRemoved {
+                provider_id,
+                account_id,
+                auth_generation,
+                allowed,
+            });
+        }
+    }
     if !force_inventory
         && observations.candidates.is_empty()
         && observations.failed_provider_ids.is_empty()

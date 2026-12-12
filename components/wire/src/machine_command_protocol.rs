@@ -1,6 +1,23 @@
 //! Mixed-generation command admission.
 use crate::machine_protocol::*;
 
+impl SealedProviderAuth {
+    fn delivery_protocol(&self) -> u16 {
+        if self.action == ProviderAuthAction::Apply
+            && crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS
+                .contains(&self.provider_id.as_str())
+        {
+            PINNED_CUSTODY_PROTOCOL_VERSION
+        } else if self.provider_id == "antigravity" && !self.account_id.is_default() {
+            ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+        } else if self.envelope_schema >= 2 || !self.account_id.is_default() {
+            PROVIDER_ACCOUNT_PROTOCOL_VERSION
+        } else {
+            3
+        }
+    }
+}
+
 impl MachineCommand {
     /// Old Machines may still negotiate an earlier wire version. Keep the
     /// capability check beside the tagged command so the Controller never
@@ -51,22 +68,13 @@ impl MachineCommand {
             | Self::QueryWorkerExit { .. }
             | Self::PrepareNativeBinding { .. }
             | Self::CancelLoginRequest { .. } => self.named_account_protocol(),
-            Self::ApplyProviderAuth { envelope, .. }
-                if envelope.provider_id == "antigravity" && !envelope.account_id.is_default() =>
-            {
-                ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
-            }
+            Self::ApplyProviderAuth { envelope, .. } => envelope.delivery_protocol(),
             Self::BeginLogin {
                 provider,
                 account_id,
                 ..
             } if provider == "antigravity" && !account_id.is_default() => {
                 ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
-            }
-            Self::ApplyProviderAuth { envelope, .. }
-                if envelope.envelope_schema >= 2 || !envelope.account_id.is_default() =>
-            {
-                PROVIDER_ACCOUNT_PROTOCOL_VERSION
             }
             Self::BeginLogin { account_id, .. }
             | Self::FinalizeProviderAuthCandidate { account_id, .. }
@@ -146,7 +154,6 @@ impl MachineCommand {
             Self::BeginLogin { .. }
             | Self::CancelLogin { .. }
             | Self::SubmitLoginCode { .. }
-            | Self::ApplyProviderAuth { .. }
             | Self::FinalizeProviderAuthCandidate { .. } => 3,
             Self::Reconcile { .. }
             | Self::UpdateNpmComponent { .. }

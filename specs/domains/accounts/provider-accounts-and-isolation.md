@@ -233,12 +233,21 @@ pinned vendor Provider’s credential on every branch. A Machine may hold a
 `MACHINE_PINNED_CUSTODY_PROVIDERS` credential only when its live Device
 setting `auth.pinned_custody_allowed` names the Provider. Otherwise it refuses
 Apply before writing, accepts Wipe and removes replicas and projections in all
-account scopes on startup and on live policy changes.
+account scopes on startup and on live policy changes. Apply requires Machine
+protocol 79 or later for these Providers. The Machine checks before account
+admission, fences launches and verifies worker exit before deleting credentials.
+It retains a secret-free generation and action fence. Account-scoped removal
+evidence invalidates the matching delivery acknowledgement so the same
+generation can be restored when custody resumes. Other portable Providers
+outside the pinned vendor list replicate independently of runtime placement.
 
 Matrix Pi Anthropic requires a named account. Its `anthropic-api-key-v1`
 secret input accepts API keys only and rejects subscription OAuth tokens
 with `anthropic_subscription_token_refused`.
 
 - Verified-by: `test:components/server-accounts/src/server/helpers.rs::pinned_provider_envelope_only_for_pinned_machines`
+- Verified-by: `test:components/machine/src/machine_broker/account_unit.rs::custody_removal_fences_launch_and_waits_for_worker_exit`
+- Verified-by: `test:components/machine/src/machine_cli/command_provider_auth.rs::custody_denial_precedes_serialized_admission`
+- Verified-by: `test:components/server-runtime/src/server/provider_auth_flow/reconciler.rs::custody_removal_reopens_only_matching_account_delivery`
 - Verified-by: `test:components/machine/src/machine_plugins.rs::pinned_custody_apply_refused_before_write_wipe_accepted_and_wiped_on_start`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable.rs::anthropic_api_key_form_required_and_oauth_refused`

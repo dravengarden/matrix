@@ -22,6 +22,24 @@ impl Supervisor {
             .allows_vendor_request(provider, machine)
     }
 
+    /// Ordinary portable credentials replicate independently of placement.
+    pub fn credential_delivery_allowed(&self, provider: &str, machine: &str) -> bool {
+        !crate::project_placement::PINNED_VENDOR_PROVIDERS.contains(&provider)
+            || self.runtime_allowed(provider, machine)
+    }
+
+    pub fn credential_apply_allowed(
+        &self,
+        provider: &str,
+        machine: &str,
+        protocol: Option<u16>,
+    ) -> bool {
+        self.credential_delivery_allowed(provider, machine)
+            && (!crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider)
+                || protocol
+                    .is_some_and(|v| v >= crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION))
+    }
+
     pub fn preferred_runtime_machines(&self, provider: &str) -> &[String] {
         self.runtime_preferences.preferred(provider)
     }

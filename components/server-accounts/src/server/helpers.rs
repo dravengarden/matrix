@@ -593,7 +593,7 @@ pub async fn sealed_auth_envelope_for_machine(
     if !provider_accounts::portable::delivery_allowed(state, machine_id, provider_id, account_id) {
         return Err("machine_not_permitted".into());
     }
-    let allow_apply = state.supervisor.runtime_allowed(provider_id, machine_id);
+
     let store = state
         .store
         .as_ref()
@@ -603,6 +603,16 @@ pub async fn sealed_auth_envelope_for_machine(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("Machine {machine_id:?} has no enrolled encryption key"))?;
+    // Evaluate after the enrollment lookup. The command is sent only on the
+    // connection captured before sealing. A replacement cannot inherit it.
+    let allow_apply = state.supervisor.credential_apply_allowed(
+        provider_id,
+        machine_id,
+        state
+            .machine_control
+            .connection_protocol(machine_id)
+            .map(|(_, version)| version),
+    );
     // A named portable account's key lives at account scope and is sealed to
     // an admitted Machine. Native accounts keep their per-Machine grants.
     if let Some(scope) = provider_accounts::portable::scope(state, account_id, provider_id) {
@@ -723,7 +733,10 @@ async fn pinned_provider_envelope_only_for_pinned_machines() {
     let root = tempfile::tempdir().unwrap();
     let (state, store) = provider_accounts::browser::navigate_tests::restricted_state(
         root.path(),
-        &["matrix-pi-anthropic=ovh".into()],
+        &[
+            "matrix-pi-anthropic=ovh".into(),
+            "matrix-pi-openai=ovh".into(),
+        ],
     )
     .await;
     let provider = "matrix-pi-anthropic";
@@ -758,12 +771,41 @@ async fn pinned_provider_envelope_only_for_pinned_machines() {
         )
         .await
         .unwrap();
+    let connect = |protocol| {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            state
+                .machine_control
+                .install("ovh".into(), "epoch".into(), false, protocol, tx),
+            rx,
+        )
+    };
+    let floor = crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION;
+    let (_old, _rx) = connect(floor - 1);
+    assert!(
+        sealed_auth_envelope_for_machine(&state, "ovh", provider, &id)
+            .await
+            .is_err()
+    );
+    let (current, _rx) = connect(floor);
     assert!(
         sealed_auth_envelope_for_machine(&state, "ovh", provider, &id)
             .await
             .is_ok()
     );
+    state.machine_control.remove_if_current(&current);
     for (seed, machine) in [(3, "hawk"), (4, "falcon")] {
+        assert!(
+            !state
+                .supervisor
+                .runtime_allowed("matrix-pi-openai", machine)
+        );
+        assert!(provider_accounts::portable::delivery_allowed(
+            &state,
+            machine,
+            "matrix-pi-openai",
+            &id
+        ));
         let token = store
             .create_machine_enrollment(machine, machine, 60)
             .await
@@ -797,4 +839,19 @@ async fn pinned_provider_envelope_only_for_pinned_machines() {
         Err("named_account_required")
     );
     assert!(!crate::provider_account::named_only(provider));
+    let (_rollback, _rx) = connect(floor - 1);
+    assert!(
+        sealed_auth_envelope_for_machine(&state, "ovh", provider, &id)
+            .await
+            .is_err()
+    );
+    scope.logout(provider).unwrap();
+    assert_eq!(
+        sealed_auth_envelope_for_machine(&state, "ovh", provider, &id)
+            .await
+            .unwrap()
+            .0
+            .action,
+        crate::machine_protocol::ProviderAuthAction::Wipe
+    );
 }

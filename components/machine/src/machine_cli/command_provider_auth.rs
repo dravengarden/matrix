@@ -156,7 +156,12 @@ fn apply_provider_auth(
     request_id: String,
     envelope: Box<crate::machine_protocol::SealedProviderAuth>,
 ) {
-    if let Some(detail) = named_auth_refusal(&envelope, protocol) {
+    if let Some(detail) = named_auth_refusal(&envelope, protocol).or_else(|| {
+        providers
+            .check_custody(&envelope)
+            .err()
+            .map(|_| "pinned_custody_refused")
+    }) {
         let _ = events.send(MachineEvent::CommandResult {
             busy: None,
             request_id,
@@ -841,6 +846,63 @@ pub(super) fn probe_declared_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn custody_denial_precedes_serialized_admission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Arc::new(MachinePluginStore::new_for_account_fence_test(tmp.path()));
+        let provider = "matrix-pi-anthropic";
+        let envelope: crate::machine_protocol::SealedProviderAuth =
+            serde_json::from_value(serde_json::json!({
+                "envelope_schema":2, "provider_id":provider,
+                "account_id":uuid::Uuid::new_v4().to_string(), "auth_generation":1,
+                "auth_contract_fingerprint":"fixture", "projection_schema":"fixture",
+                "action":"apply", "ephemeral_public_key":"", "nonce":"", "ciphertext":"",
+                "service_public_key":"", "signature":"",
+            }))
+            .unwrap();
+        let account = envelope.account_id.clone();
+        store
+            .admissions
+            .mark_serialized_for_test(provider, &account);
+        let protocol = |envelope| {
+            MachineCommand::ApplyProviderAuth {
+                request_id: "req".into(),
+                envelope: Box::new(envelope),
+            }
+            .minimum_protocol()
+        };
+        assert_eq!(
+            protocol(envelope.clone()),
+            crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION
+        );
+        let mut wipe = envelope.clone();
+        wipe.action = crate::machine_protocol::ProviderAuthAction::Wipe;
+        assert_eq!(
+            protocol(wipe),
+            crate::machine_protocol::PROVIDER_ACCOUNT_PROTOCOL_VERSION
+        );
+        let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (runtime, _commands) = tokio::sync::mpsc::unbounded_channel();
+        apply_provider_auth(
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            events,
+            store.clone(),
+            runtime,
+            "req".into(),
+            Box::new(envelope),
+        );
+        assert!(
+            matches!(rx.try_recv().unwrap(), MachineEvent::CommandResult {accepted:false,detail:Some(reason),..} if reason == "pinned_custody_refused")
+        );
+        assert!(
+            store
+                .admissions
+                .query(provider, &account)
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn only_vault_named_accounts_receive_service_credentials() {

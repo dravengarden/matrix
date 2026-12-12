@@ -89,6 +89,7 @@ pub(super) async fn start(
         "Provider credential watches installed"
     );
     let watches = Arc::new(Mutex::new(watches));
+    let mut custody = providers.custody_changes.subscribe();
     let task = tokio::spawn(async move {
         loop {
             let store = Arc::clone(&providers);
@@ -114,6 +115,7 @@ pub(super) async fn start(
             }
             tokio::select! {
                 () = events.closed() => break,
+                change = custody.changed() => if change.is_err() { break; },
                 change = changes.recv() => if change.is_none() { break; },
                 // Recover from watch overflow or a directory recreated between
                 // notifications. This is a bounded metadata scan, not a HOME walk.

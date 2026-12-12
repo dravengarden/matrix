@@ -151,7 +151,14 @@ pub async fn provider_auth_envelope_for_machine(
         .seal_for_delivery(
             provider_id,
             &public_key,
-            state.supervisor.runtime_allowed(provider_id, machine_id),
+            state.supervisor.credential_apply_allowed(
+                provider_id,
+                machine_id,
+                state
+                    .machine_control
+                    .connection_protocol(machine_id)
+                    .map(|(_, version)| version),
+            ),
         )
         .map_err(|error| error.to_string())
 }

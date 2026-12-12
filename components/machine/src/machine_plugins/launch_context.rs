@@ -121,6 +121,7 @@ impl MachinePluginStore {
         if let Some(detail) = Self::account_sandbox_unavailable(package) {
             anyhow::bail!("{detail}");
         }
+        self.require_custody(&package.manifest.id)?;
         self.ensure_account_not_fenced(&package.manifest.id)?;
         if !package.manifest.authentication.required {
             return Ok((None, None));

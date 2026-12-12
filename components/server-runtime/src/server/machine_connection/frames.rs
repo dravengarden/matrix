@@ -263,7 +263,33 @@ impl MachineLink<'_> {
         ControlFlow::Continue(())
     }
 
+    fn record_custody_removal(&self, event: &MachineEvent) -> bool {
+        let MachineEvent::ProviderCustodyRemoved {
+            provider_id,
+            account_id,
+            auth_generation,
+            allowed,
+        } = event
+        else {
+            return false;
+        };
+        if self.state.machine_control.is_current(self.connection) {
+            provider_auth_flow::reconciler::observe_custody_removal(
+                &self.state.provider_auth,
+                self.connection.machine_id(),
+                account_id,
+                provider_id,
+                *auth_generation,
+                *allowed,
+            );
+        }
+        true
+    }
+
     fn record_remote_event(&self, event: MachineEvent) {
+        if self.record_custody_removal(&event) {
+            return;
+        }
         if let MachineEvent::BackgroundCommandCapability { capability, .. } = event {
             self.state
                 .machine_control

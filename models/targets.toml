@@ -482,10 +482,10 @@ preset = "sonnet-medium"
 values = { model = "anthropic/claude-sonnet-5-5", reasoning_effort = "medium" }
 
 [[targets]]
-id = "claude-haiku-4-5-20251001:low@matrix-pi-anthropic"
+id = "claude-haiku-5-5:low@matrix-pi-anthropic"
 vendor = "anthropic"
-model = "claude-haiku-4-5-20251001"
+model = "claude-haiku-5-5"
 effort = "low"
 provider = "matrix-pi-anthropic"
 preset = "haiku-low"
-values = { model = "anthropic/claude-haiku-4-5-20251001", reasoning_effort = "low" }
+values = { model = "anthropic/claude-haiku-5-5", reasoning_effort = "low" }

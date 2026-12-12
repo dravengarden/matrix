@@ -184,6 +184,45 @@ fn contradicts(plugin: &crate::machine_protocol::PluginInventory, generation: u6
             .is_some_and(|reported| reported < generation)
 }
 
+/// Capture the exact acknowledgement on frame arrival. A subsequent receipt
+/// for the same generation has a new revision and survives delayed evidence.
+pub fn observe_custody_removal(
+    root: &crate::provider_service::ProviderAuthService,
+    machine: &str,
+    account: &crate::provider_account::ProviderAccountId,
+    provider: &str,
+    generation: u64,
+    allowed: bool,
+) {
+    if !crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider) {
+        return;
+    }
+    let Some(scope) = root.existing_account(account) else {
+        return;
+    };
+    let observed = scope.machine_deliveries_snapshot(machine).remove(provider);
+    if observed
+        .as_ref()
+        .is_some_and(|o| o.delivery.generation != generation)
+    {
+        return;
+    }
+    let key = (machine.to_owned(), account.clone(), provider.to_owned());
+    if allowed {
+        BACKOFF.lock().succeeded(&key);
+    }
+    if let Some(observed) = observed {
+        tokio::task::spawn_blocking(move || {
+            if let Err(error) = scope.forget_delivery_if(&key.2, &key.0, &observed) {
+                tracing::warn!(%error, "could not invalidate removed custody acknowledgement");
+            }
+            nudge(None);
+        });
+    } else if allowed {
+        nudge(None);
+    }
+}
+
 /// Run a pass soon; `machine` connected, so retry it at once.
 pub fn nudge(machine: Option<&str>) {
     if let Some(machine) = machine {
@@ -362,6 +401,37 @@ mod tests {
             "auth_generation": generation, "replica_state": "current", "materialization_state": state,
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn custody_removal_reopens_only_matching_account_delivery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = crate::provider_service::ProviderAuthService::open(tmp.path()).unwrap();
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let other = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let provider = "matrix-pi-anthropic";
+        let scope = root.account(&account).unwrap();
+        let sibling = root.account(&other).unwrap();
+        for service in [&scope, &sibling] {
+            service
+                .record_delivery(provider, ("ovh", "key"), 3)
+                .unwrap();
+        }
+        observe_custody_removal(&root, "ovh", &account, provider, 2, false);
+        assert!(scope.deliveries(provider).contains_key("ovh"));
+        observe_custody_removal(&root, "ovh", &account, provider, 3, false);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while scope.deliveries(provider).contains_key("ovh") {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(sibling.deliveries(provider).contains_key("ovh"));
+        let key = ("ovh".into(), account.clone(), provider.into());
+        BACKOFF.lock().failed(key.clone(), 3, Instant::now());
+        observe_custody_removal(&root, "ovh", &account, provider, 3, true);
+        assert!(BACKOFF.lock().due(&key, 3, Instant::now()));
     }
 
     #[test]

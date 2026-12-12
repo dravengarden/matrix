@@ -87172,12 +87172,12 @@
         },
         {
           "id": "cowboy.provider-runtime",
-          "version": "1.3.104",
+          "version": "1.3.105",
           "publisher": "cowboy",
           "sources": [
             "components/provider-runtime"
           ],
-          "digest": "sha256:e2e40c1980abfe92611257584154f1328d6366076d465567ffdef25f4c5a930e",
+          "digest": "sha256:b0e84f788217318f0e9eedfd5a87ce037936dbdd31a8b815c99749e4c28c26c5",
           "package": {
             "kind": "npm",
             "name": "@cowboy/provider-runtime",
@@ -87302,10 +87302,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:870fc8a60c8bd663e701114f3ec2d89519c76ced2f1ef59b9272b5b07d877043"
+            "source_digest": "sha256:2f52f4b4cf977bc2a1d9c53183c1068695c79601708c2797830078fffa566cce"
           },
           "claude-code": {
             "component_release": "3.245.0",
@@ -87332,14 +87332,14 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               },
               {
                 "id": "cowboy.memory-client",
                 "version": "0.3.1"
               }
             ],
-            "source_digest": "sha256:caf04e6ea2620d0f329c1be71d5b265f17dd67b8f821076f293f9dc7d504eacb"
+            "source_digest": "sha256:93aa42d2cbfd1e2d618bb25d364ed9762543fb9ab9b6ce627972e42b6f876634"
           },
           "claude-deepseek": {
             "component_release": "3.245.0",
@@ -87366,10 +87366,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:00c2dc8a58118c7e7e054f37ada0c4fb1738d52fb283bcb8a99d40e6323afccb"
+            "source_digest": "sha256:e9abfa5c24b4e38972ae1552f9b0e68d815ebf67e03f6be298b28133121c8fd7"
           },
           "codex": {
             "component_release": "3.245.0",
@@ -87396,14 +87396,14 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               },
               {
                 "id": "cowboy.memory-client",
                 "version": "0.3.1"
               }
             ],
-            "source_digest": "sha256:619c98f6cbda3b9ab71cd17d7835777595565daa92241946fcb6caf9763e4a3e"
+            "source_digest": "sha256:80d75b447ce1acd7a4b299fafbdec4e960ba3a5c5ccd528c4578f7f105e883b1"
           },
           "codex-deepseek": {
             "component_release": "3.245.0",
@@ -87430,10 +87430,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:b321d3b768f085e3a4b6ec0a0dc3145070fb7b063fd2376d3bd9ea8f637781bb"
+            "source_digest": "sha256:6ffef1f8b8fc040c93f0557cb68b24646957fa32605073076b41537e229380ba"
           },
           "deepseek-harness": {
             "component_release": "3.245.0",
@@ -87460,10 +87460,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:e8e222cd305bf1a122ea9705aae35f89b7ab155dd7e9d8d91a93c453974fa23d"
+            "source_digest": "sha256:efb2128b5668361caf4a9bddb3ae3c14b341a919846c9de25b5f6baa11242d32"
           },
           "evals-cache": {
             "component_release": "3.245.0",
@@ -87546,10 +87546,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:fa405f1059eede27e04b43c55f20748e44ea62059729ce8343adf309c9d47c3a"
+            "source_digest": "sha256:f85c642e6742143ae0e1e6d9be373b63f6ef4a175d23913331a452489b624fe3"
           },
           "machine-browser": {
             "component_release": "3.245.0",
@@ -87590,10 +87590,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:a3eb7e5cc43fd72a456cd196aeee29e21e93de7d164768702a552ecddd96516d"
+            "source_digest": "sha256:d91effde2488131c15c58a3e17cde16f652177076f2e0e02fee0c8ab1122555d"
           },
           "matrix-pi-deepseek": {
             "component_release": "3.245.0",
@@ -87620,10 +87620,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:3e4caba404589386aa9ad61ec146b1ade39c95923789363911a76ac4e65c6fa5"
+            "source_digest": "sha256:5b0b057adea59b9708c8762fe5223f1ce69b53010379b7f51f934479ec92597a"
           },
           "matrix-pi-gemini": {
             "component_release": "3.245.0",
@@ -87650,10 +87650,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:2bc375514e4adce02dea350a0490c720190038477d15128afaa6bf40161078ff"
+            "source_digest": "sha256:6a0b2d81f78da0da436cbbf1b1a712dd30ecc1bef3d65afe6122862da4152f67"
           },
           "matrix-pi-openai": {
             "component_release": "3.245.0",
@@ -87680,10 +87680,10 @@
               },
               {
                 "id": "cowboy.provider-runtime",
-                "version": "1.3.104"
+                "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:b7e385b1a9a792640af44224ed3314fe46a3102d4cb35bca4608a64ba87df992"
+            "source_digest": "sha256:d77fa655a4e5fc18a84aa08f76bcef7235a1351e122d600f4994c9be20972829"
           },
           "review": {
             "component_release": "3.245.0",

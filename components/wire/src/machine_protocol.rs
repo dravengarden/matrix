@@ -106,7 +106,9 @@ pub const DIRECT_ERA_FENCE_PROTOCOL_VERSION: u16 = 74;
 pub use portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION;
 /// Per-unit browser capabilities and observed confinement after Welcome.
 pub const BROWSER_PER_UNIT_PROTOCOL_VERSION: u16 = 78;
-pub const MACHINE_PROTOCOL_VERSION: u16 = BROWSER_PER_UNIT_PROTOCOL_VERSION;
+/// Protocol 79 enforces Device custody and reports account-scoped local removal.
+pub const PINNED_CUSTODY_PROTOCOL_VERSION: u16 = 79;
+pub const MACHINE_PROTOCOL_VERSION: u16 = PINNED_CUSTODY_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 mod command;
@@ -982,6 +984,12 @@ pub enum MachineEvent {
     HostResources {
         resources: HostResources,
         observed_at_ms: i64,
+    },
+    ProviderCustodyRemoved {
+        provider_id: String,
+        account_id: crate::provider_account::ProviderAccountId,
+        auth_generation: u64,
+        allowed: bool,
     },
     ProviderAuthReceipt {
         request_id: String,

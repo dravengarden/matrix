@@ -853,6 +853,7 @@ provider-runtime-scripts: claude-source-deps
     bun x --no-install biome format components/provider-runtime/mcp-bindings.mjs tools/mcp-bindings_test.ts
     node --test components/provider-runtime/packages/codex-acp/launch_test.mjs
     node --test components/provider-runtime/packages/deepseek-harness/launch_test.mjs
+    node --test components/provider-runtime/packages/matrix-pi/launch_test.mjs
     bun tools/generate-plan-name-table.ts --check
     bun x --no-install biome format tools/generate-plan-name-table.ts
     node --import ./tools/register-memory-client.mjs --test plugins/codex/runtime/launch.test.mjs

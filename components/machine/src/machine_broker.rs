@@ -3586,6 +3586,7 @@ async fn run_broker_with_runtime_cleanup(
     let inherited = inherited_systemd_listener()?;
     let custody = broker.establish_direct_custody(inherited.is_some());
     durable_state.attach(&broker);
+    broker.watch_provider_custody(durable_state.clone()).await?;
     if let Some(store) = incarnations {
         *broker.incarnations.lock() = Some(store);
     }

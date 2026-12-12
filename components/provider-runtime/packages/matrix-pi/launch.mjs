@@ -1,4 +1,4 @@
-// Vendored from dravengarden/matrix-pi@41d811b (just bundle): packages/acp-adapter/src/main.ts.
+// Vendored from dravengarden/matrix-pi@8992738 (just bundle): packages/acp-adapter/src/main.ts.
 // Do not edit here; change matrix-pi and re-vendor.
 import { createRequire } from "node:module"; const require = createRequire(import.meta.url);
 var __create = Object.create;
@@ -2988,7 +2988,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve5.call(this, root, ref);
+      let _sch = resolve6.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3015,7 +3015,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve5(root, ref) {
+    function resolve6(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3875,11 +3875,11 @@ var require_fast_uri = __commonJS({
         normalizeString(uri, options);
       } else if (typeof uri === "object") {
         uri = /** @type {T} */
-        parse3(serialize(uri, options), options);
+        parse4(serialize(uri, options), options);
       }
       return uri;
     }
-    function resolve5(baseURI, relativeURI, options) {
+    function resolve6(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -3918,8 +3918,8 @@ var require_fast_uri = __commonJS({
     function resolveComponent(base, relative2, options, skipNormalization) {
       const target = {};
       if (!skipNormalization) {
-        base = parse3(serialize(base, options), options);
-        relative2 = parse3(serialize(relative2, options), options);
+        base = parse4(serialize(base, options), options);
+        relative2 = parse4(serialize(relative2, options), options);
       }
       options = options || {};
       if (!options.tolerant && relative2.scheme) {
@@ -4237,7 +4237,7 @@ var require_fast_uri = __commonJS({
       }
       return { parsed, malformedAuthorityOrPort, malformedPercentEncoding, malformedSchemeSpecific, malformedHost, malformedScheme };
     }
-    function parse3(uri, opts) {
+    function parse4(uri, opts) {
       return parseWithStatus(uri, opts).parsed;
     }
     function normalizeString(uri, opts) {
@@ -4270,11 +4270,11 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve5,
+      resolve: resolve6,
       resolveComponent,
       equal,
       serialize,
-      parse: parse3
+      parse: parse4
     };
     module.exports = fastUri;
     module.exports.default = fastUri;
@@ -7353,12 +7353,12 @@ var require_isexe = __commonJS({
         if (typeof Promise !== "function") {
           throw new TypeError("callback not provided");
         }
-        return new Promise(function(resolve5, reject) {
+        return new Promise(function(resolve6, reject) {
           isexe(path, options || {}, function(er, is) {
             if (er) {
               reject(er);
             } else {
-              resolve5(is);
+              resolve6(is);
             }
           });
         });
@@ -7424,27 +7424,27 @@ var require_which = __commonJS({
         opt = {};
       const { pathEnv, pathExt, pathExtExe } = getPathInfo(cmd, opt);
       const found = [];
-      const step = (i) => new Promise((resolve5, reject) => {
+      const step = (i) => new Promise((resolve6, reject) => {
         if (i === pathEnv.length)
-          return opt.all && found.length ? resolve5(found) : reject(getNotFoundError(cmd));
+          return opt.all && found.length ? resolve6(found) : reject(getNotFoundError(cmd));
         const ppRaw = pathEnv[i];
         const pathPart = /^".*"$/.test(ppRaw) ? ppRaw.slice(1, -1) : ppRaw;
         const pCmd = path.join(pathPart, cmd);
         const p = !pathPart && /^\.[\\\/]/.test(cmd) ? cmd.slice(0, 2) + pCmd : pCmd;
-        resolve5(subStep(p, i, 0));
+        resolve6(subStep(p, i, 0));
       });
-      const subStep = (p, i, ii) => new Promise((resolve5, reject) => {
+      const subStep = (p, i, ii) => new Promise((resolve6, reject) => {
         if (ii === pathExt.length)
-          return resolve5(step(i + 1));
+          return resolve6(step(i + 1));
         const ext = pathExt[ii];
         isexe(p + ext, { pathExt: pathExtExe }, (er, is) => {
           if (!er && is) {
             if (opt.all)
               found.push(p + ext);
             else
-              return resolve5(p + ext);
+              return resolve6(p + ext);
           }
-          return resolve5(subStep(p, i, ii + 1));
+          return resolve6(subStep(p, i, ii + 1));
         });
       });
       return cb ? step(0).then((res) => cb(null, res), cb) : step(0);
@@ -7713,7 +7713,7 @@ var require_parse = __commonJS({
       }
       return parsed;
     }
-    function parse3(command, args, options) {
+    function parse4(command, args, options) {
       if (args && !Array.isArray(args)) {
         options = args;
         args = null;
@@ -7732,7 +7732,7 @@ var require_parse = __commonJS({
       };
       return options.shell ? parsed : parseNonShell(parsed);
     }
-    module.exports = parse3;
+    module.exports = parse4;
   }
 });
 
@@ -7791,16 +7791,16 @@ var require_cross_spawn = __commonJS({
   "node_modules/.pnpm/cross-spawn@7.1.2/node_modules/cross-spawn/index.js"(exports, module) {
     "use strict";
     var cp = __require("child_process");
-    var parse3 = require_parse();
+    var parse4 = require_parse();
     var enoent = require_enoent();
     function spawn3(command, args, options) {
-      const parsed = parse3(command, args, options);
+      const parsed = parse4(command, args, options);
       const spawned = cp.spawn(parsed.command, parsed.args, parsed.options);
       enoent.hookChildProcess(spawned, parsed);
       return spawned;
     }
     function spawnSync(command, args, options) {
-      const parsed = parse3(command, args, options);
+      const parsed = parse4(command, args, options);
       const result = cp.spawnSync(parsed.command, parsed.args, parsed.options);
       result.error = result.error || enoent.verifyENOENTSync(result.status, parsed);
       return result;
@@ -7808,7 +7808,7 @@ var require_cross_spawn = __commonJS({
     module.exports = spawn3;
     module.exports.spawn = spawn3;
     module.exports.sync = spawnSync;
-    module.exports._parse = parse3;
+    module.exports._parse = parse4;
     module.exports._enoent = enoent;
   }
 });
@@ -9925,7 +9925,7 @@ var require_extension = __commonJS({
       if (dest[name] === void 0) dest[name] = [elem];
       else dest[name].push(elem);
     }
-    function parse3(header) {
+    function parse4(header) {
       const offers = /* @__PURE__ */ Object.create(null);
       let params = /* @__PURE__ */ Object.create(null);
       let mustUnescape = false;
@@ -10065,7 +10065,7 @@ var require_extension = __commonJS({
         }).join(", ");
       }).join(", ");
     }
-    module.exports = { format, parse: parse3 };
+    module.exports = { format, parse: parse4 };
   }
 });
 
@@ -10080,7 +10080,7 @@ var require_websocket = __commonJS({
     var querystring = __require("querystring");
     var tls = __require("tls");
     var { randomBytes: randomBytes2, createHash: createHash4 } = __require("crypto");
-    var { Duplex, Readable: Readable2 } = __require("stream");
+    var { Duplex, Readable: Readable3 } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
     var Receiver2 = require_receiver();
@@ -10100,7 +10100,7 @@ var require_websocket = __commonJS({
     var {
       EventTarget: { addEventListener, removeEventListener }
     } = require_event_target();
-    var { format, parse: parse3 } = require_extension();
+    var { format, parse: parse4 } = require_extension();
     var { toBuffer } = require_buffer_util();
     var kAborted = /* @__PURE__ */ Symbol("kAborted");
     var protocolVersions = [8, 13];
@@ -10806,7 +10806,7 @@ var require_websocket = __commonJS({
           }
           let extensions;
           try {
-            extensions = parse3(secWebSocketExtensions);
+            extensions = parse4(secWebSocketExtensions);
           } catch (err) {
             const message = "Invalid Sec-WebSocket-Extensions header";
             abortHandshake(websocket, socket, message);
@@ -11114,7 +11114,7 @@ var require_subprotocol = __commonJS({
   "node_modules/.pnpm/ws@8.23.1/node_modules/ws/lib/subprotocol.js"(exports, module) {
     "use strict";
     var { tokenChars } = require_validation2();
-    function parse3(header) {
+    function parse4(header) {
       const protocols = /* @__PURE__ */ new Set();
       let start = -1;
       let end = -1;
@@ -11150,7 +11150,7 @@ var require_subprotocol = __commonJS({
       protocols.add(protocol);
       return protocols;
     }
-    module.exports = { parse: parse3 };
+    module.exports = { parse: parse4 };
   }
 });
 
@@ -11559,7 +11559,7 @@ var require_websocket_server = __commonJS({
 });
 
 // packages/acp-adapter/src/main.ts
-import { Readable, Writable } from "node:stream";
+import { Readable as Readable2, Writable } from "node:stream";
 import { ndJsonStream } from "@agentclientprotocol/sdk";
 
 // packages/acp-adapter/src/agent.ts
@@ -11752,17 +11752,22 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 var DEEPSEEK_THINKING_FLASH = ["low", "high", "max"];
 var DEEPSEEK_THINKING_PRO = ["high", "max"];
-var OPENAI_THINKING = ["low", "medium", "high", "xhigh", "max"];
+var API_THINKING = ["low", "medium", "high", "xhigh", "max"];
 var CATALOG = [
+  ...["Opus", "Sonnet", "Haiku"].map((name) => ({
+    value: "anthropic/claude-" + name.toLowerCase() + "-5-5",
+    name: "Claude " + name + " 5.5",
+    thinking: API_THINKING
+  })),
   {
     value: "deepseek/deepseek-flash",
     name: "DeepSeek V4.1 Flash",
     thinking: DEEPSEEK_THINKING_FLASH
   },
   { value: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", thinking: DEEPSEEK_THINKING_PRO },
-  { value: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol", thinking: OPENAI_THINKING },
-  { value: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra", thinking: OPENAI_THINKING },
-  { value: "openai/gpt-6-luna", name: "GPT-6 Luna", thinking: OPENAI_THINKING },
+  { value: "openai/gpt-6.2-sol", name: "GPT-6.2 Sol", thinking: API_THINKING },
+  { value: "openai/gpt-6.2-astra", name: "GPT-6.2 Astra", thinking: API_THINKING },
+  { value: "openai/gpt-6-luna", name: "GPT-6 Luna", thinking: API_THINKING },
   {
     value: "google-ai-ultra/gemini-4-neon",
     name: "Gemini 4 Neon",
@@ -11836,6 +11841,7 @@ function agentModels(inputs) {
       deepseekGatewayModels(inputs.deepseekBaseUrl).providers
     );
   }
+  if (inputs.anthropic) providers.anthropic = inputs.anthropic;
   if (inputs.openai !== void 0) {
     providers.openai = {
       apiKey: literalKey(inputs.openai.apiKey),
@@ -11860,9 +11866,9 @@ function prepareAgentDir(agentDir, inputs) {
 
 // packages/acp-adapter/src/session.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
-import { mkdirSync as mkdirSync4, mkdtempSync } from "node:fs";
+import { mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync4 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join9, resolve as resolvePath } from "node:path";
+import { join as join10, resolve as resolvePath } from "node:path";
 import {
   RequestError as RequestError4
 } from "@agentclientprotocol/sdk";
@@ -11952,6 +11958,7 @@ var FRAME_KINDS = /* @__PURE__ */ new Set([
   "exec_response",
   "context_items",
   "delivery_state",
+  "anthropic_prompt",
   "prefix_fingerprint",
   "model_request",
   "turn_settled",
@@ -12063,6 +12070,10 @@ function parseFrame(line) {
   if (!isRecord(body) || typeof body.kind !== "string" || !FRAME_KINDS.has(body.kind)) {
     throw new ProtocolError("unknown frame kind");
   }
+  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || !Array.isArray(body.blocks) || !body.blocks.every(
+    (block) => isRecord(block) && Number.isSafeInteger(block.start) && typeof block.text === "string"
+  )))
+    throw new ProtocolError("invalid prompt report");
   validateToolBody(body);
   return value;
 }
@@ -12138,8 +12149,180 @@ var FrameEncoder = class {
   }
 };
 
+// packages/acp-adapter/src/anthropic.ts
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
+import { join as join3, parse, resolve as resolve2 } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+function validKey(value) {
+  return /^sk-ant-api[0-9]+-[A-Za-z0-9_-]+$/.test(value) && !/sk-ant-oat/i.test(value);
+}
+function pathMarkers(...paths) {
+  const markers = /* @__PURE__ */ new Set();
+  for (const path of paths) {
+    if (!path) continue;
+    for (const spelling of [path, resolve2(path)]) {
+      const root = parse(spelling).root;
+      const marker = spelling.replace(/\/+$/, "");
+      if (marker.length - root.length >= 3) markers.add(marker);
+    }
+  }
+  return [...markers];
+}
+function containsPath(value, path) {
+  for (let at = value.indexOf(path); at !== -1; at = value.indexOf(path, at + 1)) {
+    const end = at + path.length;
+    if (at > 0 && !/[\s/"'`=:,;([{<>]/.test(value[at - 1])) continue;
+    if (end === value.length || /[\s/"'`=:,;\])}<>]/.test(value[end])) return true;
+    if (/[.!?]/.test(value[end]) && (end + 1 === value.length || /\s/.test(value[end + 1])))
+      return true;
+  }
+  return false;
+}
+function anthropicAccess(env, stateDir) {
+  const apiKey = env.ANTHROPIC_API_KEY ?? "";
+  if (!validKey(apiKey)) throw new Error("anthropic_subscription_token_refused");
+  const home = userInfo().homedir;
+  const paths = pathMarkers(
+    process.cwd(),
+    env.MATRIX_PI_AGENT_DIR,
+    env.PI_CODING_AGENT_DIR,
+    home,
+    homedir(),
+    env.HOME,
+    stateDir,
+    env.MATRIX_PI_STATE_DIR,
+    env.MATRIX_MACHINE_STATE_DIR,
+    env.COWBOY_MACHINE_STATE_DIR,
+    join3(home, ".local/state/matrix-machine"),
+    join3(home, ".local/state/cowboy-machine")
+  );
+  const markers = [
+    hostname(),
+    ...Object.values(networkInterfaces()).flatMap(
+      (entries) => entries?.map((entry2) => entry2.address) ?? []
+    )
+  ].filter((s) => !!s);
+  return { apiKey, markers: [...new Set(markers)], paths };
+}
+var refused = "anthropic_request_refused";
+function forbiddenBetas(value) {
+  if (value === void 0) return false;
+  const values = Array.isArray(value) ? value : [value];
+  return values.some(
+    (item) => typeof item !== "string" || item.split(",").some((flag) => /^(?:claude-code|oauth)(?:-|$)/i.test(flag.trim()))
+  );
+}
+function toolLeak(value, containsMarker) {
+  if (typeof value === "string") return containsMarker(value);
+  if (Array.isArray(value)) return value.some((item) => toolLeak(item, containsMarker));
+  return value !== null && typeof value === "object" && Object.entries(value).some(
+    ([key, item]) => containsMarker(key) || toolLeak(item, containsMarker)
+  );
+}
+function headersFor(req, key) {
+  const h = req.headers;
+  if (req.method !== "POST" || !/^\/v1\/messages(?:\?beta=true)?$/.test(req.url ?? "") || req.rawHeaders.some((value) => /sk-ant-oat/i.test(value)) || h.authorization !== void 0 || req.headersDistinct["user-agent"]?.some((value) => /claude-cli/i.test(value)) || /(?:^|,)\s*cli\s*(?:,|$)/i.test(String(h["x-app"])) || forbiddenBetas(h["anthropic-beta"]))
+    return;
+  const headers = new Headers({ "content-type": "application/json", "x-api-key": key });
+  for (const name of ["anthropic-version", "anthropic-beta"]) {
+    const value = h[name];
+    if (typeof value === "string") headers.set(name, value);
+  }
+  return headers;
+}
+function checkBody(body, report, { markers, paths }) {
+  const { system, tools, messages: _messages, ...options } = body;
+  if (!Array.isArray(system) || system.length !== 2 || system[0]?.cache_control?.type !== "ephemeral" || Object.keys(system[0].cache_control).length !== 1 || system[1]?.cache_control !== void 0 || !system.every(
+    (block) => block?.type === "text" && typeof block.text === "string" && Object.keys(block).every((k) => ["type", "text", "cache_control"].includes(k))
+  ))
+    return refused;
+  const text = system.map((block) => block.text).join("");
+  if (text !== report.prompt || !system[1].text.startsWith("\n\n<session>\n") || /^\s*You are Claude Code/i.test(text) || /sk-ant-oat/i.test(JSON.stringify({ system, tools, options })) || forbiddenBetas(options.betas))
+    return refused;
+  let cursor = 0;
+  let remainder = "";
+  for (const block of report.blocks) {
+    if (block.start < cursor || !text.startsWith(block.text, block.start)) return refused;
+    remainder += text.slice(cursor, block.start);
+    cursor = block.start + block.text.length;
+  }
+  remainder += text.slice(cursor);
+  const containsMarker = (value) => markers.some((marker) => value.includes(marker)) || paths.some((path) => containsPath(value, path));
+  if (containsMarker(remainder) || toolLeak(tools, containsMarker)) return "runtime_identity_leak";
+  return void 0;
+}
+async function startAnthropicGate(access, currentTurn) {
+  async function handle(req, res) {
+    const turn = req.headers["x-api-key"] === access.apiKey && validKey(access.apiKey) ? currentTurn() : void 0;
+    const reject = (reason = refused) => {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: reason }
+        })
+      );
+      turn?.fail(reason);
+    };
+    if (!turn) return reject();
+    const headers = headersFor(req, access.apiKey);
+    if (!headers) return reject();
+    let body;
+    try {
+      let raw = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 32 * 1024 * 1024) return reject();
+      }
+      body = JSON.parse(raw);
+      const reason = checkBody(body, await turn.report(), access);
+      if (reason) return reject(reason);
+    } catch {
+      return reject();
+    }
+    if (res.destroyed) return;
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: controller.signal
+    });
+    res.statusCode = response.status;
+    for (const name of ["content-type", "request-id", "retry-after"]) {
+      const value = response.headers.get(name);
+      if (value) res.setHeader(name, value);
+    }
+    if (response.body) await pipeline(Readable.fromWeb(response.body), res);
+    else res.end();
+  }
+  const server = createServer((req, res) => {
+    void handle(req, res).catch(() => {
+      if (res.headersSent) res.destroy();
+      else res.writeHead(502).end();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("matrix-pi: loopback unavailable");
+  return {
+    baseUrl: "http://127.0.0.1:" + address.port,
+    close() {
+      server.close();
+      server.closeAllConnections();
+    }
+  };
+}
+
 // packages/acp-adapter/src/events.ts
-import { isAbsolute, resolve as resolve2 } from "node:path";
+import { isAbsolute, resolve as resolve3 } from "node:path";
 var TOOL_KINDS = {
   read: "read",
   edit: "edit",
@@ -12167,7 +12350,7 @@ function locations(args, cwd, targetPath2) {
   const path = record2(args).path;
   if (typeof path !== "string" || path === "") return [];
   try {
-    return [{ path: targetPath2?.(path) ?? (isAbsolute(path) ? path : resolve2(cwd, path)) }];
+    return [{ path: targetPath2?.(path) ?? (isAbsolute(path) ? path : resolve3(cwd, path)) }];
   } catch {
     return [];
   }
@@ -13480,17 +13663,17 @@ var validateAsync = async (schema, value, _ctx) => {
   return result.issues.length === 0;
 };
 var _encode = (_Err) => {
-  const parse3 = _parse(_Err);
+  const parse4 = _parse(_Err);
   const fn = (schema, value, _ctx, _params) => {
     const ctx = _ctx ? { ..._ctx, direction: "backward" } : { direction: "backward" };
-    return parse3(schema, value, ctx, finalizeParams(fn, _params));
+    return parse4(schema, value, ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
 var _decode = (_Err) => {
-  const parse3 = _parse(_Err);
+  const parse4 = _parse(_Err);
   const fn = (schema, value, _ctx, _params) => {
-    return parse3(schema, value, _ctx, finalizeParams(fn, _params));
+    return parse4(schema, value, _ctx, finalizeParams(fn, _params));
   };
   return fn;
 };
@@ -14172,9 +14355,9 @@ var asciiTabOrNewline = /[\t\n\r]/g;
 function stripTabAndNewline(value) {
   return value.replace(asciiTabOrNewline, "");
 }
-function urlHostnameOk(url2, hostname) {
-  hostname.lastIndex = 0;
-  return hostname.test(url2.hostname);
+function urlHostnameOk(url2, hostname2) {
+  hostname2.lastIndex = 0;
+  return hostname2.test(url2.hostname);
 }
 function urlProtocolOk(url2, protocol) {
   protocol.lastIndex = 0;
@@ -14576,7 +14759,7 @@ function capSize(inst, size) {
   if (!caps.length)
     return;
   const cap = Math.min(...caps.map((c) => c[0]));
-  const parse3 = inst._zod.parse;
+  const parse4 = inst._zod.parse;
   inst._zod.parse = (payload, ctx) => {
     const n = size(payload.value);
     if (n > cap && !ctx?.skipChecks && ctx?.direction !== "backward") {
@@ -14590,7 +14773,7 @@ function capSize(inst, size) {
         }
       }
     }
-    return parse3(payload, ctx);
+    return parse4(payload, ctx);
   };
 }
 var arraySize = (input) => Array.isArray(input) ? input.length : -1;
@@ -15686,7 +15869,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve5) {
+function isRecursive(inst, stack, resolve6) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -15696,7 +15879,7 @@ function isRecursive(inst, stack, resolve5) {
   let result = NONE;
   const check = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve5);
+      const answer = isRecursive(child, stack, resolve6);
       if (answer > result)
         result = answer;
     }
@@ -15707,7 +15890,7 @@ function isRecursive(inst, stack, resolve5) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve5) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve6) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -15771,7 +15954,7 @@ function isRecursive(inst, stack, resolve5) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve5 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve6 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -17864,7 +18047,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
 });
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/parse.js
-var parse2 = /* @__PURE__ */ _parse(ZodRealError);
+var parse3 = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync2 = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse3 = /* @__PURE__ */ _safeParse(ZodRealError);
 var safeParseAsync2 = /* @__PURE__ */ _safeParseAsync(ZodRealError);
@@ -18001,7 +18184,7 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     util_exports.own(this, "~standard", value);
   },
   parse: function _parse2(data, params) {
-    return parse2(this, data, params, { callee: _parse2 });
+    return parse3(this, data, params, { callee: _parse2 });
   },
   parseAsync: async function _parseAsync2(data, params) {
     return await parseAsync2(this, data, params, { callee: _parseAsync2 });
@@ -21016,7 +21199,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve5) => setTimeout(resolve5, pollInterval));
+        await new Promise((resolve6) => setTimeout(resolve6, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error2) {
@@ -21033,7 +21216,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       const earlyReject = (error2) => {
         reject(error2);
       };
@@ -21111,7 +21294,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve5(parseResult.data);
+            resolve6(parseResult.data);
           }
         } catch (error2) {
           reject(error2);
@@ -21372,12 +21555,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve5, interval);
+      const timeoutId = setTimeout(resolve6, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -22260,7 +22443,7 @@ var StdioClientTransport = class {
     if (this._process) {
       throw new Error("StdioClientTransport already started! If using Client class, note that connect() calls start() automatically.");
     }
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       this._process = (0, import_cross_spawn.default)(this._serverParams.command, this._serverParams.args ?? [], {
         // merge default env with server env because mcp server needs some env vars
         env: {
@@ -22277,7 +22460,7 @@ var StdioClientTransport = class {
         this.onerror?.(error2);
       });
       this._process.on("spawn", () => {
-        resolve5();
+        resolve6();
       });
       this._process.on("close", (_code) => {
         this._process = void 0;
@@ -22336,22 +22519,22 @@ var StdioClientTransport = class {
     if (this._process) {
       const processToClose = this._process;
       this._process = void 0;
-      const closePromise = new Promise((resolve5) => {
+      const closePromise = new Promise((resolve6) => {
         processToClose.once("close", () => {
-          resolve5();
+          resolve6();
         });
       });
       try {
         processToClose.stdin?.end();
       } catch {
       }
-      await Promise.race([closePromise, new Promise((resolve5) => setTimeout(resolve5, 2e3).unref())]);
+      await Promise.race([closePromise, new Promise((resolve6) => setTimeout(resolve6, 2e3).unref())]);
       if (processToClose.exitCode === null) {
         try {
           processToClose.kill("SIGTERM");
         } catch {
         }
-        await Promise.race([closePromise, new Promise((resolve5) => setTimeout(resolve5, 2e3).unref())]);
+        await Promise.race([closePromise, new Promise((resolve6) => setTimeout(resolve6, 2e3).unref())]);
       }
       if (processToClose.exitCode === null) {
         try {
@@ -22363,15 +22546,15 @@ var StdioClientTransport = class {
     this._readBuffer.clear();
   }
   send(message) {
-    return new Promise((resolve5) => {
+    return new Promise((resolve6) => {
       if (!this._process?.stdin) {
         throw new Error("Not connected");
       }
       const json = serializeMessage(message);
       if (this._process.stdin.write(json)) {
-        resolve5();
+        resolve6();
       } else {
-        this._process.stdin.once("drain", resolve5);
+        this._process.stdin.once("drain", resolve6);
       }
     });
   }
@@ -23860,7 +24043,7 @@ import {
   rmSync,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { dirname, join as join3 } from "node:path";
+import { dirname, join as join4 } from "node:path";
 function hash(value) {
   return createHash("sha256").update(value).digest("hex");
 }
@@ -23901,10 +24084,10 @@ function isOwnedTool(value) {
 var ManifestStore = class {
   #root;
   constructor(stateDir) {
-    this.#root = join3(stateDir, "manifests");
+    this.#root = join4(stateDir, "manifests");
   }
   #sessionPath(id2) {
-    return join3(this.#root, "session-" + hash(id2) + ".json");
+    return join4(this.#root, "session-" + hash(id2) + ".json");
   }
   loadSession(id2) {
     try {
@@ -23921,14 +24104,14 @@ var ManifestStore = class {
     writePrivate(this.#sessionPath(id2), manifest);
   }
   #zionPath(version2) {
-    return join3(this.#root, "zion-" + hash("zion\0" + version2) + ".json");
+    return join4(this.#root, "zion-" + hash("zion\0" + version2) + ".json");
   }
   saveZion(version2, tools) {
     writePrivate(this.#zionPath(version2), tools);
   }
   loadZion(version2) {
     try {
-      const paths = version2 !== void 0 ? [this.#zionPath(version2)] : readdirSync(this.#root).filter((name) => /^zion-[0-9a-f]{64}\.json$/.test(name)).map((name) => join3(this.#root, name)).map((path) => ({
+      const paths = version2 !== void 0 ? [this.#zionPath(version2)] : readdirSync(this.#root).filter((name) => /^zion-[0-9a-f]{64}\.json$/.test(name)).map((name) => join4(this.#root, name)).map((path) => ({
         path,
         time: lstatSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0
       })).toSorted((a, b) => b.time - a.time || a.path.localeCompare(b.path)).map(({ path }) => path);
@@ -24048,8 +24231,8 @@ var ExecutionConnection = class {
       }
     });
     try {
-      await new Promise((resolve5, reject) => {
-        socket.once("open", resolve5);
+      await new Promise((resolve6, reject) => {
+        socket.once("open", resolve6);
         socket.once("close", () => reject(new ExecutionError("unavailable")));
       });
       const initialized = await this.#request(
@@ -24132,9 +24315,9 @@ var ExecutionConnection = class {
     const lane = pending.filter((entry2) => entry2.control === control).length;
     if (bytes > EXECUTION_FRAME_BYTES || lane >= (control ? 4 : method === "process/terminate" ? 16 : 14) || pending.reduce((sum, entry2) => sum + entry2.bytes, bytes) > 16 * 1024 * 1024)
       return Promise.reject(new ExecutionError("limit"));
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       const timer = setTimeout(() => this.#disconnect(new ExecutionError("unknown")), timeoutMs);
-      this.#pending.set(id2, { resolve: resolve5, reject, timer, bytes, control });
+      this.#pending.set(id2, { resolve: resolve6, reject, timer, bytes, control });
       try {
         socket.send(data, (error2) => {
           if (error2 != null && this.#socket === socket) {
@@ -24158,11 +24341,11 @@ var ExecutionConnection = class {
     if (this.#pending.size === 0 && socket?.readyState === wrapper_default.OPEN) {
       await this.#request("cowboy/drained", {}, 2e3).catch(() => void 0);
       if (socket.readyState === wrapper_default.OPEN) {
-        await new Promise((resolve5) => {
-          const timer = setTimeout(resolve5, 1e3);
+        await new Promise((resolve6) => {
+          const timer = setTimeout(resolve6, 1e3);
           socket.once("close", () => {
             clearTimeout(timer);
-            resolve5();
+            resolve6();
           });
           socket.close();
         });
@@ -24769,11 +24952,11 @@ var McpRelay = class _McpRelay {
 
 // packages/acp-adapter/src/node-shim.ts
 import { mkdirSync as mkdirSync3, readlinkSync, rmSync as rmSync2, symlinkSync } from "node:fs";
-import { delimiter, join as join4 } from "node:path";
+import { delimiter, join as join5 } from "node:path";
 function nodeShimDir(stateDir, execPath = process.execPath) {
-  const dir = join4(stateDir, "node-bin");
+  const dir = join5(stateDir, "node-bin");
   mkdirSync3(dir, { recursive: true, mode: 448 });
-  const link = join4(dir, "node");
+  const link = join5(dir, "node");
   let current;
   try {
     current = readlinkSync(link);
@@ -24794,7 +24977,7 @@ function piPath(stateDir, inherited = process.env.PATH) {
 import { execFileSync } from "node:child_process";
 import { createHash as createHash2, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { resolve as resolve3 } from "node:path";
+import { resolve as resolve4 } from "node:path";
 function promptCacheKey(agentDir, cwd, targetWorkspace) {
   const workspace = targetWorkspace ?? localWorkspace(cwd);
   return "mpi-" + createHash2("sha256").update(agentDir + "\0" + workspace).digest("hex").slice(0, 32);
@@ -24807,7 +24990,7 @@ function localWorkspace(cwd) {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"]
     }).trim();
-    return realpathSync(resolve3(cwd, common));
+    return realpathSync(resolve4(cwd, common));
   } catch {
   }
   return workspace;
@@ -24949,8 +25132,8 @@ function parseRecallBlock(text) {
 
 // packages/acp-adapter/src/settings.ts
 import { closeSync as closeSync2, constants as constants3, fstatSync as fstatSync2, openSync as openSync2, readFileSync as readFileSync2 } from "node:fs";
-import { homedir } from "node:os";
-import { dirname as dirname2, isAbsolute as isAbsolute3, join as join5 } from "node:path";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname2, isAbsolute as isAbsolute3, join as join6 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/acp-adapter/src/execution-descriptor.ts
@@ -25001,6 +25184,12 @@ async function readExecutionDescriptor(path) {
 var CALL_CONTEXT_ENV = ["MATRIX_CALL_CONTEXT", "COWBOY_CALL_CONTEXT"];
 var SESSION_EXTENSIONS_ENV = ["MATRIX_SESSION_EXTENSIONS", "COWBOY_SESSION_EXTENSIONS"];
 var SECRET_ENV = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_OAUTH_TOKEN",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_IDENTITY_TOKEN_FILE",
+  "ANTHROPIC_FEDERATION_RULE_ID",
   "OPENAI_API_KEY",
   "MATRIX_PI_OPENAI_API_KEY",
   ...CALL_CONTEXT_ENV,
@@ -25073,32 +25262,48 @@ function locateExtension() {
 function list(value, separator) {
   return (value ?? "").split(separator).map((entry2) => entry2.trim()).filter((entry2) => entry2 !== "");
 }
+function checkAnthropicProviders(providers, ...endpoints) {
+  if (!providers.includes("anthropic")) return;
+  if (providers.includes("google-ai-ultra")) {
+    throw new Error("matrix-pi: anthropic and google-ai-ultra require separate agent directories");
+  }
+  for (const endpoint of endpoints) {
+    if (!endpoint) continue;
+    const url2 = URL.parse(endpoint);
+    if (!url2 || !["https:", "http:"].includes(url2.protocol) || /(^|\.)anthropic\.com$/i.test(url2.hostname.replace(/\.+$/, ""))) {
+      throw new Error("matrix-pi: alternate provider endpoint refused with anthropic");
+    }
+  }
+}
 function settingsFromEnv(env = process.env, args = []) {
   const piPackage = fileURLToPath3(import.meta.resolve("@earendil-works/pi-coding-agent"));
   const extension2 = env.MATRIX_PI_EXTENSION ?? locateExtension();
-  const stateHome = env.XDG_STATE_HOME ?? join5(homedir(), ".local", "state");
+  const stateHome = env.XDG_STATE_HOME ?? join6(homedir2(), ".local", "state");
   const providers = list(env.MATRIX_PI_PROVIDERS, ",");
   const protectedRoots = list(env.MATRIX_PI_PROTECTED_ROOTS, ":");
   if (protectedRoots.some((root) => !root.startsWith("/"))) {
     throw new Error("MATRIX_PI_PROTECTED_ROOTS entries must be absolute paths");
   }
-  const stateDir = env.MATRIX_PI_STATE_DIR ?? join5(stateHome, "matrix-pi");
+  const stateDir = env.MATRIX_PI_STATE_DIR ?? join6(stateHome, "matrix-pi");
   const deepseekBaseUrl = env.MATRIX_PI_DEEPSEEK_BASE_URL ?? env.DEEPSEEK_BASE_URL;
+  checkAnthropicProviders(providers, deepseekBaseUrl, env.MATRIX_PI_OPENAI_BASE_URL);
   const openai = openaiAccess(env);
   const needsPrivateDir = deepseekBaseUrl !== void 0 || openai !== void 0;
   return {
-    piCli: join5(dirname2(piPackage), "bundle", "cli.js"),
+    piCli: join6(dirname2(piPackage), "bundle", "cli.js"),
     extension: extension2,
-    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join5(stateDir, "agent") : (
+    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join6(stateDir, "agent") : (
       // Pi's own sign-in (Google AI Ultra) lives in Pi's default agent dir under the account
       // HOME that Matrix projects; name it so it becomes a protected root.
-      (providers.length === 0 ? ["google-ai-ultra"] : providers).includes("google-ai-ultra") ? join5(env.HOME ?? homedir(), ".pi", "agent") : void 0
+      (providers.length === 0 ? ["google-ai-ultra"] : providers).includes("google-ai-ultra") ? join6(env.HOME ?? homedir2(), ".pi", "agent") : void 0
     )),
     stateDir,
+    requireExecution: env.MATRIX_PI_REQUIRE_EXECUTION === "1",
+    anthropic: providers.includes("anthropic") ? anthropicAccess(env, stateDir) : void 0,
     deepseekBaseUrl,
     openai,
     allowedProviders: providers.length > 0 ? providers : ["google-ai-ultra", "deepseek"],
-    model: env.MATRIX_PI_MODEL ?? "google-ai-ultra/gemini-4-neon",
+    model: env.MATRIX_PI_MODEL ?? (providers[0] === "anthropic" ? "anthropic/claude-opus-5-5" : "google-ai-ultra/gemini-4-neon"),
     protectedRoots,
     mcp: mcpSettingsFromEnv(env, args),
     executionDescriptor: env.COWBOY_EXECUTION_DESCRIPTOR ?? env.MATRIX_EXECUTION_DESCRIPTOR,
@@ -25109,7 +25314,7 @@ function settingsFromEnv(env = process.env, args = []) {
 // packages/acp-adapter/src/side-channel.ts
 import { rmSync as rmSync3 } from "node:fs";
 import { basename, dirname as dirname3 } from "node:path";
-import { createServer } from "node:net";
+import { createServer as createServer2 } from "node:net";
 var SideChannelServer = class _SideChannelServer {
   #server;
   #path;
@@ -25120,6 +25325,9 @@ var SideChannelServer = class _SideChannelServer {
   #listeners = /* @__PURE__ */ new Set();
   #failureListeners = /* @__PURE__ */ new Set();
   #frames = [];
+  // A report can contain the whole project guidance. Keep only the current one, even
+  // across long tool loops that would evict it from the normal bounded backlog.
+  #prompt;
   #socket;
   #failure;
   constructor(server, path, session, manifest) {
@@ -25133,18 +25341,18 @@ var SideChannelServer = class _SideChannelServer {
   }
   static async listen(path, session, manifest, target) {
     rmSync3(path, { force: true });
-    const server = createServer();
+    const server = createServer2();
     const channel = new _SideChannelServer(server, path, session, {
       kind: "tool_manifest",
       tools: manifest,
       ...target === void 0 ? {} : { target }
     });
     try {
-      await new Promise((resolve5, reject) => {
+      await new Promise((resolve6, reject) => {
         server.once("error", reject);
         server.listen(path, () => {
           server.off("error", reject);
-          resolve5();
+          resolve6();
         });
       });
     } catch (error2) {
@@ -25167,10 +25375,11 @@ var SideChannelServer = class _SideChannelServer {
   }
   /** Resolves with the first frame (past or future) matching `predicate`. */
   waitFor(predicate, timeoutMs, what) {
+    if (this.#prompt && predicate(this.#prompt)) return Promise.resolve(this.#prompt);
     const seen = this.#frames.find(predicate);
     if (seen !== void 0) return Promise.resolve(seen);
     if (this.#failure !== void 0) return Promise.reject(this.#failure);
-    return new Promise((resolve5, reject) => {
+    return new Promise((resolve6, reject) => {
       const onFailure = (error2) => {
         cleanup();
         reject(error2);
@@ -25178,7 +25387,7 @@ var SideChannelServer = class _SideChannelServer {
       const onFrame = (frame) => {
         if (!predicate(frame)) return;
         cleanup();
-        resolve5(frame);
+        resolve6(frame);
       };
       const cleanup = () => {
         clearTimeout(timer);
@@ -25232,7 +25441,10 @@ var SideChannelServer = class _SideChannelServer {
     socket.on("data", (chunk) => {
       try {
         for (const frame of this.#decoder.push(chunk)) {
-          if (frame.body.kind !== "tool_invoke" && frame.body.kind !== "exec_request" && frame.body.kind !== "exec_cancel") {
+          if (frame.body.kind === "turn_settled" || frame.body.kind === "hello")
+            this.#prompt = void 0;
+          if (frame.body.kind === "anthropic_prompt") this.#prompt = frame;
+          else if (frame.body.kind !== "tool_invoke" && frame.body.kind !== "exec_request" && frame.body.kind !== "exec_cancel") {
             this.#frames.push(frame);
             if (this.#frames.length > 256) this.#frames.shift();
           }
@@ -25269,7 +25481,7 @@ import { posix as posix5 } from "node:path";
 // packages/acp-adapter/src/target-files.ts
 import { posix as posix4 } from "node:path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL2 } from "node:url";
-var { basename: basename2, dirname: dirname4, join: join6, relative } = posix4;
+var { basename: basename2, dirname: dirname4, join: join7, relative } = posix4;
 function inside(root, path) {
   const rel = relative(root, path);
   return rel === "" || !rel.startsWith("../") && rel !== ".." && !posix4.isAbsolute(rel);
@@ -25296,7 +25508,7 @@ var TargetFiles = class {
       });
       if (metadata !== void 0)
         throw new Error("matrix-pi: cannot resolve target path", { cause: error2 });
-      return join6(await this.canonical(parent, true, signal), basename2(path));
+      return join7(await this.canonical(parent, true, signal), basename2(path));
     }
   }
   metadata(path, followSymlinks = true, signal) {
@@ -25341,9 +25553,9 @@ var WorkspaceFiles = class extends TargetFiles {
     this.#protectedRoots = protectedRoots;
     this.#privateRoots = [
       ...connection2.info.home === void 0 ? [] : [
-        join6(connection2.info.home, ".pi", "agent", "auth.json"),
-        join6(connection2.info.home, ".pi", "agent", "models.json"),
-        join6(connection2.info.home, ".pi", "agent", "sessions")
+        join7(connection2.info.home, ".pi", "agent", "auth.json"),
+        join7(connection2.info.home, ".pi", "agent", "models.json"),
+        join7(connection2.info.home, ".pi", "agent", "sessions")
       ],
       ...callRoot === void 0 ? [] : [callRoot]
     ];
@@ -25436,7 +25648,7 @@ var WorkspaceFiles = class extends TargetFiles {
 };
 
 // packages/acp-adapter/src/target-context.ts
-var { basename: basename3, dirname: dirname5, join: join7, resolve: resolve4 } = posix5;
+var { basename: basename3, dirname: dirname5, join: join8, resolve: resolve5 } = posix5;
 var GUIDANCE_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 var MAX_CONTEXT_FILE = 256 * 1024;
 var MAX_CONTEXT = 1024 * 1024;
@@ -25451,7 +25663,7 @@ function ancestors(path) {
 }
 async function guidanceFile(text, dir) {
   for (const name of GUIDANCE_NAMES) {
-    const path = join7(dir, name);
+    const path = join8(dir, name);
     const content = await text(path);
     if (content !== void 0) return { path, content };
   }
@@ -25478,14 +25690,14 @@ git --no-optional-locks -c core.fsmonitor=false -c core.quotePath=true status --
   if (result.exitCode !== 0 || result.outputLimited) {
     throw new Error("matrix-pi: target environment probe failed");
   }
-  const [osVersion, hostname, callContext, root, common, ...status] = result.stdout.trimEnd().split("\n");
+  const [osVersion, hostname2, callContext, root, common, ...status] = result.stdout.trimEnd().split("\n");
   const workspace = root?.startsWith("/") ? root : cwd;
   return {
     workspace,
     commonDir: common?.startsWith("/") ? common : workspace,
     gitStatus: root?.startsWith("/") ? status.join("\n") : "Not a git repository",
     ...osVersion ? { osVersion } : {},
-    ...hostname ? { hostname } : {},
+    ...hostname2 ? { hostname: hostname2 } : {},
     ...callContext?.startsWith("/") ? { callContext } : {}
   };
 }
@@ -25522,9 +25734,9 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
     }
   };
   const osVersion = info.osVersion ?? git.osVersion;
-  const hostname = info.hostname ?? git.hostname;
+  const hostname2 = info.hostname ?? git.hostname;
   const contextFiles = [];
-  const agent2 = !managed && info.home !== void 0 ? join7(info.home, ".pi", "agent") : void 0;
+  const agent2 = !managed && info.home !== void 0 ? join8(info.home, ".pi", "agent") : void 0;
   const global2 = agent2 === void 0 ? void 0 : await guidanceFile(text, agent2);
   if (global2 !== void 0) contextFiles.push(global2);
   const dirs = ancestors(cwd);
@@ -25535,7 +25747,7 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
   }
   const main = dirname5(git.commonDir);
   const own2 = project.find((file) => dirname5(file.path) === git.workspace);
-  const shadow = own2 && git.commonDir === join7(main, ".git") && main !== git.workspace && inside(main, git.workspace) ? join7(main, basename3(own2.path)) : void 0;
+  const shadow = own2 && git.commonDir === join8(main, ".git") && main !== git.workspace && inside(main, git.workspace) ? join8(main, basename3(own2.path)) : void 0;
   contextFiles.push(...project.toReversed().filter((file) => file.path !== shadow));
   const skillFiles = [];
   const visited = /* @__PURE__ */ new Set();
@@ -25548,15 +25760,15 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
     if (visited.size >= 256)
       throw new Error("matrix-pi: target skill discovery exceeds the directory limit");
     visited.add(canonical);
-    const declared = await text(join7(dir, "SKILL.md"));
+    const declared = await text(join8(dir, "SKILL.md"));
     if (declared !== void 0) {
-      skillFiles.push({ path: join7(dir, "SKILL.md"), content: declared });
+      skillFiles.push({ path: join8(dir, "SKILL.md"), content: declared });
       return;
     }
     for (const entry2 of await files.entries(canonical)) {
       const name = entry2.fileName;
       if (name.startsWith(".") || name === "node_modules") continue;
-      const path = join7(dir, name);
+      const path = join8(dir, name);
       const stat = entry2.isFile || entry2.isDirectory ? entry2 : await files.metadata(path);
       if (stat.isDirectory) await skills(path, style, false);
       else if (stat.isFile && name.endsWith(".md") && (style === "pi" ? root : !root)) {
@@ -25565,20 +25777,20 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
       }
     }
   };
-  const projectConfig = join7(cwd, ".pi");
-  const resource = async (name) => await text(join7(projectConfig, name)) ?? (agent2 === void 0 ? void 0 : text(join7(agent2, name)));
+  const projectConfig = join8(cwd, ".pi");
+  const resource = async (name) => await text(join8(projectConfig, name)) ?? (agent2 === void 0 ? void 0 : text(join8(agent2, name)));
   const customPrompt = await resource("SYSTEM.md");
   const appendSystemPrompt = await resource("APPEND_SYSTEM.md");
   if (!readOnly) {
-    if (agent2 !== void 0) await skills(join7(agent2, "skills"), "pi");
-    await skills(join7(projectConfig, "skills"), "pi");
+    if (agent2 !== void 0) await skills(join8(agent2, "skills"), "pi");
+    await skills(join8(projectConfig, "skills"), "pi");
     for (const dir of dirs) {
-      await skills(join7(dir, ".agents", "skills"), "agents");
+      await skills(join8(dir, ".agents", "skills"), "agents");
       if (dir === git.workspace) break;
     }
-    if (info.home !== void 0) await skills(join7(info.home, ".agents", "skills"), "agents");
+    if (info.home !== void 0) await skills(join8(info.home, ".agents", "skills"), "agents");
   }
-  const configured = readOnly ? [...READ_ONLY_BUILTINS] : defaultTools(await text(join7(projectConfig, "settings.json"))) ?? defaultTools(agent2 === void 0 ? void 0 : await text(join7(agent2, "settings.json"))) ?? DEFAULT_TOOLS;
+  const configured = readOnly ? [...READ_ONLY_BUILTINS] : defaultTools(await text(join8(projectConfig, "settings.json"))) ?? defaultTools(agent2 === void 0 ? void 0 : await text(join8(agent2, "settings.json"))) ?? DEFAULT_TOOLS;
   return {
     context: {
       cwd,
@@ -25587,14 +25799,14 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
       shell: info.shell,
       ...info.home === void 0 ? {} : { home: info.home },
       ...osVersion === void 0 ? {} : { osVersion },
-      ...hostname === void 0 ? {} : { hostname },
+      ...hostname2 === void 0 ? {} : { hostname: hostname2 },
       gitStatus: git.gitStatus,
       contextFiles,
       skillFiles,
       ...customPrompt === void 0 ? {} : { customPrompt },
       ...appendSystemPrompt === void 0 ? {} : { appendSystemPrompt }
     },
-    cacheWorkspace: resolve4(git.commonDir),
+    cacheWorkspace: resolve5(git.commonDir),
     tools: configured,
     ...callRoot === void 0 ? {} : { callRoot },
     ...callContext === void 0 ? {} : { callContext }
@@ -25602,7 +25814,7 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
 }
 
 // packages/acp-adapter/src/split-session.ts
-var { basename: basename4, join: join8 } = posix6;
+var { basename: basename4, join: join9 } = posix6;
 var SplitSession = class _SplitSession {
   connection;
   #descriptor;
@@ -25709,7 +25921,7 @@ var SplitSession = class _SplitSession {
       if (result.outputLimited) {
         result.fullOutputError = "target output exceeded the capture limit";
       } else if (large) {
-        const path2 = join8(root, `.matrix-pi-bash-${randomUUID4()}.log`);
+        const path2 = join9(root, `.matrix-pi-bash-${randomUUID4()}.log`);
         try {
           await files.write(path2, result.output, signal);
           result.fullOutputPath = path2;
@@ -25755,9 +25967,9 @@ var SPLIT_EXCLUSIONS = [...PI_BUILTIN_TOOL_NAMES].filter((name) => !REMOTE_BUILT
 var MAX_SOCKET_PATH = 100;
 function sideChannelPath(base = tmpdir()) {
   for (const root of [base, "/tmp"]) {
-    const candidate = join9(root, "mpi-XXXXXX", "s.sock");
+    const candidate = join10(root, "mpi-XXXXXX", "s.sock");
     if (Buffer.byteLength(candidate) > MAX_SOCKET_PATH) continue;
-    return join9(mkdtempSync(join9(root, "mpi-")), "s.sock");
+    return join10(mkdtempSync(join10(root, "mpi-")), "s.sock");
   }
   throw new Error("matrix-pi: no directory short enough for the side-channel socket");
 }
@@ -25792,6 +26004,8 @@ var PiSession = class _PiSession {
   #relay;
   #catalog;
   #split;
+  #gate;
+  #temporaryDir;
   #turn;
   #nativeSessionId = "";
   #log;
@@ -25814,11 +26028,18 @@ var PiSession = class _PiSession {
   }
   /** Starts Pi for a new session, or for `resumeId` when restoring one. Fails closed. */
   static async start(settings2, requestedCwd, resumeId, mcpServers = []) {
+    checkAnthropicProviders(
+      settings2.allowedProviders,
+      settings2.deepseekBaseUrl,
+      settings2.openai?.baseUrl
+    );
+    if (settings2.allowedProviders.includes("anthropic") && !settings2.anthropic)
+      throw new Error("anthropic_subscription_token_refused");
     const launchId = randomUUID5();
-    const sessionsDir = join9(settings2.stateDir, "sessions");
+    const sessionsDir = join10(settings2.stateDir, "sessions");
     mkdirSync4(sessionsDir, { recursive: true, mode: 448 });
     const descriptor = settings2.executionDescriptor;
-    if (settings2.mcp.split && descriptor === void 0) {
+    if ((settings2.requireExecution || settings2.mcp.split) && descriptor === void 0) {
       throw RequestError4.invalidParams(
         void 0,
         "matrix-pi: split placement requires an execution descriptor"
@@ -25834,6 +26055,8 @@ var PiSession = class _PiSession {
     let relay;
     let channel;
     let session;
+    let temporaryDir;
+    let gate;
     try {
       relay = await McpRelay.open(
         settings2.stateDir,
@@ -25845,6 +26068,28 @@ var PiSession = class _PiSession {
       );
       const socket = sideChannelPath();
       channel = await SideChannelServer.listen(socket, launchId, relay.manifest, split?.context);
+      const credentialDir = settings2.agentDir ?? settings2.env.PI_CODING_AGENT_DIR ?? getAgentDir();
+      const isolated = settings2.anthropic || split && !settings2.allowedProviders.includes("google-ai-ultra");
+      let agentDir = settings2.agentDir;
+      if (isolated) {
+        temporaryDir = mkdtempSync(join10(settings2.stateDir, "pi-"));
+        agentDir = temporaryDir;
+      }
+      if (settings2.anthropic) {
+        gate = await startAnthropicGate(
+          {
+            ...settings2.anthropic,
+            paths: [...settings2.anthropic.paths, ...pathMarkers(credentialDir, temporaryDir)]
+          },
+          () => session && session.#anthropicTurn()
+        );
+      }
+      if (agentDir && (split || gate))
+        prepareAgentDir(agentDir, {
+          deepseekBaseUrl: settings2.deepseekBaseUrl,
+          openai: settings2.openai,
+          anthropic: gate && settings2.anthropic ? { apiKey: settings2.anthropic.apiKey, baseUrl: gate.baseUrl } : void 0
+        });
       const tools = split?.tools ?? (settings2.mcp.readOnly ? READ_ONLY_BUILTINS : void 0);
       const [provider, ...modelParts] = settings2.model.split("/");
       const args = [
@@ -25869,11 +26114,10 @@ var PiSession = class _PiSession {
           "/dev/null",
           ...tools?.length === 0 && relay.manifest.length === 0 ? ["--no-tools"] : []
         ],
-        ...settings2.agentDir === void 0 ? [] : ["--agent-dir", settings2.agentDir],
+        ...agentDir === void 0 ? [] : ["--agent-dir", agentDir],
         ...resumeId === void 0 ? [] : ["--session", resumeId]
       ];
-      const agentDir = settings2.agentDir ?? settings2.env.PI_CODING_AGENT_DIR ?? getAgentDir();
-      const privateRoots = [resolvePath(settings2.stateDir), resolvePath(agentDir)];
+      const privateRoots = [resolvePath(settings2.stateDir), resolvePath(credentialDir)];
       const env = split?.piEnvironment(settings2.env, descriptor ?? "") ?? { ...settings2.env };
       scrubSecrets(env);
       scrubSecrets();
@@ -25892,7 +26136,7 @@ var PiSession = class _PiSession {
             v: 1,
             session: launchId,
             socket,
-            promptCacheKey: promptCacheKey(agentDir, cwd, split?.cacheWorkspace),
+            promptCacheKey: promptCacheKey(credentialDir, cwd, split?.cacheWorkspace),
             allowedProviders: settings2.allowedProviders,
             writeRoots: settings2.mcp.readOnly || split !== void 0 ? [] : [cwd],
             readOnly: settings2.mcp.readOnly,
@@ -25911,6 +26155,8 @@ var PiSession = class _PiSession {
         catalogFor(settings2.allowedProviders),
         split
       );
+      if (gate) session.#gate = gate;
+      if (temporaryDir) session.#temporaryDir = temporaryDir;
       await client.start();
       const hello = await channel.waitFor(
         (f) => f.body.kind === "hello",
@@ -25939,6 +26185,8 @@ var PiSession = class _PiSession {
         await session.close();
       } else {
         try {
+          gate?.close();
+          if (temporaryDir) rmSync4(temporaryDir, { recursive: true, force: true });
           channel?.close();
         } finally {
           try {
@@ -25951,6 +26199,30 @@ var PiSession = class _PiSession {
       throw error2;
     }
     return session;
+  }
+  #anthropicTurn() {
+    const turn = this.#turn;
+    if (!turn || turn.relayAbort.signal.aborted) return;
+    const previous = this.#settledSeq;
+    const current = () => this.#turn === turn && !turn.relayAbort.signal.aborted && this.#settledSeq === previous;
+    return {
+      report: async () => {
+        if (!current() || this.#channel.failure) throw new Error("inactive session");
+        const frame = await this.#channel.waitFor(
+          (f) => f.body.kind === "anthropic_prompt" && f.seq > previous,
+          2e3,
+          "prompt report"
+        );
+        if (frame.body.kind !== "anthropic_prompt" || !current() || this.#channel.failure)
+          throw new Error("invalid prompt report");
+        return frame.body;
+      },
+      fail: (reason) => {
+        if (!current()) return;
+        this.#log?.write("refusal", { reason });
+        this.#failTurn(reason);
+      }
+    };
   }
   /** Pi's native session id, used as the ACP session id so load/resume can find it. */
   get id() {
@@ -26068,7 +26340,7 @@ var PiSession = class _PiSession {
       let next = input;
       for (let attempt = 0; ; attempt++) {
         const previousSettled = this.#settledSeq;
-        const settled = new Promise((resolve5) => turn.settled = resolve5);
+        const settled = new Promise((resolve6) => turn.settled = resolve6);
         turn.lastAssistant = void 0;
         turn.finalText = "";
         await this.#deliverContext(next);
@@ -26170,6 +26442,8 @@ ${contract.instruction}`,
       await this.#client.stop();
     } finally {
       try {
+        this.#gate?.close();
+        if (this.#temporaryDir) rmSync4(this.#temporaryDir, { recursive: true, force: true });
         this.#channel.close();
       } finally {
         try {
@@ -26338,7 +26612,7 @@ function stopReason(aborted2, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.5.0";
+var ADAPTER_VERSION = "0.6.0";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
@@ -26352,7 +26626,7 @@ function parseSteering(raw) {
   };
 }
 function createAgent(settings2, start = PiSession.start) {
-  if (settings2.agentDir !== void 0) {
+  if (settings2.agentDir !== void 0 && !settings2.mcp.split && !settings2.anthropic) {
     prepareAgentDir(settings2.agentDir, {
       deepseekBaseUrl: settings2.deepseekBaseUrl,
       openai: settings2.openai
@@ -26387,6 +26661,9 @@ function createAgent(settings2, start = PiSession.start) {
   };
   const open3 = async (cwd, mcpServers, resumeId) => {
     if (shuttingDown) throw new Error("matrix-pi: adapter is shutting down");
+    if (settings2.requireExecution && !settings2.executionDescriptor) {
+      throw RequestError5.invalidParams(void 0, "matrix-pi: execution descriptor required");
+    }
     if (split && splitOpening) {
       throw RequestError5.invalidParams(void 0, "matrix-pi: another split session is opening");
     }
@@ -26498,22 +26775,31 @@ function loginArguments(piCli, provider) {
   }
   return [piCli, "auth", "login", provider, "--no-browser"];
 }
-function runLogin(piCli, provider) {
+async function loginEnvironment(env) {
+  if (env.MATRIX_PI_REQUIRE_EXECUTION === "1") {
+    const descriptor = env.COWBOY_EXECUTION_DESCRIPTOR ?? env.MATRIX_EXECUTION_DESCRIPTOR;
+    if (!descriptor) throw new Error("matrix-pi: execution descriptor required");
+    await readExecutionDescriptor(descriptor);
+  }
+  const childEnv = { ...env };
+  scrubSecrets(childEnv);
+  childEnv.PATH = [dirname6(process.execPath), env.PATH ?? ""].filter(Boolean).join(delimiter2);
+  return childEnv;
+}
+async function runLogin(piCli, provider) {
   const args = loginArguments(piCli, provider);
-  return new Promise((resolve5) => {
+  const env = await loginEnvironment(process.env);
+  return new Promise((resolve6) => {
     const child = spawn2(process.execPath, args, {
       stdio: "inherit",
-      env: {
-        ...process.env,
-        PATH: [dirname6(process.execPath), process.env.PATH ?? ""].filter(Boolean).join(delimiter2)
-      }
+      env
     });
     child.once("error", (error2) => {
       process.stderr.write(`matrix-pi: could not start Pi sign-in: ${error2.message}
 `);
-      resolve5(1);
+      resolve6(1);
     });
-    child.once("exit", (code, signal) => resolve5(code ?? (signal === null ? 1 : 128)));
+    child.once("exit", (code, signal) => resolve6(code ?? (signal === null ? 1 : 128)));
   });
 }
 
@@ -26535,7 +26821,7 @@ var { app, shutdown } = createAgent(settings);
 var connection = app.connect(
   ndJsonStream(
     Writable.toWeb(process.stdout),
-    Readable.toWeb(process.stdin)
+    Readable2.toWeb(process.stdin)
   )
 );
 try {
