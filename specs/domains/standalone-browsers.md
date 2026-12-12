@@ -53,7 +53,7 @@ until it settles.
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_standalone_browser_opens_on_its_machine_and_navigates_its_start_page_once
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::creation_needs_the_gate_and_a_machine_with_a_browser_slot
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::start_pages_satisfy_both_the_machine_and_the_launcher
-- Verified-by: manual:S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
+- Verified-by: manual:2026-12-12 OVH acceptance (owner-approved): created, opened with the start page once, hibernated, reopened from snapshot, reclaimed by a second standalone browser at max_instances 1, cleared and deleted with the derived revoke receipt; the designated test account was disabled, so the account-browser coexistence checks were not run. S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
 
 ### req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms
 
@@ -100,4 +100,4 @@ shows no Browser tab and no browser rows in v1.
 
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::start_pages_are_https_pages_the_machine_and_the_launcher_accept
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
-- Verified-by: manual:rendered Create dialog Browser tab (3) and workspace tab checked in the Desktop app during acceptance
+- Verified-by: manual:the rendered Desktop flow (Create tab 3, Sessions row, workspace tab viewer) awaits an owner check; the 2026-12-12 OVH acceptance drove the same routes through a human device credential
