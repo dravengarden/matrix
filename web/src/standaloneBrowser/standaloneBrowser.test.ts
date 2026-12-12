@@ -7,7 +7,7 @@ import { normalizeStartUrl } from "./api";
 import { browserHashId, browserIdOf, browserKey } from "./route";
 import { sidebarBrowsers } from "./sidebar";
 
-test("start pages are https pages the Machine and the launcher both accept", () => {
+test("start_pages_are_https_pages_the_machine_and_the_launcher_accept", () => {
   assertEquals(normalizeStartUrl("example.com"), "https://example.com");
   assertEquals(normalizeStartUrl(" https://example.com/a?b=1 "), "https://example.com/a?b=1");
   assertEquals(normalizeStartUrl("http://example.com"), null);
@@ -17,7 +17,7 @@ test("start pages are https pages the Machine and the launcher both accept", () 
   assertEquals(normalizeStartUrl(""), null);
 });
 
-test("browser workspace keys and routes name only brw- ids", () => {
+test("browser_workspace_keys_and_routes_name_only_brw_ids", () => {
   assertEquals(browserIdOf(browserKey("brw-abc123")), "brw-abc123");
   assertEquals(browserIdOf("browser:sess-1"), null);
   assertEquals(browserIdOf("pinned_doc:x"), null);
@@ -25,7 +25,7 @@ test("browser workspace keys and routes name only brw- ids", () => {
   assertEquals(browserHashId("#browser/../x"), null);
 });
 
-test("a standalone state names its instance by browser id for the viewer", () => {
+test("a_standalone_state_names_its_instance_by_browser_id", () => {
   const state = {
     instance: { browser_id: "brw-abc123", instance_id: "b-1", incarnation: 2 },
     state: "detached",
@@ -35,7 +35,7 @@ test("a standalone state names its instance by browser id for the viewer", () =>
   assertEquals((state.instance as { account_id?: string }).account_id, "brw-abc123");
 });
 
-test("browser rows join the Sessions tree in their folder", () => {
+test("browser_rows_join_the_sessions_tree_in_their_folder", () => {
   const browsers = sidebarBrowsers({
     status: "ready",
     list: {

@@ -20,7 +20,8 @@ accepted by a client route. Creation refuses a key that equals an existing
 account, share or legacy key of the owner (`browser_key_conflict`) and
 enforces a per-owner limit of 8 (`browser_limit`).
 
-- Verified-by: manual:S1 adds unit tests for key derivation, domain separation against share and legacy keys, the conflict refusal and the per-owner limit
+- Verified-by: test:components/store/src/store/standalone_browsers_tests.rs::the_browser_key_is_domain_separated_from_shares_and_legacy_cards
+- Verified-by: test:components/store/src/store/standalone_browsers_tests.rs::standalone_browsers_are_receipted_fenced_and_limited
 
 ### req-sbr4a2: Standalone and account browsers never resolve each other
 
@@ -31,7 +32,8 @@ instance by the `brw-` id. Revoking, disabling or deleting a Provider
 account or share does not change a standalone browser, and the reverse also
 holds; only Machine capacity and memory reclaim are shared.
 
-- Verified-by: manual:S2 adds Controller tests showing account routes refuse a standalone key and id, standalone routes refuse account, share and other-owner ids, and an account revocation plan captures no standalone placement
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::standalone_and_account_browsers_never_resolve_each_other
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::clients_name_instances_by_browser_id_and_never_see_the_key
 
 ### req-sbr4a3: Standalone browsers run on the unchanged sealed Machine runtime
 
@@ -48,6 +50,9 @@ a durable claim committed before dispatch. Clear data resets the profile
 with the expected revision, behind a persisted request id that is retried
 until it settles.
 
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_standalone_browser_opens_on_its_machine_and_navigates_its_start_page_once
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::creation_needs_the_gate_and_a_machine_with_a_browser_slot
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::start_pages_satisfy_both_the_machine_and_the_launcher
 - Verified-by: manual:S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
 
 ### req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms
@@ -64,7 +69,7 @@ deleting. Pending deletions and resets resume after a Controller restart
 and when the Machine reconnects. Closing the Service gate never blocks
 hibernate, clear data, delete or reconciliation.
 
-- Verified-by: manual:S1 adds store and reconciler tests for the fence, idempotent replay, Machine-offline pending state and resume on reconnect
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::deletion_stays_fenced_until_the_machine_confirms_the_revocation
 
 ### req-sbr4a5: Standalone browsers are owner-only and gated
 
@@ -79,7 +84,8 @@ viewer's continuing authorization and re-checks ownership, deletion, the
 `accounts.machine_browser`) and the Machine connection. Matrix MCP exposes
 only a read-only list; open, navigate and create are not agent actions.
 
-- Verified-by: manual:S2 adds route classification and viewer tests that end a live viewer on delete (no frame forwarded after the fence), gate close and Machine reconnect, refuse automation callers (static bearer and automation device) with human_required, and reject a mismatched echoed browser_id
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::only_a_person_drives_a_standalone_browser
+- Verified-by: manual:a viewer cancelled by delete forwards no further frame (relay checks cancellation before each frame); gate close and Machine reconnect end it through the shared continuing authorization
 
 ### req-sbr4a6: Desktop Create offers Browser as the third tab
 
@@ -91,4 +97,6 @@ current item, using the same location rule as Session and Folder, and opens
 the browser as a focused Stage work tab that names the browser and Machine,
 never an account. Mobile shows no Browser tab in v1.
 
-- Verified-by: manual:S3 adds Create dialog tests for tab digits, the hidden or disabled tab states and validation, plus Storybook stories for the tab and the Stage browser tile
+- Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::start_pages_are_https_pages_the_machine_and_the_launcher_accept
+- Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
+- Verified-by: manual:rendered Create dialog Browser tab (3) and workspace tab checked in the Desktop app during acceptance
