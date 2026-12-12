@@ -26,7 +26,8 @@ API).
 ## Decisions
 
 Design review round 1: Neon High `call-hnkrg068` (2 critical, 3 high) and
-round 2 `call-am4xkte6` (1 critical, 2 high), folded in below.
+round 2 `call-am4xkte6` (1 critical, 2 high) and round 3 `call-68gfyhzt`
+(2 high, 1 resolved), folded in below.
 
 ### Matrix control plane
 
@@ -57,12 +58,15 @@ round 2 `call-am4xkte6` (1 critical, 2 high), folded in below.
    wire constant `MACHINE_PINNED_CUSTODY_PROVIDERS = ["matrix-pi-anthropic"]`
    (Antigravity and Claude Code are not in it, so their custody is unchanged)
    and a Device setting `auth.pinned_custody_allowed` (list of Provider ids,
-   default empty, restart class) decide whether a Machine may hold that
+   default empty, reload class `Live`, with a Machine watcher on live config
+   changes) decide whether a Machine may hold that
    Provider's portable credentials. A Machine refuses `apply_scoped_auth` for
    such a Provider (installed or not installed, before writing any pending
    roll, replica or current pointer) unless its Device setting lists it; a
-   `Wipe` action is always accepted. On start, and whenever the Device setting
-   changes, it wipes any replica of such a Provider it is not allowed to hold,
+   `Wipe` action is always accepted. On start, and from the live-change watcher
+   whenever the Device setting changes, it wipes (under the store's lifecycle
+   and auth locks, across default and named account scopes) any replica and
+   projection of such a Provider it is not allowed to hold,
    so narrowing custody is: remove the Provider from that Machine's Device
    setting. OVH
    sets `auth.pinned_custody_allowed = ["matrix-pi-anthropic"]`; Hawk and
@@ -111,8 +115,13 @@ round 2 `call-am4xkte6` (1 critical, 2 high), folded in below.
      paths, and the runtime's IP addresses, read at start). The removed blocks
      are the ones Matrix Pi fills only from the execution Machine
      (`<project_instructions>` and `<skills>`, i.e. its AGENTS.md, CLAUDE.md,
-     SKILL.md and `.pi` prompt files); the forwarder identifies them by the
-     exact strings the adapter loaded from the target, not by tag text alone.
+     SKILL.md and `.pi` prompt files). The extension, which hands the system
+     prompt to Pi, reports to the adapter over the side channel the exact
+     system prompt and the exact rendered target-derived substrings it
+     contains (as rendered, e.g. the `<skills>` XML), and persists that list
+     with the frozen prompt so a resumed session reports the same list. The
+     forwarder refuses a request whose `system` differs from the reported
+     prompt, then removes exactly the reported substrings before scanning.
      Message content (user text, tool results, project files) is not scanned,
      so target repository documents never block;
    - forwards only to `api.anthropic.com`, never another host.
@@ -160,11 +169,11 @@ placement, readiness, login, credential delivery, usage and resets require
 
 In `specs/domains/accounts/provider-accounts-and-isolation.md`: the Service
 seals and delivers a portable credential of a pinned vendor Provider only
-where `allows_vendor_request` holds, on every delivery branch, and wipes it
-from Machines that stop being pinned; a Machine holds credentials of a
-`MACHINE_PINNED_CUSTODY_PROVIDERS` Provider only when its Device setting
-`auth.pinned_custody_allowed` names it, refusing apply before any write and
-wiping disallowed replicas on start; subscription OAuth tokens are refused for
+where `allows_vendor_request` holds, on every delivery branch; a Machine
+holds credentials of a `MACHINE_PINNED_CUSTODY_PROVIDERS` Provider only when
+its live Device setting `auth.pinned_custody_allowed` names it, refusing apply
+before any write, always accepting `Wipe`, and wiping disallowed replicas on
+start and on every change of that setting; subscription OAuth tokens are refused for
 `anthropic-api-key-v1`.
 
 - Verified-by: manual:planned — test:components/server-accounts/src/server/helpers.rs::pinned_provider_envelope_only_for_pinned_machines
