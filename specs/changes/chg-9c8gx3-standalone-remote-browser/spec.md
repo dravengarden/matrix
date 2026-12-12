@@ -300,7 +300,7 @@ created ──open──▶ (Machine lifecycle: starting → detached ⇄ attach
     only Chromium's built-in local-network protections stand in the way.
   v1 accepts this and documents it. It requires the gate below to be
   enabled explicitly and the Create form to show a one-line notice. Closing
-  it is listed under Open questions (a Plugin policy release that blocks
+  it is a follow-up (owner decision 3; a Plugin policy release that blocks
   loopback and private literal hosts, or a Machine/host change that adds a
   network namespace with egress-only routing).
 
@@ -467,7 +467,7 @@ hidden.
   dialogs (the Plugin policy is unchanged) or agent-driven navigation.
 - Merging with account browsers or browser shares, or letting a standalone
   browser stand in for a sign-in browser.
-- A network namespace or loopback blocking (Open question 3).
+- A network namespace or loopback blocking (follow-up per owner decision 3).
 - Per-Machine opt-in, quotas beyond `browser_limit`, or a sync dataset.
 
 ### Phases (implementation slices)
@@ -487,11 +487,10 @@ hidden.
    keyboard capture/release, the FOCUS.md Create section update, Storybook
    stories for the tab and the tile.
 4. **S4 Acceptance and enablement** (operations): enable the gate on the
-   Controller and run the acceptance below on OVH. Simultaneous standalone
-   and account browsers need `browser.max_instances >= 2` on OVH (Open
-   question 4). An attached browser is never reclaimed, so at 1 slot the
-   acceptance instead runs the isolation checks sequentially and adds two
-   capacity tests: an open refused with `capacity` while the other identity
+   Controller and run the acceptance below on OVH. OVH keeps
+   `browser.max_instances = 1` (owner decision 4), and an attached browser
+   is never reclaimed. The acceptance therefore runs the isolation checks
+   sequentially and adds two capacity tests: an open refused with `capacity` while the other identity
    is attached, and an open that reclaims the other identity once it is
    detached. Mobile sheet wiring
    follows here or slips per the UI note.
@@ -561,7 +560,7 @@ a durable claim committed before dispatch. Clear data resets the profile
 with the expected revision, behind a persisted request id that is retried
 until it settles.
 
-- Verified-by: manual:S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and either simultaneous operation at max_instances >= 2 or the sequential checks plus the capacity refusal and reclaim tests at 1
+- Verified-by: manual:S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
 
 ### ADDED req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms
 
@@ -613,24 +612,22 @@ never an account. Mobile shows no Browser tab in v1.
 - Verified-by: manual:the release receipts show S1+S2 shipped as a Controller release and S3 as a Web release, with no Machine, Plugin or host-policy release
 - Verified-by: manual:the S4 OVH acceptance is recorded with receipts; it uses only the designated test account browser for the coexistence checks and never opens, reads or resets the protected accounts' homes (docs/machine-browser.md test-time prohibitions)
 
-## Open questions (owner decision)
+## Owner decisions
 
-1. **Profile persistence.** Persistent per browser with Clear data
-   (recommended), or ephemeral by default? Ephemeral loses every sign-in at
-   each 120 s detach or 30 min cap.
-2. **Where it shows.** A Sessions-tree row plus Stage tab (recommended), or
-   a Stage tab only, which is simpler but leaves no durable list on reload.
-3. **Network posture.** Accept the account-browser posture for v1 behind the
-   default-off gate with a notice (recommended), or block v1 on a Plugin
-   policy release that adds loopback and private-network literal hosts to
-   `URLBlocklist`. A Plugin release is a separate lane, not Machine
-   maintenance, but it is not a complete boundary because DNS names can
-   still resolve to private addresses. A real boundary (network namespace
-   with egress-only routing) needs Machine and host work and is a follow-up.
-4. **Capacity on OVH.** Keep `browser.max_instances = 1` (opening a
-   standalone browser can reclaim an idle account browser, and the reverse
-   holds too) or raise it to 2 (recommended if OVH memory allows; Device
-   setting, live reload, no maintenance).
+The owner answered the open questions on 2026-12-12 in the main Matrix
+session's question dialog, after reading a summary of this spec:
+
+1. **Profile persistence:** persistent per browser, with Clear data
+   ("保留（推荐）"). Ephemeral profiles stay a non-goal.
+2. **Where it shows:** a Sessions-tree row plus a Stage work tab
+   ("侧栏一行 + 工作区标签（推荐）").
+3. **Network posture:** ship with the account-browser network posture
+   behind the default-off `browsers.standalone` gate and the one-line
+   notice ("照现状上线（推荐）"). Loopback and private-network blocking is a
+   follow-up.
+4. **OVH capacity:** not approved (question skipped). OVH keeps
+   `browser.max_instances = 1`, this change does not touch the Device
+   setting, and the S4 acceptance uses the 1-slot plan.
 
 ## Design review record
 
