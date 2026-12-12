@@ -384,6 +384,9 @@ pub const NATIVE_ONLY_PROVIDERS: &[&str] = &["claude-code"];
 /// Additional Providers that refuse a default account without Service admission controls.
 pub const NO_DEFAULT_ACCOUNT_PROVIDERS: &[&str] = &["matrix-pi-anthropic"];
 
+/// Terminal reason for a session whose Provider home was destroyed by Device policy.
+pub const PROVIDER_CUSTODY_REMOVED: &str = "provider_custody_removed";
+
 /// Machine-side custody requires an explicit Device opt-in for these Providers.
 pub const MACHINE_PINNED_CUSTODY_PROVIDERS: &[&str] = &["matrix-pi-anthropic"];
 

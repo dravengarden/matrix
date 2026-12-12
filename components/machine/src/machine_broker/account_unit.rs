@@ -42,11 +42,61 @@ impl Broker {
             .watch_custody(move |provider, account| {
                 let view = view.clone();
                 async move {
-                    view.stop_account_sessions(provider, &account).await?;
-                    view.account_workers_quiesced(provider, &account).await
+                    let broker = view
+                        .0
+                        .lock()
+                        .as_ref()
+                        .and_then(std::sync::Weak::upgrade)
+                        .context("custody removal requires a resident broker")?;
+                    broker.end_custody_sessions(provider, &account).await
                 }
             })
             .await
+    }
+
+    async fn end_custody_sessions(
+        &self,
+        provider: &'static str,
+        account: &crate::provider_account::ProviderAccountId,
+    ) -> Result<()> {
+        let mut affected = HashSet::new();
+        for launch in self.sessions.lock().values() {
+            if launch.provider == provider && launch.provider_account_id == *account {
+                affected.insert(launch.agent_key());
+            }
+        }
+        for peer in self.workers.lock().values() {
+            if let Some(launch) = &peer.snapshot.launch
+                && launch.provider == provider
+                && launch.provider_account_id == *account
+            {
+                affected.insert(launch.agent_key());
+            }
+        }
+        self.stop_account_sessions(provider, account).await?;
+        self.account_workers_quiesced(provider, account).await?;
+        let store = Arc::clone(&self.args.provider_store);
+        let resident = affected.clone();
+        let id = account.clone();
+        tokio::task::spawn_blocking(move || store.retire_custody_sessions(provider, &id, resident))
+            .await??;
+        for key in affected {
+            let sid = key.session_id();
+            let gate = self.session_lifecycle_gate(sid);
+            let _guard = gate.lock().await;
+            if self.args.provider_store.current_agent_key(sid)? != key
+                || !self.current_agent_account_matches(sid, provider, account)?
+            {
+                continue;
+            }
+            self.awaiting_reconnect.lock().remove(sid);
+            self.terminal_exits.lock().insert(
+                sid.to_owned(),
+                crate::provider_account::PROVIDER_CUSTODY_REMOVED.into(),
+            );
+            self.publish_session_state(sid, WorkerState::Exited);
+        }
+        Ok(())
     }
 
     pub(super) fn send_prompt_refusal(
@@ -1391,7 +1441,9 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
                 "provider_auth_generation":1, "cwd":"/tmp","generation":"gen-1"
             }))
             .unwrap();
-            broker.sessions.lock().insert(sid.into(), launch);
+            broker.sessions.lock().insert(sid.into(), launch.clone());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            broker.install_controller(tx);
             let mut worker = Command::new("sleep")
                 .arg("60")
                 .env("ANTHROPIC_API_KEY", "fixture")
@@ -1422,6 +1474,13 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
             })
             .await
             .unwrap();
+            assert!(matches!(rx.try_recv().unwrap(), Frame::Snapshot {worker}
+                if worker.state == WorkerState::Exited && worker.exit_detail.as_deref() == Some("provider_custody_removed")));
+            broker.ensure_session(launch).await;
+            assert!(
+                matches!(rx.try_recv().unwrap(), Frame::CommandAck {accepted:false, reason:Some(reason), ..}
+                if reason == "provider_custody_removed")
+            );
         }
 
         async fn native_quiesced(broker: &Broker, account: &ProviderAccountId, sid: &str) -> bool {

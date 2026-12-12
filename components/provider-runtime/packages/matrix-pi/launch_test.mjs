@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { fork } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
@@ -9,7 +13,7 @@ const manifest = JSON.parse(
 
 // Exercise the pinned bundle offline. Substitute its two external SDKs and
 // expose the adapter entry points in place of connecting stdin to ACP.
-test("Anthropic manifest starts matrix-pi and switches all presets", async () => {
+async function loadAdapter() {
   const entry = new URL("./launch.mjs", import.meta.url).href;
   const hooks = registerHooks({
     resolve(id, context, next) {
@@ -25,7 +29,17 @@ test("Anthropic manifest starts matrix-pi and switches all presets", async () =>
           format: "module",
           source: `
           export const ndJsonStream = null, PROTOCOL_VERSION = 1, RequestError = Error,
-            getAgentDir = null, RpcClient = null, truncateTail = null;
+            getAgentDir = () => process.env.HOME, truncateTail = null;
+          export class RpcClient {
+            constructor({args}) {
+              // Pi would receive the key file here. Wait for SIGKILL without
+              // running any cleanup or contacting an external service.
+              process.send(args[args.indexOf("--agent-dir") + 1]);
+              setInterval(() => {}, 1000);
+            }
+            onEvent() {}
+            start() { return new Promise(() => {}); }
+          }
           export const agent = () => ({
             onRequest(id, handler) { this[id] = handler; return this; },
             onNotification() { return this; },
@@ -41,12 +55,33 @@ test("Anthropic manifest starts matrix-pi and switches all presets", async () =>
       return {
         ...result,
         source:
-          source.slice(0, at) + "export { settingsFromEnv, catalogFor, PiSession, createAgent };",
+          source.slice(0, at) +
+          "export { settingsFromEnv, catalogFor, PiSession, createAgent, SplitSession, McpRelay, SideChannelServer };",
       };
     },
   });
-  try {
-    const { settingsFromEnv, catalogFor, PiSession, createAgent } = await import(entry);
+  // settingsFromEnv resolves the Pi SDK when invoked, after module load.
+  process.once("exit", () => hooks.deregister());
+  return import(entry);
+}
+
+if (process.argv[2] === "custody-worker") {
+  const { settingsFromEnv, PiSession, SplitSession, McpRelay, SideChannelServer } =
+    await loadAdapter();
+  const settings = settingsFromEnv(process.env, []);
+  SplitSession.open = async () => ({
+    context: { cwd: process.cwd() },
+    tools: [],
+    connection: { onKeeperLost() {} },
+    piEnvironment: (env) => env,
+    close() {},
+  });
+  McpRelay.open = async () => ({ manifest: [], close() {} });
+  SideChannelServer.listen = async () => ({ subscribe() {}, close() {} });
+  await PiSession.start({ ...settings, executionDescriptor: {} }, process.cwd());
+} else {
+  test("Anthropic manifest starts matrix-pi and switches all presets", async () => {
+    const { settingsFromEnv, catalogFor, PiSession, createAgent } = await loadAdapter();
     const settings = settingsFromEnv(
       {
         ...manifest.runtime.environment,
@@ -98,7 +133,59 @@ test("Anthropic manifest starts matrix-pi and switches all presets", async () =>
         assert.equal(options.find((option) => option.id === id).currentValue, value);
       }
     }
-  } finally {
-    hooks.deregister();
-  }
-});
+  });
+
+  test("Pi writes no key outside the account Provider root even after SIGKILL", async () => {
+    const root = mkdtempSync(join(tmpdir(), "pi-custody-"));
+    const provider = join(root, "account", "providers", manifest.id);
+    const home = join(provider, "runtime", "generations", "2", "home");
+    const shared = join(root, "shared");
+    const key = "sk-ant-api03-crash-fixture";
+    mkdirSync(home, { recursive: true });
+    mkdirSync(shared);
+    const env = { HOME: home, PATH: process.env.PATH };
+    for (const name of [
+      "XDG_STATE_HOME",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CACHE_HOME",
+      "MATRIX_PI_STATE_DIR",
+      "MATRIX_PI_AGENT_DIR",
+      "PI_CODING_AGENT_DIR",
+    ]) {
+      if (
+        !manifest.runtime.remove_environment.includes(name) &&
+        !manifest.runtime.remove_environment_prefixes.some((prefix) => name.startsWith(prefix))
+      ) {
+        env[name] = shared;
+      }
+    }
+    const child = fork(new URL(import.meta.url), ["custody-worker"], {
+      cwd: shared,
+      env: { ...env, ...manifest.runtime.environment, ANTHROPIC_API_KEY: key },
+    });
+    const exited = once(child, "exit");
+    try {
+      const [dir] = await Promise.race([
+        once(child, "message", { signal: AbortSignal.timeout(10000) }),
+        exited.then(() => {
+          throw new Error("adapter exited before starting Pi");
+        }),
+      ]);
+      child.kill("SIGKILL");
+      assert.deepEqual(await exited, [null, "SIGKILL"]);
+      assert.equal(dir.startsWith(join(home, ".local", "state", "matrix-pi", "pi-")), true);
+      const keyedFiles = () =>
+        readdirSync(root, { recursive: true })
+          .map((name) => join(root, name))
+          .filter((path) => statSync(path).isFile() && readFileSync(path).includes(key));
+      assert.deepEqual(keyedFiles(), [join(dir, "models.json")]);
+      rmSync(provider, { recursive: true });
+      assert.deepEqual(keyedFiles(), []);
+    } finally {
+      child.kill("SIGKILL");
+      await exited;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

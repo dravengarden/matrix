@@ -135,6 +135,7 @@ fn worker_generation_failure_allows_fallback(error: &anyhow::Error) -> bool {
         && !detail.contains("acp connection: Resource not found:")
         // Memory is the Device's, not the generation's.
         && !detail.contains(LAUNCH_REFUSED_FOR_MEMORY)
+        && !detail.contains(crate::provider_account::PROVIDER_CUSTODY_REMOVED)
         && !detail.contains("account_busy")
         && !detail.contains("containment_unavailable")
         && !detail.contains("account admission")

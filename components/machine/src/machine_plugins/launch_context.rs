@@ -134,6 +134,9 @@ impl MachinePluginStore {
             generation_digest,
             admission,
         )?;
+        if package.manifest.id == "matrix-pi-anthropic" {
+            self.prepare_pi_state(&home)?;
+        }
         Ok((Some(home), portable_evidence))
     }
 

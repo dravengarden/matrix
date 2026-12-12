@@ -87177,7 +87177,7 @@
           "sources": [
             "components/provider-runtime"
           ],
-          "digest": "sha256:b0e84f788217318f0e9eedfd5a87ce037936dbdd31a8b815c99749e4c28c26c5",
+          "digest": "sha256:c2c25b57aefcc4a90fc7988a6873c3ded8515f767ab9deb8f1c13644a871439f",
           "package": {
             "kind": "npm",
             "name": "@cowboy/provider-runtime",
@@ -87593,7 +87593,7 @@
                 "version": "1.3.105"
               }
             ],
-            "source_digest": "sha256:d91effde2488131c15c58a3e17cde16f652177076f2e0e02fee0c8ab1122555d"
+            "source_digest": "sha256:80cf22aec2d6d4a547ad89ba855e2bda8f0bec4e06b94ad99bbe381e3ce494db"
           },
           "matrix-pi-deepseek": {
             "component_release": "3.245.0",

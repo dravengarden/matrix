@@ -241,12 +241,22 @@ evidence invalidates the matching delivery acknowledgement so the same
 generation can be restored when custody resumes. Other portable Providers
 outside the pinned vendor list replicate independently of runtime placement.
 
+Matrix Pi Anthropic ignores inherited Pi and XDG directory overrides. Pi state,
+including temporary configuration containing the key, stays under the account’s
+Provider home even if the worker is killed. Removing custody destroys these homes
+and ends the affected sessions on that Machine with `provider_custody_removed`.
+Resume reports the same reason even after rotation and restoration of custody.
+The owner continues in a new session.
+
 Matrix Pi Anthropic requires a named account. Its `anthropic-api-key-v1`
 secret input accepts API keys only and rejects subscription OAuth tokens
 with `anthropic_subscription_token_refused`.
 
 - Verified-by: `test:components/server-accounts/src/server/helpers.rs::pinned_provider_envelope_only_for_pinned_machines`
 - Verified-by: `test:components/machine/src/machine_broker/account_unit.rs::custody_removal_fences_launch_and_waits_for_worker_exit`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::anthropic_state_cannot_escape_via_inherited_home_links`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::custody_removal_after_rotation_refuses_resume_but_allows_fresh_session`
+- Verified-by: `test:src/remote_runtime/snapshot.rs::custody_removal_exit_reason_reaches_session_history`
 - Verified-by: `test:components/machine/src/machine_cli/command_provider_auth.rs::custody_denial_precedes_serialized_admission`
 - Verified-by: `test:components/server-runtime/src/server/provider_auth_flow/reconciler.rs::custody_removal_reopens_only_matching_account_delivery`
 - Verified-by: `test:components/machine/src/machine_plugins.rs::pinned_custody_apply_refused_before_write_wipe_accepted_and_wiped_on_start`

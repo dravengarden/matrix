@@ -64,6 +64,51 @@ pub(super) fn admits_event(
         && admit_epoch(shared, session_id, epoch, native)
 }
 
+fn snapshot_exit_detail(worker: &WorkerSnapshot) -> Option<String> {
+    match (worker.state, worker.exit_detail.as_deref()) {
+        (WorkerState::Crashed, _)
+        | (
+            WorkerState::Exited,
+            Some(
+                "hibernated"
+                | crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL
+                | crate::provider_account::PROVIDER_CUSTODY_REMOVED,
+            ),
+        ) => worker.exit_detail.clone(),
+        _ => None,
+    }
+}
+
+// Ordinary exits are hidden in the transcript. Also send the owner an
+// actionable session error on the destructive transition, once per exit.
+fn notify_custody_exit(shared: &Shared, worker: &WorkerSnapshot) {
+    use crate::provider_account::PROVIDER_CUSTODY_REMOVED;
+    if worker.state != WorkerState::Exited
+        || worker.exit_detail.as_deref() != Some(PROVIDER_CUSTODY_REMOVED)
+    {
+        return;
+    }
+    let sid = &worker.session_id;
+    if shared.hub.status(sid) == Some(Status::Exited)
+        && shared
+            .hub
+            .history_page(sid, u64::MAX)
+            .is_some_and(|(events, _, _)| {
+                events.iter().rev().find_map(|event| match &event.event {
+                    crate::core::Event::Lifecycle { status, detail } => {
+                        Some((*status, detail.as_deref()))
+                    }
+                    _ => None,
+                }) == Some((Status::Exited, Some(PROVIDER_CUSTODY_REMOVED)))
+            })
+    {
+        return;
+    }
+    shared.hub.broadcast_error(Some(sid.clone()), format!(
+        "{PROVIDER_CUSTODY_REMOVED}: This Machine removed the Provider’s credentials and session home. Start a new session after custody is restored."
+    ));
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     if !admits_worker(shared, worker) {
@@ -76,6 +121,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     if !shared.hub.accept_runtime_snapshot(worker) {
         return false;
     }
+    notify_custody_exit(shared, worker);
     shared.optimistic_revivals.lock().remove(&worker.session_id);
     let draining_delivery = worker.draining_current_turn_supported();
     shared.hub.set_current_turn_support(
@@ -151,16 +197,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     } else {
         worker_status(worker.state)
     };
-    let detail = recoverable_detail.or_else(|| {
-        (worker.state == WorkerState::Crashed
-            || (worker.state == WorkerState::Exited
-                && matches!(
-                    worker.exit_detail.as_deref(),
-                    Some("hibernated" | crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL)
-                )))
-        .then(|| worker.exit_detail.clone())
-        .flatten()
-    });
+    let detail = recoverable_detail.or_else(|| snapshot_exit_detail(worker));
     // Adopt any worker-owned accepted prompt or active turn BEFORE projecting a
     // dispatchable Running status so a Controller restart never dispatches a
     // follow-up ahead of an accepted prompt waiting on a config fence (R5-H5).
@@ -1527,6 +1564,46 @@ mod crashed_drain_tests {
             uncertain_effect: None,
             crashed_drain_active: false,
         }
+    }
+
+    #[tokio::test]
+    async fn custody_removal_exit_reason_reaches_session_history() {
+        let hub = crate::core::Hub::new();
+        hub.create_local_session(
+            "s-1".into(),
+            "matrix-pi-anthropic".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        let runtime = super::super::RemoteRuntime::for_test(hub.clone(), Vec::new());
+        let mut messages = hub.subscribe();
+        let mut worker = crashed_snapshot("s-1", "broker-s-1");
+        worker.launch = None;
+        worker.state = WorkerState::Exited;
+        worker.exit_detail = Some("provider_custody_removed".into());
+        assert!(apply_snapshot(&runtime.shared, &worker));
+        assert_eq!(hub.status("s-1"), Some(Status::Exited));
+        assert!(apply_snapshot(&runtime.shared, &worker));
+        let mut alerts = 0;
+        while let Ok(frame) = messages.try_recv() {
+            if let crate::core::Outbound::Error {
+                session_id,
+                message,
+            } = frame.outbound()
+            {
+                assert_eq!(session_id.as_deref(), Some("s-1"));
+                assert!(message.starts_with("provider_custody_removed"));
+                assert!(message.contains("Start a new session"));
+                alerts += 1;
+            }
+        }
+        assert_eq!(alerts, 1);
+        let (events, _, _) = hub.history_page("s-1", u64::MAX).unwrap();
+        assert!(events.iter().any(|event| matches!(&event.event,
+            crate::core::Event::Lifecycle {status:Status::Exited, detail:Some(reason)}
+                if reason == "provider_custody_removed")));
     }
 
     #[tokio::test]

@@ -35,7 +35,13 @@ storage keys, and package IDs are not renamed by the branding transition.
 
 The live Device setting `auth.pinned_custody_allowed` defaults to an empty list.
 Only OVH should list `matrix-pi-anthropic`. Removing it wipes that Provider’s
-local replicas and projections for all accounts. The Controller separately
+local replicas, runtime homes and Pi state for all accounts. **This ends the
+Provider’s sessions on that Machine permanently.** The owner sees
+`provider_custody_removed` on exit and on attempts to resume. After the
+operator restores custody and the account synchronizes, start a new session.
+Restoring the same key cannot recover deleted homes.
+
+The Controller separately
 requires `--provider-runtime-machine matrix-pi-anthropic=ovh`. Changing the
 Controller pin alone does not remove previously delivered credentials.
 The Device operator owns custody. Matrix MCP cannot widen it because a

@@ -6373,19 +6373,8 @@ mod tests {
         let signer =
             crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
                 .unwrap();
-        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../../plugins/matrix-pi-anthropic/provider.json"),
-        )
-        .unwrap();
-        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
-        let bundle = PortableCredentialBundle {
-            portable_schema: package.manifest.authentication.portable_schema.clone(),
-            method_id: "api-key".into(),
-            values: BTreeMap::from([(
-                "api_key".into(),
-                base64::engine::general_purpose::STANDARD.encode("sk-ant-api03-example"),
-            )]),
-        };
+        let package = anthropic_package();
+        let bundle = anthropic_test_credential(&package, 2);
         let envelope = seal_auth_for_test(&scoped, &package, &signer, 2, &bundle);
         let root = scoped.auth_provider_root(&envelope.provider_id);
         assert!(
@@ -6408,15 +6397,7 @@ mod tests {
             .unwrap();
         store.apply_auth(&wipe).await.unwrap();
         let deny = || check_text(Scope::Device, "schema = 1", None);
-        let allow = || {
-            check_text(
-                Scope::Device,
-                r#"schema = 1
-[auth]
-pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
-                None,
-            )
-        };
+        let allow = anthropic_custody_config;
         // Seed stale projections in both scopes before startup attaches Device policy.
         let default_root = store.auth_provider_root(&envelope.provider_id);
         fs::create_dir_all(default_root.join("runtime")).unwrap();
@@ -6460,6 +6441,158 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
         reopened.apply_auth(&envelope).await.unwrap();
         let restored = reopened.auth_refresh_observations_async().await.unwrap();
         assert!(restored.removals.is_empty());
+    }
+
+    #[test]
+    fn anthropic_state_cannot_escape_via_inherited_home_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let scoped = store
+            .for_account(&uuid::Uuid::new_v4().to_string().try_into().unwrap())
+            .unwrap();
+        let root = scoped.auth_provider_root("matrix-pi-anthropic");
+        let home = root.join("runtime/generations/1/home");
+        fs::create_dir_all(home.join(".local")).unwrap();
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        std::os::unix::fs::symlink(&shared, home.join(".local/state")).unwrap();
+        assert!(scoped.prepare_pi_state(&home).is_err());
+        assert!(!shared.join("matrix-pi").exists());
+        fs::remove_file(home.join(".local/state")).unwrap();
+        scoped.prepare_pi_state(&home).unwrap();
+        assert!(home.join(".local/state/matrix-pi").is_dir());
+    }
+
+    fn anthropic_package() -> ProviderPackage {
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../plugins/matrix-pi-anthropic/provider.json"),
+        )
+        .unwrap();
+        cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
+    }
+
+    fn anthropic_custody_config() -> crate::config::Report {
+        crate::config::check_text(
+            crate::config::Scope::Device,
+            r#"schema = 1
+[auth]
+pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
+            None,
+        )
+    }
+
+    fn anthropic_test_credential(
+        package: &ProviderPackage,
+        generation: u64,
+    ) -> PortableCredentialBundle {
+        PortableCredentialBundle {
+            portable_schema: package.manifest.authentication.portable_schema.clone(),
+            method_id: "api-key".into(),
+            values: BTreeMap::from([(
+                "api_key".into(),
+                base64::engine::general_purpose::STANDARD
+                    .encode(format!("sk-ant-api03-fixture-{generation}")),
+            )]),
+        }
+    }
+
+    #[tokio::test]
+    async fn custody_removal_after_rotation_refuses_resume_but_allows_fresh_session() {
+        use crate::config::{Handle, Scope, check_text};
+        use crate::runtime_wire::StartSession;
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap(),
+        );
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let provider = "matrix-pi-anthropic";
+        let allow = anthropic_custody_config();
+        let config = Handle::new(allow.config.clone().unwrap());
+        store.use_device_config(config.clone()).unwrap();
+        let weak = std::sync::Arc::downgrade(&store);
+        store
+            .watch_custody(move |id, account| {
+                let store = weak.upgrade().unwrap();
+                async move {
+                    store.retire_custody_sessions(id, &account, std::collections::HashSet::new())
+                }
+            })
+            .await
+            .unwrap();
+        let package = anthropic_package();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                .unwrap();
+        let seal = |n| {
+            seal_auth_for_test(
+                &scoped,
+                &package,
+                &signer,
+                n,
+                &anthropic_test_credential(&package, n),
+            )
+        };
+        let digest = format!("sha256:{}", "1".repeat(64));
+        let session = |sid: &str, generation: u64| -> StartSession {
+            serde_json::from_value(serde_json::json!({
+                "session_id": sid, "provider":provider, "provider_account_id":account,
+                "provider_version":"fixture","provider_generation_digest":digest,
+                "provider_auth_generation":generation, "cwd":"/tmp","generation":"gen-1"
+            }))
+            .unwrap()
+        };
+        store.apply_auth(&seal(1)).await.unwrap();
+        let home = scoped
+            .prepare_launch_auth_home(provider, &package, 1, &digest)
+            .unwrap();
+        assert!(home.starts_with(scoped.auth_provider_root(provider)));
+        let old = session("sess-retained", 1);
+        let launch = store.begin_bound_account_worker(&old).unwrap();
+        store
+            .record_account_worker_exit(&old.agent_key(), &account, launch)
+            .unwrap();
+        let rotated = seal(2);
+        store.apply_auth(&rotated).await.unwrap();
+        scoped
+            .prepare_launch_auth_home(provider, &package, 2, &digest)
+            .unwrap();
+        assert!(home.is_dir());
+        let mut changes = store.custody_changes.subscribe();
+        config
+            .reload(&check_text(Scope::Device, "schema = 1", None))
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!home.exists());
+        config.reload(&allow).unwrap();
+        store.apply_auth(&rotated).await.unwrap();
+        for generation in [1, 2] {
+            let resume = session("sess-retained", generation);
+            assert_eq!(
+                store
+                    .account_worker_binding_admits(&resume, false)
+                    .unwrap_err()
+                    .to_string(),
+                "provider_custody_removed"
+            );
+            assert_eq!(
+                store
+                    .begin_bound_account_worker(&resume)
+                    .unwrap_err()
+                    .to_string(),
+                "provider_custody_removed"
+            );
+        }
+        let fresh = session("sess-fresh", 2);
+        let new_home = scoped
+            .prepare_launch_auth_home(provider, &package, 2, &digest)
+            .unwrap();
+        assert!(new_home.is_dir());
+        assert!(store.account_worker_binding_admits(&fresh, false).unwrap());
+        store.begin_bound_account_worker(&fresh).unwrap();
     }
 
     #[test]

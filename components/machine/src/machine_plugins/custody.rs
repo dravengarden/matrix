@@ -1,7 +1,19 @@
 //! Local credential custody is independent of Controller delivery policy.
 use super::*;
 use crate::provider_account::{MACHINE_PINNED_CUSTODY_PROVIDERS, ProviderAccountId};
+use crate::provider_account::{PROVIDER_CUSTODY_REMOVED, SessionAgentKey};
 use std::sync::Arc;
+
+#[derive(Debug)]
+struct CustodyRemoved;
+
+impl std::fmt::Display for CustodyRemoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(PROVIDER_CUSTODY_REMOVED)
+    }
+}
+
+impl std::error::Error for CustodyRemoved {}
 
 /// A removed replica retains only its transition identity, never its payload.
 #[derive(serde::Serialize, serde::Deserialize, PartialEq)]
@@ -24,6 +36,90 @@ impl From<&SealedProviderAuth> for Fence {
 }
 
 impl MachinePluginStore {
+    // A credential generation can be restored. Its deleted session homes
+    // cannot. Keep those identities outside the tree even across later wipes.
+    fn ended_session_path(
+        &self,
+        provider: &str,
+        account: &ProviderAccountId,
+        key: &SessionAgentKey,
+    ) -> PathBuf {
+        let hash = Sha256::digest(key.session_id().as_bytes());
+        self.auth_base
+            .join("accounts")
+            .join(account.as_str())
+            .join(format!("ended-{provider}-{hash:x}-{}", key.agent_no()))
+    }
+
+    pub(crate) fn check_custody_session(
+        &self,
+        provider: &str,
+        account: &ProviderAccountId,
+        key: &SessionAgentKey,
+    ) -> Result<()> {
+        if MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider)
+            && !account.is_default()
+            && self
+                .ended_session_path(provider, account, key)
+                .try_exists()?
+        {
+            return Err(CustodyRemoved.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn retire_custody_sessions(
+        &self,
+        provider: &str,
+        account: &ProviderAccountId,
+        mut sessions: std::collections::HashSet<SessionAgentKey>,
+    ) -> Result<()> {
+        ensure!(
+            MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider) && !account.is_default(),
+            "invalid custody scope"
+        );
+        let _guard = self.auth_candidates.lock();
+        // Include dormant workers even when the resident broker restarted
+        // before it could recover any Controller declarations.
+        let scan = self.account_worker_exits_scan_locked(account, provider)?;
+        ensure!(scan.errors.is_empty(), "worker exit scan incomplete");
+        for exit in scan.exits {
+            if exit.binding.is_some() && !exit.unlaunched {
+                ensure!(exit.tree_exited, "worker exit unconfirmed");
+                sessions.insert(exit.key());
+            }
+        }
+        for key in sessions {
+            let path = self.ended_session_path(provider, account, &key);
+            if !path.try_exists()? {
+                atomic_write(&path, PROVIDER_CUSTODY_REMOVED.as_bytes(), 0o600)?;
+            }
+        }
+        sync_directories(&[&self.auth_base.join("accounts").join(account.as_str())])
+    }
+
+    /// The signed manifest clears Pi and XDG overrides. The adapter then
+    /// derives its state directory from this generation's HOME. Never follow
+    /// an old runtime symlink into another account or a shared state tree.
+    pub(super) fn prepare_pi_state(&self, home: &Path) -> Result<()> {
+        let root = self.auth_provider_root("matrix-pi-anthropic");
+        ensure!(!self.account_id.is_default(), "named_account_required");
+        ensure_within(&root, home)?;
+        let mut directory = root.clone();
+        for part in home.strip_prefix(&root)?.components() {
+            directory.push(part);
+            ensure!(
+                directory.symlink_metadata()?.is_dir(),
+                "invalid Pi runtime home"
+            );
+        }
+        for name in [".local", "state", "matrix-pi"] {
+            directory.push(name);
+            crate::provider_account::prepare_private_directory(&directory)?;
+        }
+        Ok(())
+    }
+
     fn device_permits(&self, provider: &str) -> bool {
         self.device_config.get().is_some_and(|config| {
             config

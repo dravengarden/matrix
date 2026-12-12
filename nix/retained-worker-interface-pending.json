@@ -20,7 +20,7 @@
     "components/wire/src/machine_protocol/machine_browser.rs": "cb5e4cfb13ee91262bdab551d9341da2de56d6670c75a1455b6108af8214f52f",
     "components/wire/src/machine_protocol/plugin_install.rs": "cb17ddb4924252d33f6718f58d58a2c0ed6dabcfa8e81c5b2c03e693d5fa6dd2",
     "components/wire/src/machine_protocol/portable_usage.rs": "53e419eddc08d082f36c81f41b06ff7bd49edfb722fe68a689dcc3f9751c0276",
-    "components/wire/src/provider_account.rs": "3cda0f122cf111280b982b07418f45c44cfec3af49637aa92b2f1f7c43d2545c"
+    "components/wire/src/provider_account.rs": "2a7758f2102c04560c616dcd8dc85524f35e020d6d1e726ae06805a4fedd5155"
   },
   "pin": "f621b15c87850206abe7ab1aa0e418f3a72ba7e4"
 }

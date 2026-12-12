@@ -402,6 +402,11 @@ impl Broker {
         &self,
         session: &StartSession,
     ) -> Result<Option<ProviderLaunchContext>> {
+        self.args.provider_store.check_custody_session(
+            &session.provider,
+            &session.provider_account_id,
+            &session.agent_key(),
+        )?;
         // Verification reads and hashes the retained runtime; keep that file
         // work off the broker's async workers so other sessions keep flowing.
         let verification_started = Instant::now();

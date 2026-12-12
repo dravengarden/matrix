@@ -781,6 +781,11 @@ impl MachinePluginStore {
         launch: &crate::runtime_wire::StartSession,
         replacing: bool,
     ) -> Result<bool> {
+        self.check_custody_session(
+            &launch.provider,
+            &launch.provider_account_id,
+            &launch.agent_key(),
+        )?;
         let previous = self.account_worker_exit(&launch.agent_key())?;
         if launch.provider_account_id.is_default() {
             return Ok(previous.is_none() && launch.provider_credential_auth_generation.is_none());
@@ -1010,6 +1015,11 @@ impl MachinePluginStore {
         if launch.provider_account_id.is_default() {
             return Ok(None);
         }
+        self.check_custody_session(
+            &launch.provider,
+            &launch.provider_account_id,
+            &launch.agent_key(),
+        )?;
         let incoming = WorkerBinding::from_launch(launch)?;
         let Some(old) = self.account_worker_exit(&launch.agent_key())? else {
             return Ok(None);
@@ -1247,6 +1257,7 @@ impl MachinePluginStore {
 
     fn verify_portable_launch_locked(
         &self,
+        key: &SessionAgentKey,
         account: &ProviderAccountId,
         binding: Option<&WorkerBinding>,
         carry: Option<&VerifiedReleaseCarry>,
@@ -1255,6 +1266,7 @@ impl MachinePluginStore {
         let Some(binding) = binding else {
             return Ok(());
         };
+        self.check_custody_session(&binding.provider, account, key)?;
         self.require_custody(&binding.provider)?;
         self.ensure_named_account_not_fenced(account, &binding.provider)?;
         if let Some(expected) = launch_portable {
@@ -1364,7 +1376,7 @@ impl MachinePluginStore {
             !self.account_session_stopped(session)?,
             "account session is stopped"
         );
-        self.verify_portable_launch_locked(account, binding.as_ref(), carry, launch_portable)?;
+        self.verify_portable_launch_locked(key, account, binding.as_ref(), carry, launch_portable)?;
         let native_evidence = self.verify_native_launch_fence_locked(
             account,
             binding.as_ref(),

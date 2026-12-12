@@ -108,7 +108,11 @@ impl Broker {
             ensure!(session.agent_no.unwrap_or(1) == 1, "agent_identity_changed");
         }
         session.agent_no = (current != 1).then_some(current);
-        Ok(())
+        self.args.provider_store.check_custody_session(
+            &session.provider,
+            &session.provider_account_id,
+            &session.agent_key(),
+        )
     }
 
     pub(super) fn current_agent_account_matches(
