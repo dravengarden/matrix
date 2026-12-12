@@ -26,86 +26,107 @@ step 6 (it needs the Account columns of step 2 and follows in a later change).
 
 ## Decisions
 
+Design review round 1: Neon High `call-kr6z19yc` (3 critical, 4 high, all
+folded in below).
+
 ### Anthropic identities stay on the pinned Machine (B1)
 
-1. **Pinned family.** A browser identity is *pinned* when it is an own
+1. **Pinned identity.** A browser identity is *pinned* when it is an own
    account browser of an Account whose Provider is host-pinned (today
-   `claude-code`, via `NATIVE_ONLY_PROVIDERS` and the host's
-   `RuntimeRestrictions`), or a share with any current member or retained
-   family binding of such an Account (the `anthropic` family in
-   `browser_families.rs`, including unreadable bindings, which are treated as
-   pinned).
-2. **Fail-closed placement.** Every open, placement admission, owner Machine
-   pick and `capable_machines` listing for a pinned identity requires
-   `RuntimeRestrictions::allows_vendor_request` for that Provider and Machine:
-   with no restriction configured, or on any other Machine, it is refused
-   (`browser_machine_restricted`). This covers never-signed-in accounts,
-   existing placements, credential Machines and shares, through one helper
-   used by `machine_for`, `ShareGate::admit` and the Machine lists.
-3. **Existing violating placements.** A pinned identity's placement on a
-   Machine the rule refuses is never opened again. The owner sees it in the
-   account card with "Reset on <Machine>" (the existing person-only reset,
-   which clears that profile); the Controller logs one structured warning per
-   such placement at startup. No profile is moved.
-4. **Destination guard elsewhere.** Every browser that runs on a Machine
-   outside the pinned Machine set (standalone browsers and unpinned account
-   or share browsers) blocks the pinned vendors' sign-in and app hosts:
-   `claude.ai`, `*.claude.ai`, `claude.com`, `*.claude.com`, `anthropic.com`,
-   `*.anthropic.com`. The host list is code-owned next to the family table,
-   versioned, and derived from pinned families, not from Provider manifests.
-   The Controller sends it on `Open` as a new optional field
-   (`destination_block: Vec<String>`); the Machine passes it to the launcher,
-   which writes one merged `policy.json` (static policy plus these hosts
-   appended to `URLBlocklist`, and the Claude `NTPShortcuts` tile removed) into
-   the instance's read-only policy mount. The guard is defense in depth; the
-   guarantee is Decision 2 (pinned cookies never exist elsewhere).
-5. **Capability and fail-closed rollout.** Machines advertise
-   `browser.destination_block_v1` in the browser capability. The Controller
-   sends `destination_block` only to Machines that advertise it, and refuses
-   to open a browser outside the pinned Machine set on a Machine that does not
-   (`browser_destination_guard_unavailable`), so an older Machine can never
-   run an unguarded browser there. Release order: Machine and Plugin first,
-   then Controller.
+   `claude-code`), or a share whose current members **or retained family
+   bindings** include the `anthropic` family. Pinning is decided by family
+   (`browser_families.rs`), not by a resolvable Provider id, so a revoked
+   Claude member's retained binding and a retired `card:anthropic` binding
+   keep the share pinned. Unreadable bindings keep today's stronger rule (the
+   share is admitted nowhere until a confirmed reset).
+2. **One fail-closed admission check on every path.** A single helper
+   `pinned_machine_allowed(identity, machine)` requires
+   `RuntimeRestrictions::allows_vendor_request` for the pinned Provider
+   (refused when no restriction is configured). For pinned identities it is
+   evaluated by: `machine_for` (every candidate, including owner picks for
+   never-signed-in accounts), `capable_machines`, `ShareGate::admit`,
+   `network::gate`/`admitted_on` (which today return no gate for own
+   browsers), `viewer::attach`, `AccountSubject::still_admitted`, every
+   `instance_command` (navigate, resize, snapshot, hibernate excepted as a
+   narrowing stop), Machine instance adoption after restart, and the named
+   sign-in paths `login::prepare` and `login::options_value` (which today use
+   the fail-open `runtime_allowed`). A refusal is `browser_machine_restricted`.
+3. **Running violators are stopped.** On Controller start and on every
+   restriction or membership change, a reconciler hibernates any running
+   instance of a pinned identity on a Machine the helper refuses and ends its
+   viewers.
+4. **Retiring a violating placement.** Reset clears a profile but keeps the
+   `browser_placements` row, which would leave a share stuck on that Machine.
+   A new person-only operation, *retire placement*, revokes the identity's
+   profile on that one Machine through the existing revocation dispatch and
+   deletes the placement row only on Machine-confirmed revocation evidence;
+   the identity can then be placed on the pinned Machine. The account card
+   offers it for each violating placement; the Controller logs one warning per
+   violating placement at startup. No profile is moved or copied.
+5. **Destination guard elsewhere, as a signed policy variant.** The
+   `machine-browser` Plugin ships a second static policy artifact,
+   `policy-guarded.json`: the current policy plus `URLBlocklist` entries
+   `claude.ai`, `claude.com` and `anthropic.com` (Chromium host filters
+   without a leading dot also block every subdomain) and without the Claude
+   `NTPShortcuts` tile. The launcher gains `--policy-variant guarded`, which
+   bind-mounts that artifact instead of `policy.json`; the Machine verifier
+   (`verify::check_policy_bind`) accepts exactly the artifact of the variant
+   it launched and rejects the other. A Controller test asserts the guarded
+   host list equals the code-owned list derived from pinned families. Every
+   browser started on a Machine outside the pinned Machine set (standalone,
+   unpinned account and share browsers) uses the guarded variant. The guard
+   is defense in depth; Decision 2 is the guarantee.
+6. **Rollout without new wire fields on old peers.** `Capability` and `Open`
+   are `deny_unknown_fields`, so B1 adds nothing to them. The Controller
+   learns guard support from the installed `machine-browser` Plugin version on
+   each Machine (the Plugin's runtime contract declares
+   `policy_variants: ["default", "guarded"]`), and selects the variant through
+   a new `Open` field only for Machines whose installed Plugin declares it
+   **and** whose Machine protocol version accepts it (a new protocol version;
+   older Machines never receive it). On a non-pinned Machine without both, the
+   Controller refuses to start any browser (`browser_destination_guard_unavailable`).
+   An instance running with the default variant on a non-pinned Machine is
+   hibernated, never reused, before a guarded open. Release order: Machine
+   (protocol) and Plugin, then Controller.
 
 ### Traffic leaves from OVH by default (B1)
 
-6. A new Service setting `browsers.default_machine` (owner-only, Decision 33
-   of `chg-dn35k8`; set to `ovh` on this deployment) is the default Machine
-   for new standalone browsers and the first candidate for unpinned account
+7. A new Service setting `browsers.default_machine` (person-only per
+   `chg-zq1ncj`; set to `ovh` on this deployment) is the default Machine for
+   new standalone browsers and the first candidate for unpinned account
    browsers that have no placement yet. The Create form preselects it instead
-   of the first capable Machine or the remembered one, and choosing another
-   Machine shows one line: "Traffic leaves from <Machine>; Claude and
-   Anthropic sites are blocked there."
-7. Capacity is unchanged: OVH's `browser.max_instances` is a host setting
-   outside this change. The owner decides separately whether to raise it
-   (see Open question).
+   of the first capable or remembered Machine; choosing another Machine shows
+   one line: "Traffic leaves from <Machine>; Claude and Anthropic sites are
+   blocked there."
+8. Capacity is unchanged: OVH's `browser.max_instances` is a host setting
+   outside this change (see Open question).
 
-### One browser surface (B2)
+### One browser surface (B2, after B1 and after `chg-zq1ncj`)
 
-8. **Read-only unified list.** `GET /api/browsers` returns every Browser of
-   the owner with its origin (`account`, `shared`, `general`), label,
-   Machine(s), state and linked Account labels, projected from today's
-   tables (account placements, shares, standalone rows). Keys are never
-   returned. Mutations keep their origin's existing routes and rules; this
-   change adds no cross-origin write.
-9. **Sessions tree and Stage.** The Sessions-tree Browser rows and the Stage
-   browser tab of `chg-9c8gx3` show all three origins. Opening an account or
-   shared Browser on Desktop uses the Stage tab through the existing account
-   and share viewer routes; `DesktopBrowserModal` stays only for sign-in
-   flows that need a modal and for mobile.
-10. **Account card.** Each Account card shows its linked Browser (its own
-    browser, or the share it is a member of) with Open (Stage tab) and
-    Change (today's share join/leave dialog, person-only).
-11. **Pinned marking.** Pinned Browsers show "OVH only" and offer no Machine
-    choice; general Browsers on other Machines show the destination-guard
-    note.
+9. **A new read-only index, not a wider list.** `GET /api/browsers` and MCP
+   `browsers.list` stay exactly as `chg-9c8gx3` shipped them (standalone only,
+   `brw-` ids, the limit of 8). A new `GET /api/browser-index` returns every
+   Browser with its origin (`account`, `shared`, `general`), label, Machine(s),
+   state, pinned flag and linked Account labels, with origin-scoped ids
+   (account id, share id, `brw-` id) and never a Machine-wire key.
+10. **Sessions tree and Stage.** The Sessions tree and Stage tab show all
+    three origins from the index. Account Browsers open through the account
+    browser routes; shared Browsers open through the share's member account
+    routes, exactly as account cards open them today (the owner chooses the
+    member when there are several). Standalone routes, ids and limits are
+    unchanged. `DesktopBrowserModal` stays for sign-in flows and mobile.
+11. **Account card.** Each Account card shows its linked Browser (own or the
+    share it belongs to) with Open (Stage tab) and Change (today's share
+    join/leave, which `chg-zq1ncj` makes person-only; B2 ships after it).
+12. **Pinned marking.** Pinned Browsers show "OVH only" and offer no Machine
+    choice; Browsers on other Machines show the destination-guard note.
 
 ### Order
 
-B1 ships first (it closes a live gap), as Machine/Plugin release then
-Controller release. B2 is Web plus a read-only Controller route and can ship
-after B1. The Browser records of `chg-dn35k8` step 6 come later and reuse
-Decisions 1-5 unchanged.
+B1 ships first (it closes a live gap): Machine protocol and Plugin release,
+then Controller. B2 is Web plus one read-only Controller route and ships
+after B1 and `chg-zq1ncj`. The Browser records of `chg-dn35k8` step 6 come
+later and reuse Decisions 1-6 unchanged.
 
 ## Open question for the owner
 
@@ -118,29 +139,32 @@ Decisions 1-5 unchanged.
 ### ADDED req-brx4p1: Pinned browser identities run only on the pinned Machine
 
 In `specs/domains/accounts/provider-account-admission-and-acceptance.md`: an
-own account browser of a host-pinned Provider's Account, and a share with any
-member or retained family binding of such an Account (unreadable bindings
-count), opens, is placed and is offered only on a Machine for which
-`RuntimeRestrictions::allows_vendor_request` holds; without a configured
-restriction it is refused everywhere (`browser_machine_restricted`). Existing
-placements that violate this are never opened again and can be reset by a
-person.
+own account browser of a host-pinned Provider's Account, and a share whose
+members or retained bindings include the `anthropic` family, is opened,
+placed, offered, attached, commanded, adopted and signed in only on a Machine
+for which `RuntimeRestrictions::allows_vendor_request` holds; without a
+configured restriction it is refused everywhere (`browser_machine_restricted`).
+Running violators are hibernated, and a person can retire a violating
+placement through Machine-confirmed revocation.
 
 - Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser.rs::pinned_account_browser_placement_matrix
 - Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser/network.rs::share_with_pinned_member_or_binding_fails_closed
+- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser/viewer.rs::pinned_attach_and_commands_refuse_restricted_machines
+- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/login.rs::pinned_sign_in_fails_closed_without_restriction
+- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser.rs::retire_placement_removes_row_only_on_revocation_evidence
 
 ### ADDED req-brx4p2: Browsers outside the pinned Machines block pinned vendor hosts
 
-In `specs/domains/standalone-browsers.md`: every browser opened on a Machine
-outside the pinned Machine set carries the code-owned pinned-vendor host
-list in `Open.destination_block`; the launcher merges it into the instance's
-single read-only `policy.json` (`URLBlocklist`, Claude new-tab tile removed).
-The Controller refuses such an open on a Machine without
-`browser.destination_block_v1`.
+In `specs/domains/standalone-browsers.md`: every browser started on a Machine
+outside the pinned Machine set runs the signed `guarded` policy variant
+(`URLBlocklist` `claude.ai`, `claude.com`, `anthropic.com`; no Claude new-tab
+tile), verified by the Machine's policy bind check; the Controller refuses to
+start a browser there when the Machine's protocol or installed Plugin cannot
+select the variant, and never reuses a default-variant instance there.
 
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/standalone_browsers/lifecycle.rs::open_outside_pinned_machines_requires_destination_guard
-- Verified-by: manual:planned B1 — test:plugins/machine-browser/launcher/src/policy.rs::merged_policy_blocks_pinned_vendor_hosts
-- Verified-by: manual:planned B1 — test:components/wire/src/machine_protocol/machine_browser.rs::open_destination_block_is_optional_and_omitted_when_empty
+- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/standalone_browsers/lifecycle.rs::open_outside_pinned_machines_requires_guarded_variant
+- Verified-by: manual:planned B1 — test:components/machine/src/machine_browser/verify.rs::policy_bind_accepts_only_the_launched_variant
+- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser/families.rs::guarded_policy_hosts_match_pinned_families
 
 ### ADDED req-brx4p3: The default browser Machine is owner-configured
 
@@ -153,12 +177,14 @@ egress and guard consequence of choosing another Machine.
 
 ### ADDED req-brx4p4: One read-only Browser list across origins
 
-In `specs/domains/standalone-browsers.md`: `GET /api/browsers` lists account,
-shared and general Browsers with origin, label, Machines, state and linked
-Account labels and never a Machine-wire key; Desktop opens all origins in the
-Stage tab through each origin's own routes.
+In `specs/domains/standalone-browsers.md`: a new read-only
+`GET /api/browser-index` lists account, shared and general Browsers with
+origin, origin-scoped id, label, Machines, state, pinned flag and linked
+Account labels and never a Machine-wire key; `GET /api/browsers` and MCP
+`browsers.list` are unchanged; Desktop opens all origins in the Stage tab
+through each origin's own routes.
 
-- Verified-by: manual:planned B2 — test:components/server-accounts/src/server/standalone_browsers.rs::unified_list_projects_all_origins_without_keys
+- Verified-by: manual:planned B2 — test:components/server-accounts/src/server/standalone_browsers.rs::browser_index_projects_all_origins_without_keys_and_leaves_list_unchanged
 - Verified-by: manual:planned B2 — story:web/src/standaloneBrowser/StandaloneBrowserTile.stories.tsx::AccountOrigin
 
 ## Verification
