@@ -49,7 +49,7 @@ and round 3 (Neon `call-c8qjepwv`) are folded in.
 | **Binding snapshot** | system | The concrete `{agent_id, agent_revision, runtime, backend, account, model, effort, placement}` an execution resolved to; immutable |
 | **Session** | system | Conversation; its existing kinds stay (interactive, automation run, managed-call child, delegated, subagent, swarm member, workflow agent, superagent, system) |
 | **Route** | owner | A role mapped to owner-ordered Agents, filtered by the routing table |
-| **Browser** | owner | A named, Machine-local persistent browser profile (`brw-` id); Accounts link to it |
+| **Browser** | owner | A persistent browser profile with an origin (`account`, `shared`, `general`); an Account links to its own or a shared one |
 
 "Provider" leaves the product vocabulary. Terminology from approved
 architectures is kept: `chg-y04py9` session agents (`session_agents`, keyed by
@@ -260,39 +260,52 @@ Identifiers, tables and files keep their names.
 Owner request (2026-12-12): browsers become their own entity and Accounts
 link to them. `chg-9c8gx3` (standalone remote browser, approved, being
 implemented) ships the first Browser kind and is not changed by this section;
-this section is the integration it left open.
+this section is the integration it left open. Browser review: Neon
+`call-ms4ttesk`.
 
-24. A **Browser** is one owner-named persistent profile on one Machine:
-    `brw-` id, label, Machine, Machine-wire key, linked Accounts, state.
-    Today's three kinds become one entity without moving any profile:
-    - a standalone browser (`chg-9c8gx3`) is a Browser with no links;
-    - an Account's own browser becomes a Browser linked to that Account,
-      keeping the account-id key;
-    - a browser share becomes a Browser linked to its members, keeping the
-      share key.
-    New Browsers use the standalone key domain. Keys stay Machine-wire only;
-    the Machine protocol does not change.
-25. An Account has at most one **linked Browser** (`browser_id`), the one its
-    sign-in, vendor console and usage pages open in; by default its own
-    Browser. A Browser may be linked to several Accounts under the existing
-    share rules, generalized: at most one Account per account-usage family,
-    and a family binding stays on the Browser after its Account unlinks or is
-    revoked until a Machine-confirmed Clear data (the profile may still hold
-    its cookies). The family table stays code-owned and versioned
-    (`browser_families.rs`), keyed by Account vendor and credential schema
-    instead of Provider id.
-26. Linking applies the account-browser gates to that Browser
-    (`accounts.machine_browser`, the Provider network gate, revocation and
-    viewer ending); an unlinked Browser has none of them, as in `chg-9c8gx3`.
-    Linking a Browser that already holds other cookies is the owner's explicit
-    choice and is shown as such.
-27. Revocation keeps today's semantics: revoking an Account revokes and
-    clears only a Browser linked to that Account alone; a Browser linked to
-    other Accounts (or that is also used standalone) keeps its profile, drops
-    the link and keeps the family binding. Deleting a Browser with links
-    first shows the Accounts that will lose their Browser.
-28. Linking, unlinking and deleting Browsers are person-only (Decision 33);
-    agents cannot open or drive Browsers in this change.
+24. A **Browser** is one owner-visible persistent profile with an immutable
+    `origin` and Machine-wire `(key domain, key)`, stored on the record and
+    never re-derived. The origin decides its whole lifecycle, and each origin
+    keeps today's code path, locks, fences and placement rules:
+    - **account** — an Account's own browser: key = account id, placements on
+      any number of Machines (unplaced until first open), permanently bound to
+      that Account's family, revoked with that Account on every Machine
+      (today's revocation plan), never linked to another Account;
+    - **shared** — today's browser share: share key, members, family
+      bindings (including unreadable ones) copied verbatim, reset and
+      navigation fences, deletion reconciler and 32-share limit unchanged;
+    - **general** — a `chg-9c8gx3` standalone browser: standalone key, one
+      Machine, 8 per owner, `browsers.standalone` gate; it never holds an
+      Account link or family binding and cannot be converted to another
+      origin.
+    Retired card-family placements stay in their read/stop/reset-only path
+    and are not migrated.
+25. An Account's **linked Browser** (`browser_id`) is its own `account`
+    Browser (default) or one `shared` Browser it is a member of — linking is
+    today's share join, unlinking is today's leave, under `share_lock(owner)`
+    with every existing rule: at most one member per account-usage family,
+    family bindings kept until a Machine-confirmed reset, Accounts without a
+    family (`browser_share_family_unknown`) keep only their own Browser. The
+    family table stays code-owned and versioned (`browser_families.rs`),
+    keyed by Account vendor and credential schema instead of Provider id. A
+    `general` Browser can never be linked.
+26. Gates follow the origin, not the current link count: `account` and
+    `shared` Browsers always apply `accounts.machine_browser`, per-account
+    availability and browser enablement, the family network rules
+    (IPv4-only for retained bindings) and host placement constraints, exactly
+    as today, including when opened from the unified Browser list; `general`
+    Browsers apply only the `chg-9c8gx3` rules.
+27. Revocation and deletion keep today's semantics per origin: revoking an
+    Account revokes its `account` Browser placements and leaves `shared`
+    Browsers' profiles, dropping its membership; deleting a `shared` Browser
+    is today's share deletion; deleting a `general` Browser is the
+    `chg-9c8gx3` delete. The unified list adds no cross-origin operation.
+28. Linking and unlinking are person-only, as are the `general` Browser rules
+    of `chg-9c8gx3` (`req-sbr4a5`). What agents may do with `account` and
+    `shared` Browsers today does not change in this change.
+    Prerequisite fix: the retired-card key check (`legacy::retained`) matches
+    only the derived card keys, not every version 8 UUID, so a `general` key
+    can never be treated as a retired card.
 
 ### Product surfaces
 
@@ -326,7 +339,8 @@ this section is the integration it left open.
     `accounts.transition_plan`, and `configuration.service_set` writes to
     widening `accounts.*` Service keys such as `antigravity_admitted`,
     `antigravity_orchestrator_grants`, `machine_browser` and
-    `native_claude_*`); Browser link, unlink and delete; and destructive
+    `native_claude_*`, and `browsers.standalone`); Browser link and unlink;
+    and destructive
     Account writes (`accounts.revoke`,
     `accounts.control` logout, `accounts.browser_reset`), which need a person
     caller or a browser confirmation, not just `expected_revision`. The
@@ -402,12 +416,14 @@ this section is the integration it left open.
    pinned sessions (11). Host `RuntimeRestrictions` are rewritten to Backend
    keys in the same deploy, fail-closed (4).
 6. **Browser unification** (after `chg-9c8gx3` ships and after step 2).
-   Add Browser records and Account `browser_id` additively: one Browser per
-   existing account browser (account-id key) and per share (share key), with
-   links and family bindings copied from share members and bindings;
-   standalone rows join as Browsers without links. Account and share routes
-   keep working as projections until cleanup. No profile is moved, copied or
-   reset, and the Machine protocol is unchanged.
+   Add the unified Browser records and Account `browser_id` additively,
+   storing origin and key: one `account` Browser per named Account (its
+   existing placements on every Machine attached; unplaced is allowed), one
+   `shared` Browser per share (members and bindings verbatim; unplaced is
+   allowed), one `general` Browser per standalone row. The `chg-9c8gx3`
+   limit of 8 counts only `general` Browsers. Existing account, share and
+   standalone routes stay authoritative for their origin. No profile is
+   moved, copied or reset, and the Machine protocol is unchanged.
 7. **Cleanup and downgrade barrier.** After the rollback window, a release
    marks the downgrade barrier (no rollback below it), then drops
    provider-keyed defaults, legacy cards, legacy projections, authored twins
