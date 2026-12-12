@@ -2,7 +2,7 @@
 //! needs IPv4, including after a member leaves and its cookies remain.
 //! Machine-wide guarantees and per-incarnation evidence are distinct.
 use super::{BrowserAccount, Resolved, families};
-use crate::machine_control::ConnectionToken;
+use crate::machine_control::{BrowserInventory, ConnectionToken};
 use crate::machine_protocol::machine_browser::{
     BrowserNetwork, Capability, InstanceRef, StateEvent,
 };
@@ -297,14 +297,20 @@ impl ShareGate {
 /// confirmed absence permits the signed catalog fallback.
 fn own_policy(
     state: &AppState,
-    machines: &[MachineRecord],
-    machine: &str,
+    connection: &ConnectionToken,
     provider: &str,
-) -> Result<Option<BrowserNetwork>, &'static str> {
+) -> Result<(Option<BrowserNetwork>, Option<BrowserInventory>), &'static str> {
     if named_only(provider) {
-        return Ok(IPV4);
+        return Ok((IPV4, None));
     }
-    let required = match active_provider(machines, machine, provider)? {
+    let inventory = state
+        .machine_control
+        .browser_inventory_on(connection, provider)
+        .ok_or(UNAVAILABLE)?;
+    let required = match inventory.plugin.as_ref().filter(|plugin| {
+        plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::AgentProvider
+            && plugin.state == crate::machine_protocol::PluginInstallationState::Active
+    }) {
         Some(active) => {
             let package = state
                 .provider_catalog
@@ -317,17 +323,19 @@ fn own_policy(
             .declares_ipv4_only(provider)
             .ok_or(UNAVAILABLE)?,
     };
-    Ok(required.then_some(BrowserNetwork::Ipv4OnlyV1))
+    Ok((
+        required.then_some(BrowserNetwork::Ipv4OnlyV1),
+        Some(inventory),
+    ))
 }
 
-/// Read the inventory once per admission, including when choosing among
-/// multiple Machines. Always recheck the live capability at dispatch.
+/// An own-account gate stores identity only. Resolve each candidate against
+/// the current connection's live report, including after placement awaits.
 pub enum Gate {
     Shared(ShareGate),
     Own {
         pins: Vec<&'static str>,
         provider: String,
-        machines: Vec<MachineRecord>,
     },
 }
 
@@ -340,24 +348,9 @@ pub async fn gate(state: &AppState, resolved: &Resolved) -> Result<Gate, &'stati
     let BrowserAccount::Named(account) = &resolved.account else {
         return Err(UNAVAILABLE);
     };
-    let machines = if named_only(&account.provider_id) {
-        Vec::new()
-    } else {
-        state
-            .store
-            .as_ref()
-            .ok_or(UNAVAILABLE)?
-            .list_machines()
-            .await
-            .map_err(|error| {
-                tracing::warn!(%error,"browser Machine inventory unavailable");
-                UNAVAILABLE
-            })?
-    };
     Ok(Gate::Own {
         pins: families::pins(&account.provider_id),
         provider: account.provider_id.clone(),
-        machines,
     })
 }
 
@@ -386,16 +379,20 @@ impl Gate {
         state: &AppState,
         connection: &ConnectionToken,
     ) -> Result<Option<BrowserNetwork>, &'static str> {
+        self.selection(state, connection).map(|(policy, _)| policy)
+    }
+
+    pub fn selection(
+        &self,
+        state: &AppState,
+        connection: &ConnectionToken,
+    ) -> Result<(Option<BrowserNetwork>, Option<BrowserInventory>), &'static str> {
         match self {
             Self::Shared(share) => {
                 share.check_on(state, connection)?;
-                Ok(IPV4)
+                Ok((IPV4, None))
             }
-            Self::Own {
-                provider,
-                machines,
-                pins,
-            } => {
+            Self::Own { provider, pins } => {
                 families::pinned_machine_allowed(state, pins, connection.machine_id())?;
                 let cap = state
                     .browsers
@@ -404,16 +401,16 @@ impl Gate {
                 if !cap.available {
                     return Err(HOST);
                 }
-                let required = if cap.network == IPV4 {
-                    IPV4
+                let (required, inventory) = if cap.network == IPV4 {
+                    (IPV4, None)
                 } else {
-                    own_policy(state, machines, connection.machine_id(), provider)?
+                    own_policy(state, connection, provider)?
                 };
                 let supported = support_on(state, connection).ok_or(UNAVAILABLE)?;
                 if required == IPV4 && !supported {
                     return Err(HOST);
                 }
-                Ok(required)
+                Ok((required, inventory))
             }
         }
     }

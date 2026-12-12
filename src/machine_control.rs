@@ -53,7 +53,7 @@ mod telemetry_resolution;
 mod workspace;
 
 pub use background_command::BackgroundCommandRpcError;
-pub use browser::{BrowserCommandError, BrowserObserver, BrowserResultObserver};
+pub use browser::{BrowserCommandError, BrowserInventory, BrowserObserver, BrowserResultObserver};
 pub use reply::{Reply, ReplyKind};
 pub use session_agents::AgentRequest;
 pub use session_reads::SessionReadScope;
@@ -120,6 +120,7 @@ pub enum RequestBinding<'a> {
     Plugin(&'a PluginHostBinding),
     Workspace(&'a WorkspaceCodeScope),
     Connection(&'a ConnectionToken),
+    BrowserInventory(&'a ConnectionToken, &'a BrowserInventory),
     ExecutionConnections(&'a ConnectionToken, &'a ConnectionToken),
     Telemetry(
         &'a ConnectionToken,
@@ -365,21 +366,6 @@ impl LiveState {
         {
             let _ = request.sender.send(reply);
         }
-    }
-
-    fn plugin_matches(&self, machine_id: &str, expected: &PluginInventory) -> bool {
-        self.plugin_inventory
-            .get(machine_id)
-            .is_some_and(|inventory| {
-                let mut matches = inventory
-                    .plugins
-                    .iter()
-                    .filter(|plugin| plugin.plugin_id == expected.plugin_id);
-                matches.next().is_some_and(|plugin| {
-                    plugin.state == PluginInstallationState::Active
-                        && same_installation(plugin, expected)
-                }) && matches.next().is_none()
-            })
     }
 
     fn observe_plugins(&mut self, machine_id: &str, plugins: &[PluginInventory]) {
@@ -785,6 +771,7 @@ impl MachineControl {
         }
         if let Some(
             RequestBinding::Connection(token)
+            | RequestBinding::BrowserInventory(token, _)
             | RequestBinding::ExecutionConnections(token, _)
             | RequestBinding::Telemetry(token, _, _)
             | RequestBinding::TelemetryExport(token, _, _),
@@ -792,6 +779,11 @@ impl MachineControl {
             && !connection.token.same(token)
         {
             return Err("Machine operation connection is no longer current".to_owned());
+        }
+        if let Some(RequestBinding::BrowserInventory(_, inventory)) = binding
+            && !live.inventory_is_current(machine_id, &inventory.revision)
+        {
+            return Err("Browser Provider inventory changed before dispatch".to_owned());
         }
         if let Some(RequestBinding::ExecutionConnections(_, runtime)) = binding
             && !live
@@ -817,12 +809,7 @@ impl MachineControl {
         }
         if let Some(RequestBinding::Plugin(binding)) = binding
             && (!connection.token.same(&binding.connection)
-                || !live
-                    .plugin_inventory
-                    .get(machine_id)
-                    .is_some_and(|inventory| {
-                        Arc::ptr_eq(&inventory.revision, &binding.inventory_revision)
-                    })
+                || !live.inventory_is_current(machine_id, &binding.inventory_revision)
                 || !live.plugin_matches(machine_id, &binding.plugin))
         {
             return Err("Plugin binding is no longer current".to_owned());

@@ -9,7 +9,7 @@ use super::{
     ConnectionToken, LiveState, MachineControl, PendingRequestGuard, Reply, ReplyKind,
     RequestBinding,
 };
-use crate::machine_protocol::{MachineCommand, machine_browser};
+use crate::machine_protocol::{MachineCommand, PluginInventory, machine_browser};
 
 /// Consumer of Machine browser observations, with the exact connection that
 /// reported them so the consumer can scope what it caches to that
@@ -49,7 +49,34 @@ impl std::fmt::Display for BrowserCommandError {
     }
 }
 
+/// The exact inventory used to resolve an own-account Open. A missing
+/// slot in a reported inventory also needs a fence against installation.
+pub struct BrowserInventory {
+    pub(super) revision: Arc<()>,
+    pub plugin: Option<PluginInventory>,
+}
+
 impl MachineControl {
+    /// Refuse stale connections, absent reports and ambiguous slots.
+    #[must_use]
+    pub fn browser_inventory_on(
+        &self,
+        connection: &ConnectionToken,
+        provider: &str,
+    ) -> Option<BrowserInventory> {
+        let live = self.live.read();
+        if !live.is_current(connection) {
+            return None;
+        }
+        let inventory = live.plugin_inventory.get(connection.machine_id())?;
+        let mut slots = inventory.plugins.iter().filter(|p| p.plugin_id == provider);
+        let plugin = slots.next().cloned();
+        slots.next().is_none().then(|| BrowserInventory {
+            revision: Arc::clone(&inventory.revision),
+            plugin,
+        })
+    }
+
     /// Install the consumer of Machine browser observations.
     pub fn set_browser_observer(&self, observer: BrowserObserver) {
         *self.browser_observer.write() = Some(observer);
@@ -81,6 +108,23 @@ impl MachineControl {
         ),
         BrowserCommandError,
     > {
+        self.begin_browser_command_on_inventory(connection, request_id, command, None)
+    }
+
+    /// Validate the same inventory revision under the enqueue lock.
+    pub fn begin_browser_command_on_inventory<'a>(
+        &'a self,
+        connection: &ConnectionToken,
+        request_id: &str,
+        command: machine_browser::Command,
+        inventory: Option<&BrowserInventory>,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<Reply>,
+            PendingRequestGuard<'a>,
+        ),
+        BrowserCommandError,
+    > {
         self.begin_request(
             &connection.0.machine_id,
             request_id,
@@ -89,7 +133,10 @@ impl MachineControl {
                 browser: command,
             },
             ReplyKind::Browser,
-            Some(RequestBinding::Connection(connection)),
+            Some(match inventory {
+                Some(inventory) => RequestBinding::BrowserInventory(connection, inventory),
+                None => RequestBinding::Connection(connection),
+            }),
         )
         .map_err(BrowserCommandError::Definite)
     }

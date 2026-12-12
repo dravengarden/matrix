@@ -17,7 +17,7 @@ fn per_unit(supported: bool) -> Capability {
     }
 }
 
-async fn enroll(state: &AppState, store: &Store) {
+async fn enroll(state: &AppState, store: &Store) -> Vec<crate::machine_protocol::PluginInventory> {
     let source: cowboy_provider_sdk::StandardProviderSource =
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -66,6 +66,21 @@ async fn enroll(state: &AppState, store: &Store) {
         )
         .await
         .unwrap();
+    serde_json::from_value(inventory["plugins"].clone()).unwrap()
+}
+
+fn report_plugins(
+    state: &AppState,
+    connection: &crate::machine_control::ConnectionToken,
+    plugins: Vec<crate::machine_protocol::PluginInventory>,
+) {
+    state.machine_control.record_remote(
+        connection,
+        MachineEvent::PluginInventory {
+            plugins,
+            observed_at_ms: 1,
+        },
+    );
 }
 
 async fn change(store: &Store, op: &str, change: Change) -> Option<String> {
@@ -164,7 +179,7 @@ async fn own_opens_follow_provider_and_shares_stay_restricted_after_antigravity_
         &["claude-code=ovh".into(), "antigravity=ovh".into()],
     )
     .await;
-    enroll(&state, &store).await;
+    let plugins = enroll(&state, &store).await;
     let claude = add_account(&store, "claude", "claude-code", "Claude").await;
     let ag = add_account(&store, "ag", "antigravity", "Google").await;
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -172,6 +187,7 @@ async fn own_opens_follow_provider_and_shares_stay_restricted_after_antigravity_
         .machine_control
         .install("ovh".into(), "epoch".into(), false, FLOOR, tx);
     state.browsers.connected(&connection, Some(per_unit(false)));
+    report_plugins(&state, &connection, plugins);
     assert_eq!(
         open_tab(&state, OWNER, &ag, VIEW, (Some("ovh"), None))
             .await
@@ -327,4 +343,73 @@ async fn restricted_use_needs_current_capability_and_exact_incarnation_evidence(
     let _new = install(FLOOR, per_unit(true));
     assert!(gate.policy(&state, &conn).is_err());
     assert!(check().await.is_err());
+}
+
+#[tokio::test]
+async fn own_open_uses_the_selected_connections_generation_and_fences_enqueue() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(root.path(), &["claude-code=ovh".into()]).await;
+    let ordinary = enroll(&state, &store).await;
+    let claude = add_account(&store, "claude", "claude-code", "Claude").await;
+    let resolved = admit(&state, OWNER, &claude).await.unwrap();
+    let connect = |tx| {
+        // Reusing even the epoch string must not carry a report across.
+        let conn = state
+            .machine_control
+            .install("ovh".into(), "epoch".into(), false, FLOOR, tx);
+        state.browsers.connected(&conn, Some(per_unit(true)));
+        conn
+    };
+    let first = connect(mpsc::unbounded_channel().0);
+    report_plugins(&state, &first, ordinary.clone());
+    let gate = network::gate(&state, &resolved).await.unwrap();
+    assert_eq!(gate.policy(&state, &first), Ok(None));
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let next = connect(tx);
+    assert!(gate.policy(&state, &first).is_err());
+    assert!(gate.policy(&state, &next).is_err());
+    let mut restricted = ordinary.clone();
+    let plugin = restricted
+        .iter_mut()
+        .find(|p| p.plugin_id == "claude-code")
+        .unwrap();
+    let source: cowboy_provider_sdk::StandardProviderSource =
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../plugins/claude-code/provider.json"
+        )))
+        .unwrap();
+    let mut manifest = source.compile().unwrap();
+    manifest.runtime.network = Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
+    (plugin.plugin_version, plugin.generation_digest) = state
+        .provider_catalog
+        .install_fixture_package(cowboy_provider_sdk::build_package(manifest).unwrap());
+    // The durable Machine row still names the ordinary generation.
+    report_plugins(&state, &next, restricted.clone());
+    assert_eq!(gate.policy(&state, &next), Ok(IPV4));
+    expect_open(&state, &claude, &mut rx, IPV4).await;
+
+    // Replacing the Plugin after policy resolution on the same connection
+    // also invalidates a pending unrestricted command under the enqueue lock.
+    report_plugins(&state, &next, ordinary);
+    let (network, inventory) = gate.selection(&state, &next).unwrap();
+    assert_eq!(network, None);
+    let inventory = inventory.unwrap();
+    report_plugins(&state, &next, restricted);
+    let result = state.machine_control.begin_browser_command_on_inventory(
+        &next,
+        "stale-open",
+        Command::Open {
+            account_id: claude,
+            instance_id: "inst-1".into(),
+            purpose: Purpose::Tab,
+            viewport: VIEW,
+            policy_variant: None,
+            network,
+        },
+        Some(&inventory),
+    );
+    assert!(result.is_err());
+    assert!(rx.try_recv().is_err());
 }

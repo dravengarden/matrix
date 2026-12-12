@@ -2,8 +2,9 @@
 //! distinct reply kind. No missing reply authorizes a resend.
 
 use super::{
-    CommandFailure, CommandRequestError, ConnectionToken, MachineCommand, MachineControl,
-    PROVIDER_COMMAND_TIMEOUT, Reply, ReplyKind, RequestBinding,
+    CommandFailure, CommandRequestError, ConnectionToken, LiveState, MachineCommand,
+    MachineControl, PROVIDER_COMMAND_TIMEOUT, PluginInstallationState, PluginInventory, Reply,
+    ReplyKind, RequestBinding, same_installation,
 };
 use crate::machine_protocol::DesiredPlugin;
 use crate::machine_protocol::plugin_install::{
@@ -35,6 +36,33 @@ fn install_reply_timeout(step: &InstallStep, executing: bool, now_ms: i64) -> Du
     let lease = u64::try_from(step.expires_at_ms.saturating_sub(now_ms)).unwrap_or_default();
     (Duration::from_millis(lease) + INSTALL_REPLY_GRACE)
         .clamp(PROVIDER_COMMAND_TIMEOUT, MAX_INSTALL_REPLY_WAIT)
+}
+
+impl LiveState {
+    pub(super) fn inventory_is_current(
+        &self,
+        machine_id: &str,
+        revision: &std::sync::Arc<()>,
+    ) -> bool {
+        self.plugin_inventory
+            .get(machine_id)
+            .is_some_and(|inventory| std::sync::Arc::ptr_eq(&inventory.revision, revision))
+    }
+
+    pub(super) fn plugin_matches(&self, machine_id: &str, expected: &PluginInventory) -> bool {
+        self.plugin_inventory
+            .get(machine_id)
+            .is_some_and(|inventory| {
+                let mut matches = inventory
+                    .plugins
+                    .iter()
+                    .filter(|plugin| plugin.plugin_id == expected.plugin_id);
+                matches.next().is_some_and(|plugin| {
+                    plugin.state == PluginInstallationState::Active
+                        && same_installation(plugin, expected)
+                }) && matches.next().is_none()
+            })
+    }
 }
 
 impl MachineControl {

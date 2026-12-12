@@ -692,14 +692,15 @@ async fn dispatch_open(
             "unavailable"
         })?
         .map_err(Refusal::code)?;
-    if gate.policy(state, connection)? != network {
+    let (current, inventory) = gate.selection(state, connection)?;
+    if current != network {
         return Err("browser_machine_unavailable");
     }
-    let event = state
+    let (rx, pending) = state
         .machine_control
-        .browser_command(
+        .begin_browser_command_on_inventory(
             connection,
-            request_id("browser-open"),
+            &request_id("browser-open"),
             Command::Open {
                 policy_variant: destination::policy(state, connection)?,
                 account_id: account_id.clone(),
@@ -708,13 +709,19 @@ async fn dispatch_open(
                 viewport,
                 network,
             },
-            OPEN_TIMEOUT,
+            inventory.as_ref(),
         )
+        .map_err(|error| {
+            tracing::warn!(%error, "browser open refused before enqueue");
+            "browser_open_failed"
+        })?;
+    let event = crate::machine_control::MachineControl::await_browser_command(rx, OPEN_TIMEOUT)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "browser open failed");
             "browser_open_failed"
         })?;
+    drop(pending);
     drop(dispatch);
     destination::reported(state, connection, &event)?;
     if let Some(revision) = event.profile_revision
