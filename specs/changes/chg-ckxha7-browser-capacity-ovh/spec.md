@@ -38,7 +38,8 @@ decides the effective number at any moment.
 ## Decisions
 
 Design review round 1: Neon High `call-r2bqcrdm` (4 critical, 2 high) and
-round 2 `call-pk4g47tr` (1 critical, 1 high on Decision 2), folded in below. Input-idle detection inside the stream was dropped: relays never
+round 2 `call-pk4g47tr` (1 critical, 1 high on Decision 2) and round 3
+`call-j4s5wnx4` (2 high on Decision 2), folded in below. Input-idle detection inside the stream was dropped: relays never
 inspect RFB payloads (`docs/machine-browser.md`, stream relay), and noVNC sends
 update requests continuously, so the Machine cannot tell input from display
 traffic.
@@ -49,21 +50,32 @@ traffic.
    granted budget; the used part is already deducted from headroom, the
    ledger counts only the unused remainder; exact refunds). What changes is
    how much is granted:
-   - A new Device setting `browser.memory_initial` (default equal to
-     `browser.memory_max`, so other Machines keep today's behaviour; bounds
-     `memory_reserve`–`memory_max`; `Live`) caps the budget granted at open.
-     OVH sets 1 GiB (the measured median peak).
+   - A new Device setting `browser.memory_initial` (bytes, static default
+     `0` meaning "same as `browser.memory_max`", so other Machines keep
+     today's behaviour; a nonzero value must lie within
+     `memory_reserve`–`memory_max`, checked only when nonzero so existing
+     configurations and `DEVICE_BYTE_ORDER` stay valid; `Live`) caps the budget
+     granted at open. OVH sets 1 GiB (the measured median peak).
    - Supervision samples each running unit's `memory.current` net of
      `inactive_file`. When it comes within 128 MiB of the unit's `MemoryHigh`
      and the budget is below `browser.memory_max`, the Machine reserves a
      256 MiB step in the ledger under the same rule as an open (Decision 3's
-     session reserve included); on success it raises the unit's `MemoryMax`
-     and `MemoryHigh` live (`systemctl --user set-property --runtime`) and the
-     reservation grows by exactly that step, refunded with the slot as today.
-     If the step cannot be reserved, the browser stays at its budget and is
-     throttled inside its own cgroup. Budgets are never lowered while running.
-     This replaces the invariant "a running unit's `MemoryMax` is never
-     raised" with "raised only in ledger-reserved steps".
+     session reserve included). Under the instance's lifecycle lock it checks
+     that the unit's current `InvocationID` equals the one recorded at launch,
+     raises `MemoryMax`/`MemoryHigh` with `systemctl --user set-property
+     --runtime`, reads the unit cgroup's `memory.max` back and re-checks the
+     `InvocationID`. On success the reservation grows by exactly that step
+     (refunded with the slot as today); on any mismatch, an inactive unit or a
+     failed read-back it runs `systemctl --user revert` on the unit and
+     refunds the step. Before every unit start the Machine also runs
+     `systemctl --user revert` on the (reused) unit name and, after start,
+     verifies the cgroup's `memory.max` equals the granted budget, stopping
+     the unit otherwise, so a leftover runtime drop-in can never raise a later
+     open's limit. If a step cannot be reserved the browser stays at its
+     budget and is throttled inside its own cgroup. Budgets are never lowered
+     while running. This replaces the invariant "a running unit's `MemoryMax`
+     is never raised" with "raised only in ledger-reserved, invocation-bound
+     steps".
    - Unused budget therefore stays small (at most one step plus the gap to
      `MemoryHigh`), so browsers neither block workers with large idle
      reservations nor take memory a worker was promised.
@@ -136,6 +148,8 @@ short of memory runs make-room before refusing; the Web viewer detaches a view
 hidden for 10 minutes.
 
 - Verified-by: manual:planned — test:components/machine/src/machine_browser/manager/supervision.rs::budget_grows_in_reserved_steps_and_never_past_session_reserve
+- Verified-by: manual:planned — test:components/machine/src/machine_browser/unit.rs::raise_is_invocation_bound_and_stale_dropins_are_reverted_before_start
+- Verified-by: manual:planned — test:src/config/tests.rs::memory_initial_zero_keeps_existing_byte_order_valid
 - Verified-by: manual:planned — test:components/machine/src/machine_browser/manager/eviction.rs::memory_short_open_and_worker_wait_hibernate_detached_browsers_first
 - Verified-by: manual:planned — test:web/src/machineBrowser/viewerVisibility.test.ts::hidden_view_detaches_after_ten_minutes
 
