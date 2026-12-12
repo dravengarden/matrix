@@ -157,12 +157,12 @@ pub fn enforce_label(profile: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use cowboy_plugin_sdk::MachineBrowserBuiltFrom;
     use std::os::unix::fs::symlink;
 
-    fn requirements() -> MachineBrowserHostRequirements {
+    pub(in crate::machine_browser) fn requirements() -> MachineBrowserHostRequirements {
         MachineBrowserHostRequirements {
             kernel_min: "6.8".into(),
             merged_usr: true,
@@ -175,7 +175,7 @@ mod tests {
         }
     }
 
-    fn synthetic_host(root: &Path, profiles: &str) {
+    pub(in crate::machine_browser) fn synthetic_host(root: &Path, profiles: &str) {
         std::fs::create_dir_all(root.join("proc/sys/kernel")).unwrap();
         std::fs::write(
             root.join("proc/sys/kernel/osrelease"),

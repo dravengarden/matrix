@@ -86,6 +86,7 @@ fn capability(max_instances: u32) -> Capability {
         available: true,
         reason: None,
         max_instances,
+        supports_ipv4_only: Some(true),
         network: None,
     }
 }
@@ -110,6 +111,7 @@ fn event(instance: InstanceRef, state: BrowserState, reason: Option<Reason>) -> 
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 1,
     }

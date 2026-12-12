@@ -146,12 +146,15 @@ schema = 1
 # Largest framebuffer height a viewer may request for a browser.
 # integer from 480 to 4096; applies live.
 # max_height = 1600
-# Run every browser unit on this Device IPv4-only (ipv4_only_v1), whatever
-# the open requests, and report it to the Controller, which places a
-# shared browser with an IPv4-only member only on such a Device. At start
-# a surviving unit without the policy is stopped (snapshotted) first.
+# Run all browsers IPv4-only, overriding per-unit selection. At startup
+# snapshot and stop survivors that cannot prove this policy.
 # boolean (true or false); needs a restart.
 # ipv4_only = false
+# Advertise IPv4-only support for shared and restricted account browsers
+# when the sealed IPv4 profile is enforced. Other browsers stay dual-stack.
+# Requires a Controller supporting Machine protocol 76. Host owner only.
+# boolean (true or false); needs a restart.
+# ipv4_per_unit = false
 
 [execution]
 # Allow Antigravity execution keepers on this Device to discover and run

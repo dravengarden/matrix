@@ -76,7 +76,7 @@ pub enum Purpose {
     Tab,
 }
 
-/// The network policy of the account's Provider the browser unit enforces
+/// The network policy the account or shared browser unit enforces
 /// (R3-15). Absent for every other account; a Machine that does not know a
 /// policy refuses the open (`deny_unknown_fields`), so it never runs the
 /// browser of an IPv4-only Provider unrestricted.
@@ -317,6 +317,9 @@ pub struct Geometry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateEvent {
+    /// Applied policy of this running incarnation in per-unit mode (protocol 76).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<BrowserNetwork>,
     /// The command this observation answers, when it answers one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -349,6 +352,10 @@ pub struct StateEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capability {
+    /// Per-unit support, sent only after negotiating protocol 76. This
+    /// alone says nothing about the policy of a running instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_ipv4_only: Option<bool>,
     pub plugin_id: String,
     pub plugin_version: String,
     pub generation_digest: String,
@@ -588,6 +595,17 @@ mod tests {
         .unwrap();
         assert_eq!(event.reason, Some(Reason::Unknown));
         assert!(!event.unsaved_state_lost);
+        let mut value = serde_json::to_value(&event).unwrap();
+        assert!(value.get("network").is_none());
+        value["network"] = serde_json::json!("ipv4_only_v1");
+        let restricted = serde_json::from_value::<StateEvent>(value.clone()).unwrap();
+        assert_eq!(restricted.network, Some(BrowserNetwork::Ipv4OnlyV1));
+        assert_eq!(
+            serde_json::to_value(restricted).unwrap()["network"],
+            value["network"]
+        );
+        value["network"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<StateEvent>(value).is_err());
         let json = serde_json::to_string(&Event::CapabilityLost).unwrap();
         assert_eq!(json, r#"{"kind":"capability_lost"}"#);
     }
@@ -600,10 +618,24 @@ mod tests {
             generation_digest: "sha256:0".to_owned(),
             available: true,
             reason: None,
+            supports_ipv4_only: None,
             max_instances: 1,
             network,
         };
         let plain = serde_json::to_value(capability(None)).unwrap();
+        assert!(plain.get("supports_ipv4_only").is_none());
+        for supported in [false, true] {
+            let mut cap = capability(None);
+            cap.supports_ipv4_only = Some(supported);
+            let mut encoded = serde_json::to_value(&cap).unwrap();
+            assert!(encoded.get("network").is_none());
+            assert_eq!(
+                serde_json::from_value::<Capability>(encoded.clone()).unwrap(),
+                cap
+            );
+            encoded["unknown"] = serde_json::json!(true);
+            assert!(serde_json::from_value::<Capability>(encoded).is_err());
+        }
         assert!(plain.get("network").is_none());
         assert_eq!(
             serde_json::from_value::<Capability>(plain).unwrap().network,

@@ -36,7 +36,7 @@ fn recheck_passes(fixture: &Fixture) -> tokio::net::UnixListener {
 }
 
 /// Read the Machine's next launcher command.
-async fn next_command(launcher: &mut tokio::net::UnixStream) -> serde_json::Value {
+pub(super) async fn next_command(launcher: &mut tokio::net::UnixStream) -> serde_json::Value {
     let mut reader = tokio::io::BufReader::new(launcher);
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
@@ -64,6 +64,7 @@ pub(super) fn uplink(
     let guard = manager.attach(
         events,
         reqwest::Url::parse("https://controller.invalid/").unwrap(),
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
     );
     (guard, received)
 }

@@ -1,0 +1,185 @@
+use super::*;
+use crate::machine_protocol::BROWSER_PER_UNIT_PROTOCOL_VERSION as FLOOR;
+
+const PER_UNIT: &str = "schema = 1\n[browser]\nipv4_per_unit = true\n";
+const IPV4: Option<BrowserNetwork> = Some(BrowserNetwork::Ipv4OnlyV1);
+const VIEW: Viewport = Viewport {
+    width: 1280,
+    height: 800,
+    scale: 1,
+};
+
+async fn survivor(network: Option<BrowserNetwork>) -> Fixture {
+    fixture_network(Some(PER_UNIT), Duration::from_secs(600), network).await
+}
+
+#[tokio::test]
+async fn per_unit_support_requires_enforcement_without_disabling_regular_browsing() {
+    let f = survivor(None).await;
+    let restricted = survivor(IPV4).await;
+    let missing = tempfile::tempdir().unwrap();
+    let refused = restricted
+        .manager
+        .reopen(&restricted.instance, "reuse", IPV4, missing.path())
+        .await
+        .unwrap();
+    assert_eq!(refused.reason, Some(Reason::HostRequirements));
+    assert!(restricted.units.terminations().is_empty());
+    let mut runtime = plan();
+    runtime.contract.host_requirements = host::tests::requirements();
+    for (profile, supported) in [
+        ("", false),
+        ("cowboy-browser-sealed-ipv4 (complain)", false),
+        ("cowboy-browser-sealed-ipv4 (enforce)", true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        host::tests::synthetic_host(
+            root.path(),
+            &format!(
+                "cowboy-browser-bootstrap (enforce)\ncowboy-browser-sealed (enforce)\n{profile}\n"
+            ),
+        );
+        let cap = f.manager.runtime_capability(runtime.clone(), root.path());
+        assert!(cap.available);
+        assert_eq!(cap.network, None);
+        assert_eq!(cap.supports_ipv4_only, Some(supported));
+    }
+    assert!(f.manager.survivor_serves(None, true));
+    assert!(f.manager.survivor_serves(IPV4, true));
+    assert!(!f.manager.survivor_serves(IPV4, false));
+    let both = fixture_on(Some(&format!("{PER_UNIT}ipv4_only = true\n"))).await;
+    assert!(!both.manager.per_unit);
+    assert_eq!(both.manager.enforced_network, IPV4);
+    assert!(!both.manager.survivor_serves(None, true));
+}
+
+#[tokio::test]
+async fn per_unit_announcement_precedes_state_and_legacy_peers_can_only_clean_up() {
+    let f = survivor(IPV4).await;
+    let manager = &f.manager;
+    let endpoint = reqwest::Url::parse("https://controller.invalid/").unwrap();
+    assert!(manager.hello_capability().is_none());
+    let cap = Capability {
+        plugin_id: "machine-browser".into(),
+        plugin_version: "1".into(),
+        generation_digest: "d".into(),
+        available: true,
+        reason: None,
+        max_instances: 1,
+        network: None,
+        supports_ipv4_only: Some(true),
+    };
+    for protocol in [FLOOR - 1, FLOOR] {
+        *manager.hello_capability.lock() = Some(Some(cap.clone()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let _guard = manager.attach(tx, endpoint.clone(), protocol);
+        if protocol == FLOOR {
+            let MachineEvent::Browser {
+                browser: Event::Capability(sent),
+            } = rx.try_recv().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(sent, cap);
+        }
+        let MachineEvent::Browser {
+            browser: Event::State(state),
+        } = rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(state.network, if protocol == FLOOR { IPV4 } else { None });
+        if protocol < FLOOR {
+            manager.dispatch(
+                "open".into(),
+                Command::Open {
+                    account_id: f.account.clone(),
+                    instance_id: "inst-1".into(),
+                    purpose: Purpose::Tab,
+                    viewport: VIEW,
+                    network: None,
+                },
+                protocol,
+            );
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(MachineEvent::CommandResult {
+                    accepted: false,
+                    ..
+                })
+            ));
+            manager.dispatch(
+                "query".into(),
+                Command::Query {
+                    account_id: f.account.clone(),
+                },
+                protocol,
+            );
+            let MachineEvent::Browser {
+                browser: Event::State(reply),
+            } = rx.recv().await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(reply.network, None);
+        } else {
+            // The synthetic Plugin is no longer installed at first poll.
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                    .await
+                    .unwrap(),
+                Some(MachineEvent::Browser {
+                    browser: Event::CapabilityLost
+                })
+            ));
+        }
+    }
+    assert!(f.units.terminations().is_empty());
+}
+
+#[tokio::test]
+async fn policy_replacement_publishes_only_flushed_snapshots_in_both_directions() {
+    for (old, new, flushed) in [(IPV4, None, true), (None, IPV4, true), (IPV4, None, false)] {
+        let mut f = survivor(old).await;
+        f.units.make_stoppable("cowboy-browser-inst-1");
+        let dir = f.manager.account_dir(&f.account).unwrap();
+        let open = f.manager.open(
+            "reopen",
+            f.account.clone(),
+            "inst-1".into(),
+            Purpose::Tab,
+            VIEW,
+            new,
+        );
+        let stop = async {
+            let command = confirmation::next_command(&mut f.launcher).await;
+            assert_eq!(command["command"], "stop");
+            assert!(f.units.terminations().is_empty());
+            let generation = command["snapshot_generation"].as_u64().unwrap();
+            let staged =
+                state_file::staging_root(&dir).join(state_file::generation_name(generation));
+            std::fs::write(staged.join("Cookies"), "marker").unwrap();
+            let reply = serde_json::json!({"id":command["id"],"ok":true,"graceful":flushed,"snapshot":{"bytes":6,"entries":1}});
+            f.launcher
+                .write_all(format!("{reply}\n").as_bytes())
+                .await
+                .unwrap();
+        };
+        let (answer, ()) = tokio::join!(open, stop);
+        assert_eq!(f.units.terminations().len(), 1);
+        let record = state_file::read_control(&dir).unwrap();
+        if flushed {
+            let restored = snapshot::current_snapshot(&dir, &record).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(restored.join("Cookies")).unwrap(),
+                "marker"
+            );
+            // The fixture has no runtime installed for the next start.
+            assert_eq!(answer.reason, Some(Reason::NotAvailable));
+        } else {
+            assert!(record.current_generation.is_none());
+            assert!(answer.unsaved_state_lost);
+            assert_eq!(answer.reason, Some(Reason::Failed));
+        }
+    }
+}

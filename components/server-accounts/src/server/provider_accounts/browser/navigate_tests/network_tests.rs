@@ -1,0 +1,321 @@
+use super::*;
+use crate::machine_protocol::BROWSER_PER_UNIT_PROTOCOL_VERSION as FLOOR;
+use crate::machine_protocol::machine_browser::{BrowserNetwork, Capability, Event};
+
+const IPV4: Option<BrowserNetwork> = Some(BrowserNetwork::Ipv4OnlyV1);
+const VIEW: Viewport = Viewport {
+    width: 1280,
+    height: 800,
+    scale: 1,
+};
+
+fn per_unit(supported: bool) -> Capability {
+    Capability {
+        network: None,
+        supports_ipv4_only: Some(supported),
+        ..ipv4_cap()
+    }
+}
+
+async fn enroll(state: &AppState, store: &Store) {
+    let source: cowboy_provider_sdk::StandardProviderSource =
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../plugins/claude-code/provider.json"
+        )))
+        .unwrap();
+    let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let (version, digest) = state.provider_catalog.install_fixture_package(package);
+    let source: cowboy_provider_sdk::StandardProviderSource =
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../plugins/grok/provider.json"
+        )))
+        .unwrap();
+    let mut manifest = source.compile().unwrap();
+    manifest.runtime.network = Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
+    let (restricted_version, restricted_digest) = state
+        .provider_catalog
+        .install_fixture_package(cowboy_provider_sdk::build_package(manifest).unwrap());
+    let enrollment = store
+        .create_machine_enrollment("ovh", "OVH", 60)
+        .await
+        .unwrap();
+    store
+        .consume_machine_enrollment(
+            &enrollment,
+            "ssh-ed25519 QUJD",
+            "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
+        )
+        .await
+        .unwrap();
+    let inventory = json!({"plugins":[
+        {"plugin_id":"claude-code","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,"contract_fingerprint":"f","state":"active"},
+        {"plugin_id":"grok","plugin_version":restricted_version,"plugin_kind":"agent_provider","generation_digest":restricted_digest,"contract_fingerprint":"f","state":"active"},
+        {"plugin_id":"antigravity","plugin_version":"1.0.0","plugin_kind":"agent_provider","generation_digest":"unknown","contract_fingerprint":"f","state":"active"}
+    ]});
+    store
+        .machine_connected(
+            "ovh",
+            "ssh-ed25519 QUJD",
+            "epoch",
+            "linux",
+            "x86_64",
+            "outbound_wss",
+            &inventory,
+        )
+        .await
+        .unwrap();
+}
+
+async fn change(store: &Store, op: &str, change: Change) -> Option<String> {
+    let expected_revision = store.provider_accounts(OWNER).await.unwrap().revision;
+    let result = store
+        .mutate_browser_shares(
+            OWNER,
+            op,
+            &Mutation {
+                expected_revision,
+                change,
+            },
+        )
+        .await
+        .unwrap();
+    let MutationResult::Applied(receipt) = result else {
+        panic!("{result:?}")
+    };
+    receipt.browser_share_id
+}
+
+fn event(instance: InstanceRef, network: Option<BrowserNetwork>) -> StateEvent {
+    StateEvent {
+        request_id: None,
+        instance,
+        network,
+        state: BrowserState::Detached,
+        reason: None,
+        geometry: None,
+        scale: None,
+        deadline_ms: None,
+        attachment_id: None,
+        snapshot_generation: None,
+        snapshot_at_ms: None,
+        profile_revision: Some(1),
+        unsaved_state_lost: false,
+        observed_at_ms: 1,
+    }
+}
+
+async fn expect_open(
+    state: &Arc<AccountsState>,
+    account: &ProviderAccountId,
+    rx: &mut mpsc::UnboundedReceiver<MachineCommand>,
+    expected: Option<BrowserNetwork>,
+) {
+    let (connection, _) = state.machine_control.connection_protocol("ovh").unwrap();
+    let reply = async {
+        let MachineCommand::Browser {
+            request_id,
+            browser:
+                Command::Open {
+                    account_id,
+                    instance_id,
+                    network,
+                    ..
+                },
+        } = tokio::time::timeout(Duration::from_secs(4), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(network, expected);
+        let mut reply = event(
+            InstanceRef {
+                account_id,
+                instance_id,
+                incarnation: 1,
+            },
+            network,
+        );
+        reply.request_id = Some(request_id);
+        state.machine_control.record_remote(
+            &connection,
+            MachineEvent::Browser {
+                browser: Event::State(reply),
+            },
+        );
+    };
+    let open = async {
+        open_tab(state, OWNER, account, VIEW, (Some("ovh"), None))
+            .await
+            .unwrap()
+    };
+    tokio::join!(open, reply);
+}
+
+#[tokio::test]
+async fn own_opens_follow_provider_and_shares_stay_restricted_after_antigravity_leaves() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = fixture_state(root.path()).await;
+    enroll(&state, &store).await;
+    let claude = add_account(&store, "claude", "claude-code", "Claude").await;
+    let ag = add_account(&store, "ag", "antigravity", "Google").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let connection = state
+        .machine_control
+        .install("ovh".into(), "epoch".into(), false, FLOOR, tx);
+    state.browsers.connected(&connection, Some(per_unit(false)));
+    assert_eq!(
+        open_tab(&state, OWNER, &ag, VIEW, (Some("ovh"), None))
+            .await
+            .unwrap_err(),
+        "browser_host_requirements"
+    );
+    assert!(rx.try_recv().is_err());
+    expect_open(&state, &claude, &mut rx, None).await;
+    state
+        .browsers
+        .observe_capability(&connection, Some(per_unit(true)));
+    expect_open(&state, &ag, &mut rx, IPV4).await;
+    let other = add_account(&store, "grok", "grok", "Restricted fixture").await;
+    expect_open(&state, &other, &mut rx, IPV4).await;
+    let id = change(
+        &store,
+        "create",
+        Change::CreateBrowserShare {
+            label: "Shared".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let join = |account: ProviderAccountId| Change::SetBrowserShare {
+        member: Member::account(account),
+        share_id: Some(id.clone()),
+    };
+    change(&store, "join-claude", join(claude.clone())).await;
+    expect_open(&state, &claude, &mut rx, IPV4).await;
+    change(&store, "join-ag", join(ag.clone())).await;
+    expect_open(&state, &ag, &mut rx, IPV4).await;
+    change(
+        &store,
+        "leave-ag",
+        Change::SetBrowserShare {
+            member: Member::account(ag),
+            share_id: None,
+        },
+    )
+    .await;
+    assert!(
+        store
+            .browser_shares(OWNER)
+            .await
+            .unwrap()
+            .bindings
+            .iter()
+            .any(|binding| binding.family == "google")
+    );
+    expect_open(&state, &claude, &mut rx, IPV4).await;
+    let revision = store
+        .browser_shares(OWNER)
+        .await
+        .unwrap()
+        .share(&id)
+        .unwrap()
+        .revision;
+    store
+        .begin_share_reset(OWNER, (&id, revision), ("ovh", 1), ("reset", 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        store
+            .finish_share_reset(OWNER, (&id, "reset"), true)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        !store
+            .browser_shares(OWNER)
+            .await
+            .unwrap()
+            .bindings
+            .iter()
+            .any(|binding| binding.family == "google")
+    );
+    expect_open(&state, &claude, &mut rx, IPV4).await;
+    state
+        .browsers
+        .observe_capability(&connection, Some(per_unit(false)));
+    assert_eq!(
+        open_tab(&state, OWNER, &claude, VIEW, (Some("ovh"), None))
+            .await
+            .unwrap_err(),
+        network::MACHINE_UNSUPPORTED
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn restricted_use_needs_current_capability_and_exact_incarnation_evidence() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = fixture_state(root.path()).await;
+    let ag = add_account(&store, "ag", "antigravity", "Google").await;
+    let resolved = admit(&state, OWNER, &ag).await.unwrap();
+    let install = |protocol, cap| {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let conn = state
+            .machine_control
+            .install("ovh".into(), "epoch".into(), false, protocol, tx);
+        state.browsers.connected(&conn, Some(cap));
+        conn
+    };
+    let gate = network::gate(&state, &resolved).await.unwrap();
+    let old = install(FLOOR - 1, per_unit(true));
+    assert!(gate.policy(&state, &old).is_err());
+    let legacy = install(48, ipv4_cap());
+    assert_eq!(gate.policy(&state, &legacy), Ok(IPV4));
+    let conn = install(FLOOR, per_unit(true));
+    let target = InstanceRef {
+        account_id: ag.clone(),
+        instance_id: "inst".into(),
+        incarnation: 2,
+    };
+    let check = || network::admitted_on(&state, &resolved, &conn, &target);
+    let report = |network| {
+        state
+            .browsers
+            .observe(&conn, &Event::State(event(target.clone(), network)))
+    };
+    report(None);
+    assert!(check().await.is_err());
+    report(IPV4);
+    assert_eq!(check().await, Ok(()));
+    let cancelled =
+        state
+            .browsers
+            .register_viewer((ag.as_str(), OWNER, ag.as_str()), "viewer", 2, &conn);
+    state
+        .browsers
+        .observe(&conn, &Event::Capability(per_unit(false)));
+    assert!(*cancelled.borrow());
+    assert!(check().await.is_err());
+    state
+        .browsers
+        .observe(&conn, &Event::Capability(per_unit(true)));
+    assert!(check().await.is_err());
+    report(IPV4);
+    assert_eq!(check().await, Ok(()));
+    let mut next = target.clone();
+    next.incarnation += 1;
+    state
+        .browsers
+        .observe(&conn, &Event::State(event(next, None)));
+    report(IPV4);
+    assert!(check().await.is_err());
+    let _new = install(FLOOR, per_unit(true));
+    assert!(gate.policy(&state, &conn).is_err());
+    assert!(check().await.is_err());
+}

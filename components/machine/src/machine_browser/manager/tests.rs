@@ -11,6 +11,7 @@ mod idle_and_navigation;
 mod inventory;
 mod legacy_keys;
 mod memory_budget;
+mod network;
 mod reset_receipts;
 mod retention;
 mod room_and_deadline;
@@ -61,6 +62,14 @@ async fn fixture_on(device_toml: Option<&str>) -> Fixture {
 
 /// The fixture with its instance's runtime cap `runtime_left` from now.
 async fn fixture_with(device_toml: Option<&str>, runtime_left: Duration) -> Fixture {
+    fixture_network(device_toml, runtime_left, None).await
+}
+
+async fn fixture_network(
+    device_toml: Option<&str>,
+    runtime_left: Duration,
+    network: Option<BrowserNetwork>,
+) -> Fixture {
     let device_config = device_toml.map(|text| {
         let report = crate::config::check_text(crate::config::Scope::Device, text, None);
         crate::config::Handle::new(report.config.expect("valid Device configuration"))
@@ -132,7 +141,7 @@ async fn fixture_with(device_toml: Option<&str>, runtime_left: Duration) -> Fixt
         },
         last_snapshot: None,
         capacity: manager.capacity.try_reserve(1),
-        network: None,
+        network,
     }));
     *manager.slot(&account).instance.lock() = Some(Arc::clone(&instance));
     Fixture {
@@ -162,6 +171,7 @@ impl RunningBrowser {
         self.0.manager.attach(
             events,
             reqwest::Url::parse("https://controller.invalid/").unwrap(),
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
         )
     }
 
@@ -463,6 +473,7 @@ async fn an_account_s_lifecycle_commands_run_in_arrival_order() {
     let _uplink = fixture.manager.attach(
         events,
         reqwest::Url::parse("https://controller.invalid/").unwrap(),
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
     );
     for index in 0..24 {
         let command = if index % 3 == 0 {
@@ -475,7 +486,11 @@ async fn an_account_s_lifecycle_commands_run_in_arrival_order() {
                 operation_id: format!("op-{index}"),
             }
         };
-        fixture.manager.dispatch(format!("r{index:02}"), command);
+        fixture.manager.dispatch(
+            format!("r{index:02}"),
+            command,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        );
     }
     let mut order = Vec::new();
     while order.len() < 24 {
@@ -545,6 +560,8 @@ async fn an_open_never_reuses_a_unit_with_another_network_policy() {
         )
         .await;
     assert_eq!(replaced.state, State::Hibernated);
+    assert!(replaced.unsaved_state_lost);
+    assert_eq!(replaced.reason, Some(Reason::Failed));
     assert!(!fixture.units.terminations().is_empty());
     assert!(
         !fixture
@@ -573,7 +590,7 @@ async fn an_ipv4_only_device_runs_every_unit_ipv4_only_and_reports_it() {
     assert!(fixture.manager.complies(Some(BrowserNetwork::Ipv4OnlyV1)));
     assert!(!fixture.manager.complies(None));
     // The fixture's unit is unrestricted: whatever an open names (here
-    // nothing, as for a share's member), it is replaced, never reused. The
+    // nothing, as for a standalone), it is replaced, never reused. The
     // fake launcher hangs up rather than leaving its stop to time out.
     drop(fixture.launcher);
     fixture.units.make_stoppable("cowboy-browser-inst-1");
@@ -624,6 +641,7 @@ async fn a_capability_change_during_the_hello_reaches_the_controller() {
         fixture.manager.attach(
             events,
             reqwest::Url::parse("https://controller.invalid/").unwrap(),
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
         )
     };
     // The hello carried exactly the current capability: nothing to repeat.
@@ -650,6 +668,7 @@ async fn a_capability_change_during_the_hello_reaches_the_controller() {
             available: true,
             reason: None,
             max_instances: 1,
+            supports_ipv4_only: None,
             network: None,
         }),
     };

@@ -271,6 +271,28 @@ impl Coordinator {
             return;
         }
         let mut capabilities = self.capabilities.write();
+        // Withdrawal is immediate. A later recovery must not revive a
+        // pre-withdrawal viewer or vouch for an old observation.
+        let unavailable = capability.as_ref().is_none_or(|cap| !cap.available);
+        let lost_ipv4 = capabilities.get(machine_id).is_some_and(|(_, old)| {
+            (old.supports_ipv4_only == Some(true) || old.network.is_some())
+                && capability
+                    .as_ref()
+                    .is_none_or(|cap| cap.supports_ipv4_only != Some(true) && cap.network.is_none())
+        });
+        if unavailable || lost_ipv4 {
+            let mut states = self.states.write();
+            let mut restricted = HashSet::new();
+            for (key, observed) in states.iter_mut() {
+                if observed.connection.same(connection) && observed.event.network.take().is_some() {
+                    restricted.insert(key.clone());
+                }
+            }
+            drop(states);
+            self.cancel_viewers_where(|key, viewer| {
+                viewer.connection.same(connection) && (unavailable || restricted.contains(key))
+            });
+        }
         match capability {
             Some(capability) => {
                 capabilities.insert(machine_id.to_owned(), (connection.clone(), capability));
@@ -343,8 +365,7 @@ impl Coordinator {
                         // A hibernated answer for an older incarnation cannot
                         // hide a newer live instance.
                         !previous.connection.same(connection)
-                            || running
-                            || (!state.instance.instance_id.is_empty()
+                            || ((running || !state.instance.instance_id.is_empty())
                                 && previous.event.instance.incarnation
                                     <= state.instance.incarnation)
                             || !previous.live()
@@ -369,7 +390,6 @@ impl Coordinator {
             }
             Event::CapabilityLost => {
                 self.observe_capability(connection, None);
-                self.cancel_viewers_where(|(machine, _), _| machine == machine_id);
             }
         }
     }
@@ -1015,6 +1035,7 @@ mod tests {
             snapshot_generation: None,
             snapshot_at_ms: None,
             profile_revision: Some(1),
+            network: None,
             unsaved_state_lost: false,
             observed_at_ms: i64::try_from(incarnation).unwrap(),
         }
@@ -1358,6 +1379,7 @@ mod tests {
             available: true,
             reason: None,
             max_instances: 2,
+            supports_ipv4_only: None,
             network: None,
         };
         let control = MachineControl::default();

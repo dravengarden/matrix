@@ -15,5 +15,5 @@ pub(super) fn handle(command: MachineCommand, context: MachineCommandContext) {
     else {
         return;
     };
-    browsers.dispatch(request_id, command);
+    browsers.dispatch(request_id, command, context.protocol);
 }

@@ -4,6 +4,53 @@
 use super::*;
 
 impl BrowserManager {
+    /// None permits a fresh launch after a confirmed, flushed stop.
+    /// Otherwise this Open is answered here, including on a failed stop.
+    pub(super) async fn reopen(
+        &self,
+        existing: &Arc<Instance>,
+        request_id: &str,
+        network: Option<BrowserNetwork>,
+        root: &Path,
+    ) -> Option<StateEvent> {
+        let refuse = |reason| {
+            Some(hibernated_event(
+                request_id,
+                &existing.account_id,
+                &existing.instance_id,
+                reason,
+                None,
+            ))
+        };
+        if existing.network == network {
+            // A positive capability may predate a host policy change.
+            if ipv4_only(network)
+                && host::check_in(root, &existing.plan.contract.host_requirements, true).is_err()
+            {
+                return refuse(Reason::HostRequirements);
+            }
+            return Some(existing.state(Some(request_id.to_owned())));
+        }
+
+        tracing::warn!(event_name = signal_codes::SignalCode::BrowserOpenNetworkChanged.as_str(),
+            browser_account = %existing.account_id.as_str(), running = ?existing.network,
+            requested = ?network, "browser instance replaced for its network policy");
+        let stopped = self
+            .stop_instance(existing, Reason::Superseded, true, None)
+            .await;
+        if stopped.state != State::Hibernated {
+            return refuse(Reason::Busy);
+        }
+        if stopped.unsaved_state_lost || stopped.snapshot_generation.is_none() {
+            return Some(StateEvent {
+                request_id: Some(request_id.to_owned()),
+                reason: Some(Reason::Failed),
+                ..stopped
+            });
+        }
+        None
+    }
+
     pub(super) async fn open(
         self: &Arc<Self>,
         request_id: &str,
@@ -28,23 +75,15 @@ impl BrowserManager {
         }
         let slot = self.slot(&account_id);
         let existing = slot.instance.lock().clone();
-        if let Some(existing) = existing {
+        if let Some(existing) = &existing {
             if existing.instance_id != instance_id {
                 return hibernated(Reason::Busy);
             }
-            if existing.network == network {
-                return existing.state(Some(request_id.to_owned()));
-            }
-            // The running unit enforces another network policy than this
-            // open requires (an adopted unit of an earlier Machine records
-            // none): replace it instead of reusing a weaker sandbox.
-            tracing::warn!(event_name = signal_codes::SignalCode::BrowserOpenNetworkChanged.as_str(),
-                browser_account = %account_id.as_str(), running = ?existing.network,
-                requested = ?network, "browser instance replaced for its network policy");
-            self.stop_instance(&existing, Reason::Superseded, true, None)
-                .await;
-            if slot.instance.lock().is_some() {
-                return hibernated(Reason::Busy);
+            if let Some(answer) = self
+                .reopen(existing, request_id, network, Path::new("/"))
+                .await
+            {
+                return answer;
             }
         }
         let _lifecycle = slot.lifecycle.lock().await;
@@ -110,7 +149,13 @@ impl BrowserManager {
             Ok(prepared) => prepared,
             Err(reason) => return hibernated(reason),
         };
-        let incarnation = u64::try_from(unix_ms()).unwrap_or(1).max(1);
+        // A fast replacement or wall-clock rollback must never revive
+        // commands for the previous policy's incarnation.
+        let previous = existing.as_ref().map_or(0, |instance| instance.incarnation);
+        let Some(next) = previous.checked_add(1) else {
+            return hibernated(Reason::Failed);
+        };
+        let incarnation = u64::try_from(unix_ms()).unwrap_or(1).max(next);
         let deadline_ms = unix_ms()
             .saturating_add(i64::try_from(settings.max_runtime.as_millis()).unwrap_or(i64::MAX));
         let Some(budget) = self.admit_memory(&account_id, &settings).await else {
@@ -656,7 +701,10 @@ impl BrowserManager {
         let mut unsaved = true;
         let mut published = None;
         if graceful {
-            match self.stop_with_snapshot(instance, lifecycle).await {
+            match self
+                .stop_with_snapshot(instance, lifecycle, reason == Reason::Superseded)
+                .await
+            {
                 Ok(Some((generation, flushed))) => {
                     published = Some(generation);
                     unsaved = !flushed;
@@ -737,6 +785,7 @@ impl BrowserManager {
             snapshot_generation: last_snapshot.map(|(generation, _)| generation),
             snapshot_at_ms: last_snapshot.map(|(_, at)| at),
             profile_revision: Some(instance.profile_revision),
+            network: None,
             unsaved_state_lost: unsaved,
             observed_at_ms: unix_ms(),
         }
@@ -756,6 +805,7 @@ impl BrowserManager {
         &self,
         instance: &Arc<Instance>,
         lifecycle: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+        require_flush: bool,
     ) -> Result<Option<(u64, bool)>> {
         let cap = instance.deadline();
         if Instant::now() >= cap {
@@ -811,10 +861,10 @@ impl BrowserManager {
             }
         };
         // The launcher replied: its inline copy has ended.
-        if !outcome.copied {
+        if !outcome.copied || (require_flush && !outcome.graceful) {
             self.retire_staging_async(account_dir, generation, reservation)
                 .await;
-            bail!("launcher made no stop-time copy");
+            bail!("launcher did not complete the required stop-time copy");
         }
         let owned_lifecycle = lifecycle
             .take()
@@ -859,6 +909,7 @@ impl BrowserManager {
             snapshot_generation: None,
             snapshot_at_ms: None,
             profile_revision: revision,
+            network: None,
             unsaved_state_lost: false,
             observed_at_ms: unix_ms(),
         };
@@ -987,6 +1038,7 @@ impl BrowserManager {
             snapshot_generation: record.current_generation,
             snapshot_at_ms: record.current_generation_at_ms,
             profile_revision: Some(record.profile_revision),
+            network: None,
             unsaved_state_lost: stopped.is_some_and(|stop| stop.unsaved),
             observed_at_ms: unix_ms(),
         }

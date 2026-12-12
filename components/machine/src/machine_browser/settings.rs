@@ -1,6 +1,6 @@
 //! Device settings of the Machine browser (`browser.*`), read at every open.
 //! Running units keep the properties they were started with.
-//! `browser.ipv4_only` is a restart setting: the manager reads it once.
+//! Both browser network settings are read once at Machine startup.
 
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ pub struct Settings {
     pub disk_low_watermark: u64,
     /// Every unit runs IPv4-only, whatever an open requests.
     pub ipv4_only: bool,
+    pub ipv4_per_unit: bool,
 }
 
 impl Settings {
@@ -56,6 +57,7 @@ impl Settings {
             max_width: integer(&schema::DEVICE_BROWSER_MAX_WIDTH),
             max_height: integer(&schema::DEVICE_BROWSER_MAX_HEIGHT),
             disk_low_watermark: config.get(&schema::DEVICE_DISK_LOW_WATERMARK),
+            ipv4_per_unit: config.get(&schema::DEVICE_BROWSER_IPV4_PER_UNIT),
             ipv4_only: config.get(&schema::DEVICE_BROWSER_IPV4_ONLY),
         }
     }
@@ -95,5 +97,6 @@ mod tests {
         assert!(!settings.geometry_allowed(2561, 1600));
         assert!(!settings.geometry_allowed(319, 800));
         assert!(!settings.ipv4_only);
+        assert!(!settings.ipv4_per_unit);
     }
 }

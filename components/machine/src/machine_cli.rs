@@ -105,6 +105,7 @@ impl ControllerConfig {
     /// connection; a replaced connection re-announces every running instance.
     fn attach_browsers(
         &self,
+        protocol: u16,
         events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
         endpoint: &reqwest::Url,
     ) -> (
@@ -114,7 +115,9 @@ impl ControllerConfig {
     ) {
         let login_sessions: LoginSessions = Arc::default();
         let login_connection = LoginConnection(Arc::clone(&login_sessions));
-        let uplink = self.browsers.attach(events.clone(), endpoint.clone());
+        let uplink = self
+            .browsers
+            .attach(events.clone(), endpoint.clone(), protocol);
         (login_sessions, login_connection, uplink)
     }
 
@@ -1434,7 +1437,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         task: mut runtime_writer,
     } = wrap_up_hint::spawn_runtime_channels(runtime_writer, MACHINE_FRAME_SEND_TIMEOUT);
     let (login_sessions, login_connection, _browser_uplink) =
-        config.attach_browsers(&event_tx, &lane_endpoint);
+        config.attach_browsers(protocol, &event_tx, &lane_endpoint);
     let (socket_sink, mut socket_stream) = socket.split();
     let (controller_write_tx, controller_write_rx) = tokio::sync::mpsc::unbounded_channel();
     let credit = Arc::new(crate::machine_transport::Credit::default());

@@ -150,7 +150,30 @@ with at most one member of a given account family, each member's own enable
 and current identity checked. Revoking one member is not authority to remove a
 shared browser belonging to another valid member.
 
-Source: `components/server-accounts/src/server/provider_accounts/browser.rs`,
+The Controller requests `ipv4_only_v1` on every Open of a shared profile,
+including a share that never held a Google identity and one whose last
+Antigravity member left. Joining, leaving, revocation, binding release and
+reset cannot weaken this rule. An own account uses its installed Provider's
+signed runtime policy. Antigravity always requires IPv4. Other known
+unrestricted own accounts use the ordinary dual-stack profile unless the
+Device forces all browsers to IPv4.
+
+Every restricted Open names the policy explicitly and requires evidence
+from the current Machine connection of either universal enforcement or
+per-unit support. Per-unit support also requires proof of the applied restriction for
+the exact running incarnation before attachment or use. Missing capability,
+unverified confinement or a stale connection cannot authorize a weaker
+launch, reuse or viewer. Owner cleanup remains available.
+
+A change from universal enforcement to per-unit selection leaves verified
+survivors in their original confinement until reopened or normally stopped.
+On a policy mismatch, Open requires a flushed stop-time snapshot and
+confirmed exit before starting a new incarnation under the requested
+policy. A failed replacement reports failure and any unsaved state loss.
+
+Source: `components/server-accounts/src/server/provider_accounts/browser/network.rs`,
+`components/machine/src/machine_browser/manager/lifecycle.rs`,
+`components/server-accounts/src/server/provider_accounts/browser.rs`,
 `components/server-accounts/src/server/provider_accounts/browser/viewer.rs`,
 `components/server-accounts/src/server/provider_accounts/browser/shares.rs`,
 `docs/machine-browser.md`.
@@ -160,6 +183,7 @@ Source: `components/server-accounts/src/server/provider_accounts/browser.rs`,
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/shares_tests.rs::resolution_blocks_a_share_that_would_mix_one_family`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/shares_tests.rs::a_member_opens_the_share_only_with_its_own_browser_enabled`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/shares_tests.rs::only_deleting_a_share_revokes_its_browser`
+- Verified-by: manual:Planned regression coverage for per-unit admission, membership changes, stale evidence and snapshot replacement in the verification matrix below.
 
 ### req-tz2gen: Named-account release acceptance is scope- and native-contract-specific
 

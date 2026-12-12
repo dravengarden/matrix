@@ -2234,7 +2234,11 @@ Retain accepted worker generations during a resident Machine update.
 
 Future Matrix settings should expose AI-readable schema and an explicit MCP
 action by default, with a documented reason for any exception. Documented
-exceptions: Device `execution.user_mcp` and `execution.user_mcp_allowlist`
+exceptions include Device `browser.ipv4_only` and `browser.ipv4_per_unit`.
+The Device schema exposes both settings for discovery. They require local
+AppArmor verification and a coordinated resident restart, so only the
+host owner edits them and Matrix MCP has no write action.
+Device `execution.user_mcp` and `execution.user_mcp_allowlist`
 ([`antigravity-user-mcp-r2-design.md`](antigravity-user-mcp-r2-design.md)) are
 host-level execution security switches; they remain discoverable in the Device
 configuration schema and intentionally expose no AI-callable Matrix MCP write

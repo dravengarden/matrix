@@ -377,6 +377,7 @@ fn a_member_sees_and_names_the_share_instance_as_its_own_card() {
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(2),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 1,
     };
@@ -557,6 +558,7 @@ fn event_of(resolved: &Resolved) -> StateEvent {
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 1,
     }

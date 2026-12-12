@@ -122,6 +122,7 @@ pub async fn upgrade(
     let subject = AccountSubject {
         account,
         key: attached.key.clone(),
+        instance: attached.instance.clone(),
     };
     serve_upgrade(
         ws,
@@ -158,6 +159,7 @@ pub trait ViewerSubject: Send + Sync + 'static {
 /// A member's account browser: the account the viewer was opened from and
 /// the browser key it attached to (its own, or its share's).
 struct AccountSubject {
+    instance: InstanceRef,
     account: ProviderAccountId,
     key: ProviderAccountId,
 }
@@ -187,7 +189,9 @@ impl ViewerSubject for AccountSubject {
             // viewer.
             match super::admit(state, owner, &self.account).await {
                 Ok(now) if now.key != self.key => Err("browser_share_changed"),
-                Ok(now) => super::network::admitted_on(state, &now, connection).await,
+                Ok(now) => {
+                    super::network::admitted_on(state, &now, connection, &self.instance).await
+                }
                 Err(code) => Err(code),
             }
         })
@@ -309,6 +313,7 @@ async fn attach(
     };
     let viewer_identity = registration.identity.clone();
     let account = resolved.key.clone();
+    let expected = target.clone();
     let attached = attach_core(
         state,
         registration,
@@ -324,7 +329,9 @@ async fn attach(
                     // its gate admits (an uninstalled Provider, a Machine
                     // that stopped enforcing IPv4-only): the viewer never
                     // reaches a refused placement.
-                    Ok(now) => super::network::admitted_on(state, &now, &connection).await,
+                    Ok(now) => {
+                        super::network::admitted_on(state, &now, &connection, &expected).await
+                    }
                     Err(code) => Err(code),
                 }
             })
@@ -410,6 +417,8 @@ pub async fn attach_core<'a>(
     let refused = match attached {
         Ok(event)
             if event.state == BrowserState::Attached
+                && event.instance == instance
+                && event.network == observed.event.network
                 && event.attachment_id.as_deref() == Some(attachment_id.as_str()) =>
         {
             state
@@ -896,6 +905,7 @@ mod tests {
                 snapshot_generation: None,
                 snapshot_at_ms: None,
                 profile_revision: Some(1),
+                network: None,
                 unsaved_state_lost: false,
                 observed_at_ms: 1,
             },
@@ -938,6 +948,7 @@ mod tests {
                 snapshot_generation: None,
                 snapshot_at_ms: None,
                 profile_revision: Some(1),
+                network: None,
                 unsaved_state_lost: false,
                 observed_at_ms: 1,
             },

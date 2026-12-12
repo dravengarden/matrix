@@ -265,12 +265,13 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Device | `browser.max_width` | `2560` | live |
 | Device | `browser.max_height` | `1600` | live |
 | Device | `browser.ipv4_only` | `false` | restart |
+| Device | `browser.ipv4_per_unit` | `false` | restart |
 
 `cowboy config explain --scope <scope>` is authoritative; this table is a
 convenience. The `browser.*` keys govern Machine browser instances
 ([`machine-browser.md`](machine-browser.md)); a changed value applies to the
 next open, and running units keep the properties they were started with
-(`browser.ipv4_only` is the exception below).
+(both network switches below require a restart).
 
 ## Session capability defaults
 
@@ -349,20 +350,58 @@ for how to find a hidden project.
 
 ## Machine browser network policy
 
-`browser.ipv4_only` (Device, boolean, restart) makes the Machine run every
-browser unit IPv4-only (`ipv4_only_v1`: its processes run under the host's
-`cowboy-browser-sealed-ipv4` AppArmor profile, which grants no `inet6`
-socket; the host must have it enforced), own or shared, named account or legacy
-card, whatever the Controller's `Open` requests, and report it in its browser
-capability. The Controller places and opens a shared browser with an
-IPv4-only member (Antigravity, or any Provider declaring `ipv4_only_v1`) only
-on a Machine that reports it. It is read once at the Machine's start; that
-start also stops (with a stop-time snapshot) any surviving browser unit
-started without the policy before it can serve again, so the first restart
-after enabling it may take a little longer. Upgrade the Controller before
-enabling it: an older Controller refuses a Machine hello that reports the
-policy. OVH, the Machine where Antigravity signs in, sets it to `true`. See
-`docs/machine-browser.md`, "Machine-enforced IPv4-only browsers".
+Both switches are Device booleans read once at Machine startup. The host
+owner configures them locally after verifying AppArmor enforcement.
+
+| `ipv4_only` | `ipv4_per_unit` | Machine behavior |
+| --- | --- | --- |
+| true | either | Force every unit to IPv4. At startup snapshot and stop any survivor without proof of that policy. |
+| false | true | Advertise IPv4 support when the extra sealed profile is enforced. Apply the requested policy at each open. Requires Machine protocol 76 for browser use. |
+| false | false | Default. Advertise no IPv4 guarantee. Ordinary browsing remains available. |
+
+The Controller requires a positive guarantee for **every shared profile**
+and for own accounts whose Provider requires IPv4, including Antigravity.
+Other own accounts and standalone browsers use the ordinary dual-stack
+profile unless the Device forces IPv4. Existing placements stay on their
+Machine. Verify all share placements before upgrading the Controller as
+unsupported shares will be unavailable until their Machine qualifies.
+
+### OVH transition to per-unit selection
+
+1. Record the previous host release, worker identities, Device file and
+   placements. Verify `cowboy-browser-bootstrap`, `cowboy-browser-sealed`
+   and `cowboy-browser-sealed-ipv4` are all enforced. Upgrade the Controller
+   first from the clean, gated revision on main. Check its receipt, health,
+   version, Machine presence and OVH's force-all capability.
+2. Follow [OVH Machine maintenance](ovh-machine-maintenance.md) on Hawk.
+   With the original file still forcing IPv4, run
+   `tools/ovh-machine-host-release.sh "$release"` using the immutable
+   `.#cowboy-machine-release` path accepted by the OVH driver. Omit
+   `--workers`. Check the committed receipt, worker identities, worker
+   command, desired generation and force-all report. This makes the
+   rollback binary understand both settings.
+3. Preserve schema 1, other settings and the active service's Device path
+   (`config/matrix-device.toml` or existing `config/cowboy-device.toml`).
+   In its `[browser]` table set `ipv4_only = false` and `ipv4_per_unit = true`.
+   Validate with the new release's
+   `cowboy config check --scope device --file "$candidate"`. Install
+   atomically as `ubuntu` with mode `0600`. Apply through the same guarded
+   host-only command, never a plain restart.
+4. Check the second receipt and workers, reconnect, per-unit support
+   and absence of universal enforcement. Check survivor labels before
+   reopening. Within capacity, reopen one browser at a time and verify
+   snapshot continuity, effective labels, IPv6 denial for Antigravity and
+   shares, IPv6 availability for ordinary browsers and unchanged IPv4
+   confinement of the Antigravity agent.
+5. For rollback restore and validate the original file with
+   `ipv4_only = true` and the new key removed. The driver's rollback
+   timer restores only the drop-in. Repeat the guarded command and verify
+   force-all and retained workers before reverting binaries or Controller.
+   If enforcement cannot be verified, leave restricted access disabled.
+
+After activation update Columbus `machines/ovh/docs/machine-browser-policy.md`
+with the actual mode and receipts. See [Machine browsers](machine-browser.md#host-sandbox-policy-outside-matrix)
+for confinement and replacement behavior.
 
 ## Dormant session re-pinning
 

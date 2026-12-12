@@ -384,9 +384,8 @@ pub fn named_instance(
 /// A share has one placement: once its browser lives on a Machine, it opens
 /// only there, whichever member opens it; its first Machine follows the
 /// opening member's credentials. Members' own placements are never reused.
-/// A share's Machine must also pass its `gate` (IPv4-only identities only on
-/// Machines that enforce IPv4-only browsers, pinned members only where
-/// their Provider is installed and its native login may run): a first
+/// All shares require IPv4 support, and pinned members only qualify where
+/// their Provider is installed and its native login may run. A first
 /// placement skips Machines that do not, and an existing one is refused.
 /// The gate and the capability are read from the exact connection returned,
 /// the one the open is dispatched on.
@@ -394,11 +393,10 @@ async fn machine_for(
     state: &AppState,
     owner: &str,
     resolved: &Resolved,
-    (pinned, gate): (Option<&str>, Option<&network::ShareGate>),
+    (pinned, gate): (Option<&str>, &network::Gate),
 ) -> Result<(String, ConnectionToken), &'static str> {
-    let admitted = |machine: &str| gate.map_or(Ok(()), |gate| gate.check(state, machine));
-    let admitted_on =
-        |connection: &ConnectionToken| gate.map_or(Ok(()), |gate| gate.check_on(state, connection));
+    let admitted = |machine: &str| gate.check(state, machine);
+    let admitted_on = |connection: &ConnectionToken| gate.policy(state, connection).map(|_| ());
     let (account_id, account) = (&resolved.id, &resolved.account);
     let store = state.store.as_ref().ok_or("unavailable")?;
     let placements = store
@@ -619,23 +617,15 @@ pub async fn state_value(
     let (pinned, observed) = read_target(current_observations(state, key), &placements, machine);
     let native = credential_machines(state, owner, (account_id, &resolved.account)).await?;
     let choose = owner_chooses_machine(&placements, &native);
-    // A share is offered only what its gate admits: the chooser lists only
+    // A browser is offered only what its gate admits: the chooser lists only
     // admitted Machines (none when the gate is unreadable), and a placed or
     // requested Machine that cannot host it now reports the refusal as the
     // read's admission, so no client offers an open the server refuses.
-    let share_gate = match resolved.shared() {
-        Some(_) => Some(
-            network::gate(state, &resolved)
-                .await
-                .and_then(|gate| gate.ok_or("unavailable")),
-        ),
-        None => None,
-    };
+    let network_gate = network::gate(state, &resolved).await;
     let capable = capable_machines(&state.browsers, &state.machine_control, |machine| {
-        share_gate.as_ref().is_none_or(|gate| {
-            gate.as_ref()
-                .is_ok_and(|gate| gate.check(state, machine).is_ok())
-        })
+        network_gate
+            .as_ref()
+            .is_ok_and(|gate| gate.check(state, machine).is_ok())
     });
     // The Machine an open from this read would target: the one shown (when
     // it holds the browser), a requested first Machine, or the placement.
@@ -647,9 +637,9 @@ pub async fn state_value(
                 .first()
                 .map(|placement| placement.machine_id.as_str())
         });
-    let gate = gate.or_else(|| match (&share_gate, target) {
-        (Some(Err(code)), _) => Some(*code),
-        (Some(Ok(share_gate)), Some(target)) => share_gate.check(state, target).err(),
+    let gate = gate.or_else(|| match (&network_gate, target) {
+        (Err(code), _) => Some(*code),
+        (Ok(network_gate), Some(target)) => network_gate.check(state, target).err(),
         _ => None,
     });
     for placement in &mut placements {
@@ -759,7 +749,7 @@ pub async fn refresh_placements(state: Arc<AppState>, connection: ConnectionToke
 async fn dispatch_open(
     state: &AppState,
     owner: &str,
-    (resolved, gate): (&Resolved, Option<&network::ShareGate>),
+    (resolved, gate): (&Resolved, &network::Gate),
     (machine_id, connection): (&str, &ConnectionToken),
     (purpose, viewport): (Purpose, Viewport),
     (dispatch, fence): (
@@ -770,7 +760,7 @@ async fn dispatch_open(
     let store = state.store.as_ref().ok_or("unavailable")?;
     let account_id = &resolved.key;
     let instance = instance_id(owner, account_id, machine_id);
-    let network = network::policy(state, resolved, connection).await;
+    let network = gate.policy(state, connection)?;
     let admitted = match (
         resolved.shared(),
         shares::member_of(&resolved.id, &resolved.account),
@@ -802,8 +792,8 @@ async fn dispatch_open(
             "unavailable"
         })?
         .map_err(Refusal::code)?;
-    if let Some(gate) = gate {
-        gate.check_on(state, connection)?;
+    if gate.policy(state, connection)? != network {
+        return Err("browser_machine_unavailable");
     }
     let event = state
         .machine_control
@@ -866,6 +856,17 @@ async fn dispatch_open(
         }
         return Err(code);
     }
+    if matches!(
+        event.state,
+        BrowserState::Starting | BrowserState::Detached | BrowserState::Attached
+    ) {
+        if event.instance.account_id != *account_id
+            || event.instance.instance_id != instance_id(owner, account_id, machine_id)
+        {
+            return Err("browser_instance_changed");
+        }
+        gate.verify(state, connection, &event)?;
+    }
     Ok(event)
 }
 
@@ -919,11 +920,11 @@ pub async fn open_tab(
         shares::expected_identity(expected_browser, &resolved)?;
         let gate = network::gate(state, &resolved).await?;
         let (machine_id, connection) =
-            machine_for(state, owner, &resolved, (machine, gate.as_ref())).await?;
+            machine_for(state, owner, &resolved, (machine, &gate)).await?;
         let event = dispatch_open(
             state,
             owner,
-            (&resolved, gate.as_ref()),
+            (&resolved, &gate),
             (&machine_id, &connection),
             (Purpose::Tab, viewport),
             (dispatch, fence),
@@ -973,7 +974,7 @@ pub async fn instance_command(
     let instance = resolved.inbound(instance)?;
     let observed = named_instance(state, &resolved.key, machine_id, &instance)?;
     if authority == Authority::Launch {
-        network::admitted_on(state, &resolved, &observed.connection).await?;
+        network::admitted_on(state, &resolved, &observed.connection, &instance).await?;
     }
     let command = command(instance);
     let track_navigation = fenced && matches!(&command, Command::Navigate { .. });
@@ -1604,6 +1605,7 @@ mod tests {
             snapshot_generation: None,
             snapshot_at_ms: None,
             profile_revision: Some(3),
+            network: None,
             unsaved_state_lost: false,
             observed_at_ms: 1,
         };
@@ -1647,6 +1649,7 @@ mod tests {
                 snapshot_generation: None,
                 snapshot_at_ms: None,
                 profile_revision: Some(1),
+                network: None,
                 unsaved_state_lost: false,
                 observed_at_ms: 1,
             },
@@ -1703,6 +1706,7 @@ mod tests {
                     snapshot_at_ms: None,
                     // Profile revisions are per Machine and often equal.
                     profile_revision: Some(4),
+                    network: None,
                     unsaved_state_lost: false,
                     observed_at_ms,
                 }),
@@ -1812,6 +1816,7 @@ mod tests {
             available,
             reason: None,
             max_instances: 2,
+            supports_ipv4_only: None,
             network: None,
         };
         let mut connections = Vec::new();

@@ -289,7 +289,8 @@ impl BrowserManager {
         network: Option<BrowserNetwork>,
         identified: bool,
     ) -> bool {
-        self.enforced_network.is_none() || (identified && self.complies(network))
+        (!self.per_unit && self.enforced_network.is_none())
+            || (identified && self.complies(network))
     }
 
     fn discard_record(&self, record: &InstanceRecord, why: &str) -> Result<()> {

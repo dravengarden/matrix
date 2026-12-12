@@ -93,6 +93,7 @@ const MAX_RECEIPTS: usize = 256;
 /// The Controller connection events travel on, with the endpoint streams
 /// are opened against.
 struct Uplink {
+    report_network: bool,
     id: u64,
     events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
     endpoint: reqwest::Url,
@@ -422,6 +423,7 @@ impl Instance {
             snapshot_generation: live.last_snapshot.map(|(generation, _)| generation),
             snapshot_at_ms: live.last_snapshot.map(|(_, at)| at),
             profile_revision: Some(self.profile_revision),
+            network: self.network,
             unsaved_state_lost: false,
             observed_at_ms: unix_ms(),
         }
@@ -471,6 +473,7 @@ pub struct BrowserManager {
     /// The network policy every unit runs with, whatever an open requests
     /// (`browser.ipv4_only`, read once at start: a restart setting).
     enforced_network: Option<BrowserNetwork>,
+    per_unit: bool,
     receipts: parking_lot::Mutex<VecDeque<(String, StateEvent)>>,
     /// The capability the latest Machine hello carried; the next uplink's
     /// watcher compares its first sample against it.
@@ -535,9 +538,8 @@ impl BrowserManager {
             .context("kernel boot identity unavailable")?
             .to_string();
         let uid = rustix::process::getuid().as_raw();
-        let enforced_network = Settings::from_config(device_config.as_ref())
-            .ipv4_only
-            .then_some(BrowserNetwork::Ipv4OnlyV1);
+        let settings = Settings::from_config(device_config.as_ref());
+        let enforced_network = settings.ipv4_only.then_some(BrowserNetwork::Ipv4OnlyV1);
         let manager = Arc::new_cyclic(|this| Self {
             state_dir: state_dir.to_path_buf(),
             providers,
@@ -560,6 +562,7 @@ impl BrowserManager {
             pins: Arc::default(),
             masks: sensitive_paths(state_dir, uid),
             enforced_network,
+            per_unit: settings.ipv4_per_unit && enforced_network.is_none(),
             receipts: parking_lot::Mutex::new(VecDeque::new()),
             hello_capability: parking_lot::Mutex::new(None),
             headroom,
@@ -604,21 +607,32 @@ impl BrowserManager {
         self: &Arc<Self>,
         events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
         endpoint: reqwest::Url,
+        protocol: u16,
     ) -> UplinkGuard {
+        let report_network =
+            self.per_unit && protocol >= crate::machine_protocol::BROWSER_PER_UNIT_PROTOCOL_VERSION;
+        // Never send new fields before Welcome. Use the hello sample as
+        // the watcher's baseline, including when no Plugin was installed.
+        if report_network && let Some(Some(capability)) = self.hello_capability.lock().as_ref() {
+            let _ = events.send(MachineEvent::Browser {
+                browser: Event::Capability(capability.clone()),
+            });
+        }
         let id = self
             .next_uplink
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         *self.uplink.lock() = Some(Uplink {
+            report_network,
             id,
             events: events.clone(),
             endpoint,
         });
         for instance in self.running() {
-            let _ = events.send(MachineEvent::Browser {
-                browser: Event::State(instance.state(None)),
-            });
+            self.send_state(instance.state(None));
         }
-        self.watch_capability(id, events);
+        if !self.per_unit || report_network {
+            self.watch_capability(id, events);
+        }
         UplinkGuard {
             manager: Arc::downgrade(self),
             id,
@@ -686,7 +700,7 @@ impl BrowserManager {
     pub fn hello_capability(&self) -> Option<Capability> {
         let capability = self.capability();
         *self.hello_capability.lock() = Some(capability.clone());
-        capability
+        if self.per_unit { None } else { capability }
     }
 
     /// Offload [`Self::hello_capability`] to Tokio's blocking pool.
@@ -721,9 +735,13 @@ impl BrowserManager {
         };
         self.runtime_installed
             .store(plan.is_some(), std::sync::atomic::Ordering::Relaxed);
-        let plan = plan?;
+        Some(self.runtime_capability(plan?, Path::new("/")))
+    }
+
+    fn runtime_capability(&self, plan: MachineBrowserRuntimePlan, root: &Path) -> Capability {
         let settings = self.settings();
-        let (available, reason) = match host::check(
+        let (available, reason) = match host::check_in(
+            root,
             &plan.contract.host_requirements,
             ipv4_only(self.enforced_network),
         ) {
@@ -733,18 +751,21 @@ impl BrowserManager {
                 (false, Some(Reason::HostRequirements))
             }
         };
-        Some(Capability {
+        Capability {
             plugin_id: plan.plugin_id,
             plugin_version: plan.plugin_version,
             generation_digest: plan.generation_digest,
             available,
             reason,
             max_instances: settings.max_instances,
+            supports_ipv4_only: self.per_unit.then(|| {
+                available && host::check_in(root, &plan.contract.host_requirements, true).is_ok()
+            }),
             // Only an available browser runtime may vouch for the policy: a
             // Controller admits IPv4-only shares on the reported network
             // alone, so a host that cannot open one reports none.
             network: self.enforced_network.filter(|_| available),
-        })
+        }
     }
 
     /// Run one Controller command in the background. Lifecycle commands
@@ -752,7 +773,27 @@ impl BrowserManager {
     /// in arrival order, so an open and a revocation the Controller sent in
     /// that order are applied in that order; leases, attachments and other
     /// per-instance commands never wait behind a slow lifecycle step.
-    pub fn dispatch(self: &Arc<Self>, request_id: String, command: Command) {
+    pub fn dispatch(self: &Arc<Self>, request_id: String, command: Command, protocol: u16) {
+        // A legacy Controller cannot distinguish shares from ordinary
+        // opens on this Device. Allow only observation and cleanup.
+        if self.per_unit
+            && protocol < crate::machine_protocol::BROWSER_PER_UNIT_PROTOCOL_VERSION
+            && !matches!(
+                command,
+                Command::Query { .. }
+                    | Command::Hibernate { .. }
+                    | Command::Detach { .. }
+                    | Command::Reset { .. }
+                    | Command::Revoke { .. }
+            )
+        {
+            self.send_result(
+                request_id,
+                false,
+                Some("browser requires per-unit policy support".into()),
+            );
+            return;
+        }
         let ordered = match &command {
             Command::Open { account_id, .. }
             | Command::Reset { account_id, .. }
@@ -1002,8 +1043,11 @@ impl BrowserManager {
         Ok(dir)
     }
 
-    fn send_state(&self, event: StateEvent) {
+    fn send_state(&self, mut event: StateEvent) {
         if let Some(uplink) = self.uplink.lock().as_ref() {
+            if !uplink.report_network {
+                event.network = None;
+            }
             let _ = uplink.events.send(MachineEvent::Browser {
                 browser: Event::State(event),
             });
@@ -1111,6 +1155,7 @@ fn hibernated_event(
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision,
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: unix_ms(),
     }

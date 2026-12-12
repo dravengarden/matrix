@@ -41,9 +41,13 @@ A standalone browser opens only on its creation Machine, which must be
 connected with protocol 45 or newer and an available browser capability.
 Creation and every open also require the Machine's reported
 `max_instances` to be positive. It runs under the same launcher, namespaces,
-sealed confinement, Machine network policy and capacity rules as every
-Machine browser, and its profile persists as published snapshots under its
-own key. The start URL is limited to the intersection of the Machine's
+sealed confinement and capacity rules as every Machine browser. Its own
+key holds its published snapshots. A standalone Open omits the network
+restriction and uses the ordinary dual-stack profile even when the Machine
+advertises per-unit IPv4 support. A Device forcing all units to IPv4 still
+overrides that request. Reopening after the override is lifted follows the
+same snapshot and replacement rules as an account browser.
+The start URL is limited to the intersection of the Machine's
 and the launcher's URL rules (HTTPS only). After the first open answers
 `detached` or `attached`, the start URL is navigated at most once, behind
 a durable claim committed before dispatch. Clear data resets the profile
@@ -54,6 +58,7 @@ until it settles.
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::creation_needs_the_gate_and_a_machine_with_a_browser_slot
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::start_pages_satisfy_both_the_machine_and_the_launcher
 - Verified-by: manual:2026-12-12 OVH acceptance (owner-approved): created, opened with the start page once, hibernated, reopened from snapshot, reclaimed by a second standalone browser at max_instances 1, cleared and deleted with the derived revoke receipt; the designated test account was disabled, so the account-browser coexistence checks were not run. S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
+- Verified-by: manual:Planned standalone reopen test under per-unit and force-all Device settings.
 
 ### req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms
 

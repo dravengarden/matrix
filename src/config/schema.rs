@@ -822,6 +822,8 @@ pub const DEVICE_BROWSER_STAGING_MAX_BYTES: Key<u64> =
     Key::new(Scope::Device, "browser.staging_max_bytes");
 pub const DEVICE_BROWSER_MAX_WIDTH: Key<i64> = Key::new(Scope::Device, "browser.max_width");
 pub const DEVICE_BROWSER_MAX_HEIGHT: Key<i64> = Key::new(Scope::Device, "browser.max_height");
+pub const DEVICE_BROWSER_IPV4_PER_UNIT: Key<bool> =
+    Key::new(Scope::Device, "browser.ipv4_per_unit");
 pub const DEVICE_BROWSER_IPV4_ONLY: Key<bool> = Key::new(Scope::Device, "browser.ipv4_only");
 
 pub const DEVICE_HEARTBEAT_GAP_SAMPLER: Key<bool> =
@@ -1167,7 +1169,14 @@ pub static DEVICE_FIELDS: &[Field] = &[
         kind: Kind::Bool,
         default: Value::Bool(false),
         reload: Reload::Restart,
-        doc: "Run every browser unit on this Device IPv4-only (ipv4_only_v1), whatever\nthe open requests, and report it to the Controller, which places a\nshared browser with an IPv4-only member only on such a Device. At start\na surviving unit without the policy is stopped (snapshotted) first.",
+        doc: "Run all browsers IPv4-only, overriding per-unit selection. At startup\nsnapshot and stop survivors that cannot prove this policy.",
+    },
+    Field {
+        key: "browser.ipv4_per_unit",
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        reload: Reload::Restart,
+        doc: "Advertise IPv4-only support for shared and restricted account browsers\nwhen the sealed IPv4 profile is enforced. Other browsers stay dual-stack.\nRequires a Controller supporting Machine protocol 76. Host owner only.",
     },
     Field {
         key: "execution.user_mcp",

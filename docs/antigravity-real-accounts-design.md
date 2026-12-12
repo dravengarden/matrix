@@ -446,12 +446,10 @@ A proven infrastructure interruption (unit lost, target lost) is
   an owner-configured browser share (`docs/machine-browser.md`, "Shared
   browser profiles"): an Antigravity account (family `google`) may join one
   share with accounts of other families, never with another Antigravity
-  account, only while the share's browser lives on a Machine that enforces
-  IPv4-only browsers (its Device setting `browser.ipv4_only`, which runs
-  every browser unit there IPv4-only and is reported in its browser
-  capability; OVH) where Antigravity is installed and its native login may
-  run. An Antigravity account's own browser keeps naming `ipv4_only_v1` in
-  its `Open` (R1-17).
+  account. The Machine must allow native login, have Antigravity installed
+  and report universal or per-unit IPv4 enforcement support. All shares
+  require IPv4, including after the Antigravity member leaves. Both the
+  shared and own browser request `ipv4_only_v1` on every open (R1-17).
 - **[R1-17]** The browser runs IPv4-only (R3-15) for accounts of a
   Provider whose manifest declares `ipv4_only_v1`, before the first sign-in;
   acceptance records the address family of the OAuth requests through the

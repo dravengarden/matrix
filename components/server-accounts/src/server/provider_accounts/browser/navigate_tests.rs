@@ -5,6 +5,8 @@ use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
+mod network_tests;
+
 const OWNER: &str = "owner";
 
 async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
@@ -264,6 +266,7 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
             available: true,
             reason: None,
             max_instances: 2,
+            supports_ipv4_only: None,
             network: Some(crate::machine_protocol::machine_browser::BrowserNetwork::Ipv4OnlyV1),
         }),
     );
@@ -285,6 +288,7 @@ async fn identity_bound_navigate_refuses_stale_share_revision_and_holds_share_fe
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -534,6 +538,7 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
             available: true,
             reason: None,
             max_instances: 2,
+            supports_ipv4_only: None,
             network: Some(crate::machine_protocol::machine_browser::BrowserNetwork::Ipv4OnlyV1),
         }),
     );
@@ -555,6 +560,7 @@ async fn timed_out_navigate_fences_share_membership_until_machine_settles() {
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -788,6 +794,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         available: true,
         reason: None,
         max_instances: 2,
+        supports_ipv4_only: None,
         network: Some(crate::machine_protocol::machine_browser::BrowserNetwork::Ipv4OnlyV1),
     };
 
@@ -818,6 +825,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -1007,6 +1015,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 300,
     };
@@ -1092,6 +1101,7 @@ async fn disconnected_navigate_stays_fenced_and_reconciles_after_reconnect() {
                 snapshot_generation: None,
                 snapshot_at_ms: None,
                 profile_revision: Some(1),
+                network: None,
                 unsaved_state_lost: false,
                 observed_at_ms: 400,
             }),
@@ -1141,6 +1151,7 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
             available: true,
             reason: None,
             max_instances: 2,
+            supports_ipv4_only: None,
             network: Some(crate::machine_protocol::machine_browser::BrowserNetwork::Ipv4OnlyV1),
         }),
     );
@@ -1161,6 +1172,7 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(2),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -1207,6 +1219,7 @@ async fn unrelated_hibernated_and_stopping_events_do_not_clear_pending_navigatio
                     snapshot_generation: None,
                     snapshot_at_ms: None,
                     profile_revision: Some(2),
+                    network: None,
                     unsaved_state_lost: false,
                     observed_at_ms: 110,
                 }),
@@ -1358,6 +1371,7 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
             available: true,
             reason: None,
             max_instances: 2,
+            supports_ipv4_only: None,
             network: Some(crate::machine_protocol::machine_browser::BrowserNetwork::Ipv4OnlyV1),
         }),
     );
@@ -1378,6 +1392,7 @@ async fn revocation_starts_immediately_keeps_rollback_safe_plan_and_keeps_naviga
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -1619,6 +1634,7 @@ fn ipv4_cap() -> crate::machine_protocol::machine_browser::Capability {
         available: true,
         reason: None,
         max_instances: 2,
+        supports_ipv4_only: None,
         network: Some(crate::machine_protocol::machine_browser::BrowserNetwork::Ipv4OnlyV1),
     }
 }
@@ -1720,6 +1736,7 @@ async fn controller_restart_keeps_durable_navigation_fence_and_reconciles_withou
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -1941,6 +1958,7 @@ async fn matching_stopping_reply_keeps_fence_until_confirmed_exit() {
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -2128,6 +2146,7 @@ async fn cached_web_attachment_navigate_enforces_recorded_viewer_identity_and_fe
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -2269,6 +2288,7 @@ async fn settled_tombstone_prevents_orphan_reconciler_from_hibernating_live_brow
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };
@@ -2614,6 +2634,7 @@ async fn unbound_navigate_still_takes_share_lock_and_fences_share_mutations() {
         snapshot_generation: None,
         snapshot_at_ms: None,
         profile_revision: Some(1),
+        network: None,
         unsaved_state_lost: false,
         observed_at_ms: 100,
     };

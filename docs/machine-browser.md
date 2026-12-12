@@ -1730,11 +1730,14 @@ the entire Linux user-home tree, the Machine state root and any write to the cgr
 audit logging, and denies `ptrace` and `signal` toward anything outside its
 own instance.
 
-**IPv4-only Providers (R3-15).** The Controller's `Open` carries
-`network: "ipv4_only_v1"` for an own named account's browser whose Provider,
-as installed on that Machine, declares the `ipv4_only_v1` runtime network
-policy (a named-only Provider whose manifest cannot be resolved is restricted
-too). The Machine then launches the instance with
+**IPv4-only Providers and shares (R3-15).** Every shared browser and each
+own account whose installed signed Provider generation declares
+`ipv4_only_v1` receives `Open.network = "ipv4_only_v1"`. Antigravity always
+requires it, even without a resolvable manifest. For another Provider,
+a confirmed absent installation uses the signed catalog (any declaring
+release requires IPv4). Unreadable inventory or unresolved policy refuses
+the open. A Machine enforcing IPv4 universally already satisfies these
+restrictions. The Machine launches restricted units with
 `--sealed-profile cowboy-browser-sealed-ipv4` instead of
 `cowboy-browser-sealed`: the host's IPv4-only variant of the sealed profile,
 identical except that it grants no `inet6` socket. AppArmor mediates socket
@@ -1752,30 +1755,41 @@ under `no_new_privs` AppArmor refuses the launcher's `change_profile` from
 failed to start with `host_requirements` (`xauth could not start: AppArmor
 transition to cowboy-browser-sealed`).
 
-**Machine-enforced IPv4-only browsers.** A Machine whose Device setting
-`browser.ipv4_only` is `true` (restart-applied; see
-[`configuration.md`](configuration.md#machine-browser-network-policy)) runs
-*every* browser unit under `cowboy-browser-sealed-ipv4`, own or
-[shared](#shared-browser-profiles), named account or legacy card, whatever
-the `Open` names, and reports it in its browser capability
-(`Capability.network: "ipv4_only_v1"`, sent in the hello and on every
-capability change). The setting is read once when the Machine starts: before
-the restart inventory admits anything, a surviving unit whose record names
-no `ipv4_only_v1` policy, or whose live systemd `InvocationID` is not exactly
-the (nonempty) one its record names, so the record proves nothing about it,
-is stopped with a stop-time snapshot instead of being adopted, so it never serves a viewer or a command again, and the next
-open starts it under the policy. Everything such a Machine runs is therefore
-IPv4-only, with no per-instance confirmation by the Controller. The Controller
-also names `ipv4_only_v1` in every `Open` to such a Machine. A Controller that
-predates the capability field refuses the hello of a Machine that sets it
-(`deny_unknown_fields`), so the Controller is upgraded before the setting is
-turned on; a Machine without the setting omits the field. A Machine that predates
-the field refuses such an `Open` (`deny_unknown_fields`) rather than run the
-browser unrestricted. The `cowboy-browser-sealed-ipv4` profile, and the
-bootstrap rules that let the launcher change to it, are host policy in
-Columbus `machines/ovh/apparmor`; a Machine with the setting reports its
-browser capability unavailable (`host_requirements`, and no `network`, so the
-Controller places no IPv4-only share there) until that profile is enforced.
+**Device policy and negotiation.** See
+[configuration and OVH rollout](configuration.md#machine-browser-network-policy).
+The existing `browser.ipv4_only = true` takes precedence and retains the
+hello's `Capability.network = "ipv4_only_v1"` guarantee for all units.
+It refuses all browsing if the required profile is missing. Startup
+snapshots and stops survivors without a verified restricted policy or
+matching nonempty systemd invocation ID. With both switches off the Machine
+advertises no guarantee. Legacy Controllers keep both existing wire shapes.
+
+With only `browser.ipv4_per_unit = true`, the Machine omits browser
+capability from hello. After negotiating protocol 76 it publishes the
+capability before running instances. Ordinary availability needs the base
+sealed profile. `Capability.supports_ipv4_only` additionally requires
+the IPv4 variant in enforce mode. Only restricted opens fail when that
+variant is missing. A Machine with a pre-76 Controller stays connected
+for other work and permits only browser observation and cleanup. A new
+Controller accepts older force-all evidence at protocol 48 or later.
+Plain opens retain the protocol 45 floor. With no positive guarantee the
+Controller refuses all restricted placements and opens.
+
+A verified survivor keeps its original profile on entry into per-unit
+mode. The Machine checks invocation identity and labels during adoption
+and checks the host again before reusing a restricted unit. Only reopening
+under a different policy replaces a healthy unit. This ends its viewer,
+publishes a flushed stop-time snapshot and confirms exit before the new
+incarnation restores the profile. A failed copy or flush fails the open
+with `unsaved_state_lost`. Unconfirmed termination keeps the fence and
+reports busy. Cleanup, expiry and mandatory confinement stops still apply.
+
+In per-unit mode `StateEvent.network` proves the applied policy for that
+incarnation. Restricted use requires this proof and current capability
+on the same connection. Losing support ends affected viewers. Reconnecting
+cannot reuse earlier evidence. Standalone and ordinary own browsers request
+no restriction and use the standard sealed profile, subject to host
+connectivity. Neither Device switch changes the agent runtime.
 
 The Machine checks that the host's AppArmor exposes the features these
 profiles rely on (`/sys/kernel/security/apparmor/features`: network
@@ -1940,29 +1954,18 @@ shared: every card keeps its own browser exactly as above.
   Its first Machine follows the opening member's credential Machines (else the
   first-Machine chooser), skipping Machines the share's gate refuses.
   Members' own placements are never reused.
-- **Machine gate and network policy.** A share's unit is one browser for
-  several identities, so its policy never depends on who joined when: it is
-  the policy its Machine enforces (see
-  [Machine-enforced IPv4-only browsers](#host-sandbox-policy-outside-matrix)).
-  A share with an IPv4-only identity is therefore placed and opened only on a
-  Machine that reports `Capability.network: "ipv4_only_v1"`. That identity
-  is any current member or any identity whose family is still bound to the
-  profile (its cookies may remain). A named account is decided by its own
-  Provider: IPv4-only when it is named-only (Antigravity) or a signed release
-  of it the Service holds declares `ipv4_only_v1`, unknown when the Service
-  holds none (a known sibling of its family never vouches for it). A legacy
-  card or a deleted account's binding is decided by its family: IPv4-only
-  when any of its Providers in the family table is, unknown when none has a
-  release to decide by. An unknown identity is hosted only where the Machine
-  enforces IPv4-only (never a downgrade). A current member of a named-only or
+- **Machine gate and network policy.** Every share requires IPv4, even a
+  new share, one that never held a Google identity and one just reset.
+  Cookies can outlive membership. A join or departure never switches the
+  profile's network policy. The Machine must report force-all or negotiated
+  per-unit support. A current member of a named-only or
   native-only Provider (Antigravity, Claude) also needs that Provider
   installed on the Machine and its native login allowed there
   (`runtime_allowed`, the configured sign-in Machine).
   A Machine that reports no browser capability now (not connected), an
-  unreadable Machine inventory, account list or share list, or an unknown
-  identity on a Machine that does not enforce IPv4-only is
+  unreadable required Machine inventory, account list or share list is
   `browser_share_machine_unknown` (retry; nothing changed). A Machine
-  confirmed not to enforce IPv4-only, or without the pinned Provider
+  confirmed unable to provide IPv4-only confinement, or without the pinned Provider
   installed or allowed, is `browser_share_machine_unsupported`.
   **Ordering.** An open takes the browser key's lifecycle lock first and then
   the owner's share fence, authorizes again under both (a key that changed
@@ -1998,15 +2001,10 @@ shared: every card keeps its own browser exactly as above.
   answers the receipt, `operation_reused` or `revision_conflict`, before any
   Machine preflight. A join that changes nothing (the member already in
   exactly that share) is answered without a check and has no browser effect.
-  **Known gaps.** (1) A native-only member (Claude) whose Provider's signed
-  release is known not to require IPv4-only is admitted from the Machine's
-  saved Plugin inventory, which may be stale while the Machine is offline.
-  (2) When a restart stops a survivor and its stop-time snapshot fails, the
-  loss (`unsaved_state_lost`) is not reported to a later query. (3) A state
-  read of an unplaced share whose opening member's credentials live only on
-  refused Machines reports no `admission`, so the client may offer an open
-  that the server then refuses. None of these lets an unrestricted unit serve
-  a share that requires IPv4-only.
+  **Known gaps.** When a force-all restart stops a survivor and its
+  stop-time snapshot fails, a later query may lack the loss report.
+  An unplaced share whose credentials exist only on refused Machines may
+  still offer an open that the server refuses.
 - **Profiles.** A new share starts with a fresh empty profile under its key.
   Cookies are never copied between keys. Members' own profiles are retained
   untouched and are what the member uses again after leaving the share.

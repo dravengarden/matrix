@@ -87,6 +87,7 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::DEVICE_MAX_SESSIONS);
     assert_key(&schema::DEVICE_DRAINING);
     assert_key(&schema::DEVICE_BROWSER_IPV4_ONLY);
+    assert_key(&schema::DEVICE_BROWSER_IPV4_PER_UNIT);
     assert_key(&schema::DEVICE_CONTROLLER_PROBE_TIMEOUT);
     assert_key(&schema::DEVICE_DISK_LOW_WATERMARK);
     assert_key(&schema::DEVICE_ARTIFACT_CACHE_UNREFERENCED_AFTER);
@@ -643,6 +644,25 @@ fn units_parse_and_format_round_trip() {
     assert!(parse_bytes("1.5GB").is_err());
     assert!(parse_bytes("1.2345GiB").is_err());
     assert_eq!(format_bytes(3 << 29), "1536MiB");
+}
+
+#[test]
+fn browser_policy_switches_only_on_restart() {
+    let handle = Handle::new(Config::defaults(Scope::Device));
+    let next = check_text(
+        Scope::Device,
+        "schema = 1\n[browser]\nipv4_per_unit = true\n",
+        None,
+    );
+    let (live, restart) = handle.reload(&next).unwrap();
+    assert!(live.is_empty());
+    assert_eq!(restart.len(), 1);
+    assert!(!handle.get(&schema::DEVICE_BROWSER_IPV4_PER_UNIT));
+    assert!(
+        next.config
+            .unwrap()
+            .get(&schema::DEVICE_BROWSER_IPV4_PER_UNIT)
+    );
 }
 
 #[test]
