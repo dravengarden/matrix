@@ -8,6 +8,21 @@ export interface VimText {
   readonly cursor: number;
 }
 
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function graphemeStart(value: string, pos: number): number {
+  return segmenter.segment(value).containing(Math.max(0, pos))?.index ?? value.length;
+}
+
+export function previousGrapheme(value: string, pos: number): number {
+  return graphemeStart(value, pos - 1);
+}
+
+export function nextGrapheme(value: string, pos: number): number {
+  const part = segmenter.segment(value).containing(pos);
+  return part ? part.index + part.segment.length : value.length;
+}
+
 type CharClass = 0 | 1 | 2; // space, word, punctuation
 
 function charClass(char: string | undefined, big: boolean): CharClass {
@@ -17,7 +32,7 @@ function charClass(char: string | undefined, big: boolean): CharClass {
 }
 
 export function lineStart(value: string, pos: number): number {
-  return value.lastIndexOf("\n", pos - 1) + 1;
+  return pos <= 0 ? 0 : value.lastIndexOf("\n", pos - 1) + 1;
 }
 
 export function lineEnd(value: string, pos: number): number {
@@ -29,46 +44,56 @@ export function lineEnd(value: string, pos: number): number {
 export function normalClamp(value: string, pos: number): number {
   const start = lineStart(value, Math.min(pos, value.length));
   const end = lineEnd(value, start);
-  return Math.max(start, Math.min(pos, end - 1));
+  return graphemeStart(value, Math.max(start, Math.min(pos, end - 1)));
 }
 
 export function firstNonBlank(value: string, pos: number): number {
   const start = lineStart(value, pos);
   const end = lineEnd(value, start);
+  const parts = segmenter.segment(value);
   let index = start;
-  while (index < end && /[ \t]/.test(value[index]!)) index++;
+  while (index < end && /[ \t]/.test(value[index]!)) index += parts.containing(index)!.segment.length;
   return index;
+}
+
+/** Exclusive end of the run containing pos. */
+function runEnd(parts: Intl.Segments, pos: number, big: boolean): number {
+  let part = parts.containing(pos);
+  const cls = charClass(part?.segment, big);
+  while (part && charClass(part.segment, big) === cls) {
+    pos = part.index + part.segment.length;
+    part = parts.containing(pos);
+  }
+  return pos;
 }
 
 /** `w`/`W`: start of the next word. */
 export function wordForward(value: string, pos: number, big = false): number {
-  let index = pos;
-  const start = charClass(value[index], big);
-  while (index < value.length && start !== 0 && charClass(value[index], big) === start) {
-    index++;
-  }
-  while (index < value.length && charClass(value[index], big) === 0) index++;
-  return index;
+  const parts = segmenter.segment(value);
+  const end = runEnd(parts, pos, big);
+  return charClass(parts.containing(end)?.segment, big) === 0 ? runEnd(parts, end, big) : end;
 }
 
 /** `b`/`B`: start of this or the previous word. */
 export function wordBackward(value: string, pos: number, big = false): number {
-  let index = pos - 1;
-  while (index > 0 && charClass(value[index], big) === 0) index--;
-  const cls = charClass(value[index], big);
-  while (index > 0 && charClass(value[index - 1], big) === cls) index--;
-  return Math.max(0, index);
+  const parts = segmenter.segment(value);
+  let part = parts.containing(pos - 1);
+  while (part && charClass(part.segment, big) === 0) part = parts.containing(part.index - 1);
+  if (!part) return 0;
+  const cls = charClass(part.segment, big);
+  while (part && charClass(part.segment, big) === cls) {
+    pos = part.index;
+    part = parts.containing(pos - 1);
+  }
+  return pos;
 }
 
 /** `e`/`E`: end of this or the next word. */
 export function wordEnd(value: string, pos: number, big = false): number {
-  let index = pos + 1;
-  while (index < value.length && charClass(value[index], big) === 0) index++;
-  const cls = charClass(value[index], big);
-  while (index + 1 < value.length && charClass(value[index + 1], big) === cls) {
-    index++;
-  }
-  return Math.min(index, Math.max(0, value.length - 1));
+  const parts = segmenter.segment(value);
+  let index = nextGrapheme(value, pos);
+  if (charClass(parts.containing(index)?.segment, big) === 0) index = runEnd(parts, index, big);
+  return previousGrapheme(value, runEnd(parts, index, big));
 }
 
 /** `f`/`F`/`t`/`T` within the line; null when the character is absent. */
@@ -78,35 +103,32 @@ export function findChar(
   kind: "f" | "F" | "t" | "T",
   char: string,
 ): number | null {
-  const start = lineStart(value, pos);
-  const end = lineEnd(value, pos);
-  if (kind === "f" || kind === "t") {
-    const found = value.indexOf(char, pos + (kind === "t" ? 2 : 1));
-    if (found < 0 || found >= end) return null;
-    return kind === "t" ? found - 1 : found;
+  const parts = segmenter.segment(value);
+  const forward = kind === "f" || kind === "t";
+  const till = kind === "t" || kind === "T";
+  if (pos >= value.length || value[pos] === "\n") return null;
+  let current = parts.containing(pos);
+  while (current) {
+    const part = parts.containing(forward ? current.index + current.segment.length : current.index - 1);
+    if (!part || part.segment === "\n") return null;
+    if (part.segment === char && (!till || current.index !== pos)) return till ? current.index : part.index;
+    current = part;
   }
-  const found = value.lastIndexOf(char, pos - (kind === "T" ? 2 : 1));
-  if (found < start) return null;
-  return kind === "T" ? found + 1 : found;
+  return null;
 }
 
-/** `j`/`k` in a textarea: the same column of the next/previous line. */
-export function verticalMove(
-  value: string,
-  pos: number,
-  delta: 1 | -1,
-): number | null {
+/** `j`/`k` in a textarea: the same grapheme column of the adjacent line. */
+export function verticalMove(value: string, pos: number, delta: 1 | -1): number | null {
   const start = lineStart(value, pos);
-  const column = pos - start;
-  if (delta === 1) {
-    const end = lineEnd(value, pos);
-    if (end >= value.length) return null;
-    const next = end + 1;
-    return normalClamp(value, Math.min(next + column, lineEnd(value, next)));
+  const end = lineEnd(value, pos);
+  if (delta === 1 ? end === value.length : start === 0) return null;
+  let target = delta === 1 ? end + 1 : lineStart(value, start - 1);
+  const limit = lineEnd(value, target);
+  const parts = segmenter.segment(value);
+  for (let i = start; i < pos && target < limit; i += parts.containing(i)!.segment.length) {
+    target += parts.containing(target)!.segment.length;
   }
-  if (start === 0) return null;
-  const previous = lineStart(value, start - 1);
-  return normalClamp(value, Math.min(previous + column, start - 1));
+  return normalClamp(value, target);
 }
 
 export interface VimRange {
@@ -126,13 +148,15 @@ export function operatorRange(
 ): VimRange {
   // `cw` changes to the end of the word, like `ce`.
   if (operator === "c" && (motion === "w" || motion === "W")) {
-    if (charClass(value[pos], motion === "W") !== 0) {
-      return { from: pos, to: wordEnd(value, pos - 1, motion === "W") + 1 };
+    const parts = segmenter.segment(value);
+    if (charClass(parts.containing(pos)?.segment, motion === "W") !== 0) {
+      return { from: pos, to: runEnd(parts, pos, motion === "W") };
     }
   }
   const inclusive = ["e", "E", "f", "t", "$"].includes(motion);
   const from = Math.min(pos, target);
-  let to = Math.max(pos, target) + (inclusive ? 1 : 0);
+  let to = Math.max(pos, target);
+  if (inclusive) to = nextGrapheme(value, to);
   // `dw` on the last word of a line stops at the line end.
   if (motion === "w" || motion === "W") to = Math.min(to, lineEnd(value, pos));
   return { from, to: Math.min(to, value.length) };

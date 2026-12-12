@@ -28,6 +28,9 @@ import { readVimRegister, writeVimRegister } from "./vimRegister";
 import {
   findChar,
   firstNonBlank,
+  graphemeStart,
+  nextGrapheme,
+  previousGrapheme,
   lineEnd,
   lineRange,
   lineStart,
@@ -219,12 +222,12 @@ function setValue(field: Field, value: string): void {
 function place(field: Field, cursor: number): void {
   const value = field.value;
   const at = value.length === 0 ? 0 : normalClamp(value, cursor);
-  const end = value.length === 0 || value[at] === "\n" ? at : at + 1;
+  const end = value.length === 0 || value[at] === "\n" ? at : nextGrapheme(value, at);
   field.setSelectionRange(at, end, "forward");
 }
 
 function cursorOf(field: Field): number {
-  return field.selectionStart ?? 0;
+  return graphemeStart(field.value, field.selectionStart ?? 0);
 }
 
 /** Enter Normal on `field`, the cursor on `cursor` (default: where it is). */
@@ -264,7 +267,7 @@ export function enterInputInsert(field: Field, at: number): void {
     field.removeAttribute(OWNED_READONLY);
   }
   field.setAttribute(MODE, "insert");
-  const caret = Math.max(0, Math.min(at, field.value.length));
+  const caret = graphemeStart(field.value, at);
   field.setSelectionRange(caret, caret);
   notifyInputVimMode();
 }
@@ -297,7 +300,7 @@ function pasteRegister(
     edit(field, value.slice(0, at) + text + value.slice(at), key === "p" ? at + 1 : at);
     return;
   }
-  const at = key === "p" && value.length > 0 ? pos + 1 : pos;
+  const at = key === "p" && value[pos] !== "\n" ? nextGrapheme(value, pos) : pos;
   edit(field, value.slice(0, at) + reg.text + value.slice(at), at + reg.text.length - 1);
 }
 
@@ -310,10 +313,10 @@ function motionTarget(
   switch (key) {
     case "h":
     case "ArrowLeft":
-      return Math.max(lineStart(value, pos), pos - 1);
+      return Math.max(lineStart(value, pos), previousGrapheme(value, pos));
     case "l":
     case "ArrowRight":
-      return Math.min(Math.max(lineEnd(value, pos) - 1, pos), pos + 1);
+      return normalClamp(value, Math.min(lineEnd(value, pos), nextGrapheme(value, pos)));
     case "0":
     case "Home":
       return lineStart(value, pos);
@@ -321,7 +324,7 @@ function motionTarget(
       return firstNonBlank(value, pos);
     case "$":
     case "End":
-      return Math.max(lineStart(value, pos), lineEnd(value, pos) - 1);
+      return normalClamp(value, lineEnd(value, pos));
     case "w":
     case "W":
       return wordForward(value, pos, key === "W");
@@ -338,7 +341,7 @@ function motionTarget(
 
 /** The character a key types, for `f`/`r` arguments. */
 function argument(event: KeyboardEvent): string | null {
-  if (event.key.length === 1) return event.key;
+  if (event.key && nextGrapheme(event.key, 0) === event.key.length) return event.key;
   const physical = workspaceCommandKey(event);
   if (physical.length === 1) return physical;
   const digit = /^Digit(\d)$/.exec(event.code)?.[1];
@@ -433,7 +436,7 @@ export function handleInputVimKey(event: KeyboardEvent): boolean {
   if (pending === "r") {
     const char = argument(event);
     if (char === null || value.length === 0 || pos >= value.length || value[pos] === "\n") return consume();
-    edit(field, value.slice(0, pos) + char + value.slice(pos + 1), pos);
+    edit(field, value.slice(0, pos) + char + value.slice(nextGrapheme(value, pos)), pos);
     return consume();
   }
   if (pending === "g") {
@@ -482,7 +485,7 @@ export function handleInputVimKey(event: KeyboardEvent): boolean {
       enterInputInsert(field, pos);
       return consume();
     case "a":
-      enterInputInsert(field, value.length === 0 ? 0 : Math.min(pos + 1, lineEnd(value, pos)));
+      enterInputInsert(field, Math.min(nextGrapheme(value, pos), lineEnd(value, pos)));
       return consume();
     case "I":
       enterInputInsert(field, firstNonBlank(value, pos));
@@ -491,29 +494,26 @@ export function handleInputVimKey(event: KeyboardEvent): boolean {
       enterInputInsert(field, lineEnd(value, pos));
       return consume();
     case "x":
-    case "X": {
-      const from = key === "x" ? pos : pos - 1;
-      if (from < lineStart(value, pos) || from >= lineEnd(value, pos)) return consume();
-      yank(value.slice(from, from + 1));
-      edit(field, value.slice(0, from) + value.slice(from + 1), from);
+    case "X":
+      deleteCharacter(field, pos, key);
       return consume();
-    }
     case "D":
     case "C": {
       applyOperator(field, key === "D" ? "d" : "c", { from: pos, to: lineEnd(value, pos) });
       return consume();
     }
     case "s":
-      applyOperator(field, "c", { from: pos, to: Math.min(pos + 1, lineEnd(value, pos)) });
+      applyOperator(field, "c", { from: pos, to: Math.min(nextGrapheme(value, pos), lineEnd(value, pos)) });
       return consume();
     case "S":
       applyOperator(field, "c", lineRange(value, pos));
       return consume();
     case "~": {
-      const char = value[pos];
-      if (char === undefined || char === "\n") return consume();
+      const end = nextGrapheme(value, pos);
+      const char = value.slice(pos, end);
+      if (!char || char === "\n") return consume();
       const swapped = char === char.toUpperCase() ? char.toLowerCase() : char.toUpperCase();
-      edit(field, value.slice(0, pos) + swapped + value.slice(pos + 1), pos + 1);
+      edit(field, value.slice(0, pos) + swapped + value.slice(end), pos + swapped.length);
       return consume();
     }
     case "p":
@@ -555,6 +555,14 @@ export function handleInputVimKey(event: KeyboardEvent): boolean {
   }
   // Any other character is not text in Normal.
   return event.key.length === 1 ? consume() : false;
+}
+
+function deleteCharacter(field: Field, pos: number, key: "x" | "X"): void {
+  const value = field.value;
+  if (key === "X" && pos === lineStart(value, pos)) return;
+  const from = key === "x" ? pos : previousGrapheme(value, pos);
+  if (from >= lineEnd(value, pos)) return;
+  applyOperator(field, "d", { from, to: nextGrapheme(value, from) });
 }
 
 function applyOperator(

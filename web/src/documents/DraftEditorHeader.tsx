@@ -373,7 +373,7 @@ export function DraftTitleField({
   titleInput: MutableRefObject<HTMLInputElement | null>;
   composing: MutableRefObject<boolean>;
   compositionEndedAt: MutableRefObject<number>;
-  editor: MutableRefObject<ComposerEditorHandle | null>;
+  editor: MutableRefObject<Pick<ComposerEditorHandle, "focus" | "focusSelection"> | null>;
   onChange: (value: string) => void;
   onBlur: () => void;
 }): React.JSX.Element {
@@ -402,14 +402,10 @@ export function DraftTitleField({
         enterKeyHint: desktop ? undefined : "next",
       }}
       onKeyDown={(e) => {
-        if (isImeKeyEvent(e.nativeEvent)) return;
+        if (isImeKeyEvent(e.nativeEvent) || imeOwnsEditable(composing.current, compositionEndedAt.current, Date.now())) return;
         if (e.metaKey || e.ctrlKey || e.altKey) return;
         if (!desktop) {
-          if (
-            e.key === "Enter" &&
-            !e.shiftKey &&
-            !imeOwnsEditable(composing.current, compositionEndedAt.current, Date.now())
-          ) {
+          if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             editor.current?.focusSelection({ anchor: 0, head: 0 });
           }

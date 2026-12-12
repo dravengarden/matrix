@@ -1,7 +1,9 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { CssBaseline, Dialog, Stack, TextField } from "@mui/material";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { DraftTitleField } from "../documents/DraftEditorHeader";
+import { IME_COMPOSITION_END_HOLD_MS } from "../imeKey";
 import { BrowserProductTheme } from "../browserProductTheme";
 import { SurfaceProvider } from "../surface/SurfaceProfile";
 import { getVimSetting, setVimSetting } from "../vimSetting";
@@ -34,6 +36,93 @@ function press(key: string, init: KeyboardEventInit = {}): boolean {
   });
   flushSync(() => target.dispatchEvent(event));
   return event.defaultPrevented;
+}
+
+function DraftTitleProbe(): React.JSX.Element {
+  const [title, setTitle] = useState("");
+  const composing = useRef(false);
+  const ended = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
+  const body = useRef<HTMLTextAreaElement>(null);
+  return (
+    <div
+      onCompositionStartCapture={() => { composing.current = true; }}
+      onCompositionEndCapture={() => {
+        composing.current = false;
+        ended.current = Date.now();
+      }}
+    >
+      <DraftTitleField
+        desktop
+        focusLayout={false}
+        deleted={false}
+        title={title}
+        titleInput={input}
+        composing={composing}
+        compositionEndedAt={ended}
+        onChange={setTitle}
+        onBlur={() => {}}
+        editor={{ current: {
+          focus: () => body.current!.focus(),
+          focusSelection: ({ anchor, head }) => {
+            body.current!.focus();
+            body.current!.setSelectionRange(anchor, head);
+          },
+        } }}
+      />
+      <textarea ref={body} defaultValue="body" />
+    </div>
+  );
+}
+
+async function checkDraftTitle(container: HTMLElement): Promise<void> {
+  const title = container.querySelector("input")!;
+  const body = container.querySelector("textarea")!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  for (const key of ["Enter", "ArrowDown", "Tab", "j", "Escape"]) {
+    body.setSelectionRange(2, 2);
+    title.focus();
+    title.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    setter.call(title, "中文");
+    flushSync(() => title.dispatchEvent(new Event("input", { bubbles: true })));
+    title.setSelectionRange(1, 1);
+    if (key === "j") title.dataset.vimInputMode = "normal";
+    title.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "中" }));
+    check(!press(key) && document.activeElement === title && title.value === "中文" &&
+      title.selectionStart === 1 && title.selectionEnd === 1, key + " respects the title IME hold");
+    await new Promise((resolve) => setTimeout(resolve, IME_COMPOSITION_END_HOLD_MS + 10));
+    const at = key === "Escape" ? 2 : 0;
+    check(press(key) && document.activeElement === body && title.value === "中文" &&
+      body.selectionStart === at && body.selectionEnd === at, key + " returns to the body after the hold");
+    delete title.dataset.vimInputMode;
+  }
+}
+
+function checkUnicodeEdits(field: HTMLInputElement | HTMLTextAreaElement): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  field.focus();
+  for (const glyph of ["🚀", "👩🏽‍💻", "e\u0301", "𠀀"]) {
+    const value = `Fix ${glyph} today`;
+    setter.call(field, value);
+    flushSync(() => field.dispatchEvent(new Event("input", { bubbles: true })));
+    field.setSelectionRange(4 + glyph.length, 4 + glyph.length);
+    press("Escape");
+    press("l");
+    check(field.selectionStart === 4 + glyph.length, "l crosses " + glyph);
+    press("h");
+    check(field.selectionStart === 4 && field.selectionEnd === 4 + glyph.length, "h selects " + glyph);
+    press("x");
+    check(field.value === "Fix  today", "x deletes " + glyph);
+    press("h");
+    press("p");
+    check(String(field.value) === value, "p restores " + glyph);
+    press("r");
+    press("z");
+    check(String(field.value) === "Fix z today", "r replaces " + glyph);
+    press("u");
+    press("s");
+    check(field.value === "Fix  today" && field.selectionStart === field.selectionEnd, "s changes " + glyph);
+  }
 }
 
 function ModalModeProbe(): React.JSX.Element {
@@ -268,6 +357,7 @@ export async function checkInputVim(): Promise<string> {
     check(at(notes) === 3, "j moves to the next line");
     press("k");
     check(at(notes) === 0, "k moves back up");
+    checkUnicodeEdits(field("second"));
     // In a dialog j/k leave the field for the modal rows, Esc closes.
     flushSync(() => root.render(null));
     mount(true);
@@ -330,6 +420,8 @@ export async function checkInputVim(): Promise<string> {
       document.activeElement === opener,
       "DesktopModal InstantModalTransition restores focus to opener on close",
     );
+    flushSync(() => root.render(<BrowserProductTheme><DraftTitleProbe /></BrowserProductTheme>));
+    await checkDraftTitle(container);
     return "Vim in native Desktop fields: Insert/Normal with a block cursor, motions, operators, undo, put, textarea lines; dialog rows and Esc layering";
   } finally {
     setVimSetting(vimBefore);
