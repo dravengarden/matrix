@@ -78,3 +78,13 @@ test("both picker lists render progressive prefixes and grow on scroll", () => {
   assert.match(fuzzy, /onScroll=\{onScroll\}/);
   assert.match(fuzzy, /current\.limit \+ 60/);
 });
+
+test("Desktop starts one preference-gated Vim preload per workspace mount", () => {
+  const controller = source("./DesktopWorkspaceController.tsx");
+  const provider = controller.slice(controller.indexOf("export function DesktopWorkspaceProvider"));
+  assert.equal(provider.match(/preloadDesktopVimRuntime\(\)/g)?.length, 1);
+  assert.match(
+    provider,
+    /useEffect\(\(\) => \{\s*if \(getVimSetting\(\)\) void preloadDesktopVimRuntime\(\)\.catch\([^;]+;\s*\}, \[\]\)/,
+  );
+});
