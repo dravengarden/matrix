@@ -53,7 +53,7 @@ export async function loadProviderCatalog(
         cache_impact_policy?: unknown;
       };
       // A rejected Catalog must not change renderers, usage or occupancy.
-      const catalog = validateProviderCatalog(payload);
+      const catalog = validateProviderCatalog(withoutInvalidProviderEntries(payload));
       const hosts = webPluginHosts.commitRead(read, payload.platform?.hosts);
       if (!hosts) throw new Error("Matrix Catalog observation was superseded");
       applyUsageHostPlugins(hosts);
@@ -70,6 +70,42 @@ export async function loadProviderCatalog(
     });
   pending = request;
   return await request;
+}
+
+/**
+ * The Catalog keeps every published release forever. One release whose entry
+ * fails validation (matrix-pi-gemini 0.1.1 published a required sign-in with no
+ * public method) must not reject the whole response: that hid every Provider
+ * mark and the usage widget until the Controller store was rewritten. Each
+ * entry is validated alone and an invalid one is dropped; the response shape
+ * and the authentication sections are still validated as a whole.
+ */
+export function withoutInvalidProviderEntries(payload: unknown): unknown {
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    !("providers" in payload) ||
+    !Array.isArray(payload.providers)
+  ) {
+    return payload;
+  }
+  const providers = payload.providers.filter((entry: unknown) => {
+    try {
+      validateProviderCatalog({ providers: [entry], authentications: [], authentication_executors: [] });
+      return true;
+    } catch (error) {
+      const identity = typeof entry === "object" && entry !== null
+        ? `${String((entry as { provider_id?: unknown }).provider_id)}@${
+          String((entry as { provider_version?: unknown }).provider_version)
+        }`
+        : "unknown";
+      console.warn(
+        `Provider Catalog skipped ${identity}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
+  });
+  return { ...payload, providers };
 }
 
 function notifyCatalog(): void {
