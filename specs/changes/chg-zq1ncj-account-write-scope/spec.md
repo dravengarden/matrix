@@ -42,6 +42,30 @@ closed to `BeginRevocation` and `BindIdentity`.
 | Reads | `list`, `transition_status`, `revocation_status`, `logins`, `login_status`, `usage`, `browser`, `login_options` A.rs:402,409,426,437,451,478,479,487 and receipt A/actions.rs:1339 | GET root, /usage, /:id/usage, /:id/revocation, /login-operations/{operation}, /:id/logins, /:id/logins/{request}, /:id/login, /:id/browser R:10,16,20,33,43,48,52,66,86 | Keep redacted reads including MCP-only transition status. Keep `cache_metrics` A/control/context_routes.rs:70 and `components/server-routes/src/lib.rs:210`. |
 | Usage | `usage.account_reset`, `usage.account_reset_schedule`, `usage.account_reset_cancel` A/control/account_routes.rs:20,25,30 | POST /:id/usage/reset R:24, PUT and DELETE /:id/usage/reset/schedule R:28, POST /:id/usage R:20 | Keep existing checks for usage operations. Browser reset is a separate operation. |
 
+### Provider and Plugin authentication aliases
+
+Run the HTTP caller matrix twice, once for each base
+`/api/providers/{id}/auth` and `/api/plugins/{id}/auth`. Both mount the
+same handlers in `components/server-runtime/src/server/provider_api.rs`
+(H) through `components/server-routes/src/lib.rs` (T). They bypass the
+named-account router. Apply the same person predicate inside the handlers,
+adding `Extension<AuthenticatedProductRequest>` to commit and logout.
+Check before catalog lookup, executor interaction, vault changes or fan-out.
+
+| Method and suffix | Providers / Plugins | Handler | HTTP caller matrix |
+| --- | --- | --- | --- |
+| POST /start | T:252 / 266 | H:194 `api_provider_auth_start` | Person only, no login reservation or dispatch on refusal. |
+| POST /{request_id} | T:256 / 270 | H:460 `api_provider_auth_submit` | Person only, no forwarded code even with a valid request id. |
+| POST base | T:248 / 262 | H:44 `api_provider_auth_commit` | Person only, no credential write or distribution. |
+| DELETE base | T:248 / 262 | H:126 `api_provider_auth_logout` | Person only, no vault clear, replica wipe or shared-scope logout. |
+| GET /{request_id} | T:256 / 270 | H:376 `api_provider_auth_events` | Keep existing scoped event read. |
+| DELETE /{request_id} | T:256 / 270 | H:476 `api_provider_auth_cancel` | Keep existing request cancellation. |
+
+Exercise all twelve mounted paths with `provider_auth_alias_caller_matrix`
+alongside `account_http_caller_matrix`, including both DELETE forms with
+the same authenticated principal. Retain role, request ownership, release
+and retirement checks for allowed calls.
+
 ### Standalone browser regression cases
 
 Preserve req-sbr4a5. In `components/server-accounts/src/server/standalone_browsers.rs:22–29`
@@ -93,17 +117,20 @@ Keep `configuration.service` (A/control/config_routes.rs:16) and schema reads.
   browser, select a default, mutate shares or links, admit, clear, unblock,
   start login, promote credentials, plan a transition, revoke, log out or
   reset a browser fail with `owner_only_preference`. Equivalent HTTP writes
-  including credential submission return 403 with that code for every
+  including credential submission and both Provider and Plugin auth
+  aliases for start, submit, commit and logout return 403 with that code for every
   non-person and for any automation device even with inconsistent caller
   metadata. An owner principal, revision and confirmation flag confer no
   exception. Person writes retain the existing authorization and concurrency
   checks. Reads, ordinary account rename, disabling, blocking, unadmitting,
   retrying stop fences and cancelling or reconciling existing operations
-  keep their current permissions.
+  keep their current permissions, including auth event reads and request
+  cancellation through both aliases.
 
 - Verified-by: test:components/server-accounts/src/server/provider_accounts.rs::http_account_edits_never_accept_authority_or_credentials
 - Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/account_actions.rs::account_action_caller_matrix
 - Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::account_control_caller_matrix
+- Verified-by: manual:planned R1 — test:components/server-auth/src/server/product_auth_api_tests.rs::provider_auth_alias_caller_matrix
 - Verified-by: manual:planned R1 — test:components/server-accounts/src/server/routes.rs::account_http_caller_matrix
 
 Source: `components/server-agent-api/src/server/agent_api/actions.rs`,
