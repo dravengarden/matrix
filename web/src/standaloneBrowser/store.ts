@@ -1,4 +1,4 @@
-// The owner's standalone browsers as the Desktop sees them: one list read
+// The owner's standalone browsers on Desktop and Mobile: one list read
 // shared by the Create dialog, the Sessions tree and the workspace tile,
 // refreshed after every local mutation, on focus and every 30 s while visible.
 import { useEffect, useSyncExternalStore } from "react";

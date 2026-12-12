@@ -38,6 +38,7 @@ import {
   SettingsShell,
   type SettingsTab,
 } from "../SettingsShell";
+import { MobileBrowserRoute } from "../standaloneBrowser/MobileBrowserRoute";
 import { Sheet } from "../Sheet";
 import { RenameHost } from "../rename/RenameHost";
 import { releaseMobileComposerFocus } from "../composer/mobileComposerFocus";
@@ -424,6 +425,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
   } = props;
   return (
     <>
+      {mobile && <MobileBrowserRoute />}
       {draftAction && (
         <WorkspaceDraftActions
           key={draftAction.draft.id + draftAction.action}

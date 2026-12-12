@@ -2124,6 +2124,11 @@ shared: every card keeps its own browser exactly as above.
 
 ## Standalone browsers
 
+All Claude and Anthropic browsing, including sign-in, verification and
+ordinary use in standalone browsers, must run on OVH through its approved
+native public egress. Never open those pages on Hawk, Falcon or the viewer
+device. Use a separate standalone browser for each Claude account.
+
 Owner-created general-purpose browsers (chg-9c8gx3, `specs/domains/standalone-browsers.md`
 once closed) run on this same runtime without being account browsers. Each one
 is a `standalone_browsers` row (`brw-` id, label, fixed Machine, optional https

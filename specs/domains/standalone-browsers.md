@@ -50,6 +50,13 @@ a durable claim committed before dispatch. Clear data resets the profile
 with the expected revision, behind a persisted request id that is retried
 until it settles.
 
+All Claude and Anthropic browsing, including sign-in, verification and
+ordinary use in standalone browsers, must run on OVH through its approved
+native public egress. Never open those pages on Hawk, Falcon or the viewer
+device. Use a separate standalone browser for each Claude account.
+
+- Verified-by: manual:Before opening Claude or Anthropic pages, verify the browser runs on OVH with approved native public egress and has a dedicated profile for the intended account.
+
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_standalone_browser_opens_on_its_machine_and_navigates_its_start_page_once
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::creation_needs_the_gate_and_a_machine_with_a_browser_slot
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::start_pages_satisfy_both_the_machine_and_the_launcher
@@ -95,9 +102,19 @@ Browser form has Name, optional Start page, Machine (hidden when only one is
 capable) and a network notice. Create adds a Sessions-tree row next to the
 current item, using the same location rule as Session and Folder, and opens
 the browser as a focused Desktop workspace tab (`browser:<id>`, rendered in
-the main pane) that names the browser and Machine, never an account. Mobile
-shows no Browser tab and no browser rows in v1.
+the main pane) that names the browser and Machine, never an account.
+
+Mobile Create keeps its existing tabs. Mobile Sessions lists the owner's
+existing standalone browsers in their folders. Tapping a browser row closes
+the drawer and opens that browser over the current session. Closing the
+viewer detaches and returns to the session. The row opens only the standalone
+browser route. The viewer names the browser and Machine and offers the
+touch keyboard, navigation, paste, address paste and remote clipboard.
 
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::start_pages_are_https_pages_the_machine_and_the_launcher_accept
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
-- Verified-by: manual:the rendered Desktop flow (Create tab 3, Sessions row, workspace tab viewer) awaits an owner check; the 2026-12-12 OVH acceptance drove the same routes through a human device credential
+- Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::CreateBrowser
+- Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::MobileTile
+- Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::mobile_browser_rows_follow_folder_expansion_and_keep_the_standalone_key
+- Verified-by: test:web/src/standaloneBrowser/browserPresentation.test.ts::mobile_browser_rows_offer_open_only
+- Verified-by: story:storybook/src/stories/App/CowboyLiveApp.stories.tsx::MobileBrowserSessions

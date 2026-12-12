@@ -1,10 +1,10 @@
 /** A standalone Machine browser (chg-9c8gx3) in the Sessions tree: a globe,
  * its name and a muted state. Activating it opens the browser as a workspace
- * item; the actions menu clears its data or deletes it, each confirmed by a
- * second choice. */
+ * item. Desktop also offers clear and delete, each with confirmation. */
 import { MoreVert, PublicOutlined } from "@mui/icons-material";
 import { Box, IconButton, ListItemText, Menu, MenuItem } from "@mui/material";
 import { useState } from "react";
+import { swallowStrayDisclosureClick } from "../composerStackDisclosure";
 import { ReliableListItemButton } from "../ReliableListItemButton";
 import type { BrowserRow } from "../sessionTree";
 import type { SessionListRowsContext } from "../sessions/SessionListRows";
@@ -60,6 +60,8 @@ export function SidebarBrowserRow({
       selected={selected}
       ref={ctx.sortable.registerItem(key)}
       style={ctx.sortable.itemStyle(key)}
+      // The drawer moves on pointerup. Its paired click could dismiss the new sheet.
+      beforeTouchActivate={ctx.desktop ? undefined : swallowStrayDisclosureClick}
       onActivate={() => ctx.onPick(key)}
       sx={{
         ...ctx.styles.flushRowSx,
@@ -82,32 +84,34 @@ export function SidebarBrowserRow({
           secondary: { noWrap: true, sx: { fontSize: "0.75rem" } },
         }}
       />
-      <Box onPointerDown={(event) => event.stopPropagation()}>
-        <IconButton
-          className="cowboy-session-actions"
-          aria-label={`Actions for ${row.browser.label}`}
-          disabled={row.browser.deleting}
-          sx={{
-            width: ctx.desktop ? uiSize(24) : 44,
-            height: ctx.desktop ? uiSize(24) : 44,
-            p: ctx.desktop ? 0 : undefined,
-          }}
-          onClick={(event) => {
-            event.stopPropagation();
-            setMenu(event.currentTarget);
-          }}
-        >
-          <MoreVert fontSize="small" />
-        </IconButton>
-        <Menu anchorEl={menu} open={menu !== null} onClose={close}>
-          <MenuItem onClick={() => run("clear")}>
-            {pending === "clear" ? "Confirm: clear cookies and site data" : "Clear data…"}
-          </MenuItem>
-          <MenuItem onClick={() => run("delete")} sx={{ color: "error.main" }}>
-            {pending === "delete" ? "Confirm: delete this browser" : "Delete…"}
-          </MenuItem>
-        </Menu>
-      </Box>
+      {ctx.desktop && (
+        <Box onPointerDown={(event) => event.stopPropagation()}>
+          <IconButton
+            className="cowboy-session-actions"
+            aria-label={`Actions for ${row.browser.label}`}
+            disabled={row.browser.deleting}
+            sx={{
+              width: uiSize(24),
+              height: uiSize(24),
+              p: 0,
+            }}
+            onClick={(event) => {
+              event.stopPropagation();
+              setMenu(event.currentTarget);
+            }}
+          >
+            <MoreVert fontSize="small" />
+          </IconButton>
+          <Menu anchorEl={menu} open={menu !== null} onClose={close}>
+            <MenuItem onClick={() => run("clear")}>
+              {pending === "clear" ? "Confirm: clear cookies and site data" : "Clear data…"}
+            </MenuItem>
+            <MenuItem onClick={() => run("delete")} sx={{ color: "error.main" }}>
+              {pending === "delete" ? "Confirm: delete this browser" : "Delete…"}
+            </MenuItem>
+          </Menu>
+        </Box>
+      )}
     </ReliableListItemButton>
   );
 }

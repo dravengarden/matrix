@@ -369,6 +369,26 @@ export const MobileLiveWorkspace = meta.story({
   },
 });
 
+export const MobileBrowserSessions = meta.story({
+  name: "iPhone · Open a standalone browser from Sessions",
+  args: { surface: "mobile", scenario: "workspace" },
+  parameters: { appleDevice: { defaults: { device: "iphone-18-pro", orientation: "portrait" } } },
+  play: async ({ canvasElement }) => {
+    // The scenario focuses its session on mount, closing any open drawer.
+    const row = await waitFor(() => {
+      expect(canvasElement.querySelector('[data-desktop-item="sess-live-ui"].Mui-selected')).toBeTruthy();
+      const browser = canvasElement.querySelector<HTMLElement>('[data-workspace-kind="browser"]');
+      if (!browser) throw new Error("Waiting for the browser row");
+      expect(browser.textContent).toContain("Research");
+      return browser;
+    });
+    await waitFor(() => {
+      canvasElement.querySelector<HTMLElement>('[aria-label="Open sessions"]')?.click();
+      expect(row.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+    });
+  },
+});
+
 export const MobilePendingApproval = meta.story({
   name: "iPhone · Live Approval & Review",
   args: { surface: "mobile", scenario: "approval" },

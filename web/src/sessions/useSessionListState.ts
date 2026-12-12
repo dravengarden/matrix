@@ -371,7 +371,7 @@ function useSessionListTreeAndJump({
     [childFold.detach],
   );
   const activeFoldedChildId = activeTreeChildId(preliminaryParentOf, activeId);
-  const standaloneBrowsers = useStandaloneBrowsers(desktop);
+  const standaloneBrowsers = useStandaloneBrowsers();
   const treeBrowsers = useMemo(() => sidebarBrowsers(standaloneBrowsers), [standaloneBrowsers]);
   const tree = useMemo(
     () =>

@@ -1,0 +1,158 @@
+import { createElement } from "react";
+import { test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import { assert, assertEquals } from "../../../tools/test-assert.ts";
+import { controlsFor, type ViewerControls } from "../machineBrowser/browserChrome";
+import { INITIAL_BROWSER_MODEL } from "../machineBrowser/browserModel";
+import { clipboardMenuItems } from "../machineBrowser/useBrowserChrome";
+import { CreateBrowserFields, type CreateBrowserState } from "./CreateBrowserFields";
+import type { SessionListRowsContext } from "../sessions/SessionListRows";
+import { buildSessionListRowStyles } from "../sessions/sessionListRowStyles";
+import { SidebarBrowserRow } from "./SidebarBrowserRow";
+import { StandaloneBrowserTouch } from "./StandaloneBrowserTouch";
+
+const noop = () => {};
+
+test("Start page and Machine use the static Create field on Desktop and retain mobile errors", () => {
+  const state: CreateBrowserState = {
+    available: true,
+    machines: ["ovh", "hawk"],
+    machine: "ovh",
+    setMachine: noop,
+    startPage: "",
+    setStartPage: noop,
+    startUrlInvalid: false,
+    defaultLabel: "Browser 1",
+    blocked: null,
+    ready: true,
+    reset: noop,
+    create: async () => {
+      throw new Error("unexpected create");
+    },
+  };
+  const desktop = renderToStaticMarkup(
+    createElement(CreateBrowserFields, { desktop: true, state, disabled: false }),
+  );
+  assertEquals(desktop.match(/data-cockpit-field="true"/g)?.length, 2);
+  assert(!desktop.includes("<fieldset"));
+  assert(desktop.includes("Opened once, the first time the browser starts."));
+  assert(desktop.includes("Runs on ovh"));
+  assert(desktop.includes("Use one browser per signed-in account."));
+  for (const desktop of [true, false]) {
+    const error = renderToStaticMarkup(
+      createElement(CreateBrowserFields, {
+        desktop,
+        disabled: false,
+        state: { ...state, machines: ["ovh"], startPage: "http://", startUrlInvalid: true },
+      }),
+    );
+    assert(error.includes("Use an https:// address."));
+    assert(error.includes('aria-invalid="true"'));
+    assert(!error.includes('role="combobox"'));
+    assertEquals(error.includes("<fieldset"), !desktop);
+  }
+});
+
+const id = "brw-abc123";
+const target = {
+  machine_id: "ovh",
+  instance: { account_id: id, instance_id: "b-1", incarnation: 1 },
+};
+const viewer = { target, takeover: false, generation: 1 };
+
+test("standalone touch tools bind only the browser stream and show no account commands", () => {
+  const html = renderToStaticMarkup(
+    createElement(StandaloneBrowserTouch, {
+      id,
+      label: "Research",
+      touch: true,
+      viewer,
+      Viewer: (props) => {
+        assertEquals(props.endpoint?.streamPath, "/api/browsers/brw-abc123/stream");
+        assertEquals(props.account, id);
+        assertEquals(props.touch, true);
+        assertEquals(props.target, target);
+        return null;
+      },
+      onState: noop,
+      onEnded: noop,
+      onNotice: noop,
+      onClose: noop,
+      onHibernate: noop,
+    }),
+  );
+  assert(html.includes("Research · ovh"));
+  for (const label of [
+    "Show keyboard",
+    "More browser actions",
+    "Back",
+    "Forward",
+    "Reload",
+    "Close browser",
+  ]) {
+    assert(html.includes(`aria-label="${label}"`));
+  }
+  assert(!html.includes("provider-accounts"));
+  const model = { ...INITIAL_BROWSER_MODEL, viewer };
+  const controls: ViewerControls = {
+    account: id,
+    target,
+    attachmentId: "demo",
+    chord: noop,
+    paste: noop,
+    openAddress: noop,
+    toggleKeyboard: noop,
+  };
+  assertEquals(controlsFor(controls, id, model), controls);
+  assertEquals(controlsFor({ ...controls, account: "another" }, id, model), undefined);
+  assertEquals(
+    controlsFor(
+      { ...controls, target: { ...target, instance: { ...target.instance, incarnation: 2 } } },
+      id,
+      model,
+    ),
+    undefined,
+  );
+  const events: string[] = [];
+  const items = clipboardMenuItems(
+    1,
+    true,
+    () => events.push("paste"),
+    () => events.push("copy"),
+  );
+  for (const item of items) item.onSelect();
+  assertEquals(events, ["paste", "copy"]);
+  assertEquals(clipboardMenuItems(0, false, noop, noop)[0]?.disabled, true);
+});
+
+test("mobile_browser_rows_offer_open_only", () => {
+  for (const desktop of [false, true]) {
+    const ctx = {
+      desktop,
+      styles: buildSessionListRowStyles(desktop, false),
+      sortable: { registerItem: () => noop, itemStyle: () => ({}) },
+    } as unknown as SessionListRowsContext;
+    const html = renderToStaticMarkup(
+      createElement(SidebarBrowserRow, {
+        ctx,
+        row: {
+          kind: "browser",
+          depth: 1,
+          folder: "f",
+          browser: {
+            browser_id: id,
+            label: "Research",
+            machine_id: "ovh",
+            folder_id: "f",
+            running: true,
+            deleting: false,
+          },
+        },
+      }),
+    );
+    assert(html.includes('data-workspace-kind="browser"'));
+    assert(html.includes("Research"));
+    assert(html.includes("Running · ovh"));
+    assertEquals(html.includes('aria-label="Actions for Research"'), desktop);
+  }
+});
