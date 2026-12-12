@@ -17,7 +17,7 @@
 //! and its native login may run. What cannot be determined now (a Machine
 //! not connected, an unreadable inventory, an unresolved Provider) refuses as
 //! `browser_share_machine_unknown`, never as a downgrade.
-use super::{BrowserAccount, Resolved};
+use super::{BrowserAccount, Resolved, families};
 use crate::machine_control::ConnectionToken;
 use crate::machine_protocol::machine_browser::BrowserNetwork;
 use crate::provider_account::{named_only, native_only};
@@ -197,7 +197,7 @@ fn account<'a>(registry: &'a Registry, member: &Member) -> Option<&'a Account> {
 }
 
 /// The identity of `member` as a share's browser serves it; `current`:
-/// it is a member now (a former member's binding pins no Machine).
+/// it is a member now (a former member retains its family pin only).
 pub fn identity_of(
     member: &Member,
     family: Option<String>,
@@ -282,6 +282,7 @@ fn installed(machines: &[MachineRecord], machine_id: &str, provider: &str) -> Op
 /// inventory (read once, only when a member pins its Machine; `None` when
 /// it could not be read).
 pub struct ShareGate {
+    pub(super) anthropic: bool,
     needs: Needs,
     machines: Option<Vec<MachineRecord>>,
 }
@@ -313,7 +314,11 @@ impl ShareGate {
             let store = state.store.as_ref().ok_or("unavailable")?;
             store.list_machines().await.ok()
         };
-        Ok(Self { needs, machines })
+        Ok(Self {
+            anthropic: families::pinned(identities),
+            needs,
+            machines,
+        })
     }
 
     /// Whether the share's browser may live on `machine_id` now, as its
@@ -344,6 +349,7 @@ impl ShareGate {
         machine_id: &str,
         enforced: Option<bool>,
     ) -> Result<(), &'static str> {
+        families::pinned_machine_allowed(state, self.anthropic, machine_id)?;
         admission(&self.needs, enforced, |provider| {
             let machines = self.machines.as_deref()?;
             Some(
@@ -355,7 +361,7 @@ impl ShareGate {
 }
 
 /// Whether the browser `resolved` uses may be attached or driven over
-/// `connection` now: always for an own browser, else the share's gate
+/// `connection` now: the identity gate
 /// checked against that connection. Owner cleanup (hibernate, reset) never
 /// asks this.
 pub async fn admitted_on(
@@ -369,8 +375,7 @@ pub async fn admitted_on(
     }
 }
 
-/// The share gate of the browser `resolved` uses now; `None` for an own
-/// browser, which may live wherever its placement rules allow.
+/// Resolve the family pin for own and shared browsers.
 pub async fn gate(
     state: &AppState,
     resolved: &Resolved,
@@ -379,7 +384,11 @@ pub async fn gate(
         Some(share) => Ok(Some(
             ShareGate::load(state, &resolved.owner, &share.share_id).await?,
         )),
-        None => Ok(None),
+        None => Ok(Some(ShareGate {
+            anthropic: matches!(&resolved.account, BrowserAccount::Named(account) if families::provider_pinned(&account.provider_id)),
+            needs: Needs::default(),
+            machines: None,
+        })),
     }
 }
 
@@ -479,6 +488,18 @@ mod tests {
             provider: Some(provider.to_owned()),
             pinned,
         }
+    }
+
+    #[test]
+    fn share_with_pinned_member_or_binding_fails_closed() {
+        for identity in [
+            named("anthropic", "claude-code", true),
+            named("anthropic", "claude-code", false),
+            card("anthropic"),
+        ] {
+            assert!(families::pinned(&[card("openai"), identity]));
+        }
+        assert!(!families::pinned(&[card("openai")]));
     }
 
     #[test]

@@ -881,6 +881,7 @@ mod tests {
                 tokio::sync::mpsc::unbounded_channel().0,
             ),
             event: StateEvent {
+                policy_variant: None,
                 request_id: None,
                 instance: InstanceRef {
                     account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
@@ -920,6 +921,7 @@ mod tests {
                 tokio::sync::mpsc::unbounded_channel().0,
             ),
             event: StateEvent {
+                policy_variant: None,
                 request_id: None,
                 instance: InstanceRef {
                     account_id: "11111111-2222-4333-8444-555555555555"
@@ -1014,4 +1016,38 @@ mod tests {
         drop(held);
         assert!(same.try_lock().is_ok());
     }
+}
+
+#[tokio::test]
+async fn pinned_attach_and_commands_refuse_restricted_machines() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, store) = super::navigate_tests::fixture_state(dir.path()).await;
+    let id = super::navigate_tests::add_account(&store, "add", "claude-code", "Test").await;
+    let (instance, _) =
+        super::tests::two_machine_browsers(&state.machine_control, &state.browsers, &id);
+    let viewport = Viewport {
+        width: 800,
+        height: 600,
+        scale: 1,
+    };
+    assert_eq!(
+        attach(&state, "owner", &id, ("alpha", &instance), viewport, false)
+            .await
+            .err(),
+        Some(super::families::RESTRICTED)
+    );
+    assert_eq!(
+        super::instance_command(
+            &state,
+            "owner",
+            (&id, super::Authority::Launch),
+            ("alpha", &instance),
+            super::IdentityFence::None,
+            |instance| Command::Snapshot { instance },
+            super::COMMAND_TIMEOUT
+        )
+        .await
+        .err(),
+        Some(super::families::RESTRICTED)
+    );
 }

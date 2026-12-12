@@ -7,6 +7,7 @@
  * See docs/machine-browser.md, "Viewer (core web)". */
 import { Box } from "@mui/material";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { RetirePlacements } from "./RetirePlacements";
 import { Sheet } from "../Sheet";
 import { useMachineBrowserMachines } from "./useMachineBrowserMachines";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
@@ -113,11 +114,7 @@ export function browserCommands(
   return {
     open: (machine, expected) => {
       entry.autoOpened = true;
-      browser.open(
-        viewportNow(),
-        link?.machine ?? machine,
-        link?.expectedBrowser ?? expected,
-      );
+      browser.open(viewportNow(), link?.machine ?? machine, link?.expectedBrowser ?? expected);
     },
     attach: (takeover, target) => {
       entry.autoOpened = true;
@@ -408,7 +405,7 @@ function usePanelSharing(
     ...uiChrome,
     reset: uiChrome.reset && resetTarget(model.read, identityRequired) !== undefined,
   };
-  return { shared, confirm, chrome };
+  return { shared, confirm, sharedChrome: chrome };
 }
 
 export interface MachineBrowserPanelProps extends MachineBrowserSheetProps {
@@ -457,10 +454,8 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
   }, [open, dispatch]);
   // The Service's read names the browser a reset deletes; before it
   // arrives the inventory's view stands in.
-  const { shared, confirm, chrome: sharedChrome } = usePanelSharing(props, model, commands, ui.chrome);
+  const { shared, confirm, sharedChrome } = usePanelSharing(props, model, commands, ui.chrome);
   const chrome = linkUpgradeRequired ? { ...sharedChrome, restart: false } : sharedChrome;
-  const uiCommands = commands;
-  const status = model.loaded ? browserStateLabel(state?.state) : "Loading";
   const menu = (
     <BrowserMenu
       touch={!desktop}
@@ -468,7 +463,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
       items={browserMenuItems({
         model,
         chrome,
-        commands: uiCommands,
+        commands,
         ask: confirm.ask,
         onPaste: paste.start,
         onClipboard: clipboard.openSheet,
@@ -488,7 +483,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
     linkUpgradeRequired,
     pinned,
     retry: !linkUpgradeRequired && retryOffered(model, pinned),
-    commands: uiCommands,
+    commands,
     enabling,
     onEnableBrowser: props.onEnableBrowser,
     onConfirm: confirm.ask,
@@ -500,10 +495,11 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
   const identity = {
     accountLabel: shared ? sharedIdentityLabel(shared) : account.label,
     machineLabel,
-    status,
+    status: model.loaded ? browserStateLabel(state?.state) : "Loading",
     shared: shared !== undefined,
   };
   const title = `Browser of ${account.label}`;
+  const retire = <RetirePlacements browser={browser} dataset={dataset} account={account.id} />;
   if (desktop) {
     return (
       <DesktopBrowserModal
@@ -518,6 +514,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
           data-machine-browser-sheet={account.id}
           sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
         >
+          {retire}
           <BrowserFrame {...frameProps} />
         </Box>
         {confirm.dialog}
@@ -550,6 +547,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
           pt: "var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))",
         }}
       >
+        {retire}
         <BrowserFrame {...frameProps} />
         <MobileBrowserToolbar
           chrome={{ ...ui.chrome, keyboard: ui.chrome.keyboard && touch }}

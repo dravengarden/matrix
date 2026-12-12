@@ -221,6 +221,7 @@ pub async fn open(
             &connection,
             machine_browser::request_id("browser-open"),
             Command::Open {
+                policy_variant: None,
                 account_id: key.clone(),
                 instance_id: row.instance_id.clone(),
                 purpose: Purpose::Tab,

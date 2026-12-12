@@ -153,6 +153,15 @@ impl Store {
             .collect())
     }
 
+    /// Include offline Machines when auditing placements at Controller startup.
+    pub async fn browser_placement_machines(&self) -> Result<Vec<String>> {
+        let query = "SELECT DISTINCT machine_id FROM browser_placements";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sql::query_scalar(query).fetch_all(&db.pool).await?,
+        })
+    }
+
     /// Every placement on one Machine, across owners: what a reconnected
     /// Machine is asked about.
     pub async fn browser_placements_on_machine(

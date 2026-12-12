@@ -172,11 +172,11 @@ configured restriction it is refused everywhere (`browser_machine_restricted`).
 Running violators are hibernated, and a person can retire a violating
 placement through Machine-confirmed revocation.
 
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser.rs::pinned_account_browser_placement_matrix
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser/network.rs::share_with_pinned_member_or_binding_fails_closed
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser/viewer.rs::pinned_attach_and_commands_refuse_restricted_machines
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/login.rs::pinned_sign_in_fails_closed_without_restriction
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser.rs::retire_placement_removes_row_only_on_revocation_evidence
+- Verified-by: test:components/server-accounts/src/server/provider_accounts/browser.rs::pinned_account_browser_placement_matrix
+- Verified-by: test:components/server-accounts/src/server/provider_accounts/browser/network.rs::share_with_pinned_member_or_binding_fails_closed
+- Verified-by: test:components/server-accounts/src/server/provider_accounts/browser/viewer.rs::pinned_attach_and_commands_refuse_restricted_machines
+- Verified-by: test:components/server-accounts/src/server/provider_accounts/login.rs::pinned_sign_in_fails_closed_without_restriction
+- Verified-by: test:components/server-accounts/src/server/provider_accounts/browser.rs::retire_placement_removes_row_only_on_revocation_evidence
 
 ### ADDED req-brx4p2: Browsers outside the pinned Machines block pinned vendor hosts
 

@@ -996,6 +996,7 @@ mod tests {
 
     fn state_event(incarnation: u64, state: State, attachment: Option<&str>) -> StateEvent {
         StateEvent {
+            policy_variant: None,
             request_id: None,
             instance: InstanceRef {
                 account_id: ProviderAccountId::try_from(ACCOUNT.to_owned()).unwrap(),
@@ -1352,6 +1353,7 @@ mod tests {
     #[test]
     fn reconnect_without_browser_support_clears_previous_capability() {
         let cap = || Capability {
+            guarded_policy: None,
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.0".into(),
             generation_digest: "sha256:abc".into(),

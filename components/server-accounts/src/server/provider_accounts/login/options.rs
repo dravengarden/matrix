@@ -60,15 +60,7 @@ pub async fn options_value(
         .machine_control
         .connection_protocol(machine_id)
         .map(|(_, protocol)| protocol);
-    // A vault sign-in needs Machine protocol 47; a native-only Provider's
-    // (Claude) native login needs the account protocol only.
-    let minimum = if account.provider_id == "antigravity" {
-        crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
-    } else if crate::provider_account::native_only(&account.provider_id) {
-        crate::machine_protocol::PROVIDER_ACCOUNT_PROTOCOL_VERSION
-    } else {
-        crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION
-    };
+    let minimum = login_protocol(&account.provider_id);
     let recipient = if machine.is_some() {
         store
             .machine_encryption_public_key(machine_id)
@@ -84,6 +76,10 @@ pub async fn options_value(
             .get(&crate::config::schema::ACCOUNT_NATIVE_CLAUDE_LOGIN),
     )
     .err()
+    .or_else(|| {
+        super::super::browser::families::login_allowed(state, &account.provider_id, machine_id)
+            .err()
+    })
     .or_else(|| {
         readiness_reason(
             account.available(),
@@ -175,6 +171,18 @@ pub async fn options_value(
             super::super::named_session_provider(state, &account.provider_id),
             state.service_config.get(&crate::config::schema::ACCOUNT_NATIVE_CLAUDE_SESSIONS)).is_ok() {"enabled"} else {"not_enabled"},
     }))
+}
+
+fn login_protocol(provider: &str) -> u16 {
+    // A vault sign-in needs Machine protocol 47; a native-only Provider's
+    // (Claude) native login needs the account protocol only.
+    if provider == "antigravity" {
+        crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+    } else if crate::provider_account::native_only(provider) {
+        crate::machine_protocol::PROVIDER_ACCOUNT_PROTOCOL_VERSION
+    } else {
+        crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION
+    }
 }
 
 fn readiness_reason(

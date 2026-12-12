@@ -695,6 +695,7 @@ mod tests {
             machine_id: connection.machine_id().into(),
             connection: connection.clone(),
             event: StateEvent {
+                policy_variant: None,
                 request_id: None,
                 instance: InstanceRef {
                     account_id: "11111111-2222-4333-8444-555555555555"

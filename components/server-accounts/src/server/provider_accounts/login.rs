@@ -396,6 +396,7 @@ async fn prepare(
         .iter()
         .find(|a| a.id == account_id && a.available())
         .ok_or("account_unavailable")?;
+    super::browser::families::login_allowed(state, &account.provider_id, &request.machine_id)?;
     let package = state
         .provider_catalog
         .package(
@@ -593,4 +594,15 @@ fn begin_reserved(
         "expires_at_ms":executor.expires_at_ms,"resumed":false}))).into_response();
     executors.insert(id, executor);
     response
+}
+
+#[tokio::test]
+async fn pinned_sign_in_fails_closed_without_restriction() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _) = super::browser::navigate_tests::fixture_state(dir.path()).await;
+    assert_eq!(
+        super::browser::families::login_allowed(&state, "claude-code", "alpha"),
+        Err("browser_machine_restricted")
+    );
+    assert!(super::browser::families::login_allowed(&state, "codex", "alpha").is_ok());
 }

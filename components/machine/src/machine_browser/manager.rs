@@ -403,6 +403,7 @@ impl Instance {
         let live = self.live.lock();
         let deadline_ms = self.stops_at_ms(&live);
         StateEvent {
+            policy_variant: None,
             request_id,
             instance: self.reference(),
             state: match live.phase {
@@ -734,6 +735,7 @@ impl BrowserManager {
             }
         };
         Some(Capability {
+            guarded_policy: None,
             plugin_id: plan.plugin_id,
             plugin_version: plan.plugin_version,
             generation_digest: plan.generation_digest,
@@ -801,6 +803,7 @@ impl BrowserManager {
         let fenced = matches!(command, Command::Reset { .. } | Command::Revoke { .. });
         let outcome = match command {
             Command::Open {
+                policy_variant: _,
                 account_id,
                 instance_id,
                 purpose,
@@ -1096,6 +1099,7 @@ fn hibernated_event(
     profile_revision: Option<u64>,
 ) -> StateEvent {
     StateEvent {
+        policy_variant: None,
         request_id: (!request_id.is_empty()).then(|| request_id.to_owned()),
         instance: InstanceRef {
             account_id: account_id.clone(),

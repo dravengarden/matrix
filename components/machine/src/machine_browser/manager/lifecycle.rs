@@ -726,6 +726,7 @@ impl BrowserManager {
     ) -> StateEvent {
         let last_snapshot = instance.live.lock().last_snapshot;
         StateEvent {
+            policy_variant: None,
             request_id: request_id.map(ToOwned::to_owned),
             instance: instance.reference(),
             state: State::Hibernated,
@@ -844,6 +845,7 @@ impl BrowserManager {
         let slot = self.slot(&account_id);
         let mut lifecycle = Some(Arc::clone(&slot.lifecycle).lock_owned().await);
         let hibernated = |reason: Option<Reason>, revision: Option<u64>| StateEvent {
+            policy_variant: None,
             request_id: Some(request_id.to_owned()),
             instance: InstanceRef {
                 account_id: account_id.clone(),
@@ -955,6 +957,7 @@ impl BrowserManager {
         // A browser that may still run is never reported absent.
         if let Some(unresolved) = self.unresolved_state(account_id) {
             return StateEvent {
+                policy_variant: None,
                 request_id: Some(request_id.to_owned()),
                 snapshot_generation: record.current_generation,
                 snapshot_at_ms: record.current_generation_at_ms,
@@ -966,6 +969,7 @@ impl BrowserManager {
             record.pending.is_none() && stop.profile_revision == record.profile_revision
         });
         StateEvent {
+            policy_variant: None,
             request_id: Some(request_id.to_owned()),
             instance: InstanceRef {
                 account_id: account_id.clone(),

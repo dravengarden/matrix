@@ -644,6 +644,7 @@ async fn a_capability_change_during_the_hello_reaches_the_controller() {
     let stale = match &current {
         Some(_) => None,
         None => Some(Capability {
+            guarded_policy: None,
             plugin_id: "machine-browser".into(),
             plugin_version: "0.0.0".into(),
             generation_digest: "sha256:00".into(),

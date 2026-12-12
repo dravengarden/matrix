@@ -9,6 +9,9 @@
     "call:finish_share_reset": 1,
     "call:record_browser_profile_revision": 2
   },
+  "components/server-accounts/src/server/provider_accounts/browser/placement.rs": {
+    "call:remove_browser_placement": 1
+  },
   "components/server-accounts/src/server/provider_accounts/browser/revocation.rs": {
     "call:record_provider_browser_revocation": 1
   },

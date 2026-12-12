@@ -80,6 +80,7 @@ async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
 
 fn capability(max_instances: u32) -> Capability {
     Capability {
+        guarded_policy: None,
         plugin_id: "machine-browser".into(),
         plugin_version: "1.0.21".into(),
         generation_digest: "digest".into(),
@@ -99,6 +100,7 @@ struct Script {
 
 fn event(instance: InstanceRef, state: BrowserState, reason: Option<Reason>) -> StateEvent {
     StateEvent {
+        policy_variant: None,
         request_id: None,
         instance,
         state,
@@ -190,6 +192,7 @@ fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Scri
                 &connection,
                 MachineEvent::Browser {
                     browser: Event::State(StateEvent {
+                        policy_variant: None,
                         request_id: Some(request_id),
                         ..reply
                     }),

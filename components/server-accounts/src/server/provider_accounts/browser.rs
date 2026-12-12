@@ -18,11 +18,13 @@ use coordinator::Observed;
 use serde_json::{Value, json};
 
 pub mod coordinator;
+pub(super) mod families;
 pub mod legacy;
 pub mod machine_stream;
 #[cfg(test)]
-mod navigate_tests;
+pub(super) mod navigate_tests;
 mod network;
+mod placement;
 pub mod revocation;
 pub mod shares;
 pub mod viewer;
@@ -70,6 +72,7 @@ pub fn install_observer(state: &Arc<AppState>) {
                 .is_some_and(|state| state.browsers.settle_navigation_on(connection, request_id))
         }));
     shares::start_deletion_reconciler(state);
+    placement::start(state);
 }
 
 /// What a browser operation needs beyond ownership of the account.
@@ -406,6 +409,7 @@ async fn machine_for(
         .await
         .map_err(|_| "unavailable")?;
     if let Some(machine) = pinned {
+        admitted(machine)?;
         if placed_on(&placements, machine).is_err() {
             let native = credential_machines(state, owner, (account_id, account)).await?;
             if !first_machine_allowed(&placements, &native, machine)
@@ -623,14 +627,10 @@ pub async fn state_value(
     // admitted Machines (none when the gate is unreadable), and a placed or
     // requested Machine that cannot host it now reports the refusal as the
     // read's admission, so no client offers an open the server refuses.
-    let share_gate = match resolved.shared() {
-        Some(_) => Some(
-            network::gate(state, &resolved)
-                .await
-                .and_then(|gate| gate.ok_or("unavailable")),
-        ),
-        None => None,
-    };
+    let share_gate = network::gate(state, &resolved).await.transpose();
+    let restricted: Vec<_> = placements.iter().filter(|row| {
+        matches!(&share_gate, Some(Ok(gate)) if families::pinned_machine_allowed(state, gate.anthropic, &row.machine_id).is_err())
+    }).map(|row| row.machine_id.clone()).collect();
     let capable = capable_machines(&state.browsers, &state.machine_control, |machine| {
         share_gate.as_ref().is_none_or(|gate| {
             gate.as_ref()
@@ -658,7 +658,7 @@ pub async fn state_value(
     let mut value = json!({"machine_id": Value::Null, "state": Value::Null, "placements": placements, "admission": gate,
         "choose_machine": choose, "capable_machines": capable,
         "share": resolved.shared().map(|share| share.value(owner)), "browser_identity": resolved.identity(),
-        "navigate_identity_fenced": true});
+        "restricted_placements": restricted, "navigate_identity_fenced": true});
     if let Some(observed) = &observed {
         value["machine_id"] = json!(observed.machine_id);
         value["state"] = json!(resolved.present(&observed.event));
@@ -726,11 +726,12 @@ pub async fn refresh_placements(state: Arc<AppState>, connection: ConnectionToke
     );
     let owners: std::collections::BTreeSet<String> =
         placements.iter().map(|(owner, _)| owner.clone()).collect();
-    for (_, account_id) in placements {
+    for (owner, account_id) in placements {
         if !state.machine_control.is_current(&connection) {
             return;
         }
         let _ = query_machine(&state, &machine_id, &account_id).await;
+        placement::reconcile(&state, &owner, &account_id, &machine_id, false).await;
     }
     // Reconcile any identity-bound navigations orphaned by a prior connection drop.
     shares::reconcile_orphaned_navigations(&state, Some(&machine_id)).await;
@@ -811,6 +812,7 @@ async fn dispatch_open(
             connection,
             request_id("browser-open"),
             Command::Open {
+                policy_variant: None,
                 account_id: account_id.clone(),
                 instance_id: instance,
                 purpose,
@@ -1294,6 +1296,8 @@ pub struct ResizeBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResetBody {
+    #[serde(default)]
+    retire_placement: bool,
     dataset: Option<String>,
     machine_id: String,
     expected_profile_revision: u64,
@@ -1471,6 +1475,12 @@ pub async fn http_reset(
     if !dataset_ok(&state, &auth, body.dataset.as_deref()) {
         return respond(Err("dataset_changed"));
     }
+    if body.retire_placement {
+        if let Err(code) = crate::server::standalone_browsers::human(&auth) {
+            return respond(Err(code));
+        }
+        return respond(placement::retire(&state, &auth.principal.user_id, &account, &body).await);
+    }
     respond(
         reset(
             &state,
@@ -1486,6 +1496,91 @@ pub async fn http_reset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pinned_account_browser_placement_matrix() {
+        for pins in [vec![], vec!["claude-code=alpha".to_owned()]] {
+            let dir = tempfile::tempdir().unwrap();
+            let (state, store) = navigate_tests::restricted_state(dir.path(), &pins).await;
+            let id = navigate_tests::add_account(&store, "add", "claude-code", "Test").await;
+            let resolved = admit(&state, "owner", &id).await.unwrap();
+            let gate = network::gate(&state, &resolved).await.unwrap();
+            for machine in ["alpha", "beta"] {
+                let connection = state.machine_control.install(
+                    machine.into(),
+                    "epoch".into(),
+                    false,
+                    crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+                    tokio::sync::mpsc::unbounded_channel().0,
+                );
+                state
+                    .browsers
+                    .connected(&connection, Some(navigate_tests::ipv4_cap()));
+                let result =
+                    machine_for(&state, "owner", &resolved, (Some(machine), gate.as_ref())).await;
+                if machine == "alpha" && !pins.is_empty() {
+                    assert!(result.is_ok());
+                } else {
+                    assert_eq!(result.err(), Some(families::RESTRICTED));
+                }
+            }
+            let read = state_value(&state, "owner", &id, None).await.unwrap();
+            assert_eq!(
+                read["capable_machines"].as_array().unwrap().len(),
+                pins.len()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn retire_placement_removes_row_only_on_revocation_evidence() {
+        use crate::store::provider_accounts::browser_placements::Placement;
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = navigate_tests::fixture_state(dir.path()).await;
+        let id = navigate_tests::add_account(&store, "add", "claude-code", "Test").await;
+        let (instance, _) = two_machine_browsers(&state.machine_control, &state.browsers, &id);
+        let row = Placement {
+            account_id: id.clone(),
+            machine_id: "alpha".into(),
+            instance_id: instance.instance_id,
+            profile_revision: 2,
+            last_open_ms: 1,
+        };
+        store.upsert_browser_placement("owner", &row).await.unwrap();
+        let observed = state.browsers.state_on("alpha", id.as_str()).unwrap();
+        let mut event = observed.event;
+        event.state = BrowserState::Hibernated;
+        for (reason, revision) in [
+            (Some(Reason::Busy), 3),
+            (Some(Reason::Failed), 3),
+            (Some(Reason::OwnerRequest), 3),
+            (None, 2),
+            (Some(Reason::Revoked), 2),
+        ] {
+            event.reason = reason;
+            event.profile_revision = Some(revision);
+            assert!(
+                placement::commit(&state, "owner", &row, &observed.connection, &event)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                store.browser_placements("owner", &id).await.unwrap(),
+                vec![row.clone()]
+            );
+        }
+        event.profile_revision = Some(3);
+        placement::commit(&state, "owner", &row, &observed.connection, &event)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .browser_placements("owner", &id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn instance_ids_are_stable_per_owner_account_and_machine() {
@@ -1589,6 +1684,7 @@ mod tests {
     #[test]
     fn only_a_carried_out_reset_is_confirmed() {
         let event = |reason| StateEvent {
+            policy_variant: None,
             request_id: Some("r".into()),
             instance: InstanceRef {
                 account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
@@ -1632,6 +1728,7 @@ mod tests {
                 tokio::sync::mpsc::unbounded_channel().0,
             ),
             event: StateEvent {
+                policy_variant: None,
                 request_id: None,
                 instance: InstanceRef {
                     account_id: account.clone(),
@@ -1668,7 +1765,7 @@ mod tests {
         assert_eq!(pick(Vec::new()), None);
     }
 
-    fn two_machine_browsers(
+    pub(super) fn two_machine_browsers(
         control: &crate::machine_control::MachineControl,
         coordinator: &coordinator::Coordinator,
         account: &ProviderAccountId,
@@ -1691,6 +1788,7 @@ mod tests {
             coordinator.observe(
                 &connection,
                 &crate::machine_protocol::machine_browser::Event::State(StateEvent {
+                    policy_variant: None,
                     request_id: None,
                     instance: instance.clone(),
                     state: BrowserState::Detached,
@@ -1806,6 +1904,7 @@ mod tests {
         let control = crate::machine_control::MachineControl::default();
         let coordinator = coordinator::Coordinator::default();
         let capability = |available| crate::machine_protocol::machine_browser::Capability {
+            guarded_policy: None,
             plugin_id: "machine-browser".into(),
             plugin_version: "1.0.1".into(),
             generation_digest: "digest".into(),
