@@ -300,6 +300,9 @@ fn own_policy(
     connection: &ConnectionToken,
     provider: &str,
 ) -> Result<(Option<BrowserNetwork>, Option<BrowserInventory>), &'static str> {
+    use crate::machine_protocol::{PluginInstallationState, PluginInventory};
+    use cowboy_plugin_sdk::PluginKind;
+
     if named_only(provider) {
         return Ok((IPV4, None));
     }
@@ -307,21 +310,31 @@ fn own_policy(
         .machine_control
         .browser_inventory_on(connection, provider)
         .ok_or(UNAVAILABLE)?;
-    let required = match inventory.plugin.as_ref().filter(|plugin| {
-        plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::AgentProvider
-            && plugin.state == crate::machine_protocol::PluginInstallationState::Active
-    }) {
-        Some(active) => {
-            let package = state
-                .provider_catalog
-                .package(provider, &active.plugin_version, &active.generation_digest)
-                .ok_or(UNAVAILABLE)?;
-            package.manifest.runtime.network == Some(RuntimeNetworkPolicy::Ipv4OnlyV1)
-        }
-        None => state
+    let required = match &inventory.plugin {
+        None
+        | Some(PluginInventory {
+            plugin_kind: PluginKind::AgentProvider,
+            state: PluginInstallationState::Missing,
+            ..
+        }) => state
             .provider_catalog
             .declares_ipv4_only(provider)
             .ok_or(UNAVAILABLE)?,
+        Some(PluginInventory {
+            plugin_kind: PluginKind::AgentProvider,
+            state: PluginInstallationState::Active,
+            plugin_version,
+            generation_digest,
+            ..
+        }) => {
+            let package = state
+                .provider_catalog
+                .package(provider, plugin_version, generation_digest)
+                .ok_or(UNAVAILABLE)?;
+            package.manifest.runtime.network == Some(RuntimeNetworkPolicy::Ipv4OnlyV1)
+        }
+        // Failed and incompatible installations can still name a generation.
+        Some(_) => return Err(UNAVAILABLE),
     };
     Ok((
         required.then_some(BrowserNetwork::Ipv4OnlyV1),

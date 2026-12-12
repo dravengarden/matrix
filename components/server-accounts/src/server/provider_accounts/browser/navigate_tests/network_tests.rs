@@ -346,6 +346,64 @@ async fn restricted_use_needs_current_capability_and_exact_incarnation_evidence(
 }
 
 #[tokio::test]
+async fn own_browser_catalog_fallback_requires_confirmed_provider_absence() {
+    use crate::machine_protocol::PluginInstallationState as Installation;
+
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(root.path(), &["claude-code=ovh".into()]).await;
+    let mut plugin = enroll(&state, &store)
+        .await
+        .into_iter()
+        .find(|plugin| plugin.plugin_id == "claude-code")
+        .unwrap();
+    let claude = add_account(&store, "claude", "claude-code", "Claude").await;
+    let resolved = admit(&state, OWNER, &claude).await.unwrap();
+    let gate = network::gate(&state, &resolved).await.unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let conn = state
+        .machine_control
+        .install("ovh".into(), "epoch".into(), false, FLOOR, tx);
+    state.browsers.connected(&conn, Some(per_unit(true)));
+
+    // Only the unrestricted release is in the catalog. The Machine may
+    // still have another generation even when it cannot run that release.
+    assert_eq!(
+        state.provider_catalog.declares_ipv4_only("claude-code"),
+        Some(false)
+    );
+    plugin.generation_digest = "unknown".into();
+    for installation in [
+        Installation::Failed,
+        Installation::Incompatible,
+        Installation::Installing,
+        Installation::Uninstalling,
+        Installation::Active,
+    ] {
+        plugin.state = installation;
+        report_plugins(&state, &conn, vec![plugin.clone()]);
+        assert_eq!(
+            gate.policy(&state, &conn),
+            Err("browser_machine_unavailable"),
+            "{:?}",
+            plugin.state
+        );
+        assert_eq!(
+            open_tab(&state, OWNER, &claude, VIEW, (Some("ovh"), None))
+                .await
+                .unwrap_err(),
+            "browser_machine_unavailable"
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    plugin.state = Installation::Missing;
+    report_plugins(&state, &conn, vec![plugin]);
+    expect_open(&state, &claude, &mut rx, None).await;
+    report_plugins(&state, &conn, vec![]);
+    expect_open(&state, &claude, &mut rx, None).await;
+}
+
+#[tokio::test]
 async fn own_open_uses_the_selected_connections_generation_and_fences_enqueue() {
     let root = tempfile::tempdir().unwrap();
     let (state, store) = restricted_state(root.path(), &["claude-code=ovh".into()]).await;
