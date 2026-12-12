@@ -413,3 +413,78 @@ async fn own_open_uses_the_selected_connections_generation_and_fences_enqueue() 
     assert!(result.is_err());
     assert!(rx.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn fenced_navigation_rechecks_admission_and_removes_both_fences_before_refusal() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(
+        root.path(),
+        &["claude-code=ovh".into(), "antigravity=ovh".into()],
+    )
+    .await;
+    let ag = add_account(&store, "ag", "antigravity", "Google").await;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let conn = state
+        .machine_control
+        .install("ovh".into(), "epoch".into(), false, FLOOR, tx);
+    state.browsers.connected(&conn, Some(per_unit(true)));
+    for (incarnation, expected) in [
+        (1, "browser_host_requirements"),
+        (2, "browser_instance_changed"),
+        (3, "browser_not_running"),
+    ] {
+        let target = InstanceRef {
+            account_id: ag.clone(),
+            instance_id: "inst".into(),
+            incarnation,
+        };
+        state
+            .browsers
+            .observe_capability(&conn, Some(per_unit(true)));
+        state
+            .browsers
+            .observe(&conn, &Event::State(event(target.clone(), IPV4)));
+        let answer = instance_command(
+            &state,
+            OWNER,
+            (&ag, Authority::Launch),
+            ("ovh", &target),
+            IdentityFence::Expected("own"),
+            |instance| {
+                // The command is built after initial admission, before the
+                // durable write. Change the evidence inside that window.
+                if incarnation == 1 {
+                    state
+                        .browsers
+                        .observe_capability(&conn, Some(per_unit(false)));
+                } else if incarnation == 2 {
+                    let mut newer = instance.clone();
+                    newer.incarnation += 1;
+                    state
+                        .browsers
+                        .observe(&conn, &Event::State(event(newer, IPV4)));
+                } else {
+                    let mut stopping = event(instance.clone(), IPV4);
+                    stopping.state = BrowserState::Stopping;
+                    state.browsers.observe(&conn, &Event::State(stopping));
+                }
+                Command::Navigate {
+                    instance,
+                    url: "https://example.org".into(),
+                    attachment_id: None,
+                }
+            },
+            Duration::from_millis(50),
+        )
+        .await;
+        assert_eq!(answer, Err(expected));
+        assert!(rx.try_recv().is_err());
+        assert!(!state.browsers.has_pending_navigation(OWNER, &ag));
+        assert!(
+            !store
+                .has_pending_browser_navigation(OWNER, &ag, now_ms())
+                .await
+                .unwrap()
+        );
+    }
+}

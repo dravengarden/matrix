@@ -420,8 +420,8 @@ impl Gate {
         state: &AppState,
         connection: &ConnectionToken,
         event: &StateEvent,
-    ) -> Result<(), &'static str> {
-        let policy = self.policy(state, connection)?;
+    ) -> Result<Option<BrowserInventory>, &'static str> {
+        let (policy, inventory) = self.selection(state, connection)?;
         let cap = state
             .browsers
             .capability_on(connection)
@@ -432,7 +432,28 @@ impl Gate {
                 Self::Own { .. } => HOST,
             });
         }
-        Ok(())
+        Ok(inventory)
+    }
+
+    /// No awaits between reading the latest observation and enqueue.
+    pub fn verify_target(
+        &self,
+        state: &AppState,
+        resolved: &Resolved,
+        connection: &ConnectionToken,
+        target: &InstanceRef,
+    ) -> Result<Option<BrowserInventory>, &'static str> {
+        let observed =
+            super::named_instance(state, &resolved.key, connection.machine_id(), target)?;
+        if !observed.connection.same(connection) {
+            return Err(UNAVAILABLE);
+        }
+        if !observed.running() {
+            return Err("browser_not_running");
+        }
+        let inventory = self.verify(state, connection, &observed.event)?;
+        super::destination::running(state, connection, &resolved.key)?;
+        Ok(inventory)
     }
 }
 
@@ -444,13 +465,10 @@ pub async fn admitted_on(
     connection: &ConnectionToken,
     target: &InstanceRef,
 ) -> Result<(), &'static str> {
-    let gate = gate(state, resolved).await?;
-    let observed = super::named_instance(state, &resolved.key, connection.machine_id(), target)?;
-    if !observed.connection.same(connection) {
-        return Err(UNAVAILABLE);
-    }
-    gate.verify(state, connection, &observed.event)?;
-    super::destination::running(state, connection, &resolved.key)
+    gate(state, resolved)
+        .await?
+        .verify_target(state, resolved, connection, target)
+        .map(|_| ())
 }
 
 /// Why `member` may not join share `share_id` now, if it may not: the

@@ -882,9 +882,21 @@ pub async fn instance_command(
     )?;
     let instance = resolved.inbound(instance)?;
     let observed = named_instance(state, &resolved.key, machine_id, &instance)?;
-    if authority == Authority::Launch {
-        network::admitted_on(state, &resolved, &observed.connection, &instance).await?;
-    }
+    let gate = if authority == Authority::Launch {
+        Some(network::gate(state, &resolved).await?)
+    } else {
+        None
+    };
+    let check = || match &gate {
+        Some(gate) => gate.verify_target(
+            state,
+            &resolved,
+            &observed.connection,
+            &observed.event.instance,
+        ),
+        None => Ok(None),
+    };
+    let mut inventory = check()?;
     let command = command(instance);
     let track_navigation = fenced && matches!(&command, Command::Navigate { .. });
     let request = request_id("browser");
@@ -893,21 +905,31 @@ pub async fn instance_command(
     }
     if track_navigation {
         shares::begin_durable_navigation(state, owner, &resolved.key, &observed, &request).await?;
-    }
-    let (rx, _pending) =
-        match state
-            .machine_control
-            .begin_browser_command(&observed.connection, &request, command)
-        {
-            Ok(started) => started,
-            Err(error) => {
-                if track_navigation {
-                    shares::clear_durable_navigation(state, &request).await;
-                }
-                tracing::warn!(%error, "browser command failed before enqueue");
-                return Err("browser_command_failed");
+        // The durable insert can outlive the capability or incarnation
+        // admitted above. Settle both fences if nothing can be dispatched.
+        inventory = match check() {
+            Ok(current) => current,
+            Err(code) => {
+                shares::clear_durable_navigation(state, &request).await;
+                return Err(code);
             }
         };
+    }
+    let (rx, _pending) = match state.machine_control.begin_browser_command_on_inventory(
+        &observed.connection,
+        &request,
+        command,
+        inventory.as_ref(),
+    ) {
+        Ok(started) => started,
+        Err(error) => {
+            if track_navigation {
+                shares::clear_durable_navigation(state, &request).await;
+            }
+            tracing::warn!(%error, "browser command failed before enqueue");
+            return Err("browser_command_failed");
+        }
+    };
     drop(guard);
     let event = match crate::machine_control::MachineControl::await_browser_command(rx, timeout)
         .await
