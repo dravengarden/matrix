@@ -13,6 +13,7 @@ mod sqlite;
 #[cfg(test)]
 mod tests;
 mod turns_and_receipts;
+pub mod worktree_deletions;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

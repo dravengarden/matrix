@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 mod fork;
 mod git_transport;
+mod reclaim;
 mod storage;
 
 use fork::{copy_fork_state, resolve_fork_base};
@@ -423,23 +424,8 @@ async fn reuse_existing(
             checkout.display()
         );
     }
-    let source_common = PathBuf::from(
-        git_output(
-            repository,
-            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .await?,
-    )
-    .canonicalize()?;
-    let destination_common = PathBuf::from(
-        git_output(
-            &checkout,
-            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        )
-        .await
-        .context("existing session path is not a Git worktree")?,
-    )
-    .canonicalize()?;
+    let source_common = reclaim::common_dir(repository).await?;
+    let destination_common = reclaim::common_dir(&checkout).await?;
     if source_common != destination_common {
         bail!(
             "existing session path {} belongs to another repository",

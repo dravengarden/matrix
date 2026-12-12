@@ -40,7 +40,7 @@ impl Broker {
             // same per-session lifecycle gate.
             tokio::join!(
                 broker.cleanup_deleted_runtime(&session_id),
-                broker.cleanup_deleted_worktree(&session_id, &command_id)
+                broker.cleanup_deleted_worktree(&session_id, &command_id, None)
             );
         })
     }
@@ -125,7 +125,12 @@ impl Broker {
         Ok(())
     }
 
-    async fn cleanup_deleted_worktree(self: &Arc<Self>, session_id: &str, command_id: &str) {
+    async fn cleanup_deleted_worktree(
+        self: &Arc<Self>,
+        session_id: &str,
+        command_id: &str,
+        reclaim: Option<&Source>,
+    ) {
         let broker = self;
         let (attempt_limit, first_delay) = *broker.cleanup_retry.lock();
         let mut retry_delay = first_delay;
@@ -184,6 +189,10 @@ impl Broker {
                 broker.workers.lock().remove(session_id);
                 let removed = crate::session_workspace::cleanup_build_artifacts(&workspace.workspace)
                 .await?;
+                if let Some(source) = reclaim {
+                    broker.require_cleanup_writer(session_id, true)?;
+                    workspace.workspace.reclaim_source(source.path.as_deref()).await;
+                }
                 if broker
                     .deleted_session_workspaces
                     .lock()
@@ -233,7 +242,7 @@ impl Broker {
                         .lock()
                         .as_ref()
                         .is_some_and(|store| store.contains(session_id));
-                    if failures >= attempt_limit && nominated {
+                    if failures >= attempt_limit && (nominated || reclaim.is_some()) {
                         // Release the root, target and marker handles. The
                         // durable nomination observes the root again and
                         // rescans after the next Machine restart.
@@ -265,6 +274,94 @@ impl Broker {
             tokio::time::sleep(retry_delay).await;
             retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
         }
+    }
+}
+
+struct Source {
+    path: Option<PathBuf>,
+}
+
+impl Broker {
+    fn require_cleanup_writer(&self, id: &str, committed: bool) -> Result<()> {
+        let journal = self.deletion_journal.lock();
+        let journal = journal.as_ref().context("no deletion journal")?;
+        journal.check()?;
+        anyhow::ensure!(
+            journal.writer_enabled() && (!committed || journal.deleted().contains(id)),
+            "terminal writer proof unavailable"
+        );
+        Ok(())
+    }
+}
+
+impl DurableStateView {
+    pub(crate) fn terminal(&self, id: &str) -> Result<bool> {
+        let broker = self
+            .0
+            .lock()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .context("broker unavailable")?;
+        let guard = broker.deletion_journal.lock();
+        let Some(journal) = guard.as_ref() else {
+            return Ok(false);
+        };
+        journal.check()?;
+        Ok(journal.deleted().contains(id))
+    }
+
+    /// Only the Controller-authorized operation enters here. A plain stop or
+    /// a resumed advisory nomination still reclaims build artifacts only.
+    pub(crate) async fn reclaim_worktree(
+        &self,
+        id: &str,
+        workspace: crate::session_workspace::CleanupWorkspace,
+        path: Option<PathBuf>,
+    ) -> Result<()> {
+        let broker = self
+            .0
+            .lock()
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .context("broker unavailable")?;
+        let gate = broker.session_lifecycle_gate(id);
+        let guard = gate.lock().await;
+        broker.require_cleanup_writer(id, false)?;
+        // Do not nest registry guards. A colocated stop may still be
+        // collecting its worker, which the shared cleanup waits for below.
+        let terminal = broker.permanently_deleted_sessions.lock().contains(id);
+        let declared = broker.sessions.lock().contains_key(id);
+        let launching = broker.launching.lock().contains(id);
+        let attached = broker.workers.lock().contains_key(id);
+        anyhow::ensure!(
+            !declared && (terminal || (!launching && !attached)),
+            "session still owned"
+        );
+        let root = workspace.root_identity()?;
+        anyhow::ensure!(
+            !broker
+                .cleanup_continuations
+                .lock()
+                .as_ref()
+                .is_some_and(|store| store.conflicts(id, root)),
+            "prior cleanup observed a different worktree"
+        );
+        broker.record_deletion(id).await?;
+        broker.require_cleanup_writer(id, true)?;
+        let command_id = format!("reclaim-{id}");
+        broker.record_cleanup_continuation(id, root).await;
+        broker.deleted_session_workspaces.lock().insert(
+            id.to_owned(),
+            DeletedWorkspace {
+                workspace,
+                command_id: command_id.clone(),
+            },
+        );
+        drop(guard);
+        broker
+            .cleanup_deleted_worktree(id, &command_id, Some(&Source { path }))
+            .await;
+        Ok(())
     }
 }
 
@@ -301,6 +398,18 @@ mod tests {
             .store(collected, Ordering::Release);
         broker.cleanup_retry.lock().0 = 1;
         Arc::new(broker)
+    }
+
+    impl DurableStateView {
+        pub(crate) fn cleanup_fixture(state: &Path) -> (Self, impl Sized) {
+            let broker = broker(state, true);
+            broker.attach_deletion_journal(
+                deletions::Journal::open(&state.join("deletions"), owner(), true).unwrap(),
+            );
+            let view = Self::default();
+            view.attach(&broker);
+            (view, broker)
+        }
     }
 
     fn runtime_root(state: &Path) -> PathBuf {

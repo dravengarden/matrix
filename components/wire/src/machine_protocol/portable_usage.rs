@@ -948,7 +948,7 @@ mod tests {
         assert!(command.minimum_protocol() > PORTABLE_RENEWAL_PROTOCOL_VERSION);
         const {
             assert!(
-                PORTABLE_TRANSLATION_PROTOCOL_VERSION == super::super::MACHINE_PROTOCOL_VERSION
+                PORTABLE_TRANSLATION_PROTOCOL_VERSION <= super::super::MACHINE_PROTOCOL_VERSION
             );
         };
         // Serialized-account latching and revocation drain see it.

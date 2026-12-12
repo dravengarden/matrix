@@ -1,0 +1,273 @@
+//! Permanent deletion nudges cleanup after the store writer commits. A
+//! bounded inventory pass recovers missed broadcasts and offline Machines.
+use super::{AppState, Outbound};
+use crate::machine_protocol::execution::{
+    Action, CLEANUP_PAGE, CleanupOperation, Request, Response, WORKTREE_CLEANUP_PROTOCOL,
+    WorktreeCandidate,
+};
+use crate::store::session_lineage::worktree_deletions::Evidence;
+use std::time::Duration;
+
+pub(super) async fn run(state: &AppState) {
+    let mut events = state.hub.subscribe();
+    let mut sweep = super::super::purge_sweep_interval();
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Also inspect already connected peers immediately. The first regular
+    // tick follows the purge sweeper's startup grace for reconnecting peers.
+    reconcile(state).await;
+    loop {
+        tokio::select! {
+            _ = sweep.tick() => reconcile(state).await,
+            event = events.recv() => match event {
+                Ok(frame) => if let Outbound::SessionRemoved {session_id} = frame.outbound() {
+                    deleted(state,session_id).await;
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+}
+
+async fn request(state: &AppState, machine: &str, operation: CleanupOperation) -> Option<Response> {
+    let control = &state.machine_control;
+    let (token, protocol) = control.connection_protocol(machine)?;
+    if protocol < WORKTREE_CLEANUP_PROTOCOL {
+        tracing::info!(
+            machine,
+            protocol,
+            "skipping worktree cleanup on previous Machine protocol"
+        );
+        return None;
+    }
+    let request = Request {
+        service_id: state.service_id.clone(),
+        machine_id: machine.to_owned(),
+        action: Action::WorktreeCleanup { operation },
+    };
+    match control.execution_request_bound(&token, None, request).await {
+        Ok(response) => Some(response),
+        Err(error) => {
+            tracing::warn!(machine, %error, "worktree cleanup request unavailable");
+            None
+        }
+    }
+}
+
+async fn deleted(state: &AppState, id: &str) {
+    let Some(store) = &state.store else { return };
+    // SessionRemoved follows enqueue, not necessarily commit. Never use
+    // that broadcast by itself as evidence of permanent deletion.
+    for delay in [0, 50, 200, 750] {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if let Ok(Evidence::Deleted { execution, .. }) = store.worktree_deletion(id).await {
+            inspect(state, &execution, Some(id)).await;
+            return;
+        }
+    }
+}
+
+async fn reconcile(state: &AppState) {
+    if state.store.is_none() {
+        return;
+    }
+    for machine in state.machine_control.connected_machine_ids() {
+        inspect(state, &machine, None).await;
+    }
+}
+
+async fn inspect(state: &AppState, machine: &str, id: Option<&str>) {
+    let operation = CleanupOperation::Inspect {
+        session_id: id.map(str::to_owned),
+    };
+    let Some(Response::Worktrees { candidates }) = request(state, machine, operation).await else {
+        return;
+    };
+    for candidate in candidates.into_iter().take(CLEANUP_PAGE) {
+        if id.is_some_and(|expected| expected != candidate.session_id)
+            || !authorized(state, machine, &candidate).await
+        {
+            continue;
+        }
+        // Acceptance only schedules an attempt. A later pass observes any
+        // remaining checkout again, including after a lost acknowledgement.
+        let _ = request(state, machine, CleanupOperation::Reclaim { candidate }).await;
+    }
+}
+
+async fn authorized(state: &AppState, machine: &str, candidate: &WorktreeCandidate) -> bool {
+    let id = &candidate.session_id;
+    let Some(store) = &state.store else {
+        return false;
+    };
+    if state.hub.session_info(id).is_some() {
+        return false;
+    }
+    match store.worktree_deletion(id).await {
+        Ok(Evidence::Deleted {
+            runtime,
+            execution,
+            incarnation,
+        }) => {
+            execution == machine
+                && runtime == candidate.runtime
+                && incarnation == candidate.incarnation
+        }
+        Ok(Evidence::ArchivedPurge) => true,
+        Ok(Evidence::Missing) => {
+            // Pre-migration hard purge. Require positive durable deletion
+            // evidence in addition to the execution Machine's ownership proof.
+            candidate.journaled
+                || (candidate.runtime != machine
+                    && matches!(
+                        request(
+                            state,
+                            &candidate.runtime,
+                            CleanupOperation::Terminal {
+                                session_id: id.clone()
+                            }
+                        )
+                        .await,
+                        Some(Response::Terminal { deleted: true })
+                    ))
+        }
+        Ok(Evidence::LiveOrUnsupported) => false,
+        Err(error) => {
+            tracing::warn!(session = %id, %error, "worktree deletion evidence unavailable");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_protocol::{MachineCommand, MachineEvent};
+    use crate::server::peer_notices::tests::document_fixture;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn deleted_session_worktree_routes_to_execution_and_reconciles_after_hard_purge() {
+        let fixture = document_fixture().await;
+        let state = &fixture.state;
+        let id = "sess-reclaim";
+        fixture.add(id, "codex", true).await;
+        let store = state.store.as_ref().unwrap();
+        let control = &state.machine_control;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let token = control.install(
+            "hawk".into(),
+            "one".into(),
+            false,
+            WORKTREE_CLEANUP_PROTOCOL,
+            tx,
+        );
+        let candidate = WorktreeCandidate {
+            session_id: id.into(),
+            runtime: "ovh".into(),
+            incarnation: "incarnation-one".into(),
+            journaled: false,
+            root_identity: "test".into(),
+        };
+        assert!(!authorized(state, "hawk", &candidate).await);
+        store.delete_session(id).await.unwrap();
+        state.hub.detach_session(id);
+        assert!(!authorized(state, "ovh", &candidate).await);
+        for pass in 0..3 {
+            if pass == 1 {
+                store
+                    .execute_for_test("UPDATE sessions SET deleted_at_ms=1 WHERE id='sess-reclaim'")
+                    .await
+                    .unwrap();
+                assert_eq!(store.purge_deleted(3).await.unwrap(), 1);
+            }
+            let driver = async {
+                if pass == 0 {
+                    deleted(state, id).await;
+                } else {
+                    reconcile(state).await;
+                }
+            };
+            let machine = async {
+                let MachineCommand::Execution {
+                    request_id,
+                    request,
+                } = rx.recv().await.unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(request.machine_id, "hawk");
+                assert!(
+                    matches!(request.action, Action::WorktreeCleanup {operation: CleanupOperation::Inspect {session_id}} if session_id.as_deref() == (pass == 0).then_some(id))
+                );
+                let candidates = if pass == 2 {
+                    vec![]
+                } else {
+                    vec![candidate.clone()]
+                };
+                control.record_remote(
+                    &token,
+                    MachineEvent::ExecutionResponse {
+                        request_id,
+                        response: Box::new(Response::Worktrees { candidates }),
+                    },
+                );
+                if pass != 2 {
+                    let MachineCommand::Execution {
+                        request_id,
+                        request,
+                    } = rx.recv().await.unwrap()
+                    else {
+                        panic!()
+                    };
+                    assert!(
+                        matches!(request.action, Action::WorktreeCleanup {operation: CleanupOperation::Reclaim {candidate: current}} if current == candidate)
+                    );
+                    control.record_remote(
+                        &token,
+                        MachineEvent::ExecutionResponse {
+                            request_id,
+                            response: Box::new(Response::CleanupAccepted),
+                        },
+                    );
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(driver, machine)
+            })
+            .await
+            .unwrap();
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn deleted_session_worktree_skips_disconnected_and_old_peers() {
+        let fixture = document_fixture().await;
+        let state = &fixture.state;
+        inspect(state, "hawk", Some("sess-one")).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        state.machine_control.install(
+            "hawk".into(),
+            "old".into(),
+            false,
+            WORKTREE_CLEANUP_PROTOCOL - 1,
+            tx,
+        );
+        reconcile(state).await;
+        assert!(rx.try_recv().is_err());
+        let candidate = WorktreeCandidate {
+            session_id: "sess-missing".into(),
+            runtime: "ovh".into(),
+            incarnation: "old".into(),
+            journaled: false,
+            root_identity: "test".into(),
+        };
+        assert!(!authorized(state, "hawk", &candidate).await);
+        state.store.as_ref().unwrap().execute_for_test(
+            "INSERT INTO archived_lineage_segments (segment_id,source_session_id,title,provider,before_seq,reason,created_at_ms)
+             VALUES ('segment','sess-missing','test','codex',1,'purge',1)"
+        ).await.unwrap();
+        assert!(authorized(state, "hawk", &candidate).await);
+    }
+}

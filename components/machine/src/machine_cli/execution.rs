@@ -30,6 +30,7 @@ mod preparation;
 mod recovery;
 mod retention;
 mod risk_profile;
+mod worktree_cleanup;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,6 +66,7 @@ pub struct Manager {
     calls: Option<Arc<crate::managed_calls::host::CallHost>>,
     device_config: Option<crate::config::Handle>,
     broker_state: Option<crate::machine_broker::DurableStateView>,
+    cleanup: worktree_cleanup::Inventory,
     manager_id: String,
     user_mcp_policy_state: parking_lot::Mutex<(u64, bool, Vec<String>)>,
 }
@@ -223,6 +225,7 @@ impl Manager {
             calls: None,
             device_config: None,
             broker_state: None,
+            cleanup: worktree_cleanup::Inventory::default(),
             manager_id: random_id(),
             user_mcp_policy_state: parking_lot::Mutex::new((1, true, Vec::new())),
         })
@@ -484,6 +487,16 @@ impl Manager {
         self
     }
 
+    fn inventory(&self) -> Response {
+        Response::Inventory {
+            executor: self.configuration.as_ref().map(|config| ExecutorInventory {
+                protocol: 1,
+                digest: format!("sha256:{}", config.executor.sha256),
+                version: config.executor.version.clone(),
+            }),
+        }
+    }
+
     pub async fn request(&self, request: Request, workspaces: &[MachineWorkspace]) -> Response {
         if Some(request.service_id.as_str()) != self.service_id.as_deref()
             || request.machine_id != self.machine_id
@@ -505,13 +518,8 @@ impl Manager {
                     Err(reason) => Response::Refused { reason },
                 }
             }
-            Action::Inventory => Response::Inventory {
-                executor: self.configuration.as_ref().map(|config| ExecutorInventory {
-                    protocol: 1,
-                    digest: format!("sha256:{}", config.executor.sha256),
-                    version: config.executor.version.clone(),
-                }),
-            },
+            Action::WorktreeCleanup { operation } => self.worktree_cleanup(operation),
+            Action::Inventory => self.inventory(),
             Action::Close {
                 session_id,
                 binding,
@@ -1584,7 +1592,7 @@ mod user_mcp_manager_tests {
         (handle, seen)
     }
 
-    fn write_test_contract(root: &Path, session_id: &str) -> (PathBuf, LaunchContract) {
+    pub(super) fn write_test_contract(root: &Path, session_id: &str) -> (PathBuf, LaunchContract) {
         let dir = root.join(session_id);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();

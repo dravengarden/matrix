@@ -104,7 +104,7 @@ pub const DIRECT_ERA_FENCE_PROTOCOL_VERSION: u16 = 74;
 /// account's signed collector (`TranslatePortableBlocks`), in the account's
 /// vault replica scope on a private credential copy (req-9d4t6e).
 pub use portable_usage::PORTABLE_TRANSLATION_PROTOCOL_VERSION;
-pub const MACHINE_PROTOCOL_VERSION: u16 = PORTABLE_TRANSLATION_PROTOCOL_VERSION;
+pub const MACHINE_PROTOCOL_VERSION: u16 = execution::WORKTREE_CLEANUP_PROTOCOL;
 pub mod account_admission;
 pub mod colocated;
 mod command;

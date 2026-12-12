@@ -121,6 +121,7 @@ const TABLES: &[&str] = &[
     "session_lineage_edges",
     "session_turn_completions",
     "session_duplicate_receipts",
+    "worktree_deletions",
     "turn_cache_facts",
     "session_cache_events",
     "turn_cache_backfill_state",

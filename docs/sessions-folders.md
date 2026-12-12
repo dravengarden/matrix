@@ -655,6 +655,19 @@ run (execution environment stop, then the 3-day storage purge).
   closing, so a concurrent restore is refused instead of reporting success
   for a session about to vanish. A failed owner preference read skips that
   owner's sweep rather than falling back to the default.
+- After permanent deletion the Controller asks the execution Machine to
+  reclaim the Session's linked Git worktree. Protocol 76 adds this operation.
+  A stopped keeper alone cannot authorize removal. The Machine requires its
+  deletion writer, confirms owner exit, cleans marked Cargo artifacts and
+  checks Git against origin. A retained checkout produces a structured event
+  with the session, path and reason (`dirty`, `unpushed` or `check_failed`).
+  Removal preserves the Git branch.
+- At startup and on the six-hour purge schedule, connected Machines report
+  up to 128 entries per page. The Controller checks deletion and placement
+  before reissuing cleanup. Hard purge saves the session ID, runtime,
+  execution Machine and incarnation in `worktree_deletions`. Older purges
+  need a terminal Machine journal entry or a retained purge receipt.
+  Offline or older Machines wait for a later pass.
 - Recursive operations reach only folders the actor may change. Restore
   persists the sessions' Trash state before their folders and trashing does
   the reverse, so a crash between writes never leaves a restored folder

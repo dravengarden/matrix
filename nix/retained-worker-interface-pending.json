@@ -1,5 +1,5 @@
 {
-  "change": "chg-7c77sv",
+  "change": "chg-7c77sv, chg-e6xc14",
   "files": {
     "Cargo.lock": "c6d4d454154554e7bce214577132a8de5ef6320df0400dca8e8ce02192728b02",
     "Cargo.toml": "8ff3b379ec06a1b75fcc66f4897c188347661e17568454bbe22ff8b68bc1ccfe",
@@ -11,7 +11,11 @@
     "components/plugin-sdk/src/payload_validation.rs": "ad92411dc3fee34327ce408ca9750e5492a7ef7882ecf5e618944412fc96ddf7",
     "components/store/Cargo.toml": "90a597b1f012810dc3e11952eb35fd42cbde42d5c0508c7d5efd29c20db8879a",
     "components/wire/Cargo.toml": "bf5af075fbf440c21e1f2770d7b7ad9aa9170dc7a4b96ada019f58ecfa651b9e",
-    "components/wire/src/machine_protocol/plugin_install.rs": "cb17ddb4924252d33f6718f58d58a2c0ed6dabcfa8e81c5b2c03e693d5fa6dd2"
+    "components/wire/src/machine_command_protocol.rs": "80bcf53958839f127d34872a93602989f85b2ffc394d04c57f71d254d198be84",
+    "components/wire/src/machine_protocol.rs": "94022a522793ec1898cfd0b401e3e7bb808cc1b4cdf754c9b16b2d30a2f6f3da",
+    "components/wire/src/machine_protocol/execution.rs": "5b36a4db72fcdb9f63f2f81cebca2da2fd8092b54c2517b8cce291704813e750",
+    "components/wire/src/machine_protocol/plugin_install.rs": "cb17ddb4924252d33f6718f58d58a2c0ed6dabcfa8e81c5b2c03e693d5fa6dd2",
+    "components/wire/src/machine_protocol/portable_usage.rs": "53e419eddc08d082f36c81f41b06ff7bd49edfb722fe68a689dcc3f9751c0276"
   },
   "pin": "f621b15c87850206abe7ab1aa0e418f3a72ba7e4"
 }

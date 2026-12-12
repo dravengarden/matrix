@@ -738,14 +738,15 @@ pub(in crate::store) async fn purge_deleted_pg(
             "DELETE FROM sessions WHERE id = ANY($1::text[]) \
              AND deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $2::int)) < now() \
-             {PG_PURGE_GUARDS_SQL} RETURNING id, owner_user_id"
+             {PG_PURGE_GUARDS_SQL} RETURNING id, owner_user_id, machine_id, execution_binding::text"
         );
-        sql::query_as(&delete_sql)
+        let rows = sql::query_as(&delete_sql)
             .bind(&purging)
             .bind(days)
             .fetch_all(&mut *tx)
             .await
-            .context("purge soft-deleted sessions")?
+            .context("purge soft-deleted sessions")?;
+        super::worktree_deletions::archive_pg(&mut tx, rows).await?
     };
     crate::store::session_pinned_docs::purge_session_pins_pg(&mut tx, &actually_purged, now_ms)
         .await?;

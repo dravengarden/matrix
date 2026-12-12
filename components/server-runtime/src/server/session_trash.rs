@@ -10,6 +10,7 @@ use crate::session_folders::FolderActor;
 use crate::store::TrashIdleResult;
 use std::collections::HashSet;
 mod startup_failures;
+mod worktree_cleanup;
 pub(super) use startup_failures::reap_startup_failures;
 
 pub const TRASHED_REFUSAL: &str = crate::core::TRASHED_SESSION_REFUSAL;
@@ -577,11 +578,14 @@ pub async fn run_retention(state: Arc<AppState>) {
     );
     let mut shutdown = state.shutdown.clone();
     let mut events = state.hub.subscribe();
+    let cleanup = worktree_cleanup::run(&state);
+    tokio::pin!(cleanup);
     loop {
         if *shutdown.borrow() {
             return;
         }
         tokio::select! {
+            () = &mut cleanup => return,
             _ = tick.tick() => retention_pass(&state, wall_ms()).await,
             frame = events.recv() => match frame {
                 Ok(frame) => {
