@@ -8,7 +8,8 @@ and the targets of automations, cron, delegation and reviews from a global
 view, including the Matrix MCP surface. Three independent proposals (Claude
 Opus, GPT Astra 6.3 High, Gemini 4 Neon) converged on the model below; the
 owner decided the open points on 2026-12-12. Design review round 1 (Astra
-`call-yswm6n49`, Neon `call-tj79nt9r`) is folded in.
+`call-yswm6n49`, Neon `call-tj79nt9r`) and round 2 (Neon `call-kfya56cs`)
+are folded in.
 
 ### What is wrong today (origin/main 7bbbdcb6a)
 
@@ -80,7 +81,18 @@ Identifiers, tables and files keep their names.
    enter the Service vault and never project portably, even through another
    Backend that accepts the same schema. Claude Code's Anthropic subscription
    is `machine_native` with `requires_host_placement_pin`; an Anthropic API
-   key on the same Backend is `portable`.
+   key on the same Backend is `portable`. Because one Backend can mix
+   custodies, the Machine no longer infers custody from the provider
+   (`native_only`): Account custody travels on `StartSession`,
+   `NamedAccountAuthRequest` and worker bindings (defaulting from legacy
+   `native_only` for older peers), and every Machine custody boundary (native
+   session lookup, scoped auth apply, portable carry evidence, native
+   retention floor, donor admission, vault roll) decides by it. Scoped auth
+   apply additionally refuses a bundle whose method does not declare
+   `portable` custody, and refuses any portable apply while a native-profile
+   lineage exists for `(account, backend)`; a `machine_native` Account whose
+   native profile is missing fails instead of falling back to portable
+   resolution.
 4. **Host placement stays host-owned and fails closed.** Concrete Machine ids
    live in the host's `RuntimeRestrictions`, now keyed by
    `(runtime, backend[, credential kind])`; legacy `claude-code=ovh` maps to
@@ -165,18 +177,22 @@ Identifiers, tables and files keep their names.
       refuses queued or in-flight work, the dialog first asks the owner to
       move parked prompts to the new session or discard them; it is never
       offered for non-interactive kinds.
-17. **Automations and cron.** Owner approval (`req-e1000m`) binds the resolved
-    binding snapshot (Agent revision, runtime, backend, account, model, effort,
-    placement, tools, MCP bindings, skills), recorded in an additive side
-    table; approved `canonical_config_json` and `definition_digest` are never
-    rewritten. Route targets are resolved to a concrete unattended-eligible
-    Agent when the revision is staged, never at run time. On an Agent edit:
-    a different Account with the same Backend and credential schema, or a
-    model/effort that stays inside the approved class and gates, is adopted by
-    the next Run; any other change (runtime, backend, placement, tools, MCP
-    bindings, skills, a gated execution) pauses the automation until the owner
-    re-approves in the browser. Each Run snapshots its binding before account
-    capacity admission; retries and recovery reuse that snapshot.
+17. **Automations and cron.** An approved automation revision stays the
+    unit of authority (`req-e1000m`): its existing fields
+    (`provider_account_id`, placement, preset, `canonical_config_json`,
+    `definition_digest`) carry the resolved binding, and an additive side
+    table records the Agent id and revision it came from. Route targets are
+    resolved to a concrete unattended-eligible Agent when a revision is
+    staged, never at run time. An Agent edit never changes an approved
+    revision: it stages a new revision for every automation bound to that
+    Agent, and the automation keeps running on its approved revision until
+    the owner approves the staged one with browser step-up. The Agent edit
+    dialog, when itself stepped up in the browser, offers to approve those
+    staged revisions in the same confirmation, so an intended account or model
+    change takes effect on the next Run without a second visit. Each Run
+    snapshots its binding before account capacity admission; retries and
+    recovery reuse that snapshot. Because approved bindings always live in
+    real revisions, a rollback reads them unchanged.
 18. **Managed calls, delegation and orchestrated children.** They are never
     switched. `inherit` means the parent's active session binding, not its
     Agent's current revision. A continued call keeps the child's snapshot
@@ -242,12 +258,16 @@ Identifiers, tables and files keep their names.
 28. **Authority split.** Matrix MCP requests are agent-authenticated
     (`RequestCaller::Agent`) even though they act under the owner's
     principal. They may read Accounts (redacted), Agents, Runtimes, Routes and
-    gates, and execute against them; they may not create, update or archive
-    Agents, set Routes or gates, or widen Accounts. Those mutations need the
-    human-authenticated Web/CLI path (or a browser confirmation ceremony like
-    automation approval). Existing MCP `accounts.*` actions keep only their
-    non-widening parts (usage and status reads, already-gated revocation);
-    the rest are deprecated with a notice.
+    gates, and execute against them. They are refused, with the person-only
+    refusal of `req-a8k4mc`, for: creating, updating or archiving Agents;
+    setting Routes or gates; widening Account writes (create, enable, browser
+    enable, default, browser shares, `accounts.control` admit/unblock/clear,
+    `accounts.login_start`, `accounts.promote_native_login`,
+    `accounts.transition_plan`); and destructive Account writes
+    (`accounts.revoke`, `accounts.control` logout), which need a person caller
+    or a browser confirmation, not just `expected_revision`. Narrowing writes
+    (disable, block) stay agent-callable. The refusal ships in the reader-floor
+    release, not at the switch.
 29. Per-call overrides from MCP only narrow: equal or lower effort, subset of
     tools, MCP bindings and skills, lower budgets; never a different Account,
     Runtime, Backend or model, whatever `allow_session_override` says.
@@ -257,8 +277,11 @@ Identifiers, tables and files keep their names.
     `calls.start({purpose, agent|route, risk?})`,
     `sessions.delegate({agent|route})`, `automations.*({target})` (still
     subject to browser approval). Legacy `provider`/`provider_account_id`/
-    `preset` inputs are translated (Migration step 2) with a deprecation
-    notice.
+    `preset` inputs are translated at run time by a read-only lookup over
+    existing Agents that never mints one: zero matches give
+    `agent_not_found`, more than one give `ambiguous_legacy_target`, and an
+    omitted `provider_account_id` is refused once step 6 drops provider-keyed
+    defaults. Each translated call carries a deprecation notice.
 
 ### Boundaries
 
@@ -285,7 +308,8 @@ Identifiers, tables and files keep their names.
    defaults stay history-only. Translate legacy inputs deterministically:
    `(provider, account resolved by today's rule including shared-scope
    defaults, preset, config option map)` → one generated Agent; names are
-   unique (`codex`, then `codex-sol-medium`, then a numeric suffix).
+   unique (`codex`, then `codex-sol-medium`, then a numeric suffix). This
+   one-time backfill is the only place Agents are generated.
    Folder defaults (with inheritance), automations (side table), cron, Skill
    Config, Tools target restrictions and routing preferences become Agent or
    Route targets. Any reference that does not map to exactly one Agent blocks
@@ -297,9 +321,9 @@ Identifiers, tables and files keep their names.
    escalation, quota-conserve).
 4. **Switch.** UI and MCP move to Agents; legacy inputs translate with
    deprecation notices. During the rollback window the Controller keeps
-   writing the legacy fields (`provider_id`, `provider_account_id`, preset,
-   automation revision) as a synchronized projection of every new binding
-   snapshot, so a rollback to the reader-floor release keeps running sessions,
+   writing the legacy session and call fields (`provider_id`,
+   `provider_account_id`, preset) as a synchronized projection of every new
+   binding snapshot (automations need none, see 17), so a rollback to the reader-floor release keeps running sessions,
    automations and pending operations; a test suite covers rollback after
    post-switch Agent edits and with pending approvals and runs.
 5. **Harness consolidation** (per harness, after 4). Publish the consolidated
