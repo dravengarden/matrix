@@ -96,6 +96,36 @@ Keep `configuration.service` (A/control/config_routes.rs:16) and schema reads.
 | 378,392 | Preserve validation for ignored `accounts.antigravity_admission` and operational `accounts.revocation_retry_interval`. Neither grants access. |
 | 402 | Deny `browsers.standalone` for true, false and null. Verify that the live gate and existing viewer authorization remain unchanged on refusal. |
 
+### Decision 0 — Claude placement cannot be changed by an agent
+
+Under chg-dn35k8 Decision 0 (8d9ed0a5b), the Anthropic subscription
+identity stays on its host-pinned Machine, currently OVH. The pin is a
+host CLI restriction (`src/serve_args.rs:230–231`,
+`components/server/src/server.rs:94–95`). There is no writable
+`RuntimeRestrictions` Service key at this revision. Keep it host-owned.
+The two native Claude switches in `src/config/schema.rs:347,354` gate
+features only. Even a person enabling them cannot supply or waive a pin.
+
+| Decision 0 test row | Exercise both layers | Required evidence |
+| --- | --- | --- |
+| `claude_placement_writes_refused_at_both_layers` | Submit owner-principal Agent patches for both `accounts.native_claude_*` keys, all Service keys controlling runtime restrictions or capable of moving a Claude identity, and browser enablement. Exercise A/control/apply.rs:44 and A/control.rs:468, then call A/control/config_routes.rs:9–32 independently of that gate. | Refuse with `owner_only_preference` on both paths, including null resets, mixed patches and attempts to clear or redirect the pin. No partial file write, revision change, reload, credential movement or Machine dispatch. |
+| `claude_pin_survives_direct_http_writes` | Independently invoke the named-account and Provider/Plugin HTTP handlers in the matrices above with an Agent or automation credential. Try enabling, changing defaults, shares, login, credential submission and transition to an off-pin Machine wherever supported. | HTTP 403 on protected writes. No profile, login, vendor request or cookie-bearing browser moves off pin. Keep reads and narrowing writes subject to existing gates. |
+
+Enumerate the Service schema in the test. Require explicit classification
+of every placement-affecting setting, including any future Service
+projection of `RuntimeRestrictions` or alias that could relax, replace
+or bypass the host pin. Exercise synthetic placement-key fixtures through
+both checks without registering a new setting. Also submit the host-only
+`provider_runtime_machines` as an unknown patch key and prove it cannot
+reach the writer. An unknown-key error alone does not prove the protected
+key classifier. There is no generic Service HTTP endpoint to test.
+
+Repeat with `claude-code=ovh` and with no restriction. Compare the effective
+policy before and after each rejected patch. Require OVH alone for the
+first case and refusal everywhere for the second, using the explicit
+`allows_vendor_request` semantics at `src/project_placement.rs:74–89`.
+Agent-selectable preferences cannot override this check. Preserve the
+browser placement and destination rules owned by chg-b11y68.
 
 ## Delta
 
@@ -164,8 +194,19 @@ In `specs/domains/platform-configuration.md`, reject an agent patch containing
 `browsers.standalone` with `owner_only_preference` as a unit, including
 null resets and apparent reductions. Preserve typed narrowing Account
 actions, other keys' independent restrictions, discovery, host edits and
-authorized human writes.
+authorized human writes. At both MCP admission and direct Service dispatch
+refuse all agent writes to `accounts.native_claude_*`, any Service projection
+of `RuntimeRestrictions` and every setting able to move an Anthropic
+subscription identity off the host-pinned Machine. The host restriction
+itself remains outside the Service schema. Protected HTTP handlers
+independently refuse non-person writes. A missing pin authorizes no use.
 
+| Decision 0 test row | Assertion |
+| --- | --- |
+| Owner-principal Agent, direct dispatch and HTTP bypass attempts | Both Service gates reject placement changes independently. HTTP refuses corresponding Account writes. With the pin present only its Machine remains eligible, and with it absent none becomes eligible. |
+
+- Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::claude_placement_writes_refused_at_both_layers
+- Verified-by: manual:planned R1 — test:components/server-accounts/src/server/routes.rs::claude_pin_survives_direct_http_writes
 - Verified-by: test:src/config/tests.rs::patch_rechecks_original_authority_after_waiting_for_the_shared_writer
 - Verified-by: manual:planned R1 — test:components/server-agent-api/src/server/agent_api/control_tests.rs::service_person_key_matrix
 

@@ -2,10 +2,11 @@
 
 ## Goal
 
-Implement only Migration step 1 of chg-dn35k8 at cef10bdc0. Controller,
+Implement Migration step 1 of chg-dn35k8 at cef10bdc0 with the owner’s
+Decision 0 amendment at 8d9ed0a5b. Controller,
 Web, Machine host and worker must understand future records before a writer
-can depend on them. Existing data yields identical execution, admission,
-serialization and UI. R1 owns the caller restriction. Reader validation and
+can depend on them. Preserve existing serialization and UI, and preserve legacy execution and
+admission only within the Anthropic identity pin below. R1 owns the caller restriction. Reader validation and
 rejection of unenforceable future bindings are required even on rollback.
 
 Only empty additive schema, nullable columns and decoder capability versions ship. No data
@@ -15,6 +16,71 @@ credential reseal, path move, new UI or MCP actions. No production writer
 populates new columns, tables, manifests, sidecars or wire fields, including
 on copy-forward, retry, startup or recovery. Administrative store copy must
 preserve existing rows. Tests inject future fixtures independently of writers.
+
+## Decision 0 — Anthropic subscription identity pin
+
+The host alone selects the Machine for an Anthropic subscription (today
+OVH). Apply this rule before every use, including legacy projection,
+recovery and rollback. No reader, signed package, session preference,
+owner flag or prior success may supply a missing pin. OVH is the fixture,
+never a compiled default. Browser placement and destination policy remain
+with chg-b11y68. R2 cannot use a browser holding subscription cookies to
+bypass the same Machine restriction.
+
+Here W denotes `components/wire/src`.
+
+**Resolve before admitting.** Only a verified predecessor shape with
+both fields absent and an unambiguous legacy `claude-code` subscription
+may synthesize `backend_id=claude-code.anthropic` and
+`custody=machine_native` (W/provider_account.rs:382,399,437). Match the
+original scope, package, Account and method evidence. Preserve legacy
+serialized bytes. A new or mixed record missing either field, an unknown
+or null custody, contradictory metadata, a stripped extension or an
+unresolved legacy identity is refused. Never infer `portable` from absence,
+a default-account exception, absent native home or a sibling Backend.
+A subscription explicitly labeled portable is refused even on the pinned
+Machine. Only a separately verified API-key method and matching frozen
+Account can establish portable custody under Decision 3. A legacy default
+or retired card cannot reactivate or reclassify a subscription.
+
+**Require positive placement evidence.** Normalize the host flag
+`--provider-runtime-machine claude-code=ovh` to the Anthropic Backend
+before lookup in `RuntimeRestrictions`. Match the runtime, Backend and
+applicable credential kind, preserving the legacy pin across both names.
+Require a single unambiguous host designation and exact authenticated
+Machine match. Refuse absent, conflicting or unusable restrictions.
+Use `pinned` semantics as in `allows_vendor_request`
+(`src/project_placement.rs:43–89`). Do not pass a dotted Backend id
+through the old Provider allowlist check, which otherwise falls through
+to permissive `allows`. Recheck before sign-in, refresh, worker start or
+resume, each model request, usage collection, quota reset and every
+credential-bearing browser operation reached by these readers. A selected
+Machine going offline, a stale binding or the pin disappearing stops
+admission. Never retry elsewhere or through Controller-local bootstrap.
+
+**Phase test matrix.** Seed a verified named Claude subscription, run
+each reader with a legacy pair omitted, a matching explicit pair, then
+each invalid combination above. Repeat with OVH pinned, a different
+Machine selected, no pin, and a conflicting Backend restriction. Use
+fixture transports and count dispatches, credential reads and writes.
+
+| Reader or transition | Required evidence |
+| --- | --- |
+| `StartSession` | Legacy and explicit bindings select only the Anthropic native profile on OVH. Reject off-pin launches and model requests, including reopen, automation retry, managed and delegated launches. No fallback when the home is missing. |
+| `NamedAccountAuthRequest` | Resolve the same native scope and retain its native generation floor. Never select a portable donor, export a secret, refresh elsewhere or delete native evidence on ambiguity. |
+| `SealedProviderAuth` | Verify original proof before interpretation. The legacy subscription maps to native custody. Reject portable apply, wipe and offline persistence even on OVH, with no Service-key pin, pending roll, replica, vault or CAS mutation. |
+| `PortableUsageRequest` | Normalize legacy `plugin_id=claude-code` to the native pair and reject portable collection and reset, including on OVH. Positive native usage and reset controls run only on the pinned Machine. |
+| Worker journal, launch frame and declaration | A verified old binding without a sidecar resolves to the native pair. Reject missing evidence on an extended launch, cross-Backend replay, off-pin donor, recovery or Hub adoption. Never retry as portable. |
+| Placement, copy and rollback | Compare the legacy and Backend keys across database copy, restart and mixed-version reads. Run the previous release against R2-produced legacy state with the unchanged host flag. Require identical native-only behavior, OVH-only vendor contact and zero off-pin effects. |
+
+Keep the predecessor-readable host flag throughout the rollback window.
+Exercise missing-pin and conflicting-pin rollback as refusal cases.
+`src/project_placement.rs:500–517` shows that the previous generic session
+predicate alone permits an unconfigured Provider. If the predecessor
+cannot enforce the pin, refuse rollback admission before it can serve
+a Claude identity. Never treat successful deserialization as evidence of
+safe placement. Retest with a valid pin and require successful native
+recovery without rewriting the Account, journal, policy or credentials.
 
 ## Ordered implementation commits
 
@@ -36,7 +102,7 @@ schema versions for structured payloads.
 
 | Relation | Required read contract |
 | --- | --- |
-| `account_metadata` | Owner and Account id key, vendor, kind (subscription or api_key), credential_schema, custody, credential lifecycle, identity version/scope and fingerprint. Join only to an existing owner registry member. Missing row means legacy interpretation. |
+| `account_metadata` | Owner and Account id key, vendor, kind (subscription or api_key), credential_schema, custody, credential lifecycle, identity version/scope and fingerprint. Join only to an existing owner registry member. A missing row permits only verified legacy interpretation under Decision 0. |
 | `agents`, `agent_revisions` | Stable owner/id, name, archive state and current revision reference. Immutable (owner, Agent, revision) entries carry runtime, backend, account, model, effort, override policy, placement, tools, MCP bindings, skills, budgets, concurrency, roles and derived unattended eligibility. |
 | `routes` | Owner/id, role/class and ordered Agent references under Decision 21. Read without changing routing eligibility or choosing a candidate. |
 | `binding_snapshots` | Immutable owner/id and canonical resolved revision payload including the execution policy, concrete placement and digest. Preserve historical revisions independently of the current Agent pointer. |
@@ -179,7 +245,8 @@ W/machine_protocol/portable_usage.rs:16 (`PortableUsageRequest`, provider
 from `plugin_id`) and W/machine_protocol.rs:628 (`SealedProviderAuth`).
 Keep absence distinct from invalid/null input. Normalize only after checking
 the version and original signature. Decode missing legacy values using
-W/provider_account.rs:399,437 including the default-account exception.
+W/provider_account.rs:399,437 subject to Decision 0. The default-account
+exception never authorizes portable use of a Claude subscription.
 An old peer receives the exact legacy shape. Never silently downcast an
 explicit multi-Backend or mixed-custody request. Use inbound-only DTOs or
 explicit legacy encoders to prevent forwarding normalized fields.
@@ -381,7 +448,8 @@ auth_candidate.rs:74,135, auth_export.rs:19,30,157,198,247,
 account_stop/portable_carry.rs:339,453,531, native_usage/portable.rs:968
 and `components/machine/src/machine_cli/command_provider_auth.rs:714`.
 Include vault roll, login/secret export, usage and CAS refresh. A shared schema cannot change
-custody. Preserve named-only and default-account exceptions.
+custody. Preserve named-only and default-account exceptions only within
+Decision 0.
 
 Tests: fixture workers supporting neither probe, just the flag and both
 capabilities, misleading flag prefixes, timeout and generation changes.
@@ -421,7 +489,8 @@ A full future snapshot with any unrepresented requirement is readable for
 diagnostics but cannot grant execution. No loss of constraints through
 defaults, ignored fields, unknown arrays or a mismatch with the Agent
 revision. For legacy definitions without side rows retain all existing
-behavior, including current defaults. Do not stage edits or write snapshots.
+behavior within Decision 0. Revalidate the live host pin on every grant
+and retry, including for legacy revisions. Do not stage edits or write snapshots.
 
 **Digest framing.** Recompute the existing bundle and tree digests from
 the captured inputs using W/automations/capture.rs:75. Rebuild placement
@@ -670,6 +739,26 @@ one verified Backend for package launch, behavior, the worker's own
 declaration and Hub pin checks. Legacy workers receive no new arguments
 or frames.
 
+An Anthropic subscription always requires the single host-pinned Machine.
+Only verified predecessor records omitting both fields resolve legacy
+`claude-code` to `claude-code.anthropic` and `machine_native`. Reject
+missing or unknown custody otherwise, portable projection and any
+conflicting evidence. Preserve `claude-code=ovh` through Backend lookup.
+Missing pin denies every identity use, including on rollback.
+
+| Decision 0 test row | Assertion |
+| --- | --- |
+| Launch and retention | `StartSession` and `NamedAccountAuthRequest` normalize to the native pair. Only the pinned Machine may use the identity. |
+| Portable boundaries | `SealedProviderAuth` and `PortableUsageRequest` normalize legacy Claude subscription scope to native and refuse portable operations before effects. |
+| Worker and recovery | Old worker bindings keep native scope. Missing or invalid explicit custody fails closed. Copy, restart and predecessor rollback preserve the pin or refuse activation. |
+
+- Verified-by: test:src/project_placement.rs::pinned_vendor_providers_need_an_explicit_pinned_machine
+- Verified-by: manual:planned R2 slice 4 — test:components/wire/src/machine_protocol.rs::claude_subscription_legacy_and_explicit_custody_matrix
+- Verified-by: manual:planned R2 slice 4 — test:src/generation_retention.rs::claude_retention_never_defaults_to_portable
+- Verified-by: manual:planned R2 slice 5 — test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::claude_worker_recovery_requires_native_scope
+- Verified-by: manual:planned R2 slice 5 — test:src/project_placement.rs::anthropic_backend_preserves_legacy_pin_and_refuses_absence
+- Verified-by: manual:planned R2 slice 7 — test:src/supervisor.rs::claude_reader_floor_rollback_preserves_host_pin
+
 - Verified-by: manual:planned R2 slice 5 — test:components/machine/src/machine_broker/worker_launch.rs::retained_worker_requires_backend_flag_and_scope_reader
 - Verified-by: manual:planned R2 slice 5 — test:src/worker/startup_gate.rs::worker_scope_authenticates_custody_and_launch
 - Verified-by: manual:planned R2 slice 5 — test:src/provider/mod.rs::package_launch_and_behavior_select_the_same_backend
@@ -720,7 +809,7 @@ Compare serialized legacy requests, journals, signed packages, challenge
 digests and policy blobs with fixtures from cef10bdc0. Exercise old/new
 Controller, Web, Machine host and worker combinations with old traffic,
 then seeded new inputs on floor readers. Assert no automatic writes to
-new storage, no new wire keys or changed decisions for old traffic, and
+new storage, no new wire keys or changed decisions for valid pinned legacy traffic, and
 closed rejection of unenforceable data. Verify rollback with predecessor
 readers on floor-produced state. Once later writers exist, the minimum
 rollback target is this complete floor. Require evidence of all four
