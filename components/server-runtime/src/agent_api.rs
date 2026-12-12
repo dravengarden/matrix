@@ -116,6 +116,7 @@ pub const READ_OPERATIONS: &[&str] = &[
     "accounts.revocation_status",
     "accounts.transition_status",
     "accounts.browser",
+    "browsers.list",
 ];
 
 /// Explicit actions use existing domain writers. Read programs cannot call them.
@@ -936,6 +937,8 @@ WORKFLOWS_SDK: r#"export interface Cowboy{workflows: {list():CodeP;get(id:string
 "#,
 CODE_PROMISE: r#"type CodeP=Promise<unknown>;
 "#,
+BROWSERS_SDK: r#"export interface Cowboy{browsers: {list():CodeP}}
+"#,
 CODE_COMMON_SDK: r#"export interface Cowboy{code:CodeApi}
 "#,
 CODE_READS_SDK: r#"interface CodeApi{diagnostics(p:string[]):CodeP;hover(l:object):CodeP;summary():CodeP}
@@ -1317,7 +1320,8 @@ mod tests {
                 + RECEIPT_DESCRIPTION.len()
                 < 1500
         );
-        assert!(SDK.len() < 14 * 1024, "read SDK: {} UTF-8 bytes", SDK.len());
+        // +64: the standalone browsers namespace (chg-9c8gx3).
+        assert!(SDK.len() < 14 * 1024 + 64, "read SDK: {} UTF-8 bytes", SDK.len());
         assert!(serde_json::to_vec(&help("read").unwrap()).unwrap().len() < MAX_RESULT_BYTES);
         // Review discovery is the most frequent action help; account and
         // preference declarations are separate topics.

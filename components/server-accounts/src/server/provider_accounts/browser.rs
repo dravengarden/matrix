@@ -28,11 +28,11 @@ pub mod shares;
 pub mod viewer;
 
 /// Unit start, snapshot restoration and launcher readiness.
-const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
-const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub(crate) const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(150);
+pub(crate) const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Graceful stop with a stop-time snapshot.
-const HIBERNATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
-const RESET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const HIBERNATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+pub(crate) const RESET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 const QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub fn now_ms() -> i64 {
@@ -43,7 +43,7 @@ pub fn now_ms() -> i64 {
         })
 }
 
-fn request_id(prefix: &str) -> String {
+pub(crate) fn request_id(prefix: &str) -> String {
     format!(
         "{prefix}-{}",
         crate::server::random_machine_token().unwrap_or_else(|_| now_ms().to_string())
@@ -472,7 +472,10 @@ async fn machine_for(
     })
 }
 
-fn connection_for(state: &AppState, machine_id: &str) -> Result<ConnectionToken, &'static str> {
+pub(crate) fn connection_for(
+    state: &AppState,
+    machine_id: &str,
+) -> Result<ConnectionToken, &'static str> {
     let (connection, protocol) = state
         .machine_control
         .connection_protocol(machine_id)
@@ -525,7 +528,7 @@ fn capable_machines(
 }
 
 /// Stable per-account instance id: one browser per account and Machine.
-fn instance_id(owner: &str, account_id: &ProviderAccountId, machine_id: &str) -> String {
+pub(crate) fn instance_id(owner: &str, account_id: &ProviderAccountId, machine_id: &str) -> String {
     let digest = crate::admin::hex_sha256(
         format!("{owner}:{}:{machine_id}", account_id.as_str()).as_bytes(),
     );
@@ -703,9 +706,26 @@ pub async fn refresh_placements(state: Arc<AppState>, connection: ConnectionToke
     }
     let mut backoff = PLACEMENT_RETRY_INITIAL;
     let placements = loop {
-        match store.browser_placements_on_machine(&machine_id).await {
-            Ok(placements) => break placements,
-            Err(error) => {
+        // Standalone browsers (chg-9c8gx3) are placed only in their own
+        // table; their keys join the inventory so session selection and
+        // reclaim treat a running one exactly like an account browser.
+        let standalone = store
+            .standalone_browsers_on_machine(&machine_id)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(owner, browser_id)| {
+                        let key = crate::store::standalone_browsers::browser_key(&owner, &browser_id);
+                        (owner, key)
+                    })
+                    .collect::<Vec<_>>()
+            });
+        match (store.browser_placements_on_machine(&machine_id).await, standalone) {
+            (Ok(mut placements), Ok(standalone)) => {
+                placements.extend(standalone);
+                break placements;
+            }
+            (Err(error), _) | (_, Err(error)) => {
                 tracing::warn!(%error, machine = %machine_id, "browser placements not refreshed; retrying");
                 tokio::time::sleep(backoff).await;
                 if !state.machine_control.is_current(&connection) {
@@ -1204,7 +1224,7 @@ async fn send_hibernate(
 
 /// Why the Controller asked a Machine to hibernate a browser; the Machine
 /// logs the same request id with the stop it carried out.
-fn hibernate_sent(machine_id: &str, instance: &InstanceRef, request: &str, cause: &'static str) {
+pub(crate) fn hibernate_sent(machine_id: &str, instance: &InstanceRef, request: &str, cause: &'static str) {
     tracing::info!(event_name = signal_codes::SignalCode::BrowserHibernateRequested.as_str(), machine = %machine_id,
         browser_account = %instance.account_id.as_str(), browser_instance = %instance.instance_id,
         browser_request = %request, browser_cause = %cause, "browser hibernate requested");

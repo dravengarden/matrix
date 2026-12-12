@@ -389,13 +389,6 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         doc: "Allow owners to open Machine browsers for accounts they enabled one for.\nRequires the machine_browser Plugin and its host policy on the Machine.\nDisabling refuses new opens and closes viewer streams; snapshots are kept.",
     },
     Field {
-        key: "browsers.standalone",
-        kind: Kind::Bool,
-        default: Value::Bool(false),
-        reload: Reload::Live,
-        doc: "Allow owners to create and open standalone Machine browsers (not tied to any account).\nRequires the machine_browser Plugin and its host policy on the Machine. Pages can reach\nthe Machine's network. Disabling refuses create and open and closes viewer streams;\nhibernate, clear data and delete keep working. Independent of accounts.machine_browser.",
-    },
-    Field {
         key: "accounts.revocation_retry_interval",
         kind: Kind::Duration {
             min: Duration::from_secs(30),
@@ -404,6 +397,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Duration(Duration::from_mins(1)),
         reload: Reload::Live,
         doc: "Delay between bounded recovery pages of existing account revocation intents.\nDoes not start login, probe Providers, or declare upstream logout complete.",
+    },
+    Field {
+        key: "browsers.standalone",
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        reload: Reload::Live,
+        doc: "Allow owners to create and open standalone Machine browsers (not tied to any account).\nRequires the machine_browser Plugin and its host policy on the Machine. Pages can reach\nthe Machine's network. Disabling refuses create and open and closes viewer streams;\nhibernate, clear data and delete keep working. Independent of accounts.machine_browser.",
     },
     Field {
         key: "plugins.generation_retention_interval",

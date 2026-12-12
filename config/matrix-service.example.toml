@@ -131,6 +131,14 @@ schema = 1
 # duration string such as "6h", from 30s to 1d; applies live.
 # revocation_retry_interval = "1m"
 
+[browsers]
+# Allow owners to create and open standalone Machine browsers (not tied to any account).
+# Requires the machine_browser Plugin and its host policy on the Machine. Pages can reach
+# the Machine's network. Disabling refuses create and open and closes viewer streams;
+# hibernate, clear data and delete keep working. Independent of accounts.machine_browser.
+# boolean (true or false); applies live.
+# standalone = false
+
 [plugins]
 # How often the Controller asks every connected Device to retire Plugin
 # generations that no open, hibernated or unpurged session pins.

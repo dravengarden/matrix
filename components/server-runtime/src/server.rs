@@ -131,7 +131,7 @@ pub use cowboy_server_accounts::server::{
     provider_accounts, provider_auth_scope_for_machine, provider_reload_contract_compatible,
     reconcile_provider_auth_executors, resolve_provider_generation,
     resolve_provider_generation_with_auth, resumed_provider_authentication_response,
-    sync_provider_account_auth_to_machine,
+    standalone_browsers, sync_provider_account_auth_to_machine,
 };
 #[cfg(test)]
 pub use cowboy_server_accounts::server::{
