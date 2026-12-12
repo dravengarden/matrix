@@ -25,7 +25,7 @@ blitz-resources.workspace = true
 blitz-security.workspace = true
 cowboy = { version = "0.1.0", path = "../.." }
 cowboy-codeact-runtime = { path = "../codeact-runtime" }
-cowboy-provider-sdk = { version = "=3.9.0", path = "../provider-sdk" }
+cowboy-provider-sdk = { version = "=3.10.0", path = "../provider-sdk" }
 cowboy-server-runtime = { version = "0.1.0", path = "../server-runtime" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }

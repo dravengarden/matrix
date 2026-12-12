@@ -165,7 +165,8 @@
         "max",
         "high",
         "default",
-        "xhigh"
+        "xhigh",
+        "medium"
       ],
       "default_effort": null,
       "omission_semantics": "unverified",
@@ -182,6 +183,10 @@
         },
         "claude-code": {
           "billing": null,
+          "relative_quota": null
+        },
+        "matrix-pi-anthropic": {
+          "billing": "api",
           "relative_quota": null
         }
       },
@@ -215,6 +220,10 @@
         },
         "claude-code": {
           "billing": null,
+          "relative_quota": null
+        },
+        "matrix-pi-anthropic": {
+          "billing": "api",
           "relative_quota": null
         }
       },
@@ -540,6 +549,32 @@
       },
       "verified_at": "2026-12-10",
       "source": "models/targets.toml; unverified numeric facts; plugins/antigravity/provider.json Gemini Pro Orchestrator (Neon) \u00b7 plans and delegates to subagents"
+    },
+    "claude-haiku-4-5-20251001": {
+      "vendor": "anthropic",
+      "family": "haiku",
+      "generation": 4.5,
+      "released": null,
+      "context_window": null,
+      "efforts": [
+        "low"
+      ],
+      "default_effort": null,
+      "omission_semantics": "unverified",
+      "adaptive_thinking": null,
+      "effort_change_keeps_prefix_cache": {
+        "value": null,
+        "evidence": []
+      },
+      "behaviours": [],
+      "offered_by": {
+        "matrix-pi-anthropic": {
+          "billing": "api",
+          "relative_quota": null
+        }
+      },
+      "verified_at": "2026-12-12",
+      "source": "plugins/matrix-pi-anthropic/provider.json"
     }
   },
   "aliases": {
@@ -564,6 +599,10 @@
     "matrix-pi-openai/gpt-6-2-sol-max": "gpt-6.2-sol",
     "matrix-pi-openai/gpt-6-2-sol-medium": "gpt-6.2-sol",
     "matrix-pi-openai/gpt-6-luna-high": "gpt-6-luna",
-    "grok/grok-high": "grok-provider-default"
+    "grok/grok-high": "grok-provider-default",
+    "matrix-pi-anthropic/opus-medium": "claude-opus-5-5",
+    "matrix-pi-anthropic/opus-high": "claude-opus-5-5",
+    "matrix-pi-anthropic/sonnet-medium": "claude-sonnet-5-5",
+    "matrix-pi-anthropic/haiku-low": "claude-haiku-4-5-20251001"
   }
 }

@@ -24,7 +24,7 @@ pub(super) mod families;
 pub mod legacy;
 pub mod machine_stream;
 #[cfg(test)]
-pub(super) mod navigate_tests;
+pub(crate) mod navigate_tests;
 mod network;
 mod placement;
 pub mod revocation;

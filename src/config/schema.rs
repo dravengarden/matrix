@@ -900,7 +900,17 @@ pub static DEVICE_BYTE_ORDER: &[(&str, &str)] = &[
     ("browser.memory_high", "browser.memory_max"),
 ];
 
+pub const AUTH_PINNED_CUSTODY_ALLOWED: Key<Vec<String>> =
+    Key::new(Scope::Device, "auth.pinned_custody_allowed");
+
 pub static DEVICE_FIELDS: &[Field] = &[
+    Field {
+        key: "auth.pinned_custody_allowed",
+        kind: Kind::Identifiers { max_items: 16 },
+        default: Value::Patterns(Cow::Borrowed(&[])),
+        reload: Reload::Live,
+        doc: "Pinned Providers allowed to store credentials on this Device. Removing a Provider wipes its local credentials.",
+    },
     Field {
         key: "code.agent_rss_budget",
         kind: Kind::Bytes {

@@ -16,6 +16,22 @@ pub fn start(state: &Arc<AppState>) {
         let Some(info) = state.hub.session_info(session) else {
             return Ok(());
         };
+        let meta = &info.meta;
+        if let Some(package) = state.provider_catalog.package(
+            &meta.provider,
+            &meta.provider_version,
+            &meta.provider_generation_digest,
+        ) && package.manifest.runtime.execution_required
+        {
+            let target = meta
+                .execution_binding
+                .as_ref()
+                .and_then(|binding| binding.for_runtime(&meta.machine_id, &meta.cwd).ok());
+            package.manifest.runtime.check_execution_target(
+                &meta.machine_id,
+                target.as_ref().map(|b| b.environment.machine_id.as_str()),
+            )?;
+        }
         revival_gate(&state, &info.meta)?;
         // A named portable account's idle renewal holds its launches.
         match super::super::usage::launch_hold(&state, &info.meta) {

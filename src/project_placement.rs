@@ -17,9 +17,9 @@ pub struct RuntimeRestrictions(BTreeMap<String, BTreeSet<String>>);
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RuntimePreferences(BTreeMap<String, Vec<String>>);
 
-/// Providers whose usage reads and resets contact the vendor only from a
+/// Providers whose sessions and usage operations contact the vendor only from a
 /// Machine host policy names explicitly (fail closed without a pin).
-pub const PINNED_VENDOR_PROVIDERS: &[&str] = &["claude-code", "antigravity"];
+pub const PINNED_VENDOR_PROVIDERS: &[&str] = &["claude-code", "antigravity", "matrix-pi-anthropic"];
 
 fn runtime_binding<'a>(binding: &'a str, kind: &str) -> anyhow::Result<(&'a str, &'a str)> {
     let (provider, machine) = binding
@@ -89,7 +89,7 @@ impl RuntimeRestrictions {
     }
 
     pub fn check(&self, provider: &str, machine: &str) -> Result<(), String> {
-        if self.allows(provider, machine) {
+        if self.allows_vendor_request(provider, machine) {
             Ok(())
         } else {
             Err(format!(
@@ -497,10 +497,23 @@ mod tests {
     }
 
     #[test]
+    fn pinned_vendor_runtime_placement_fails_closed() {
+        for provider in PINNED_VENDOR_PROVIDERS {
+            assert!(
+                RuntimeRestrictions::default()
+                    .check(provider, "ovh")
+                    .is_err()
+            );
+            let policy = RuntimeRestrictions::parse(&[format!("{provider}=ovh")]).unwrap();
+            assert!(policy.check(provider, "ovh").is_ok());
+            assert!(policy.check(provider, "hawk").is_err());
+        }
+    }
+
+    #[test]
     fn pinned_vendor_providers_need_an_explicit_pinned_machine() {
         let none = RuntimeRestrictions::parse(&[]).unwrap();
-        // Sessions of an unrestricted Provider may run anywhere, but pinned
-        // native-only Providers never send vendor requests without a pin.
+        // The raw restriction lookup alone does not enforce vendor policy.
         assert!(none.allows("claude-code", "hawk"));
         assert!(none.allows("antigravity", "hawk"));
         assert!(none.allows_vendor_request("codex", "hawk"));

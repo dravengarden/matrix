@@ -1,0 +1,305 @@
+{
+  "authoring_schema": 2,
+  "id": "matrix-pi-anthropic",
+  "version": "0.1.0",
+  "publisher": "cowboy-first-party",
+  "sdk_version": "3.10.0",
+  "display": {
+    "name": "Matrix Pi · Anthropic",
+    "vendor": "Pi",
+    "summary": "Matrix Pi on the Anthropic API with remote execution and prompt caching",
+    "accent": "#0F766E",
+    "secondary_accent": "#14B8A6",
+    "mark_view_box": "0 0 24 24",
+    "mark_path": "M3 4.5h18v2.6h-3.4v9.6c0 .9.4 1.3 1.2 1.3.4 0 .8-.1 1.1-.2l.4 2.4c-.6.3-1.4.4-2.2.4-2.3 0-3.4-1.2-3.4-3.7V7.1H9.9l-.6 8.4c-.2 2.9-1.4 4.4-3.7 4.4-.5 0-1-.1-1.4-.2l.3-2.5c.2.1.5.1.7.1.8 0 1.2-.6 1.3-1.9l.6-8.3H3z",
+    "mark_gradient": {
+      "x1_percent": 0,
+      "y1_percent": 0,
+      "x2_percent": 100,
+      "y2_percent": 100,
+      "stops": [
+        {
+          "offset_percent": 0,
+          "color": "#0F766E"
+        },
+        {
+          "offset_percent": 100,
+          "color": "#14B8A6"
+        }
+      ]
+    }
+  },
+  "card_layout": "mark_above",
+  "configuration_presets": [
+    {
+      "id": "opus-medium",
+      "name": "Opus · Medium",
+      "detail": "Claude Opus 5.5 · Medium reasoning",
+      "is_default": true,
+      "values": {
+        "model": "anthropic/claude-opus-5-5",
+        "reasoning_effort": "medium"
+      }
+    },
+    {
+      "id": "opus-high",
+      "name": "Opus · High",
+      "detail": "Claude Opus 5.5 · High reasoning",
+      "is_default": false,
+      "values": {
+        "model": "anthropic/claude-opus-5-5",
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "sonnet-medium",
+      "name": "Sonnet · Medium",
+      "detail": "Claude Sonnet 5.5 · Medium reasoning",
+      "is_default": false,
+      "values": {
+        "model": "anthropic/claude-sonnet-5-5",
+        "reasoning_effort": "medium"
+      }
+    },
+    {
+      "id": "haiku-low",
+      "name": "Haiku · Low",
+      "detail": "Claude Haiku 4.5 · Low reasoning",
+      "is_default": false,
+      "values": {
+        "model": "anthropic/claude-haiku-4-5-20251001",
+        "reasoning_effort": "low"
+      }
+    }
+  ],
+  "activity": {
+    "indicator": {
+      "kind": "terminal_prompt",
+      "interval_ms": 4200
+    },
+    "label": {
+      "kind": "phrase_cycle",
+      "phrases": [
+        "Inspecting",
+        "Searching",
+        "Reasoning",
+        "Editing",
+        "Testing",
+        "Reviewing",
+        "Refining",
+        "Verifying",
+        "Working"
+      ],
+      "interval_ms": 4200,
+      "suffix": "…",
+      "effect": "shimmer"
+    },
+    "accessible_label": "Matrix Pi is working"
+  },
+  "host": {
+    "schema_version": 2,
+    "transcript": {
+      "schema_version": 1,
+      "thought": {
+        "variant": "timeline",
+        "density": "compact",
+        "active_label": "Thinking",
+        "current_surface": "soft"
+      }
+    },
+    "features": [],
+    "tool_presentations": []
+  },
+  "runtime": {
+    "driver_schema": 1,
+    "protocol": "agent-client-protocol-1.3",
+    "entrypoint": "matrix-pi-acp",
+    "behavior": {
+      "schema_version": 1,
+      "permission": "portable_v1",
+      "session": "portable_v1",
+      "turn_end": "portable_v1",
+      "configuration": "acp_config_options_v1",
+      "execution": {
+        "interface": "jsonrpc_v1",
+        "executor_digests": [
+          "sha256:8bf204b36a2f6dd0dab73aa2f639892e67ef9ac8befccb4a05b1496ebf25c479"
+        ]
+      },
+      "default_preferences": {
+        "reasoning_effort": "medium"
+      },
+      "error_rules": [
+        {
+          "when": {
+            "op": "contains",
+            "value": "context_length_exceeded"
+          },
+          "classification": "provider-context-limit",
+          "keep_worker_alive": true
+        },
+        {
+          "when": {
+            "op": "contains",
+            "value": "maximum context length"
+          },
+          "classification": "provider-context-limit",
+          "keep_worker_alive": true
+        },
+        {
+          "when": {
+            "op": "contains",
+            "value": "prompt is too long"
+          },
+          "classification": "provider-context-limit",
+          "keep_worker_alive": true
+        },
+        {
+          "when": {
+            "op": "all",
+            "values": [
+              {
+                "op": "contains",
+                "value": "context window"
+              },
+              {
+                "op": "any",
+                "values": [
+                  {
+                    "op": "contains",
+                    "value": "exceed"
+                  },
+                  {
+                    "op": "contains",
+                    "value": "full"
+                  },
+                  {
+                    "op": "contains",
+                    "value": "limit reached"
+                  }
+                ]
+              }
+            ]
+          },
+          "classification": "provider-context-limit",
+          "keep_worker_alive": true
+        }
+      ]
+    },
+    "arguments": [],
+    "environment": {
+      "MATRIX_PI_PROVIDERS": "anthropic",
+      "MATRIX_PI_MODEL": "anthropic/claude-opus-5-5",
+      "MATRIX_PI_REQUIRE_EXECUTION": "1"
+    },
+    "sidecars": [],
+    "remove_environment": [],
+    "remove_environment_prefixes": [
+      "ANTHROPIC_",
+      "DEEPSEEK_",
+      "DSH_",
+      "GEMINI_",
+      "GOOGLE_",
+      "MATRIX_PI_",
+      "OPENAI_",
+      "PI_"
+    ],
+    "dependencies": [
+      {
+        "id": "matrix-pi",
+        "version": "0.5.0",
+        "source": "cowboy:components/provider-runtime/packages/matrix-pi",
+        "integrity": "sha256:a8e2911d1ad45f900ee75dfb09a91e73e8ba6e3c61364516d7a5233ea6ddd59e",
+        "private": true
+      },
+      {
+        "id": "nodejs",
+        "version": "24.23.0",
+        "source": "https://nodejs.org/dist/v24.23.0/",
+        "integrity": "sha256:ad424b326b7a5f84b47175f529ab81ac056e366ea8d4e270ccd1482d1d1076bf",
+        "private": true
+      }
+    ],
+    "platforms": [
+      {
+        "os": "linux",
+        "architecture": "x86_64",
+        "payload_digest": "",
+        "launch_command": "matrix-pi-acp",
+        "private_components": [
+          {
+            "kind": "acp_runtime",
+            "slot": "node",
+            "dependency": "nodejs",
+            "command": "node"
+          },
+          {
+            "kind": "provider_adapter",
+            "slot": "matrix-pi",
+            "dependency": "matrix-pi",
+            "command": "matrix-pi-acp"
+          }
+        ]
+      },
+      {
+        "os": "macos",
+        "architecture": "aarch64",
+        "payload_digest": "",
+        "launch_command": "matrix-pi-acp",
+        "private_components": [
+          {
+            "kind": "acp_runtime",
+            "slot": "node",
+            "dependency": "nodejs",
+            "command": "node"
+          },
+          {
+            "kind": "provider_adapter",
+            "slot": "matrix-pi",
+            "dependency": "matrix-pi",
+            "command": "matrix-pi-acp"
+          }
+        ]
+      }
+    ],
+    "required_capabilities": [
+      "provider.runtime.v1",
+      "provider.execution-jsonrpc.v1"
+    ],
+    "execution_required": true
+  },
+  "authentication": {
+    "schema_version": 1,
+    "required": true,
+    "portable_schema": "anthropic-api-key-v1",
+    "projection_schema": "matrix-pi-anthropic-env-v1",
+    "refresh": "service",
+    "methods": [
+      {
+        "id": "api-key",
+        "label": "Anthropic API key",
+        "flow": "secret_input",
+        "executor": {
+          "kind": "secret_input_v1",
+          "bundle_key": "api_key",
+          "verification_url": "https://console.anthropic.com/settings/keys"
+        },
+        "required_bundle_keys": [
+          "api_key"
+        ]
+      }
+    ],
+    "credential_files": [],
+    "environment_projection": {
+      "ANTHROPIC_API_KEY": "api_key"
+    }
+  },
+  "compatibility": {
+    "min_controller_contract": 2,
+    "max_controller_contract": 2,
+    "min_machine_contract": 4,
+    "max_machine_contract": 4,
+    "ui_component_fingerprint": "",
+    "auth_contract_fingerprint": ""
+  }
+}

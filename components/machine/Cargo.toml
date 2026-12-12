@@ -76,9 +76,9 @@ semver = "1"
 shell-words = "1"
 notify = "8"
 rand = "0.8"
-cowboy-provider-sdk = { version = "=3.9.0", path = "../provider-sdk" }
+cowboy-provider-sdk = { version = "=3.10.0", path = "../provider-sdk" }
 tempfile = { version = "3" }
-cowboy-plugin-sdk = { version = "=1.28.0", path = "../plugin-sdk" }
+cowboy-plugin-sdk = { version = "=1.29.0", path = "../plugin-sdk" }
 chacha20poly1305 = "0.10"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 fs2 = "0.4"

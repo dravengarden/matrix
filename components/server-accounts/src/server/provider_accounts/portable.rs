@@ -1,6 +1,6 @@
 //! Named account vaults. A Provider's named accounts keep their credential in
 //! the account's own Service vault, never in the default account or a Machine
-//! grant, sealed to every enrolled Machine on delivery: a secret the owner
+//! grant, sealed to admitted Machines on delivery: a secret the owner
 //! enters once (for example a DeepSeek API key), or a subscription signed in
 //! once on any Machine (`login::candidate`) and refreshed by Service
 //! compare-and-swap. One account serves every Provider sharing its scope.
@@ -94,6 +94,25 @@ fn secret_bundle(
     secret: &str,
 ) -> Result<crate::machine_protocol::PortableCredentialBundle, &'static str> {
     let secret = secret.trim();
+    if package.manifest.authentication.portable_schema == "anthropic-api-key-v1" {
+        if secret.contains("sk-ant-oat") {
+            return Err("anthropic_subscription_token_refused");
+        }
+        let valid = secret
+            .strip_prefix("sk-ant-api")
+            .and_then(|s| s.split_once('-'))
+            .is_some_and(|(version, body)| {
+                !version.is_empty()
+                    && version.bytes().all(|b| b.is_ascii_digit())
+                    && !body.is_empty()
+                    && body
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            });
+        if !valid {
+            return Err("invalid_secret");
+        }
+    }
     if secret.is_empty() || secret.len() > MAX_SECRET_BYTES || secret.contains(['\0', '\r', '\n']) {
         return Err("invalid_secret");
     }
@@ -239,11 +258,11 @@ pub async fn commit(
     Ok(
         json!({"status":"committed","account_id":account_id,"authentications":statuses,
         "replicas_succeeded":count(|value| value.succeeded),"replicas_failed":count(|value| value.failed),
-        "replicas_pending":count(|value| value.pending)}),
+        "replicas_pending":count(|value| value.pending),"replicas":replicas}),
     )
 }
 
-/// An Antigravity Apply is sealed only to Machines admitted by the Provider
+/// A portable Apply is sealed only to Machines admitted by the Provider
 /// runtime policy; a wipe must still reach every enrolled recipient.
 pub fn delivery_allowed(
     state: &AppState,
@@ -251,14 +270,20 @@ pub fn delivery_allowed(
     provider: &str,
     account: &ProviderAccountId,
 ) -> bool {
-    provider != "antigravity"
-        || scope(state, account, provider)
-            .and_then(|scope| scope.status(provider))
-            .is_some_and(|status| {
-                status.authentication_state
-                    == crate::provider_service::ServiceAuthenticationState::SignedOut
-            })
-        || state.supervisor.runtime_allowed(provider, machine)
+    if account.is_default() && crate::provider_account::no_default_account(provider) {
+        return false;
+    }
+    state.supervisor.runtime_allowed(provider, machine)
+        || (if account.is_default() {
+            Some(Arc::clone(&state.provider_auth))
+        } else {
+            scope(state, account, provider)
+        })
+        .and_then(|scope| scope.status(provider))
+        .is_some_and(|status| {
+            status.authentication_state
+                == crate::provider_service::ServiceAuthenticationState::SignedOut
+        })
 }
 
 /// Deliver every account-scope portable credential to one (re)connected
@@ -328,6 +353,30 @@ mod tests {
         let source: cowboy_provider_sdk::StandardProviderSource =
             serde_json::from_str(source).unwrap();
         cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn anthropic_api_key_form_required_and_oauth_refused() {
+        let package = package(include_str!(
+            "../../../../../plugins/matrix-pi-anthropic/provider.json"
+        ));
+        let check = |s| secret_bundle(&package, "api-key", s);
+        assert!(check("sk-ant-api03-example_1-2").is_ok());
+        for input in ["sk-ant-oat01-secret", "sk-ant-api03-a-sk-ant-oat01-secret"] {
+            assert_eq!(
+                check(input).unwrap_err(),
+                "anthropic_subscription_token_refused"
+            );
+        }
+        for input in [
+            "example",
+            "sk-ant-api-abc",
+            "sk-ant-api03-",
+            "sk-ant-api03-a b",
+            "sk-ant-apiXY-abc",
+        ] {
+            assert_eq!(check(input).unwrap_err(), "invalid_secret");
+        }
     }
 
     #[test]

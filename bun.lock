@@ -25,14 +25,14 @@
     },
     "components/provider-authoring": {
       "name": "@cowboy/provider-authoring",
-      "version": "1.0.25",
+      "version": "1.0.26",
       "peerDependencies": {
-        "@cowboy/provider-ui": "3.12.0",
+        "@cowboy/provider-ui": "3.13.0",
       },
     },
     "components/provider-ui": {
       "name": "@cowboy/provider-ui",
-      "version": "3.12.0",
+      "version": "3.13.0",
     },
     "components/state-store": {
       "name": "@cowboy/state-store",

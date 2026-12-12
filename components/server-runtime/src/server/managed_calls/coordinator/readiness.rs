@@ -186,7 +186,15 @@ pub(in crate::server::managed_calls) async fn child_runtime_pinned(
                 skipped(&runtime, "provider_changing");
                 return Some(ProviderReadiness::unavailable("provider_unavailable"));
             } else if runtime == execution_machine {
-                provider_readiness(state, owner, execution_machine, provider, profile).await
+                provider_readiness(
+                    state,
+                    owner,
+                    execution_machine,
+                    execution_machine,
+                    provider,
+                    profile,
+                )
+                .await
             } else if !state.supervisor.runtime_allowed(provider, &runtime) {
                 skipped(&runtime, "restricted");
                 return None;
@@ -312,7 +320,12 @@ where
                 && !readiness.available
                 && !matches!(
                     readiness.reason,
-                    Some("runtime_policy" | "provider_unavailable" | "unsupported_capability")
+                    Some(
+                        "runtime_policy"
+                            | "provider_unavailable"
+                            | "unsupported_capability"
+                            | "execution_target_required"
+                    )
                 ))
         {
             return (runtime, readiness);
@@ -358,7 +371,8 @@ pub(in crate::server::managed_calls) async fn runtime_readiness(
     provider: &str,
     profile: cowboy_provider_sdk::ManagedRuntimeProfile,
 ) -> ProviderReadiness {
-    let readiness = provider_readiness(state, owner, runtime, provider, profile).await;
+    let readiness =
+        provider_readiness(state, owner, runtime, execution_machine, provider, profile).await;
     if runtime == execution_machine || !readiness.available {
         return readiness;
     }
@@ -400,6 +414,7 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
     state: &AppState,
     owner: Option<&str>,
     machine: &str,
+    execution_machine: &str,
     provider: &str,
     profile: cowboy_provider_sdk::ManagedRuntimeProfile,
 ) -> ProviderReadiness {
@@ -492,6 +507,14 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
     let package = state
         .provider_catalog
         .package(provider, &generation.version, &generation.digest);
+    if let Some(package) = &package
+        && let Err(reason) = package
+            .manifest
+            .runtime
+            .check_execution_target(machine, Some(execution_machine))
+    {
+        return unavailable(reason);
+    }
     let arguments = package.as_ref().and_then(|package| {
         package
             .manifest
@@ -755,6 +778,16 @@ pub(in crate::server::managed_calls) async fn pinned_child_readiness(
         &child.provider_version,
         &child.provider_generation_digest,
     );
+    if let Some(package) = &package {
+        let target = child
+            .execution_binding
+            .as_ref()
+            .and_then(|binding| binding.for_runtime(&child.machine_id, &child.cwd).ok());
+        package.manifest.runtime.check_execution_target(
+            &child.machine_id,
+            target.as_ref().map(|b| b.environment.machine_id.as_str()),
+        )?;
+    }
     let arguments = package
         .as_ref()
         .and_then(|pkg| pkg.manifest.runtime.launch_arguments(Some(profile)).ok());

@@ -818,7 +818,7 @@ async fn start_plugin_runtime(
     if let Some(service_id) = args.service_id.as_deref() {
         providers.set_service_id(service_id.to_owned());
     }
-    let code_maintenance = providers.configure_code_maintenance(device_config.clone());
+    let code_maintenance = providers.configure_code_maintenance(device_config.clone())?;
     let browsers = crate::machine_browser::BrowserManager::new(
         state_dir,
         Arc::clone(&providers),

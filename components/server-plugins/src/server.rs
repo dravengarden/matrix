@@ -148,6 +148,10 @@ pub async fn provider_auth_envelope_for_machine(
         .ok_or_else(|| format!("Machine {machine_id:?} has no enrolled encryption key"))?;
     state
         .provider_auth
-        .seal_for_machine(provider_id, &public_key)
+        .seal_for_delivery(
+            provider_id,
+            &public_key,
+            state.supervisor.runtime_allowed(provider_id, machine_id),
+        )
         .map_err(|error| error.to_string())
 }

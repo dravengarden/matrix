@@ -3,6 +3,11 @@
 # Validate edits with `cowboy config check --scope device`; see docs/configuration.md.
 schema = 1
 
+[auth]
+# Pinned Providers allowed to store credentials on this Device. Removing a Provider wipes its local credentials.
+# array of at most 16 distinct lowercase slug identifiers; applies live.
+# pinned_custody_allowed = []
+
 [code]
 # Refuse automatic agent buffer warming when the Machine's Code runtime
 # process trees reach this aggregate RSS. Shared pages can count more than once.

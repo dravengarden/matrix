@@ -453,3 +453,39 @@ effort = "high"
 provider = "matrix-pi-gemini"
 preset = "gemini-carbon-high"
 values = { model = "google-ai-ultra/gemini-4-carbon", reasoning_effort = "high" }
+
+[[targets]]
+id = "claude-opus-5-5:medium@matrix-pi-anthropic"
+vendor = "anthropic"
+model = "claude-opus-5-5"
+effort = "medium"
+provider = "matrix-pi-anthropic"
+preset = "opus-medium"
+values = { model = "anthropic/claude-opus-5-5", reasoning_effort = "medium" }
+
+[[targets]]
+id = "claude-opus-5-5:high@matrix-pi-anthropic"
+vendor = "anthropic"
+model = "claude-opus-5-5"
+effort = "high"
+provider = "matrix-pi-anthropic"
+preset = "opus-high"
+values = { model = "anthropic/claude-opus-5-5", reasoning_effort = "high" }
+
+[[targets]]
+id = "claude-sonnet-5-5:medium@matrix-pi-anthropic"
+vendor = "anthropic"
+model = "claude-sonnet-5-5"
+effort = "medium"
+provider = "matrix-pi-anthropic"
+preset = "sonnet-medium"
+values = { model = "anthropic/claude-sonnet-5-5", reasoning_effort = "medium" }
+
+[[targets]]
+id = "claude-haiku-4-5-20251001:low@matrix-pi-anthropic"
+vendor = "anthropic"
+model = "claude-haiku-4-5-20251001"
+effort = "low"
+provider = "matrix-pi-anthropic"
+preset = "haiku-low"
+values = { model = "anthropic/claude-haiku-4-5-20251001", reasoning_effort = "low" }

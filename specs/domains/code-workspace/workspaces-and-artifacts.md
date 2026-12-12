@@ -20,9 +20,12 @@ Source: `web/src/projectPlacement.ts`, `web/src/newSessionWorkspace.ts`.
 ### req-cw7b02: Runtime placement applies both ends of the policy
 
 Runtime restrictions preserve Provider variants independently; remote-only policy checks both runtime and target. Preferred runtimes preserve declared order and deduplicate.
+Automatic choices and explicit placement both enforce the vendor pins in
+req-pa7k01 and the split execution requirement in req-pa7k03.
 
 Source: `src/project_placement.rs`.
 
+- Verified-by: `test:components/server-runtime/src/server/session_placement_tests.rs::matrix_pi_anthropic_runs_only_on_the_pinned_machine`
 - Verified-by: `test:src/project_placement.rs::runtime_preferences_preserve_provider_order_and_deduplicate`
 - Verified-by: `test:src/project_placement.rs::runtime_restrictions_fail_closed_for_new_machines_and_keep_variants_independent`
 - Verified-by: `test:src/project_placement.rs::remote_only_policy_is_durable_and_enforces_both_ends`

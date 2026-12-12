@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "evals-tools",
-  "version": "1.0.1",
-  "component_release": "3.244.0",
+  "version": "1.0.2",
+  "component_release": "3.245.0",
   "publisher": "cowboy-first-party",
   "kind": "eval_metric_pack",
   "entrypoint": "pack.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.28.0"
+      "version": "1.29.0"
     }
   ]
 }

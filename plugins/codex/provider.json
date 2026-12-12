@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "codex",
-  "version": "3.7.4",
+  "version": "3.7.5",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.9.0",
+  "sdk_version": "3.10.0",
   "display": {
     "name": "Codex",
     "vendor": "OpenAI",

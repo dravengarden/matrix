@@ -48,6 +48,7 @@ fn bridged(provider_id: &str) -> bool {
             | "claude-deepseek"
             | "codex-deepseek"
             | "matrix-pi-deepseek"
+            | "matrix-pi-anthropic"
             | "matrix-pi-openai"
             | "matrix-pi-gemini"
     )
@@ -715,6 +716,7 @@ mod tests {
             "claude-deepseek",
             "codex-deepseek",
             "matrix-pi-deepseek",
+            "matrix-pi-anthropic",
             "matrix-pi-openai",
             "matrix-pi-gemini",
         ] {

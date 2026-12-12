@@ -46,6 +46,9 @@ pub async fn api_provider_auth_commit(
     Path(provider_id): Path<String>,
     Json(request): Json<ProviderAuthCommitRequest>,
 ) -> Response {
+    if crate::provider_account::no_default_account(&provider_id) {
+        return (StatusCode::BAD_REQUEST, "named_account_required").into_response();
+    }
     if crate::store::provider_accounts::legacy_cards::retired_provider(&provider_id) {
         return (
             StatusCode::BAD_REQUEST,
@@ -178,7 +181,7 @@ fn default_login_refusal(
     package: &cowboy_provider_sdk::ProviderPackage,
     method: &str,
 ) -> Option<&'static str> {
-    if crate::provider_account::named_only(&package.manifest.id) {
+    if crate::provider_account::no_default_account(&package.manifest.id) {
         return Some("named_account_required: this Provider signs in only to named accounts");
     }
     if crate::store::provider_accounts::legacy_cards::retired_provider(&package.manifest.id) {

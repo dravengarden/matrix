@@ -210,6 +210,8 @@ const zhMessages = {
   "plugins.summary.deepseek-harness": "运行于隔离 DeepSeek runtime 的 DeepSeek 官方 Agent Harness",
   "plugins.summary.matrix-pi-deepseek":
     "基于官方 Pi 并为 Matrix 定制的 DeepSeek 编码 Agent，提示词前缀保持字节稳定",
+  "plugins.summary.matrix-pi-anthropic":
+    "使用 Anthropic API 密钥的 Matrix Pi 编码 Agent，项目工具仅在远程执行机器上运行。",
   "plugins.summary.matrix-pi-openai":
     "基于官方 Pi 并为 Matrix 定制、使用 OpenAI API 额度的编码 Agent，提示词前缀保持字节稳定",
   "plugins.summary.matrix-pi-gemini":

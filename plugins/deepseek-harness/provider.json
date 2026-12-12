@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "deepseek-harness",
-  "version": "1.0.130",
+  "version": "1.0.131",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.9.0",
+  "sdk_version": "3.10.0",
   "display": {
     "name": "DeepSeek Harness",
     "vendor": "DeepSeek",

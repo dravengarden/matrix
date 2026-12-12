@@ -846,6 +846,14 @@ async fn create_new_session(
         )
         .await;
     }
+    if req.machine_id == "local"
+        && state
+            .provider_catalog
+            .latest_package(&req.provider)
+            .is_some_and(|(_, _, pkg)| pkg.manifest.runtime.execution_required)
+    {
+        return (StatusCode::CONFLICT, "execution_target_required").into_response();
+    }
     if req.machine_id == "local" && (req.folder_id.is_some() || req.preset.is_some()) {
         return (
             StatusCode::BAD_REQUEST,
@@ -1133,6 +1141,17 @@ pub(super) async fn create_machine_session(
         Ok(generation) => generation,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
     };
+    if state
+        .provider_catalog
+        .package(
+            &req.provider,
+            &provider_generation.version,
+            &provider_generation.digest,
+        )
+        .is_some_and(|pkg| pkg.manifest.runtime.execution_required)
+    {
+        return (StatusCode::CONFLICT, "execution_target_required").into_response();
+    }
     let scheduling_generation = provider_generation.auth_generation;
     if let Some(retained) = req.retained_auth_generation
         && let Err(error) = provider_accounts::registration::retain_auth_generation(
@@ -1467,6 +1486,7 @@ pub async fn api_question_page(
 
 #[cfg(test)]
 mod tests {
+    include!("session_placement_tests.rs");
     use super::creation_defaults::{CandidateLiveness, select_runtime};
     use super::ensure_positive_u64;
     use crate::project_placement::{
@@ -1532,7 +1552,7 @@ mod tests {
         use crate::prompt_origin::RequestCaller;
         let supervisor = supervisor_with_runtime_policy(
             &["codex=ovh", "antigravity=hawk"],
-            &["claude-code=ovh"],
+            &["claude-code=ovh", "antigravity=ovh", "antigravity=hawk"],
         );
         let hub = crate::core::Hub::new();
         // A Claude parent on OVH runs against Hawk; a Codex parent on Hawk
@@ -1666,7 +1686,7 @@ mod tests {
                 "antigravity=falcon",
                 "antigravity=@execution",
             ],
-            &["claude-code=ovh"],
+            &["claude-code=ovh", "antigravity=hawk", "antigravity=falcon"],
         );
         let hub = crate::core::Hub::new();
         super::capability_exposure::test_support::register(&hub, "split", "claude-code", true);
@@ -1842,7 +1862,8 @@ mod tests {
 
     #[test]
     fn new_session_prefers_local_antigravity_over_the_service_default() {
-        let supervisor = supervisor_with_runtime_policy(&["antigravity=hawk"], &[]);
+        let supervisor =
+            supervisor_with_runtime_policy(&["antigravity=hawk"], &["antigravity=hawk"]);
         let mut req: super::NewSessionRequest = serde_json::from_value(json!({
             "provider":"antigravity","machine_id":"hawk","folder_id":"folder"
         }))

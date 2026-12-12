@@ -18,7 +18,8 @@ impl Supervisor {
     }
 
     pub fn runtime_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_restrictions.allows(provider, machine)
+        self.runtime_restrictions
+            .allows_vendor_request(provider, machine)
     }
 
     pub fn preferred_runtime_machines(&self, provider: &str) -> &[String] {
@@ -29,9 +30,8 @@ impl Supervisor {
         self.runtime_restrictions.single_allowed(provider)
     }
 
-    /// See `RuntimeRestrictions::allows_vendor_request` (fail closed for Claude and Antigravity).
+    /// Vendor requests follow the same fail-closed policy as worker placement.
     pub fn vendor_request_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_restrictions
-            .allows_vendor_request(provider, machine)
+        self.runtime_allowed(provider, machine)
     }
 }

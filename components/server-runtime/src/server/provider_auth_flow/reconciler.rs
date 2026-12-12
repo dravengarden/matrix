@@ -250,6 +250,20 @@ async fn pass(state: &Arc<AppState>) {
     for (account, scope, statuses) in scopes(state) {
         for status in statuses {
             let provider = status.provider_id.as_str();
+            // Use the same set for sends, distribution state and session recovery.
+            let recipients: Vec<_> = recipients
+                .iter()
+                .filter(|(machine, _)| {
+                    let allowed = provider_accounts::portable::delivery_allowed(
+                        &state.accounts, machine, provider, &account,
+                    );
+                    if !allowed {
+                        tracing::debug!(%machine, %provider, reason = "not_pinned", "Skipping credential distribution");
+                    }
+                    allowed
+                })
+                .cloned()
+                .collect();
             let mut failed = BTreeSet::new();
             for machine in scope.unacknowledged(provider, &recipients) {
                 let key = (machine.clone(), account.clone(), provider.to_owned());

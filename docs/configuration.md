@@ -31,6 +31,17 @@ environment settings prefer `MATRIX_*` and fall back to `COWBOY_*` when unset.
 Zion memory enrollment variables are separate. Existing on-disk names, client
 storage keys, and package IDs are not renamed by the branding transition.
 
+## Pinned credential custody
+
+The live Device setting `auth.pinned_custody_allowed` defaults to an empty list.
+Only OVH should list `matrix-pi-anthropic`. Removing it wipes that Provider’s
+local replicas and projections for all accounts. The Controller separately
+requires `--provider-runtime-machine matrix-pi-anthropic=ovh`. Changing the
+Controller pin alone does not remove previously delivered credentials.
+The Device operator owns custody. Matrix MCP cannot widen it because a
+Controller that can deliver credentials must not also grant itself permission
+to store them on another Device.
+
 ## Commands
 
 `cowboy config` exists in every Matrix build, including Device releases.

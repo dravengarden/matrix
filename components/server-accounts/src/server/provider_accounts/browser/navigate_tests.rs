@@ -13,7 +13,7 @@ pub(crate) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>
     restricted_state(root, &[]).await
 }
 
-pub(super) async fn restricted_state(
+pub(crate) async fn restricted_state(
     root: &std::path::Path,
     pins: &[String],
 ) -> (Arc<AccountsState>, Store) {

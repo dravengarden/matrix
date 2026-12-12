@@ -737,6 +737,9 @@ pub enum EffectCapability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeContract {
+    /// Refuse a launch without a distinct execution Machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub execution_required: bool,
     pub driver_schema: u16,
     pub protocol: String,
     pub entrypoint: String,
@@ -1593,6 +1596,12 @@ impl ProviderManifest {
     /// Every runtime feature that older Provider SDKs cannot express names
     /// the first SDK release that understands it.
     fn validate_feature_sdk_floors(&self) -> Result<()> {
+        if self.runtime.execution_required {
+            ensure!(
+                semver::Version::parse(&self.sdk_version)? >= semver::Version::new(3, 10, 0),
+                "execution_required needs Provider SDK 3.10.0 or newer"
+            );
+        }
         if self
             .runtime
             .managed_profiles
@@ -2236,6 +2245,23 @@ impl TextMatchExpression {
 }
 
 impl RuntimeContract {
+    /// Check a proposed placement or the target decoded from a durable binding.
+    ///
+    /// # Errors
+    /// A split-only runtime needs an execution Machine distinct from its own.
+    pub fn check_execution_target(
+        &self,
+        runtime: &str,
+        target: Option<&str>,
+    ) -> std::result::Result<(), &'static str> {
+        if self.execution_required
+            && !target.is_some_and(|id| !id.is_empty() && id != "local" && id != runtime)
+        {
+            return Err("execution_target_required");
+        }
+        Ok(())
+    }
+
     /// Resolve an exact signed launch profile without falling back to defaults.
     ///
     /// # Errors
@@ -2274,6 +2300,10 @@ impl RuntimeContract {
     #[allow(clippy::too_many_lines)]
     fn validate(&self) -> Result<()> {
         ensure!(self.driver_schema == 1, "unsupported runtime driver schema");
+        ensure!(
+            !self.execution_required || self.behavior.execution.is_some(),
+            "execution_required needs a signed execution contract"
+        );
         self.behavior.validate()?;
         ensure!(
             !self.protocol.trim().is_empty(),

@@ -155,3 +155,21 @@ Source: `components/server-runtime/src/server/model_catalog.rs`,
 - Verified-by: `test:components/server-runtime/src/server/model_catalog.rs::the_models_topic_is_small_and_self_describing`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::routing_tiers_choose_and_bound_reviewers_within_the_family_lists`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::analysis_routing_picks_cheap_presets_without_widening_reviewers`
+
+### req-pa7k01: Pinned vendor Providers fail closed on every placement path
+
+For every Provider in `PINNED_VENDOR_PROVIDERS`, runtime placement, managed
+calls, delegation, readiness, login, credential delivery, usage and resets
+require `allows_vendor_request`. A missing restriction refuses all Machines.
+
+- Verified-by: `test:src/project_placement.rs::pinned_vendor_runtime_placement_fails_closed`
+- Verified-by: `test:components/server-runtime/src/server/session_placement_tests.rs::matrix_pi_anthropic_runs_only_on_the_pinned_machine`
+
+### req-pa7k03: Pinned split-only Providers never run colocated
+
+A Provider whose runtime declares `execution_required` starts sessions,
+managed calls and delegated sessions only with an execution binding to a
+Machine other than its runtime Machine. Refuse missing and colocated targets
+with `execution_target_required`.
+
+- Verified-by: `test:components/server-runtime/src/server/session_placement_tests.rs::execution_required_provider_refuses_colocated_and_unbound`

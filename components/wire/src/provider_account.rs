@@ -381,6 +381,18 @@ pub struct ProviderAccountId(String);
 #[cfg(any(feature = "full", feature = "machine-host", test))]
 pub const NATIVE_ONLY_PROVIDERS: &[&str] = &["claude-code"];
 
+/// Additional Providers that refuse a default account without Service admission controls.
+pub const NO_DEFAULT_ACCOUNT_PROVIDERS: &[&str] = &["matrix-pi-anthropic"];
+
+/// Machine-side custody requires an explicit Device opt-in for these Providers.
+pub const MACHINE_PINNED_CUSTODY_PROVIDERS: &[&str] = &["matrix-pi-anthropic"];
+
+#[cfg(any(feature = "full", feature = "machine-host", test))]
+#[must_use]
+pub fn no_default_account(provider: &str) -> bool {
+    named_only(provider) || NO_DEFAULT_ACCOUNT_PROVIDERS.contains(&provider)
+}
+
 /// Providers that have no default account. Every Antigravity credential
 /// belongs to its explicitly named, owner-declared account.
 #[cfg(any(feature = "full", feature = "machine-host", test))]
@@ -432,7 +444,7 @@ pub fn portable_credentials_allowed(
     account: &ProviderAccountId,
     provider: &str,
 ) -> Result<(), &'static str> {
-    if account.is_default() && named_only(provider) {
+    if account.is_default() && no_default_account(provider) {
         Err("named_account_required")
     } else if !account.is_default() && native_only(provider) {
         Err("native_owned_credentials_required")

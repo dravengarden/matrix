@@ -120,7 +120,7 @@ async fn deliver(
         scope.replica_statuses()
     };
     for status in statuses {
-        let envelope = scope.seal_for_machine(&status.provider_id, &key)?;
+        let envelope = scope.seal_for_delivery(&status.provider_id, &key, false)?;
         anyhow::ensure!(
             envelope.action == crate::machine_protocol::ProviderAuthAction::Wipe
                 && envelope.auth_generation >= local.generation,
@@ -238,7 +238,9 @@ mod tests {
             );
             let machine = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from([4; 32]));
             let key = base64::engine::general_purpose::STANDARD.encode(machine.as_bytes());
-            let envelope = scope.seal_for_machine(&status.provider_id, &key).unwrap();
+            let envelope = scope
+                .seal_for_delivery(&status.provider_id, &key, false)
+                .unwrap();
             assert_eq!(
                 envelope.action,
                 crate::machine_protocol::ProviderAuthAction::Wipe

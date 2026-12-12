@@ -25,6 +25,7 @@ mod code_navigation_conformance;
 mod code_runtime;
 #[cfg(all(test, target_os = "linux"))]
 mod code_sync_conformance;
+mod custody;
 mod extensions;
 mod installation;
 mod launch_context;
@@ -538,11 +539,6 @@ impl MachinePluginStore {
 
     pub fn account_id(&self) -> &crate::provider_account::ProviderAccountId {
         &self.account_id
-    }
-
-    /// Attach the daemon's live Device configuration (first call wins).
-    pub fn use_device_config(&self, config: crate::config::Handle) {
-        let _ = self.device_config.set(config);
     }
 
     #[must_use]
@@ -1988,6 +1984,7 @@ impl MachinePluginStore {
         &self,
         envelope: &SealedProviderAuth,
     ) -> Result<PluginInventoryReceipt> {
+        self.check_custody(envelope)?;
         if self.account_id.is_default() && !envelope.account_id.is_default() {
             let scoped = self.for_account(&envelope.account_id)?;
             return scoped.apply_scoped_auth(envelope).await;
@@ -2045,6 +2042,7 @@ impl MachinePluginStore {
         &self,
         envelope: &SealedProviderAuth,
     ) -> Result<PluginInventoryReceipt> {
+        self.check_custody(envelope)?;
         validate_plugin_id(&envelope.provider_id)?;
         ensure!(
             (envelope.envelope_schema == 1 && envelope.account_id.is_default())
@@ -6346,6 +6344,88 @@ mod tests {
             )
             .unwrap();
         envelope
+    }
+
+    #[tokio::test]
+    async fn pinned_custody_apply_refused_before_write_wipe_accepted_and_wiped_on_start() {
+        use crate::config::{Handle, Scope, check_text};
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap(),
+        );
+        let account = crate::provider_account::ProviderAccountId::try_from(
+            "00000000-0000-4000-8000-000000000001".to_owned(),
+        )
+        .unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                .unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../plugins/matrix-pi-anthropic/provider.json"),
+        )
+        .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let bundle = PortableCredentialBundle {
+            portable_schema: package.manifest.authentication.portable_schema.clone(),
+            method_id: "api-key".into(),
+            values: BTreeMap::from([(
+                "api_key".into(),
+                base64::engine::general_purpose::STANDARD.encode("sk-ant-api03-example"),
+            )]),
+        };
+        let envelope = seal_auth_for_test(&scoped, &package, &signer, 2, &bundle);
+        let root = scoped.auth_provider_root(&envelope.provider_id);
+        assert!(
+            store
+                .apply_auth(&envelope)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("pinned_custody_refused")
+        );
+        assert!(!root.exists());
+        let mut wipe = envelope.clone();
+        wipe.action = ProviderAuthAction::Wipe;
+        wipe.auth_generation = 1;
+        wipe.signature = signer
+            .sign_namespaced(
+                crate::machine_auth::PROVIDER_AUTH_SIGNATURE_NAMESPACE,
+                &wipe.proof(),
+            )
+            .unwrap();
+        store.apply_auth(&wipe).await.unwrap();
+        let deny = || check_text(Scope::Device, "schema = 1", None);
+        let allow = || {
+            check_text(
+                Scope::Device,
+                r#"schema = 1
+[auth]
+pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
+                None,
+            )
+        };
+        // Seed stale projections in both scopes before startup attaches Device policy.
+        let default_root = store.auth_provider_root(&envelope.provider_id);
+        fs::create_dir_all(default_root.join("runtime")).unwrap();
+        fs::create_dir_all(root.join("materialized")).unwrap();
+        assert!(root.join("replica-current.json").exists());
+        let config = Handle::new(deny().config.unwrap());
+        store.use_device_config(config.clone()).unwrap();
+        assert!(!root.exists() && !default_root.exists());
+        config.reload(&allow()).unwrap();
+        store.apply_auth(&envelope).await.unwrap();
+        assert!(root.join("replica-current.json").exists());
+        config.reload(&deny()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while root.exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(store.apply_auth(&envelope).await.is_err());
+        assert!(!root.exists());
     }
 
     #[test]

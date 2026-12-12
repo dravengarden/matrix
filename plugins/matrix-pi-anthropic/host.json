@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "adapter_slot": "matrix-pi",
+  "isolated_home_env": "MATRIX_PI_STATE_DIR",
+  "visual": {
+    "light": {
+      "primary": "#0F766E",
+      "secondary": "#14B8A6"
+    },
+    "dark": {
+      "primary": "#5EEAD4",
+      "secondary": "#99F6E4"
+    }
+  },
+  "slots": [
+    "provider.setup",
+    "provider.empty",
+    "provider.settings"
+  ],
+  "ui": {
+    "schema_version": 1,
+    "renderers": {
+      "provider.setup": "provider-surface-v1",
+      "provider.empty": "provider-surface-v1",
+      "provider.settings": "provider-surface-v1"
+    }
+  }
+}

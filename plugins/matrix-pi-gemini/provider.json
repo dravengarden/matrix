@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.9.0",
+  "sdk_version": "3.10.0",
   "display": {
     "name": "Matrix Pi · Gemini",
     "vendor": "Pi",

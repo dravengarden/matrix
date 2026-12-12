@@ -45,6 +45,7 @@ pub struct ProviderDistributionOutcome {
     pub succeeded: usize,
     pub failed: usize,
     pub pending: usize,
+    pub not_pinned: Vec<String>,
     #[serde(skip)]
     pub synchronized_generations: BTreeMap<String, u64>,
 }
@@ -150,8 +151,7 @@ impl ProviderAuthExecutor {
 
 /// Active installations of a catalogued release on enrolled, unrevoked
 /// Machines. `runtime_policy` additionally applies the Provider execution
-/// policy (where a Provider may run); credential discovery does not, since
-/// Service credentials reach every enrolled Machine. An unreadable Machine
+/// policy. Legacy credential discovery must still see off-pin installations. An unreadable Machine
 /// list is an error, never an empty result; an undecodable inventory is
 /// skipped for executor selection (`runtime_policy`) and an error otherwise.
 #[allow(clippy::result_unit_err)]
@@ -494,6 +494,7 @@ async fn distribute_account_auth(
     for (machine_id, _) in enrolled {
         if !provider_accounts::portable::delivery_allowed(state, &machine_id, provider_id, account)
         {
+            outcome.not_pinned.push(machine_id);
             continue;
         }
         if !connected.contains(&machine_id) {
@@ -589,6 +590,10 @@ pub async fn sealed_auth_envelope_for_machine(
     provider_id: &str,
     account_id: &crate::provider_account::ProviderAccountId,
 ) -> Result<(crate::machine_protocol::SealedProviderAuth, String), String> {
+    if !provider_accounts::portable::delivery_allowed(state, machine_id, provider_id, account_id) {
+        return Err("machine_not_permitted".into());
+    }
+    let allow_apply = state.supervisor.runtime_allowed(provider_id, machine_id);
     let store = state
         .store
         .as_ref()
@@ -599,21 +604,13 @@ pub async fn sealed_auth_envelope_for_machine(
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("Machine {machine_id:?} has no enrolled encryption key"))?;
     // A named portable account's key lives at account scope and is sealed to
-    // any enrolled Machine; native accounts keep their per-Machine grants.
+    // an admitted Machine. Native accounts keep their per-Machine grants.
     if let Some(scope) = provider_accounts::portable::scope(state, account_id, provider_id) {
         if !provider_accounts::portable::machine_ready(state, machine_id, provider_id) {
             return Err("machine_update_required".into());
         }
-        if !provider_accounts::portable::delivery_allowed(
-            state,
-            machine_id,
-            provider_id,
-            account_id,
-        ) {
-            return Err("machine_not_permitted".into());
-        }
         return scope
-            .seal_for_machine(provider_id, &public_key)
+            .seal_for_delivery(provider_id, &public_key, allow_apply)
             .map(|envelope| (envelope, public_key))
             .map_err(|error| error.to_string());
     }
@@ -625,7 +622,7 @@ pub async fn sealed_auth_envelope_for_machine(
         })
     {
         let envelope = scope
-            .seal_for_machine(provider_id, &public_key)
+            .seal_for_delivery(provider_id, &public_key, allow_apply)
             .map_err(|error| error.to_string())?;
         if !account_id.is_default()
             && envelope.action != crate::machine_protocol::ProviderAuthAction::Wipe
@@ -633,6 +630,8 @@ pub async fn sealed_auth_envelope_for_machine(
             return Err("Provider grant changed during cleanup".into());
         }
         Ok((envelope, public_key))
+    } else if !allow_apply {
+        Err("machine_not_permitted".into())
     } else {
         scope
             .seal_current_grant(store, machine_id, provider_id)
@@ -716,4 +715,86 @@ pub async fn sync_provider_account_auth_to_machine(
         tracing::warn!(%error, %machine_id, %provider_id, "recording a credential delivery acknowledgement");
     }
     Ok(generation)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pinned_provider_envelope_only_for_pinned_machines() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, store) = provider_accounts::browser::navigate_tests::restricted_state(
+        root.path(),
+        &["matrix-pi-anthropic=ovh".into()],
+    )
+    .await;
+    let provider = "matrix-pi-anthropic";
+    let id = crate::provider_account::ProviderAccountId::try_from(
+        "00000000-0000-4000-8000-000000000001".to_owned(),
+    )
+    .unwrap();
+    let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+        "../../../../plugins/matrix-pi-anthropic/provider.json"
+    ))
+    .unwrap();
+    let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let bundle = crate::machine_protocol::PortableCredentialBundle {
+        method_id: "api-key".into(),
+        portable_schema: package.manifest.authentication.portable_schema.clone(),
+        values: BTreeMap::from([(
+            "api_key".into(),
+            base64::engine::general_purpose::STANDARD.encode("sk-ant-api03-example"),
+        )]),
+    };
+    let scope = state.provider_auth.account(&id).unwrap();
+    scope.commit(&package, &bundle, None, Some(0)).unwrap();
+    let token = store
+        .create_machine_enrollment("ovh", "OVH", 60)
+        .await
+        .unwrap();
+    store
+        .consume_machine_enrollment(
+            &token,
+            "ssh-ed25519 CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        )
+        .await
+        .unwrap();
+    assert!(
+        sealed_auth_envelope_for_machine(&state, "ovh", provider, &id)
+            .await
+            .is_ok()
+    );
+    for (seed, machine) in [(3, "hawk"), (4, "falcon")] {
+        let token = store
+            .create_machine_enrollment(machine, machine, 60)
+            .await
+            .unwrap();
+        let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from([seed; 32]));
+        let key = base64::engine::general_purpose::STANDARD.encode(public.as_bytes());
+        store
+            .consume_machine_enrollment(&token, &format!("ssh-ed25519 {key}"), &key)
+            .await
+            .unwrap();
+        assert!(scope.seal_for_delivery(provider, &key, false).is_err());
+        assert_eq!(
+            sealed_auth_envelope_for_machine(&state, machine, provider, &id)
+                .await
+                .unwrap_err(),
+            "machine_not_permitted"
+        );
+    }
+    let mut report = distribute_account_auth(&state, provider, &id).await;
+    report.not_pinned.sort();
+    assert_eq!(report.not_pinned, ["falcon", "hawk"]);
+    assert_eq!(report.pending, 1);
+    assert_eq!(
+        sealed_auth_envelope_for_machine(&state, "ovh", provider, &Default::default())
+            .await
+            .unwrap_err(),
+        "machine_not_permitted"
+    );
+    assert_eq!(
+        provider_accounts::creatable_default(provider),
+        Err("named_account_required")
+    );
+    assert!(!crate::provider_account::named_only(provider));
 }

@@ -79,10 +79,10 @@ async fn real_sealed_replicas_preserve_replay_and_generation_advance() {
             service.logout("grok").unwrap();
         }
         let sealed = service
-            .seal_for_machine("grok", machine.encryption_public_key())
+            .seal_for_delivery("grok", machine.encryption_public_key(), true)
             .unwrap();
         let resealed = service
-            .seal_for_machine("grok", machine.encryption_public_key())
+            .seal_for_delivery("grok", machine.encryption_public_key(), true)
             .unwrap();
         assert_ne!(sealed.nonce, resealed.nonce);
         assert_ne!(sealed.ciphertext, resealed.ciphertext);

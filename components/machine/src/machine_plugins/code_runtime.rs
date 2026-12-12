@@ -4,11 +4,11 @@ use super::*;
 impl MachinePluginStore {
     /// Attach Device policy before starting automatic Code lifecycle work.
     pub fn configure_code_maintenance(
-        &self,
+        self: &std::sync::Arc<Self>,
         config: crate::config::Handle,
-    ) -> tokio::task::JoinHandle<()> {
-        self.use_device_config(config);
-        self.code_runtimes.start_agent_maintenance()
+    ) -> Result<tokio::task::JoinHandle<()>> {
+        self.use_device_config(config)?;
+        Ok(self.code_runtimes.start_agent_maintenance())
     }
 
     pub async fn navigate_code_buffer(

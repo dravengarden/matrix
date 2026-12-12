@@ -225,3 +225,20 @@ Source: `components/machine/src/account_admission.rs`.
 - Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_simultaneous_claimants_and_concurrent_policy`
 - Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_replacement_keeps_operation_and_fences_old_owner`
 - Verified-by: `test:components/machine/src/account_admission/tests.rs::account_admission_cancel_between_reserve_and_spawn`
+
+### req-pa7k02: Pinned Provider credentials exist only on the pinned Machine
+
+The Service checks `allows_vendor_request` before sealing or delivering a
+pinned vendor Provider’s credential on every branch. A Machine may hold a
+`MACHINE_PINNED_CUSTODY_PROVIDERS` credential only when its live Device
+setting `auth.pinned_custody_allowed` names the Provider. Otherwise it refuses
+Apply before writing, accepts Wipe and removes replicas and projections in all
+account scopes on startup and on live policy changes.
+
+Matrix Pi Anthropic requires a named account. Its `anthropic-api-key-v1`
+secret input accepts API keys only and rejects subscription OAuth tokens
+with `anthropic_subscription_token_refused`.
+
+- Verified-by: `test:components/server-accounts/src/server/helpers.rs::pinned_provider_envelope_only_for_pinned_machines`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::pinned_custody_apply_refused_before_write_wipe_accepted_and_wiped_on_start`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable.rs::anthropic_api_key_form_required_and_oauth_refused`

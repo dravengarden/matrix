@@ -115,6 +115,22 @@ pub async fn availability(
                 &installed.plugin_id,
                 SchedulingAuthentication::Discovery,
             ) {
+                if state
+                    .provider_catalog
+                    .package(
+                        &installed.plugin_id,
+                        &generation.version,
+                        &generation.digest,
+                    )
+                    .is_some_and(|pkg| {
+                        pkg.manifest
+                            .runtime
+                            .check_execution_target(runtime, Some(target))
+                            .is_err()
+                    })
+                {
+                    continue;
+                }
                 let compatible_profile = if super::super::colocated_preparation::direct_native(
                     &installed.plugin_id,
                     runtime,
@@ -204,6 +220,14 @@ pub async fn create(
             Ok(account) => account,
             Err(error) => return (StatusCode::CONFLICT, error).into_response(),
         };
+    if request.runtime_machine_id == request.machine_id
+        && state
+            .provider_catalog
+            .latest_package(&request.provider)
+            .is_some_and(|(_, _, pkg)| pkg.manifest.runtime.execution_required)
+    {
+        return (StatusCode::CONFLICT, "execution_target_required").into_response();
+    }
     if creation_provider_fenced(&state.plugin_lifecycle_fences, &request) {
         return (
             StatusCode::CONFLICT,

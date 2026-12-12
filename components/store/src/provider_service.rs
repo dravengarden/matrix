@@ -959,7 +959,7 @@ impl ProviderAuthService {
 
     /// Encrypt the current Service generation to one enrolled Machine and sign
     /// every field that can affect routing or credential materialization.
-    pub fn seal_for_machine(
+    fn seal_for_machine(
         &self,
         provider_id: &str,
         machine_public_key: &str,
@@ -972,6 +972,27 @@ impl ProviderAuthService {
         provider_id: &str,
         machine_public_key: &str,
         admitted: Option<(&str, u64)>,
+    ) -> Result<SealedProviderAuth> {
+        self.seal_snapshot(provider_id, machine_public_key, admitted, true)
+    }
+
+    /// Check the action on the same vault snapshot we seal. A concurrent sign-in
+    /// cannot turn a cleanup-only delivery into an off-pin credential.
+    pub fn seal_for_delivery(
+        &self,
+        provider_id: &str,
+        machine_public_key: &str,
+        allow_apply: bool,
+    ) -> Result<SealedProviderAuth> {
+        self.seal_snapshot(provider_id, machine_public_key, None, allow_apply)
+    }
+
+    fn seal_snapshot(
+        &self,
+        provider_id: &str,
+        machine_public_key: &str,
+        admitted: Option<(&str, u64)>,
+        allow_apply: bool,
     ) -> Result<SealedProviderAuth> {
         let recipient = decode_fixed::<32>(machine_public_key, "Machine encryption public key")?;
         ensure!(
@@ -987,6 +1008,7 @@ impl ProviderAuthService {
             .cloned()
             .context("Provider is not authenticated at Cowboy Service scope")?;
         let plaintext = if stored.action == ProviderAuthAction::Apply {
+            ensure!(allow_apply, "machine_not_permitted");
             crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
                 .map_err(anyhow::Error::msg)?;
             if let Some((commitment, generation)) = admitted {

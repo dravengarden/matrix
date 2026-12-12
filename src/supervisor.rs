@@ -1778,7 +1778,11 @@ mod tests {
         let hub = Hub::new();
         let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
         runtime.connect_for_test();
-        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone())
+            .with_runtime_restrictions(Arc::new(
+                crate::project_placement::RuntimeRestrictions::parse(&["antigravity=hawk".into()])
+                    .unwrap(),
+            ));
         let (meta, binding) = colocated_preparation_fixture();
         assert!(hub.project_persisted_session(meta));
         assert!(hub.session_code_scope("s").is_none());
@@ -1908,7 +1912,11 @@ mod tests {
         let behavior = crate::provider::legacy_behavior("claude-code");
         let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
         runtime.connect_for_test();
-        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone())
+            .with_runtime_restrictions(Arc::new(
+                crate::project_placement::RuntimeRestrictions::parse(&["claude-code=hawk".into()])
+                    .unwrap(),
+            ));
         assert!(supervisor.readmission_session("s", &target).is_err());
         hub.project_native_binding(&original, &target, &behavior)
             .unwrap();

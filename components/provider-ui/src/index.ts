@@ -36,7 +36,7 @@ export const PROVIDER_UI_SCHEMA_VERSION = 2 as const;
 export const PROVIDER_HOST_SCHEMA_MIN_VERSION = 1 as const;
 export const PROVIDER_HOST_SCHEMA_VERSION = 2 as const;
 export const PROVIDER_MACHINE_CONTRACT_VERSION = 4 as const;
-export const PROVIDER_SDK_VERSION = "3.9.0" as const;
+export const PROVIDER_SDK_VERSION = "3.10.0" as const;
 export {
   type TelemetryBackendContract,
   validateTelemetryBackendContract,
@@ -349,6 +349,7 @@ export interface ProviderManifest {
   host: HostIntegrationContract;
   runtime: {
     driver_schema: number;
+    execution_required?: boolean;
     protocol: string;
     entrypoint: string;
     behavior: {

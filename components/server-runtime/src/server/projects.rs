@@ -149,10 +149,19 @@ pub async fn placements(
                 &inventory,
                 &installed.plugin_id,
                 SchedulingAuthentication::Discovery,
-            ) && (!remote
-                || remote_executor
-                    .as_ref()
-                    .is_some_and(|executor| accepts(&generation.behavior, executor)))
+            ) && (remote
+                || !state
+                    .provider_catalog
+                    .package(
+                        &installed.plugin_id,
+                        &generation.version,
+                        &generation.digest,
+                    )
+                    .is_some_and(|pkg| pkg.manifest.runtime.execution_required))
+                && (!remote
+                    || remote_executor
+                        .as_ref()
+                        .is_some_and(|executor| accepts(&generation.behavior, executor)))
                 && (remote
                     || installed.plugin_id != "antigravity"
                     || super::colocated_preparation::supports_generation(

@@ -97,7 +97,9 @@ pub async fn resolve_for_create(
 /// No session is created on a retired card's `default` account, whether or
 /// not its root entry exists (only historical sessions keep that exception).
 pub fn creatable_default(provider: &str) -> Result<(), &'static str> {
-    if crate::store::provider_accounts::legacy_cards::retired_provider(provider) {
+    if crate::provider_account::no_default_account(provider)
+        || crate::store::provider_accounts::legacy_cards::retired_provider(provider)
+    {
         return Err("named_account_required");
     }
     Ok(())

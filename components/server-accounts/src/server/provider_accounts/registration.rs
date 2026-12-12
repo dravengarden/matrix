@@ -315,6 +315,23 @@ pub async fn register(
     registration: crate::core::SessionRegistration,
     scheduling: Option<u64>,
 ) -> Result<(), String> {
+    if let Some(package) = state.provider_catalog.package(
+        &registration.provider,
+        &registration.provider_version,
+        &registration.provider_generation_digest,
+    ) {
+        let target = registration.execution_binding.as_ref().and_then(|binding| {
+            binding
+                .decode()
+                .ok()
+                .map(|b| b.environment.machine_id)
+                .or_else(|| binding.preparation().map(|p| p.machine_id))
+        });
+        package
+            .manifest
+            .runtime
+            .check_execution_target(&registration.machine_id, target.as_deref())?;
+    }
     let key = (
         registration.machine_id.clone(),
         registration.provider.clone(),
