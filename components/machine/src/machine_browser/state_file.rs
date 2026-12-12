@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use super::launcher::ReadyReport;
-use crate::machine_protocol::machine_browser::{BrowserNetwork, Geometry, Purpose};
+use crate::machine_protocol::machine_browser::{BrowserNetwork, Geometry, PolicyVariant, Purpose};
 
 /// Control record beside, not inside, the deleted `browser/` tree.
 pub const CONTROL_FILE: &str = "browser-state.json";
@@ -208,6 +208,8 @@ pub struct InstanceRecord {
     /// that requires a policy therefore replaces).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<BrowserNetwork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_variant: Option<PolicyVariant>,
 }
 
 #[must_use]

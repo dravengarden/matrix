@@ -188,8 +188,8 @@ start a browser there when the Machine's protocol or installed Plugin cannot
 select the variant, and never reuses a default-variant instance there.
 
 - Verified-by: manual:planned B1 — test:components/server-accounts/src/server/standalone_browsers/lifecycle.rs::open_outside_pinned_machines_requires_guarded_variant
-- Verified-by: manual:planned B1 — test:components/machine/src/machine_browser/verify.rs::policy_bind_accepts_only_the_launched_variant
-- Verified-by: manual:planned B1 — test:components/server-accounts/src/server/provider_accounts/browser/families.rs::guarded_policy_hosts_match_pinned_families
+- Verified-by: test:components/machine/src/machine_browser/verify.rs::policy_bind_accepts_only_the_launched_variant
+- Verified-by: test:components/server-accounts/src/server/provider_accounts/browser/families.rs::guarded_policy_hosts_match_pinned_families
 
 ### ADDED req-brx4p3: The default browser Machine is owner-configured
 

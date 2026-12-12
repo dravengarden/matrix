@@ -240,6 +240,12 @@ async function assembleTree(inputs: Inputs): Promise<Assembled> {
   await mkdir(dirname(policyDestination), { recursive: true });
   await writeFile(policyDestination, policy);
   await chmod(policyDestination, 0o644);
+  const guarded = await readFile(`${PLUGIN_DIR}/policy-guarded.json`, "utf8");
+  JSON.parse(guarded);
+  const guardedDestination = join(treeRoot, contract.runtime.policy_variants.guarded);
+  await mkdir(dirname(guardedDestination), { recursive: true });
+  await writeFile(guardedDestination, guarded);
+  await chmod(guardedDestination, 0o644);
   await writeFile(join(dirname(policyDestination), "nsswitch.conf"), NSSWITCH_CONF);
   return {
     displayServer,
@@ -265,6 +271,7 @@ async function verifyTree(inputs: Inputs): Promise<Verified> {
     contract.runtime.browser,
     contract.runtime.display_server,
     contract.runtime.policy.file,
+    contract.runtime.policy_variants.guarded,
     ...contract.runtime.helpers,
   ]) {
     const info = await lstat(join(treeRoot, required));

@@ -27,8 +27,8 @@ use crate::launch_ledger::{Admission, FLOOR_BYTES, LEDGER, Ledger};
 use crate::machine_plugins::{MachineBrowserRuntimePlan, MachinePluginStore};
 use crate::machine_protocol::MachineEvent;
 use crate::machine_protocol::machine_browser::{
-    BrowserNetwork, Capability, Command, Event, Geometry, InstanceRef, LEASE_EXPIRY_MS, Purpose,
-    Reason, State, StateEvent, Viewport,
+    BrowserNetwork, Capability, Command, Event, Geometry, InstanceRef, LEASE_EXPIRY_MS,
+    PolicyVariant, Purpose, Reason, State, StateEvent, Viewport,
 };
 use crate::provider_account::ProviderAccountId;
 
@@ -189,6 +189,7 @@ struct InstanceParts {
     geometry: Geometry,
     last_snapshot: Option<(u64, i64)>,
     capacity: Option<CapacityGuard>,
+    policy_variant: Option<PolicyVariant>,
     network: Option<BrowserNetwork>,
 }
 
@@ -211,6 +212,7 @@ pub struct Instance {
     plan: Arc<MachineBrowserRuntimePlan>,
     settings: Settings,
     report: ReadyReport,
+    policy_variant: Option<PolicyVariant>,
     /// The network policy the unit enforces (R3-15).
     network: Option<BrowserNetwork>,
     control: tokio::sync::Mutex<Control>,
@@ -281,6 +283,7 @@ impl Instance {
             settings: parts.settings,
             report: parts.report,
             network: parts.network,
+            policy_variant: parts.policy_variant,
             control: tokio::sync::Mutex::new(parts.control),
             navigation: tokio::sync::Mutex::new(()),
             live: parking_lot::Mutex::new(Live {
@@ -396,6 +399,7 @@ impl Instance {
             scale: self.scale,
             ready: self.report.clone(),
             network: self.network,
+            policy_variant: self.policy_variant,
         }
     }
 
@@ -403,7 +407,7 @@ impl Instance {
         let live = self.live.lock();
         let deadline_ms = self.stops_at_ms(&live);
         StateEvent {
-            policy_variant: None,
+            policy_variant: self.policy_variant,
             request_id,
             instance: self.reference(),
             state: match live.phase {
@@ -735,7 +739,9 @@ impl BrowserManager {
             }
         };
         Some(Capability {
-            guarded_policy: None,
+            guarded_policy: Some(
+                available && launch::policy_path(&plan, PolicyVariant::Guarded).is_ok(),
+            ),
             plugin_id: plan.plugin_id,
             plugin_version: plan.plugin_version,
             generation_digest: plan.generation_digest,
@@ -803,7 +809,7 @@ impl BrowserManager {
         let fenced = matches!(command, Command::Reset { .. } | Command::Revoke { .. });
         let outcome = match command {
             Command::Open {
-                policy_variant: _,
+                policy_variant,
                 account_id,
                 instance_id,
                 purpose,
@@ -816,7 +822,7 @@ impl BrowserManager {
                     instance_id,
                     purpose,
                     viewport,
-                    network,
+                    (network, policy_variant.unwrap_or(PolicyVariant::Default)),
                 )
                 .await,
             ),

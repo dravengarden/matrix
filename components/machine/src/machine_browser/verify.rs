@@ -1487,6 +1487,23 @@ mod tests {
     }
 
     #[test]
+    fn policy_bind_accepts_only_the_launched_variant() {
+        let directory = "/etc/opt/chrome/policies/managed";
+        for launched in ["policy.json", "policy-guarded.json"] {
+            let expected = ("259:13".to_owned(), format!("/artifact/{launched}"));
+            for bound in ["policy.json", "policy-guarded.json"] {
+                let mounts = parse_mountinfo(&format!(
+                    "40 1 259:13 /artifact/{bound} {directory}/policy.json ro,nosuid,nodev - ext4 /dev/root rw\n"
+                ));
+                assert_eq!(
+                    check_policy_bind(&mounts, directory, &expected).is_ok(),
+                    launched == bound
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_policy_bind_must_be_the_artifact_s_exact_file() {
         let mounts = parse_mountinfo(
             "40 1 259:13 /state/plugins/b/content/usr/share/cowboy-browser/policy.json /etc/opt/chrome/policies/managed/policy.json ro,nosuid,nodev - ext4 /dev/nvme0n1p2 rw\n",

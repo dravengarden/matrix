@@ -1,0 +1,59 @@
+{
+  "RemoteDebuggingAllowed": false,
+  "DeveloperToolsAvailability": 2,
+  "DownloadRestrictions": 3,
+  "AllowFileSelectionDialogs": false,
+  "URLBlocklist": [
+    "claude.ai",
+    "claude.com",
+    "anthropic.com"
+  ],
+  "URLAllowlist": [
+    "chrome://newtab",
+    "chrome://new-tab-page",
+    "chrome://new-tab-page-third-party"
+  ],
+  "ExtensionInstallBlocklist": [
+    "*"
+  ],
+  "BrowserSignin": 0,
+  "SyncDisabled": true,
+  "PasswordManagerEnabled": false,
+  "AutofillAddressEnabled": false,
+  "AutofillCreditCardEnabled": false,
+  "BackgroundModeEnabled": false,
+  "MetricsReportingEnabled": false,
+  "DefaultBrowserSettingEnabled": false,
+  "PromotionalTabsEnabled": false,
+  "QuicAllowed": false,
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "BuiltInDnsClientEnabled": false,
+  "DnsOverHttpsMode": "off",
+  "DefaultGeolocationSetting": 2,
+  "DefaultNotificationsSetting": 2,
+  "AudioCaptureAllowed": false,
+  "VideoCaptureAllowed": false,
+  "RestoreOnStartup": 5,
+  "NTPShortcuts": [
+    {
+      "name": "ChatGPT · Codex",
+      "url": "https://chatgpt.com/"
+    },
+    {
+      "name": "Grok",
+      "url": "https://grok.com/"
+    },
+    {
+      "name": "DeepSeek",
+      "url": "https://chat.deepseek.com/"
+    },
+    {
+      "name": "Antigravity",
+      "url": "https://antigravity.google/"
+    },
+    {
+      "name": "Google sign-in",
+      "url": "https://accounts.google.com/"
+    }
+  ]
+}

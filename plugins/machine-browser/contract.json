@@ -40,6 +40,10 @@
       "usr/bin/xauth",
       "usr/bin/matchbox-window-manager"
     ],
+    "policy_variants": {
+      "default": "usr/share/cowboy-browser/policy.json",
+      "guarded": "usr/share/cowboy-browser/policy-guarded.json"
+    },
     "policy": {
       "file": "usr/share/cowboy-browser/policy.json",
       "directory": "/etc/opt/chrome/policies/managed"

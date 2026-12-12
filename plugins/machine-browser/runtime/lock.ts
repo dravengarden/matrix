@@ -17,6 +17,7 @@ export interface Contract {
     browser_version: string;
     display_server: string;
     helpers: string[];
+    policy_variants: { default: string; guarded: string };
     policy: { file: string; directory: string };
   };
   launch: { protocol: string; readiness_timeout_ms: number };
@@ -46,6 +47,8 @@ const DOWNLOAD_CONCURRENCY = 6;
 export function checkContract(contract: Contract, lock: Lock) {
   if (
     contract.schema_version !== 1 ||
+    contract.runtime.policy_variants.default !== contract.runtime.policy.file ||
+    contract.runtime.policy_variants.guarded === contract.runtime.policy.file ||
     contract.id !== "machine-browser" ||
     contract.supported_platforms.length !== 1 ||
     contract.supported_platforms[0].os !== "linux" ||
@@ -67,6 +70,7 @@ export function checkContract(contract: Contract, lock: Lock) {
     contract.runtime.browser,
     contract.runtime.display_server,
     contract.runtime.policy.file,
+    contract.runtime.policy_variants.guarded,
     ...contract.runtime.helpers,
   ]) {
     if (
