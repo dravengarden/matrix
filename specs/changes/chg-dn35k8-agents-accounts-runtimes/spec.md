@@ -8,8 +8,8 @@ and the targets of automations, cron, delegation and reviews from a global
 view, including the Matrix MCP surface. Three independent proposals (Claude
 Opus, GPT Astra 6.3 High, Gemini 4 Neon) converged on the model below; the
 owner decided the open points on 2026-12-12. Design review round 1 (Astra
-`call-yswm6n49`, Neon `call-tj79nt9r`) and round 2 (Neon `call-kfya56cs`)
-are folded in.
+`call-yswm6n49`, Neon `call-tj79nt9r`), round 2 (Neon `call-kfya56cs`)
+and round 3 (Neon `call-c8qjepwv`) are folded in.
 
 ### What is wrong today (origin/main 7bbbdcb6a)
 
@@ -84,15 +84,21 @@ Identifiers, tables and files keep their names.
    key on the same Backend is `portable`. Because one Backend can mix
    custodies, the Machine no longer infers custody from the provider
    (`native_only`): Account custody travels on `StartSession`,
-   `NamedAccountAuthRequest` and worker bindings (defaulting from legacy
-   `native_only` for older peers), and every Machine custody boundary (native
-   session lookup, scoped auth apply, portable carry evidence, native
-   retention floor, donor admission, vault roll) decides by it. Scoped auth
-   apply additionally refuses a bundle whose method does not declare
-   `portable` custody, and refuses any portable apply while a native-profile
-   lineage exists for `(account, backend)`; a `machine_native` Account whose
-   native profile is missing fails instead of falling back to portable
-   resolution.
+   `NamedAccountAuthRequest`, worker bindings, `PortableUsageRequest` and the
+   signed `SealedProviderAuth` envelope (bound into its proof, so apply, wipe
+   and not-yet-installed persistence decide without `native_only`), defaulting
+   from legacy `native_only` for older peers. Every Machine custody boundary
+   decides by it: native session lookup, scoped auth apply, Service-key
+   pinning, portable carry evidence, native retention floor, donor admission,
+   vault roll, portable login and secret-input export (by the requested
+   method's declared custody), portable usage, and the CAS refresh scan (by
+   the sealed replica's custody and method). Scoped auth apply additionally
+   refuses a bundle whose method does not declare `portable` custody, and
+   refuses a portable apply while a native-profile lineage of a
+   `machine_native` method exists for `(account, backend)`; promotable legacy
+   native lineages (Antigravity Google sign-in) keep today's promotion and
+   refresh. A `machine_native` Account whose native profile is missing fails
+   instead of falling back to portable resolution.
 4. **Host placement stays host-owned and fails closed.** Concrete Machine ids
    live in the host's `RuntimeRestrictions`, now keyed by
    `(runtime, backend[, credential kind])`; legacy `claude-code=ovh` maps to
@@ -178,21 +184,32 @@ Identifiers, tables and files keep their names.
       move parked prompts to the new session or discard them; it is never
       offered for non-interactive kinds.
 17. **Automations and cron.** An approved automation revision stays the
-    unit of authority (`req-e1000m`): its existing fields
-    (`provider_account_id`, placement, preset, `canonical_config_json`,
-    `definition_digest`) carry the resolved binding, and an additive side
-    table records the Agent id and revision it came from. Route targets are
-    resolved to a concrete unattended-eligible Agent when a revision is
-    staged, never at run time. An Agent edit never changes an approved
-    revision: it stages a new revision for every automation bound to that
-    Agent, and the automation keeps running on its approved revision until
-    the owner approves the staged one with browser step-up. The Agent edit
-    dialog, when itself stepped up in the browser, offers to approve those
-    staged revisions in the same confirmation, so an intended account or model
-    change takes effect on the next Run without a second visit. Each Run
-    snapshots its binding before account capacity admission; retries and
-    recovery reuse that snapshot. Because approved bindings always live in
-    real revisions, a rollback reads them unchanged.
+    unit of authority (`req-e1000m`). The full resolved binding snapshot
+    (Agent id and revision, runtime, backend, account, model, effort, tools,
+    MCP bindings, skills) is stored in an additive revision side table, and
+    its canonical digest is folded into a versioned `definition_digest`, so
+    browser approval challenges bind every execution parameter;
+    `canonical_config_json` (`AutomationSpecV1`) is not extended. The legacy
+    fields (`provider_account_id`, placement, preset) keep carrying what
+    legacy readers understand. The reader-floor release reads and enforces the
+    side table and fails closed on a revision whose snapshot it cannot
+    enforce, so a rollback never silently drops a constraint. Route targets
+    are resolved to a concrete unattended-eligible Agent when a revision is
+    staged, never at run time.
+    An Agent edit never changes an approved revision. For each automation
+    with an active revision bound to that Agent it stages a binding-only
+    revision cloned from the active revision; a newer Agent edit supersedes
+    only an earlier binding-only revision (no pending-quota growth), and an
+    independent pending revision is never overwritten: the conflict is shown
+    in that automation's approval view. The automation keeps running on its
+    approved revision until the owner approves. The Agent edit dialog, when
+    stepped up in the browser, offers to approve those binding-only revisions
+    in the same confirmation, re-running full approval validation (unattended
+    eligibility, gates, Machine fingerprints, colocation); it excludes
+    never-approved and conflicted automations and preserves paused state and
+    the circuit-breaker latch (`req-e1000n`). Each Run snapshots its binding
+    before account capacity admission; retries and recovery reuse that
+    snapshot.
 18. **Managed calls, delegation and orchestrated children.** They are never
     switched. `inherit` means the parent's active session binding, not its
     Agent's current revision. A continued call keeps the child's snapshot
@@ -263,9 +280,14 @@ Identifiers, tables and files keep their names.
     setting Routes or gates; widening Account writes (create, enable, browser
     enable, default, browser shares, `accounts.control` admit/unblock/clear,
     `accounts.login_start`, `accounts.promote_native_login`,
-    `accounts.transition_plan`); and destructive Account writes
-    (`accounts.revoke`, `accounts.control` logout), which need a person caller
-    or a browser confirmation, not just `expected_revision`. Narrowing writes
+    `accounts.transition_plan`, and `configuration.service_set` writes to
+    widening `accounts.*` Service keys such as `antigravity_admitted`,
+    `antigravity_orchestrator_grants`, `machine_browser` and
+    `native_claude_*`); and destructive Account writes (`accounts.revoke`,
+    `accounts.control` logout, `accounts.browser_reset`), which need a person
+    caller or a browser confirmation, not just `expected_revision`. The
+    refusal is enforced in both the MCP adapter and the underlying HTTP
+    handlers. Narrowing writes
     (disable, block) stay agent-callable. The refusal ships in the reader-floor
     release, not at the switch.
 29. Per-call overrides from MCP only narrow: equal or lower effort, subset of
@@ -298,7 +320,11 @@ Identifiers, tables and files keep their names.
    the new stored records. Persisted formats with
    `#[serde(deny_unknown_fields)]` (`provider_accounts` `Account`/`Registry`,
    `StoredProviderAuthentication`, `AutomationSpecV1`, managed-call records,
-   Skill Config, Tools policy) only gain additive tables or columns; new tables
+   Skill Config, Tools policy) only gain additive tables or columns; the
+   reader floor also reads Account custody on `StartSession`,
+   `NamedAccountAuthRequest`, `SealedProviderAuth`, `PortableUsageRequest` and
+   persisted worker bindings (or a rollback-safe sidecar) and enforces the
+   automation binding side table (17); new tables
    are registered in `store/copy.rs` for PG/SQLite parity; `provider-sdk`
    contract versions advance per `req-6m3v9e`.
 2. **Additive data.** Add Account columns, Agent (with revisions), Route,
