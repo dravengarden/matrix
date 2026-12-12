@@ -2,8 +2,9 @@
  * the Machine (hidden when only one can run it) and the network notice. The
  * name is the dialog's shared title field. Creating lands the browser in the
  * dialog's folder and opens it as a Desktop workspace item. */
-import { MenuItem, Stack, TextField, Typography } from "@mui/material";
+import { MenuItem, Stack, Typography } from "@mui/material";
 import { useState } from "react";
+import { CockpitTextField } from "../desktop/modalCockpitViews";
 import { uiSize } from "../ui";
 import { type StandaloneBrowser, createBrowser, normalizeStartUrl } from "./api";
 import { openBrowserWorkspace } from "./route";
@@ -107,7 +108,8 @@ export function CreateBrowserFields({
 }): React.JSX.Element {
   return (
     <Stack spacing={desktop ? uiSize(8) : 1.5} data-create-browser-fields>
-      <TextField
+      <CockpitTextField
+        cockpit={desktop}
         size={desktop ? "small" : "medium"}
         label="Start page (optional)"
         placeholder="https://example.com"
@@ -123,7 +125,8 @@ export function CreateBrowserFields({
         autoComplete="off"
       />
       {state.machines.length > 1 ? (
-        <TextField
+        <CockpitTextField
+          cockpit={desktop}
           select
           size={desktop ? "small" : "medium"}
           label="Machine"
@@ -136,7 +139,7 @@ export function CreateBrowserFields({
               {machine}
             </MenuItem>
           ))}
-        </TextField>
+        </CockpitTextField>
       ) : null}
       <Typography variant="caption" color="text.secondary" data-create-browser-notice>
         {state.blocked ?? `Runs on ${state.machine}; pages can reach that Machine's network.`}

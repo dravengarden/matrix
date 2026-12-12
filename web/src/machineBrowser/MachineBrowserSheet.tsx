@@ -12,7 +12,6 @@ import { useMachineBrowserMachines } from "./useMachineBrowserMachines";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import {
   type BrowserViewport,
-  PREFERRED_SCALE,
   browserReasonText,
   browserStateLabel,
   browserViewport,
@@ -23,8 +22,6 @@ import {
   attachedStopTime,
   capWarningDelay,
   capWarningText,
-  chromeState,
-  controlsFor,
   retryOffered,
 } from "./browserChrome";
 import type { ConfirmKind } from "./confirmation";
@@ -34,6 +31,7 @@ import { DesktopBrowserModal } from "./DesktopBrowserModal";
 import { BrowserFrame, type BrowserFrameProps } from "./MachineBrowserFrame";
 import { BrowserMenu, type BrowserMenuItem, MobileBrowserToolbar } from "./MachineBrowserToolbar";
 import { devicePortrait, useTouchInput } from "./inputProfile";
+import { clipboardMenuItems, useBrowserChrome } from "./useBrowserChrome";
 import { useDevicePaste } from "./MachineBrowserPaste";
 import { useRemoteClipboard } from "./MachineBrowserClipboard";
 import {
@@ -314,18 +312,7 @@ export function browserMenuItems({
       disabled: !chrome.reset,
       onSelect: () => ask("reset"),
     },
-    {
-      key: "paste",
-      label: "Paste from this device…",
-      group: true,
-      disabled: !chrome.paste,
-      onSelect: onPaste,
-    },
-    {
-      key: "copy",
-      label: held === 0 ? "Remote clipboard…" : `Remote clipboard (${String(held)})…`,
-      onSelect: onClipboard,
-    },
+    ...clipboardMenuItems(held, chrome.paste, onPaste, onClipboard),
     {
       key: "refresh",
       label: "Refresh state",
@@ -336,22 +323,6 @@ export function browserMenuItems({
     { key: "close", label: "Close", onSelect: onClose },
   ];
   return items.filter((item): item is BrowserMenuItem => item !== false);
-}
-
-/** The per-account chrome state: viewer controls bound to this account's
- * shown browser and the keyboard. New incarnations always run at
- * `PREFERRED_SCALE`; only an older one at another scale offers a restart. */
-function useBrowserChrome(account: string, model: BrowserModel) {
-  const [published, setPublished] = useState<ViewerControls | undefined>(undefined);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const controls = controlsFor(published, account, model);
-  return {
-    controls,
-    chrome: chromeState(model, controls !== undefined, PREFERRED_SCALE),
-    keyboardOpen: controls !== undefined && keyboardOpen,
-    setPublished,
-    setKeyboardOpen,
-  };
 }
 
 /** The panel of a card's browser, re-bound whenever the card's browser

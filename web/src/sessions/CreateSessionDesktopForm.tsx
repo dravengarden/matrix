@@ -23,6 +23,7 @@ export function CreateSessionDesktopForm({
   title,
   paperRef,
   wide,
+  threeTabs,
   onClose,
   onCreate,
   canCreate,
@@ -35,6 +36,7 @@ export function CreateSessionDesktopForm({
   title: string;
   paperRef: Ref<HTMLDivElement>;
   wide: boolean;
+  threeTabs?: boolean;
   onClose: () => void;
   onCreate: () => void;
   canCreate: boolean;
@@ -50,7 +52,7 @@ export function CreateSessionDesktopForm({
       title={title}
       onClose={onClose}
       paperRef={paperRef}
-      width={wide ? 860 : 444}
+      width={wide ? 860 : threeTabs ? 560 : 444}
       actionHints={[
         {
           keys: shortcut,

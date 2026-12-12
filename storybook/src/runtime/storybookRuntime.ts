@@ -345,6 +345,15 @@ async function handleStorybookApi(
   const method = (init?.method ?? "GET").toUpperCase();
   const pathname = url.pathname;
 
+  if (pathname === "/api/browsers" && method === "GET") {
+    return jsonResponse({
+      gate: "enabled",
+      limit: 4,
+      capable_machines: [{ machine_id: "ovh" }, { machine_id: "hawk" }],
+      browsers: [],
+    });
+  }
+
   // 1. Plugin catalog & host projections
   if (pathname === "/api/plugins" && method === "GET") {
     return jsonResponse({
