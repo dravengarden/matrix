@@ -25,15 +25,17 @@ API).
 
 ## Decisions
 
-Design review round 1: Neon High `call-hnkrg068` (2 critical, 3 high), folded
-in below.
+Design review round 1: Neon High `call-hnkrg068` (2 critical, 3 high) and
+round 2 `call-am4xkte6` (1 critical, 2 high), folded in below.
 
 ### Matrix control plane
 
 1. **Pinned vendor Provider, named accounts only.** `matrix-pi-anthropic`
-   joins `PINNED_VENDOR_PROVIDERS` and `NAMED_ONLY_PROVIDERS` (no default
-   account, so the default-account commit and default delivery branches never
-   apply). For every Provider in `PINNED_VENDOR_PROVIDERS`, session runtime
+   joins `PINNED_VENDOR_PROVIDERS` and a new list
+   `NO_DEFAULT_ACCOUNT_PROVIDERS` that only refuses the default account (its
+   creation, `api_provider_auth_commit` for the default account, and the
+   default delivery branch). It does **not** join `NAMED_ONLY_PROVIDERS`,
+   which also means Antigravity Service admission and account controls. For every Provider in `PINNED_VENDOR_PROVIDERS`, session runtime
    placement, managed-call and delegation placement and readiness, login,
    credential delivery, the delivery reconciler and its distribution report,
    usage and resets use `allows_vendor_request`: a missing
@@ -47,9 +49,10 @@ in below.
    `delivery_allowed` is generalized from its Antigravity special case to every
    pinned vendor Provider and evaluated on every branch of
    `sealed_auth_envelope_for_machine`, and the reconciler reports off-pin
-   Machines as `not_pinned`, never as pending. When a restriction is removed or
-   narrowed, the Controller sends `Wipe` to every Machine it had delivered to
-   that is no longer pinned.
+   Machines as `not_pinned`, never as pending. The Controller sends no
+   per-Machine Wipe when a restriction narrows (the vault has no per-Machine
+   Wipe and Machines reject a same-generation Wipe after Apply); removal from
+   a Machine that is no longer pinned is the Machine's own job (Decision 3).
 3. **Machine key custody (defense in depth, Machine release).** A compiled
    wire constant `MACHINE_PINNED_CUSTODY_PROVIDERS = ["matrix-pi-anthropic"]`
    (Antigravity and Claude Code are not in it, so their custody is unchanged)
@@ -57,8 +60,11 @@ in below.
    default empty, restart class) decide whether a Machine may hold that
    Provider's portable credentials. A Machine refuses `apply_scoped_auth` for
    such a Provider (installed or not installed, before writing any pending
-   roll, replica or current pointer) unless its Device setting lists it, and on
-   start wipes any replica of such a Provider it is not allowed to hold. OVH
+   roll, replica or current pointer) unless its Device setting lists it; a
+   `Wipe` action is always accepted. On start, and whenever the Device setting
+   changes, it wipes any replica of such a Provider it is not allowed to hold,
+   so narrowing custody is: remove the Provider from that Machine's Device
+   setting. OVH
    sets `auth.pinned_custody_allowed = ["matrix-pi-anthropic"]`; Hawk and
    Falcon leave it empty.
 4. **Placement.** Host configuration adds
@@ -99,11 +105,16 @@ in below.
      `Authorization: Bearer`, any `sk-ant-oat` value, a `claude-cli` user
      agent, an `x-app: cli` header, `claude-code-*` or `oauth-*` beta flags, and
      a system prompt beginning "You are Claude Code";
-   - refuses if the `system` field or tool definitions contain a runtime-host
-     marker (the runtime hostname, the runtime home directory and Machine state
-     directory paths, and the runtime's IP addresses, read at start); message
-     content from the execution Machine (user text, tool results, project
-     files) is not scanned, so target repository documents never block;
+   - refuses if the tool definitions, or the `system` field with its
+     execution-Machine blocks removed, contain a runtime-host marker (the
+     runtime hostname, the runtime home directory and Machine state directory
+     paths, and the runtime's IP addresses, read at start). The removed blocks
+     are the ones Matrix Pi fills only from the execution Machine
+     (`<project_instructions>` and `<skills>`, i.e. its AGENTS.md, CLAUDE.md,
+     SKILL.md and `.pi` prompt files); the forwarder identifies them by the
+     exact strings the adapter loaded from the target, not by tag text alone.
+     Message content (user text, tool results, project files) is not scanned,
+     so target repository documents never block;
    - forwards only to `api.anthropic.com`, never another host.
    A refusal ends the turn with `runtime_identity_leak` or
    `anthropic_request_refused` and nothing is sent. Pi hooks are not relied on
@@ -157,7 +168,7 @@ wiping disallowed replicas on start; subscription OAuth tokens are refused for
 `anthropic-api-key-v1`.
 
 - Verified-by: manual:planned — test:components/server-accounts/src/server/helpers.rs::pinned_provider_envelope_only_for_pinned_machines
-- Verified-by: manual:planned — test:components/machine/src/machine_plugins.rs::pinned_custody_apply_refused_before_write_and_wiped_on_start
+- Verified-by: manual:planned — test:components/machine/src/machine_plugins.rs::pinned_custody_apply_refused_before_write_wipe_accepted_and_wiped_on_start
 - Verified-by: manual:planned — test:components/server-accounts/src/server/provider_accounts/portable.rs::anthropic_api_key_form_required_and_oauth_refused
 
 ### ADDED req-pa7k03: Pinned split-only Providers never run colocated
