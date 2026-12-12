@@ -183,7 +183,12 @@ Source: `components/server-accounts/src/server/provider_accounts/browser/network
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/shares_tests.rs::resolution_blocks_a_share_that_would_mix_one_family`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/shares_tests.rs::a_member_opens_the_share_only_with_its_own_browser_enabled`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/shares_tests.rs::only_deleting_a_share_revokes_its_browser`
-- Verified-by: manual:Planned regression coverage for per-unit admission, membership changes, stale evidence and snapshot replacement in the verification matrix below.
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/navigate_tests/network_tests.rs::own_opens_follow_provider_and_shares_stay_restricted_after_antigravity_leaves`
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts/browser/navigate_tests/network_tests.rs::restricted_use_needs_current_capability_and_exact_incarnation_evidence`
+- Verified-by: `test:components/machine/src/machine_browser/manager/tests/network.rs::per_unit_support_requires_enforcement_without_disabling_regular_browsing`
+- Verified-by: `test:components/machine/src/machine_browser/manager/tests/network.rs::per_unit_announcement_precedes_state_and_legacy_peers_can_only_clean_up`
+- Verified-by: `test:components/machine/src/machine_browser/manager/tests/network.rs::policy_replacement_publishes_only_flushed_snapshots_in_both_directions`
+- Verified-by: `test:src/config/tests.rs::browser_policy_switches_only_on_restart`
 
 ### req-tz2gen: Named-account release acceptance is scope- and native-contract-specific
 

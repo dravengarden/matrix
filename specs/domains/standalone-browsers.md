@@ -65,7 +65,7 @@ device. Use a separate standalone browser for each Claude account.
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::creation_needs_the_gate_and_a_machine_with_a_browser_slot
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::start_pages_satisfy_both_the_machine_and_the_launcher
 - Verified-by: manual:2026-12-12 OVH acceptance (owner-approved): created, opened with the start page once, hibernated, reopened from snapshot, reclaimed by a second standalone browser at max_instances 1, cleared and deleted with the derived revoke receipt; the designated test account was disabled, so the account-browser coexistence checks were not run. S4 OVH acceptance opens a standalone browser beside a test account browser and checks the ready confinement evidence, separate profile directories, the start URL on first open only, persistence across hibernate and reopen, and, at OVH's unchanged max_instances of 1, the sequential checks plus the capacity refusal and reclaim tests
-- Verified-by: manual:Planned standalone reopen test under per-unit and force-all Device settings.
+- Verified-by: test:components/machine/src/machine_browser/manager/tests.rs::an_ipv4_only_device_runs_every_unit_ipv4_only_and_reports_it
 
 ### req-sbr4a4: Deleting a standalone browser is fenced until the Machine confirms
 
