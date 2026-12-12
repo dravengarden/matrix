@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "evidence": "2026-12-12",
-  "note": "Review and design review tiers (docs/review-routing.md). `auto` rows choose the automatic preset in order; when a tier defines `quota_ample` and the target account has fresh quota headroom relative to reset time, `quota_ample.auto` takes priority. `allow` rows bound the explicit presets a routine review may name. Codex routes new work only to gpt-6.3-astra: medium by default, high only for declared high risk, low for cheap analysis/economy; Astra efforts above high (xhigh, max, ultra, persistent) need explicit human request or approval, and no gpt-6.2 model is used for new work. A high-risk Claude review uses Opus Max; Fable presets are strictly restricted to explicit human user requests. Rows match runnable presets by family, optional exact model and optional efforts. Costs: top-level fields are paired-pilot medians on identical inputs (null when not measured); `field` holds ledger medians on mixed inputs; `public` cites vendor list pricing until field data exists.",
+  "note": "Review and design review tiers (docs/review-routing.md). `auto` rows choose the automatic preset in order; when a tier defines `quota_ample` and the target account has fresh quota headroom relative to reset time, `quota_ample.auto` takes priority. `allow` rows bound the explicit presets a routine review may name. Codex routes new work only to gpt-6.3-astra: medium by default, high only for declared high risk, low for cheap analysis/economy; Astra efforts above high (xhigh, max, ultra, persistent) need explicit human request or approval, and no gpt-6.2 model is used for new work. A high-risk Claude review uses Opus High and a high-risk Antigravity review Gemini Neon High; Opus Max and Neon xhigh are automatic only for the critical class; Fable presets are strictly restricted to explicit human user requests. Rows match runnable presets by family, optional exact model and optional efforts. Costs: top-level fields are paired-pilot medians on identical inputs (null when not measured); `field` holds ledger medians on mixed inputs; `public` cites vendor list pricing until field data exists.",
   "providers": {
     "codex": {
       "elevated": {
@@ -151,12 +151,6 @@
           {
             "family": "opus",
             "efforts": [
-              "max"
-            ]
-          },
-          {
-            "family": "opus",
-            "efforts": [
               "high"
             ]
           }
@@ -238,13 +232,6 @@
       },
       "high": {
         "auto": [
-          {
-            "family": "gemini-neon",
-            "model": "gemini-4-neon",
-            "efforts": [
-              "xhigh"
-            ]
-          },
           {
             "family": "gemini-neon",
             "model": "gemini-4-neon",

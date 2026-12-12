@@ -994,8 +994,8 @@ mod tests {
             review_preset(&high, &all, Some("sonnet-high")),
             Err("review_model_not_allowed")
         );
-        // When opus-max is present, high risk routes automatically to opus-max
-        // while routine stays on opus-high and refuses opus-max.
+        // With opus-max present, routine stays on opus-high and refuses
+        // opus-max.
         let claude_with_max = json!([
             {"id":"fable-max","values":{"model":"claude-fable-5-2[1m]","effort":"max"}},
             {"id":"opus-max","values":{"model":"opus","effort":"max"}},
@@ -1009,10 +1009,16 @@ mod tests {
             review_preset(&routine_with_max, &all_with_max, Some("opus-max")),
             Err("preset_outside_tier")
         );
+        // High risk routes automatically to opus-high; opus-max stays
+        // nameable explicitly but is automatic only for the critical class.
         let high_with_max = candidates(&claude_with_max, "claude-code", &preference, true);
-        assert_eq!(ids(high_with_max.clone())[0], "opus-max");
+        assert_eq!(ids(high_with_max.clone())[0], "opus-high");
         assert_eq!(
             review_preset(&high_with_max, &all_with_max, None).unwrap(),
+            "opus-high"
+        );
+        assert_eq!(
+            review_preset(&high_with_max, &all_with_max, Some("opus-max")).unwrap(),
             "opus-max"
         );
         assert_eq!(review_preset(&[], &[], None), Err("preset_unavailable"));
@@ -1510,8 +1516,8 @@ mod tests {
         assert_eq!(
             high_ids,
             [
-                "gemini-neon-xhigh",
                 "gemini-neon-high",
+                "gemini-neon-xhigh",
                 "gemini-hydrogen-xhigh",
                 "gemini-hydrogen-high",
                 "claude-opus-high",

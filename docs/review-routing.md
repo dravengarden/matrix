@@ -17,6 +17,12 @@ Codex runs only GPT-6.3-Astra for new work; the sections below keep the
 | economy, analysis, context ask | `astra-6-3-low` | |
 | delegation routine / elevated / critical | medium / medium / high | |
 
+Claude and Antigravity follow the same rule (2026-12-12, owner request): a
+declared `risk: "high"` review routes to `opus-high` and `gemini-neon-high`;
+`opus-max` and `gemini-neon-xhigh` are automatic only for the `critical`
+class (category and reason required). Agents should omit `preset` instead of
+naming a max or xhigh preset.
+
 - **High is only for declared high risk.** Live review admission reaches the
   high tier only through `risk: "high"` with a concrete reason. In the route
   resolver, a Codex class raised to critical only by repository risk-profile
