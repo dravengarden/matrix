@@ -76,10 +76,12 @@ impl Broker {
         self.stop_account_sessions(provider, account).await?;
         self.account_workers_quiesced(provider, account).await?;
         let store = Arc::clone(&self.args.provider_store);
-        let resident = affected.clone();
+
         let id = account.clone();
-        tokio::task::spawn_blocking(move || store.retire_custody_sessions(provider, &id, resident))
-            .await??;
+        let affected = tokio::task::spawn_blocking(move || {
+            store.retire_custody_sessions(provider, &id, affected)
+        })
+        .await??;
         for key in affected {
             let sid = key.session_id();
             let gate = self.session_lifecycle_gate(sid);
@@ -89,7 +91,24 @@ impl Broker {
             {
                 continue;
             }
+            let declaration = self.sessions.lock().get(sid).cloned();
+            if declaration.as_ref().is_some_and(|launch| {
+                launch.agent_key() != key
+                    || launch.provider != provider
+                    || launch.provider_account_id != *account
+            }) {
+                continue;
+            }
             self.awaiting_reconnect.lock().remove(sid);
+            if declaration.is_none() {
+                self.send_controller(Frame::ProviderCustodyRemoved {
+                    session_id: sid.into(),
+                    agent_no: key.agent_no(),
+                    provider: provider.into(),
+                    account: account.clone(),
+                });
+                continue;
+            }
             self.terminal_exits.lock().insert(
                 sid.to_owned(),
                 crate::provider_account::PROVIDER_CUSTODY_REMOVED.into(),
@@ -97,6 +116,56 @@ impl Broker {
             self.publish_session_state(sid, WorkerState::Exited);
         }
         Ok(())
+    }
+
+    pub(super) fn replay_custody_notices(
+        &self,
+        tx: &mpsc::UnboundedSender<Frame>,
+        outer: Option<u16>,
+    ) {
+        if !Self::supports_custody_notices(outer) {
+            return;
+        }
+        let store = &self.args.provider_store;
+        let notices = match store.custody_notices() {
+            Ok(notices) => notices,
+            Err(error) => {
+                tracing::warn!(%error, "reading retired custody notices");
+                return;
+            }
+        };
+        for notice in notices {
+            if let Frame::ProviderCustodyRemoved {
+                session_id,
+                agent_no,
+                provider,
+                account,
+            } = &notice
+                && !self
+                    .permanently_deleted_sessions
+                    .lock()
+                    .contains(session_id)
+                && store
+                    .current_agent_key(session_id)
+                    .is_ok_and(|key| key.agent_no() == *agent_no)
+                && self
+                    .current_agent_account_matches(session_id, provider, account)
+                    .unwrap_or(false)
+                && self.sessions.lock().get(session_id).is_none_or(|s| {
+                    s.provider == *provider
+                        && s.provider_account_id == *account
+                        && s.agent_key().agent_no() == *agent_no
+                })
+            {
+                let _ = tx.send(notice);
+            }
+        }
+    }
+
+    pub(super) fn supports_custody_notices(outer: Option<u16>) -> bool {
+        outer.is_some_and(|protocol| {
+            protocol >= crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION
+        })
     }
 
     pub(super) fn send_prompt_refusal(
@@ -1404,6 +1473,97 @@ mod account_fence_tests {
             }));
             let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
             (broker, account)
+        }
+
+        fn hibernated_custody_worker(root: &Path) -> (Arc<Broker>, ProviderAccountId) {
+            let (broker, account) = broker_fixture(root, SpawnMode::Direct);
+            let store = &broker.args.provider_store;
+            store
+                .use_device_config(crate::config::Handle::new(
+                    crate::config::check_text(
+                        crate::config::Scope::Device,
+                        r#"schema = 1
+[auth]
+pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
+                        None,
+                    )
+                    .config
+                    .unwrap(),
+                ))
+                .unwrap();
+            let launch: StartSession = serde_json::from_value(serde_json::json!({
+                "session_id":"sess-hibernated", "provider":"matrix-pi-anthropic", "provider_account_id":account,
+                "provider_version":"fixture","provider_generation_digest":format!("sha256:{}", "1".repeat(64)),
+                "provider_auth_generation":1, "cwd":"/tmp","generation":"gen-1"
+            })).unwrap();
+            let id = store.begin_bound_account_worker(&launch).unwrap();
+            store
+                .record_account_worker_exit(&launch.agent_key(), &account, id)
+                .unwrap();
+            assert!(broker.sessions.lock().is_empty());
+            (broker, account)
+        }
+
+        fn assert_custody_notice(frame: Frame, expected: &ProviderAccountId) {
+            assert!(
+                matches!(frame, Frame::ProviderCustodyRemoved { session_id, agent_no:1, provider, account }
+                if session_id == "sess-hibernated" && provider == "matrix-pi-anthropic" && account == *expected)
+            );
+        }
+
+        #[tokio::test]
+        async fn custody_removal_notifies_hibernated_journal_only_session() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (broker, account) = hibernated_custody_worker(tmp.path());
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            broker.install_controller(tx);
+            broker
+                .end_custody_sessions("matrix-pi-anthropic", &account)
+                .await
+                .unwrap();
+            assert_custody_notice(rx.try_recv().unwrap(), &account);
+            assert!(broker.sessions.lock().is_empty());
+        }
+
+        #[tokio::test]
+        async fn custody_removal_replays_after_broker_restart_and_reconnect() {
+            let tmp = tempfile::tempdir().unwrap();
+            let (broker, account) = hibernated_custody_worker(tmp.path());
+            drop(broker);
+            let (broker, _) = broker_fixture(tmp.path(), SpawnMode::Direct);
+            broker
+                .end_custody_sessions("matrix-pi-anthropic", &account)
+                .await
+                .unwrap();
+            drop(broker);
+            let (broker, other) = broker_fixture(tmp.path(), SpawnMode::Direct);
+            let root = |id| {
+                broker
+                    .args
+                    .provider_store
+                    .for_account(id)
+                    .unwrap()
+                    .auth_watch_root()
+                    .parent()
+                    .unwrap()
+                    .to_owned()
+            };
+            let file = std::fs::read_dir(root(&account))
+                .unwrap()
+                .flatten()
+                .find(|e| e.file_name().to_string_lossy().starts_with("ended-"))
+                .unwrap();
+            std::fs::copy(file.path(), root(&other).join(file.file_name())).unwrap();
+            let floor = crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION;
+            for protocol in [floor - 1, floor, floor] {
+                let (tx, mut rx) = mpsc::unbounded_channel();
+                broker.attach_controller_with_outer(PROTOCOL_VERSION, Some(protocol), &tx, None);
+                assert!(matches!(rx.try_recv(), Ok(Frame::Welcome { .. })));
+                if protocol >= floor {
+                    assert_custody_notice(rx.try_recv().unwrap(), &account);
+                }
+                assert!(rx.try_recv().is_err());
+            }
         }
 
         #[tokio::test]

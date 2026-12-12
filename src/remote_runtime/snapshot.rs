@@ -64,6 +64,16 @@ pub(super) fn admits_event(
         && admit_epoch(shared, session_id, epoch, native)
 }
 
+pub(super) fn project_status(shared: &Shared, sid: &str, status: Status, detail: Option<String>) {
+    if status == Status::Exited
+        && detail.as_deref() == Some(crate::provider_account::PROVIDER_CUSTODY_REMOVED)
+        && !super::custody::notify_retired_session(shared, sid)
+    {
+        return;
+    }
+    shared.hub.project_runtime_status(sid, status, detail);
+}
+
 fn snapshot_exit_detail(worker: &WorkerSnapshot) -> Option<String> {
     match (worker.state, worker.exit_detail.as_deref()) {
         (WorkerState::Crashed, _)
@@ -79,36 +89,6 @@ fn snapshot_exit_detail(worker: &WorkerSnapshot) -> Option<String> {
     }
 }
 
-// Ordinary exits are hidden in the transcript. Also send the owner an
-// actionable session error on the destructive transition, once per exit.
-fn notify_custody_exit(shared: &Shared, worker: &WorkerSnapshot) {
-    use crate::provider_account::PROVIDER_CUSTODY_REMOVED;
-    if worker.state != WorkerState::Exited
-        || worker.exit_detail.as_deref() != Some(PROVIDER_CUSTODY_REMOVED)
-    {
-        return;
-    }
-    let sid = &worker.session_id;
-    if shared.hub.status(sid) == Some(Status::Exited)
-        && shared
-            .hub
-            .history_page(sid, u64::MAX)
-            .is_some_and(|(events, _, _)| {
-                events.iter().rev().find_map(|event| match &event.event {
-                    crate::core::Event::Lifecycle { status, detail } => {
-                        Some((*status, detail.as_deref()))
-                    }
-                    _ => None,
-                }) == Some((Status::Exited, Some(PROVIDER_CUSTODY_REMOVED)))
-            })
-    {
-        return;
-    }
-    shared.hub.broadcast_error(Some(sid.clone()), format!(
-        "{PROVIDER_CUSTODY_REMOVED}: This Machine removed the Provider’s credentials and session home. Start a new session after custody is restored."
-    ));
-}
-
 #[allow(clippy::too_many_lines)]
 pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     if !admits_worker(shared, worker) {
@@ -121,7 +101,6 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     if !shared.hub.accept_runtime_snapshot(worker) {
         return false;
     }
-    notify_custody_exit(shared, worker);
     shared.optimistic_revivals.lock().remove(&worker.session_id);
     let draining_delivery = worker.draining_current_turn_supported();
     shared.hub.set_current_turn_support(
@@ -226,9 +205,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
                 None,
             );
         }
-        shared
-            .hub
-            .project_runtime_status(&worker.session_id, status, detail);
+        project_status(shared, &worker.session_id, status, detail);
     }
     shared
         .hub

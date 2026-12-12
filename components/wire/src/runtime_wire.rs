@@ -1144,6 +1144,14 @@ pub enum RuntimeEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Frame {
+    /// Broker-only terminal evidence for a retired account home. Never a
+    /// relaunch declaration. Requires outer Machine custody support.
+    ProviderCustodyRemoved {
+        session_id: String,
+        agent_no: u32,
+        provider: String,
+        account: crate::provider_account::ProviderAccountId,
+    },
     ExecutionRequest {
         request: Box<crate::execution_protocol::RuntimeRequest>,
     },

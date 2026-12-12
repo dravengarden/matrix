@@ -73,7 +73,7 @@ impl MachinePluginStore {
         provider: &str,
         account: &ProviderAccountId,
         mut sessions: std::collections::HashSet<SessionAgentKey>,
-    ) -> Result<()> {
+    ) -> Result<std::collections::HashSet<SessionAgentKey>> {
         ensure!(
             MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider) && !account.is_default(),
             "invalid custody scope"
@@ -89,13 +89,98 @@ impl MachinePluginStore {
                 sessions.insert(exit.key());
             }
         }
-        for key in sessions {
-            let path = self.ended_session_path(provider, account, &key);
-            if !path.try_exists()? {
-                atomic_write(&path, PROVIDER_CUSTODY_REMOVED.as_bytes(), 0o600)?;
+        for key in &sessions {
+            let path = self.ended_session_path(provider, account, key);
+            let notice = crate::runtime_wire::Frame::ProviderCustodyRemoved {
+                session_id: key.session_id().into(),
+                agent_no: key.agent_no(),
+                provider: provider.into(),
+                account: account.clone(),
+            };
+            atomic_write(&path, &serde_json::to_vec(&notice)?, 0o600)?;
+        }
+        sync_directories(&[&self.auth_base.join("accounts").join(account.as_str())])?;
+        Ok(sessions)
+    }
+
+    /// Replay only secret-free markers that match their account directory
+    /// and hashed agent identity. No launch or credential tree is needed.
+    pub(crate) fn custody_notices(&self) -> Result<Vec<crate::runtime_wire::Frame>> {
+        use crate::runtime_wire::Frame;
+        let mut notices = Vec::new();
+        for scope in self.existing_auth_scopes()? {
+            if scope.account_id.is_default() {
+                continue;
+            }
+            for entry in fs::read_dir(&scope.auth_root)? {
+                let entry = entry?;
+                if !entry.file_name().to_string_lossy().starts_with("ended-")
+                    || !entry.file_type()?.is_file()
+                {
+                    continue;
+                }
+                let Ok(notice @ Frame::ProviderCustodyRemoved { .. }) =
+                    serde_json::from_slice(&fs::read(entry.path())?)
+                else {
+                    continue;
+                };
+                if let Frame::ProviderCustodyRemoved {
+                    session_id,
+                    agent_no,
+                    provider,
+                    account,
+                } = &notice
+                    && *agent_no > 0
+                    && account == &scope.account_id
+                    && MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider.as_str())
+                    && crate::managed_calls::valid_id(session_id)
+                    && entry.path()
+                        == self.ended_session_path(
+                            provider,
+                            account,
+                            &SessionAgentKey::new(session_id, *agent_no),
+                        )
+                {
+                    notices.push(notice);
+                }
             }
         }
-        sync_directories(&[&self.auth_base.join("accounts").join(account.as_str())])
+        Ok(notices)
+    }
+
+    // Validate both trees before either can receive plaintext. Reconciliation
+    // may also rewrite older generations, including a canonical runtime home.
+    pub(super) fn prepare_custody_projections(&self, provider: &str) -> Result<()> {
+        use crate::provider_account::prepare_private_directory;
+        if !MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider) {
+            return Ok(());
+        }
+        ensure!(!self.account_id.is_default(), "named_account_required");
+        let root = self.prepare_provider_root(provider)?;
+        for tree in ["runtime", "materialized"] {
+            let directory = root.join(tree);
+            prepare_private_directory(&directory)?;
+            let generations = directory.join("generations");
+            prepare_private_directory(&generations)?;
+            for entry in fs::read_dir(generations)? {
+                let entry = entry?;
+                if entry.file_name().to_string_lossy().parse::<u64>().is_err() {
+                    continue;
+                }
+                ensure!(entry.file_type()?.is_dir(), "invalid projection generation");
+                let generation = entry.path();
+                prepare_private_directory(&generation)?;
+                prepare_private_directory(&generation.join("home"))?;
+                for file in ["environment.json", "metadata.json"] {
+                    match generation.join(file).symlink_metadata() {
+                        Ok(meta) => ensure!(meta.is_file(), "invalid projection file"),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The signed manifest clears Pi and XDG overrides. The adapter then

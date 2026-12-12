@@ -714,6 +714,7 @@ impl Broker {
         );
         post_edit::notify_orphaned(orphaned);
         self.replay_pending_crashed_drains_for_new_controller(lease);
+        self.replay_custody_notices(tx, outer_machine_protocol);
         lease
     }
 
@@ -1479,6 +1480,11 @@ impl Broker {
         outer: Option<u16>,
         mut frame: Frame,
     ) {
+        if matches!(frame, Frame::ProviderCustodyRemoved { .. })
+            && !Self::supports_custody_notices(outer)
+        {
+            return;
+        }
         if let Frame::CommandAck { busy, .. } = &mut frame
             && outer.is_some_and(|v| {
                 v < crate::machine_protocol::SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION

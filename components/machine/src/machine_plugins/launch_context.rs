@@ -136,6 +136,7 @@ impl MachinePluginStore {
         )?;
         if package.manifest.id == "matrix-pi-anthropic" {
             self.prepare_pi_state(&home)?;
+            return Ok((Some(home.canonicalize()?), portable_evidence));
         }
         Ok((Some(home), portable_evidence))
     }

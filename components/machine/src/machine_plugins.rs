@@ -2079,6 +2079,9 @@ impl MachinePluginStore {
         let previous = self.latest_auth_envelope(&envelope.provider_id)?;
         self.check_removed_generation(envelope)?;
         validate_auth_replica_transition(previous.as_ref(), envelope)?;
+        if envelope.action == ProviderAuthAction::Apply {
+            self.prepare_custody_projections(&envelope.provider_id)?;
+        }
         let auth_generation_advanced = previous
             .as_ref()
             .is_none_or(|previous| previous.auth_generation < envelope.auth_generation);
@@ -2247,6 +2250,7 @@ impl MachinePluginStore {
     ) -> Result<()> {
         let auth = &package.manifest.authentication;
         validate_portable_bundle(&portable_contract::contract(package), bundle)?;
+        self.prepare_custody_projections(&package.manifest.id)?;
         let provider_auth_root = self.prepare_provider_root(&package.manifest.id)?;
         let materialized_root = provider_auth_root.join("materialized");
         let previous_generation = read_link_name(&materialized_root.join("current"))
@@ -2299,7 +2303,7 @@ impl MachinePluginStore {
                 ATOMIC_WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ));
             let result = (|| -> Result<()> {
-                fs::create_dir_all(&temporary)?;
+                fs::create_dir(&temporary)?;
                 restore_projected_bundle(auth, &temporary, bundle)?;
                 let metadata = MaterializationMetadata {
                     auth_generation,
@@ -2349,6 +2353,7 @@ impl MachinePluginStore {
         auth_generation: u64,
         bundle: &PortableCredentialBundle,
     ) -> Result<()> {
+        self.prepare_custody_projections(&package.manifest.id)?;
         let generations = self
             .auth_provider_root(&package.manifest.id)
             .join("runtime/generations");
@@ -2364,7 +2369,7 @@ impl MachinePluginStore {
                 ATOMIC_WRITE_SEQUENCE.fetch_add(1, Ordering::Relaxed)
             ));
             let result = (|| -> Result<()> {
-                fs::create_dir_all(&temporary)?;
+                fs::create_dir(&temporary)?;
                 restore_projected_bundle(&package.manifest.authentication, &temporary, bundle)?;
                 let metadata = MaterializationMetadata {
                     auth_generation,
@@ -6497,6 +6502,109 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
     }
 
     #[tokio::test]
+    async fn anthropic_relative_state_home_is_independent_of_adapter_cwd() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let relative = dir.path().file_name().unwrap();
+        let store =
+            MachinePluginStore::new(Path::new(relative), Platform::Linux, "x86_64".into()).unwrap();
+        store
+            .use_device_config(crate::config::Handle::new(
+                anthropic_custody_config().config.unwrap(),
+            ))
+            .unwrap();
+        let scoped = store
+            .for_account(&uuid::Uuid::new_v4().to_string().try_into().unwrap())
+            .unwrap();
+        let package = anthropic_package();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                .unwrap();
+        let envelope = seal_auth_for_test(
+            &scoped,
+            &package,
+            &signer,
+            1,
+            &anthropic_test_credential(&package, 1),
+        );
+        store.apply_auth(&envelope).await.unwrap();
+        let (home, _) = scoped
+            .launch_account(&package, Some(1), "fixture", None)
+            .unwrap();
+        let home = home.unwrap();
+        assert!(home.is_absolute());
+        let cwd = dir.path().join("adapter");
+        fs::create_dir(&cwd).unwrap();
+        let resolved = cwd.join(home).join(".local/state/matrix-pi");
+        assert!(resolved.is_dir());
+        assert!(
+            resolved.starts_with(
+                scoped
+                    .auth_provider_root(&package.manifest.id)
+                    .canonicalize()
+                    .unwrap()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_rejects_projection_symlinks_before_apply_repair_and_launch() {
+        for target in [
+            "runtime",
+            "runtime/generations",
+            "runtime/generations/1",
+            "runtime/generations/1/home",
+            "materialized",
+            "materialized/generations",
+            "materialized/generations/1",
+            "materialized/generations/1/home",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store =
+                MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+            store
+                .use_device_config(crate::config::Handle::new(
+                    anthropic_custody_config().config.unwrap(),
+                ))
+                .unwrap();
+            let scoped = store
+                .for_account(&uuid::Uuid::new_v4().to_string().try_into().unwrap())
+                .unwrap();
+            let package = anthropic_package();
+            let root = scoped.auth_provider_root(&package.manifest.id);
+            let shared = dir.path().join("shared");
+            fs::create_dir(&shared).unwrap();
+            let signer =
+                crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                    .unwrap();
+            let bundle = anthropic_test_credential(&package, 1);
+            let envelope = seal_auth_for_test(&scoped, &package, &signer, 1, &bundle);
+            let link = root.join(target);
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&shared, &link).unwrap();
+            assert!(store.apply_auth(&envelope).await.is_err(), "{target}");
+            assert!(fs::read_dir(&shared).unwrap().next().is_none());
+            assert!(
+                !root
+                    .join("materialized/generations/1/environment.json")
+                    .exists()
+            );
+            fs::remove_file(&link).unwrap();
+            fs::remove_dir_all(&root).unwrap();
+            store.apply_auth(&envelope).await.unwrap();
+            scoped.materialize_bundle(&package, 1, &bundle).unwrap();
+            fs::remove_dir_all(&link).unwrap();
+            std::os::unix::fs::symlink(&shared, &link).unwrap();
+            assert!(scoped.materialize_bundle(&package, 1, &bundle).is_err());
+            assert!(
+                scoped
+                    .launch_account(&package, Some(1), "fixture", None)
+                    .is_err()
+            );
+            assert!(fs::read_dir(&shared).unwrap().next().is_none(), "{target}");
+        }
+    }
+
+    #[tokio::test]
     async fn custody_removal_after_rotation_refuses_resume_but_allows_fresh_session() {
         use crate::config::{Handle, Scope, check_text};
         use crate::runtime_wire::StartSession;
@@ -6515,7 +6623,9 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
             .watch_custody(move |id, account| {
                 let store = weak.upgrade().unwrap();
                 async move {
-                    store.retire_custody_sessions(id, &account, std::collections::HashSet::new())
+                    store
+                        .retire_custody_sessions(id, &account, std::collections::HashSet::new())
+                        .map(drop)
                 }
             })
             .await

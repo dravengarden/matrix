@@ -243,9 +243,13 @@ outside the pinned vendor list replicate independently of runtime placement.
 
 Matrix Pi Anthropic ignores inherited Pi and XDG directory overrides. Pi state,
 including temporary configuration containing the key, stays under the account’s
-Provider home even if the worker is killed. Removing custody destroys these homes
+Provider home even if the worker is killed. The Machine exports an absolute home
+and rejects symlinked projection directories before writing credentials.
+Removing custody destroys these homes
 and ends the affected sessions on that Machine with `provider_custody_removed`.
-Resume reports the same reason even after rotation and restoration of custody.
+The broker replays account-bound terminal notices for hibernated sessions
+and after restart. Resume reports the same reason even after rotation and
+restoration of custody.
 The owner continues in a new session.
 
 Matrix Pi Anthropic requires a named account. Its `anthropic-api-key-v1`
@@ -254,6 +258,11 @@ with `anthropic_subscription_token_refused`.
 
 - Verified-by: `test:components/server-accounts/src/server/helpers.rs::pinned_provider_envelope_only_for_pinned_machines`
 - Verified-by: `test:components/machine/src/machine_broker/account_unit.rs::custody_removal_fences_launch_and_waits_for_worker_exit`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::anthropic_relative_state_home_is_independent_of_adapter_cwd`
+- Verified-by: `test:components/machine/src/machine_plugins.rs::anthropic_rejects_projection_symlinks_before_apply_repair_and_launch`
+- Verified-by: `test:components/machine/src/machine_broker/account_unit.rs::custody_removal_notifies_hibernated_journal_only_session`
+- Verified-by: `test:components/machine/src/machine_broker/account_unit.rs::custody_removal_replays_after_broker_restart_and_reconnect`
+- Verified-by: `test:src/remote_runtime/custody.rs::custody_notice_only_ends_the_matching_machine_account_and_agent`
 - Verified-by: `test:components/machine/src/machine_plugins.rs::anthropic_state_cannot_escape_via_inherited_home_links`
 - Verified-by: `test:components/machine/src/machine_plugins.rs::custody_removal_after_rotation_refuses_resume_but_allows_fresh_session`
 - Verified-by: `test:src/remote_runtime/snapshot.rs::custody_removal_exit_reason_reaches_session_history`

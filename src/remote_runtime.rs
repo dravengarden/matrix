@@ -7,6 +7,7 @@
     clippy::must_use_candidate
 )]
 
+mod custody;
 mod inventory;
 mod snapshot;
 use declarations::{resend_declaration, snapshot_satisfies_ensure, update_declaration};
@@ -2545,6 +2546,15 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
                 return Ok(());
             }
             inventory::project_standalone_snapshot(shared, &worker).await?;
+        }
+        Frame::ProviderCustodyRemoved {
+            session_id,
+            agent_no,
+            provider,
+            account,
+        } => {
+            custody::retire_custody_session(shared, &session_id, agent_no, &provider, &account)
+                .await;
         }
         Frame::CrashedWorkerDrained {
             agent_no,
