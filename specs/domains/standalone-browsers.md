@@ -50,6 +50,13 @@ a durable claim committed before dispatch. Clear data resets the profile
 with the expected revision, behind a persisted request id that is retried
 until it settles.
 
+All Claude and Anthropic browsing, including sign-in, verification and
+ordinary use in standalone browsers, must run on OVH through its approved
+native public egress. Never open those pages on Hawk, Falcon or the viewer
+device. Use a separate standalone browser for each Claude account.
+
+- Verified-by: manual:Before opening Claude or Anthropic pages, verify the browser runs on OVH with approved native public egress and has a dedicated profile for the intended account.
+
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::a_standalone_browser_opens_on_its_machine_and_navigates_its_start_page_once
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/lifecycle_tests.rs::creation_needs_the_gate_and_a_machine_with_a_browser_slot
 - Verified-by: test:components/server-accounts/src/server/standalone_browsers/tests.rs::start_pages_satisfy_both_the_machine_and_the_launcher

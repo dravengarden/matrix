@@ -34,6 +34,7 @@ test("Start page and Machine use the static Create field on Desktop and retain m
   assert(!desktop.includes("<fieldset"));
   assert(desktop.includes("Opened once, the first time the browser starts."));
   assert(desktop.includes("Runs on ovh"));
+  assert(desktop.includes("Use one browser per signed-in account."));
   for (const desktop of [true, false]) {
     const error = renderToStaticMarkup(
       createElement(CreateBrowserFields, {

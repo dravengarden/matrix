@@ -144,6 +144,9 @@ export function CreateBrowserFields({
       <Typography variant="caption" color="text.secondary" data-create-browser-notice>
         {state.blocked ?? `Runs on ${state.machine}; pages can reach that Machine's network.`}
       </Typography>
+      <Typography variant="caption" color="text.secondary">
+        Use one browser per signed-in account.
+      </Typography>
     </Stack>
   );
 }
