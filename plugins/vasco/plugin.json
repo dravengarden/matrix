@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "vasco",
-  "version": "0.1.1",
-  "component_release": "3.243.0",
+  "version": "0.1.2",
+  "component_release": "3.244.0",
   "publisher": "cowboy-first-party",
   "kind": "review_extension",
   "entrypoint": "contract.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.27.0"
+      "version": "1.28.0"
     }
   ]
 }
