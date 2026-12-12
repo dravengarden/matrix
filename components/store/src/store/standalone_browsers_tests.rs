@@ -128,7 +128,13 @@ async fn lifecycle(store: &Store) {
             .await
             .unwrap()
     );
-    // One Clear data request at a time, settled only by its own id.
+    resets(store).await;
+    deletion(store, &update).await;
+    limit(store).await;
+}
+
+/// One Clear data request at a time, settled only by its own id.
+async fn resets(store: &Store) {
     assert!(
         store
             .begin_standalone_browser_reset(OWNER, "brw-aaaaaa", ("sbrs-1", 0))
@@ -178,8 +184,11 @@ async fn lifecycle(store: &Store) {
         (row.pending_reset_request_id, row.profile_revision),
         (None, 1)
     );
-    // The deletion fence: derived revoke id, refuses updates, kept until the
-    // matching revocation is confirmed.
+}
+
+/// The deletion fence: derived revoke id, refuses updates, kept until the
+/// matching revocation is confirmed.
+async fn deletion(store: &Store, update: &Update) {
     let deleting = done(
         store
             .begin_standalone_browser_delete(OWNER, ("op-4", "h"), ("brw-aaaaaa", 2), 20)
@@ -191,7 +200,7 @@ async fn lifecycle(store: &Store) {
     assert_eq!(revoke, revoke_operation_id(OWNER, "brw-aaaaaa", 20));
     assert_eq!(
         store
-            .update_standalone_browser(OWNER, ("op-5", "h"), ("brw-aaaaaa", 3), &update, 21)
+            .update_standalone_browser(OWNER, ("op-5", "h"), ("brw-aaaaaa", 3), update, 21)
             .await
             .unwrap(),
         Mutated::Refused("browser_deleting")
@@ -233,7 +242,10 @@ async fn lifecycle(store: &Store) {
             .unwrap()
             .is_none()
     );
-    // The per-owner limit.
+}
+
+/// The per-owner limit (the fixture's earlier browser was deleted).
+async fn limit(store: &Store) {
     for index in 0..MAX_BROWSERS {
         let id = format!("brw-{index:06}");
         done(

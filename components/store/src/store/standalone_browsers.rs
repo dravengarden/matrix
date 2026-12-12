@@ -320,7 +320,7 @@ impl Store {
         match &self.backend {
             StorageBackend::Postgres(db) => write!(pg_owner_tx(&db.pool, owner).await?),
             StorageBackend::Sqlite(db) => {
-                write!(sql::immediate(&db.pool, "standalone_browsers").await?)
+                write!(sql::immediate(&db.pool, "standalone_browsers").await?);
             }
         }
         Ok(Mutated::Done(result))
