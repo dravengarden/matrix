@@ -30,6 +30,12 @@
  */
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  FONT_SCALE_DEFAULT,
+  FONT_SCALE_PRESETS,
+  physicalFontScale,
+  readingSettingsFixture,
+} from "../web/src/readingSettings.ts";
 import { Command } from "./lib/command.ts";
 import { CdpSession, MOD } from "./cdp-v4-keyboard-client.ts";
 
@@ -42,22 +48,28 @@ const USAGE = `usage: bun tools/cdp-v4-keyboard-conformance.ts [options]
                        default: build and serve this checkout locally
   --cdp <endpoint>     loopback CDP endpoint (default http://127.0.0.1:9222)
   --out <dir>          absolute output dir (default $TMPDIR/v4-key-audit/<timestamp>)
-  --scales <a,b>       physical font scales (default 0.65,0.8125; display 100%,125%)
+  --scales <a,b>       physical font scales (default 0.455,0.65,0.8125; display 70%,100%,125%)
   --platform mac|linux|both (default both)
   --only <regex>       run only states whose id matches`;
 
-// readingSettings.ts v4 stores display percentages, with 1 = 0.65 physical.
-// Audit the default and largest actual user-selected scale; do not silently
-// audit a clamped smaller root when asking for the old physical 100%.
-const PHYSICAL_DISPLAY_BASE = 0.65;
-const MAX_PHYSICAL_SCALE = 0.8125;
+const MAX_PHYSICAL_SCALE = physicalFontScale(Math.max(...FONT_SCALE_PRESETS));
+
+function displayScale(physical: number): number {
+  const preset = FONT_SCALE_PRESETS.find((scale) => physicalFontScale(scale) === physical);
+  if (preset === undefined) throw new Error(`Unsupported physical font scale: ${physical}`);
+  return preset;
+}
 
 function parseArgs(argv: string[]) {
   const opts = {
     url: "",
     cdp: "http://127.0.0.1:9222",
     out: "",
-    scales: [PHYSICAL_DISPLAY_BASE, MAX_PHYSICAL_SCALE],
+    scales: [
+      physicalFontScale(Math.min(...FONT_SCALE_PRESETS)),
+      physicalFontScale(FONT_SCALE_DEFAULT),
+      MAX_PHYSICAL_SCALE,
+    ],
     platform: "both" as "mac" | "linux" | "both",
     only: null as RegExp | null,
   };
@@ -84,7 +96,7 @@ function parseArgs(argv: string[]) {
   }
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(opts.cdp))
     throw new Error("--cdp must be a loopback http endpoint");
-  if (opts.scales.some((s) => !(s > 0 && s <= 2))) throw new Error("bad --scales");
+  opts.scales.forEach(displayScale);
   if (!opts.out) {
     // `nix develop` points TMPDIR at a per-shell nix-shell.* dir; keep reports
     // beside it so they outlive the shell.
@@ -1055,7 +1067,7 @@ async function load(c: CdpSession, story: string, scale: number) {
       height: 945,
       mac: opts.platform === "mac",
       localStorage: {},
-      initScript: `localStorage.clear();localStorage.setItem("cowboy:font-scale",${js(String(scale / PHYSICAL_DISPLAY_BASE))});localStorage.setItem("cowboy:font-scale-migrated-v3","1");localStorage.setItem("cowboy:font-scale-migrated-v4","1");localStorage.setItem("cowboy:vim","1");(${pageHelpers.toString()})();`,
+      initScript: `localStorage.clear();Object.assign(localStorage,${JSON.stringify(readingSettingsFixture(displayScale(scale)))});(${pageHelpers.toString()})();`,
     },
     READY,
   );

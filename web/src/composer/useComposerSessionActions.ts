@@ -168,7 +168,7 @@ export function useComposerResizeAndMobileLayout({
     left: false,
     right: false,
   });
-  // Vim is opt-in and desktop-only — ComposerEditor gates the actual
+  // Vim defaults on for Desktop — ComposerEditor gates the actual
   // `@replit/codemirror-vim` load on a precise-pointer device, so touch never
   // pays for it. The reactive setting is flipped by the Settings toggle.
   const vim = useVimSetting();

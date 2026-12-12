@@ -1,4 +1,4 @@
-import { persisted, useStore } from "@cowboy/state-store";
+import { type KvStorage, type StorageChanges, persisted, useStore } from "@cowboy/state-store";
 import { DEFAULT_VIM_CONFIG_SOURCE } from "./desktop/vim/vimConfig";
 
 // Vim-mode preference, persisted + reactive across the app (the composer reads
@@ -9,10 +9,16 @@ import { DEFAULT_VIM_CONFIG_SOURCE } from "./desktop/vim/vimConfig";
 // survive the state-store migration).
 export const VIM_DEFAULT = true;
 
-const vim = persisted("cowboy:vim", VIM_DEFAULT, {
-  serialize: (on) => (on ? "1" : "0"),
-  deserialize: (s) => s === "1",
-});
+export function createVimStore(storage?: KvStorage, changes?: StorageChanges) {
+  return persisted<boolean>("cowboy:vim", VIM_DEFAULT, {
+    ...(storage && { storage }),
+    ...(changes && { changes }),
+    serialize: (on) => (on ? "1" : "0"),
+    deserialize: (s) => (s === "0" ? false : s === "1" ? true : VIM_DEFAULT),
+  });
+}
+
+const vim = createVimStore();
 
 export function useVimSetting(): boolean {
   return useStore(vim);

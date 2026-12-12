@@ -1,6 +1,6 @@
 import { useLayoutEffect } from "react";
 import { DEFAULT_FONT_ID, getFontPreset } from "./fonts";
-import { persisted, useStore } from "@cowboy/state-store";
+import { type KvStorage, type StorageChanges, persisted, useStore } from "@cowboy/state-store";
 import { publishTranscriptScale } from "./transcript/transcriptScale";
 
 // Application readability controls: font-size SCALE applies at the root so
@@ -10,7 +10,8 @@ import { publishTranscriptScale } from "./transcript/transcriptScale";
 // consumers read) without prop-drilling — the same useSyncExternalStore pattern
 // as vimSetting.
 
-const FONT_KEY = "cowboy:font-scale";
+const LEGACY_FONT_KEY = "cowboy:font-scale";
+const FONT_KEY = "cowboy:font-scale-display-v1";
 const PAD_KEY = "cowboy:reading-pad";
 const VARIANT_KEY = "cowboy:font-variant";
 
@@ -24,18 +25,7 @@ const VARIANT_KEY = "cowboy:font-variant";
 // spanning 70% (extra-compact, ~45% physical) to 125% (~80% physical).
 export const FONT_SCALE_PHYSICAL_BASE = 0.65;
 export const FONT_SCALE_PRESETS: number[] = [
-  0.7,
-  0.75,
-  0.8,
-  0.85,
-  0.9,
-  0.95,
-  1,
-  1.05,
-  1.1,
-  1.15,
-  1.2,
-  1.25,
+  0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25,
 ];
 export const PADDING_PRESETS: number[] = [8, 12, 16, 20, 24, 32, 48];
 // Line-height of the reading prose (paragraphs/lists). Headings + code keep
@@ -61,7 +51,12 @@ export function physicalFontScale(displayScale: number): number {
 
 /** Map a legacy physical font scale (0.50–1.00, default 0.65) onto the new display scale (0.70–1.25, default 1.00). */
 export function migrateLegacyPhysicalFontScale(stored: number, v3Migrated: boolean): number {
-  if (!v3Migrated && LEGACY_FONT_SCALE_DEFAULTS.has(stored)) {
+  if (
+    !Number.isFinite(stored) ||
+    stored < 0.5 ||
+    stored > 1 ||
+    (!v3Migrated && LEGACY_FONT_SCALE_DEFAULTS.has(stored))
+  ) {
     return FONT_SCALE_DEFAULT;
   }
   return nearestPreset(stored / FONT_SCALE_PHYSICAL_BASE, FONT_SCALE_PRESETS);
@@ -104,28 +99,53 @@ function numPref(key: string, min: number, max: number, def: number) {
   });
 }
 
-function migrateLegacyDefaultFontScale(): void {
+function displayScale(raw: string): number {
+  const scale = Number(raw);
+  return scale >= 0.7 && scale <= 1.25 ? scale : FONT_SCALE_DEFAULT;
+}
+
+// Storage access can fail even at the localStorage getter in private mode.
+// Neither the one-time import nor the compatibility copy owns the live store.
+function withFontStorage(storage: KvStorage | undefined, update: (source: KvStorage) => void) {
   try {
-    const storage = globalThis.localStorage;
-    if (!storage || storage.getItem(FONT_SCALE_MIGRATION_V4_KEY) === "1") return;
-    const raw = storage.getItem(FONT_KEY);
-    if (raw !== null && raw !== "") {
-      const stored = Number(raw);
-      if (Number.isFinite(stored) && stored > 0) {
-        const v3Migrated = storage.getItem(FONT_SCALE_MIGRATION_V3_KEY) === "1";
-        storage.setItem(FONT_KEY, String(migrateLegacyPhysicalFontScale(stored, v3Migrated)));
-      }
-    }
-    storage.setItem(FONT_SCALE_MIGRATION_V3_KEY, "1");
-    storage.setItem(FONT_SCALE_MIGRATION_V4_KEY, "1");
+    const source = storage ?? globalThis.localStorage;
+    if (source) update(source);
   } catch {
-    // Private mode / quota: keep the in-memory default.
+    // Keep the live store available in memory on privacy or quota errors.
   }
 }
 
-migrateLegacyDefaultFontScale();
-// Chrome is designed for 70%–125% display scale (default 100% = 0.65 physical).
-const fontScaleStore = numPref(FONT_KEY, 0.7, 1.25, FONT_SCALE_DEFAULT);
+// The key itself identifies the units. A failed write leaves the complete
+// source intact for the next launch, including already converted v4 picks.
+export function createFontScaleStore(storage?: KvStorage, changes?: StorageChanges) {
+  withFontStorage(storage, (source) => {
+    if (source.getItem(FONT_KEY) === null) {
+      const raw = source.getItem(LEGACY_FONT_KEY);
+      const scale =
+        raw === null
+          ? FONT_SCALE_DEFAULT
+          : source.getItem(FONT_SCALE_MIGRATION_V4_KEY) === "1"
+            ? displayScale(raw)
+            : migrateLegacyPhysicalFontScale(
+                Number(raw),
+                source.getItem(FONT_SCALE_MIGRATION_V3_KEY) === "1",
+              );
+      source.setItem(FONT_KEY, String(scale));
+    }
+  });
+  return persisted<number>(FONT_KEY, FONT_SCALE_DEFAULT, {
+    ...(storage && { storage }),
+    ...(changes && { changes }),
+    serialize: String,
+    deserialize: displayScale,
+  });
+}
+
+export function readingSettingsFixture(scale: number): Record<string, string> {
+  return { [FONT_KEY]: String(scale), "cowboy:vim": "1" };
+}
+
+const fontScaleStore = createFontScaleStore();
 const paddingStore = numPref(PAD_KEY, 0, 96, PADDING_DEFAULT);
 // The variant store keeps the raw id but resolves unknown/missing ids to the
 // default preset on read (so the dropdown always has a valid selection).
@@ -149,6 +169,14 @@ export function useReadingSettings(): ReadingSettings {
 
 export function setFontScale(scale: number): void {
   fontScaleStore.set(scale);
+  // Keep explicit picks visible to v4 clients and the browser conformance
+  // probe. Migration never depends on this compatibility copy.
+  withFontStorage(undefined, (storage) => {
+    if (storage.getItem(FONT_KEY) === String(scale)) {
+      storage.setItem(FONT_SCALE_MIGRATION_V4_KEY, "1");
+      storage.setItem(LEGACY_FONT_KEY, String(scale));
+    }
+  });
 }
 
 export function setPadding(px: number): void {
@@ -161,7 +189,11 @@ export function setFontVariant(id: string): void {
 
 /** Apply concrete scale-dependent values; the nominal Transcript layout unit
  * is kept unscaled so each Markdown chunk applies its scale exactly once. */
-export function applyDocumentFontScale(root: HTMLElement, fontScale: number, lineHeight: number): void {
+export function applyDocumentFontScale(
+  root: HTMLElement,
+  fontScale: number,
+  lineHeight: number,
+): void {
   const physical = physicalFontScale(fontScale);
   root.style.fontSize = `${String(Number((physical * 100).toFixed(4)))}%`;
   root.style.setProperty("--cowboy-font-scale", String(physical));
@@ -202,10 +234,7 @@ export function useReadingFontFaces(): void {
   const { fontVariant } = useReadingSettings();
   useLayoutEffect(() => {
     const preset = getFontPreset(fontVariant);
-    globalThis.document?.documentElement.style.setProperty(
-      "--cowboy-reading-font",
-      preset.stack,
-    );
+    globalThis.document?.documentElement.style.setProperty("--cowboy-reading-font", preset.stack);
     void preset.load();
   }, [fontVariant]);
 }

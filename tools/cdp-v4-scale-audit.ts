@@ -2,7 +2,12 @@
  * Only CowboyLiveApp stories are measured, in a disposable browser context. */
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { CdpSession, MOD } from "./cdp-v4-keyboard-client.ts";
-import { FONT_SCALE_DEFAULT, FONT_SCALE_PRESETS } from "../web/src/readingSettings.ts";
+import {
+  FONT_SCALE_DEFAULT,
+  FONT_SCALE_PRESETS,
+  physicalFontScale,
+  readingSettingsFixture,
+} from "../web/src/readingSettings.ts";
 
 type Item = {
   path: string;
@@ -295,16 +300,16 @@ const index = await (await fetch(origin + "/index.json")).json();
 const stories = Object.values(
   index.entries as Record<string, { id: string; title: string; type: string }>,
 )
-  .filter((s) => s.type === "story" && s.title === "App/Cowboy Live App")
+  .filter((s) => s.type === "story" && s.title === "App/Matrix Live App")
   .sort((a, b) => a.id.localeCompare(b.id));
 if (!stories.length) throw new Error("No v4 stories");
 const c = await CdpSession.connect(endpoint);
 const failures: string[] = [];
 const coverage: string[] = [];
 const bases = new Map<string, Map<string, Item>>();
-const WORKSPACE = "app-cowboy-live-app--desktop-live-workspace";
-const APPROVAL = "app-cowboy-live-app--desktop-pending-approval";
-const EMPTY = "app-cowboy-live-app--desktop-empty-workspace";
+const WORKSPACE = "app-matrix-live-app--desktop-live-workspace";
+const APPROVAL = "app-matrix-live-app--desktop-pending-approval";
+const EMPTY = "app-matrix-live-app--desktop-empty-workspace";
 const WORK = "[data-cowboy-live-app=desktop][data-cowboy-live-ready=true] [data-cockpit-shell]";
 const READY = `!!window.__cowboyMockServer && !!document.querySelector(${JSON.stringify(WORK)})`;
 const READER = "[data-ui-conversation-reader]";
@@ -359,6 +364,10 @@ async function openPromptMenu(key: string) {
   await c.key("Escape");
   await c.keys([" ", key]);
 }
+// Only an explicit @1.5 diagnostic exercises the old 15.6px stress case.
+// It is a CSS override, never a persisted setting or part of preset coverage.
+const STRESS_SCALE = 1.5;
+
 async function load(story: string, width: number, height: number, scale: number) {
   await c.open(
     `${origin}/iframe.html?id=${story}&viewMode=story&sbr=1~desktop-1512~p~browser~d`,
@@ -367,15 +376,25 @@ async function load(story: string, width: number, height: number, scale: number)
       height,
       mac: false,
       localStorage: {},
-      initScript: `localStorage.clear();localStorage.setItem("cowboy:font-scale",${quoted(String(scale))});localStorage.setItem("cowboy:font-scale-migrated-v3","1");localStorage.setItem("cowboy:vim","1")`,
+      initScript: `localStorage.clear();Object.assign(localStorage,${quoted(readingSettingsFixture(scale === STRESS_SCALE ? FONT_SCALE_DEFAULT : scale))});`,
     },
     storyReady(story),
   );
+  const physical = physicalFontScale(scale);
+  const expected = physical * 16;
+  if (scale === STRESS_SCALE) {
+    await c.evaluate(`{
+      const style = document.documentElement.style;
+      style.fontSize = "${expected}px";
+      style.setProperty("--cowboy-font-scale", "${physical}");
+      style.setProperty("--cowboy-ui-unit", "${expected}px");
+      style.setProperty("--cowboy-transcript-zoom", "${physical}");
+    }`);
+  }
   const size = await c.evaluate<number>(
     "parseFloat(getComputedStyle(document.documentElement).fontSize)",
   );
-  if (Math.abs(size - scale * 16) > 0.3)
-    throw new Error(`root font ${size}, expected ${scale * 16}`);
+  if (Math.abs(size - expected) > 0.3) throw new Error(`root font ${size}, expected ${expected}`);
   await c.settle(250);
 }
 async function capture(story: string, viewport: string, scale: number, stage: string) {
@@ -403,7 +422,9 @@ async function capture(story: string, viewport: string, scale: number, stage: st
     const before = base?.get(item.path);
     if (!before || before.component !== item.component) continue;
     for (const [prop, size] of Object.entries(item.sizes)) {
-      const expected = ((before.sizes[prop] ?? 0) * scale) / FONT_SCALE_DEFAULT;
+      const expected =
+        ((before.sizes[prop] ?? 0) * physicalFontScale(scale)) /
+        physicalFontScale(FONT_SCALE_DEFAULT);
       if (expected > 0 && Math.abs(size - expected) > Math.max(1, expected * 0.08))
         flag("R1", item.component, item.path, `${prop} does not scale`, context);
     }
@@ -558,11 +579,18 @@ async function audit(story: string, width: number, height: number, scale: number
 try {
   if (![WORKSPACE, APPROVAL, EMPTY].every((id) => stories.some((s) => s.id === id)))
     throw new Error("Production LiveApp stories missing");
-  // The approved L50/L82 scale matrix: 10.4, 13, 15.6 CSS pixels.
-  const scales = [FONT_SCALE_DEFAULT, 13 / 16, 15.6 / 16];
+  // Default first because capture compares the other presets against it.
   const only = diagnostic[0];
-  if (only && !/^\d+x\d+@(?:0\.\d+|1)$/.test(only))
-    throw new Error("diagnostic case must be <width>x<height>@<scale>");
+  const scales = only?.endsWith("@1.5")
+    ? [STRESS_SCALE]
+    : [FONT_SCALE_DEFAULT, Math.min(...FONT_SCALE_PRESETS), Math.max(...FONT_SCALE_PRESETS)];
+  if (
+    only &&
+    !scales.some((scale) =>
+      ["1280x800", "1512x945", "1920x1080"].some((size) => only === `${size}@${scale}`),
+    )
+  )
+    throw new Error("diagnostic case must be <width>x<height>@<display scale> (1.5 for stress)");
   if (!FONT_SCALE_PRESETS.includes(FONT_SCALE_DEFAULT)) throw new Error("Invalid default scale");
   for (const [width, height] of [
     [1280, 800],

@@ -1,8 +1,11 @@
 import { readFile } from "node:fs/promises";
+import type { KvStorage, StorageChange, StorageChanges } from "@cowboy/state-store";
 import { test } from "bun:test";
 import { assertAlmostEquals, assertEquals, assertStringIncludes } from "../../tools/test-assert.ts";
 import {
   applyDocumentFontScale,
+  createFontScaleStore,
+  readingSettingsFixture,
   FONT_SCALE_DEFAULT,
   FONT_SCALE_PHYSICAL_BASE,
   FONT_SCALE_PRESETS,
@@ -10,14 +13,17 @@ import {
   migrateLegacyPhysicalFontScale,
   physicalFontScale,
 } from "./readingSettings";
-import { VIM_DEFAULT, getVimSetting } from "./vimSetting";
+import { VIM_DEFAULT, createVimStore, getVimSetting } from "./vimSetting";
 import { UI_DEFAULT_ROOT_PX } from "./ui/tokens/designTokens";
 import { readScale } from "./ui/primitives/useUiScale";
 
 test("default font scale is 100 percent (0.65 physical) and presets span 70%–125%", () => {
   assertEquals(FONT_SCALE_DEFAULT, 1);
   assertEquals(FONT_SCALE_PHYSICAL_BASE, 0.65);
-  assertEquals(FONT_SCALE_PRESETS, [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25]);
+  assertEquals(
+    FONT_SCALE_PRESETS,
+    [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25],
+  );
   assertEquals(physicalFontScale(1), 0.65);
   assertEquals(physicalFontScale(0.7), 0.455);
   assertEquals(physicalFontScale(1.25), 0.8125);
@@ -32,6 +38,106 @@ test("default font scale is 100 percent (0.65 physical) and presets span 70%–1
 test("Vim mode defaults to enabled", () => {
   assertEquals(VIM_DEFAULT, true);
   assertEquals(getVimSetting(), true);
+});
+
+function preferences(seed: Record<string, string> = {}) {
+  const data = new Map(Object.entries(seed));
+  const listeners = new Set<(event: StorageChange) => void>();
+  const storage: KvStorage = {
+    getItem: (key) => data.get(key) ?? null,
+    setItem: (key, value) => {
+      data.set(key, value);
+    },
+    removeItem: (key) => {
+      data.delete(key);
+    },
+  };
+  const changes: StorageChanges = {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  function external(key: string, value: string | null) {
+    if (value === null) storage.removeItem(key);
+    else storage.setItem(key, value);
+    for (const listener of listeners) listener({ key, storageArea: storage });
+  }
+  return { storage, changes, external, data };
+}
+
+const legacy = "cowboy:font-scale";
+const v3 = "cowboy:font-scale-migrated-v3";
+const v4 = "cowboy:font-scale-migrated-v4";
+const display = "cowboy:font-scale-display-v1";
+
+test("migration retries an interrupted write without reinterpreting display units", () => {
+  const { storage, data } = preferences({ [legacy]: "0.65", [v3]: "1" });
+  const before = [...data];
+  const failed = createFontScaleStore({
+    ...storage,
+    setItem() {
+      throw new Error("quota");
+    },
+  });
+  assertEquals(failed.get(), FONT_SCALE_DEFAULT);
+  assertEquals([...data], before);
+  assertEquals(createFontScaleStore(storage).get(), 1);
+  assertEquals([...data], [...before, [display, "1"]]);
+  assertEquals(createFontScaleStore(storage).get(), 1);
+  createFontScaleStore(storage).set(0.7);
+  assertEquals(createFontScaleStore(storage).get(), 0.7);
+});
+
+test("physical values are bounded before snapping and existing v4 picks retain their units", () => {
+  for (const raw of ["", " ", "bad", "-1", "0", "0.49", "1.01", "99", "NaN", "Infinity"]) {
+    const { storage } = preferences({ [legacy]: raw, [v3]: "1" });
+    assertEquals(createFontScaleStore(storage).get(), FONT_SCALE_DEFAULT);
+  }
+  for (const raw of ["0.85", "0.9", "1"]) {
+    const { storage } = preferences({ [legacy]: raw, [v3]: "1" });
+    assertEquals(createFontScaleStore(storage).get(), 1.25);
+    assertEquals(createFontScaleStore(storage).get(), 1.25);
+  }
+  for (const scale of FONT_SCALE_PRESETS) {
+    const { storage } = preferences({ [legacy]: String(scale), [v4]: "1" });
+    assertEquals(createFontScaleStore(storage).get(), scale);
+    assertEquals(
+      createFontScaleStore(preferences(readingSettingsFixture(scale)).storage).get(),
+      scale,
+    );
+  }
+});
+
+test("other tabs publish display units without reapplying legacy migration", () => {
+  const { storage, changes, external } = preferences({ [legacy]: "0.5" });
+  const store = createFontScaleStore(storage, changes);
+  const seen: number[] = [];
+  const stop = store.subscribe(() => seen.push(store.get()));
+  external(legacy, "0.8");
+  external(display, "0.7");
+  external(display, "99");
+  external(display, "1.25");
+  external(display, null);
+  stop();
+  assertEquals(seen, [0.7, 1, 1.25, 1]);
+});
+
+test("only an exact zero disables Vim, including changes and removal in another tab", () => {
+  const key = "cowboy:vim";
+  const { storage, changes, external } = preferences();
+  const store = createVimStore(storage, changes);
+  assertEquals(store.get(), VIM_DEFAULT);
+  const seen: boolean[] = [];
+  const stop = store.subscribe(() => seen.push(store.get()));
+  for (const raw of ["1", "", "false", "00", " 0", "0 ", "2", null]) {
+    external(key, "0");
+    assertEquals(store.get(), false);
+    external(key, raw);
+    assertEquals(store.get(), raw === "1" ? true : VIM_DEFAULT);
+  }
+  stop();
+  assertEquals(seen.length, 16);
 });
 
 test("every setting change writes concrete global lengths and an unscaled Markdown unit", () => {
