@@ -135,7 +135,7 @@ browser placement and destination rules owned by chg-b11y68.
   refuses them with `owner_only_preference`; HTTP refuses non-person callers
   with 403. A `doc_translation` write validates only its patched account and
   Machine references, for a new operation
-  ([req-9d4t6f](../doc-translation.md#req-9d4t6f-translation-account-and-machine-selection)).
+  ([req-9d4t6f](../../domains/doc-translation.md#req-9d4t6f-translation-account-and-machine-selection)).
 - Agent operation IDs become `agent-sha256(parent_session, operation)`, and
   the owner is re-checked from the live parent session.
 - HTTP writes must carry a `dataset` (body or `x-cowboy-dataset`) matching the
