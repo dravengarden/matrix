@@ -37,22 +37,39 @@ decides the effective number at any moment.
 
 ## Decisions
 
-Design review round 1: Neon High `call-r2bqcrdm` (4 critical, 2 high), folded
-in below. Input-idle detection inside the stream was dropped: relays never
+Design review round 1: Neon High `call-r2bqcrdm` (4 critical, 2 high) and
+round 2 `call-pk4g47tr` (1 critical, 1 high on Decision 2), folded in below. Input-idle detection inside the stream was dropped: relays never
 inspect RFB payloads (`docs/machine-browser.md`, stream relay), and noVNC sends
 update requests continuously, so the Machine cannot tell input from display
 traffic.
 
 1. **Ceiling.** OVH `browser.max_instances = 3` (schema bound 0–4).
-2. **Browsers yield to workers.** A browser's reservation in the launch ledger
-   counts against worker admission only for the part it already uses
-   (`memory.current` net of `inactive_file`); its unused budget is
-   opportunistic and never blocks a session or worker start. A browser that
-   later grows into memory a worker took is throttled at its `MemoryHigh` and
-   OOM-killed inside its own cgroup (`OOMScoreAdjust=1000`), never a session.
-   When a worker launch still waits on memory, the Machine first hibernates
-   detached browsers (longest-detached first, with their snapshots, under the
-   existing make-room locks and re-checks) before it refuses the launch.
+2. **Elastic browser budgets instead of up-front maximums.** The ledger's
+   charging rule stays exactly as it is (a reservation equals the unit's
+   granted budget; the used part is already deducted from headroom, the
+   ledger counts only the unused remainder; exact refunds). What changes is
+   how much is granted:
+   - A new Device setting `browser.memory_initial` (default equal to
+     `browser.memory_max`, so other Machines keep today's behaviour; bounds
+     `memory_reserve`–`memory_max`; `Live`) caps the budget granted at open.
+     OVH sets 1 GiB (the measured median peak).
+   - Supervision samples each running unit's `memory.current` net of
+     `inactive_file`. When it comes within 128 MiB of the unit's `MemoryHigh`
+     and the budget is below `browser.memory_max`, the Machine reserves a
+     256 MiB step in the ledger under the same rule as an open (Decision 3's
+     session reserve included); on success it raises the unit's `MemoryMax`
+     and `MemoryHigh` live (`systemctl --user set-property --runtime`) and the
+     reservation grows by exactly that step, refunded with the slot as today.
+     If the step cannot be reserved, the browser stays at its budget and is
+     throttled inside its own cgroup. Budgets are never lowered while running.
+     This replaces the invariant "a running unit's `MemoryMax` is never
+     raised" with "raised only in ledger-reserved steps".
+   - Unused budget therefore stays small (at most one step plus the gap to
+     `MemoryHigh`), so browsers neither block workers with large idle
+     reservations nor take memory a worker was promised.
+   - When a worker launch waits on memory, the Machine first hibernates
+     detached browsers (longest-detached first, with snapshots, under the
+     existing make-room locks and re-checks) before refusing the launch.
 3. **Session reserve for browser admission.** New Device setting
    `browser.session_reserve` (bytes; default 512 MiB = today's floor; bounds
    512 MiB–8 GiB; `Live`): a browser open is admitted only if headroom, less
@@ -69,9 +86,10 @@ traffic.
    follows the existing detached grace (`browser.hibernate_after`, 120 s) and
    reclaim. This uses only the attachment lifecycle, not stream contents,
    and needs no Machine or wire change.
-6. **Sizing unchanged.** `browser.memory_max` 2 GiB, `memory_high` 1.5 GiB and
-   `memory_reserve` 768 MiB stay at their defaults: the 896 MiB of tmpfs
-   counts inside `MemoryMax`, so lowering them would OOM real profiles.
+6. **Ceilings unchanged.** `browser.memory_max` 2 GiB, `memory_high` 1.5 GiB
+   and `memory_reserve` 768 MiB stay at their defaults: the 896 MiB of tmpfs
+   counts inside `MemoryMax`, so a browser that needs it can still grow there
+   in steps (Decision 2).
 7. **Run cap.** OVH `browser.max_runtime` = 1 h (from 30 min); hidden-view
    detach (5) and reclaim bound idle holding.
 8. **Rollback.** Settings apply to new opens only, so rollback is: lower
@@ -86,15 +104,16 @@ traffic.
 ### Rollout
 
 1. Matrix release with Decisions 2–5 and 8's log lines (defaults keep today's
-   behaviour on every Machine; Decision 2 only changes accounting order).
+   behaviour on every Machine: `memory_initial` defaults to `memory_max`).
 2. OVH Device settings via `cowboy config` (owner-approved by this change):
    `browser.max_instances=3`, `browser.session_reserve=2GiB`,
-   `browser.max_runtime=1h`.
+   `browser.memory_initial=1GiB`, `browser.max_runtime=1h`.
 3. Acceptance on OVH with test accounts only: three standalone browsers while
    sessions run; record admitted budgets, refusals, make-room events,
    `MemAvailable`, PSI and session start latency for 30 min; start a worker
    while all three run and verify it starts (detached browsers yield) and no
-   session is reclaimed.
+   session is reclaimed; load a heavy page in one browser and verify its
+   budget grows in steps only while the session reserve holds.
 
 ## Delta
 
@@ -109,13 +128,14 @@ keeps the 512 MiB floor.
 
 ### ADDED req-brc4p2: Browsers yield memory to workers
 
-In `specs/domains/standalone-browsers.md`: worker admission counts a running
-browser's reservation only up to its used memory; a worker launch short of
-memory first hibernates detached browsers before refusing; a browser open
+In `specs/domains/standalone-browsers.md`: a browser is granted at most
+`browser.memory_initial` at open and grows in 256 MiB ledger-reserved steps up
+to `browser.memory_max` only while the session reserve holds; a worker launch
+short of memory first hibernates detached browsers before refusing; a browser open
 short of memory runs make-room before refusing; the Web viewer detaches a view
 hidden for 10 minutes.
 
-- Verified-by: manual:planned — test:components/machine/src/launch_ledger.rs::worker_admission_ignores_unused_browser_budget
+- Verified-by: manual:planned — test:components/machine/src/machine_browser/manager/supervision.rs::budget_grows_in_reserved_steps_and_never_past_session_reserve
 - Verified-by: manual:planned — test:components/machine/src/machine_browser/manager/eviction.rs::memory_short_open_and_worker_wait_hibernate_detached_browsers_first
 - Verified-by: manual:planned — test:web/src/machineBrowser/viewerVisibility.test.ts::hidden_view_detaches_after_ten_minutes
 
