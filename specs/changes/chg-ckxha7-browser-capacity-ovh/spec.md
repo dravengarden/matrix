@@ -24,69 +24,77 @@ values (the same mechanism applies to them later).
 | CPU | 12 % user average; load < 3.5 on 6 CPUs | `sar -u`, `sar -q` |
 | Memory pressure | PSI `some` avg300 0.00 | `memory.pressure` |
 
-Estimate: with a session reserve `R` (below) of 2 GiB and a browser
-working budget `B` of 1.5 GiB (p90 plus margin), the number of browsers the
-headroom admits is `floor((MemAvailable − R) / B)`: 0 on the worst day seen
-(3.2 GiB), 1–2 on a typical busy day (4.5–5.5 GiB), 3–4 on a quiet day.
-CPU is not the limit (each unit is already capped at 200 % of one CPU).
-Therefore `n` is a ceiling of **3**, and the effective number at any moment
-is decided by memory admission, never by the ceiling alone.
+Estimate. Admission uses `memory_headroom_bytes()`, the tighter of host
+`MemAvailable` and the user slice's `memory.high` less its usage net of
+`inactive_file` (`components/machine/src/machine_cli/host_resources.rs:87-142`),
+and grants each browser a budget between `browser.memory_reserve` (768 MiB)
+and `browser.memory_max` (2 GiB, which includes up to 896 MiB of tmpfs). A
+running browser actually uses 0.7–1.4 GiB. With a 2 GiB session reserve, the
+headroom admits about one browser on the worst day seen, two on a typical busy
+day and three or more on a quiet day. CPU is not the limit (each unit is
+capped at 200 % of one CPU). So the ceiling is **3**, and memory admission
+decides the effective number at any moment.
 
 ## Decisions
 
-1. **Ceiling.** Set OVH `browser.max_instances = 3` (schema bound 0–4).
-2. **Session reserve (new Device setting).** `browser.session_reserve`
-   (default 512 MiB, i.e. today's launch-ledger floor; bounds 512 MiB–8 GiB;
-   reload `Live`) is the headroom that must remain after a browser's budget
-   is reserved. Browser admission in `launch_ledger` uses
-   `max(FLOOR_BYTES, browser.session_reserve)` as its floor; worker admission
-   keeps `FLOOR_BYTES`, so sessions can still start in memory a browser may
-   not take. OVH sets 2 GiB. With fewer than `memory_reserve + session_reserve`
-   available, the open is refused (`Reason::Memory`), as today.
-3. **Budget sizing.** OVH sets `browser.memory_max = 1536 MiB`,
-   `browser.memory_high = 1280 MiB`, `browser.memory_reserve = 768 MiB`
-   (measured p90 1.4 GiB, max 1.5 GiB; growth beyond is throttled and then
-   OOM-killed inside the browser's own cgroup, never a session's).
-4. **Automatic reclaim, existing.** Unchanged and relied on: a detached
-   browser hibernates after `browser.hibernate_after` (120 s) with its
-   snapshot; an open on a full Machine hibernates the longest-detached other
-   instance after 5 s; the Controller's memory reclaim hibernates browsers
-   detached for 120 s before it selects any session; `OOMScoreAdjust=1000`.
-5. **Automatic reclaim, new: input-idle under pressure.** A browser that is
-   `attached` but has had no input (pointer, key, navigation, resize) for
-   `browser.input_idle_after` (new Device setting, default 15 min, bounds
-   5 min–4 h, or off) counts as reclaimable by the Controller's memory reclaim
-   and by capacity make-room, after detached ones and before any session, with
-   its stop-time snapshot. The viewer shows "Hibernated to free memory —
-   Reopen". A forgotten background tab therefore cannot hold a slot under
-   pressure. `starting` instances are never taken.
-6. **Run cap.** OVH raises `browser.max_runtime` from 30 min to 2 h so an
-   actively used browser is not cut off mid-task; reclaim (4, 5) bounds idle
-   use instead.
-7. **Ordering guarantee.** Browsers are always reclaimed before sessions and
-   never admitted into the session reserve; the reserve and the per-unit
-   `MemoryMax` are the guarantee that OVH's other workloads are unaffected.
-8. **Observation and rollback.** The Machine already reports running browser
-   `memory_bytes` and `budget_bytes`; this change adds counters for
-   `Reason::Memory` refusals, make-room and input-idle reclaims per Machine.
-   After rollout, if OVH user-slice PSI `some` avg60 exceeds 5 % or a
-   session start waits on memory while browsers run, the operator lowers
-   `browser.max_instances` (live) and reports it; the settings are live and
-   revert without restart.
+Design review round 1: Neon High `call-r2bqcrdm` (4 critical, 2 high), folded
+in below. Input-idle detection inside the stream was dropped: relays never
+inspect RFB payloads (`docs/machine-browser.md`, stream relay), and noVNC sends
+update requests continuously, so the Machine cannot tell input from display
+traffic.
+
+1. **Ceiling.** OVH `browser.max_instances = 3` (schema bound 0–4).
+2. **Browsers yield to workers.** A browser's reservation in the launch ledger
+   counts against worker admission only for the part it already uses
+   (`memory.current` net of `inactive_file`); its unused budget is
+   opportunistic and never blocks a session or worker start. A browser that
+   later grows into memory a worker took is throttled at its `MemoryHigh` and
+   OOM-killed inside its own cgroup (`OOMScoreAdjust=1000`), never a session.
+   When a worker launch still waits on memory, the Machine first hibernates
+   detached browsers (longest-detached first, with their snapshots, under the
+   existing make-room locks and re-checks) before it refuses the launch.
+3. **Session reserve for browser admission.** New Device setting
+   `browser.session_reserve` (bytes; default 512 MiB = today's floor; bounds
+   512 MiB–8 GiB; `Live`): a browser open is admitted only if headroom, less
+   every outstanding reservation and the new budget, still holds
+   `max(FLOOR_BYTES, browser.session_reserve)`. OVH sets 2 GiB. Worker
+   admission keeps `FLOOR_BYTES`.
+4. **Make-room also on memory shortage.** An open that has a slot but not
+   enough memory runs the existing make-room step (hibernate other accounts'
+   detached instances, longest-detached first, after 5 s detached) and
+   retries admission within the same 15 s bound, instead of only polling.
+5. **Hidden views detach (Web).** The Web viewer closes its attachment when
+   the browser view has been hidden (document hidden, or its Stage tab not
+   visible) for 10 minutes and reattaches when shown again; the instance then
+   follows the existing detached grace (`browser.hibernate_after`, 120 s) and
+   reclaim. This uses only the attachment lifecycle, not stream contents,
+   and needs no Machine or wire change.
+6. **Sizing unchanged.** `browser.memory_max` 2 GiB, `memory_high` 1.5 GiB and
+   `memory_reserve` 768 MiB stay at their defaults: the 896 MiB of tmpfs
+   counts inside `MemoryMax`, so lowering them would OOM real profiles.
+7. **Run cap.** OVH `browser.max_runtime` = 1 h (from 30 min); hidden-view
+   detach (5) and reclaim bound idle holding.
+8. **Rollback.** Settings apply to new opens only, so rollback is: lower
+   `browser.max_instances`, then hibernate the excess running browsers with
+   the existing owner hibernate (each with its snapshot), detached first.
+   Triggers come from logs the Machine already writes or this change adds at
+   INFO on OVH's journal: browser `Reason::Memory` refusals, worker
+   memory-admission waits (`machine_broker.rs`), make-room hibernations, and
+   a once-a-minute line with user-slice PSI `some` avg60 and the ledger's
+   reserved bytes while any browser runs. No wire or schema change.
 
 ### Rollout
 
-1. Matrix release with `browser.session_reserve`, `browser.input_idle_after`
-   and the counters (defaults keep today's behaviour everywhere).
+1. Matrix release with Decisions 2–5 and 8's log lines (defaults keep today's
+   behaviour on every Machine; Decision 2 only changes accounting order).
 2. OVH Device settings via `cowboy config` (owner-approved by this change):
    `browser.max_instances=3`, `browser.session_reserve=2GiB`,
-   `browser.memory_max=1536MiB`, `browser.memory_high=1280MiB`,
-   `browser.max_runtime=2h`, `browser.input_idle_after=15min`.
-3. Acceptance on OVH with test accounts only: open three standalone
-   browsers while sessions run; record admitted budgets, refusals,
-   `MemAvailable`, PSI and session start latency for 30 min; verify input-idle
-   reclaim of an untouched attached browser under induced pressure (a
-   bounded memory hog in a test scope), and that no session was reclaimed.
+   `browser.max_runtime=1h`.
+3. Acceptance on OVH with test accounts only: three standalone browsers while
+   sessions run; record admitted budgets, refusals, make-room events,
+   `MemAvailable`, PSI and session start latency for 30 min; start a worker
+   while all three run and verify it starts (detached browsers yield) and no
+   session is reclaimed.
 
 ## Delta
 
@@ -99,14 +107,17 @@ keeps the 512 MiB floor.
 
 - Verified-by: manual:planned — test:components/machine/src/launch_ledger.rs::browser_admission_keeps_session_reserve_and_workers_keep_floor
 
-### ADDED req-brc4p2: Input-idle attached browsers are reclaimable under pressure
+### ADDED req-brc4p2: Browsers yield memory to workers
 
-In `specs/domains/standalone-browsers.md`: an attached browser without input
-for `browser.input_idle_after` is reclaimable by memory reclaim and capacity
-make-room after detached browsers and before sessions, with its snapshot;
-`starting` browsers never are.
+In `specs/domains/standalone-browsers.md`: worker admission counts a running
+browser's reservation only up to its used memory; a worker launch short of
+memory first hibernates detached browsers before refusing; a browser open
+short of memory runs make-room before refusing; the Web viewer detaches a view
+hidden for 10 minutes.
 
-- Verified-by: manual:planned — test:components/machine/src/machine_browser/manager/lifecycle.rs::input_idle_attached_browser_is_reclaimed_after_detached_and_before_sessions
+- Verified-by: manual:planned — test:components/machine/src/launch_ledger.rs::worker_admission_ignores_unused_browser_budget
+- Verified-by: manual:planned — test:components/machine/src/machine_browser/manager/eviction.rs::memory_short_open_and_worker_wait_hibernate_detached_browsers_first
+- Verified-by: manual:planned — test:web/src/machineBrowser/viewerVisibility.test.ts::hidden_view_detaches_after_ten_minutes
 
 ## Verification
 
