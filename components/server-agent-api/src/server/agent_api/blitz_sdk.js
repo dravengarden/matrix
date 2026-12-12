@@ -208,6 +208,9 @@ export default function createSdk(rawCall) {
         logins: (account_id, q) => ({ ...q, account_id }),
         login_status: (account_id, request_id) => ({ account_id, request_id }),
       }),
+      browsers: namespace("browsers", {
+        list: none,
+      }),
       session: namespace("session", {
         info: none,
         usage: none,

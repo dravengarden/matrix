@@ -74,6 +74,7 @@ pub fn accounts_routes() -> Router<Arc<AccountsState>> {
                 .layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .merge(provider_browser_routes())
+        .merge(standalone_browser_routes())
 }
 
 /// Owner-operated Machine browsers for named accounts: state, lifecycle
@@ -113,6 +114,57 @@ fn provider_browser_routes() -> Router<Arc<AccountsState>> {
         .route(
             "/api/provider-accounts/{account_id}/browser/stream",
             get(provider_accounts::browser::viewer::upgrade),
+        )
+}
+
+/// Standalone Machine browsers (chg-9c8gx3): owner-created browsers tied to
+/// no Provider account. Every mutation and the viewer need a human caller.
+fn standalone_browser_routes() -> Router<Arc<AccountsState>> {
+    use super::standalone_browsers;
+    Router::new()
+        .route(
+            "/api/browsers",
+            get(standalone_browsers::http_list)
+                .post(standalone_browsers::http_create)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}",
+            axum::routing::patch(standalone_browsers::http_update)
+                .delete(standalone_browsers::http_delete)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}/state",
+            get(standalone_browsers::http_state),
+        )
+        .route(
+            "/api/browsers/{browser_id}/open",
+            post(standalone_browsers::http_open).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}/navigate",
+            post(standalone_browsers::http_navigate).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}/resize",
+            post(standalone_browsers::http_resize).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}/snapshot",
+            post(standalone_browsers::http_snapshot).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}/hibernate",
+            post(standalone_browsers::http_hibernate).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}/reset",
+            post(standalone_browsers::http_reset).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/api/browsers/{browser_id}/stream",
+            get(standalone_browsers::viewer::upgrade),
         )
 }
 

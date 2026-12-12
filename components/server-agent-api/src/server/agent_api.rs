@@ -477,6 +477,13 @@ impl Host for SessionHost<'_> {
             }
             "accounts.usage" => self.account_usage(&args).await,
             "accounts.browser" => self.account_browser(&args).await,
+            "browsers.list" => {
+                only_keys(&args, &[])?;
+                let owner = actions::account_owner(self.state, self.meta).await?;
+                super::standalone_browsers::list_value(&self.state.accounts, &owner)
+                    .await
+                    .map_err(str::to_owned)
+            }
             "accounts.login_options" => {
                 only_keys(&args, &["account_id", "machine_id"])?;
                 let owner = actions::account_owner(self.state, self.meta).await?;

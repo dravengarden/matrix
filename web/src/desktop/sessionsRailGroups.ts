@@ -119,7 +119,8 @@ export function sessionsRailGroups(
       } else {
         if (row.kind === "draft") unfiledDrafts.push(row.draft);
         else if (row.kind === "pinned_doc") unfiledDocs.push(row.doc);
-        else unfiled.push(row.session);
+        // The collapsed rail lists sessions, drafts and docs, not browsers.
+        else if (row.kind !== "browser") unfiled.push(row.session);
       }
       continue;
     }
@@ -139,7 +140,7 @@ export function sessionsRailGroups(
         open.sections[0];
       if (row.kind === "draft") section?.drafts.push(row.draft);
       else if (row.kind === "pinned_doc") { if (section) (section.pinnedDocs ??= []).push(row.doc); }
-      else section?.sessions.push(row.session);
+      else if (row.kind !== "browser") section?.sessions.push(row.session);
     }
   }
   close();

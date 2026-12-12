@@ -4,6 +4,8 @@ import { standalonePinnedDocMode } from "../../pinnedDocs/navigation";
 import { StagePinnedDoc } from "./StagePinnedDoc";
 import { EvalsWorkspaceTab } from "../../evals/EvalsLazy";
 import { isEvalsTabKey } from "../../evals/route";
+import { browserIdOf } from "../../standaloneBrowser/route";
+import { StandaloneBrowserTile } from "../../standaloneBrowser/StandaloneBrowserTile";
 import { Box, Stack } from "@mui/material";
 import { DraftEditor } from "../../documents/DraftEditor";
 import { DesktopCockpitWorkspace } from "../DesktopWorkspace";
@@ -33,6 +35,8 @@ export function AppCockpitMainPaneBody({
   const fleet = useStageFleetSnapshot(stage.fleet, !stage.root && !stage.rootKey);
   const commands = useDesktopCommandActions();
   if (isEvalsTabKey(stage.rootKey)) return <EvalsWorkspaceTab />;
+  const browserId = browserIdOf(stage.rootKey);
+  if (browserId) return <StandaloneBrowserTile key={browserId} id={browserId} />;
   const docId = pinnedDocId(stage.rootKey);
   if (docId) return <StandalonePinnedDoc key={docId} id={docId} />;
   if (draftRouteId) {

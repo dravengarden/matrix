@@ -709,10 +709,15 @@ shown on hover and while the cursor is inside the folder.
 
 Create is the reference dialog for the grammar above. It opens in the title
 field (Insert). `Esc` puts the Normal cursor on the title; `1` `2` `3` pick
-Session, Draft or Folder from anywhere in Normal and `[` / `]` step them
+Session, Folder or Browser from anywhere in Normal and `[` / `]` step them
 (with Vim off, or off a text field, `H/L` also step them; with Vim on, `H/L`
 keep intra-field cursor motion in a Vim Normal field), so `Esc 2 I` makes a
-Draft and edits its name. `K` reaches the tabs, `J` walks the fields down to
+Folder and edits its name. Browser (a standalone remote browser, chg-9c8gx3)
+appears only while the Service gate `browsers.standalone` is open; its form is
+Name, an optional https Start page, the Machine (hidden when only one can run
+it) and a one-line network notice. Creating it adds a Sessions-tree row in the
+dialog's folder and opens the browser as a workspace tab; in its frame every
+key belongs to the remote page until the browser release chord. `K` reaches the tabs, `J` walks the fields down to
 Cancel and Create, `I` edits, `Esc` closes, `Mod+Enter` creates from either mode. The hint row
 under the tabs names only the current mode's keys, and the tab digits light
 in Normal. Pointer activation still selects and focuses the title in one

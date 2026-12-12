@@ -1,3 +1,5 @@
+import { sidebarBrowsers } from "../standaloneBrowser/sidebar";
+import { useStandaloneBrowsers } from "../standaloneBrowser/store";
 import { requestFolderRename } from "../rename/renameTargets";
 import { knownPinnedDoc, updatePinnedDoc, usePinnedDocLibrary } from "../pinnedDocs/library";
 import { liveSidebarDocs, pinnedDocId } from "../pinnedDocs/model";
@@ -278,6 +280,34 @@ function useListRows(
   return { listRows, rowKeys, rowByKey };
 }
 
+/** Publish the Desktop session jump targets (`␣` labels) for the rows shown. */
+function usePublishSessionJumpTargets(
+  desktop: boolean,
+  displayedSessions: readonly SessionMeta[],
+  jumpLabels: ReturnType<typeof sessionJumpLabels>,
+  jumpActiveId: string | null,
+): void {
+  useEffect(() => {
+    if (!desktop) return;
+    publishSessionJumpTargets(
+      displayedSessions.flatMap((session) => {
+        const label = jumpLabels.get(session);
+        return label
+          ? [
+              {
+                label,
+                id: session.id,
+                title: session.title,
+                detail: sessionProjectLabel(session) ?? "",
+                current: session.id === jumpActiveId,
+              },
+            ]
+          : [];
+      }),
+    );
+  }, [jumpActiveId, desktop, displayedSessions, jumpLabels]);
+}
+
 function useSessionListTreeAndJump({
   sessions,
   drafts,
@@ -312,26 +342,7 @@ function useSessionListTreeAndJump({
     setMovePrefix("");
   }, [movePicking, movePick]);
 
-  const jumpActiveId = sessionLabelsShown ? activeId : null;
-  useEffect(() => {
-    if (!desktop) return;
-    publishSessionJumpTargets(
-      displayedSessions.flatMap((session) => {
-        const label = jumpLabels.get(session);
-        return label
-          ? [
-              {
-                label,
-                id: session.id,
-                title: session.title,
-                detail: sessionProjectLabel(session) ?? "",
-                current: session.id === jumpActiveId,
-              },
-            ]
-          : [];
-      }),
-    );
-  }, [jumpActiveId, desktop, displayedSessions, jumpLabels]);
+  usePublishSessionJumpTargets(desktop, displayedSessions, jumpLabels, sessionLabelsShown ? activeId : null);
 
   const workspaceOrder = useStoreSelector((snapshot) => snapshot.workspaceOrder);
   const callApprovalIdsJson = useCallApprovalSessionIds();
@@ -360,6 +371,8 @@ function useSessionListTreeAndJump({
     [childFold.detach],
   );
   const activeFoldedChildId = activeTreeChildId(preliminaryParentOf, activeId);
+  const standaloneBrowsers = useStandaloneBrowsers(desktop);
+  const treeBrowsers = useMemo(() => sidebarBrowsers(standaloneBrowsers), [standaloneBrowsers]);
   const tree = useMemo(
     () =>
       buildSessionTree(
@@ -375,6 +388,7 @@ function useSessionListTreeAndJump({
           callApprovalSessionIds,
         },
         treeDocs,
+        treeBrowsers,
       ),
     [
       collapsed,
@@ -382,6 +396,7 @@ function useSessionListTreeAndJump({
       sessionFolders,
       treeDrafts,
       treeDocs,
+      treeBrowsers,
       workspaceOrder,
       movePicking,
       childFold.expandedParentIds,

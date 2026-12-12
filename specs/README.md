@@ -50,6 +50,7 @@ normative requirements. Do not add new dated plan/design files under `docs/`.
 - [Plugin uninstall lifecycle](domains/plugin-uninstall-lifecycle.md) — Read before changing Plugin uninstall confirmation, durable intent, compensation or receipt-based resolution.
 - [Agent Provider contracts](domains/provider-contracts.md) — Read before changing Provider authoring, native runtime bindings, typed UI, Provider variants or model selection.
 - [Session deletion lifecycle](domains/session-deletion-lifecycle.md) — Read before changing Session Trash, restore, retention, permanent deletion, or the Machine deletion journal, incarnation and writer admission.
+- [Standalone browsers](domains/standalone-browsers.md) — Read before changing standalone Machine browsers, their Controller routes, browser keys, deletion fence, gate or Desktop entry points.
 
 ## specs/domains/accounts
 

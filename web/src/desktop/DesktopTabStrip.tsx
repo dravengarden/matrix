@@ -85,7 +85,7 @@ function useVisibleTabLimit(count: number) {
 /** A tab resolved against the live Sessions and Drafts. */
 export interface DesktopTabItem extends StoredDesktopTab {
   readonly title: string;
-  readonly kind: "session" | "draft" | "pinned_doc" | "evals";
+  readonly kind: "session" | "draft" | "pinned_doc" | "evals" | "browser";
   /** Status dot and Provider icon, or the Draft glyph. */
   readonly leading: ReactNode;
 }

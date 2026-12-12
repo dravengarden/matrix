@@ -75,6 +75,21 @@ export interface PinnedDocRow {
   readonly depth: number;
   readonly folder: string | null;
 }
+/** A standalone Machine browser (chg-9c8gx3) in the Sessions tree. */
+export interface SidebarBrowser {
+  readonly browser_id: string;
+  readonly label: string;
+  readonly machine_id: string;
+  readonly folder_id: string | null;
+  readonly deleting: boolean;
+  readonly running: boolean;
+}
+export interface BrowserRow {
+  readonly kind: "browser";
+  readonly browser: SidebarBrowser;
+  readonly depth: number;
+  readonly folder: string | null;
+}
 export interface SessionChildRow {
   kind: "session-child";
   session: SessionMeta;
@@ -94,7 +109,7 @@ export interface SessionChildOverflowRow {
   folder: string | null;
 }
 
-export type LegacySessionTreeRow = FolderRow | SessionRow | DraftRow | PinnedDocRow | EmptyFolderRow;
+export type LegacySessionTreeRow = FolderRow | SessionRow | DraftRow | PinnedDocRow | BrowserRow | EmptyFolderRow;
 export type SessionTreeRow = LegacySessionTreeRow | SessionChildRow | SessionChildOverflowRow;
 
 export interface SessionChildFoldOptions {
@@ -290,6 +305,7 @@ export function buildSessionTree(
   order: readonly string[] = [],
   options?: SessionChildFoldOptions,
   pinnedDocs: readonly SessionPinnedDoc[] = [],
+  browsers: readonly SidebarBrowser[] = [],
 ): SessionTree {
   const ids = new Set(value.folders.map((folder) => folder.id));
   const folderParentOf = (folder: SessionFolder): string | null =>
@@ -325,6 +341,9 @@ export function buildSessionTree(
   const liveDrafts = drafts.filter((draft) => !draft.deleted && draft.kind === "document");
   const liveDocs = pinnedDocs.filter((doc) => doc.promoted_to_sidebar && doc.trashed_at_ms == null);
   for (const doc of liveDocs) folderOf.set(pinnedDocKey(doc.id), ids.has(doc.sidebar_folder_id) ? doc.sidebar_folder_id : null);
+  for (const browser of browsers) {
+    folderOf.set(`browser:${browser.browser_id}`, browser.folder_id && ids.has(browser.folder_id) ? browser.folder_id : null);
+  }
   for (const draft of liveDrafts) {
     folderOf.set(
       `draft:${draft.id}`,
@@ -346,6 +365,7 @@ export function buildSessionTree(
           countDocumentsBelow(folder.id, folderOf, value, [
             ...liveDrafts.map((draft) => `draft:${draft.id}`),
             ...liveDocs.map((doc) => pinnedDocKey(doc.id)),
+            ...browsers.map((browser) => `browser:${browser.browser_id}`),
           ]),
         status: mostUrgentStatus(below.map((session) => session.startup_failed ? "exited" : session.status)),
         activity: options ? foldedFolderActivity(below, calls, parentOf) : sessionActivity(below),
@@ -357,7 +377,9 @@ export function buildSessionTree(
         rows.push({ kind: "empty", folder: folder.id, depth: depth + 1 });
       }
     }
-    const items: (SessionRow | DraftRow | PinnedDocRow)[] = [
+    const items: (SessionRow | DraftRow | PinnedDocRow | BrowserRow)[] = [
+      ...browsers.filter((browser) => folderOf.get(`browser:${browser.browser_id}`) === parent)
+        .map((browser): BrowserRow => ({ kind: "browser", browser, depth, folder: parent })),
       ...liveDocs.filter((doc) => folderOf.get(pinnedDocKey(doc.id)) === parent)
         .sort((a, b) => b.updated_at_ms - a.updated_at_ms || a.id.localeCompare(b.id))
         .map((doc): PinnedDocRow => ({ kind: "pinned_doc", doc, depth, folder: parent })),
@@ -422,13 +444,14 @@ function countDocumentsBelow(folder: string, folderOf: ReadonlyMap<string, strin
   }).length;
 }
 
-export function workspaceOrderKey(row: SessionRow | DraftRow | PinnedDocRow): string {
+export function workspaceOrderKey(row: SessionRow | DraftRow | PinnedDocRow | BrowserRow): string {
   return row.kind === "session" ? `session:${row.session.id}` : sessionTreeRowKey(row);
 }
 
 /** Stable list key of a row: the session id, `folder:<id>` or `empty:<id>`. */
 export function sessionTreeRowKey(row: SessionTreeRow): string {
   if (row.kind === "pinned_doc") return pinnedDocKey(row.doc.id);
+  if (row.kind === "browser") return `browser:${row.browser.browser_id}`;
   if (row.kind === "session-child-overflow") return `child-overflow:${row.parentId}`;
   return row.kind === "folder"
     ? `folder:${row.folder.id}`

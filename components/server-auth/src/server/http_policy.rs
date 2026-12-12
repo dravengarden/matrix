@@ -170,6 +170,11 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     if path == "/api/provider-accounts" || path.starts_with("/api/provider-accounts/") {
         return RouteAuth::ProductOperator;
     }
+    // Standalone Machine browsers (chg-9c8gx3): owner product routes, like
+    // the account browser routes, including the viewer upgrade.
+    if path == "/api/browsers" || path.starts_with("/api/browsers/") {
+        return RouteAuth::ProductOperator;
+    }
     if is_draft_or_folder_route(path) {
         return if matches!(*method, Method::GET | Method::HEAD) {
             RouteAuth::Product

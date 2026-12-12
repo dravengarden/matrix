@@ -12,6 +12,8 @@ import {
   type BrowserTarget,
   browserErrorText,
   browserReasonText,
+  accountBrowserEndpoint,
+  type BrowserEndpoint,
   browserStreamUrl,
 } from "./api";
 import { viewerEnds } from "./browserModel";
@@ -66,6 +68,7 @@ export function useViewerSession({
   containerRef,
   screenRef,
   account,
+  endpoint,
   target,
   touch,
   takeover,
@@ -74,6 +77,8 @@ export function useViewerSession({
   containerRef: RefObject<HTMLDivElement | null>;
   screenRef: RefObject<HTMLDivElement | null>;
   account: string;
+  /** The stream route; an account's when absent. */
+  endpoint?: BrowserEndpoint | undefined;
   /** The exact Machine and instance to attach to (an open's answer or the
    * state shown); the Controller never substitutes another browser. */
   target: BrowserTarget;
@@ -124,7 +129,7 @@ export function useViewerSession({
         startViewerSession({
           target,
           url: browserStreamUrl(
-            account,
+            endpoint ?? accountBrowserEndpoint(account),
             { machine_id: machineId, instance: { account_id: account, instance_id, incarnation } },
             viewport,
             takeover,
@@ -155,7 +160,7 @@ export function useViewerSession({
       setConnected(false);
       setAttachmentId(undefined);
     };
-  }, [account, containerRef, incarnation, instance_id, machineId, screenRef, takeover]);
+  }, [account, endpoint?.streamPath, containerRef, incarnation, instance_id, machineId, screenRef, takeover]);
   useEffect(() => {
     attachmentRef.current?.setTouch(touch);
   }, [touch]);

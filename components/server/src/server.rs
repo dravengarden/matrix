@@ -416,6 +416,7 @@ async fn serve_axum(
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
     provider_accounts::browser::install_observer(&state.accounts);
+    standalone_browsers::start(&state.accounts);
     session_maintenance::start(&state);
     session_maintenance::crashed_workers::start(&state);
     session_reclaim::listen_for_wakes(&state);

@@ -16,6 +16,7 @@ import {
   type CreateVariant,
   CreateVariantPicker,
 } from "../CreateVariantPicker";
+import { CreateBrowserFields, useCreateBrowser } from "../standaloneBrowser/CreateBrowserFields";
 import { desktopKeyIntent, installNativeCompositionTracker } from "../desktop/commands/keyIntent";
 import { isModalTextField } from "../desktop/commands/modalNavigation";
 import { CockpitTextField } from "../desktop/modalCockpitViews";
@@ -142,6 +143,7 @@ export function CreateDialog({
     const [workItemId, setWorkItemId] = useState("");
     const [contextSources, setContextSources] = useState<string[]>([]);
     const [creating, setCreating] = useState(false);
+    const browser = useCreateBrowser(open && desktop && !folderOnly);
     const [createError, setCreateError] = useState("");
     const selectedWorkspace: WorkspaceChoice | undefined = placement.project ? {
         value: placement.project.projectId,
@@ -184,6 +186,7 @@ export function CreateDialog({
         setDirectory(initialFolder ?? "");
         setPresetOverride(undefined);
         setFolderName("");
+        browser.reset();
         setFolderDefaults({});
         setFolderDefaultsExpanded(false);
         setFolderDefaultField(null);
@@ -230,6 +233,19 @@ export function CreateDialog({
     const create = (): void => {
         if (creatingRef.current) return;
         if (editingFolderDefault) { setFolderDefaultField(null); return; }
+        if (variant === "browser") {
+            // A standalone browser (chg-9c8gx3) lands in the dialog's folder
+            // and opens as a workspace item once the Controller created it.
+            if (!browser.ready) return;
+            creatingRef.current = true;
+            setCreating(true);
+            void browser.create(folderName, directory || null).then(onClose, (error: Error) => {
+                creatingRef.current = false;
+                setCreating(false);
+                setCreateError(error.message);
+            });
+            return;
+        }
         if (variant === "folder") {
             if (folderPresetMismatch) return;
             const name = normalizeSessionFolderName(folderName);
@@ -406,6 +422,7 @@ export function CreateDialog({
                     disabled={creating}
                     keyboard={desktop}
                     cockpit={desktop}
+                    browser={desktop && browser.available}
                     digitsAvailable={focusZone !== "text" && !creating}
                     onChange={(next, source): void => {
                         if (source === "roving") {
@@ -437,21 +454,21 @@ export function CreateDialog({
                 <Stack spacing={desktop ? uiSize(8) : 1.5} id="create-variant-panel" role="tabpanel" aria-labelledby={folderOnly || editingFolderDefault ? undefined : `create-${variant}-tab`} aria-label={folderOnly || editingFolderDefault ? "Folder settings" : undefined}>
                     <Stack spacing={desktop ? uiSize(8) : 1.5} sx={{ display: editingFolderDefault ? "none" : "flex" }}>
                     {variant === "session" && placement.error ? <Alert severity="error">{placement.error}</Alert> : null}
-                    <CreateFormPane desktop={desktop} pane="title" label={variant === "folder" ? "Name" : "Title"} entry="input" entryMode="input">
+                    <CreateFormPane desktop={desktop} pane="title" label={variant === "session" ? "Title" : "Name"} entry="input" entryMode="input">
                     <CockpitTextField
                         cockpit={desktop}
                         fullWidth={desktop}
                         size={desktop ? "small" : "medium"}
-                        label={variant === "folder" ? "Folder name" : "Title"}
-                        value={variant === "folder" ? folderName : title}
+                        label={variant === "folder" ? "Folder name" : variant === "browser" ? "Browser name" : "Title"}
+                        value={variant === "session" ? title : folderName}
                         onChange={(e): void => {
-                            if (variant === "folder") setFolderName(e.target.value);
-                            else setTitle(e.target.value);
+                            if (variant === "session") setTitle(e.target.value);
+                            else setFolderName(e.target.value);
                         }}
                         // A folder is not a contact: without this iOS reads
                         // "name" and raises the AutoFill Contact bar
                         // (FolderNameShell, physical iPad 2026-09-17).
-                        autoComplete={variant === "folder" ? "off" : undefined}
+                        autoComplete={variant === "session" ? undefined : "off"}
                         name={variant === "folder" ? "cowboy-session-folder" : undefined}
                         disabled={creating}
                         inputRef={titleRef}
@@ -479,13 +496,16 @@ export function CreateDialog({
                                 if (!desktop) create();
                             }
                         }}
-                        placeholder={variant === "folder" ? "Name this folder" : "Name this session"}
+                        placeholder={variant === "folder" ? "Name this folder" : variant === "browser" ? browser.defaultLabel : "Name this session"}
                         helperText={variant === "folder"
                             ? "Organize your sessions."
+                            : variant === "browser" ? "A remote browser, not tied to any account."
                             : "Clear to auto-name from the first message"}
                     />
                     </CreateFormPane>
-                    {variant === "folder" ? <CreateFormPane desktop={desktop} pane="directory" label="Directory">
+                    {variant === "browser" ? <CreateFormPane desktop={desktop} pane="browser" label="Browser">
+                        <CreateBrowserFields state={browser} disabled={creating} desktop={desktop} />
+                    </CreateFormPane> : variant === "folder" ? <CreateFormPane desktop={desktop} pane="directory" label="Directory">
                         <WorkspacePicker
                             cockpit={desktop}
                             label="Inside folder (optional)"
@@ -611,10 +631,10 @@ export function CreateDialog({
                 </Stack>
             </Stack>
     );
-    const canCreate = !creating && (editingFolderDefault ||
-        (variant === "folder" ? normalizeSessionFolderName(folderName) !== null && !folderPresetMismatch
+    const canCreate = !creating && (editingFolderDefault || (variant === "browser" ? browser.ready && (!folderName.trim() || folderName.trim().length <= 80) :
+        variant === "folder" ? normalizeSessionFolderName(folderName) !== null && !folderPresetMismatch
             : subscription.allowed && placement.ready && providerAvailable(provider) && presetAvailable && Boolean(provider && machineId && cwd)));
-    const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : "Create session";
+    const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : variant === "browser" ? "Create browser" : "Create session";
     const dialogTitle = editingFolderDefault ? FOLDER_DEFAULT_FIELDS[folderDefaultField!] : folderOnly ? "New folder" : "Create";
     // The cover sheet is the touch presentation. A Desktop window below the
     // lg breakpoint is still Desktop: it keeps the dialog whose Esc, Mod+Enter
