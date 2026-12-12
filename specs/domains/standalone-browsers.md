@@ -115,3 +115,6 @@ touch keyboard, navigation, paste, address paste and remote clipboard.
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
 - Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::CreateBrowser
 - Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::MobileTile
+- Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::mobile_browser_rows_follow_folder_expansion_and_keep_the_standalone_key
+- Verified-by: test:web/src/standaloneBrowser/browserPresentation.test.ts::mobile_browser_rows_offer_open_only
+- Verified-by: story:storybook/src/stories/App/CowboyLiveApp.stories.tsx::MobileBrowserSessions
