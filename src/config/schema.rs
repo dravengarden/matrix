@@ -51,6 +51,7 @@ pub const ACCOUNT_ANTIGRAVITY_ADMITTED: Key<Vec<String>> =
 pub const ACCOUNT_ANTIGRAVITY_ORCHESTRATOR_GRANTS: Key<Vec<String>> =
     Key::new(Scope::Service, "accounts.antigravity_orchestrator_grants");
 pub const ACCOUNT_MACHINE_BROWSER: Key<bool> = Key::new(Scope::Service, "accounts.machine_browser");
+pub const BROWSERS_STANDALONE: Key<bool> = Key::new(Scope::Service, "browsers.standalone");
 pub const PROVIDER_ANTIGRAVITY_WRAP_UP_STEERING: Key<bool> =
     Key::new(Scope::Service, "providers.antigravity.wrap_up_steering");
 pub const USAGE_PROVIDER_WINDOW: Key<Duration> = Key::new(Scope::Service, "usage.provider_window");
@@ -386,6 +387,13 @@ Requires the pilot switch too. All admits desktop Blink and desktop/mobile WebKi
         default: Value::Bool(false),
         reload: Reload::Live,
         doc: "Allow owners to open Machine browsers for accounts they enabled one for.\nRequires the machine_browser Plugin and its host policy on the Machine.\nDisabling refuses new opens and closes viewer streams; snapshots are kept.",
+    },
+    Field {
+        key: "browsers.standalone",
+        kind: Kind::Bool,
+        default: Value::Bool(false),
+        reload: Reload::Live,
+        doc: "Allow owners to create and open standalone Machine browsers (not tied to any account).\nRequires the machine_browser Plugin and its host policy on the Machine. Pages can reach\nthe Machine's network. Disabling refuses create and open and closes viewer streams;\nhibernate, clear data and delete keep working. Independent of accounts.machine_browser.",
     },
     Field {
         key: "accounts.revocation_retry_interval",

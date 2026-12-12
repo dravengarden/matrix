@@ -95,7 +95,9 @@ If it reports `unknown-key`, restore the file the predecessor ran with from
 with `cowboy config apply --candidate` using the current binary, and check
 again with the predecessor before switching. Removing a key restores its
 default in the newer binary too, so this is safe to do first. The same holds
-for a Device file and the Machine binary. For example, the HTML widget
+for a Device file and the Machine binary. The standalone browser gate
+(`browsers.standalone`, chg-9c8gx3) is such a key: remove it before rolling
+the Controller back past the release that introduced it. For example, the HTML widget
 settings (`widgets.html_apps`, `widgets.html_bytes_per_hour`,
 `widgets.html_bytes_burst`, `widgets.html_bytes_total`) are unknown to
 Controllers before html_app step 2.
@@ -212,6 +214,7 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `accounts.antigravity_admitted` | `[]` | live |
 | Service | `accounts.antigravity_admission` | `false` (deprecated, ignored) | live |
 | Service | `accounts.machine_browser` | `false` | live |
+| Service | `browsers.standalone` | `false` | live |
 | Service | `plugins.urgent_retention_cooldown` | `"1h"` | live |
 | Service | `plugins.catalog_keep_releases` | `3` | live |
 | Service | `plugins.repin_dormant_sessions` | `false` | live |

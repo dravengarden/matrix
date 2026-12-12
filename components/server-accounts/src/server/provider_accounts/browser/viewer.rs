@@ -43,7 +43,7 @@ enum ViewerControl {
     Resize { width: u32, height: u32 },
 }
 
-fn offers_protocol(headers: &HeaderMap) -> bool {
+pub(crate) fn offers_protocol(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)
         .iter()
@@ -54,7 +54,7 @@ fn offers_protocol(headers: &HeaderMap) -> bool {
         })
 }
 
-fn refuse(code: &'static str) -> Response {
+pub(crate) fn refuse(code: &'static str) -> Response {
     let status = match code {
         "unavailable" => StatusCode::SERVICE_UNAVAILABLE,
         "account_unavailable" => StatusCode::NOT_FOUND,
@@ -105,7 +105,7 @@ pub async fn upgrade(
         instance_id: query.instance_id,
         incarnation: query.incarnation,
     };
-    let attached = match attach(
+    let (resolved, attached) = match attach(
         &state,
         &principal.user_id,
         &account,
@@ -118,38 +118,144 @@ pub async fn upgrade(
         Ok(attached) => attached,
         Err(code) => return refuse(code),
     };
-    let via_cookie = state.product_auth_enabled
-        && crate::product_auth::user_cookie_token(&headers).is_some()
-        && crate::product_auth::bearer_token(&headers).is_none();
-    let session = ViewerSession {
+    let initial = json!(resolved.present(&attached.event));
+    let subject = AccountSubject {
         account,
-        key: attached.key,
+        key: attached.key.clone(),
+    };
+    serve_upgrade(
+        ws,
+        state,
+        (Box::new(subject), initial),
+        attached,
+        (principal, &headers, auth.device_identity),
+    )
+}
+
+/// What a viewer stream shows and how its continuing admission is checked:
+/// a member's account browser (`AccountSubject`) or another browser
+/// identity. The relay, leases, resize and continuing authorization are the
+/// same for every subject; only these checks differ.
+pub trait ViewerSubject: Send + Sync + 'static {
+    /// The Machine browser key the viewer is attached to.
+    fn key(&self) -> &ProviderAccountId;
+    /// A state event as the viewer is shown it (never naming a key the
+    /// client must not see).
+    fn present(&self, event: &StateEvent) -> serde_json::Value;
+    /// Still admitted to view this browser over `connection`; `Err` carries
+    /// the refusal code the viewer is told.
+    fn still_admitted<'a>(
+        &'a self,
+        state: &'a Arc<AppState>,
+        owner: &'a str,
+        connection: &'a crate::machine_control::ConnectionToken,
+    ) -> futures::future::BoxFuture<'a, Result<(), &'static str>>;
+    /// The Service gate, checked on every relayed frame; `Err` carries the
+    /// code the viewer is told.
+    fn gate(&self, state: &AppState) -> Result<(), &'static str>;
+}
+
+/// A member's account browser: the account the viewer was opened from and
+/// the browser key it attached to (its own, or its share's).
+struct AccountSubject {
+    account: ProviderAccountId,
+    key: ProviderAccountId,
+}
+
+impl ViewerSubject for AccountSubject {
+    fn key(&self) -> &ProviderAccountId {
+        &self.key
+    }
+
+    fn present(&self, event: &StateEvent) -> serde_json::Value {
+        let mut event = event.clone();
+        if event.instance.account_id == self.key {
+            event.instance.account_id = self.account.clone();
+        }
+        json!(event)
+    }
+
+    fn still_admitted<'a>(
+        &'a self,
+        state: &'a Arc<AppState>,
+        owner: &'a str,
+        connection: &'a crate::machine_control::ConnectionToken,
+    ) -> futures::future::BoxFuture<'a, Result<(), &'static str>> {
+        Box::pin(async move {
+            // The member must still be admitted and still use the attached
+            // browser: leaving a share, or the share's deletion, ends the
+            // viewer.
+            match super::admit(state, owner, &self.account).await {
+                Ok(now) if now.key != self.key => Err("browser_share_changed"),
+                Ok(now) => super::network::admitted_on(state, &now, connection).await,
+                Err(code) => Err(code),
+            }
+        })
+    }
+
+    fn gate(&self, state: &AppState) -> Result<(), &'static str> {
+        if super::gate_open(state) {
+            Ok(())
+        } else {
+            Err("machine_browser_not_enabled")
+        }
+    }
+}
+
+/// Upgrade an attached viewer: the session keeps the principal's
+/// credentials for continuing authorization and relays until either side
+/// ends, the subject's admission is withdrawn or the viewer is cancelled.
+pub fn serve_upgrade(
+    ws: WebSocketUpgrade,
+    state: Arc<AppState>,
+    (subject, initial): (Box<dyn ViewerSubject>, serde_json::Value),
+    attached: AttachedCore,
+    (principal, headers, device_identity): (
+        ProductPrincipal,
+        &HeaderMap,
+        Option<crate::client_auth::DeviceAccessIdentity>,
+    ),
+) -> Response {
+    let via_cookie = state.product_auth_enabled
+        && crate::product_auth::user_cookie_token(headers).is_some()
+        && crate::product_auth::bearer_token(headers).is_none();
+    let session = ViewerSession {
+        subject,
         instance: attached.instance,
         attachment_id: attached.attachment_id,
         connection: attached.connection,
         principal,
         via_cookie,
-        cookie_token: crate::product_auth::user_cookie_token(&headers),
-        bearer: crate::product_auth::bearer_token(&headers),
-        device_identity: auth.device_identity,
-        initial: attached.resolved.present(&attached.event),
+        cookie_token: crate::product_auth::user_cookie_token(headers),
+        bearer: crate::product_auth::bearer_token(headers),
+        device_identity,
+        initial,
     };
     let (delivered, cancelled) = (attached.delivered, attached.cancelled);
     ws.protocols([SUBPROTOCOL])
         .on_upgrade(move |socket| serve(socket, state, session, delivered, cancelled))
 }
 
-/// A Machine-confirmed attachment, registered as the account's viewer.
-struct Attached {
-    resolved: super::Resolved,
-    /// The browser key attached: the member's own or its share's.
-    key: ProviderAccountId,
-    instance: InstanceRef,
-    attachment_id: String,
-    connection: crate::machine_control::ConnectionToken,
-    event: StateEvent,
+/// A Machine-confirmed attachment, registered as the browser key's viewer.
+pub struct AttachedCore {
+    /// The browser key attached.
+    pub key: ProviderAccountId,
+    pub instance: InstanceRef,
+    pub attachment_id: String,
+    pub connection: crate::machine_control::ConnectionToken,
+    pub event: StateEvent,
     delivered: tokio::sync::oneshot::Receiver<WebSocket>,
     cancelled: tokio::sync::watch::Receiver<bool>,
+}
+
+/// Who a viewer registration names: the browser key, its owner, the
+/// identity the viewer was opened from (a member's card, or another
+/// browser's own id) and the browser identity it was admitted for.
+pub struct ViewerRegistration<'a> {
+    pub key: &'a ProviderAccountId,
+    pub owner: &'a str,
+    pub member: &'a str,
+    pub identity: String,
 }
 
 /// Whether the account's display is taken: by the Machine's view of the
@@ -192,10 +298,57 @@ async fn attach(
     (machine_id, shown): (&str, &InstanceRef),
     viewport: Viewport,
     takeover: bool,
-) -> Result<Attached, &'static str> {
+) -> Result<(super::Resolved, AttachedCore), &'static str> {
     let resolved = super::admit(state, owner, member).await?;
-    let account = &resolved.key;
     let target = resolved.inbound(shown)?;
+    let registration = ViewerRegistration {
+        key: &resolved.key,
+        owner,
+        member: member.as_str(),
+        identity: resolved.identity(),
+    };
+    let viewer_identity = registration.identity.clone();
+    let account = resolved.key.clone();
+    let attached = attach_core(
+        state,
+        registration,
+        (machine_id, &target),
+        (viewport, takeover),
+        |connection| {
+            Box::pin(async move {
+                match super::admit(state, owner, member).await {
+                    Ok(now) if now.key != account || now.identity() != viewer_identity => {
+                        Err("browser_share_changed")
+                    }
+                    // A share's browser is attached only over a connection
+                    // its gate admits (an uninstalled Provider, a Machine
+                    // that stopped enforcing IPv4-only): the viewer never
+                    // reaches a refused placement.
+                    Ok(now) => super::network::admitted_on(state, &now, &connection).await,
+                    Err(code) => Err(code),
+                }
+            })
+        },
+    )
+    .await?;
+    Ok((resolved, attached))
+}
+
+/// The takeover decision, viewer registration, the final admission check
+/// (`recheck`, after registration) and the Machine's attach of exactly the
+/// named instance (`target`, on the browser key), serialized per key.
+pub async fn attach_core<'a>(
+    state: &'a Arc<AppState>,
+    registration: ViewerRegistration<'_>,
+    (machine_id, target): (&str, &InstanceRef),
+    (viewport, takeover): (Viewport, bool),
+    recheck: impl FnOnce(
+        crate::machine_control::ConnectionToken,
+    ) -> futures::future::BoxFuture<'a, Result<(), &'static str>>,
+) -> Result<AttachedCore, &'static str> {
+    let account = registration.key;
+    let (owner, member) = (registration.owner, registration.member);
+    let target = target.clone();
     let serial = state.browsers.attach_lock(account.as_str());
     let _serial = serial.lock().await;
     let observed = attach_target(super::named_instance(state, account, machine_id, &target))?;
@@ -216,25 +369,14 @@ async fn attach(
     );
     let instance = observed.instance();
     let connection = observed.connection.clone();
-    let viewer_identity = resolved.identity();
     let cancelled = state.browsers.register_viewer_with_identity(
-        (account.as_str(), owner, member.as_str()),
+        (account.as_str(), owner, member),
         &attachment_id,
         instance.incarnation,
         &connection,
-        viewer_identity.clone(),
+        registration.identity,
     );
-    let still = match super::admit(state, owner, member).await {
-        Ok(now) if now.key != *account || now.identity() != viewer_identity => {
-            Err("browser_share_changed")
-        }
-        // A share's browser is attached only over a connection its gate
-        // admits (an uninstalled Provider, a Machine that stopped enforcing
-        // IPv4-only): the viewer never reaches a refused placement.
-        Ok(now) => super::network::admitted_on(state, &now, &connection).await,
-        Err(code) => Err(code),
-    };
-    if let Err(code) = still {
+    if let Err(code) = recheck(connection.clone()).await {
         state
             .browsers
             .unregister_viewer(&machine_id, account.as_str(), &attachment_id);
@@ -273,9 +415,8 @@ async fn attach(
             state
                 .browsers
                 .confirm_viewer(&machine_id, account.as_str(), &attachment_id);
-            return Ok(Attached {
+            return Ok(AttachedCore {
                 key: account.clone(),
-                resolved,
                 instance,
                 attachment_id,
                 connection,
@@ -301,10 +442,9 @@ async fn attach(
 }
 
 struct ViewerSession {
-    /// The identity the viewer was opened from (a member's card).
-    account: ProviderAccountId,
-    /// The browser key it attached to.
-    key: ProviderAccountId,
+    /// What the viewer shows: the identity it was opened from and the
+    /// browser key it attached to.
+    subject: Box<dyn ViewerSubject>,
     instance: InstanceRef,
     attachment_id: String,
     connection: crate::machine_control::ConnectionToken,
@@ -313,7 +453,7 @@ struct ViewerSession {
     cookie_token: Option<String>,
     bearer: Option<String>,
     device_identity: Option<crate::client_auth::DeviceAccessIdentity>,
-    initial: StateEvent,
+    initial: serde_json::Value,
 }
 
 async fn serve(
@@ -334,7 +474,7 @@ async fn serve(
     )
     .await;
     tracing::info!(event_name = signal_codes::SignalCode::BrowserViewerEnded.as_str(),
-        browser_account = %session.key.as_str(), browser_instance = %session.instance.instance_id,
+        browser_account = %session.subject.key().as_str(), browser_instance = %session.instance.instance_id,
         browser_attachment = %session.attachment_id, browser_end = end, "browser viewer stream ended");
     let _ = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -343,7 +483,7 @@ async fn serve(
     .await;
     state.browsers.unregister_viewer(
         session.connection.machine_id(),
-        session.key.as_str(),
+        session.subject.key().as_str(),
         &session.attachment_id,
     );
     // Tell the Machine this attachment is gone; a takeover's replacement
@@ -496,9 +636,13 @@ where
                         if bytes.len() > MAX_FRAME_BYTES {
                             return "viewer_frame_too_large";
                         }
-                        // Input never reaches a browser behind a closed gate;
-                        // account changes cancel this stream directly.
-                        if let Err(end) = gate_still_open(state, viewer_sink).await {
+                        // Input never reaches a browser behind a closed gate
+                        // or after this viewer was cancelled (identity
+                        // changes and deletions cancel it directly).
+                        if *cancelled.borrow() {
+                            return "replaced";
+                        }
+                        if let Err(end) = gate_still_open(state, session, viewer_sink).await {
                             return end;
                         }
                         if tokio::time::timeout(FRAME_TIMEOUT, machine_sink.send(Message::Binary(bytes))).await.is_err() {
@@ -521,7 +665,10 @@ where
                         if bytes.len() > MAX_FRAME_BYTES {
                             return "machine_frame_too_large";
                         }
-                        if let Err(end) = gate_still_open(state, viewer_sink).await {
+                        if *cancelled.borrow() {
+                            return "replaced";
+                        }
+                        if let Err(end) = gate_still_open(state, session, viewer_sink).await {
                             return end;
                         }
                         if tokio::time::timeout(FRAME_TIMEOUT, viewer_sink.send(Message::Binary(bytes))).await.is_err() {
@@ -615,7 +762,7 @@ where
                 )
                 .await;
             let reply = match result {
-                Ok(event) => json!({"type":"state","state":present(session, &event)}),
+                Ok(event) => json!({"type":"state","state":session.subject.present(&event)}),
                 Err(error) => {
                     tracing::info!(%error, "browser resize failed");
                     json!({"type":"error","code":"resize_failed"})
@@ -627,15 +774,6 @@ where
         }
     }
     Ok(())
-}
-
-/// A state event as the viewer's card is shown it.
-fn present(session: &ViewerSession, event: &StateEvent) -> StateEvent {
-    let mut event = event.clone();
-    if event.instance.account_id == session.key {
-        event.instance.account_id = session.account.clone();
-    }
-    event
 }
 
 async fn principal_valid(state: &Arc<AppState>, session: &ViewerSession) -> bool {
@@ -668,18 +806,15 @@ where
     }
     if !state.browsers.is_viewer(
         session.connection.machine_id(),
-        session.key.as_str(),
+        session.subject.key().as_str(),
         &session.attachment_id,
     ) {
         return Err("replaced");
     }
-    // The member must still be admitted and still use the attached browser:
-    // leaving a share, or the share's deletion, ends the viewer.
-    let still = match super::admit(state, &session.principal.user_id, &session.account).await {
-        Ok(now) if now.key != session.key => Err("browser_share_changed"),
-        Ok(now) => super::network::admitted_on(state, &now, &session.connection).await,
-        Err(code) => Err(code),
-    };
+    let still = session
+        .subject
+        .still_admitted(state, &session.principal.user_id, &session.connection)
+        .await;
     if let Err(code) = still {
         let _ = send_json(viewer_sink, &json!({"type":"error","code":code})).await;
         return Err("admission_withdrawn");
@@ -687,18 +822,18 @@ where
     Ok(())
 }
 
-async fn gate_still_open<S>(state: &Arc<AppState>, viewer_sink: &mut S) -> Result<(), &'static str>
+async fn gate_still_open<S>(
+    state: &Arc<AppState>,
+    session: &ViewerSession,
+    viewer_sink: &mut S,
+) -> Result<(), &'static str>
 where
     S: SinkExt<Message> + Unpin,
 {
-    if super::gate_open(state) {
+    let Err(code) = session.subject.gate(state) else {
         return Ok(());
-    }
-    let _ = send_json(
-        viewer_sink,
-        &json!({"type":"error","code":"machine_browser_not_enabled"}),
-    )
-    .await;
+    };
+    let _ = send_json(viewer_sink, &json!({"type":"error","code":code})).await;
     Err("admission_withdrawn")
 }
 

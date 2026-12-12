@@ -33,6 +33,8 @@ const TABLES: &[&str] = &[
     "provider_browser_shares",
     "provider_browser_share_members",
     "provider_browser_share_bindings",
+    "standalone_browsers",
+    "standalone_browser_operations",
     "browser_pending_navigations",
     "provider_session_transitions",
     "provider_session_transition_stops",

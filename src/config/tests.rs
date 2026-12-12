@@ -63,6 +63,7 @@ fn every_typed_key_matches_a_declared_field_of_its_kind() {
     assert_key(&schema::SESSIONS_CACHE_PRESERVING_OPTIONS);
     assert_key(&schema::SESSIONS_CACHE_BREAKING_OPTIONS);
     assert_key(&schema::ACCOUNT_MACHINE_BROWSER);
+    assert_key(&schema::BROWSERS_STANDALONE);
     assert_key(&schema::PROJECTS_PICKER_HIDDEN);
     assert_key(&schema::DOC_TRANSLATION_MACHINE_ORDER);
     assert_key(&schema::CAPABILITIES_COMMANDS);
