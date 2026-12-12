@@ -626,6 +626,15 @@ impl BrowserManager {
         let id = self
             .next_uplink
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if protocol < crate::machine_protocol::MACHINE_BROWSER_PROTOCOL_VERSION {
+            // Supervisors outlive the Controller connection. Retire the old
+            // uplink without installing an event sink for a pre-browser peer.
+            *self.uplink.lock() = None;
+            return UplinkGuard {
+                manager: Arc::downgrade(self),
+                id,
+            };
+        }
         *self.uplink.lock() = Some(Uplink {
             protocol,
             id,

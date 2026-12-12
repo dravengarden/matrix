@@ -59,6 +59,32 @@ async fn per_unit_support_requires_enforcement_without_disabling_regular_browsin
 }
 
 #[tokio::test]
+async fn pre_browser_peers_receive_no_survivor_or_supervisor_events() {
+    let floor = crate::machine_protocol::MACHINE_BROWSER_PROTOCOL_VERSION;
+    for config in [None, Some(PER_UNIT)] {
+        let f = fixture_on(config).await;
+        let endpoint = reqwest::Url::parse("https://controller.invalid/").unwrap();
+        let (old, mut current) = tokio::sync::mpsc::unbounded_channel();
+        let _current = f.manager.attach(old, endpoint.clone(), floor);
+        assert!(matches!(
+            current.try_recv(),
+            Ok(MachineEvent::Browser {
+                browser: Event::State(_)
+            })
+        ));
+        let (tx, mut legacy) = tokio::sync::mpsc::unbounded_channel();
+        let _legacy = f.manager.attach(tx, endpoint, floor - 1);
+        f.manager.send_state(f.instance.state(None));
+        assert!(matches!(
+            legacy.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        ));
+        assert!(current.try_recv().is_err());
+        assert!(f.units.terminations().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn per_unit_announcement_precedes_state_and_legacy_peers_can_only_clean_up() {
     let f = survivor(IPV4).await;
     let manager = &f.manager;
