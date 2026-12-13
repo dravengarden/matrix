@@ -502,6 +502,8 @@ async fn execute_stage(
     #[serde(deny_unknown_fields)]
     struct McpStageInput {
         #[serde(default)]
+        agent_id: Option<String>,
+        #[serde(default)]
         automation: Option<String>,
         /// Relative directory under caller's workspace root (preferred for large bundles > 32 KiB).
         #[serde(default)]
@@ -534,6 +536,7 @@ async fn execute_stage(
         .or_else(|| input.spec.as_ref().map(|s| s.slug.clone()))
         .unwrap_or_default();
     let req = api::StageRequest {
+        agent_id: input.agent_id,
         operation_id: scoped_op,
         slug: None,
         files,

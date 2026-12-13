@@ -47,6 +47,18 @@ impl Fixture {
         shutdown: Option<watch::Receiver<bool>>,
         pins: &[String],
     ) -> Self {
+        Self::build_fixture(agent_api, hub, service, url, shutdown, pins, None).await
+    }
+
+    pub(in crate::server) async fn build_fixture(
+        agent_api: Arc<dyn agent_api_bridge::AgentApiBridge>,
+        hub: Hub,
+        service: &str,
+        url: Option<&str>,
+        shutdown: Option<watch::Receiver<bool>>,
+        pins: &[String],
+        catalog_copy: Option<&std::path::Path>,
+    ) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let root = tempfile::tempdir().unwrap();
         let path = root.path();
@@ -58,24 +70,26 @@ impl Fixture {
             .await
             .unwrap();
         store.migrate().await.unwrap();
-        store
-            .insert_user(&crate::store::ProductUser {
-                id: OWNER_ID.into(),
-                username: "owner".into(),
-                password_algo: "fixture".into(),
-                password_hash: "unused".into(),
-                created_at_ms: 1,
-                updated_at_ms: 1,
-                disabled_at_ms: None,
-            })
-            .await
-            .unwrap();
-        store
+        if catalog_copy.is_none() {
+            store
+                .insert_user(&crate::store::ProductUser {
+                    id: OWNER_ID.into(),
+                    username: "owner".into(),
+                    password_algo: "fixture".into(),
+                    password_hash: "unused".into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                    disabled_at_ms: None,
+                })
+                .await
+                .unwrap();
+            store
             .execute_for_test(
                 "INSERT INTO machines(id, display_name, connection_mode, platform, architecture, status) VALUES ('ovh', 'OVH', 'outbound_wss', 'linux', 'x86_64', 'offline')",
             )
             .await
             .unwrap();
+        }
         let service_config = Handle::new(Config::defaults(Scope::Service));
         let runtime_router = RuntimeRouter::new();
         let machine_control = Arc::new(MachineControl::default());
@@ -98,10 +112,15 @@ impl Fixture {
         };
         let plugin_storage =
             store.plugin_storage(crate::plugin_dir::PluginDir::open(path).unwrap());
-        let plugin_catalog =
-            Arc::new(crate::plugin_catalog::PluginCatalog::open(path, None).unwrap());
+        let plugin_catalog = Arc::new(
+            crate::plugin_catalog::PluginCatalog::open(catalog_copy.unwrap_or(path), None).unwrap(),
+        );
         let provider_catalog = Arc::new(
-            crate::provider_catalog::ProviderCatalog::open(path, plugin_catalog.clone()).unwrap(),
+            crate::provider_catalog::ProviderCatalog::open(
+                catalog_copy.unwrap_or(path),
+                plugin_catalog.clone(),
+            )
+            .unwrap(),
         );
         let supervisor = Arc::new(
             Supervisor::new(hub.clone(), path.to_owned(), 0, runtime_router.clone())

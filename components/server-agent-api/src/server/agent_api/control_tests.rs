@@ -133,10 +133,18 @@ async fn slow_admitted_writer_survives_the_short_submission_reply() {
 
 #[test]
 fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
-    let coverage: Value = serde_json::from_str(include_str!(
+    let mut coverage: Value = serde_json::from_str(include_str!(
         "../../../../../contracts/agent-api-coverage.json"
     ))
     .unwrap();
+    // The Agents router owns its read adapters and person-only writes.
+    assert!(
+        coverage["merged_routers"]
+            .as_object_mut()
+            .unwrap()
+            .insert("agents::routes".into(), json!("agents.list"))
+            .is_none()
+    );
     let app = include_str!("../../../../server/src/server.rs")
         .split("    let app = Router::new()")
         .nth(1)
@@ -213,6 +221,7 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
 #[test]
 fn adapter_paths_retain_the_product_route_and_permission_policy() {
     let server = concat!(
+        include_str!("../../../../server-runtime/src/server/agents.rs"),
         include_str!("../../../../server/src/server.rs"),
         include_str!("../../../../server-routes/src/lib.rs"),
         include_str!("../../../../server-accounts/src/server/routes.rs"),
@@ -2364,5 +2373,19 @@ async fn claude_placement_writes_refused_at_both_layers() {
                 assert!(state.provider_auth_executors.lock().is_empty());
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn agent_mutations_are_person_only() {
+    let (fixture, parent) = owner_fixture(&[]).await;
+    for action in ["create", "update", "patch", "duplicate", "archive"] {
+        denied_before_reservation(
+            &fixture.state,
+            &parent,
+            &format!("agents.{action}"),
+            &json!({"id":"agt-test"}),
+        )
+        .await;
     }
 }

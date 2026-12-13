@@ -242,33 +242,7 @@ pub(super) fn persisted_revision_bytes(input: &StageRevisionInput) -> i64 {
         .max(input.bundle_bytes)
 }
 
-fn validate_stage_nul_fields(input: &StageRevisionInput) -> Result<()> {
-    for (field, val) in [
-        ("slug", input.slug.as_str()),
-        ("title", input.title.as_str()),
-        ("description", input.description.as_str()),
-        (
-            "canonical_config_json",
-            input.canonical_config_json.as_str(),
-        ),
-        ("prompt_text", input.prompt_text.as_str()),
-        ("context_files_json", input.context_files_json.as_str()),
-        ("pinned_files_json", input.pinned_files_json.as_str()),
-        ("execution_machine_id", input.execution_machine_id.as_str()),
-        ("runtime_machine_id", input.runtime_machine_id.as_str()),
-        ("workspace_id", input.workspace_id.as_str()),
-        (
-            "workspace_canonical_path",
-            input.workspace_canonical_path.as_str(),
-        ),
-    ] {
-        ensure!(
-            !val.contains('\0'),
-            "invalid_payload: field `{field}` contains forbidden NUL byte"
-        );
-    }
-    Ok(())
-}
+use super::stage_validation::validate_stage_nul_fields;
 
 fn enforce_caller_placement_match(
     caller: &CallerMachinePlacement,
@@ -418,6 +392,7 @@ macro_rules! automation_queries_impl {
             pub(super) async fn stage_automation_revision(
                 &self,
                 input: &StageRevisionInput,
+                agent: Option<(&str, i64)>,
             ) -> Result<StageRevisionResult> {
                 validate_stage_nul_fields(input)?;
                 if let Some(caller) = &input.caller_placement {
@@ -472,7 +447,22 @@ macro_rules! automation_queries_impl {
                         }
                     }
                 }
-                let stored_bytes = persisted_revision_bytes(input);
+                let revision_id = crate::model::short_id::mint_m("arev");
+                let snapshot = agent.map(|(id, revision)| {
+                    super::binding::snapshot(input, &existing.id, &revision_id, id, revision)
+                }).transpose()?;
+                let snapshot_bytes = snapshot.as_ref().map_or(0, |s| {
+                    i64::try_from(s.payload.len()).unwrap_or(i64::MAX)
+                });
+                let stored_bytes = persisted_revision_bytes(input).saturating_add(snapshot_bytes);
+                let mut bound;
+                let input = if let Some(s) = &snapshot {
+                    bound = input.clone();
+                    bound.definition_digest.clone_from(&s.definition);
+                    &bound
+                } else {
+                    input
+                };
                 Self::enforce_revision_quotas_tx(&mut tx, &existing.id, input, stored_bytes)
                     .await?;
 
@@ -484,7 +474,6 @@ macro_rules! automation_queries_impl {
                 .fetch_one(&mut *tx)
                 .await?;
 
-                let revision_id = crate::model::short_id::mint_m("arev");
                 Self::insert_revision_tx(
                     &mut tx,
                     &revision_id,
@@ -495,6 +484,9 @@ macro_rules! automation_queries_impl {
                 )
                 .await?;
 
+                if let Some(snapshot) = snapshot {
+                    self.insert_snapshot_tx(&mut tx, &revision_id, &input.owner_user_id, &snapshot).await?;
+                }
                 let updated = sql::query(&format!(
                     "UPDATE automations \
                      SET title = $1, description = $2, pending_revision_id = $3, \

@@ -121,9 +121,71 @@ fn verify(r: &AutomationRevisionRecord, row: &Evidence) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct PendingSnapshot {
+    pub payload: String,
+    pub definition: String,
+    digest: String,
+    agent: String,
+    revision: i64,
+}
+
+pub(super) fn snapshot(
+    input: &super::StageRevisionInput,
+    automation: &str,
+    revision: &str,
+    id: &str,
+    number: i64,
+) -> Result<PendingSnapshot> {
+    let spec: cowboy_wire::automations::spec::AutomationSpecV1 =
+        serde_json::from_str(&input.canonical_config_json)?;
+    let backend = cowboy_provider_sdk::backend::legacy_backend(&input.provider_id)
+        .context("unknown_backend")?;
+    let placement = ResolvedPlacementV1 {
+        execution_machine_id: input.execution_machine_id.clone(),
+        execution_machine_fingerprint: input.execution_machine_fingerprint.clone(),
+        runtime_machine_id: input.runtime_machine_id.clone(),
+        runtime_machine_fingerprint: input.runtime_machine_fingerprint.clone(),
+        workspace_id: input.workspace_id.clone(),
+        workspace_canonical_path: input.workspace_canonical_path.clone(),
+        provider_id: input.provider_id.clone(),
+        provider_account_id: input.provider_account_id.clone(),
+        pinned_runtime_id: input.pinned_runtime_id.clone(),
+        pinned_exec_sha256: input.pinned_exec_sha256.clone(),
+    };
+    let payload=serde_json::json!({
+        "schema":1,"owner_user_id":input.owner_user_id,"automation_id":automation,"revision_id":revision,
+        "agent_id":id,"agent_revision":number,"backend_id":backend,"runtime":backend.split_once('.').context("unknown_backend")?.0,
+        "account_id":input.provider_account_id,"placement":placement,"model":null,"effort":null,"preset":spec.agent.preset,
+        "tools":[],"mcp_bindings":[],"skills":spec.agent.skills,"constraints":{},"execution_profile":spec.agent.execution_profile,
+        "read_confinement":spec.agent.read_confinement,"session_mode":spec.agent.session_mode
+    }).to_string();
+    let binding = AutomationBindingV1::parse(&payload)?;
+    binding.check_launch(&placement, &spec.agent)?;
+    let (digest, definition) = binding.digests(&input.definition_digest)?;
+    Ok(PendingSnapshot {
+        payload,
+        definition,
+        digest,
+        agent: id.into(),
+        revision: number,
+    })
+}
+
 macro_rules! grants {
     ($storage:ty, $db:ty, $lock:literal) => {
         impl $storage {
+            pub(super) async fn insert_snapshot_tx(&self,tx:&mut sqlx::Transaction<'_,$db>,revision:&str,owner:&str,s:&PendingSnapshot)->Result<()>{
+                let id=crate::model::short_id::mint_m("bind");
+                let row=sql::query("INSERT INTO binding_snapshots(owner_user_id,id,agent_id,agent_revision,schema_version,payload,digest)
+                    SELECT owner_user_id,$2,id,current_revision,1,$5,$6 FROM agents WHERE owner_user_id=$1 AND id=$3 AND current_revision=$4 AND archived=FALSE")
+                    .bind(owner).bind(&id).bind(&s.agent).bind(s.revision).bind(&s.payload).bind(&s.digest).execute(&mut **tx).await?;
+                ensure!(row.rows_affected()==1,"agent_conflict");
+                sql::query("INSERT INTO automation_revision_bindings(revision_id,owner_user_id,snapshot_id,digest_version,snapshot_digest) VALUES($1,$2,$3,2,$4)")
+                    .bind(revision).bind(owner).bind(id).bind(&s.digest).execute(&mut **tx).await?;
+                self.verify_revision_tx(tx,revision).await?;
+                Ok(())
+            }
+
             pub(super) async fn verify_revision_tx(
                 &self,
                 tx: &mut sqlx::Transaction<'_, $db>,

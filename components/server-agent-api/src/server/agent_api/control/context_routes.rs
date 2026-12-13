@@ -7,6 +7,8 @@ pub(super) fn context_route(
     name: &str,
 ) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
     Some(match name {
+        "agents.list" => ("GET", "/api/agents", get(web::agents::list)),
+        "agents.get" => ("GET", "/api/agents/{id}", get(web::agents::one)),
         "sessions.duplicate" => (
             "POST",
             "/api/sessions/{session_id}/duplicate",

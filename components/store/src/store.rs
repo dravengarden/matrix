@@ -43,6 +43,7 @@ pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
 pub mod agent_api_operations;
+pub mod agents;
 mod auth_generation_retention;
 pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGeneration};
 pub mod automations;

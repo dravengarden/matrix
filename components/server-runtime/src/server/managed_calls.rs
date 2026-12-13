@@ -7,6 +7,7 @@ mod history;
 mod notice_delivery;
 mod runner;
 mod selection;
+pub(super) use selection::skills::preset_matches;
 mod wait_observation;
 
 pub use cleared_workers::{ClearedWorkers, current_worker};

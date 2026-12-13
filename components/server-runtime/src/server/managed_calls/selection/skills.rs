@@ -57,7 +57,7 @@ pub(in crate::server::managed_calls) struct Automatic {
     pub preset: Value,
 }
 
-fn preset_matches(c: &Candidate, provider: &str, preset: &Value) -> bool {
+pub(in crate::server) fn preset_matches(c: &Candidate, provider: &str, preset: &Value) -> bool {
     routing::model(preset)
         .and_then(routing::analysis_family)
         .is_some_and(|family| c.matches(provider, family, routing::effort(preset)))

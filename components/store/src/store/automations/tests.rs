@@ -1550,7 +1550,7 @@ async fn run_binding_contract(store: &Store) {
         "INSERT INTO automation_revision_bindings VALUES ('{id}','binding-owner','snap',2,'{snapshot}')"
     );
     for sql in [
-        "INSERT INTO agents VALUES ('binding-owner','g','Agent',FALSE,1)".to_owned(),
+        "INSERT INTO agents VALUES ('binding-owner','g','Agent',FALSE,1,NULL)".to_owned(),
         format!("INSERT INTO agent_revisions VALUES ('binding-owner','g',1,1,'{agent}')"),
         format!(
             "INSERT INTO binding_snapshots VALUES ('binding-owner','snap','g',1,1,'{payload}','{snapshot}')"
@@ -1686,4 +1686,36 @@ async fn run_binding_contract(store: &Store) {
             .unwrap()
             .is_some()
     );
+
+    // Exercise the actual transactional writer against the same R2 evidence.
+    store
+        .execute_for_test(
+            "UPDATE agents SET current_revision=1 WHERE owner_user_id='binding-owner'",
+        )
+        .await
+        .unwrap();
+    input.existing_automation_id = Some(aid);
+    input.operation_id = "bound-stage-new".into();
+    input.request_hash = "bound-stage-hash".into();
+    input.definition_digest = legacy;
+    assert!(store.stage_bound_automation(&input, "g", 2).await.is_err());
+    let written = store.stage_bound_automation(&input, "g", 1).await.unwrap();
+    assert!(written.revision.definition_digest.starts_with("v2:sha256:"));
+    let binding = store
+        .automation_binding(owner, &written.revision.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.agent_id, "g");
+    assert_eq!(binding.agent_revision, 1);
+    assert!(
+        store
+            .executable_automation_revision(&written.revision.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let replay = store.stage_bound_automation(&input, "g", 1).await.unwrap();
+    assert!(replay.replayed);
+    assert_eq!(written.revision.id, replay.revision.id);
 }

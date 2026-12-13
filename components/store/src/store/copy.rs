@@ -752,7 +752,7 @@ mod tests {
         for statement in [
             r#"INSERT INTO provider_account_registries VALUES ('o',1,'{"revision":1,"accounts":[{"id":"12345678-1234-1234-1234-123456789abc","provider_id":"codex","label":"test","enabled":true}],"defaults":{}}')"#,
             "INSERT INTO account_metadata VALUES ('o','12345678-1234-1234-1234-123456789abc','openai','api_key','key-v1','portable','unset',1,'codex',NULL)",
-            "INSERT INTO agents VALUES ('o','a','Agent',FALSE,1)",
+            "INSERT INTO agents VALUES ('o','a','Agent',FALSE,1,NULL)",
             REVISION,
             r#"INSERT INTO routes VALUES ('o','route','review','routine',1,'["a"]')"#,
             r#"INSERT INTO binding_snapshots VALUES ('o','snap','a',1,1,'{"schema":1,"agent_id":"a","agent_revision":1,"placement":{},"owner_user_id":"o","automation_id":"auto","revision_id":"rev"}','sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"#,

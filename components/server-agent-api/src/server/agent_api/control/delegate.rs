@@ -365,6 +365,21 @@ pub(super) fn delegated_product_request(
 /// Only an admitted, new operation gets here. Reserve its policy slot,
 /// resolve the same account as session creation, and pin that selection so
 /// a concurrent default-account change cannot create an unchecked executor.
+pub(super) async fn admit_target(
+    state: &Arc<AppState>,
+    auth: &web::AuthenticatedProductRequest,
+    parent: &SessionMeta,
+    create: &mut Value,
+    delegation: &mut Value,
+    legacy: bool,
+) -> Result<Option<gate::Reservation>, Value> {
+    let reservation = admit(state, auth, parent, create, delegation).await?;
+    if legacy {
+        super::agent_target::legacy_delegation(state, &auth.principal.user_id, create).await?;
+    }
+    Ok(reservation)
+}
+
 pub(super) async fn admit(
     state: &Arc<AppState>,
     auth: &web::AuthenticatedProductRequest,
@@ -390,18 +405,28 @@ pub(super) async fn admit(
     let preset = delegation["preset"]
         .as_str()
         .ok_or_else(|| refuse("invalid_preset"))?;
+    let selected = create["body"]
+        .get("provider_account_id")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value::<ProviderAccountId>(v.clone()))
+        .transpose()
+        .map_err(|error| {
+            tracing::debug!(%error,"invalid delegation account");
+            refuse("invalid_account")
+        })?;
     let reservation = gate::reserve(state, parent, provider, preset).await?;
     let Some(reservation) = reservation else {
         // Preserve the ordinary delegation route and error ordering when
         // the policy is off or a different Provider is requested.
-        let runtime = resolve_runtime(state, auth, parent, create, None).await?;
+        let runtime = resolve_runtime(state, auth, parent, create, selected.as_ref()).await?;
         create["body"]["runtime_machine_id"] = json!(runtime);
         return Ok(None);
     };
     let owner = &auth.principal.user_id;
-    let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
-        .await
-        .map_err(|code| gate::account_unavailable(state, parent, preset, owner, code))?;
+    let account =
+        provider_accounts::resolve_for_create(&state.accounts, owner, provider, selected.as_ref())
+            .await
+            .map_err(|code| gate::account_unavailable(state, parent, preset, owner, code))?;
     gate::check_quota(state, parent, owner, &account).await?;
     let runtime = resolve_runtime(state, auth, parent, create, Some(&account)).await?;
     create["body"]["runtime_machine_id"] = json!(runtime);

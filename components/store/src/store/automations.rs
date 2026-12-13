@@ -4,6 +4,7 @@ mod binding;
 pub use binding::refused as binding_refused;
 mod queries;
 mod runs;
+mod stage_validation;
 #[cfg(test)]
 mod tests;
 pub mod types;
@@ -83,7 +84,20 @@ impl Store {
         &self,
         input: &StageRevisionInput,
     ) -> Result<StageRevisionResult> {
-        dispatch!(self, stage_automation_revision(input))
+        dispatch!(self, stage_automation_revision(input, None))
+    }
+
+    /// Stage the legacy projection and the approval evidence atomically.
+    pub async fn stage_bound_automation(
+        &self,
+        input: &StageRevisionInput,
+        agent: &str,
+        revision: i64,
+    ) -> Result<StageRevisionResult> {
+        dispatch!(
+            self,
+            stage_automation_revision(input, Some((agent, revision)))
+        )
     }
 
     pub async fn create_automation_approval_challenge(

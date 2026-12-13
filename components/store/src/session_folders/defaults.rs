@@ -10,6 +10,7 @@ pub enum DefaultKey {
     Machine,
     RuntimeMachine,
     Provider,
+    DefaultAgentId,
     /// Provider-qualified preset identity: `provider/preset`.
     Preset,
     ReviewDirectory,

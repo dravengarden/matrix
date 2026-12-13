@@ -161,6 +161,8 @@ pub async fn availability(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
+    #[serde(skip)]
+    pub binding: Option<crate::server::agents::Binding>,
     #[serde(default)]
     context_sources: Vec<String>,
     #[serde(skip)]
@@ -305,6 +307,10 @@ async fn create_colocated(
         .map(|_| format!("initial:{session_id}"));
     let cwd = Some(request.cwd);
     let req = NewSessionRequest {
+        agent_id: None,
+        agent_revision: None,
+        overrides: serde_json::Value::Null,
+        binding: request.binding,
         provider: request.provider,
         provider_account_id: Some(account.clone()),
         machine_id: request.machine_id,
@@ -503,6 +509,13 @@ async fn create_checked(
     )?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
+    crate::server::agents::persist(
+        state,
+        &authenticated.principal.user_id,
+        &session_id,
+        request.binding.as_ref(),
+    )
+    .await?;
     apply_creation_settings(
         state,
         &authenticated.principal,

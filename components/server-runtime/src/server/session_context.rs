@@ -404,7 +404,7 @@ pub struct Edit {
     revision: u64,
     sources: Vec<String>,
     #[serde(default)]
-    next_agent: Option<NextAgent>,
+    next_agent: Option<serde_json::Value>,
     /// Explicit acknowledgement after inspecting an uncertain send. It clears
     /// only the pending preference; it never cancels or replays its destination.
     #[serde(default)]
@@ -554,7 +554,9 @@ pub async fn set(
         editable(&info, &check, !links_only)?;
         validate_sources(&state, &auth.principal, &edit.sources)?;
         let owner_authorized = matches!(auth.caller, crate::prompt_origin::RequestCaller::Person);
-        if let Some(target) = &edit.next_agent {
+        let (next_agent, staged_agent) =
+            agents::stage_target(&state, &auth, edit.next_agent).await?;
+        if let Some(target) = &next_agent {
             validate_target(target, owner_authorized)?;
             provider_accounts::resolve_for_create(
                 &state.accounts,
@@ -611,7 +613,8 @@ pub async fn set(
                 current.applied_revision
             },
             sources: if links_only { Vec::new() } else { edit.sources },
-            next_agent: edit.next_agent,
+            next_agent,
+            staged_agent,
             delivery,
             // A claimed injection may still be retried by its prompt.
             injection: current.injection,
@@ -781,6 +784,14 @@ async fn prepare_target(
         )
         .await?;
         let create = NewSessionRequest {
+            agent_id: context.staged_agent.as_ref().map(|a| a.id.clone()),
+            agent_revision: context.staged_agent.as_ref().map(|a| a.revision),
+            overrides: context
+                .staged_agent
+                .as_ref()
+                .map(|a| a.overrides.clone())
+                .unwrap_or_default(),
+            binding: None,
             provider: target.provider.clone(),
             provider_account_id: Some(target.provider_account_id.clone()),
             machine_id: target.machine_id.clone(),
@@ -1445,6 +1456,7 @@ mod tests {
             _ => {
                 use crate::core::{ForkRecord, ForkState};
                 let record = ForkRecord {
+                    staged_agent: None,
                     source_agent_no: None,
                     source_session_id: "echo-source".into(),
                     source_agent_session_id: "source-thread".into(),

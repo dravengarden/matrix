@@ -1,0 +1,231 @@
+//! Agent selectors resolve into ordinary Provider inputs before admission.
+use super::*;
+use crate::store::{
+    provider_accounts::Registry,
+    reader_floor::{Agent, AgentRevision},
+};
+use anyhow::{Result, ensure};
+use cowboy_provider_sdk::{ConfigurationPreset, ProviderManifest, backend::legacy_backend};
+use serde_json::{Value, json};
+
+pub mod calls;
+mod catalog;
+mod resolve;
+pub use resolve::{Binding, legacy, resolve};
+pub(super) use resolve::{persist, prepare_session, stage_target};
+mod migration;
+pub use migration::startup;
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/agents", get(list).post(create))
+        .route("/api/agents/options", get(options))
+        .route("/api/agents/migration-report", get(report))
+        .route("/api/agents/{id}", get(one).patch(patch))
+        .route("/api/agents/{id}/duplicate", post(duplicate))
+        .route("/api/agents/{id}/archive", post(archive))
+}
+
+fn store(state: &AppState) -> Result<&Store> {
+    state.store.as_ref().context("unavailable")
+}
+
+fn refusal<E: std::fmt::Display>(code: &'static str) -> impl FnOnce(E) -> &'static str {
+    move |error| {
+        tracing::debug!(%error,code,"Agent resolution refused");
+        code
+    }
+}
+
+fn response(result: Result<Value>) -> Response {
+    match result {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => {
+            let message = e.to_string();
+            let (status, code) = match message.as_str() {
+                "agent_not_found" => (StatusCode::NOT_FOUND, "agent_not_found"),
+                "agent_conflict" => (StatusCode::CONFLICT, "agent_conflict"),
+                "unavailable" => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+                _ => (StatusCode::BAD_REQUEST, "invalid_agent"),
+            };
+            (status, Json(json!({"error":{"code":code}}))).into_response()
+        }
+    }
+}
+
+pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Value> {
+    let db = store(state)?;
+    let registry = db.provider_accounts(owner).await?;
+    if let Some(id) = id {
+        let a = db.agent(owner, id).await?.context("agent_not_found")?;
+        return Ok(view(state, owner, &registry, id, &a).await);
+    }
+    let mut agents = vec![];
+    for (id, a) in db.agents(owner).await? {
+        agents.push(view(state, owner, &registry, &id, &a).await);
+    }
+    Ok(json!({"agents":agents}))
+}
+
+async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &Agent) -> Value {
+    let d = &a.definition;
+    let label = registry
+        .accounts
+        .iter()
+        .find(|m| m.id.as_str() == d.account_id)
+        .map(|m| &m.label);
+    let reason = if a.archived {
+        Some("archived")
+    } else {
+        catalog::admit(state, owner, d).await.err()
+    };
+    let mut v = json!({"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
+        "account_id":d.account_id,"account_label":label,"model":d.model,"effort":d.effort,
+        "allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true)),
+        "archived":a.archived,"usable":reason.is_none()});
+    if let Some(code) = reason {
+        v["unusable_reason"] = json!(code);
+    }
+    v
+}
+
+type Auth = Extension<AuthenticatedProductRequest>;
+type Server = State<Arc<AppState>>;
+
+pub async fn list(State(s): Server, Extension(a): Auth) -> Response {
+    response(read(&s, &a.principal.user_id, None).await)
+}
+pub async fn one(State(s): Server, Extension(a): Auth, Path(id): Path<String>) -> Response {
+    response(read(&s, &a.principal.user_id, Some(&id)).await)
+}
+async fn options(State(s): Server, Extension(a): Auth) -> Response {
+    response(catalog::options(&s, &a.principal.user_id).await)
+}
+async fn report(State(s): Server, Extension(a): Auth) -> Response {
+    response(migration::report(&s, &a.principal.user_id).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fields {
+    name: String,
+    runtime: String,
+    backend: String,
+    account_id: String,
+    model: Value,
+    effort: Value,
+    #[serde(default)]
+    allow_session_override: bool,
+}
+
+enum Change {
+    Create(Fields),
+    Patch(String, Value),
+    Duplicate(String, String),
+    Archive(String, i64),
+}
+
+async fn write(state: &AppState, auth: &AuthenticatedProductRequest, change: Change) -> Response {
+    if let Some(r) = auth.account_write_refusal() {
+        return r;
+    }
+    response(mutate(state, &auth.principal.user_id, change).await)
+}
+
+async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> {
+    let db = store(state)?;
+    let id = match change {
+        Change::Create(f) => {
+            let d = catalog::definition(state, &f, None)?;
+            catalog::admit(state, owner, &d)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            db.create_agent(owner, &f.name, &d, None).await?
+        }
+        Change::Duplicate(id, name) => {
+            let a = db.agent(owner, &id).await?.context("agent_not_found")?;
+            catalog::admit(state, owner, &a.definition)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            db.create_agent(owner, &name, &a.definition, None).await?
+        }
+        Change::Archive(id, expected) => {
+            let a = db.agent(owner, &id).await?.context("agent_not_found")?;
+            db.revise_agent(owner, &id, expected, &a.name, &a.definition, true)
+                .await?;
+            id
+        }
+        Change::Patch(id, mut patch) => {
+            let a = db.agent(owner, &id).await?.context("agent_not_found")?;
+            let updates = patch.as_object_mut().context("invalid_agent")?;
+            let expected = updates
+                .remove("expected_revision")
+                .and_then(|v| v.as_i64())
+                .context("missing_revision")?;
+            ensure!(expected == a.current_revision, "agent_conflict");
+            let d = &a.definition;
+            let mut fields = json!({"name":a.name,"runtime":d.runtime,"backend":d.backend_id,"account_id":d.account_id,"model":d.model,
+                "effort":d.effort,"allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true))});
+            fields.as_object_mut().unwrap().append(updates);
+            let f: Fields = serde_json::from_value(fields)?;
+            let preset = (f.backend == d.backend_id && f.model == d.model && f.effort == d.effort)
+                .then(|| catalog::preset(d))
+                .flatten();
+            let next = catalog::definition(state, &f, preset)?;
+            catalog::admit(state, owner, &next)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            db.revise_agent(owner, &id, expected, &f.name, &next, false)
+                .await?;
+            id
+        }
+    };
+    read(state, owner, Some(&id)).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Name {
+    name: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expected {
+    expected_revision: i64,
+}
+
+async fn create(State(s): Server, Extension(a): Auth, Json(f): Json<Fields>) -> Response {
+    write(&s, &a, Change::Create(f)).await
+}
+async fn patch(
+    State(s): Server,
+    Extension(a): Auth,
+    Path(id): Path<String>,
+    Json(v): Json<Value>,
+) -> Response {
+    write(&s, &a, Change::Patch(id, v)).await
+}
+async fn duplicate(
+    State(s): Server,
+    Extension(a): Auth,
+    Path(id): Path<String>,
+    Json(v): Json<Name>,
+) -> Response {
+    write(&s, &a, Change::Duplicate(id, v.name)).await
+}
+async fn archive(
+    State(s): Server,
+    Extension(a): Auth,
+    Path(id): Path<String>,
+    Json(v): Json<Expected>,
+) -> Response {
+    write(&s, &a, Change::Archive(id, v.expected_revision)).await
+}
+
+#[cfg(test)]
+#[path = "agents_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "agents_conformance.rs"]
+mod conformance;

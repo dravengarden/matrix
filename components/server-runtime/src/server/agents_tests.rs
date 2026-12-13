@@ -1,0 +1,232 @@
+use super::*;
+use crate::server::capability_exposure::test_support::OWNER_ID;
+use crate::store::provider_accounts::{Change as AccountChange, Mutation, MutationResult};
+
+pub(super) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
+    let report = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
+    let raw = match provider {
+        "claude-code" => include_str!("../../../../plugins/claude-code/provider.json"),
+        "matrix-pi-anthropic" => {
+            include_str!("../../../../plugins/matrix-pi-anthropic/provider.json")
+        }
+        "codex" => include_str!("../../../../plugins/codex/provider.json"),
+        _ => unreachable!(),
+    };
+    let src: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(raw)?;
+    let package = cowboy_provider_sdk::build_package(src.compile()?)?;
+    state.provider_catalog.install_fixture_package(package);
+    let db = store(state)?;
+    let revision = db.provider_accounts(OWNER_ID).await?.revision;
+    let MutationResult::Applied(created) = db
+        .mutate_provider_accounts(
+            OWNER_ID,
+            &format!("create-{provider}"),
+            &Mutation {
+                expected_revision: revision,
+                change: AccountChange::Create {
+                    provider_id: provider.into(),
+                    label: provider.into(),
+                },
+            },
+        )
+        .await?
+    else {
+        anyhow::bail!("create refused")
+    };
+    let account = created.account_id;
+    let change = AccountChange::SetDefault {
+        provider_id: provider.into(),
+        id: account.clone(),
+    };
+    assert!(matches!(
+        db.mutate_provider_accounts(
+            OWNER_ID,
+            &format!("default-{provider}"),
+            &Mutation {
+                expected_revision: revision + 1,
+                change
+            }
+        )
+        .await?,
+        MutationResult::Applied(_)
+    ));
+    let mut folders = db.load_session_folders().await?;
+    for suffix in ["one", "two"] {
+        folders.push(serde_json::from_value(json!({"id":format!("{provider}-{suffix}"),"owner":OWNER_ID,"name":suffix,"position":1,"defaults":{"provider":provider}}))?);
+    }
+    db.replace_session_folders(Some(OWNER_ID), &folders).await?;
+    state.hub.restore_session_folders(folders);
+    startup(state).await;
+    let agents = db.agents(OWNER_ID).await?;
+    let id = agents
+        .into_iter()
+        .find(|(_, a)| a.definition.account_id == account.as_str())
+        .context("generation failed")?
+        .0;
+    Ok((id, account.as_str().to_owned()))
+}
+
+#[tokio::test]
+async fn generated_agents_are_unique_idempotent_and_never_widen_accounts() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (id, account) = seed(state, "codex").await?;
+    let db = store(state)?;
+    let before = db.provider_accounts(OWNER_ID).await?;
+    let metadata = db.account_metadata(OWNER_ID, &account).await?.unwrap();
+    assert_eq!(metadata.vendor, "openai");
+    assert_eq!(metadata.identity_scope, "codex");
+    assert_eq!(metadata.kind, "subscription");
+    let a = db.agent(OWNER_ID, &id).await?.unwrap();
+    assert_eq!(a.name, "codex");
+    db.revise_agent(OWNER_ID, &id, 1, "renamed", &a.definition, false)
+        .await?;
+    startup(state).await;
+    assert_eq!(db.agents(OWNER_ID).await?.len(), 1);
+    assert_eq!(db.provider_accounts(OWNER_ID).await?, before);
+    assert_eq!(
+        db.account_metadata(OWNER_ID, &account).await?.unwrap(),
+        metadata
+    );
+    for f in db.load_session_folders().await? {
+        assert_eq!(
+            f.defaults[&crate::session_folders::defaults::DefaultKey::DefaultAgentId].as_deref(),
+            Some(id.as_str())
+        );
+    }
+    let b = legacy(state, OWNER_ID, "codex", None, None).await.unwrap();
+    assert_eq!(b.id, id);
+    db.create_agent(OWNER_ID, "duplicate", &a.definition, None)
+        .await?;
+    assert_eq!(
+        legacy(state, OWNER_ID, "codex", None, None)
+            .await
+            .unwrap_err(),
+        "ambiguous_legacy_target"
+    );
+    assert_eq!(db.agents(OWNER_ID).await?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn anthropic_agent_resolves_only_to_pinned_machine_on_every_entry_point() -> Result<()> {
+    for pinned in [true, false] {
+        let fixture = if pinned {
+            capability_exposure::test_support::Fixture::with_pins(
+                Arc::new(peer_notices::tests::UnusedAgentApi),
+                Hub::new(),
+                "agents",
+                None,
+                None,
+                &["claude-code=hawk".into(), "matrix-pi-anthropic=hawk".into()],
+            )
+            .await
+        } else {
+            peer_notices::tests::fixture().await
+        };
+        let state = &fixture.state;
+        for provider in ["claude-code", "matrix-pi-anthropic"] {
+            let (id, account) = seed(state, provider).await?;
+            let auth = AuthenticatedProductRequest {
+                principal: crate::product_auth::ProductPrincipal {
+                    user_id: OWNER_ID.into(),
+                    username: "owner".into(),
+                    role: crate::admin::AdminRole::Owner,
+                },
+                caller: crate::prompt_origin::RequestCaller::Person,
+                cookie_session: None,
+                device_identity: None,
+                permissions: None,
+            };
+            check_stage_pin(state, &id, &account, pinned, provider).await?;
+            for runtime in [None, Some("hawk"), Some("other")] {
+                let target = json!({"agent_id":id,"machine_id":"project","cwd":"/project","runtime_machine_id":runtime});
+                let mut req: NewSessionRequest = serde_json::from_value(target.clone())?;
+                let create = prepare_session(state, &auth, &mut req).await;
+                let replace = stage_target(state, &auth, Some(target)).await;
+                if pinned && runtime != Some("other") {
+                    create.unwrap();
+                    assert_eq!(req.runtime_machine_id.as_deref(), Some("hawk"));
+                    assert_eq!(req.provider_account_id.unwrap().as_str(), account);
+                    let (next, staged) = replace.unwrap();
+                    assert_eq!(next.unwrap().runtime_machine_id.as_deref(), Some("hawk"));
+                    assert_eq!(staged.unwrap().id, id);
+                } else {
+                    assert_eq!(create.unwrap_err(), "runtime_policy");
+                    assert_eq!(replace.unwrap_err(), "runtime_policy");
+                }
+            }
+            let agent = read(state, OWNER_ID, Some(&id)).await?;
+            assert_eq!(agent["usable"], pinned, "{agent}");
+            for result in [
+                resolve(state, OWNER_ID, &id, &Value::Null, true).await,
+                resolve(state, OWNER_ID, &id, &Value::Null, false).await,
+                legacy(state, OWNER_ID, provider, None, None).await,
+            ] {
+                if !pinned {
+                    assert_eq!(result.unwrap_err(), "runtime_policy");
+                    continue;
+                }
+                let b = result.unwrap();
+                assert_eq!(b.pin.as_deref(), Some("hawk"));
+                assert_eq!(b.account.as_str(), account);
+                assert!(state.supervisor.runtime_allowed(&b.provider, "hawk"));
+                assert!(!state.supervisor.runtime_allowed(&b.provider, "other"));
+                let observed = calls::TARGET
+                    .scope(b, async { calls::account(provider) })
+                    .await;
+                assert_eq!(observed.unwrap().as_str(), account);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn check_stage_pin(
+    state: &AppState,
+    id: &str,
+    account: &str,
+    pinned: bool,
+    provider: &str,
+) -> Result<()> {
+    use crate::automations::{capture::build_canonical_bundle, spec::ValidationPolicy};
+    let files=BTreeMap::from([
+        ("automation.jsonc".into(),json!({
+            "schema":"cowboy.automation/v1","slug":"bound","title":"Bound",
+            "trigger":{"kind":"manual"},"target":{"machine":"hawk","workspace":{"mode":"context_only"}},
+            "agent":{"provider":"codex","account":"acct-1","execution_profile":"read_only_offline","read_confinement":"strict_inputs"},
+            "prompt":{"file":"PROMPT.md"}
+        }).to_string()),
+        ("PROMPT.md".into(),"Do work".into())
+    ]);
+    let bundle = build_canonical_bundle(files, ValidationPolicy::default())?;
+    for runtime in [None, Some("other")] {
+        let result = crate::server::automations::api::agent_binding::project(
+            state,
+            OWNER_ID,
+            Some(id),
+            bundle.clone(),
+            runtime.map(str::to_owned),
+        )
+        .await;
+        if pinned && runtime.is_none() && provider == "matrix-pi-anthropic" {
+            // The automation allowlist is narrower than the interactive catalog.
+            let (_, code, detail) = result.unwrap_err();
+            assert_eq!(code, "invalid_automation_bundle");
+            assert!(detail.contains("unsupported_provider"));
+        } else if pinned && runtime.is_none() {
+            let (captured, binding, selected) = result.unwrap();
+            assert_eq!(selected.as_deref(), Some("hawk"));
+            assert_eq!(binding.unwrap().account.as_str(), account);
+            assert_eq!(captured.spec.agent.account.as_deref(), Some(account));
+        } else {
+            assert_eq!(result.unwrap_err().1, "runtime_policy");
+        }
+    }
+    Ok(())
+}

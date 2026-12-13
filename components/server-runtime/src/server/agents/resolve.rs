@@ -1,0 +1,287 @@
+use super::*;
+use crate::provider_account::ProviderAccountId;
+use serde_json::Value;
+
+#[derive(Debug, Clone)]
+pub struct Binding {
+    pub id: String,
+    pub revision: i64,
+    pub provider: String,
+    pub account: ProviderAccountId,
+    pub preset: Option<String>,
+    pub pin: Option<String>,
+}
+
+fn effort_rank(s: &str) -> Option<usize> {
+    [
+        "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    ]
+    .iter()
+    .position(|v| *v == s)
+}
+
+fn narrow(
+    state: &AppState,
+    d: &AgentRevision,
+    o: &Value,
+    person: bool,
+) -> Result<Option<String>, &'static str> {
+    if o.is_null() || o == &json!({}) {
+        return Ok(catalog::preset(d).map(str::to_owned));
+    }
+    let map = o.as_object().ok_or("invalid_override")?;
+    if map
+        .iter()
+        .any(|(k, v)| !matches!(k.as_str(), "model" | "effort") || !v.is_string())
+    {
+        return Err("invalid_override");
+    }
+    let model = map.get("model").unwrap_or(&d.model);
+    let effort = map.get("effort").unwrap_or(&d.effort);
+    if model == &d.model && effort == &d.effort {
+        return Ok(catalog::preset(d).map(str::to_owned));
+    }
+    if person {
+        if d.override_policy.get("allow_session_override") != Some(&Value::Bool(true)) {
+            return Err("override_denied");
+        }
+    } else if model != &d.model
+        || !effort
+            .as_str()
+            .and_then(effort_rank)
+            .zip(d.effort.as_str().and_then(effort_rank))
+            .is_some_and(|(new, old)| new <= old)
+    {
+        return Err("override_denied");
+    }
+    let fields = Fields {
+        name: String::new(),
+        runtime: d.runtime.clone(),
+        backend: d.backend_id.clone(),
+        account_id: d.account_id.clone(),
+        model: model.clone(),
+        effort: effort.clone(),
+        allow_session_override: false,
+    };
+    let resolved =
+        catalog::definition(state, &fields, None).map_err(refusal("invalid_override"))?;
+    Ok(catalog::preset(&resolved).map(str::to_owned))
+}
+
+pub async fn resolve(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    overrides: &Value,
+    person: bool,
+) -> Result<Binding, &'static str> {
+    let db = state.store.as_ref().ok_or("unavailable")?;
+    let a = db
+        .agent(owner, id)
+        .await
+        .map_err(refusal("unavailable"))?
+        .filter(|a| !a.archived)
+        .ok_or("agent_not_found")?;
+    let d = &a.definition;
+    let provider = catalog::admit(state, owner, d).await?;
+    let pin = state
+        .supervisor
+        .single_allowed_runtime_machine(&provider)
+        .map(str::to_owned);
+    let account = d.account_id.parse()?;
+    Ok(Binding {
+        id: id.into(),
+        revision: a.current_revision,
+        provider,
+        account,
+        preset: narrow(state, d, overrides, person)?,
+        pin,
+    })
+}
+
+pub async fn legacy(
+    state: &AppState,
+    owner: &str,
+    provider: &str,
+    account: Option<&str>,
+    preset: Option<&str>,
+) -> Result<Binding, &'static str> {
+    let db = state.store.as_ref().ok_or("unavailable")?;
+    let explicit = account.map(str::parse).transpose()?;
+    let account =
+        provider_accounts::resolve_for_create(&state.accounts, owner, provider, explicit.as_ref())
+            .await?;
+    let backend = legacy_backend(provider).ok_or("agent_not_found")?;
+    let preset = preset.map(|p| {
+        if p.starts_with(&format!("{provider}/")) {
+            p.to_owned()
+        } else {
+            format!("{provider}/{p}")
+        }
+    });
+    let mut found = db
+        .agents(owner)
+        .await
+        .map_err(refusal("unavailable"))?
+        .into_iter()
+        .filter(|(_, a)| {
+            !a.archived
+                && a.definition.backend_id == backend
+                && a.definition.account_id == account.as_str()
+                && catalog::preset(&a.definition) == preset.as_deref()
+        });
+    let (id, a) = found.next().ok_or("agent_not_found")?;
+    if found.next().is_some() {
+        return Err("ambiguous_legacy_target");
+    }
+    let binding = resolve(state, owner, &id, &Value::Null, false).await?;
+    if binding.revision != a.current_revision {
+        return Err("agent_conflict");
+    }
+    Ok(binding)
+}
+
+pub(in crate::server) async fn prepare_session(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    req: &mut NewSessionRequest,
+) -> Result<(), &'static str> {
+    if req.agent_id.is_none()
+        && req.provider.is_empty()
+        && req.preset.is_none()
+        && req.provider_account_id.is_none()
+        && req.folder_id.is_some()
+    {
+        let defaults = folder_defaults::resolve(state, &auth.principal, req.folder_id.as_deref())
+            .map_err(refusal("invalid_folder"))?;
+        req.agent_id = folder_defaults::value(
+            &defaults,
+            crate::session_folders::defaults::DefaultKey::DefaultAgentId,
+        );
+    }
+    let Some(id) = &req.agent_id else {
+        return Ok(());
+    };
+    let b = resolve(
+        state,
+        &auth.principal.user_id,
+        id,
+        &req.overrides,
+        auth.is_person(),
+    )
+    .await?;
+    if (!req.provider.is_empty() && req.provider != b.provider)
+        || req
+            .provider_account_id
+            .as_ref()
+            .is_some_and(|a| a != &b.account)
+        || (req.preset.is_some() && req.preset != b.preset)
+        || req.agent_revision.is_some_and(|r| r != b.revision)
+    {
+        return Err("agent_conflict");
+    }
+    if let Some(pin) = &b.pin {
+        if req.runtime_machine_id.as_ref().is_some_and(|v| v != pin) {
+            return Err("runtime_policy");
+        }
+        req.runtime_machine_id = Some(pin.clone());
+    }
+    req.provider = b.provider.clone();
+    req.provider_account_id = Some(b.account.clone());
+    req.preset = b.preset.clone();
+    req.binding = Some(b);
+    Ok(())
+}
+
+pub(in crate::server) async fn persist(
+    state: &AppState,
+    owner: &str,
+    session: &str,
+    binding: Option<&Binding>,
+) -> Result<(), String> {
+    let Some(b) = binding else { return Ok(()) };
+    let db = state.store.as_ref().ok_or("unavailable")?;
+    if state.hub.has_store_writer() {
+        let barrier = state
+            .hub
+            .session_store_barrier(session)
+            .ok_or("unavailable")?;
+        if !matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), barrier).await,
+            Ok(Ok(Ok(true)))
+        ) {
+            return Err("session_write_failed".into());
+        }
+    }
+    db.bind_session_agent(owner, session, &b.id, b.revision, &b.provider)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+impl Binding {
+    pub fn staged(&self, overrides: Value) -> crate::session_context::StagedAgent {
+        crate::session_context::StagedAgent {
+            id: self.id.clone(),
+            revision: self.revision,
+            overrides,
+            preset: self.preset.clone(),
+        }
+    }
+}
+
+pub(in crate::server) async fn stage_target(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    target: Option<Value>,
+) -> Result<
+    (
+        Option<crate::session_context::NextAgent>,
+        Option<crate::session_context::StagedAgent>,
+    ),
+    String,
+> {
+    let Some(mut v) = target else {
+        return Ok((None, None));
+    };
+    let fields = v.as_object_mut().ok_or("invalid_target")?;
+    let mut staged = None;
+    if let Some(id) = fields.remove("agent_id") {
+        let overrides = fields.remove("overrides").unwrap_or_default();
+        let b = resolve(
+            state,
+            &auth.principal.user_id,
+            id.as_str().ok_or("invalid_agent")?,
+            &overrides,
+            auth.is_person(),
+        )
+        .await
+        .map_err(str::to_owned)?;
+        if fields.get("config").is_some_and(|c| c != &json!({})) {
+            return Err("invalid_override".into());
+        }
+        if fields
+            .remove("agent_revision")
+            .is_some_and(|r| r != b.revision)
+        {
+            return Err("agent_conflict".into());
+        }
+        if let Some(pin) = &b.pin
+            && fields
+                .get("runtime_machine_id")
+                .is_some_and(|v| !v.is_null() && v != pin)
+        {
+            return Err("runtime_policy".into());
+        }
+        staged = Some(b.staged(overrides));
+        fields.insert("provider".into(), json!(b.provider));
+        fields.insert("provider_account_id".into(), json!(b.account));
+        fields.insert("preset".into(), json!(b.preset));
+        if let Some(pin) = b.pin {
+            fields.insert("runtime_machine_id".into(), json!(pin));
+        }
+    }
+    Ok((
+        Some(serde_json::from_value(v).map_err(|e| e.to_string())?),
+        staged,
+    ))
+}

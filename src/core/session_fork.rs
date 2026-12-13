@@ -30,6 +30,8 @@ pub enum ForkState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ForkRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_agent: Option<crate::session_context::StagedAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_agent_no: Option<u32>,
     pub source_session_id: String,
     pub source_agent_session_id: String,
@@ -402,6 +404,7 @@ mod tests {
 
     fn record(message_id: Option<&str>) -> ForkRecord {
         ForkRecord {
+            staged_agent: None,
             source_agent_no: None,
             source_session_id: "source".to_owned(),
             source_agent_session_id: "native-source".to_owned(),

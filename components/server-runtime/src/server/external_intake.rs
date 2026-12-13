@@ -482,6 +482,10 @@ async fn start_intake_session(
         permissions: None,
     };
     let new_req = NewSessionRequest {
+        agent_id: None,
+        agent_revision: None,
+        overrides: serde_json::Value::Null,
+        binding: None,
         context_sources: Vec::new(),
         reserved_id: Some(session_id.to_owned()),
         retained_auth_generation: None,

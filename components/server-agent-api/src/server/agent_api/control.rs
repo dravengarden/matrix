@@ -15,6 +15,7 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 mod account_routes;
+mod agent_target;
 mod apply;
 mod browser_routes;
 mod config_routes;
@@ -519,7 +520,7 @@ async fn admit_write(
     write_gate(state, parent, name, input, is_delegation)?;
     let body = &input["body"];
     let (provider, preset, config) = match name {
-        "sessions.create" | "sessions.duplicate" => (
+        "sessions.create" | "sessions.duplicate" | "sessions.fork" => (
             body["provider"].clone(),
             body["preset"].clone(),
             body.get("config").cloned(),
