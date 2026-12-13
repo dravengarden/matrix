@@ -1,6 +1,6 @@
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert";
-import { deliveryDiagnostic, draftLocal, settlementReporter } from "./deliveryUiTelemetry";
+import { deliveryDiagnostic, draftLocal, observeMutation, settlementReporter } from "./deliveryUiTelemetry";
 import { UiTelemetryClient, type UiTelemetryBatchPayload } from "./uiTelemetry";
 
 test("delivery diagnostics correlate breadcrumbs without content", async () => {
@@ -73,4 +73,23 @@ test("draft revision correlates writes and settlement records contain only struc
     ),
   );
   assert(!JSON.stringify(events).includes("private"));
+});
+
+test("queue evidence connects the capture to the distinct durable outbox operation", async () => {
+  const record = spyOn(UiTelemetryClient.prototype, "record").mockImplementation(() => {});
+  try {
+    await observeMutation(
+      "sess-1", "submitPrompt", "outbox-id", 0, async () => {}, "row",
+      { target: "transcript", connected: true, attachment_count: 0 },
+      "capture-id",
+    );
+    assertEquals(record.mock.calls.map(([, , code, , fields]) => [
+      code, fields?.cmid, fields?.op_id,
+    ]), [
+      ["queue.mutation", "capture-id", "outbox-id"],
+      ["delivery.outbox.persist", "outbox-id", undefined],
+    ]);
+  } finally {
+    record.mockRestore();
+  }
 });

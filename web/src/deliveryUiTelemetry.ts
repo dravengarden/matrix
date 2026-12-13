@@ -75,6 +75,7 @@ export async function observeMutation<T>(
   run: () => Promise<T>,
   rowId?: string,
   outbox?: { target: string; connected: boolean; attachment_count: number },
+  captureId?: string,
 ): Promise<T> {
   const start = performance.now();
   const draft = action.endsWith("Draft") && action !== "returnQueuedToDraft";
@@ -94,6 +95,7 @@ export async function observeMutation<T>(
         row_id: draft ? undefined : rowId,
         draft_id: draft ? rowId : undefined,
         op_id: id,
+        cmid: draft ? undefined : captureId,
         queue_len: queueLength,
         duration_ms: performance.now() - start,
         outcome: ok ? "ok" : "error",

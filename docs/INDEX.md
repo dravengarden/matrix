@@ -392,6 +392,7 @@ part of the primary phone/desktop product path.
 ### Telemetry notes
 
 - [`client-opentelemetry.md`](client-opentelemetry.md) — Client OpenTelemetry
+- [`clio-ui-evals.md`](clio-ui-evals.md) — Read-only Clio UI performance plans and deterministic replay checks
 - [`frontend-performance-budgets.md`](frontend-performance-budgets.md) — Canonical frontend performance budget pointers and machine-readable PERF-CI inventory
 - [`machine-telemetry-writer-preflight.md`](machine-telemetry-writer-preflight.md) — Machine telemetry writer-policy preflight
 - [`resolved-telemetry-ports.md`](resolved-telemetry-ports.md) — Finite live telemetry resolution

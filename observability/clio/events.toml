@@ -1,0 +1,21 @@
+version = 1
+select = """event.startsWith('delivery.') || event.startsWith('draft.') ||
+event.startsWith('transcript.') || event.startsWith('queue.') ||
+event.startsWith('richtext.') || event.startsWith('network.http_')"""
+group_by = ["event", "surface"]
+
+[fields]
+event = { attr = "event_name", type = "string" }
+surface = { attr = "attributes.surface", type = "string" }
+context = { attr = "attributes.context_only", type = "bool", missing = "default", default = false }
+crumb = { attr = "attributes.breadcrumb", type = "bool", missing = "default", default = false }
+id = { attr = "attributes.cmid", type = "string", missing = "default", default = "" }
+op = { attr = "attributes.op_id", type = "string", missing = "default", default = "" }
+loss = { attr = "attributes.rate_dropped", type = "int", missing = "default", default = 0 }
+
+[reduce]
+rows = { op = "count" }
+breadcrumbs = { op = "count_if", expr = "crumb || context" }
+correlated = { op = "count_if", expr = "!crumb && !context && id != ''" }
+operations = { op = "count_if", expr = "!crumb && !context && op != ''" }
+loss_markers = { op = "count_if", expr = "!crumb && !context && loss > 0" }

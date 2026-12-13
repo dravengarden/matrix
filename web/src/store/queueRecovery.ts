@@ -92,7 +92,10 @@ export async function qAdd(
     // A newly opened session can be authored before its queue read completes.
     // Adopt this outbox's exact delta baseline before saving; unrelated caches
     // and network readiness remain independent of this durability barrier.
-    await mutateQueueDurably(sessionId, mutator, { row }, cmid, prepare);
+    // Direct transcript submission mints its own outbox ID. Preserve the
+    // composer capture ID for diagnostics only, outside the durable arguments.
+    const captureId = origin === "composer" ? opts.sourceCmid ?? opts.cmid : undefined;
+    await mutateQueueDurably(sessionId, mutator, { row }, cmid, prepare, captureId);
   } catch (error) {
     olderFailedByNewCmid.delete(cmid);
     qStatus.delete(cmid);

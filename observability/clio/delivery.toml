@@ -1,0 +1,26 @@
+version = 1
+# Replace with the scan's inclusive --to timestamp in epoch milliseconds.
+evaluation_ms = 1797156360000
+select = """(event == 'delivery.send.captured' || event == 'delivery.settle')
+&& !crumb && !context && id != ''"""
+group_by = ["surface", "mode"]
+
+[fields]
+event = { attr = "event_name", type = "string" }
+surface = { attr = "attributes.surface", type = "string" }
+mode = { attr = "attributes.mode", type = "string" }
+context = { attr = "attributes.context_only", type = "bool", missing = "default", default = false }
+crumb = { attr = "attributes.breadcrumb", type = "bool", missing = "default", default = false }
+id = { attr = "attributes.cmid", type = "string", missing = "default", default = "" }
+
+[track]
+pattern = "without"
+key = "id"
+ttl_ms = 60000
+duration_ms = 60000
+max_keys = 256
+start = "event == 'delivery.send.captured'"
+end = "event == 'delivery.settle'"
+
+[reduce]
+unsettled = { op = "count" }

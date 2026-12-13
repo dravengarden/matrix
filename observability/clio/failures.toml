@@ -1,0 +1,19 @@
+version = 1
+select = """event == 'network.http_failed' && start == 'visible' && !hidden && !crumb && !context"""
+group_by = ["surface", "route", "status", "kind"]
+
+[fields]
+event = { attr = "event_name", type = "string" }
+surface = { attr = "attributes.surface", type = "string" }
+route = { attr = "attributes.route_class", type = "string" }
+start = { attr = "attributes.visibility_start", type = "string", missing = "default", default = "unknown" }
+hidden = { attr = "attributes.hidden_during_request", type = "bool" }
+context = { attr = "attributes.context_only", type = "bool", missing = "default", default = false }
+crumb = { attr = "attributes.breadcrumb", type = "bool", missing = "default", default = false }
+severity = { attr = "level", type = "string" }
+status = { attr = "attributes.status", type = "int" }
+kind = { attr = "attributes.kind", type = "string" }
+
+[reduce]
+failed = { op = "count" }
+unexpected = { op = "count_if", expr = "severity != 'info'" }
