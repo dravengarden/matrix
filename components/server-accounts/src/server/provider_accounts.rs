@@ -7,6 +7,7 @@ pub mod browser;
 pub mod controls;
 pub mod lifecycle;
 pub mod login;
+pub mod metadata;
 pub mod native_generation;
 pub mod portable;
 pub mod registration;
@@ -279,6 +280,20 @@ pub async fn update_value(
     };
     match result {
         MutationResult::Applied(receipt) => {
+            use crate::store::provider_accounts::Change;
+            if matches!(
+                input.change,
+                Change::Create { .. }
+                    | Change::SetEnabled { enabled: true, .. }
+                    | Change::BeginRevocation { .. }
+            ) && let Some(account) = receipt
+                .registry
+                .accounts
+                .iter()
+                .find(|a| a.id == receipt.account_id)
+            {
+                metadata::refresh(state, owner, &account.id, &account.provider_id).await;
+            }
             state
                 .hub
                 .announce_preferences(owner, "provider_accounts", receipt.registry.revision);

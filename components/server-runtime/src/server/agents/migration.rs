@@ -343,23 +343,34 @@ async fn migrate(state: &AppState, owner: &str, write: bool) -> Result<Vec<Value
     for a in registry.accounts.iter().filter(|a| !a.id.is_default()) {
         let result: Result<()> = async {
             let existing = db.account_metadata(owner, a.id.as_str()).await?;
-            if existing
-                .as_ref()
-                .is_some_and(|row| row.kind != "subscription" || row.custody != "portable")
+            let stale = write
+                && existing.as_ref().is_some_and(|row| {
+                    row.identity_version == 1
+                        && matches!(row.credential_lifecycle.as_str(), "unset" | "ready")
+                        && (row.credential_lifecycle != a.metadata_lifecycle()
+                            || (row.fingerprint.is_none() && a.identity_fingerprint.is_some()))
+                });
+            if !stale
+                && existing
+                    .as_ref()
+                    .is_some_and(|row| row.kind != "subscription" || row.custody != "portable")
             {
                 return Ok(());
             }
             let m = catalog::manifest(state, &a.provider_id)?;
             let method = catalog::method(&m)?;
-            if existing.is_some() && !catalog::pinned_subscription(&method) {
+            if !stale && existing.is_some() && !catalog::pinned_subscription(&method) {
                 return Ok(());
             }
             ensure!(write, "missing_metadata");
-            let (_, vendor) = legacy_backend(&m.id)
-                .and_then(|b| b.split_once('.'))
-                .context("unknown_backend")?;
-            db.backfill_account_metadata(owner, a, registry.revision, &method, vendor)
-                .await?;
+            provider_accounts::metadata::persist(
+                &state.accounts,
+                owner,
+                &a.id,
+                &a.provider_id,
+                &method,
+            )
+            .await?;
             Ok(())
         }
         .await;
@@ -420,4 +431,109 @@ pub(super) async fn report(state: &AppState, owner: &str) -> Result<Value> {
         .await
         .unwrap_or_else(|_| vec![json!({"kind":"migration","reason":"scan_failed"})]);
     Ok(json!({"unresolved":unresolved}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    use crate::store::provider_accounts::{Change, Mutation};
+
+    #[tokio::test]
+    async fn live_account_metadata_tracks_creation_credentials_and_enable() -> Result<()> {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let db = store(state)?;
+        for raw in [
+            include_str!("../../../../../plugins/matrix-pi-anthropic/provider.json"),
+            include_str!("../../../../../plugins/claude-code/provider.json"),
+        ] {
+            let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(raw)?;
+            let package = cowboy_provider_sdk::build_package(source.compile()?)?;
+            let provider = package.manifest.id.clone();
+            state.provider_catalog.install_fixture_package(package);
+            let expected_revision = db.provider_accounts(OWNER_ID).await?.revision;
+            let mutation = Mutation {
+                expected_revision,
+                change: Change::Create {
+                    provider_id: provider.clone(),
+                    label: provider.clone(),
+                },
+            };
+            let operation = format!("create-{provider}");
+            let result =
+                provider_accounts::update_value(&state.accounts, OWNER_ID, &operation, &mutation)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+            let id: ProviderAccountId = serde_json::from_value(result["account_id"].clone())?;
+            let row = db.account_metadata(OWNER_ID, id.as_str()).await?.unwrap();
+            assert_eq!(row.vendor, "anthropic");
+            assert_eq!(row.credential_lifecycle, "unset");
+            assert_eq!(report(state, OWNER_ID).await?, json!({"unresolved":[]}));
+            if provider == "claude-code" {
+                assert_eq!(row.kind, "subscription");
+                assert_eq!(row.custody, "machine_native");
+                continue;
+            }
+            assert_eq!(row.kind, "api_key");
+            assert_eq!(row.custody, "portable");
+            assert_eq!(row.credential_schema, "anthropic-api-key-v1");
+            let credentials = serde_json::from_value(json!({
+                "method":"api-key","secret":"sk-ant-api03-example_1-2"
+            }))?;
+            provider_accounts::portable::commit(&state.accounts, OWNER_ID, &id, &credentials)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            let ready = db.account_metadata(OWNER_ID, id.as_str()).await?.unwrap();
+            assert_eq!(ready.credential_lifecycle, "ready");
+            assert_eq!(ready.custody, "portable");
+            assert_eq!(report(state, OWNER_ID).await?, json!({"unresolved":[]}));
+            provider_accounts::update_value(&state.accounts, OWNER_ID, &operation, &mutation)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            assert_eq!(
+                db.account_metadata(OWNER_ID, id.as_str()).await?.unwrap(),
+                ready
+            );
+            for enabled in [false, true] {
+                if enabled {
+                    db.execute_for_test(
+                        "DELETE FROM account_metadata WHERE identity_scope='matrix-pi-anthropic'",
+                    )
+                    .await?;
+                }
+                provider_accounts::update_value(
+                    &state.accounts,
+                    OWNER_ID,
+                    &format!("enable-{enabled}"),
+                    &Mutation {
+                        expected_revision: db.provider_accounts(OWNER_ID).await?.revision,
+                        change: Change::SetEnabled {
+                            id: id.clone(),
+                            enabled,
+                        },
+                    },
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+            }
+            let restored = db.account_metadata(OWNER_ID, id.as_str()).await?.unwrap();
+            assert_eq!(restored.credential_lifecycle, "ready");
+            assert_eq!(restored.custody, "portable");
+            assert_eq!(report(state, OWNER_ID).await?, json!({"unresolved":[]}));
+
+            // A crash between the credential and metadata commits leaves
+            // an existing unset row for startup to repair.
+            db.execute_for_test(
+                "UPDATE account_metadata SET credential_lifecycle='unset' WHERE identity_scope='matrix-pi-anthropic'",
+            )
+            .await?;
+            assert!(migrate(state, OWNER_ID, true).await?.is_empty());
+            assert_eq!(
+                db.account_metadata(OWNER_ID, id.as_str()).await?.unwrap(),
+                restored
+            );
+        }
+        Ok(())
+    }
 }

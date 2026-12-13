@@ -181,6 +181,13 @@ pub async fn accept_native_completion(
         )
         .await
         .map_err(|_| "native_identity_not_bound")?;
+    super::super::metadata::refresh(
+        state,
+        &executor.owner_user_id,
+        &executor.account_id,
+        &executor.provider_id,
+    )
+    .await;
     store
         .with_native_login_binding(&executor.owner_user_id, &operation, &completion, || {
             let executors = state.provider_auth_executors.lock();

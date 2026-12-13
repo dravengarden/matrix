@@ -1,81 +1,8 @@
 use super::*;
-use cowboy_provider_sdk::backend::{BackendMethod, CredentialKind, Custody};
+pub(super) use provider_accounts::metadata::{account_manifest, method, pinned_subscription};
 
 pub(super) fn manifest(state: &AppState, provider: &str) -> Result<ProviderManifest> {
     account_manifest(&state.accounts, provider)
-}
-
-pub(super) fn account_manifest(state: &AccountsState, provider: &str) -> Result<ProviderManifest> {
-    let (_, _, package) = state
-        .provider_catalog
-        .latest_package(provider)
-        .context("provider_unavailable")?;
-    let manifest = package.manifest;
-    ensure!(manifest.id == provider, "invalid_provider");
-    if manifest.backends.is_some() {
-        manifest.backend(legacy_backend(provider).context("unknown_backend")?)?;
-    }
-    Ok(manifest)
-}
-
-pub(super) fn pinned_subscription(method: &BackendMethod) -> bool {
-    method.kind == CredentialKind::Subscription
-        && method.custody == Custody::MachineNative
-        && method.requires_host_placement_pin
-}
-
-pub(super) fn method(m: &ProviderManifest) -> Result<BackendMethod> {
-    let auth = &m.authentication;
-    let key = crate::provider_catalog::portable_account_contract(auth);
-    let mut methods = auth.methods.iter().filter(|v| {
-        if key {
-            v.flow == cowboy_provider_sdk::AuthFlow::SecretInput
-        } else {
-            v.native_identity.is_some()
-        }
-    });
-    let v = methods.next().context("missing_account_method")?;
-    ensure!(methods.next().is_none(), "ambiguous_account_method");
-    if m.backends.is_some() {
-        let b = m.backend(legacy_backend(&m.id).context("unknown_backend")?)?;
-        let mut method = b
-            .methods
-            .iter()
-            .find(|a| a.id == v.id)
-            .cloned()
-            .context("missing_account_method")?;
-        if method.kind == CredentialKind::Subscription
-            && (method.requires_host_placement_pin || crate::provider_account::native_only(&m.id))
-        {
-            ensure!(v.native_identity.is_some(), "missing_native_identity");
-            method.custody = Custody::MachineNative;
-            method.requires_host_placement_pin = true;
-        }
-        return Ok(method);
-    }
-    // A vendor request allowlist (e.g. Antigravity) is not a native
-    // credential pin. Legacy native-only subscriptions keep their Machine
-    // home even when the same manifest also advertises a vault twin.
-    let native_subscription = !key && crate::provider_account::native_only(&m.id);
-    Ok(BackendMethod {
-        id: v.id.clone(),
-        kind: if key {
-            CredentialKind::ApiKey
-        } else {
-            CredentialKind::Subscription
-        },
-        custody: if !native_subscription && crate::provider_catalog::account_vault_contract(auth) {
-            Custody::Portable
-        } else {
-            Custody::MachineNative
-        },
-        credential_schema: auth.portable_schema.clone(),
-        requires_host_placement_pin: native_subscription
-            || crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&m.id.as_str()),
-        service_admission_required: crate::provider_account::named_only(&m.id),
-        network_constraints: vec![],
-        identity_extractor: String::new(),
-    })
 }
 
 pub(super) fn provider(state: &AccountsState, backend: &str) -> Result<String> {
