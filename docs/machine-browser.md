@@ -1334,7 +1334,21 @@ whose browser it displays and the Machine it runs on.
   two minutes ahead of the runtime cap that the browser is then hibernated
   and reopens on a new tab with its sign-ins as last saved (both from the
   state's `deadline_ms`; the notice goes with the attachment).
-- **Desktop panel.** A large centered modal (`min(96vw, 1960px)` x
+- **Sessions and Stage.** The owner’s `GET /api/browser-index` returns one row
+  per private account browser, shared group and general browser. Each row
+  names its origin and public ID, label, linked accounts, Machines, cached
+  state and pin. A share includes its current members only. Retained bindings
+  still constrain placement. The index never sends internal browser keys or
+  queries a Machine. The eight-browser limit and the HTTP and MCP standalone
+  lists still apply only to general browsers.
+  Desktop Open uses a Stage tab. A shared group with several members asks
+  which account to use. All commands use that account’s existing routes,
+  and a change of profile invalidates the previous selection. Change on a
+  settings card uses the same person-only join and leave operations as
+  Shared browser settings. The pin names the allowed Machine and replaces
+  the Machine chooser. Guarded destinations identify the blocked sites.
+  Ordinary viewers detach after ten minutes hidden, including in Stage.
+- **Desktop sign-in panel.** A large centered modal (`min(96vw, 1960px)` x
   `min(94vh, 1180px)`, rounded, over a dimmed backdrop; the page underneath
   stays as it was). Maximize fills the whole window (100vw x 100vh, no
   corners) and the choice is remembered on the device. A backdrop click

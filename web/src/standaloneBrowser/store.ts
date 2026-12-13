@@ -1,20 +1,31 @@
-// The owner's standalone browsers on Desktop and Mobile: one list read
+// The owner's browser index and standalone controls on Desktop and Mobile: one refresh
 // shared by the Create dialog, the Sessions tree and the workspace tile,
 // refreshed after every local mutation, on focus and every 30 s while visible.
 import { useEffect, useSyncExternalStore } from "react";
+import { lowPriorityPoll } from "../network/bandwidth";
+import { PREFERENCES_CHANGED } from "../aboutPreferences";
 import { documentNotice } from "../documents/DocumentNotifications";
-import { type StandaloneBrowserList, listBrowsers } from "./api";
+import {
+  type BrowserIndexRow,
+  browserIndex,
+  type StandaloneBrowserList,
+  listBrowsers,
+} from "./api";
 
 export type BrowserListState =
   | { readonly status: "unknown" }
   | { readonly status: "unavailable" }
-  | { readonly status: "ready"; readonly list: StandaloneBrowserList };
+  | {
+      readonly status: "ready";
+      readonly list: StandaloneBrowserList;
+      readonly index?: BrowserIndexRow[] | undefined;
+    };
 
 let current: BrowserListState = { status: "unknown" };
 const listeners = new Set<() => void>();
 let inflight: Promise<void> | null = null;
 let users = 0;
-let timer: ReturnType<typeof setInterval> | undefined;
+let stopPolling: (() => void) | undefined;
 
 function publish(next: BrowserListState): void {
   current = next;
@@ -22,9 +33,12 @@ function publish(next: BrowserListState): void {
 }
 
 export function refreshBrowsers(): Promise<void> {
-  inflight ??= listBrowsers()
+  inflight ??= Promise.all([
+    listBrowsers(),
+    browserIndex().catch(() => (current.status === "ready" ? current.index : undefined)),
+  ])
     .then(
-      (list) => publish({ status: "ready", list }),
+      ([list, index]) => publish({ status: "ready", list, index }),
       // A Controller without the routes (404) or a closed session: no entry points.
       () => publish(current.status === "ready" ? current : { status: "unavailable" }),
     )
@@ -37,6 +51,20 @@ export function refreshBrowsers(): Promise<void> {
 /** Refresh without awaiting it (the read itself never rejects). */
 export function refreshBrowsersSoon(): void {
   refreshBrowsers().catch((error: Error) => documentNotice(error.message));
+}
+
+function accountInventoryChanged(event: Event): void {
+  const scopes = (event as CustomEvent<Record<string, number> | undefined>).detail;
+  if (
+    !scopes ||
+    Object.hasOwn(scopes, "provider_accounts") ||
+    Object.hasOwn(scopes, "subscriptions")
+  ) {
+    // A read already started before the mutation cannot confirm its effect.
+    if (inflight)
+      inflight.then(refreshWhenVisible).catch((error: Error) => documentNotice(error.message));
+    else refreshWhenVisible();
+  }
 }
 
 function refreshWhenVisible(): void {
@@ -56,13 +84,15 @@ export function useStandaloneBrowsers(enabled = true): BrowserListState {
     if (users === 1) {
       refreshBrowsersSoon();
       globalThis.addEventListener("focus", refreshWhenVisible);
-      timer = setInterval(refreshWhenVisible, 30_000);
+      globalThis.addEventListener(PREFERENCES_CHANGED, accountInventoryChanged);
+      stopPolling = lowPriorityPoll(refreshBrowsers, 30_000);
     }
     return () => {
       users -= 1;
       if (users === 0) {
         globalThis.removeEventListener("focus", refreshWhenVisible);
-        clearInterval(timer);
+        globalThis.removeEventListener(PREFERENCES_CHANGED, accountInventoryChanged);
+        stopPolling?.();
       }
     };
   }, [enabled]);

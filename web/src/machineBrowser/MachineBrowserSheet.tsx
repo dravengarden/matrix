@@ -5,6 +5,7 @@
  * Reload, Keyboard, menu) under it; Desktop is a large workbench with a slim
  * identity row, the menu and an explicit full-screen mode.
  * See docs/machine-browser.md, "Viewer (core web)". */
+import { destinationLabel, pinnedLabel } from "../standaloneBrowser/destination";
 import { Box } from "@mui/material";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { RetirePlacements } from "./RetirePlacements";
@@ -86,6 +87,8 @@ export interface MachineBrowserSheetProps {
   dataset: string;
   /** Open or attach as soon as the state is known. */
   autoOpen?: boolean | undefined;
+  /** The identity selected in the browser index. Never follow a member to a different profile. */
+  workspaceIdentity?: string;
   /** Verification links use ordinary tab units, but must stay attached. */
   purpose?: ViewerPurpose | undefined;
   /** A link to show once in the account's ordinary tab browser: when
@@ -110,6 +113,7 @@ export function browserCommands(
   link: BrowserLink | undefined,
   entry: EntryLatch,
   linkUpgradeRequired = false,
+  workspaceIdentity?: string,
 ): BrowserCommands {
   const viewportNow = (): BrowserViewport => {
     const rect = areaRef.current?.getBoundingClientRect();
@@ -123,7 +127,11 @@ export function browserCommands(
   return {
     open: (machine, expected) => {
       entry.autoOpened = true;
-      browser.open(viewportNow(), link?.machine ?? machine, link?.expectedBrowser ?? expected);
+      browser.open(
+        viewportNow(),
+        link?.machine ?? machine,
+        link?.expectedBrowser ?? workspaceIdentity ?? expected,
+      );
     },
     attach: (takeover, target) => {
       entry.autoOpened = true;
@@ -164,14 +172,20 @@ function useAutoEntry(
     !model.busy &&
     !model.read.admission;
   useEffect(() => {
-    if (!readyToAutoOpen) return;
+    if (
+      !readyToAutoOpen ||
+      (props.workspaceIdentity &&
+        (model.read?.browser_identity !== props.workspaceIdentity ||
+          (model.read.choose_machine && !model.read.pinned && !state)))
+    )
+      return;
     const entry = link
       ? linkEntry(model.read, link.machine, expectedIdentity)
       : autoEntry(state?.state);
     if (entry === undefined || !takeLatch(latch, "autoOpened")) return;
     if (entry === "attach") commandsRef.current.attach(false);
     else commandsRef.current.open();
-  }, [readyToAutoOpen, expectedIdentity, latch, link, model.read, state]);
+  }, [readyToAutoOpen, expectedIdentity, latch, link, model.read, state, props.workspaceIdentity]);
   const shownLink =
     link && !model.busy ? linkTarget(model, link.machine, expectedIdentity) : undefined;
   useEffect(() => {
@@ -342,7 +356,8 @@ export function MachineBrowserSheetView(
   const { shared, snapshot, Panel = MachineBrowserPanel, ...sheetProps } = props;
   // Only bind from an inventory that advertises sharing (`browser_shares`
   // present); a pre-share Controller must not have `"own"` synthesized locally.
-  const inventoryIdentity = inventoryBrowserIdentity(snapshot, shared);
+  const inventoryIdentity =
+    sheetProps.workspaceIdentity ?? inventoryBrowserIdentity(snapshot, shared);
   // One binding for the inventory's and the reads' view of the browser
   // identity: the first one binds, an equal one (from either source) keeps
   // the panel, another one re-binds it.
@@ -458,7 +473,7 @@ function usePanelAttachment(
   useResume(props.open, browser, commands, props.boundIdentity, linkUpgradeRequired);
 }
 
-function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element {
+function usePanelFrame(props: MachineBrowserPanelProps) {
   const { open, onClose, account, owner, dataset, link, enabling = false } = props;
   const surface = useSurfaceProfile();
   const desktop = surface.kind === "desktop";
@@ -476,13 +491,27 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
   const areaRef = useRef<HTMLDivElement | null>(null);
   const state = model.read?.state ?? null;
   const machineId = model.read?.machine_id ?? model.read?.placements[0]?.machine_id ?? null;
-  const machineLabel = machineId
+  const machineName = machineId
     ? machines.find((machine) => machine.id === machineId)?.display_name || machineId
     : "no Machine yet";
+  const machineLabel = model.read?.pinned
+    ? pinnedLabel(model.read.pinned_machine)
+    : destinationLabel(
+        machineName,
+        !!machineId && !!model.read?.guarded_machines?.includes(machineId),
+      );
   const linkUpgradeRequired =
     link !== undefined &&
     linkRequiresControllerUpgrade(model.read, link.expectedBrowser ?? props.boundIdentity);
-  const commands = browserCommands(browser, areaRef, touch, link, props.entry, linkUpgradeRequired);
+  const commands = browserCommands(
+    browser,
+    areaRef,
+    touch,
+    link,
+    props.entry,
+    linkUpgradeRequired,
+    props.workspaceIdentity,
+  );
   usePanelAttachment(props, browser, commands, areaRef, linkUpgradeRequired);
   useCapWarning(open, browser);
   const ui = useBrowserChrome(account.id, model);
@@ -513,7 +542,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
     />
   );
   const chord = (value: Parameters<ViewerControls["chord"]>[0]): void => ui.controls?.chord(value);
-  const pinned = link?.machine !== undefined;
+  const pinned = link?.machine !== undefined || model.read?.pinned === true;
   const frameProps: BrowserFrameProps = {
     areaRef,
     browser,
@@ -539,11 +568,45 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
     status: model.loaded ? browserStateLabel(state?.state) : "Loading",
     shared: shared !== undefined,
   };
+  return {
+    identity,
+    chrome,
+    frameProps,
+    chord,
+    menu,
+    desktop,
+    ui,
+    dialogs: (
+      <>
+        {confirm.dialog}
+        {paste.dialog}
+        {clipboard.dialog}
+      </>
+    ),
+  };
+}
+
+function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element {
+  const { account, dataset, open, onClose } = props;
+  const { identity, chrome, frameProps, chord, menu, desktop, ui, dialogs } = usePanelFrame(props);
+  const { browser, touch } = frameProps;
+  const { model } = browser;
+  const observed = model.observedIdentity ?? model.read?.browser_identity;
+  if (props.workspaceIdentity && model.read && props.workspaceIdentity !== observed)
+    return (
+      <Box role="status">
+        This account’s browser changed. Reopen it from the Sessions tree.{" "}
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </Box>
+    );
   const title = `Browser of ${account.label}`;
   const retire = <RetirePlacements browser={browser} dataset={dataset} account={account.id} />;
   if (desktop) {
     return (
       <DesktopBrowserModal
+        embedded={!!props.workspaceIdentity}
         open={open}
         onClose={onClose}
         identity={identity}
@@ -558,24 +621,12 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
           {retire}
           <BrowserFrame {...frameProps} />
         </Box>
-        {confirm.dialog}
-        {paste.dialog}
-        {clipboard.dialog}
+        {dialogs}
       </DesktopBrowserModal>
     );
   }
-  return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title={title}
-      cover
-      fill
-      forceSheet
-      portal
-      hideMobileTitle
-      mobileDismiss="none"
-    >
+  const content = (
+    <>
       <Box
         data-machine-browser-sheet={account.id}
         sx={{
@@ -585,7 +636,9 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
           flexDirection: "column",
           bgcolor: "background.default",
           // No top row: the frame starts right below the status bar.
-          pt: "var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))",
+          pt: props.workspaceIdentity
+            ? 0
+            : "var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))",
         }}
       >
         {retire}
@@ -600,9 +653,24 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
           menu={menu}
         />
       </Box>
-      {confirm.dialog}
-      {paste.dialog}
-      {clipboard.dialog}
+      {dialogs}
+    </>
+  );
+  // The mobile workspace route already owns its cover sheet.
+  if (props.workspaceIdentity) return content;
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={title}
+      cover
+      fill
+      forceSheet
+      portal
+      hideMobileTitle
+      mobileDismiss="none"
+    >
+      {content}
     </Sheet>
   );
 }

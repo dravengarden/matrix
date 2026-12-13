@@ -9,6 +9,7 @@
 import { GroupsRounded, OpenInBrowserRounded } from "@mui/icons-material";
 import { Button, Link, Stack, Typography } from "@mui/material";
 import { useState } from "react";
+import { openCardBrowser } from "../standaloneBrowser/route";
 import { openAppSettings } from "../appSettings";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
 import { accountBrowserEntry } from "./entryRules";
@@ -50,7 +51,9 @@ export function AccountBrowserEntry({
           }
           aria-label={shared ? `Shared browser: ${shared.label}` : "Browser"}
           disabled={entry.kind !== "ready"}
-          onClick={() => setOpenTarget({})}
+          onClick={() => {
+            if (!openCardBrowser(account.id, shared?.share_id)) setOpenTarget({});
+          }}
           sx={{ alignSelf: "flex-start", minHeight: 36 }}
         >
           {shared ? "Shared browser" : "Browser"}
@@ -75,7 +78,11 @@ export function AccountBrowserEntry({
         )}
       </Stack>
       {shared && (
-        <Typography variant="caption" color="var(--cb-accent-fg)" data-browser-shared={shared.label}>
+        <Typography
+          variant="caption"
+          color="var(--cb-accent-fg)"
+          data-browser-shared={shared.label}
+        >
           {sharedCardLabel(shared)}
         </Typography>
       )}

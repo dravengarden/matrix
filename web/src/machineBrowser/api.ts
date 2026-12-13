@@ -65,6 +65,9 @@ export interface BrowserRead {
   state: BrowserStateEvent | null;
   placements: BrowserPlacement[];
   restricted_placements?: string[];
+  pinned?: boolean;
+  pinned_machine?: string | null;
+  guarded_machines?: string[];
   admission: string | null;
   /** The account has no placement and no native credentials anywhere
    * (never signed in): its first open names a Machine the owner chose. */
@@ -209,6 +212,10 @@ export function validBrowserRead(value: unknown): value is BrowserRead {
     value.placements.every(validPlacement) &&
     (value.restricted_placements === undefined ||
       (Array.isArray(value.restricted_placements) && value.restricted_placements.every(text))) &&
+    (value.pinned === undefined || typeof value.pinned === "boolean") &&
+    (value.pinned_machine == null || text(value.pinned_machine)) &&
+    (value.guarded_machines === undefined ||
+      (Array.isArray(value.guarded_machines) && value.guarded_machines.every(text))) &&
     (value.choose_machine === undefined || typeof value.choose_machine === "boolean") &&
     (value.capable_machines === undefined ||
       (Array.isArray(value.capable_machines) &&

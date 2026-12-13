@@ -26,6 +26,8 @@ import { isBrowserRelease } from "../machineBrowser/desktopBrowserLayout";
 import { releaseLabel } from "../machineBrowser/DesktopBrowserModal";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { devicePortrait, useTouchInput } from "../machineBrowser/inputProfile";
+import { AccountBrowserTile } from "./AccountBrowserTile";
+import { indexDestination } from "./destination";
 import { leaveBrowserWorkspace } from "./route";
 import { StandaloneBrowserTouch } from "./StandaloneBrowserTouch";
 import { isMac } from "../platform";
@@ -199,6 +201,10 @@ function useStandaloneViewer(id: string, touch: boolean) {
 }
 
 export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element {
+  return id.startsWith("brw-") ? <GeneralBrowserTile id={id} /> : <AccountBrowserTile id={id} />;
+}
+
+function GeneralBrowserTile({ id }: { id: string }) {
   const mobile = useSurfaceProfile().kind !== "desktop";
   const touch = useTouchInput(mobile);
   const compact = !mobile && !touch;
@@ -248,7 +254,11 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
     );
   }
   const label = row?.label ?? "Browser";
-  const machine = row?.machine_id ?? "";
+  const indexed =
+    browsers.status === "ready"
+      ? browsers.index?.find((item) => item.origin === "general" && item.id === id)
+      : undefined;
+  const machine = indexed ? indexDestination(indexed) : (row?.machine_id ?? "");
   return (
     <Box
       data-standalone-browser={id}
@@ -293,6 +303,7 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
                 key={phase.generation}
                 id={id}
                 label={label}
+                machine={machine}
                 viewer={phase}
                 Viewer={MachineBrowserViewer}
                 touch={touch}
@@ -350,7 +361,7 @@ function BrowserTileHeader(props: {
       <Typography noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
         {props.title}
       </Typography>
-      <Typography noWrap color="text.secondary" sx={{ flexShrink: 0 }}>
+      <Typography noWrap color="text.secondary" title={props.machine} sx={{ minWidth: 0 }}>
         {props.machine}
       </Typography>
       <TextField

@@ -214,3 +214,23 @@ export function normalizeStartUrl(input: string): string | null {
   const host = url.slice("https://".length).split(/[/?#]/)[0] ?? "";
   return host && !host.startsWith(":") && !host.includes("@") ? url : null;
 }
+
+export interface BrowserIndexRow {
+  origin: "account" | "shared" | "general";
+  id: string;
+  label: string;
+  revision?: number;
+  machines: { machine_id: string; guarded: boolean }[];
+  pinned: boolean;
+  pinned_machine: string | null;
+  accounts: { id: string; label: string; provider: string; browser_enabled: boolean }[];
+  state: string | null;
+  deleting: boolean;
+  folder_id?: string | null;
+}
+
+export async function browserIndex(): Promise<BrowserIndexRow[]> {
+  const result = await call<{ browsers: BrowserIndexRow[] }>("/api/browser-index");
+  if (!Array.isArray(result.browsers)) throw new Error("Browser index unavailable");
+  return result.browsers;
+}

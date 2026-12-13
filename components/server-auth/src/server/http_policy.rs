@@ -172,7 +172,8 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     }
     // Standalone Machine browsers (chg-9c8gx3): owner product routes, like
     // the account browser routes, including the viewer upgrade.
-    if path == "/api/browsers" || path.starts_with("/api/browsers/") {
+    if matches!(path, "/api/browser-index" | "/api/browsers") || path.starts_with("/api/browsers/")
+    {
         return RouteAuth::ProductOperator;
     }
     if is_draft_or_folder_route(path) {

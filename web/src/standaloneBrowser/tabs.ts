@@ -2,6 +2,7 @@
 // routed browser, its tab title and whether a `browser:` tab still exists.
 import { useCallback, useMemo } from "react";
 import { browserIdOf, browserKey, useBrowserRoute } from "./route";
+import { sidebarBrowsers } from "./sidebar";
 import { useStandaloneBrowsers } from "./store";
 
 export function useStandaloneBrowserTabs(surface: "desktop" | "touch") {
@@ -11,7 +12,7 @@ export function useStandaloneBrowserTabs(surface: "desktop" | "touch") {
     () =>
       new Map(
         browsers.status === "ready"
-          ? browsers.list.browsers.map((row) => [browserKey(row.browser_id), row.label] as const)
+          ? sidebarBrowsers(browsers).map((row) => [browserKey(row.browser_id), row.label] as const)
           : [],
       ),
     [browsers],
@@ -21,11 +22,9 @@ export function useStandaloneBrowserTabs(surface: "desktop" | "touch") {
     (key: string): boolean | undefined => {
       const id = browserIdOf(key);
       if (!id) return undefined;
-      return (
-        browsers.status !== "ready" || browsers.list.browsers.some((row) => row.browser_id === id)
-      );
+      return browsers.status !== "ready" || titles.has(key);
     },
-    [browsers],
+    [browsers, titles],
   );
   return { active: surface === "desktop" ? route : null, titles, exists };
 }

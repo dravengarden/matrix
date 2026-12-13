@@ -239,6 +239,22 @@ function buildNamedSubscriptionCards(
                     />
                   )}
                 </ProviderAccountIdentity>
+                <Stack direction="row" alignItems="center" flexWrap="wrap" gap={0.5}>
+                  {owner && (snapshot.machine_browser !== undefined || editing.includes(account.id)) && (
+                    <SubscriptionBrowserActions
+                      account={account}
+                      snapshot={snapshot}
+                      save={c.save}
+                      owner={owner}
+                      dataset={snapshot.dataset.dataset_id}
+                      disabled={disabled}
+                      shared={sharedBrowser(snapshot, account.id)}
+                      onSetBrowserEnabled={(enabled) =>
+                        c.save({ type: "set_browser_enabled", id: account.id, enabled })
+                      }
+                    />
+                  )}
+                </Stack>
                 {editing.includes(account.id) && (
                   <SubscriptionAccountEditControls
                     c={c}
@@ -333,18 +349,6 @@ function SubscriptionAccountEditControls({
                   : `Stop using by default (${provider})`}
               </Button>
             ))}
-        {owner && (
-          <SubscriptionBrowserActions
-            account={account}
-            owner={owner}
-            dataset={snapshot.dataset.dataset_id}
-            disabled={disabled}
-            shared={sharedBrowser(snapshot, account.id)}
-            onSetBrowserEnabled={(enabled) =>
-              save({ type: "set_browser_enabled", id: account.id, enabled })
-            }
-          />
-        )}
         {owner && (
           <SubscriptionRevocation
             account={account.id}
