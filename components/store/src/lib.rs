@@ -22,6 +22,8 @@ pub mod agent_model;
 #[cfg(feature = "full")]
 pub mod artifacts;
 #[cfg(feature = "full")]
+pub mod change_registry;
+#[cfg(feature = "full")]
 pub mod client_auth;
 #[cfg(feature = "full")]
 pub mod context_rollover;
