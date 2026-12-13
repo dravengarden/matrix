@@ -267,6 +267,33 @@ pub async fn update_value(
         .is_some();
     // A no-op share change (the member already in exactly that share)
     // commits its receipt but has no browser effect.
+    // The policy lives in the metadata row, which is projected from the
+    // signed manifest; make sure it exists before the person's write.
+    if let crate::store::provider_accounts::Change::SetAgentInitiatedUse { id, .. } = &input.change
+    {
+        let registry = store
+            .provider_accounts(owner)
+            .await
+            .map_err(|_| "unavailable")?;
+        let account = registry
+            .accounts
+            .iter()
+            .find(|a| &a.id == id)
+            .ok_or("account_not_found")?;
+        let present = store
+            .account_metadata(owner, id.as_str())
+            .await
+            .map_err(|_| "unavailable")?
+            .is_some();
+        if !present {
+            let manifest = metadata::account_manifest(state, &account.provider_id)
+                .map_err(|_| "unavailable")?;
+            let method = metadata::method(&manifest).map_err(|_| "unavailable")?;
+            metadata::persist(state, owner, id, &account.provider_id, &method)
+                .await
+                .map_err(|_| "unavailable")?;
+        }
+    }
     let (result, noop) = if input.change.is_browser_share() {
         browser::shares::update(state, owner, operation, input).await?
     } else {

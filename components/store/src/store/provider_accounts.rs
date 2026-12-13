@@ -119,6 +119,13 @@ pub enum Change {
         provider_id: String,
         id: ProviderAccountId,
     },
+    /// Owner policy for sessions and calls that an agent starts with this
+    /// Account (`req-ap7s01`). Stored with the Account metadata in the same
+    /// transaction as the registry receipt; always person-only.
+    SetAgentInitiatedUse {
+        id: ProviderAccountId,
+        value: crate::provider_account::agent_use::AgentInitiatedUse,
+    },
     /// Create an owner-defined shared browser profile (no members yet).
     CreateBrowserShare {
         label: String,
@@ -381,6 +388,12 @@ impl Registry {
                 self.set_default(provider_id, id)?;
                 id.clone()
             }
+            Change::SetAgentInitiatedUse { id, .. } => {
+                if !self.accounts.iter().any(|account| &account.id == id) {
+                    return Err("account_not_found");
+                }
+                id.clone()
+            }
             // Written by the store beside the registry value.
             Change::CreateBrowserShare { .. }
             | Change::RenameBrowserShare { .. }
@@ -535,6 +548,13 @@ impl Store {
             let account_id = match registry.apply(&input.change) {
                 Ok(id) => id, Err(code) => return Ok(MutationResult::Invalid(code)),
             };
+            if let Change::SetAgentInitiatedUse { id, value } = &input.change {
+                // The metadata row is projected from the signed manifest; the
+                // caller ensures it exists before this write.
+                let updated = sql::query("UPDATE account_metadata SET agent_initiated_use=$1 WHERE owner_user_id=$2 AND account_id=$3")
+                    .bind(value.as_str()).bind(owner).bind(id.as_str()).execute(&mut *tx).await?.rows_affected();
+                if updated != 1 { return Ok(MutationResult::Invalid("account_metadata_unavailable")); }
+            }
             let revocation = if matches!(input.change, Change::BeginRevocation { .. }) {
                 // Capture even offline/revoked recipients before cancellation.
                 // These locators are work to reconcile, never cleanup evidence.

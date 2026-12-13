@@ -2524,3 +2524,111 @@ async fn ci_control_and_http_share_registry_and_permissions() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn agent_initiated_use_toggle_is_person_only() {
+    use crate::store::provider_accounts::{Change, Mutation};
+    use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+    let fixture = Fixture::new(Arc::new(super::Bridge)).await;
+    let state = &fixture.state;
+    let meta = fixture.add("parent", "codex", false).await;
+    let store = state.store.as_ref().unwrap();
+    store
+        .mutate_provider_accounts(
+            OWNER_ID,
+            "seed",
+            &Mutation {
+                expected_revision: 0,
+                change: Change::Create {
+                    provider_id: "claude-code".into(),
+                    label: "Claude".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+    let registry = store.provider_accounts(OWNER_ID).await.unwrap();
+    let id = registry.accounts[0].id.clone();
+    // The fixture has no signed catalog; project the metadata row directly.
+    store
+        .backfill_account_metadata(
+            OWNER_ID,
+            &id,
+            "claude-code",
+            &cowboy_provider_sdk::backend::BackendMethod {
+                id: "api-key".into(),
+                kind: cowboy_provider_sdk::backend::CredentialKind::ApiKey,
+                custody: cowboy_provider_sdk::backend::Custody::Portable,
+                credential_schema: "key-v1".into(),
+                requires_host_placement_pin: false,
+                service_admission_required: false,
+                network_constraints: vec![],
+                identity_extractor: String::new(),
+            },
+            "anthropic",
+        )
+        .await
+        .unwrap();
+    let toggle = |revision, value| Mutation {
+        expected_revision: revision,
+        change: Change::SetAgentInitiatedUse {
+            id: id.clone(),
+            value,
+        },
+    };
+    use crate::provider_account::agent_use::AgentInitiatedUse::{Allow, Deny};
+    // The HTTP handler and the MCP adapter share this predicate.
+    assert!(web::provider_accounts::requires_person(&toggle(
+        registry.revision,
+        Allow
+    )));
+    for value in ["allow", "deny"] {
+        let result = super::account_actions::execute(
+            state,
+            &meta,
+            "accounts.update",
+            json!({"expected_revision":registry.revision,"change":{"type":"set_agent_initiated_use","id":id,"value":value}}),
+            "agent-toggle",
+        )
+        .await;
+        assert_eq!(result.map_err(|e| e.code), Err("owner_only_preference"));
+    }
+    let operation = super::actions::document_operation(&meta.id, "agent-toggle");
+    assert!(
+        store
+            .provider_account_receipt(OWNER_ID, &operation)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A person's write goes through the shared writer and lands in metadata.
+    web::provider_accounts::update_value(
+        &state.accounts,
+        OWNER_ID,
+        "person-toggle",
+        &toggle(registry.revision, Allow),
+    )
+    .await
+    .unwrap();
+    let row = store
+        .account_metadata(OWNER_ID, id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.agent_initiated_use.as_deref(), Some("allow"));
+    let revision = store.provider_accounts(OWNER_ID).await.unwrap().revision;
+    web::provider_accounts::update_value(
+        &state.accounts,
+        OWNER_ID,
+        "person-toggle-2",
+        &toggle(revision, Deny),
+    )
+    .await
+    .unwrap();
+    let row = store
+        .account_metadata(OWNER_ID, id.as_str())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.agent_initiated_use.as_deref(), Some("deny"));
+}

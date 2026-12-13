@@ -210,6 +210,7 @@ async fn account_action_caller_matrix() {
         json!({"type":"set_default","provider_id":"claude-code","id":id}),
         json!({"type":"set_enabled","id":id,"enabled":true}),
         json!({"type":"set_browser_enabled","id":id,"enabled":true}),
+        json!({"type":"set_agent_initiated_use","id":id,"value":"allow"}),
         json!({"type":"create_browser_share","label":"share"}),
         json!({"type":"rename_browser_share","share_id":"s","label":"new"}),
         json!({"type":"delete_browser_share","share_id":"s"}),
