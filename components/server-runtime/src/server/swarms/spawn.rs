@@ -569,6 +569,25 @@ fn validate_write_tools_eligibility(
 
 /// Spawn one or more Swarm workers (single, `n: 1..=6`, or `tasks: [...]`).
 /// Coordinator spawns depth-1 workers; depth-1 workers may spawn depth-2 helpers.
+/// Workers run on the caller's Account: owner-started only unless allowed. An
+/// operation already admitted in this swarm replays its receipt instead.
+async fn refuse_new_workers(
+    state: &Arc<AppState>,
+    store: &crate::store::Store,
+    swarm_id: &str,
+    caller_session_id: &str,
+    operation_id: &str,
+) -> Result<(), SwarmError> {
+    let known = store
+        .swarm_member_operation_exists(swarm_id, operation_id)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?;
+    match state.hub.session_info(caller_session_id) {
+        Some(info) if !known => SwarmError::check_account(state, &info.meta).await,
+        _ => Ok(()),
+    }
+}
+
 pub async fn swarm_add(
     state: &Arc<AppState>,
     caller_session_id: &str,
@@ -602,15 +621,7 @@ pub async fn swarm_add(
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
     let ctx = resolve_spawn_context(state, store, caller_session_id).await?;
-    // An operation already admitted in this swarm replays its receipt.
-    if !store
-        .swarm_member_operation_exists(&ctx.swarm_id, operation_id)
-        .await
-        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
-        && let Some(info) = state.hub.session_info(caller_session_id)
-    {
-        SwarmError::check_account(state, &info.meta).await?;
-    }
+    refuse_new_workers(state, store, &ctx.swarm_id, caller_session_id, operation_id).await?;
     let channel = match req.channel.as_deref() {
         Some(raw) => validate_channel_name(raw)?,
         None => ctx.default_channel.clone(),
