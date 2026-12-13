@@ -87,6 +87,7 @@ pub use managed_calls::{
 };
 pub mod preferences;
 pub mod provider_accounts;
+pub mod reader_floor;
 pub mod session_active_spec;
 pub mod session_agents;
 pub mod session_lineage;

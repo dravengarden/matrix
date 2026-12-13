@@ -156,6 +156,12 @@ const TABLES: &[&str] = &[
     "admin_passkeys",
     "automations",
     "automation_revisions",
+    "account_metadata",
+    "agents",
+    "agent_revisions",
+    "routes",
+    "binding_snapshots",
+    "automation_revision_bindings",
     "automation_runs",
     "automation_run_descendants",
     "automation_capacity_locks",
@@ -726,6 +732,184 @@ async fn verify_copy_counts(
 mod tests {
     use super::super::fixtures::TestPool;
     use super::*;
+
+    use super::super::{Store, fixtures::session};
+
+    const ACCOUNT: &str = "12345678-1234-1234-1234-123456789abc";
+    const REVISION: &str = r#"INSERT INTO agent_revisions VALUES ('o','a',1,1,'{"runtime":"codex","backend_id":"codex.openai","account_id":"12345678-1234-1234-1234-123456789abc","model":null,"effort":null,"override_policy":{},"placement":{},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{},"concurrency":1,"roles":["review"],"unattended_eligible":true}')"#;
+
+    async fn seed_readers(store: &Store) {
+        store.migrate().await.unwrap();
+        store.migrate().await.unwrap();
+        assert!(store.agent("o", "a").await.unwrap().is_none());
+        store.insert_session(&session("s")).await.unwrap();
+        let legacy = store.session_agent_scope("s", 1).await.unwrap().unwrap();
+        assert!(
+            legacy.agent_id.is_none()
+                && legacy.agent_revision.is_none()
+                && legacy.backend_id.is_none()
+        );
+        for statement in [
+            r#"INSERT INTO provider_account_registries VALUES ('o',1,'{"revision":1,"accounts":[{"id":"12345678-1234-1234-1234-123456789abc","provider_id":"codex","label":"test","enabled":true}],"defaults":{}}')"#,
+            "INSERT INTO account_metadata VALUES ('o','12345678-1234-1234-1234-123456789abc','openai','api_key','key-v1','portable','unset',1,'codex',NULL)",
+            "INSERT INTO agents VALUES ('o','a','Agent',FALSE,1)",
+            REVISION,
+            r#"INSERT INTO routes VALUES ('o','route','review','routine',1,'["a"]')"#,
+            r#"INSERT INTO binding_snapshots VALUES ('o','snap','a',1,1,'{"schema":1,"agent_id":"a","agent_revision":1,"placement":{},"owner_user_id":"o","automation_id":"auto","revision_id":"rev"}','sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"#,
+            "INSERT INTO automations(id,owner_user_id,slug,title,state,created_at_ms,updated_at_ms) VALUES ('auto','o','foo','foo','pending_approval',0,0)",
+            "INSERT INTO automation_revisions(id,automation_id,owner_user_id,revision_seq,approval_status,definition_digest,context_tree_digest,bundle_bytes,canonical_config_json,prompt_text,context_files_json,pinned_files_json,execution_machine_id,runtime_machine_id,execution_profile,provider_id,created_at_ms) VALUES ('rev','auto','o',1,'pending','d','t',1,'{}','p','{}','{}','e','r','read_only_offline','codex',0)",
+            "INSERT INTO automation_revision_bindings VALUES ('rev','o','snap',2,'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')",
+            "UPDATE session_agents SET agent_id='a',agent_revision=1,backend_id='codex.openai' WHERE session_id='s'",
+        ] {
+            store.execute_for_test(statement).await.unwrap();
+        }
+        assert!(store.execute_for_test(REVISION).await.is_err());
+        store.migrate().await.unwrap();
+        check_readers(store).await;
+    }
+
+    async fn check_readers(store: &Store) {
+        assert_eq!(
+            store
+                .account_metadata("o", ACCOUNT)
+                .await
+                .unwrap()
+                .unwrap()
+                .identity_version,
+            1
+        );
+        assert!(store.agent("other", "a").await.unwrap().is_none());
+        assert_eq!(
+            store
+                .agent_route("o", "route")
+                .await
+                .unwrap()
+                .unwrap()
+                .agent_ids,
+            ["a"]
+        );
+        assert!(store.automation_binding("other", "rev").await.is_err());
+        assert_eq!(
+            store.automation_binding("o", "rev").await.unwrap(),
+            store.binding_snapshot("o", "snap").await.unwrap()
+        );
+        assert_eq!(
+            store
+                .session_agent_scope("s", 1)
+                .await
+                .unwrap()
+                .unwrap()
+                .agent_revision,
+            Some(1)
+        );
+        assert!(store.session_agent_scope("s", 2).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn reader_floor_preserves_binding_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());
+        let store = Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        seed_readers(&store).await;
+        store
+            .execute_for_test("UPDATE agents SET current_revision=2")
+            .await
+            .unwrap();
+        assert!(store.agent("o", "a").await.is_err());
+        assert!(
+            store
+                .automation_binding("o", "rev")
+                .await
+                .unwrap()
+                .is_some()
+        );
+        store
+            .execute_for_test("UPDATE agent_revisions SET schema_version=2")
+            .await
+            .unwrap();
+        assert!(store.automation_binding("o", "rev").await.is_err());
+        store
+            .execute_for_test("UPDATE agent_revisions SET schema_version=1,payload='{}'")
+            .await
+            .unwrap();
+        assert!(store.agent_revision("o", "a", 1).await.is_err());
+        store
+            .execute_for_test("UPDATE routes SET agent_ids='[\"missing\"]'")
+            .await
+            .unwrap();
+        assert!(store.agent_route("o", "route").await.is_err());
+        store
+            .execute_for_test("UPDATE account_metadata SET account_id='missing'")
+            .await
+            .unwrap();
+        assert!(store.account_metadata("o", "missing").await.is_err());
+        store
+            .execute_for_test("UPDATE session_agents SET agent_revision=NULL")
+            .await
+            .unwrap();
+        assert!(store.session_agent_scope("s", 1).await.is_err());
+        store.close_for_test().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "run nix develop -c just test-postgres"]
+    async fn postgres_reader_floor_copy() {
+        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = dir.path().join("artifacts");
+        let source = Store::connect(&url, artifacts.clone()).await.unwrap();
+        seed_readers(&source).await;
+        let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
+        let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
+            .await
+            .unwrap();
+        assert_eq!(report.integrity_check, "ok");
+        let target = Store::connect(&target_url, artifacts).await.unwrap();
+        target.migrate().await.unwrap();
+        check_readers(&target).await;
+        let TestPool::Postgres(pg) = source.test_pool() else {
+            panic!()
+        };
+        let TestPool::Sqlite(db) = target.test_pool() else {
+            panic!()
+        };
+        for table in [
+            "account_metadata",
+            "agents",
+            "agent_revisions",
+            "routes",
+            "binding_snapshots",
+            "automation_revision_bindings",
+        ] {
+            let mut row: serde_json::Value =
+                sql::query_scalar(&format!("SELECT row_to_json(t) FROM {table} t"))
+                    .fetch_one(pg)
+                    .await
+                    .unwrap();
+            if table == "agents" {
+                assert_eq!(row["archived"], false);
+                row["archived"] = 0.into();
+            }
+            let columns = sqlite_columns(&mut db.acquire().await.unwrap(), table)
+                .await
+                .unwrap();
+            let pairs = columns
+                .iter()
+                .map(|c| format!("'{c}',{c}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let copied: serde_json::Value =
+                sql::query_scalar(&format!("SELECT json_object({pairs}) FROM {table}"))
+                    .fetch_one(db)
+                    .await
+                    .unwrap();
+            assert_eq!(row, copied);
+        }
+        target.close_for_test().await;
+        source.close_for_test().await;
+    }
 
     async fn copy_schema_contract(store: &super::super::Store, evals_file: Option<&Path>) {
         let all: BTreeSet<_> = TABLES.iter().chain(EVAL_LEDGER_TABLES).copied().collect();
