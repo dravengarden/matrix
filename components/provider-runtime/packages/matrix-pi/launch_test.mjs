@@ -58,7 +58,7 @@ async function loadAdapter() {
         ...result,
         source:
           source.slice(0, at) +
-          "export { settingsFromEnv, PiSession, createAgent, SplitSession, McpRelay, SideChannelServer };",
+          "export { settingsFromEnv, PiSession, createAgent, SplitSession, McpRelay, SideChannelServer, TargetProcess };",
       };
     },
   });
@@ -82,6 +82,30 @@ if (process.argv[2] === "custody-worker") {
   SideChannelServer.listen = async () => ({ subscribe() {}, close() {} });
   await PiSession.start({ ...settings, executionDescriptor: {} }, process.cwd());
 } else {
+  test("split processes request owner access only for writable profiles", async () => {
+    const { TargetProcess } = await loadAdapter();
+    for (const readOnly of [false, true]) {
+      const target = new TargetProcess({
+        readOnly,
+        call(method, params) {
+          assert.equal(method, "process/start");
+          assert.equal(params.cwd, "file:///work/tree%20one");
+          if (readOnly) {
+            assert.equal(Object.hasOwn(params, "sandbox"), false);
+          } else {
+            assert.deepEqual(params.sandbox, {
+              permissions: { type: "disabled" },
+              cwd: params.cwd,
+              windowsSandboxLevel: "disabled",
+            });
+          }
+          return { processId: params.processId, sandboxType: "linuxSeccomp" };
+        },
+      });
+      await target.start(["pwd"], "/work/tree one");
+    }
+  });
+
   test("Anthropic manifest starts matrix-pi and switches all presets", async () => {
     const { settingsFromEnv, PiSession, createAgent } = await loadAdapter();
     const settings = settingsFromEnv(
@@ -126,7 +150,7 @@ if (process.argv[2] === "custody-worker") {
       await session.configure("model", settings.model);
       return session;
     });
-    assert.equal(app.initialize().agentInfo.version, "0.6.1");
+    assert.equal(app.initialize().agentInfo.version, "0.6.2");
     const { sessionId } = await app["session/new"]({ params: { cwd: "/", mcpServers: [] } });
     for (const preset of manifest.configuration_presets) {
       for (const [id, value] of Object.entries(preset.values)) {

@@ -1424,7 +1424,7 @@ function breakpointCount(value) {
 }
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.6.1";
+var EXTENSION_VERSION = "0.6.2";
 var TARGET_PROMPT_VERSION = 1;
 var SUMMARY_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
 

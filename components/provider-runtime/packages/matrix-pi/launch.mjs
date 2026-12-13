@@ -24212,7 +24212,9 @@ var ExecutionConnection = class {
   #lost = false;
   #pending = /* @__PURE__ */ new Map();
   #lossListeners = /* @__PURE__ */ new Set();
-  constructor(descriptor) {
+  readOnly;
+  constructor(descriptor, readOnly) {
+    this.readOnly = readOnly || descriptor.managed;
     this.#descriptor = descriptor;
   }
   get info() {
@@ -24433,13 +24435,15 @@ var TargetProcess = class {
   }
   async start(argv, cwd, options = {}) {
     const mcp = options.mcp === true;
+    const cwdUrl = pathToFileURL(cwd).href;
+    const sandbox = this.#connection.readOnly ? void 0 : { permissions: { type: "disabled" }, cwd: cwdUrl, windowsSandboxLevel: "disabled" };
     try {
       const result = await this.#connection.call(
         "process/start",
         {
           processId: this.id,
           argv,
-          cwd: pathToFileURL(cwd).href,
+          cwd: cwdUrl,
           env: {},
           tty: false,
           pipeStdin: mcp,
@@ -24451,14 +24455,14 @@ var TargetProcess = class {
             set: {},
             includeOnly: []
           },
-          ...options.sandbox === void 0 ? {} : { sandbox: options.sandbox }
+          ...sandbox === void 0 ? {} : { sandbox }
         },
         options.signal,
         options.timeoutMs
       );
       this.#started = true;
       if (result?.processId !== this.id) throw new ExecutionError("unknown");
-      if (options.sandbox !== void 0 && result.sandboxType !== "linuxSeccomp") {
+      if (this.#connection.readOnly && !mcp && result.sandboxType !== "linuxSeccomp") {
         await this.stop();
         throw new Error("matrix-pi: target did not confirm Linux sandbox confinement");
       }
@@ -24541,10 +24545,10 @@ var TargetProcess = class {
     }
     if (!this.#closed) throw new ExecutionError("unknown");
   }
-  async run(argv, cwd, sandbox, timeoutMs, signal, tail = false) {
+  async run(argv, cwd, timeoutMs, signal, tail = false) {
     const timeout = AbortSignal.timeout(timeoutMs);
     const stop = signal === void 0 ? timeout : AbortSignal.any([signal, timeout]);
-    await this.start(argv, cwd, { sandbox, signal: stop });
+    await this.start(argv, cwd, { signal: stop });
     const cancel = () => {
       void this.stop().catch(() => void 0);
     };
@@ -25724,7 +25728,6 @@ git --no-optional-locks -c core.fsmonitor=false -c core.quotePath=true status --
 `
     ],
     cwd,
-    targetSandbox(cwd),
     1e4
   );
   if (result.exitCode !== 0 || result.outputLimited) {
@@ -25888,7 +25891,7 @@ var SplitSession = class _SplitSession {
       if (descriptor.managed && !readOnly) {
         throw new Error("matrix-pi: managed target requires the read-only profile");
       }
-      connection2 = new ExecutionConnection(descriptor);
+      connection2 = new ExecutionConnection(descriptor, readOnly);
       await connection2.connect();
       const snapshot2 = await loadTargetContext(
         new TargetFiles(connection2),
@@ -25946,13 +25949,11 @@ var SplitSession = class _SplitSession {
     if (operation.method === "process/bash") {
       if (files.readOnly) throw new Error("matrix-pi: shell forbidden in read-only profile");
       const root = await files.canonical(cwd, false, signal);
-      const sandbox = await files.sandbox(root, signal);
       const timeout = Math.min(120, Math.max(1e-3, operation.timeout || 120));
       const shell = this.connection.info.shell;
       const result = await new TargetProcess(this.connection).run(
         shellArgv(basename4(shell) === "bash" ? shell : "bash", operation.command),
         cwd,
-        sandbox,
         timeout * 1e3,
         signal,
         true
@@ -25990,7 +25991,6 @@ var SplitSession = class _SplitSession {
         return new TargetProcess(this.connection).run(
           [...operation.argv, directory ? "." : path],
           searchCwd,
-          await files.sandbox(void 0, signal),
           3e4,
           signal
         );
@@ -26676,7 +26676,7 @@ function stopReason(aborted2, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.6.1";
+var ADAPTER_VERSION = "0.6.2";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
