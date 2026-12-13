@@ -520,6 +520,23 @@ fn validate_target(target: &NextAgent, owner_authorized: bool) -> Result<(), Str
     Ok(())
 }
 
+enum SetError {
+    Conflict(String),
+    Denied(agents::Refusal),
+}
+
+impl From<String> for SetError {
+    fn from(message: String) -> Self {
+        Self::Conflict(message)
+    }
+}
+
+impl From<&str> for SetError {
+    fn from(message: &str) -> Self {
+        Self::Conflict(message.to_owned())
+    }
+}
+
 pub async fn set(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
@@ -578,7 +595,7 @@ pub async fn set(
                 agents::CallerKind::of(&auth),
             )
             .await
-            .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message()))?;
+            .map_err(SetError::Denied)?;
         } else if edit.sources.contains(&id) {
             return Err("Linking this session to itself requires a fresh agent".into());
         }
@@ -647,12 +664,15 @@ pub async fn set(
         };
         state.hub.set_setting(paid_consent_key(&id), consent_value);
         save(&state, &id, &saved).await?;
-        view(&state, &auth.principal, &id)
+        Ok::<serde_json::Value, SetError>(view(&state, &auth.principal, &id)?)
     })
     .await;
     match task {
         Ok(Ok(value)) => Json(value).into_response(),
-        Ok(Err(error)) => failure(error),
+        Ok(Err(SetError::Denied(refusal))) => {
+            (StatusCode::FORBIDDEN, Json(refusal.body())).into_response()
+        }
+        Ok(Err(SetError::Conflict(error))) => failure(error),
         Err(_) => failure("Context save outcome is unknown; refresh before retrying".into()),
     }
 }

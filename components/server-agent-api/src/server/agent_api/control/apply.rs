@@ -34,9 +34,11 @@ pub(in crate::server::agent_api) async fn apply(
     }
     let mut input = parse_write(&args)?;
     let auth = identity(state, parent, true).await?;
-    if matches!(input.name.as_str(), "sessions.delegate" | "sessions.create")
-        && let Some(receipt) =
-            replay_default_delegation(state, parent, &auth, &args, operation).await?
+    if matches!(
+        input.name.as_str(),
+        "sessions.delegate" | "sessions.create" | "sessions.duplicate" | "sessions.fork"
+    ) && let Some(receipt) =
+        replay_default_delegation(state, parent, &auth, &args, operation).await?
     {
         return Ok(receipt);
     }

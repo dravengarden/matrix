@@ -533,7 +533,14 @@ async fn refuse_denied_account(
     let caller = web::agents::CallerKind::AgentInitiated;
     web::agents::agent_initiated_allowed(&state.accounts, owner, provider, &named, caller)
         .await
-        .map_err(|refusal| refuse(refusal.code))
+        .map_err(|refusal| {
+            json!({
+                "status": "rejected",
+                "error": refusal.code,
+                "account": refusal.account_label,
+                "message": refusal.message(),
+            })
+        })
 }
 
 async fn resolve_runtime_match(
@@ -961,7 +968,15 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(refused, refuse("agent_initiated_use_denied"));
+        assert_eq!(refused["status"], "rejected");
+        assert_eq!(refused["error"], "agent_initiated_use_denied");
+        assert_eq!(refused["account"], "OpenAI API");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("OpenAI API")),
+            "{refused}"
+        );
     }
 
     #[tokio::test]
@@ -1025,7 +1040,15 @@ mod tests {
         let refused = resolve_runtime_match(state, &auth, &parent, &create, Some(&account), None)
             .await
             .unwrap_err();
-        assert_eq!(refused, refuse("agent_initiated_use_denied"));
+        assert_eq!(refused["status"], "rejected");
+        assert_eq!(refused["error"], "agent_initiated_use_denied");
+        assert_eq!(refused["account"], "OpenAI API");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("OpenAI API")),
+            "{refused}"
+        );
         // The owner's allow moves the refusal on to ordinary placement.
         store
             .mutate_provider_accounts(

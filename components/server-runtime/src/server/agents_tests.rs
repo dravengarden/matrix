@@ -984,11 +984,11 @@ async fn an_agent_cannot_stage_a_legacy_next_agent_on_an_owner_started_only_acco
         }
     };
     let refused = stage(crate::prompt_origin::RequestCaller::agent("ctx")).await;
-    assert!(
-        refused.to_string().contains("agent_initiated_use_denied")
-            && refused.to_string().contains("OpenAI API"),
+    assert_eq!(
+        refused["error"]["code"], "agent_initiated_use_denied",
         "{refused}"
     );
+    assert_eq!(refused["error"]["account"], "OpenAI API", "{refused}");
     // A person's own switch is never refused for the policy.
     let person = stage(crate::prompt_origin::RequestCaller::Person).await;
     assert!(
