@@ -297,6 +297,14 @@ impl Registry {
         Ok(())
     }
 
+    fn require_account(
+        &self,
+        id: &ProviderAccountId,
+    ) -> std::result::Result<ProviderAccountId, &'static str> {
+        let found = self.accounts.iter().any(|account| &account.id == id);
+        found.then(|| id.clone()).ok_or("account_not_found")
+    }
+
     fn apply(&mut self, change: &Change) -> std::result::Result<ProviderAccountId, &'static str> {
         let id = match change {
             Change::BeginRevocation { id } => {
@@ -389,12 +397,7 @@ impl Registry {
                 self.set_default(provider_id, id)?;
                 id.clone()
             }
-            Change::SetAgentInitiatedUse { id, .. } => {
-                if !self.accounts.iter().any(|account| &account.id == id) {
-                    return Err("account_not_found");
-                }
-                id.clone()
-            }
+            Change::SetAgentInitiatedUse { id, .. } => self.require_account(id)?,
             // Written by the store beside the registry value.
             Change::CreateBrowserShare { .. }
             | Change::RenameBrowserShare { .. }

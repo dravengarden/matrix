@@ -65,10 +65,11 @@ pub fn effective_agent_initiated_use(
             explicit: Some(value),
             ..
         }) => value,
-        Some(AccountUseFacts { kind, .. }) if kind == "api_key" => AgentInitiatedUse::Deny,
-        Some(_) => AgentInitiatedUse::Allow,
+        Some(AccountUseFacts {
+            kind: "api_key", ..
+        }) => AgentInitiatedUse::Deny,
         None if provider_manifest.is_some_and(secret_input_api_key) => AgentInitiatedUse::Deny,
-        None => AgentInitiatedUse::Allow,
+        Some(_) | None => AgentInitiatedUse::Allow,
     }
 }
 
@@ -87,11 +88,11 @@ mod tests {
         build_package(source.compile().unwrap()).unwrap().manifest
     }
 
-    fn facts(kind: &str) -> Option<AccountUseFacts<'_>> {
-        Some(AccountUseFacts {
+    fn facts(kind: &str) -> AccountUseFacts<'_> {
+        AccountUseFacts {
             kind,
             explicit: None,
-        })
+        }
     }
 
     #[test]
@@ -102,7 +103,7 @@ mod tests {
             "matrix-pi-deepseek",
         ] {
             assert_eq!(
-                effective_agent_initiated_use(facts("api_key"), Some(&manifest(plugin))),
+                effective_agent_initiated_use(Some(facts("api_key")), Some(&manifest(plugin))),
                 AgentInitiatedUse::Deny,
                 "{plugin}"
             );
@@ -113,7 +114,7 @@ mod tests {
     fn subscriptions_default_to_allow() {
         for plugin in ["antigravity", "claude-code", "codex"] {
             assert_eq!(
-                effective_agent_initiated_use(facts("subscription"), Some(&manifest(plugin))),
+                effective_agent_initiated_use(Some(facts("subscription")), Some(&manifest(plugin))),
                 AgentInitiatedUse::Allow,
                 "{plugin}"
             );
