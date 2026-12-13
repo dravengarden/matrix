@@ -107,6 +107,11 @@ async fn cancel(db: &mut SqliteConnection, id: &str) -> Result<u64> {
 }
 
 impl CiSchedulerStore {
+    /// Acquire the SQLite writer before reading capacity or checking a lease.
+    async fn writer(&self) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        sqlx::Transaction::begin(self.0.acquire().await?, Some("BEGIN IMMEDIATE".into())).await
+    }
+
     pub async fn enqueue_job(&self, j: &CiJob) -> Result<()> {
         ensure!(
             j.state == JobState::Queued
@@ -124,7 +129,7 @@ impl CiSchedulerStore {
                 .all(|s| !s.is_empty()),
             "invalid queued job"
         );
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.writer().await?;
         if let Some(parent) = &j.speculation_parent_job_id {
             let Json(p): Json<CiJob> = sqlx::query_scalar("SELECT body FROM ci_jobs WHERE id=?")
                 .bind(parent)
@@ -163,7 +168,7 @@ impl CiSchedulerStore {
         lease_ttl_ms: i64,
     ) -> Result<Option<Lease>> {
         let expires = deadline(now_ms, lease_ttl_ms)?;
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.writer().await?;
         let Some(cap) = capacity(&mut tx, worker_id, telemetry, now_ms).await? else {
             tx.commit().await?;
             return Ok(None);
@@ -225,7 +230,7 @@ impl CiSchedulerStore {
         renew: Option<i64>,
         failure: Option<ReasonCode>,
     ) -> Result<()> {
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.writer().await?;
         let (Json(mut job), attempt): (Json<CiJob>, u32) =
             sqlx::query_as("SELECT body,retries FROM ci_jobs WHERE id=?")
                 .bind(&lease.job.job_id)
@@ -260,7 +265,7 @@ impl CiSchedulerStore {
     }
 
     pub async fn expire_stale_leases(&self, now_ms: i64) -> Result<usize> {
-        let mut tx = self.0.begin_with("BEGIN IMMEDIATE").await?;
+        let mut tx = self.writer().await?;
         let expired: Vec<(String, u32)> = sqlx::query_as(
             "UPDATE ci_jobs SET retries=retries+1,
                 body=json_set(body,'$.worker_id',NULL,'$.lease_expires_at_ms',NULL,
