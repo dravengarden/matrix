@@ -199,9 +199,7 @@ pub const ACCOUNTS_SDK: &str = r#"// Account metadata and explicit native login.
 // Read: await matrix.accounts.transition_status(operation) -> stage planned|stop_confirmed|binding_committed|completed|unknown.
 // Owner-scoped historical evidence only; worker_state is not_observed.
 // Transition IDs and target_login_operation are scoped to this parent session.
-// Plan only: matrix_execute({action:"accounts.transition_plan",operation,arguments:{
-// session_id,account_id,machine_id,provider,from_version,from_digest,from_generation,target_login_operation}}).
-// Needs an existing named session and an admitted native login; no credentials as input.
+// Only a person can plan a transition. Agents may reconcile an existing plan.
 // Explicit migration: matrix_execute({action:"accounts.transition_reconcile",operation,arguments:{}}).
 // Stops the original worker and replaces its binding; never starts a worker. Same operation on every retry.
 // Query transition_status after uncertainty. unconfirmed/not_admitted do not undo already committed stages.
@@ -221,17 +219,10 @@ pub const ACCOUNTS_SDK: &str = r#"// Account metadata and explicit native login.
 // including UI/CLI/other-session logins; may reconcile its pending native completion.
 // Cancel any discovered owner login: accounts.login_cancel_request {account_id,request_id}.
 // It cancels the ORIGINAL request, never dispatches a new login. Reconcile through login_status.
-// Explicit login: matrix_execute({action:"accounts.login_start",operation,arguments:{
-// account_id,machine_id,provider_version,generation_digest,method}}).
-// Discover the exact installed release/method first. Native login needs current user intent.
-// Returns request_id/provider_id and status active|completed|inactive|cancelling|unknown|not_started.
-// continue_url opens the existing login in Matrix for the owner to enter the authorization code.
-// No credentials; starts no login. Keep the original MCP operation for receipts/cancel.
+// Only a person can start a login or promote native credentials. Agents may observe and cancel existing operations.
 // Receipt: matrix_receipt({domain:"logins",operation}); same parent session only.
 // A durable dispatch reservation never permits redispatch on replay, even after restart.
 // unknown does not prove failure. Never switch operation/account to bypass uncertainty.
-// Owner-only: accounts.promote_native_login {account_id,machine_id} commits a bound
-// Antigravity native login to its account vault without signing in again.
 // Keep operation fixed; matrix_receipt({domain:"promotions",operation}) observes it.
 // Cancel: matrix_execute({action:"accounts.login_cancel",operation,arguments:{}}).
 // Use the ORIGINAL login operation in the SAME parent session. Replays cannot start a login.
@@ -239,7 +230,7 @@ pub const ACCOUNTS_SDK: &str = r#"// Account metadata and explicit native login.
 // Receipts preserve cancel_requested across restart even if live status is unknown.
 // Login challenges/code use the owner-checked HTTP/CLI flow; no secrets in receipts.
 // accounts.browser(account_id,machine_id?): Machine browser state (machine_id keeps the read on that Machine); lifecycle via control.apply accounts.browser_* naming that machine_id.
-// A retired legacy card's browser key (no account) with a retained placement can be read, stopped and reset, never opened.
+// A retired legacy card's browser key (no account) with a retained placement can be read and stopped. Only a person may reset it. It cannot be opened.
 // Shared browser: list().browser_shares is {share_id,label,deleting,members:{member,family,account_id}[]}[]
 // and browser_share_families is Matrix's static family table {version,providers} (never the
 // catalog; anything outside it: browser_share_family_unknown). A share holds at most ONE member per family
@@ -268,26 +259,20 @@ revision:number;plan:{id:string;name:string;observed_at_ms:number}|null;[key:str
 export interface AccountList {account_controls:AccountControls}
 // Any non-ok state or a missing admission parks the account's queues (prompts stay queued; the session's wait
 // shows why). Many sessions of one account run concurrently. A rate limit resumes on the next dispatch after until_ms.
-// Owner actions via control.apply accounts.control {account,body:{action,expected_revision?,confirm?}};
+// Agent actions block, unadmit and stop_units via control.apply accounts.control {account,body:{action,expected_revision?,confirm?}};
 // sessions.acknowledge_uncertain_effect {session_id,body:{sequence}} is a deprecated compatibility no-op (uncertain effects no longer park queues; uncertain_effects is always empty).
 // Write: matrix_execute({action:"accounts.update",operation,arguments:{expected_revision,change:AccountChange}}).
+// Agent attempts to create, enable, change defaults or edit shares return owner_only_preference.
 export type AccountChange =
- | {type:"create";provider_id:string;label:string}
  | {type:"rename";id:string;label:string}
- | {type:"set_enabled";id:string;enabled:boolean}
- | {type:"set_browser_enabled";id:string;enabled:boolean}
- | {type:"create_browser_share";label:string} // receipt share_id
- | {type:"rename_browser_share";share_id:string;label:string}
- | {type:"delete_browser_share";share_id:string}
- | {type:"set_browser_share";member:{account_id:string};share_id:string|null}
- | {type:"set_default";provider_id:string;id:string};
+ | {type:"set_enabled";id:string;enabled:false}
+ | {type:"set_browser_enabled";id:string;enabled:false};
 // IDs are controller-issued UUIDs. The legacy "default" account of every Provider in
 // list().retired_default_providers is retired: no sign-in, session or default; its old sessions
 // stay readable and continue in a new agent on a named account.
-// Replace the whole label map; it never creates an identity or changes credentials/admission.
 // Machine and account are independent. Defaults apply to future sessions only.
 // Disable does not log out or stop existing sessions. Change its default first.
-// Explicit permanent Matrix revocation: accounts.revoke {account_id,expected_revision}.
+// Only a person can start permanent Matrix revocation.
 // Fences new access and stops/cleans this account on all Machines; never cancels the vendor subscription.
 // Reuse the original operation/input after uncertainty. Metadata update cannot start revocation.
 // Read accounts.revocation_status(account_id) for durable completion and exact missing evidence.

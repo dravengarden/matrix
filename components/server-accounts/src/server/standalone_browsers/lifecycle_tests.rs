@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, watch};
 
 const OWNER: &str = "owner";
 
-pub(super) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
+pub(crate) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
     let store = Store::connect("sqlite::memory:", root.join("artifacts"))
         .await
         .unwrap();
@@ -94,8 +94,8 @@ pub(super) fn capability(max_instances: u32) -> Capability {
 
 /// What the scripted Machine saw and how it answers revocations.
 #[derive(Default)]
-pub(super) struct Script {
-    pub(super) commands: parking_lot::Mutex<Vec<Command>>,
+pub(crate) struct Script {
+    pub(crate) commands: parking_lot::Mutex<Vec<Command>>,
     revoke_busy: AtomicBool,
 }
 
@@ -128,7 +128,7 @@ fn stopped(account_id: ProviderAccountId) -> InstanceRef {
 }
 
 /// Connect a Machine whose browser runtime answers every command.
-pub(super) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Script> {
+pub(crate) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) -> Arc<Script> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let connection = state.machine_control.install(
         id.into(),
@@ -152,7 +152,7 @@ pub(super) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) 
                 continue;
             };
             seen.commands.lock().push(browser.clone());
-            let reply = match browser {
+            let mut reply = match browser {
                 Command::Open {
                     account_id,
                     instance_id,
@@ -166,7 +166,17 @@ pub(super) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) 
                     BrowserState::Detached,
                     None,
                 ),
-                Command::Navigate { instance, .. } => event(instance, BrowserState::Detached, None),
+                Command::Attach {
+                    instance,
+                    attachment_id,
+                    ..
+                } => StateEvent {
+                    attachment_id: Some(attachment_id),
+                    ..event(instance, BrowserState::Attached, None)
+                },
+                Command::Navigate { instance, .. }
+                | Command::Snapshot { instance }
+                | Command::Resize { instance, .. } => event(instance, BrowserState::Detached, None),
                 Command::Hibernate { instance } => event(
                     instance,
                     BrowserState::Hibernated,
@@ -190,6 +200,9 @@ pub(super) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) 
                 }
                 _ => continue,
             };
+            if reply.reason == Some(Reason::Revoked) {
+                reply.profile_revision = Some(2);
+            }
             state.machine_control.record_remote(
                 &connection,
                 MachineEvent::Browser {

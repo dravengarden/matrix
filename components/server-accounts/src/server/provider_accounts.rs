@@ -381,6 +381,17 @@ fn retired_change(input: &Value) -> bool {
         || (change["type"] == "set_browser_share" && change["member"].get("card").is_some())
 }
 
+/// Only metadata renames and explicit disablement are delegated.
+pub fn requires_person(input: &Mutation) -> bool {
+    use crate::store::provider_accounts::Change;
+    !matches!(
+        input.change,
+        Change::Rename { .. }
+            | Change::SetEnabled { enabled: false, .. }
+            | Change::SetBrowserEnabled { enabled: false, .. }
+    )
+}
+
 pub async fn update(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
@@ -393,6 +404,11 @@ pub async fn update(
         }
         Err(_) => return retired_update(&state, &auth.principal, input).await,
     };
+    if requires_person(&input.mutation)
+        && let Some(refusal) = auth.account_write_refusal()
+    {
+        return refusal;
+    }
     if !sync_dataset::matches(&state.service_id, &auth.principal, &input.dataset) {
         return (
             StatusCode::CONFLICT,

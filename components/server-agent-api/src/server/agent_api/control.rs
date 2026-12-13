@@ -472,6 +472,18 @@ fn write_gate(
     input: &Value,
     is_delegation: bool,
 ) -> Result<(), ActionError> {
+    match name {
+        "accounts.browser_reset" => return Err("owner_only_preference".into()),
+        "accounts.control" => {
+            let request: web::provider_accounts::controls::http::ControlRequest =
+                serde_json::from_value(input["body"].clone()).map_err(ActionError::from)?;
+            if request.requires_person() {
+                return Err("owner_only_preference".into());
+            }
+        }
+        "configuration.service_set" => config_routes::check_service_patch(input)?,
+        _ => {}
+    }
     machine_scope(&state.hub, &state.colocated_machines, parent, name, input)?;
     experiments_control::check_ai_write_policy(state, parent, name, input)?;
     // Capability overrides also need the live Service selectors; the

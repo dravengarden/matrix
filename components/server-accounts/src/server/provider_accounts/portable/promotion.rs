@@ -91,6 +91,9 @@ pub async fn http_promote(
     Path(account_id): Path<ProviderAccountId>,
     Json(body): Json<HttpRequest>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     if auth.principal.role != crate::admin::AdminRole::Owner {
         return (
             StatusCode::FORBIDDEN,

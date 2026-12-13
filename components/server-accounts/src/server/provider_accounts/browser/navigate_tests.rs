@@ -5,7 +5,7 @@ use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
-mod network_tests;
+pub(crate) mod network_tests;
 
 const OWNER: &str = "owner";
 
@@ -2961,7 +2961,7 @@ async fn state_admission_follows_running_then_admitted_placement() {
     }
 }
 
-async fn bind_anthropic_share(
+pub(super) async fn bind_anthropic_share(
     store: &Store,
     claude: &ProviderAccountId,
     codex: &ProviderAccountId,

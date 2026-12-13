@@ -47,11 +47,9 @@ pub fn browser_key(owner: &str, card: &str) -> ProviderAccountId {
         .expect("canonical lowercase UUID")
 }
 
-/// Whether `id` has the shape of a card browser key (UUID version 8).
-/// Fresh registry identities are version 4 and never match; an adopted
-/// account's id does, so check the registry first.
-pub fn is_browser_key(id: &ProviderAccountId) -> bool {
-    uuid::Uuid::parse_str(id.as_str()).is_ok_and(|parsed| parsed.get_version_num() == 8)
+/// Adopted keys are registry accounts, so check the registry first.
+pub fn is_browser_key(owner: &str, id: &ProviderAccountId) -> bool {
+    CARDS.iter().any(|card| browser_key(owner, card) == *id)
 }
 
 /// Every Provider whose `default` account is a retired card, in table order.
@@ -74,7 +72,7 @@ mod tests {
             for card in CARDS {
                 let key = browser_key(owner, card);
                 assert_eq!(key, browser_key(owner, card));
-                assert!(is_browser_key(&key));
+                assert!(is_browser_key(owner, &key));
                 assert!(!key.is_default());
                 assert!(keys.insert(key.clone()), "{owner}/{card} collides");
                 assert_eq!(key.as_str().len(), 36);
@@ -87,9 +85,26 @@ mod tests {
         );
         for _ in 0..64 {
             let registry: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
-            assert!(!is_browser_key(&registry));
+            assert!(!is_browser_key("owner", &registry));
         }
-        assert!(!is_browser_key(&ProviderAccountId::default()));
+        assert!(!is_browser_key("owner", &ProviderAccountId::default()));
+    }
+
+    #[test]
+    fn only_exact_owner_card_keys_match() {
+        for card in ["anthropic", "openai", "deepseek", "xai"] {
+            let key = browser_key("owner", card);
+            assert!(is_browser_key("owner", &key));
+            assert!(!is_browser_key("other", &key));
+        }
+        for key in [
+            browser_key("owner", "future"),
+            ProviderAccountId::default(),
+            uuid::Uuid::new_v4().to_string().try_into().unwrap(),
+            "00000000-0000-8000-8000-000000000001".parse().unwrap(),
+        ] {
+            assert!(!is_browser_key("owner", &key));
+        }
     }
 
     #[test]

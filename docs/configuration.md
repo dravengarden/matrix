@@ -220,6 +220,15 @@ as a deprecated override for one release.
 The old key is still accepted so an existing configuration starts, but it is
 ignored: it admits nothing. Remove it and list the admitted accounts instead.
 
+## Agent write restrictions
+
+The Service rejects an entire agent patch if it includes
+`accounts.native_claude_*`, `accounts.antigravity_admitted`,
+`accounts.antigravity_orchestrator_grants`, `accounts.machine_browser`
+or `browsers.standalone`, including null resets. The scoped `unadmit` action
+remains available to remove an admission. See the
+[account write rules](agent-api.md#provider-account-metadata).
+
 ## Current settings
 
 | Scope | Key | Default | Reload |

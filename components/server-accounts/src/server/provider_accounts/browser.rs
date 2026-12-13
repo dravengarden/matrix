@@ -1403,13 +1403,13 @@ pub async fn http_reset(
     Path(account): Path<ProviderAccountId>,
     Json(body): Json<ResetBody>,
 ) -> Response {
+    if let Some(refusal) = auth.account_write_refusal() {
+        return refusal;
+    }
     if !dataset_ok(&state, &auth, body.dataset.as_deref()) {
         return respond(Err("dataset_changed"));
     }
     if body.retire_placement {
-        if let Err(code) = crate::server::standalone_browsers::human(&auth) {
-            return respond(Err(code));
-        }
         return respond(placement::retire(&state, &auth.principal.user_id, &account, &body).await);
     }
     respond(
@@ -1427,6 +1427,62 @@ pub async fn http_reset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retained_card_placement_matrix() {
+        use crate::store::{
+            provider_accounts::{browser_placements::Placement, legacy_cards},
+            standalone_browsers,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = navigate_tests::fixture_state(dir.path()).await;
+        let owner = "owner";
+        for (id, card) in [
+            (legacy_cards::browser_key(owner, "anthropic"), true),
+            (legacy_cards::browser_key("other", "anthropic"), false),
+            (standalone_browsers::browser_key(owner, "brw-abc123"), false),
+        ] {
+            assert_eq!(
+                owned_account(&state, owner, &id).await.err(),
+                Some("account_unavailable")
+            );
+            store
+                .upsert_browser_placement(
+                    owner,
+                    &Placement {
+                        account_id: id.clone(),
+                        machine_id: "alpha".into(),
+                        instance_id: "b-1".into(),
+                        profile_revision: 1,
+                        last_open_ms: 1,
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(owned_account(&state, owner, &id).await.is_ok(), card);
+            assert!(owned_account(&state, "other", &id).await.is_err());
+            for authority in [Authority::Stop, Authority::Reset] {
+                assert_eq!(authorize(&state, owner, &id, authority).await.is_ok(), card);
+            }
+            assert!(admit(&state, owner, &id).await.is_err());
+        }
+        // Reproduce a pre-retirement adoption in the isolated fixture.
+        let fresh = navigate_tests::add_account(&store, "c", "claude-code", "Claude").await;
+        let claude = legacy_cards::browser_key(owner, "anthropic");
+        store.execute_for_test(&format!(
+            "UPDATE provider_account_registries SET value=replace(value,'{}','{}') WHERE owner_user_id='owner'", fresh.as_str(),claude.as_str()
+        )).await.unwrap();
+        let adopted = admit(&state, owner, &claude).await.unwrap();
+        assert!(matches!(adopted.account, BrowserAccount::Named(_)));
+        let codex = navigate_tests::add_account(&store, "o", "codex", "Codex").await;
+        navigate_tests::bind_anthropic_share(&store, &claude, &codex).await;
+        let member = owned_account(&state, owner, &codex).await.unwrap();
+        assert!(member.shared().is_some());
+        assert_eq!(
+            owned_account(&state, owner, &member.key).await.err(),
+            Some("browser_member_required")
+        );
+    }
 
     #[tokio::test]
     async fn pinned_account_browser_placement_matrix() {

@@ -17,7 +17,10 @@ fn per_unit(supported: bool) -> Capability {
     }
 }
 
-async fn enroll(state: &AppState, store: &Store) -> Vec<crate::machine_protocol::PluginInventory> {
+pub(crate) async fn enroll(
+    state: &AppState,
+    store: &Store,
+) -> Vec<crate::machine_protocol::PluginInventory> {
     let source: cowboy_provider_sdk::StandardProviderSource =
         serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -25,6 +28,7 @@ async fn enroll(state: &AppState, store: &Store) -> Vec<crate::machine_protocol:
         )))
         .unwrap();
     let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let fingerprint = package.contract_fingerprint.clone();
     let (version, digest) = state.provider_catalog.install_fixture_package(package);
     let source: cowboy_provider_sdk::StandardProviderSource =
         serde_json::from_str(include_str!(concat!(
@@ -50,7 +54,7 @@ async fn enroll(state: &AppState, store: &Store) -> Vec<crate::machine_protocol:
         .await
         .unwrap();
     let inventory = json!({"plugins":[
-        {"plugin_id":"claude-code","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,"contract_fingerprint":"f","state":"active"},
+        {"plugin_id":"claude-code","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,"contract_fingerprint":fingerprint,"state":"active"},
         {"plugin_id":"grok","plugin_version":restricted_version,"plugin_kind":"agent_provider","generation_digest":restricted_digest,"contract_fingerprint":"f","state":"active"},
         {"plugin_id":"antigravity","plugin_version":"1.0.0","plugin_kind":"agent_provider","generation_digest":"unknown","contract_fingerprint":"f","state":"active"}
     ]});
@@ -69,7 +73,7 @@ async fn enroll(state: &AppState, store: &Store) -> Vec<crate::machine_protocol:
     serde_json::from_value(inventory["plugins"].clone()).unwrap()
 }
 
-fn report_plugins(
+pub(crate) fn report_plugins(
     state: &AppState,
     connection: &crate::machine_control::ConnectionToken,
     plugins: Vec<crate::machine_protocol::PluginInventory>,
@@ -83,7 +87,7 @@ fn report_plugins(
     );
 }
 
-async fn change(store: &Store, op: &str, change: Change) -> Option<String> {
+pub(crate) async fn change(store: &Store, op: &str, change: Change) -> Option<String> {
     let expected_revision = store.provider_accounts(OWNER).await.unwrap().revision;
     let result = store
         .mutate_browser_shares(

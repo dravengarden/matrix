@@ -508,8 +508,6 @@ mod promotion_tests {
         role: AdminRole,
         machine: &str,
     ) -> (StatusCode, Value) {
-        use axum::Json;
-        use axum::extract::{Path, State};
         let auth = AuthenticatedProductRequest {
             principal: ProductPrincipal {
                 user_id: OWNER.into(),
@@ -521,21 +519,18 @@ mod promotion_tests {
             device_identity: None,
             permissions: None,
         };
-        let reply = provider_accounts::portable::promotion::http_promote(
-            State(Arc::clone(&state.accounts)),
-            Extension(auth),
-            Path(account.clone()),
-            Json(
-                serde_json::from_value(json!({"operation":operation,"machine_id":machine}))
-                    .unwrap(),
-            ),
-        )
-        .await;
-        let status = reply.status();
-        let bytes = axum::body::to_bytes(reply.into_body(), 16384)
+        let routes = cowboy_server_routes::provider_routes(state).with_state(state.clone());
+        crate::server::AccountTestClient::new(routes, auth)
             .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+            .send(
+                "POST",
+                &format!(
+                    "/api/provider-accounts/{}/promote-native-login",
+                    account.as_str()
+                ),
+                json!({"operation":operation,"machine_id":machine}),
+            )
+            .await
     }
 
     #[tokio::test]
@@ -600,15 +595,14 @@ mod promotion_tests {
                 json!({"domain":"promotions","operation":operation}),
             )
             .await;
+            assert_eq!(result["error"]["code"], "owner_only_preference", "{result}");
             if role == AdminRole::Owner {
                 assert_eq!(status, StatusCode::OK);
                 assert_eq!(body, expected);
-                assert_eq!(result["value"], expected, "{result}");
                 assert_eq!(receipt["value"], expected, "{receipt}");
             } else {
                 assert_eq!(status, StatusCode::FORBIDDEN);
                 assert_eq!(body["error"]["code"], "permission_denied");
-                assert_eq!(result["error"]["code"], "permission_denied", "{result}");
                 assert_eq!(receipt["error"]["code"], "permission_denied", "{receipt}");
             }
         }
@@ -620,5 +614,144 @@ mod promotion_tests {
             store.first_vault_sign_in(OWNER, &account).await.unwrap(),
             Some(2)
         );
+    }
+}
+
+#[tokio::test]
+async fn mounted_provider_auth_alias_caller_matrix() {
+    use crate::machine_protocol::{MachineCommand, MachineEvent};
+    use crate::server::{AccountTestClient, capability_exposure::test_support::Fixture};
+    for pins in [vec![], vec!["claude-code=ovh".into()]] {
+        let fixture = Fixture::with_pins(
+            Arc::new(cowboy_server_agent_api::server::agent_api::Bridge),
+            Hub::new(),
+            "provider-test",
+            None,
+            None,
+            &pins,
+        )
+        .await;
+        let state = &fixture.state;
+        let routes = cowboy_server_routes::provider_routes(state).with_state(state.clone());
+        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
+        let connection = state.machine_control.install(
+            "hawk".into(),
+            "epoch".into(),
+            false,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        let event = |id: &str| MachineEvent::CommandResult {
+            request_id: id.into(),
+            accepted: true,
+            detail: None,
+            busy: None,
+        };
+        for id in ["request", "foreign"] {
+            state.machine_control.record_remote(&connection, event(id));
+        }
+        for (auth, person) in crate::server::account_caller_cases() {
+            let client = AccountTestClient::new(routes.clone(), auth).await;
+            for alias in ["providers", "plugins"] {
+                for (method, suffix, body, protected) in [
+                    (
+                        "POST",
+                        "/start",
+                        json!({"machine_id":"hawk","provider_version":"1","generation_digest":"digest","method":"native"}),
+                        true,
+                    ),
+                    ("POST", "/request", json!({"code":"fixture"}), true),
+                    ("POST", "", json!({"method":"native","values":{}}), true),
+                    ("DELETE", "", Value::Null, true),
+                    ("GET", "/request", Value::Null, false),
+                    ("DELETE", "/request", Value::Null, false),
+                ] {
+                    let uri = format!("/api/{alias}/claude-code/auth{suffix}");
+                    // Even a valid, active owner request must never forward an agent's code.
+                    let active = suffix == "/request";
+                    if active {
+                        state.provider_auth_executors.lock().insert(
+                            "request".into(),
+                            crate::server::ProviderAuthExecutor {
+                                native_login: None,
+                                named_login: None,
+                                cancel_requested: false,
+                                owner_user_id: "owner".into(),
+                                account_id: Default::default(),
+                                machine_id: "hawk".into(),
+                                connection: connection.clone(),
+                                provider_id: "claude-code".into(),
+                                provider_version: "1".into(),
+                                generation_digest: "digest".into(),
+                                auth_contract_fingerprint: "fixture".into(),
+                                auth_method: "native".into(),
+                                expected_generation: 0,
+                                promotion_started: false,
+                                expires_at_ms: i64::MAX,
+                            },
+                        );
+                    }
+                    let (status, value) = client.send(method, &uri, body).await;
+                    if protected && !person {
+                        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+                        assert_eq!(value["error"]["code"], "owner_only_preference");
+                    } else if active {
+                        match method {
+                            "GET" => {
+                                assert_eq!(status, StatusCode::OK);
+                                assert_eq!(
+                                    value,
+                                    json!({"request_id":"request","events":[event("request")]})
+                                );
+                            }
+                            "POST" => {
+                                assert_eq!(status, StatusCode::ACCEPTED);
+                                assert!(
+                                    matches!(commands.try_recv().unwrap(), MachineCommand::SubmitLoginCode{request_id,code} if request_id=="request" && code=="fixture")
+                                );
+                            }
+                            "DELETE" => {
+                                assert_eq!(status, StatusCode::ACCEPTED);
+                                assert!(
+                                    matches!(commands.try_recv().unwrap(), MachineCommand::CancelLogin{request_id} if request_id=="request")
+                                );
+                            }
+                            _ => unreachable!(),
+                        }
+                    } else {
+                        // No live release or credentials. Require the exact domain
+                        // check that follows authorization without starting login.
+                        assert_eq!(status, StatusCode::BAD_REQUEST);
+                        let expected = match (method, suffix) {
+                            ("POST", "/start") => "Provider release is not in the Catalog",
+                            ("POST", "") => provider_accounts::retirement::LOGIN_RETIRED,
+                            ("DELETE", "") => {
+                                "Provider is not authenticated at Matrix Service scope"
+                            }
+                            _ => unreachable!(),
+                        };
+                        assert_eq!(value, expected);
+                    }
+                    if active && method != "DELETE" {
+                        let executor = state
+                            .provider_auth_executors
+                            .lock()
+                            .remove("request")
+                            .unwrap();
+                        assert!(executor.active(&state.machine_control, 1));
+                    }
+                    assert!(matches!(
+                        commands.try_recv(),
+                        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+                    ));
+                    assert!(state.provider_auth_executors.lock().is_empty());
+                    assert_eq!(
+                        state.supervisor.runtime_allowed("claude-code", "ovh"),
+                        !pins.is_empty()
+                    );
+                    assert!(!state.supervisor.runtime_allowed("claude-code", "hawk"));
+                }
+            }
+        }
     }
 }

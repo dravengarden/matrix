@@ -6,6 +6,30 @@ use serde_json::{Value, json};
 
 use super::{AppState, SessionMeta, arg_str, current_identity, only_keys, web};
 
+/// Reject the entire patch before reserving an operation or opening the writer.
+/// Host pins are never Service fields, even when supplied as reset attempts.
+pub(super) fn check_service_patch(input: &Value) -> Result<(), &'static str> {
+    if input["changes"].as_object().is_some_and(|changes| {
+        changes.keys().any(|key| {
+            key.starts_with("accounts.native_claude_")
+                || key.starts_with("runtime_restrictions.")
+                || matches!(
+                    key.as_str(),
+                    "accounts.antigravity_admitted"
+                        | "accounts.antigravity_orchestrator_grants"
+                        | "accounts.machine_browser"
+                        | "browsers.standalone"
+                        | "provider_runtime_machines"
+                        | "runtime_restrictions"
+                        | "auth.pinned_custody_allowed"
+                )
+        })
+    }) {
+        return Err("owner_only_preference");
+    }
+    Ok(())
+}
+
 pub(super) async fn dispatch_configuration(
     state: &Arc<AppState>,
     parent: &SessionMeta,
@@ -21,6 +45,7 @@ pub(super) async fn dispatch_configuration(
     if auth.principal.role != crate::admin::AdminRole::Owner {
         return Err("permission_denied".into());
     }
+    check_service_patch(input)?;
     only_keys(input, &["expected_revision", "changes"])?;
     let expected = arg_str(input, "expected_revision")?.to_owned();
     let path = state.service_config_path.clone();

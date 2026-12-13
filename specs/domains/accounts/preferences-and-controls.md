@@ -56,6 +56,28 @@ Source: `components/store/src/store/preferences.rs`.
   authenticated account, else 409 `dataset_changed`.
 - Commits announce scope and revision only to the affected user.
 
+- Account authority follows the verified `RequestCaller::is_person()` at both
+  boundaries. Agent API writes that create an Account, enable it or its
+  browser, select a default, mutate shares or links, admit, clear, unblock,
+  start login, promote credentials, plan a transition, revoke, log out or
+  reset a browser fail with `owner_only_preference`. Equivalent HTTP writes
+  including credential submission and both Provider and Plugin auth
+  aliases for start, submit, commit and logout return 403 with that code for every
+  non-person and for any automation device even with inconsistent caller
+  metadata. An owner principal, revision and confirmation flag confer no
+  exception. Person writes retain the existing authorization and concurrency
+  checks. Reads, ordinary account rename, disabling, blocking, unadmitting,
+  retrying stop fences and cancelling or reconciling existing operations
+  keep their current permissions, including auth event reads and request
+  cancellation through both aliases.
+
+- Verified-by: `test:components/server-accounts/src/server/provider_accounts.rs::http_account_edits_never_accept_authority_or_credentials`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/account_actions.rs::account_action_caller_matrix`
+- Verified-by: `test:components/server-agent-api/src/server/agent_api/control_tests.rs::account_control_caller_matrix`
+- Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::provider_auth_alias_caller_matrix`
+- Verified-by: `test:components/server-accounts/src/server/routes.rs::account_http_caller_matrix`
+- Verified-by: `test:components/server/src/session_task_stop_tests.rs::mounted_provider_auth_alias_caller_matrix`
+
 Source: `components/server-agent-api/src/server/agent_api/actions.rs`,
 `components/server-runtime/src/server/preferences.rs`.
 

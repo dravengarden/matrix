@@ -2027,3 +2027,342 @@ fn browsers_default_machine_is_person_only() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 }
+
+use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+
+async fn owner_fixture(pins: &[String]) -> (Fixture, SessionMeta) {
+    let fixture = Fixture::with_pins(
+        Arc::new(super::super::Bridge),
+        crate::core::Hub::new(),
+        "write-test",
+        None,
+        None,
+        pins,
+    )
+    .await;
+    let state = &fixture.state;
+    let parent = fixture.add("parent", "codex", false).await;
+    state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+    );
+    let worker=serde_json::from_value(json!({
+        "session_id":parent.id,"worker_epoch":"worker","generation":"build","state":"running",
+        "launch":{"session_id":parent.id,"provider":parent.provider,"provider_version":parent.provider_version,
+        "provider_generation_digest":parent.provider_generation_digest,"cwd":parent.cwd,"generation":"build"}
+    })).unwrap();
+    let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![worker]);
+    runtime.connect_for_test();
+    state
+        .runtime_router
+        .install(parent.machine_id.clone(), runtime);
+    state.machine_control.install(
+        parent.machine_id.clone(),
+        "connection".into(),
+        true,
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        tokio::sync::mpsc::unbounded_channel().0,
+    );
+    assert!(control_supported(state, &parent));
+    assert_eq!(
+        identity(state, &parent, true).await.unwrap().principal.role,
+        AdminRole::Owner
+    );
+    (fixture, parent)
+}
+
+async fn denied_before_reservation(
+    state: &Arc<AppState>,
+    parent: &SessionMeta,
+    name: &str,
+    input: &Value,
+) {
+    let args = json!({"name":name,"input":input});
+    let result = apply(state, parent, args, "protected", (0, false)).await;
+    assert_eq!(
+        result.map_err(|e| e.code),
+        Err("owner_only_preference"),
+        "{name} {input}"
+    );
+    assert!(
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .agent_operation_receipt(OWNER_ID, &parent.id, "protected")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn account_control_caller_matrix() {
+    let (fixture, parent) = owner_fixture(&[]).await;
+    let state = &fixture.state;
+    for action in [
+        "admit",
+        "clear",
+        "unblock",
+        "logout",
+        "block",
+        "unadmit",
+        "stop_units",
+    ] {
+        for revision in [0, 42] {
+            let input = json!({"account":"account","body":{"action":action,"confirm":true,"expected_revision":revision}});
+            if matches!(action, "block" | "unadmit" | "stop_units") {
+                assert!(write_gate(state, &parent, "accounts.control", &input, false).is_ok());
+            } else {
+                denied_before_reservation(state, &parent, "accounts.control", &input).await;
+            }
+        }
+    }
+    for retire in [true, false] {
+        let input = json!({"account":"account","body":{
+            "machine_id":"hawk","expected_profile_revision":1,"expected_browser":"own","retire_placement":retire
+        }});
+        denied_before_reservation(state, &parent, "accounts.browser_reset", &input).await;
+    }
+    for name in [
+        "accounts.browser_open",
+        "accounts.browser_navigate",
+        "accounts.browser_snapshot",
+        "accounts.browser_hibernate",
+        "usage.account_reset",
+        "usage.account_reset_schedule",
+        "usage.account_reset_cancel",
+        "usage.refresh",
+    ] {
+        assert!(
+            write_gate(state, &parent, name, &json!({}), false).is_ok(),
+            "{name}"
+        );
+    }
+    assert!(!catalog::find("accounts.cache_metrics").unwrap().write);
+}
+
+async fn refused_patch(state: &Arc<AppState>, parent: &SessionMeta, changes: Value) {
+    let auth = identity(state, parent, true).await.unwrap();
+    let config = || {
+        crate::config::editable(crate::config::Scope::Service, &state.service_config_path).unwrap()
+    };
+    let before = config();
+    let bytes = std::fs::read(&state.service_config_path).unwrap();
+    let gate = state
+        .service_config
+        .get(&crate::config::schema::BROWSERS_STANDALONE);
+    for revision in [before["revision"].clone(), json!("stale")] {
+        let input = json!({"expected_revision":revision,"changes":changes});
+        let name = "configuration.service_set";
+        denied_before_reservation(state, parent, name, &input).await;
+        assert_eq!(
+            config_routes::dispatch_configuration(state, parent, name, &input, &auth).await,
+            Err("owner_only_preference".into())
+        );
+        assert_eq!(config(), before);
+        assert_eq!(std::fs::read(&state.service_config_path).unwrap(), bytes);
+        assert_eq!(
+            state
+                .service_config
+                .get(&crate::config::schema::BROWSERS_STANDALONE),
+            gate
+        );
+    }
+}
+
+#[tokio::test]
+async fn service_person_key_matrix() {
+    let (fixture, parent) = owner_fixture(&[]).await;
+    let state = &fixture.state;
+    let path = &state.service_config_path;
+    let report = crate::config::install(
+        crate::config::Scope::Service,
+        path,
+        "schema = 1\n[browsers]\nstandalone = true\n",
+    )
+    .unwrap();
+    state.service_config.reload(&report).unwrap();
+    assert!(
+        state
+            .service_config
+            .get(&crate::config::schema::BROWSERS_STANDALONE)
+    );
+    let viewer = state.service_config.subscribe_live_changes();
+    for key in [
+        "accounts.antigravity_admitted",
+        "accounts.antigravity_orchestrator_grants",
+        "accounts.machine_browser",
+        "accounts.native_claude_future",
+        "browsers.standalone",
+    ] {
+        for value in [json!(true), json!(false), Value::Null, json!([])] {
+            refused_patch(
+                state,
+                &parent,
+                json!({(key):value,"accounts.revocation_retry_interval":"2m"}),
+            )
+            .await;
+        }
+    }
+    assert!(!viewer.has_changed().unwrap());
+    let name = "configuration.service_set";
+    let auth = identity(state, &parent, true).await.unwrap();
+    let config = config_routes::dispatch_configuration(
+        state,
+        &parent,
+        "configuration.service",
+        &json!({}),
+        &auth,
+    )
+    .await
+    .unwrap();
+    for key in [
+        "browsers.default_machine",
+        "diagnostics.signal_source_catalog",
+        "experiments.enabled",
+        "evals.mode",
+    ] {
+        let input = json!({"expected_revision":config["revision"],"changes":{(key):null}});
+        assert_eq!(
+            config_routes::dispatch_configuration(state, &parent, name, &input, &auth).await,
+            Err("operator_only_setting".into())
+        );
+    }
+    let input = json!({"expected_revision":config["revision"],"changes":{"accounts.revocation_retry_interval":"2m","accounts.antigravity_admission":true}});
+    let mut operator = auth.clone();
+    operator.principal.role = AdminRole::Operator;
+    assert_eq!(
+        config_routes::dispatch_configuration(state, &parent, name, &input, &operator).await,
+        Err("permission_denied".into())
+    );
+    assert!(write_gate(state, &parent, name, &input, false).is_ok());
+    config_routes::dispatch_configuration(state, &parent, name, &input, &auth)
+        .await
+        .unwrap();
+    assert!(std::fs::read_to_string(path).unwrap().contains("2m"));
+}
+
+#[tokio::test]
+async fn claude_placement_writes_refused_at_both_layers() {
+    // Review every new Service field for a possible host restriction alias.
+    for field in crate::config::Scope::Service.fields() {
+        let protected = match field.key {
+            "accounts.native_claude_sessions"
+            | "accounts.native_claude_login"
+            | "accounts.antigravity_admitted"
+            | "accounts.antigravity_orchestrator_grants"
+            | "accounts.machine_browser"
+            | "browsers.standalone" => true,
+            // Includes operator-only settings and preferences which cannot override the pin.
+            "accounts.antigravity_admission"
+            | "accounts.revocation_retry_interval"
+            | "automations.default_timeout"
+            | "automations.enabled"
+            | "automations.manual_run_min_interval"
+            | "automations.max_artifact_storage_bytes_per_owner"
+            | "automations.max_automations_per_owner"
+            | "automations.max_concurrent_per_account"
+            | "automations.max_concurrent_runs"
+            | "automations.max_consecutive_failures"
+            | "automations.max_pending_revisions_per_automation"
+            | "automations.max_retained_revisions_per_automation"
+            | "automations.max_revision_storage_bytes_per_owner"
+            | "automations.max_timeout"
+            | "automations.min_interval"
+            | "automations.run_ledger_retention"
+            | "browsers.default_machine"
+            | "capabilities.code_extras"
+            | "capabilities.code_reads"
+            | "capabilities.commands"
+            | "capabilities.post_edit_inject"
+            | "capabilities.post_edit_observe"
+            | "capabilities.subagents"
+            | "capabilities.swarm"
+            | "capabilities.workflows"
+            | "delegation.codex_min_remaining_percent"
+            | "delegation.sol_max_active_per_parent"
+            | "diagnostics.signal_digest_enabled"
+            | "diagnostics.signal_digest_triage_session"
+            | "diagnostics.signal_source_catalog"
+            | "doc_translation.daily_token_budget"
+            | "doc_translation.machine_order"
+            | "doc_translation.max_concurrency"
+            | "evals.hourly_retention_days"
+            | "evals.mode"
+            | "evals.raw_retention_days"
+            | "experiments.ai_control_policy"
+            | "experiments.enabled"
+            | "experiments.facts_retention_days"
+            | "experiments.hard_min_days"
+            | "experiments.hard_min_sessions_per_arm"
+            | "experiments.hard_srm_alpha"
+            | "experiments.max_active_experiments"
+            | "memory.home_machines"
+            | "notifications.delivery"
+            | "plugins.auto_update_idle_after"
+            | "plugins.auto_update_idle_limit"
+            | "plugins.auto_update_idle_sessions"
+            | "plugins.catalog_keep_releases"
+            | "plugins.disabled"
+            | "plugins.generation_retention_interval"
+            | "plugins.repin_dormant_after"
+            | "plugins.repin_dormant_sessions"
+            | "plugins.urgent_retention_cooldown"
+            | "projects.picker_hidden"
+            | "providers.antigravity.wrap_up_steering"
+            | "sessions.cache_breaking_options"
+            | "sessions.cache_preserving_options"
+            | "sessions.memory_reclaim"
+            | "sessions.memory_reclaim_below"
+            | "sessions.memory_reclaim_min_idle"
+            | "sessions.memory_reclaim_until"
+            | "sessions.reclaim_min_idle"
+            | "sessions.reclaim_on_capacity"
+            | "telemetry.frontend_performance_pilot"
+            | "telemetry.frontend_performance_scope"
+            | "usage.account_interval"
+            | "usage.failure_backoff_max"
+            | "usage.provider_window"
+            | "usage.requests_per_window" => false,
+            other => panic!("classify the placement effect of {other}"),
+        };
+        assert_eq!(
+            config_routes::check_service_patch(&json!({"changes":{(field.key):null}})).is_err(),
+            protected,
+            "{}",
+            field.key
+        );
+    }
+    for pins in [vec![], vec!["claude-code=ovh".into()]] {
+        let (fixture, parent) = owner_fixture(&pins).await;
+        let state = &fixture.state;
+        std::fs::write(&state.service_config_path, "schema = 1\n").unwrap();
+        let policy = || {
+            ["ovh", "hawk"].map(|machine| state.supervisor.runtime_allowed("claude-code", machine))
+        };
+        let before = policy();
+        assert_eq!(before, [!pins.is_empty(), false]);
+        for key in [
+            "accounts.native_claude_sessions",
+            "accounts.native_claude_login",
+            "accounts.machine_browser",
+            "runtime_restrictions",
+            "runtime_restrictions.claude-code",
+            "provider_runtime_machines",
+            "auth.pinned_custody_allowed",
+        ] {
+            for value in [json!(true), Value::Null, json!(["claude-code=hawk"])] {
+                refused_patch(state, &parent, json!({(key):value})).await;
+                refused_patch(
+                    state,
+                    &parent,
+                    json!({(key):value,"accounts.antigravity_admission":false}),
+                )
+                .await;
+                assert_eq!(policy(), before);
+                assert!(state.provider_auth_executors.lock().is_empty());
+            }
+        }
+    }
+}
