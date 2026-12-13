@@ -260,6 +260,7 @@ pub async fn commit(
         tracing::warn!(account = account_id.as_str(), %error, "rejected portable account credential");
         "credential_rejected"
     })?;
+    super::metadata::refresh(state, owner, account_id, &account.provider_id).await;
     let (statuses, replicas) = distribute_and_mark_scope(state, &scope, account_id, statuses).await;
     let count = |field: fn(&ProviderDistributionOutcome) -> usize| -> usize {
         replicas.values().map(field).sum()

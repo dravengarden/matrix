@@ -432,6 +432,7 @@ async fn commit_export(
     // Delivery is independently reconciled, so no control-writer lock is
     // held during network delivery.
     drop(controls);
+    super::super::metadata::refresh(state, owner, &input.account_id, PROVIDER).await;
     let _ = distribute_and_mark_scope(state, vault, &input.account_id, statuses).await;
     let committed = store
         .provider_login_receipt(owner, operation)

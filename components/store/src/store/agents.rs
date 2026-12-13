@@ -22,6 +22,18 @@ enum Write<'a> {
     Edit(i64, bool, Option<&'a [Restage]>),
 }
 
+impl Account {
+    pub fn metadata_lifecycle(&self) -> &'static str {
+        if self.revoking {
+            "revoking"
+        } else if self.identity_fingerprint.is_some() || self.portable_credentials {
+            "ready"
+        } else {
+            "unset"
+        }
+    }
+}
+
 impl Store {
     pub async fn revise_agent_with_automations(
         &self,
@@ -57,35 +69,59 @@ impl Store {
     pub async fn backfill_account_metadata(
         &self,
         owner: &str,
-        account: &Account,
-        registry_revision: i64,
+        id: &crate::provider_account::ProviderAccountId,
+        provider: &str,
         method: &cowboy_provider_sdk::backend::BackendMethod,
         vendor: &str,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         ensure!(
-            !account.id.is_default() && !vendor.is_empty() && !method.credential_schema.is_empty(),
+            !id.is_default() && !vendor.is_empty() && !method.credential_schema.is_empty(),
             "invalid account metadata"
         );
         let kind = serde_json::to_value(method.kind)?;
         let custody = serde_json::to_value(method.custody)?;
-        let lifecycle = if account.revoking {
-            "revoking"
-        } else if account.identity_fingerprint.is_some() || account.portable_credentials {
-            "ready"
-        } else {
-            "unset"
+        // The first portable commit can mark the account without bumping
+        // its registry revision. Derive lifecycle under the same owner
+        // lock as credential writers, even for delayed receipt replays.
+        let (begin, read) = match &self.backend {
+            StorageBackend::Postgres(_) => (
+                "BEGIN",
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE",
+            ),
+            StorageBackend::Sqlite(_) => (
+                "BEGIN IMMEDIATE",
+                "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+            ),
         };
-        Ok(both!(self, db, {
+        both!(self, db, {
+            let mut tx = sql::labeled_begin(&db.pool, begin, "agents::account_metadata").await?;
+            let value: String = sql::query_scalar(read)
+                .bind(owner)
+                .fetch_one(&mut *tx)
+                .await?;
+            let registry: super::provider_accounts::Registry = serde_json::from_str(&value)?;
+            let current = registry
+                .accounts
+                .iter()
+                .find(|a| &a.id == id && a.provider_id == provider)
+                .context("account_unavailable")?;
             sql::query("INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope,fingerprint)
-                SELECT owner_user_id,$2,$3,$4,$5,$6,$7,1,$8,$9 FROM provider_account_registries
-                WHERE owner_user_id=$1 AND revision=$10 ON CONFLICT(owner_user_id,account_id)
-                DO UPDATE SET custody='machine_native'
-                WHERE $11 AND excluded.kind='subscription' AND excluded.custody='machine_native'
-                  AND account_metadata.kind='subscription' AND account_metadata.custody='portable'")
-                .bind(owner).bind(account.id.as_str()).bind(vendor).bind(kind.as_str()).bind(&method.credential_schema)
-                .bind(custody.as_str()).bind(lifecycle).bind(&account.provider_id).bind(&account.identity_fingerprint)
-                .bind(registry_revision).bind(method.requires_host_placement_pin).execute(&db.pool).await?.rows_affected() == 1
-        }))
+                VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9)
+                ON CONFLICT(owner_user_id,account_id) DO UPDATE SET
+                  custody=CASE WHEN $10 AND excluded.kind='subscription' AND excluded.custody='machine_native'
+                    AND account_metadata.kind='subscription' AND account_metadata.custody='portable'
+                    THEN 'machine_native' ELSE account_metadata.custody END,
+                  credential_lifecycle=CASE WHEN account_metadata.identity_version=1
+                    AND account_metadata.credential_lifecycle IN ('unset','ready')
+                    THEN excluded.credential_lifecycle ELSE account_metadata.credential_lifecycle END,
+                  fingerprint=CASE WHEN account_metadata.identity_version=1
+                    THEN COALESCE(account_metadata.fingerprint,excluded.fingerprint) ELSE account_metadata.fingerprint END")
+                .bind(owner).bind(current.id.as_str()).bind(vendor).bind(kind.as_str()).bind(&method.credential_schema)
+                .bind(custody.as_str()).bind(current.metadata_lifecycle()).bind(&current.provider_id).bind(&current.identity_fingerprint)
+                .bind(method.requires_host_placement_pin).execute(&mut *tx).await?;
+            sql::commit(tx).await?;
+        });
+        Ok(())
     }
 
     pub async fn agents(&self, owner: &str) -> Result<Vec<(String, Agent)>> {

@@ -161,7 +161,7 @@ async fn commit_signed_in(
         .named_login
         .as_ref()
         .ok_or("named_login_required")?;
-    store
+    let statuses = store
         .commit_subscription_sign_in(
             &executor.owner_user_id,
             &executor.account_id,
@@ -215,7 +215,15 @@ async fn commit_signed_in(
                 | "credential_rejected" => code,
                 _ => "unavailable".into(),
             }
-        })
+        })?;
+    super::super::metadata::refresh(
+        state,
+        &executor.owner_user_id,
+        &executor.account_id,
+        &executor.provider_id,
+    )
+    .await;
+    Ok(statuses)
 }
 
 pub async fn accept(state: &Arc<AppState>, candidate: Candidate<'_>) -> Result<(), String> {

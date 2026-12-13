@@ -156,6 +156,13 @@ async fn finish_binding(
         .bind_native_login_identity(owner, &operation, completion, revision)
         .await
         .map_err(|_| "native_identity_not_bound")?;
+    super::super::metadata::refresh(
+        state,
+        owner,
+        &receipt.input.account_id,
+        &receipt.provider_id,
+    )
+    .await;
     state
         .hub
         .announce_preferences(owner, "provider_accounts", registry.revision);
