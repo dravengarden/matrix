@@ -87,6 +87,7 @@ function shellHtml(entry: string, boot: readonly string[]): string {
 interface Worker {
   readonly caches: FakeCaches;
   readonly fetched: string[];
+  readonly credentials: Map<string, RequestCredentials | undefined>;
   readonly intercepted: string[];
   network: (url: string) => Promise<Response>;
   navigate(url: string): { response: Promise<Response>; settled: () => Promise<unknown> };
@@ -103,6 +104,7 @@ function startWorker(): Worker {
   const worker: Worker = {
     caches,
     fetched,
+    credentials: new Map(),
     intercepted,
     network: () => Promise.reject(new TypeError("offline")),
     navigate(url) {
@@ -161,8 +163,9 @@ function startWorker(): Worker {
     clients: { claim: () => Promise.resolve(), matchAll: () => Promise.resolve([]) },
     registration: { showNotification: () => Promise.resolve() },
   };
-  const fetchFake = (request: string | { url: string }): Promise<Response> => {
+  const fetchFake = (request: string | { url: string }, init?: RequestInit): Promise<Response> => {
     const url = path(request);
+    worker.credentials.set(url, init?.credentials);
     fetched.push(url);
     return worker.network(url);
   };
@@ -581,4 +584,44 @@ test("a page-signed immutable history read still owns its intentional history ca
   assertEquals(await (await worker.get(page, headers)).text(), "complete page");
   assertEquals(worker.fetched, [page]);
   assertEquals(worker.intercepted, [page, page]);
+});
+
+test("ci-count: refresh shares six sliding slots and carries retained shell assets forward", async () => {
+  const worker = startWorker();
+  const vendor = "/assets/vendor.js";
+  const stale = "cowboy-v1-assets";
+  await (await worker.caches.open(stale)).put(vendor, script("old vendor"));
+  await worker.caches.open("cowboy-v2-shell");
+  const boot = Array.from({ length: 24 }, (_, i) => `/assets/chunk-${i}.js`);
+  const slow = Promise.withResolvers<Response>();
+  const advanced = Promise.withResolvers<void>();
+  let active = 0;
+  let peak = 0;
+  worker.network = async (url) => {
+    if (url === "/") return basic(shellHtml("/assets/main.js", [...boot, vendor]));
+    peak = Math.max(peak, ++active);
+    if (url === boot[6]) advanced.resolve();
+    const result = await (url === boot[0] ? slow.promise : Promise.resolve(script("ok")));
+    active--;
+    return result;
+  };
+  const request = { type: "cowboy.refresh-shell", progress: true };
+  const one = worker.message(request);
+  const two = worker.message(request);
+  await advanced.promise;
+  slow.resolve(script("late"));
+  for (const replies of await Promise.all([one, two])) {
+    assertEquals(replies.at(-1), { ok: true });
+    assertEquals(replies.at(-2), { type: "progress", done: 26, total: 26 });
+    assert(replies.length <= 4);
+  }
+  assertEquals(peak, 6);
+  assertEquals(worker.fetched.filter((url) => url === "/").length, 1);
+  assertEquals(worker.credentials.get("/"), "same-origin");
+  for (const url of boot) assertEquals(worker.credentials.get(url), "omit");
+  assert(!worker.fetched.includes(vendor));
+  assertEquals(await cachedText(worker.caches, ASSETS, vendor), "old vendor");
+  assert(!worker.caches.byName.has(stale));
+  await worker.get("/assets/optional.js");
+  assertEquals(worker.credentials.get("/assets/optional.js"), "omit");
 });

@@ -769,21 +769,21 @@ test("a failed foreground liveness probe and a stuck upgrade both back off", asy
   const before = FakeSocket.all.length;
   recoverSocket("foreground_stale");
   expect(live.sent.some((raw) => JSON.parse(raw).type === "connection_probe")).toBe(true);
-  await settle(4_000);
-  expect(live.readyState).toBe(FakeSocket.CLOSED);
-  expect(FakeSocket.all.length).toBe(before);
+  await settle(7_999);
+  expect([live.readyState, storeState.outage.failures]).toEqual([FakeSocket.OPEN, 0]);
+  await settle(1);
+  expect([live.readyState, storeState.outage.failures, FakeSocket.all.length]).toEqual([FakeSocket.CLOSED, 1, before]);
+  live.drop();
+  expect(storeState.outage.failures).toBe(1);
   const stuck = await fireScheduledRetry(before);
-  // FakeSocket.close does not invoke onclose: the guard itself must retire
-  // the failed attempt and schedule the next one.
+  // FakeSocket.close does not invoke onclose: the guard retires the attempt.
   await settle(8_000);
-  expect(stuck.readyState).toBe(FakeSocket.CLOSED);
-  expect(FakeSocket.all.length).toBe(before + 1);
+  expect([stuck.readyState, FakeSocket.all.length]).toEqual([FakeSocket.CLOSED, before + 1]);
   stuck.drop();
   await fireScheduledRetry(before + 1);
 }, 15_000);
 
-// Last: an auth-required close pauses the product socket until the sign-in
-// cookie changes, which this harness never signals.
+// Last: an auth-required close pauses until the sign-in cookie changes.
 test("an auth-required close pauses reconnecting until sign-in changes", async () => {
   const current = FakeSocket.all.at(-1)!;
   current.accept();

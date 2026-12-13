@@ -35,8 +35,10 @@ Source: `components/state-sync-idb/`, `components/state-sync/`.
 Explicit `createIdbPersistenceOwner` owns captured store/schema, connection
 generations and their leases; construction is resource-free, borrowed
 persistence cannot dispose. Distinct owners do not share ambient mutable
-registry (generic owner lifetime or configured transaction lifetime; the
-product chooses transaction lifetime). Reads/writes await terminal complete
+registry (generic owner lifetime, configured transaction lifetime, or
+configured idle-close lifetime; the product chooses idle lifetime, retiring
+connections after 20s idle and immediately on `versionchange`, `pagehide`,
+or explicit release). Reads/writes await terminal complete
 or abort, not request success. Request/clone error retains lease while
 aborting. Versionchange retires synchronously; late old events cannot evict
 replacement. One pre-transaction InvalidStateError can retry via fresh open;
