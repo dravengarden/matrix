@@ -26,7 +26,7 @@
 
   # Pinned Vasco SDD & workspace CLI (discover capabilities by feature name).
   inputs.vasco = {
-    url = "github:dravengarden/vasco/2db2cf5d616a76e24b27f72da40ac7127fe82956";
+    url = "github:dravengarden/vasco/60b7aad5d684be59136ae4ba6cda934ddaea1745";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
