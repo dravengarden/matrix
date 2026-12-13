@@ -1,7 +1,6 @@
 import {
   OPEN_CARD_BROWSER,
-  browserIdOf,
-  browserKey,
+  parseBrowserRoute,
   openBrowserWorkspace,
 } from "../standaloneBrowser/route";
 import { refreshBrowsersSoon } from "../standaloneBrowser/store";
@@ -117,12 +116,12 @@ export const SettingsController = memo(
     useEffect(() => {
       if (mobile) return;
       const openBrowser = (event: Event) => {
-        const id = (event as CustomEvent<{ id: string }>).detail?.id;
-        if (!id || !browserIdOf(browserKey(id))) return;
+        const route = (event as CustomEvent<{ route: string }>).detail?.route;
+        if (!route || !parseBrowserRoute(route)) return;
         event.preventDefault();
         setOpen(false);
         refreshBrowsersSoon();
-        openBrowserWorkspace(id);
+        openBrowserWorkspace(route);
       };
       globalThis.addEventListener(OPEN_CARD_BROWSER, openBrowser);
       return () => globalThis.removeEventListener(OPEN_CARD_BROWSER, openBrowser);

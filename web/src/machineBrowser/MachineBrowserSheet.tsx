@@ -5,7 +5,7 @@
  * Reload, Keyboard, menu) under it; Desktop is a large workbench with a slim
  * identity row, the menu and an explicit full-screen mode.
  * See docs/machine-browser.md, "Viewer (core web)". */
-import { destinationLabel, pinnedLabel } from "../standaloneBrowser/destination";
+import { panelDestination } from "../standaloneBrowser/destination";
 import { Box } from "@mui/material";
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { RetirePlacements } from "./RetirePlacements";
@@ -490,16 +490,7 @@ function usePanelFrame(props: MachineBrowserPanelProps) {
   const { model } = browser;
   const areaRef = useRef<HTMLDivElement | null>(null);
   const state = model.read?.state ?? null;
-  const machineId = model.read?.machine_id ?? model.read?.placements[0]?.machine_id ?? null;
-  const machineName = machineId
-    ? machines.find((machine) => machine.id === machineId)?.display_name || machineId
-    : "no Machine yet";
-  const machineLabel = model.read?.pinned
-    ? pinnedLabel(model.read.pinned_machine)
-    : destinationLabel(
-        machineName,
-        !!machineId && !!model.read?.guarded_machines?.includes(machineId),
-      );
+  const machineLabel = panelDestination(model.read,machines);
   const linkUpgradeRequired =
     link !== undefined &&
     linkRequiresControllerUpgrade(model.read, link.expectedBrowser ?? props.boundIdentity);

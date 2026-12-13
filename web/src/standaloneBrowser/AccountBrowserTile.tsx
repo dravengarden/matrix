@@ -4,7 +4,7 @@ import { MachineBrowserSheet } from "../machineBrowser/MachineBrowserSheet";
 import { type SubscriptionSnapshot, useSubscriptionAccounts } from "../subscriptionAccounts";
 import type { BrowserIndexRow } from "./api";
 import { indexDestination } from "./destination";
-import { leaveBrowserWorkspace, workspaceId } from "./route";
+import { cardMatches, leaveBrowserWorkspace, useSharedCard, workspaceId } from "./route";
 import { useStandaloneBrowsers } from "./store";
 
 export function BrowserMemberPicker({
@@ -35,6 +35,7 @@ export function BrowserMemberPicker({
 
 export function AccountBrowserTile({ id }: { id: string }) {
   const state = useStandaloneBrowsers();
+  const card = useSharedCard(id);
   const { data, error } = useSubscriptionAccounts();
   const row =
     state.status === "ready" ? state.index?.find((item) => workspaceId(item) === id) : undefined;
@@ -49,13 +50,37 @@ export function AccountBrowserTile({ id }: { id: string }) {
         <Button onClick={leaveBrowserWorkspace}>Close</Button>
       </Stack>
     );
-  return <IndexedMember key={id} row={row} data={data} />;
+  if (card && !cardMatches(row, card))
+    return (
+      <Stack role="status">
+        <Typography>
+          This account’s shared browser changed. Reopen it from the account card.
+        </Typography>
+        <Button onClick={leaveBrowserWorkspace}>Close</Button>
+      </Stack>
+    );
+  return (
+    <IndexedMember
+      key={card ? `${id}:${card.account}:${card.revision}` : id}
+      row={row}
+      data={data}
+      initialMember={card?.account}
+    />
+  );
 }
 
-function IndexedMember({ row, data }: { row: BrowserIndexRow; data: SubscriptionSnapshot }) {
+function IndexedMember({
+  row,
+  data,
+  initialMember,
+}: {
+  row: BrowserIndexRow;
+  data: SubscriptionSnapshot;
+  initialMember: string | undefined;
+}) {
   // A refresh may remove the member we picked. Never silently switch accounts.
-  const [choice, select] = useState(() =>
-    row.accounts.length === 1 ? row.accounts[0]?.id : undefined,
+  const [choice, select] = useState(
+    () => initialMember ?? (row.accounts.length === 1 ? row.accounts[0]?.id : undefined),
   );
   const account = row.accounts.find((member) => member.id === choice);
   if (!account) return <BrowserMemberPicker row={row} select={select} />;

@@ -3,7 +3,19 @@
 import { useCallback, useMemo } from "react";
 import { browserIdOf, browserKey, useBrowserRoute } from "./route";
 import { sidebarBrowsers } from "./sidebar";
-import { useStandaloneBrowsers } from "./store";
+import { type BrowserListState, useStandaloneBrowsers } from "./store";
+
+/** Only the read responsible for this origin can confirm deletion. */
+export function browserTabExists(
+  key: string,
+  browsers: BrowserListState,
+  titles: ReadonlyMap<string, string>,
+): boolean | undefined {
+  const id = browserIdOf(key);
+  if (!id) return undefined;
+  if (browsers.status !== "ready" || (!id.startsWith("brw-") && !browsers.indexReady)) return true;
+  return titles.has(key);
+}
 
 export function useStandaloneBrowserTabs(surface: "desktop" | "touch") {
   const route = useBrowserRoute();
@@ -19,11 +31,7 @@ export function useStandaloneBrowserTabs(surface: "desktop" | "touch") {
   );
   /** `undefined` for a key that names no browser. */
   const exists = useCallback(
-    (key: string): boolean | undefined => {
-      const id = browserIdOf(key);
-      if (!id) return undefined;
-      return browsers.status !== "ready" || titles.has(key);
-    },
+    (key: string) => browserTabExists(key, browsers, titles),
     [browsers, titles],
   );
   return { active: surface === "desktop" ? route : null, titles, exists };

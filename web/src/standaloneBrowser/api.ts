@@ -223,6 +223,7 @@ export interface BrowserIndexRow {
   machines: { machine_id: string; guarded: boolean }[];
   pinned: boolean;
   pinned_machine: string | null;
+  pinned_guarded?: boolean;
   accounts: { id: string; label: string; provider: string; browser_enabled: boolean }[];
   state: string | null;
   deleting: boolean;

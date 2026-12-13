@@ -551,16 +551,18 @@ pub async fn state_value(
     for placement in &mut placements {
         placement.account_id = account_id.clone();
     }
+    let pin = index::pinned_machine(state, pins);
     let guarded = capable
         .iter()
         .filter_map(|row| row["machine_id"].as_str())
         .chain(placements.iter().map(|p| p.machine_id.as_str()))
         .chain(target.as_deref())
+        .chain(pin)
         .filter(|id| destination::guarded(state, id))
         .collect::<std::collections::BTreeSet<_>>();
     let mut value = json!({"machine_id": Value::Null, "state": Value::Null, "placements": placements, "admission": gate,
         "choose_machine": choose, "capable_machines": capable,
-        "pinned": !pins.is_empty(), "pinned_machine": index::pinned_machine(state,pins),
+        "pinned": !pins.is_empty(), "pinned_machine": pin,
         "guarded_machines": guarded,
         "share": resolved.shared().map(|share| share.value(owner)), "browser_identity": resolved.identity(),
         "restricted_placements": restricted, "navigate_identity_fenced": true});

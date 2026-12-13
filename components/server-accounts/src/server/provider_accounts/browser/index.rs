@@ -52,7 +52,9 @@ async fn summary(
     );
     row["state"] = json!(observed.map(|o| o.event.state));
     row["pinned"] = json!(!pins.is_empty());
-    row["pinned_machine"] = json!(pinned_machine(state, pins));
+    let pin = pinned_machine(state, pins);
+    row["pinned_machine"] = json!(pin);
+    row["pinned_guarded"] = json!(pin.is_some_and(|id| destination::guarded(state, id)));
     Ok(row)
 }
 
@@ -60,11 +62,18 @@ pub(crate) async fn rows(state: &AppState, owner: &str) -> Result<Vec<Value>, &'
     let store = state.store.as_ref().ok_or("unavailable")?;
     let registry = store.provider_accounts(owner).await.map_err(unavailable)?;
     let shares = store.browser_shares(owner).await.map_err(unavailable)?;
+    // Completed accounts keep their registry fence. Retain the full registry
+    // for network policy on bindings left behind by a former member.
+    let completed = store
+        .completed_provider_account_revocations(owner)
+        .await
+        .map_err(unavailable)?;
     let mut rows = Vec::new();
     for account in &registry.accounts {
-        if shares
-            .membership(&Member::account(account.id.clone()))
-            .is_some()
+        if completed.contains(&account.id)
+            || shares
+                .membership(&Member::account(account.id.clone()))
+                .is_some()
         {
             continue;
         }
@@ -90,7 +99,7 @@ pub(crate) async fn rows(state: &AppState, owner: &str) -> Result<Vec<Value>, &'
                 registry
                     .accounts
                     .iter()
-                    .find(|a| a.id == id.account_id)
+                    .find(|a| a.id == id.account_id && !completed.contains(&a.id))
                     .map(member)
             })
             .collect();
@@ -104,4 +113,59 @@ pub(crate) async fn rows(state: &AppState, owner: &str) -> Result<Vec<Value>, &'
         rows.push(summary(state, owner, &share.browser_key, &pins, row).await?);
     }
     Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::navigate_tests::{add_account, restricted_state};
+    use super::*;
+    use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+
+    #[tokio::test]
+    async fn index_keeps_pending_revocations_and_drops_completed_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = restricted_state(dir.path(), &[]).await;
+        let id = add_account(&store, "add", "claude-code", "Finch").await;
+        let revision = store.provider_accounts("owner").await.unwrap().revision;
+        let result = store
+            .mutate_provider_accounts(
+                "owner",
+                "revoke",
+                &Mutation {
+                    expected_revision: revision,
+                    change: Change::BeginRevocation { id: id.clone() },
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(result, MutationResult::Applied(_)));
+        let pending = rows(&state, "owner").await.unwrap();
+        assert_eq!(pending[0]["id"], id.as_str());
+        assert_eq!(pending[0]["deleting"], true);
+        assert!(
+            store
+                .complete_provider_revocation("owner", "revoke")
+                .await
+                .unwrap()
+        );
+        assert!(store.provider_accounts("owner").await.unwrap().accounts[0].revoking);
+        assert!(rows(&state, "owner").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn guarded_pin_is_reported_even_before_first_placement() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, store) = restricted_state(
+            dir.path(),
+            &["antigravity=alpha".into(), "claude-code=beta".into()],
+        )
+        .await;
+        let id = add_account(&store, "add", "antigravity", "Finch").await;
+        let index = rows(&state, "owner").await.unwrap();
+        assert_eq!(index[0]["pinned_machine"], "alpha");
+        assert_eq!(index[0]["pinned_guarded"], true);
+        let read = state_value(&state, "owner", &id, None).await.unwrap();
+        assert_eq!(read["pinned_machine"], "alpha");
+        assert_eq!(read["guarded_machines"], json!(["alpha"]));
+    }
 }

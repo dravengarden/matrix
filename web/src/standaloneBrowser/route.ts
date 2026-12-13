@@ -2,6 +2,8 @@
 // `browser:<id>` tab key and the `#browser/<id>` route, like Evals and
 // sidebar Docs. Never a Session id, `draft:` or `pinned_doc:` key.
 import { useSyncExternalStore } from "react";
+import type { SharedBrowser } from "../machineBrowser/shareRules";
+import type { BrowserIndexRow } from "./api";
 
 export const BROWSER_KEY_PREFIX = "browser:";
 const HASH_PREFIX = "#browser/";
@@ -14,13 +16,51 @@ export function workspaceId(row: { origin: "account" | "shared" | "general"; id:
 
 export const OPEN_CARD_BROWSER = "cowboy:open-card-browser";
 
+export interface SharedCard {
+  account: string;
+  revision: number;
+}
+
+/** Keep one workspace key per share. Only a card navigation carries a
+ * particular member and revision, including through history traversal. */
+export function cardRoute(account: string, share?: Pick<SharedBrowser, "share_id" | "revision">) {
+  return share
+    ? `shared/${share.share_id}?member=${account}&revision=${share.revision}`
+    : `account/${account}`;
+}
+
 /** Desktop consumes the request. Mobile keeps the card's sheet. */
-export function openCardBrowser(account: string, share?: string): boolean {
-  const id = share
-    ? workspaceId({ origin: "shared", id: share })
-    : workspaceId({ origin: "account", id: account });
+export function openCardBrowser(account: string, share?: SharedBrowser): boolean {
   return !globalThis.dispatchEvent(
-    new CustomEvent(OPEN_CARD_BROWSER, { cancelable: true, detail: { id } }),
+    new CustomEvent(OPEN_CARD_BROWSER, {
+      cancelable: true,
+      detail: { route: cardRoute(account, share) },
+    }),
+  );
+}
+
+export function parseBrowserRoute(route: string): { id: string; card?: SharedCard } | null {
+  if (ID.test(route)) return { id: route };
+  const match = /^(shared\/[^?]+)\?member=([^&]+)&revision=([0-9]+)$/.exec(route);
+  if (!match) return null;
+  const [, id, account, version] = match;
+  const revision = Number(version);
+  if (
+    !id ||
+    !account ||
+    !ID.test(id) ||
+    !ID.test(`account/${account}`) ||
+    !Number.isSafeInteger(revision)
+  )
+    return null;
+  return { id, card: { account, revision } };
+}
+
+export function cardMatches(row: BrowserIndexRow, card: SharedCard): boolean {
+  return (
+    row.origin === "shared" &&
+    row.revision === card.revision &&
+    row.accounts.some((member) => member.id === card.account)
   );
 }
 
@@ -37,8 +77,7 @@ export function browserIdOf(key: string | null | undefined): string | null {
 
 export function browserHashId(hash: string): string | null {
   if (!hash.startsWith(HASH_PREFIX)) return null;
-  const id = hash.slice(HASH_PREFIX.length);
-  return ID.test(id) ? id : null;
+  return parseBrowserRoute(hash.slice(HASH_PREFIX.length))?.id ?? null;
 }
 
 export function isBrowserHash(hash: string): boolean {
@@ -56,8 +95,16 @@ export function useBrowserRoute(): string | null {
   return browserHashId(useSyncExternalStore(subscribeHash, readHash, () => ""));
 }
 
-export function openBrowserWorkspace(id: string): void {
-  if (browserHashId(readHash()) !== id) globalThis.location.hash = `browser/${id}`;
+export function useSharedCard(id: string): SharedCard | undefined {
+  const hash = useSyncExternalStore(subscribeHash, readHash, () => "");
+  const route = hash.startsWith(HASH_PREFIX)
+    ? parseBrowserRoute(hash.slice(HASH_PREFIX.length))
+    : null;
+  return route?.id === id ? route.card : undefined;
+}
+
+export function openBrowserWorkspace(route: string): void {
+  if (readHash() !== HASH_PREFIX + route) globalThis.location.hash = `browser/${route}`;
 }
 
 export function leaveBrowserWorkspace(): void {

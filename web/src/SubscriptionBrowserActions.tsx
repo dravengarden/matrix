@@ -70,7 +70,7 @@ export function SubscriptionBrowserActions({
         startIcon={shared ? <GroupsRounded fontSize="small" /> : undefined}
         aria-label={`Open browser for ${account.label}`}
         onClick={() => {
-          if (!openCardBrowser(account.id, shared?.share_id)) setOpen(true);
+          if (!openCardBrowser(account.id, shared)) setOpen(true);
         }}
       >
         Open

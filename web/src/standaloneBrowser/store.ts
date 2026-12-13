@@ -19,6 +19,7 @@ export type BrowserListState =
       readonly status: "ready";
       readonly list: StandaloneBrowserList;
       readonly index?: BrowserIndexRow[] | undefined;
+      readonly indexReady?: boolean;
     };
 
 let current: BrowserListState = { status: "unknown" };
@@ -32,16 +33,51 @@ function publish(next: BrowserListState): void {
   for (const listener of listeners) listener();
 }
 
+/** The standalone list owns general membership, labels and lifecycle state.
+ * Only reuse index metadata for the same browser on the same Machine. */
+export function browserReads(
+  list: StandaloneBrowserList,
+  index: BrowserIndexRow[] | undefined,
+  previous: BrowserListState,
+): BrowserListState {
+  const metadata = index ?? (previous.status === "ready" ? previous.index : undefined) ?? [];
+  const accounts = metadata.filter((item) => item.origin !== "general");
+  const general = new Map(
+    metadata.filter((item) => item.origin === "general").map((item) => [item.id, item]),
+  );
+  const rows = list.browsers.map((row): BrowserIndexRow => {
+    const machine_id = row.machine_id;
+    const guarded =
+      list.capable_machines.find((m) => m.machine_id === machine_id)?.guarded ??
+      general.get(row.browser_id)?.machines.find((m) => m.machine_id === machine_id)?.guarded ??
+      false;
+    return {
+      origin: "general",
+      id: row.browser_id,
+      label: row.label,
+      machines: [{ machine_id, guarded }],
+      folder_id: row.folder_id,
+      state: row.state?.state ?? null,
+      deleting: row.deleting,
+      pinned: false,
+      pinned_machine: null,
+      accounts: [],
+    };
+  });
+  return { status: "ready", list, index: [...accounts, ...rows], indexReady: index !== undefined };
+}
+
 export function refreshBrowsers(): Promise<void> {
-  inflight ??= Promise.all([
-    listBrowsers(),
-    browserIndex().catch(() => (current.status === "ready" ? current.index : undefined)),
-  ])
-    .then(
-      ([list, index]) => publish({ status: "ready", list, index }),
-      // A Controller without the routes (404) or a closed session: no entry points.
-      () => publish(current.status === "ready" ? current : { status: "unavailable" }),
-    )
+  inflight ??= Promise.allSettled([listBrowsers(), browserIndex()])
+    .then(([list, index]) => {
+      if (list.status === "rejected") {
+        publish(current.status === "ready" ? current : { status: "unavailable" });
+        return;
+      }
+      publish(
+        browserReads(list.value, index.status === "fulfilled" ? index.value : undefined, current),
+      );
+    })
     .finally(() => {
       inflight = null;
     });

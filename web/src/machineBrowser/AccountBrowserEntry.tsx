@@ -52,7 +52,7 @@ export function AccountBrowserEntry({
           aria-label={shared ? `Shared browser: ${shared.label}` : "Browser"}
           disabled={entry.kind !== "ready"}
           onClick={() => {
-            if (!openCardBrowser(account.id, shared?.share_id)) setOpenTarget({});
+            if (!openCardBrowser(account.id, shared)) setOpenTarget({});
           }}
           sx={{ alignSelf: "flex-start", minHeight: 36 }}
         >
