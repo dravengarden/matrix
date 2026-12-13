@@ -1577,7 +1577,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
                             if text.len() >= crate::machine_lanes::LANE_MIN_BYTES {
                                 open_lane(&mut opener);
                             }
-                            let frame: MachineFrame = serde_json::from_str(&text)
+                            let frame: MachineFrame = crate::machine_protocol::account_scope::legacy_frame(&text,protocol)
                                 .context("parsing Machine controller frame")?;
                             match frame {
                                 MachineFrame::Runtime { frame } => {

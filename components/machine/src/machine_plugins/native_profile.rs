@@ -171,14 +171,14 @@ impl MachinePluginStore {
         scoped.native_profile_receipt(provider, generation, request)
     }
 
-    /// Called only by the authenticated wipe writer. Retain operation fences
-    /// and bound identity; deleting them would let old login requests be reused.
+    /// Seed legacy revoked profiles for recovery fixtures.
     #[cfg(test)]
     pub(super) fn revoke_native_profiles(&self, provider: &str) -> Result<()> {
         let _guard = self.auth_candidates.lock();
         self.revoke_native_profiles_locked(provider)
     }
 
+    #[cfg(test)]
     pub(super) fn revoke_native_profiles_locked(&self, provider: &str) -> Result<()> {
         let root = self.native_profile_root(provider);
         match fs::symlink_metadata(&root) {
@@ -1992,7 +1992,7 @@ pub(in crate::machine_plugins) mod tests {
     }
 
     #[tokio::test]
-    async fn only_authenticated_scoped_wipes_revoke_native_profiles() {
+    async fn portable_wipe_cannot_revoke_native_profiles_even_with_a_trusted_signer() {
         let temp = tempfile::tempdir().unwrap();
         let store = MachinePluginStore::new(
             temp.path(),
@@ -2050,16 +2050,11 @@ pub(in crate::machine_plugins) mod tests {
             "waiting for a native process must not block other Providers"
         );
         drop(observation);
-        let receipt = wipe.await.unwrap();
-        assert_eq!(
-            receipt.materialization_state,
-            ProviderMaterializationState::NotInstalled
-        );
-        assert!(!home.exists());
-        assert!(scoped.native_profile_home(&package, 1).is_err());
-        // Identical retry must finish cleanup rather than recreate a home.
-        store.apply_auth(&envelope).await.unwrap();
-        assert!(!home.exists());
+        assert!(wipe.await.is_err());
+        assert!(home.exists());
+        assert_eq!(scoped.native_profile_home(&package, 1).unwrap(), home);
+        assert!(store.apply_auth(&envelope).await.is_err());
+        assert!(home.exists());
     }
 
     #[test]

@@ -16,6 +16,7 @@ mod account_sandbox;
 mod antigravity_refresh;
 mod artifact_cache;
 mod auth_export;
+mod auth_preflight;
 mod auth_refresh;
 mod bundle;
 use bundle::{validate_portable_bundle, verify_replica};
@@ -1999,7 +2000,12 @@ impl MachinePluginStore {
     ) -> Result<PluginInventoryReceipt> {
         self.check_custody(envelope)?;
         if self.account_id.is_default() && !envelope.account_id.is_default() {
-            let scoped = self.for_account(&envelope.account_id)?;
+            let mut scoped = self.clone();
+            scoped.account_id = envelope.account_id.clone();
+            scoped.auth_root = self
+                .auth_base
+                .join("accounts")
+                .join(scoped.account_id.as_str());
             return scoped.apply_scoped_auth(envelope).await;
         }
         self.apply_scoped_auth(envelope).await
@@ -2076,14 +2082,11 @@ impl MachinePluginStore {
             signature_valid,
             "Service auth envelope signature is invalid"
         );
-        self.pin_envelope_service_key(envelope)?;
+        let auth_guard = self.auth_candidates.lock();
         let provider_auth_root = self.auth_provider_root(&envelope.provider_id);
         let previous = self.latest_auth_envelope(&envelope.provider_id)?;
         self.check_removed_generation(envelope)?;
         validate_auth_replica_transition(previous.as_ref(), envelope)?;
-        if envelope.action == ProviderAuthAction::Apply {
-            self.prepare_custody_projections(&envelope.provider_id)?;
-        }
         let auth_generation_advanced = previous
             .as_ref()
             .is_none_or(|previous| previous.auth_generation < envelope.auth_generation);
@@ -2095,15 +2098,22 @@ impl MachinePluginStore {
         let package = self
             .active_package(&envelope.provider_id)?
             .map(|value| value.0);
-        let runtime_changed = match (
-            self.prepare_auth_inner(envelope, package.as_ref()),
-            package.as_ref(),
-        ) {
-            (Ok(PreparedProviderAuth::Apply(bundle)), Some(package)) => {
-                !self.runtime_projects_bundle_without_roll(package, &bundle)
+        let prepared = self.preflight_auth(envelope, package.as_ref())?;
+        let runtime_changed = match (&prepared, package.as_ref()) {
+            (PreparedProviderAuth::Apply(bundle), Some(package)) => {
+                !self.runtime_projects_bundle_without_roll(package, bundle)
             }
             _ => true,
         };
+        if !self.account_id.is_default() {
+            for dir in [self.auth_base.join("accounts"), self.auth_root.clone()] {
+                crate::provider_account::prepare_private_directory(&dir)?;
+            }
+        }
+        if envelope.action == ProviderAuthAction::Apply {
+            self.prepare_custody_projections(&envelope.provider_id)?;
+        }
+        self.pin_envelope_service_key(envelope)?;
         self.prepare_provider_root(&envelope.provider_id)?;
         // Before the replica becomes current: a retry of this generation no
         // longer reports it advanced, so the roll its workers owe is durable
@@ -2117,9 +2127,6 @@ impl MachinePluginStore {
                 0o600,
             )?;
         }
-        // Serialize replica publication and wipes against named worker launch
-        // reservations and systemd launch-gate token release (`auth_candidates`).
-        let auth_guard = self.auth_candidates.lock();
         crate::provider_account::prepare_private_directory(&provider_auth_root.join("replicas"))?;
         atomic_write(
             &provider_auth_root
@@ -2134,7 +2141,6 @@ impl MachinePluginStore {
             0o600,
         )?;
 
-        let prepared = self.prepare_auth_inner(envelope, package.as_ref())?;
         let materialization =
             self.commit_prepared_auth(envelope, package.as_ref(), prepared, &auth_guard)?;
         prune_auth_replicas(
@@ -2204,7 +2210,7 @@ impl MachinePluginStore {
     ) -> Result<ProviderMaterializationState> {
         match prepared {
             PreparedProviderAuth::Wipe => {
-                self.revoke_native_profiles_locked(&envelope.provider_id)?;
+                // A portable wipe has no authority over native evidence.
                 let provider_auth_root = self.auth_provider_root(&envelope.provider_id);
                 for directory in WIPED_PROJECTIONS {
                     let path = provider_auth_root.join(directory);
@@ -6471,6 +6477,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn scoped_auth_failure_preserves_replica_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let id = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&id).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                .unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../plugins/claude-deepseek/provider.json"),
+        )
+        .unwrap();
+        let mut package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let invalid = PortableCredentialBundle {
+            portable_schema: package.manifest.authentication.portable_schema.clone(),
+            method_id: "not-a-method".into(),
+            values: BTreeMap::new(),
+        };
+        for id in ["claude-deepseek", "claude-code", "uninstalled"] {
+            package.manifest.id = id.into();
+            let mut envelope = seal_auth_for_test(&scoped, &package, &signer, 1, &invalid);
+            assert!(store.apply_auth(&envelope).await.is_err());
+            envelope.signature.clear();
+            assert!(store.apply_auth(&envelope).await.is_err());
+            assert!(!store.auth_base.join("service.pub").exists());
+            assert!(!scoped.auth_provider_root(id).exists());
+        }
+    }
+
     fn anthropic_package() -> ProviderPackage {
         let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
             include_str!("../../../plugins/matrix-pi-anthropic/provider.json"),
@@ -6830,7 +6866,7 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
     }
 
     #[tokio::test]
-    async fn native_login_addition_preserves_legacy_materialization_and_rollback() {
+    async fn native_login_addition_preserves_legacy_fingerprint_but_refuses_portable_rollback() {
         let root = tempfile::tempdir().unwrap();
         let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
         let signer =
@@ -6857,49 +6893,23 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
         };
         let original = bundle("synthetic-original");
         let envelope = seal_auth_for_test(&store, &previous, &signer, 1, &original);
-        store.apply_auth(&envelope).await.unwrap();
-        store.materialize_bundle(&previous, 1, &original).unwrap();
-        store.prepare_auth_inner(&envelope, Some(&next)).unwrap();
-        let digest = format!("sha256:{}", "1".repeat(64));
-        let old_home = store
-            .prepare_launch_auth_home("claude-code", &previous, 1, &digest)
-            .unwrap();
-        let new_home = store
-            .prepare_launch_auth_home("claude-code", &next, 1, &digest)
-            .unwrap();
-        assert_eq!(old_home, new_home);
-        let credentials = old_home.join(".claude/.credentials.json");
-        fs::write(&credentials, "synthetic-rotated").unwrap();
-        let (pending, incomplete) = store.projected_refresh_bundles(&next, &original).unwrap();
-        assert!(!incomplete);
-        assert_eq!(pending, vec![bundle("synthetic-rotated")]);
+        assert_eq!(
+            envelope.auth_contract_fingerprint,
+            portable_contract::fingerprint(&next).unwrap()
+        );
+        assert!(store.apply_auth(&envelope).await.is_err());
+        assert!(!store.auth_provider_root("claude-code").exists());
         let rotated = bundle("synthetic-rotated");
         let envelope = seal_auth_for_test(&store, &next, &signer, 2, &rotated);
         assert_eq!(
             envelope.auth_contract_fingerprint,
             previous.manifest.compatibility.auth_contract_fingerprint
         );
-        store.apply_auth(&envelope).await.unwrap();
-        store
-            .prepare_launch_auth_home("claude-code", &next, 2, &digest)
-            .unwrap();
-        store
-            .prepare_launch_auth_home("claude-code", &previous, 1, &digest)
-            .unwrap();
-        assert_eq!(
-            fs::read_to_string(&credentials).unwrap(),
-            "synthetic-rotated"
-        );
         drop(store);
         let reopened =
             MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
-        // A host restart and rollback to the old package still use one lineage.
-        reopened
-            .prepare_launch_auth_home("claude-code", &previous, 2, &digest)
-            .unwrap();
-        reopened
-            .prepare_launch_auth_home("claude-code", &next, 2, &digest)
-            .unwrap();
+        assert!(reopened.apply_auth(&envelope).await.is_err());
+        assert!(!reopened.auth_provider_root("claude-code").exists());
         let mut incompatible = source;
         incompatible
             .authentication
