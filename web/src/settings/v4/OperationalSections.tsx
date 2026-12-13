@@ -10,9 +10,9 @@ import {
   StorageOutlined,
   TerminalOutlined,
 } from "@mui/icons-material";
-import { Stack } from "@mui/material";
-import { useContext } from "react";
-import { Text } from "../../ui/primitives";
+import { Box, Stack } from "@mui/material";
+import { useContext, useState } from "react";
+import { Action, Text } from "../../ui/primitives";
 import { AgentToolsSettings } from "../../AgentToolsPanel";
 import { NotificationSettingsContent } from "../../NotificationSettings";
 import { CowboyIntegrationSettings } from "../../integration/CowboyIntegrationSettings";
@@ -31,6 +31,7 @@ import { Section8Account } from "./Section8Account";
 import { UsageQuotasSection } from "./UsageQuotasSection";
 import { ObservabilityDashboard } from "../../observability/ObservabilityDashboard";
 import { OpenEvalsLink } from "../../evals/EvalsLazy";
+import { FleetOpsDashboard } from "../../fleet-ops/FleetOpsDashboard";
 import { UpgradesDashboard } from "../../upgrades/UpgradesDashboard";
 import { UPGRADE_TABS } from "../../upgrades/upgradesModel";
 import { OBSERVABILITY_TABS, type ObservabilityTab } from "../../observability/dashboardModel";
@@ -125,6 +126,7 @@ export function ObservabilityPerformance({ initialTab }: { initialTab: Observabi
 }
 export function UpgradesRollouts() {
   const scope = useContext(SettingsSearchScope);
+  const [surface, setSurface] = useState<"upgrades" | "fleet-ops">("upgrades");
   const shortcuts = scope
     ? matchingSettingsRows(scope.section, scope.query, scope.localOwner)
     : undefined;
@@ -132,7 +134,37 @@ export function UpgradesRollouts() {
     ? UPGRADE_TABS.find(({ shortcut }) => shortcuts?.includes(shortcut))
     : undefined;
   const tab = match?.value ?? "fleet";
-  return <UpgradesDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />;
+  const activeSurface = scope?.query.trim() ? "upgrades" : surface;
+  return (
+    <Stack spacing={1.5}>
+      <Box
+        role="group"
+        aria-label="Operational fleet surface"
+        data-operational-fleet-switcher
+        sx={{ display: "flex", flexWrap: "wrap", gap: 0.75 }}
+      >
+        <Action
+          variant="subtle"
+          active={activeSurface === "upgrades"}
+          onClick={() => setSurface("upgrades")}
+        >
+          Upgrades &amp; Rollouts
+        </Action>
+        <Action
+          variant="subtle"
+          active={activeSurface === "fleet-ops"}
+          onClick={() => setSurface("fleet-ops")}
+        >
+          Fleet CI/CD Ops
+        </Action>
+      </Box>
+      {activeSurface === "fleet-ops" ? (
+        <FleetOpsDashboard />
+      ) : (
+        <UpgradesDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />
+      )}
+    </Stack>
+  );
 }
 
 export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
