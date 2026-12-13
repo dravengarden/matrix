@@ -1,3 +1,4 @@
+import type { AgentBinding } from "../api/agents";
 import { apiFetch, apiFetchText, apiParseJson } from "../api/httpClient";
 import { AuthApiError } from "../auth/authApi";
 
@@ -9,7 +10,7 @@ export interface AutomationDeepLinkTarget {
   runId?: string;
 }
 
-export interface AutomationRecordDto {
+export interface AutomationRecordDto extends AgentBinding {
   id: string;
   slug: string;
   title: string;
@@ -21,7 +22,7 @@ export interface AutomationRecordDto {
   pending_revision_id?: string | null;
 }
 
-export interface AutomationRevisionDto {
+export interface AutomationRevisionDto extends AgentBinding {
   id: string;
   revision_seq: number;
   approval_status: string;

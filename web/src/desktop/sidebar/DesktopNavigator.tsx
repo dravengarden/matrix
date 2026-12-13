@@ -1,3 +1,4 @@
+import { AgentsNavigation } from "../../agents/AgentsNavigation";
 import { useRevealRenameRow } from "../../rename/useRevealRenameRow";
 import { MovePickRootRow, movePickRowStyles } from "../../sessions/SessionMovePickRows";
 import { DesktopCreateAction } from "./DesktopCreateAction";
@@ -239,6 +240,7 @@ const NavigatorHeader = memo(function NavigatorHeader({
               </Box>
             </HintTooltip>
           )}
+          <AgentsNavigation compact />
           <NavigatorSearchAction disabled={movePicking || pinned} />
           {onCreate && !movePicking && (
             <DesktopCreateAction onCreate={onCreate} />

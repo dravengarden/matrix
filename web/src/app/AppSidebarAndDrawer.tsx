@@ -1,3 +1,4 @@
+import { AgentsNavigation } from "../agents/AgentsNavigation";
 import { DetentSheet, MobileSheetDismiss } from "@cowboy/app-shell";
 import { KeyboardDoubleArrowLeft, ViewListOutlined } from "@mui/icons-material";
 import { Box, Stack, Toolbar, Typography, useTheme } from "@mui/material";
@@ -132,6 +133,7 @@ export function AppSidebarHeader(props: AppSidebarHeaderProps): React.JSX.Elemen
             Sessions
           </Typography>
         )}
+        {surface === "touch" && <AgentsNavigation />}
       </Toolbar>
       {surface === "desktop" && (
         <Box

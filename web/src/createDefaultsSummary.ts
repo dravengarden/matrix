@@ -30,6 +30,7 @@ type Chosen = {
   machine: string;
   runtime_machine: string;
   provider: string;
+  agentId?: string | undefined;
   preset?: string | undefined;
 };
 
@@ -42,7 +43,7 @@ export function createDefaultsChanges(
 ): FolderDefaults | undefined {
   const sameProject = current.project === chosen.project ||
     current.project === chosen.projectName;
-  if (sameProject && current.provider === chosen.provider) return undefined;
+  if (sameProject && (chosen.agentId ? current.default_agent_id === chosen.agentId : current.provider === chosen.provider)) return undefined;
   const changes: FolderDefaults = {};
   if (!sameProject) changes.project = chosen.project;
   if (!sameProject || (current.machine && current.machine !== chosen.machine)) {
@@ -51,6 +52,7 @@ export function createDefaultsChanges(
   if (current.runtime_machine !== chosen.runtime_machine) {
     changes.runtime_machine = chosen.runtime_machine;
   }
+  if (chosen.agentId) return { ...changes, default_agent_id: chosen.agentId };
   if (current.provider !== chosen.provider) changes.provider = chosen.provider;
   if (chosen.preset && current.preset !== chosen.preset) {
     changes.preset = chosen.preset;

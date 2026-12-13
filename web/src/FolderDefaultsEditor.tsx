@@ -1,3 +1,4 @@
+import { selectable, useAgents } from "./agents/useAgents";
 import { OptionListFilter } from "./OptionListFilter";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useEffect, useId, useRef, useState } from "react";
@@ -45,6 +46,7 @@ const automatic: Record<FolderDefaultKey, string> = {
   project: "Choose when creating",
   machine: "Choose with project",
   runtime_machine: "Global placement default",
+  default_agent_id: "Choose when creating",
   provider: "Claude",
   preset: "Agent recommended preset",
   review_directory: "Automatic · session worktree, then project",
@@ -131,6 +133,7 @@ export function FolderDefaultsEditor({
 }): React.JSX.Element {
   const folder = sessionFolderById(tree, id);
   const sessions = useFolderDefaultsSessions();
+  const { agents } = useAgents();
   const accounts = useSubscriptionAccounts();
   const entries = latestProviderEntries(catalog?.providers ?? []);
   const desktop = useSurfaceProfile().kind === "desktop";
@@ -185,6 +188,7 @@ export function FolderDefaultsEditor({
   const selectedProject = findDirectoryProject(projects, projectValue);
   const provider = effective.values.provider ?? "claude-code";
   const choices: Record<FolderDefaultKey, { value: string; label: string; detail?: string }[]> = {
+    default_agent_id: (agents ?? []).filter(selectable).map((a) => ({ value: a.id, label: a.name, detail: [a.runtime, a.model, a.account_label].filter(Boolean).join(" · ") })),
     review_directory: [],
     language_servers: LANGUAGE_SERVER_CHOICES,
     project: projects,
@@ -193,10 +197,8 @@ export function FolderDefaultsEditor({
       label: machine.display_name,
       detail: [
         machine.connected ? "Online" : "Offline",
-        effective.values.project &&
-        !machine.workspaces.some(
-          (p) => p.id === effective.values.project || p.display_name === effective.values.project,
-        )
+        effective.values.project && !machine.workspaces.some(
+          (p) => p.id === effective.values.project || p.display_name === effective.values.project)
           ? "Project unavailable"
           : "",
       ]
@@ -407,7 +409,7 @@ export function FolderDefaultsEditor({
               : "Subdirectories inherit these defaults. Agent defaults apply when creating sessions; Review defaults also follow the directory in existing sessions."}
           </Typography>
           {error && <Alert severity="error">{error}</Alert>}
-          {presetMismatch && !draft && (
+          {!agents?.length && presetMismatch && !draft && (
             <Alert
               severity="warning"
               action={<Button onClick={() => openField("preset")}>Fix</Button>}
@@ -439,7 +441,7 @@ export function FolderDefaultsEditor({
                 { title: "Workspace", keys: ["project", "machine"] },
                 {
                   title: "Agent",
-                  keys: ["provider", "preset", "runtime_machine"],
+                  keys: agents?.length ? ["default_agent_id", "runtime_machine"] as const : ["provider", "preset", "runtime_machine"] as const,
                 },
                 {
                   title: "Code browsing",

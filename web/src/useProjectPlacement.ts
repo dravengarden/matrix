@@ -87,6 +87,7 @@ export function useProjectPlacement(
   machines: readonly MachineSummary[],
   defaults: FolderDefaults = {},
   hints?: FolderSessionHints,
+  agentSelected = false,
 ) {
   const [policies, setPolicies] = useState<ProjectPolicies>();
   const [projectKey, setProjectKey] = useState("");
@@ -160,9 +161,7 @@ export function useProjectPlacement(
       const inventory = projectAgentPluginInventory(machine.plugins);
       const row = joinProviderInstallations(catalog?.providers ?? [], inventory)
         .find((row) => row.providerId === placement.provider);
-      if (
-        !row?.installedEntry || !row.installed
-      ) return [];
+      if (!row?.installedEntry || !row.installed) return [];
       return [{
         value: JSON.stringify([machine.id, placement.provider]),
         label:
@@ -184,7 +183,7 @@ export function useProjectPlacement(
     i.runtime_machine_id === preferredRuntime &&
     !i.full
   );
-  const defaultCandidates = preferredRuntime
+  const defaultCandidates = preferredRuntime && (!agentSelected || preferredInstallations.length)
     ? preferredInstallations
     : eligibleInstallations.filter((i) => !i.full);
   const defaultProvider = defaultNewSessionProvider(
@@ -201,7 +200,7 @@ export function useProjectPlacement(
         (explicitProvider ? defaults.provider ?? defaultProvider : hints.provider)
     )
     : undefined;
-  const installation = installationKey
+  const installation = installationKey && !agentSelected
     ? installations.find((i) => i.value === installationKey)
     : hintedInstallation ??
       defaultCandidates.find((i) => i.provider === defaultProvider);

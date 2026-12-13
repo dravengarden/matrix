@@ -162,6 +162,7 @@ export function useForkTargetOptions(
  *  `options` are the target's, current values being what it would start on;
  *  `overrides` change them for this Replace or Fork. */
 export function ForkConfiguration({
+  agentMode = false,
   compact = false,
   savedInherit,
   provider,
@@ -181,6 +182,7 @@ export function ForkConfiguration({
   disclosure,
   sameProvider,
 }: {
+  agentMode?: boolean;
   compact?: boolean;
   savedInherit?: boolean;
   provider: string;
@@ -241,6 +243,7 @@ export function ForkConfiguration({
       slotProps={desktop ? { typography: { variant: "caption", fontWeight: 750, color: "text.secondary" } } : {}}
     />
   );
+  if (agentMode) return <>{project}{inheritToggle}</>;
   const status = (
     <>
       {loading && <LinearProgress aria-label="Loading the new agent's options" sx={{ borderRadius: 1 }} />}

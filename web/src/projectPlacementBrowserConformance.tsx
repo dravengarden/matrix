@@ -91,6 +91,7 @@ export async function runProjectPlacementBrowserConformance(): Promise<
   });
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const url = String(input);
+    if (url === "/api/agents") return Promise.resolve(new Response(null, { status: 404 }));
     if (url === "/api/sync/dataset") return Promise.resolve(Response.json({ schema: "dravengarden.cowboy.product-sync-dataset/v1", dataset_id: `dataset-${"d".repeat(64)}`, user_id: "defaults-fixture", database_version: 2, outbox_contract: "atomic-delta-v1" }));
     if (url === "/api/plugins") {
       return Promise.resolve(
