@@ -1,5 +1,4 @@
-// Vendored from dravengarden/matrix-pi@8992738 (just bundle): packages/acp-adapter/src/main.ts.
-// Do not edit here; change matrix-pi and re-vendor.
+#!/usr/bin/env node
 import { createRequire } from "node:module"; const require = createRequire(import.meta.url);
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -10079,7 +10078,7 @@ var require_websocket = __commonJS({
     var net = __require("net");
     var querystring = __require("querystring");
     var tls = __require("tls");
-    var { randomBytes: randomBytes2, createHash: createHash4 } = __require("crypto");
+    var { randomBytes: randomBytes3, createHash: createHash4 } = __require("crypto");
     var { Duplex, Readable: Readable3 } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -10633,7 +10632,7 @@ var require_websocket = __commonJS({
         }
       }
       const defaultPort = isSecure ? 443 : 80;
-      const key = randomBytes2(16).toString("base64");
+      const key = randomBytes3(16).toString("base64");
       const request = isSecure ? https.request : http.request;
       const protocolSet = /* @__PURE__ */ new Set();
       let perMessageDeflate;
@@ -11749,7 +11748,200 @@ function managedContract(meta2, readOnly) {
 
 // packages/acp-adapter/src/catalog.ts
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join as join2 } from "node:path";
+
+// packages/acp-adapter/src/anthropic.ts
+import { randomBytes } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
+import { join, parse, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+function containsAnthropicCredential(value) {
+  return /sk-ant-(?:api|usr-|oat)/i.test(value);
+}
+function validKey(value) {
+  return /^sk-ant-(?:api[0-9]+|usr)-[A-Za-z0-9_-]+$/.test(value) && !/sk-ant-oat/i.test(value);
+}
+function pathMarkers(...paths) {
+  const markers = /* @__PURE__ */ new Set();
+  for (const path of paths) {
+    if (!path) continue;
+    const spellings = [path, resolve(path)];
+    try {
+      spellings.push(realpathSync(path));
+    } catch {
+    }
+    for (const spelling of spellings) {
+      const root = parse(spelling).root;
+      const marker = spelling.replace(/\/+$/, "");
+      if (marker.length - root.length >= 3) markers.add(marker);
+    }
+  }
+  return [...markers];
+}
+function containsPath(value, path) {
+  for (let at = value.indexOf(path); at !== -1; at = value.indexOf(path, at + 1)) {
+    const end = at + path.length;
+    if (at > 0 && !/[\s@/"'`=:,;([{<>]/.test(value[at - 1])) continue;
+    if (end === value.length || /[\s/"'`=:,;\])}<>]/.test(value[end])) return true;
+    if (/[.!?]/.test(value[end]) && (end + 1 === value.length || /[\s"'`\])}<>]/.test(value[end + 1])))
+      return true;
+  }
+  return false;
+}
+function anthropicAccess(env, stateDir) {
+  const apiKey = env.ANTHROPIC_API_KEY ?? "";
+  if (!validKey(apiKey)) throw new Error("anthropic_subscription_token_refused");
+  const home = userInfo().homedir;
+  const paths = pathMarkers(
+    process.cwd(),
+    env.MATRIX_PI_AGENT_DIR,
+    env.PI_CODING_AGENT_DIR,
+    home,
+    homedir(),
+    env.HOME,
+    env.XDG_STATE_HOME,
+    stateDir,
+    env.MATRIX_PI_STATE_DIR,
+    env.MATRIX_MACHINE_STATE_DIR,
+    env.COWBOY_MACHINE_STATE_DIR,
+    join(home, ".local/state/matrix-machine"),
+    join(home, ".local/state/cowboy-machine")
+  );
+  const markers = [
+    hostname(),
+    ...Object.values(networkInterfaces()).flatMap(
+      (entries) => entries?.map((entry2) => entry2.address) ?? []
+    )
+  ].filter((s) => !!s);
+  return { apiKey, markers: [...new Set(markers)], paths };
+}
+var refused = "anthropic_request_refused";
+function forbiddenBetas(value) {
+  if (value === void 0) return false;
+  const values = Array.isArray(value) ? value : [value];
+  return values.some(
+    (item) => typeof item !== "string" || item.split(",").some((flag) => /^(?:claude-code|oauth)(?:-|$)/i.test(flag.trim()))
+  );
+}
+function fieldLeak(value, containsMarker) {
+  if (typeof value === "string") return containsMarker(value);
+  if (Array.isArray(value)) return value.some((item) => fieldLeak(item, containsMarker));
+  return value !== null && typeof value === "object" && Object.entries(value).some(
+    ([key, item]) => containsMarker(key) || fieldLeak(item, containsMarker)
+  );
+}
+function headersFor(req, key) {
+  const h = req.headers;
+  if (req.method !== "POST" || !/^\/v1\/messages(?:\?beta=true)?$/.test(req.url ?? "") || req.rawHeaders.some((value) => /sk-ant-oat/i.test(value)) || h.authorization !== void 0 || req.headersDistinct["user-agent"]?.some((value) => /claude-cli/i.test(value)) || /(?:^|,)\s*cli\s*(?:,|$)/i.test(String(h["x-app"])) || forbiddenBetas(h["anthropic-beta"]))
+    return;
+  const headers = new Headers({ "content-type": "application/json", "x-api-key": key });
+  for (const name of ["anthropic-version", "anthropic-beta"]) {
+    const value = h[name];
+    if (typeof value === "string") headers.set(name, value);
+  }
+  return headers;
+}
+function checkBody(body, report, { markers, paths }) {
+  const { system, messages: _messages, ...options } = body;
+  if (!Array.isArray(system) || (report.compaction ? system.length !== 1 || system[0]?.cache_control !== void 0 || report.blocks.length !== 0 : system.length !== 2 || system[0]?.cache_control?.type !== "ephemeral" || Object.keys(system[0].cache_control).length !== 1 || system[1]?.cache_control !== void 0) || !system.every(
+    (block) => block?.type === "text" && typeof block.text === "string" && Object.keys(block).every((k) => ["type", "text", "cache_control"].includes(k))
+  ))
+    return refused;
+  const text = system.map((block) => block.text).join("");
+  if (text !== report.prompt || !report.compaction && !system[1].text.startsWith("\n\n<session>\n") || /^\s*You are Claude Code/i.test(text) || /sk-ant-oat/i.test(JSON.stringify({ system, options })) || forbiddenBetas(options.betas))
+    return refused;
+  let cursor = 0;
+  let remainder = "";
+  for (const block of report.blocks) {
+    if (block.start < cursor || !text.startsWith(block.text, block.start)) return refused;
+    remainder += text.slice(cursor, block.start);
+    cursor = block.start + block.text.length;
+  }
+  remainder += text.slice(cursor);
+  const containsMarker = (value) => {
+    const folded = value.toLowerCase();
+    return markers.some((marker) => folded.includes(marker.toLowerCase())) || paths.some((path) => containsPath(value, path));
+  };
+  if (containsMarker(remainder) || fieldLeak(options, containsMarker))
+    return "runtime_identity_leak";
+  return void 0;
+}
+async function startAnthropicGate(access, currentTurn) {
+  if (!validKey(access.apiKey)) throw new Error("anthropic_subscription_token_refused");
+  const token = randomBytes(32).toString("hex");
+  async function handle(req, res) {
+    const turn = req.headers["x-api-key"] === token ? currentTurn() : void 0;
+    const reject = (reason = refused) => {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: reason }
+        })
+      );
+      turn?.fail(reason);
+    };
+    if (!turn) return reject();
+    const headers = headersFor(req, access.apiKey);
+    if (!headers) return reject();
+    let body;
+    try {
+      let raw = "";
+      req.setEncoding("utf8");
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > 32 * 1024 * 1024) return reject();
+      }
+      body = JSON.parse(raw);
+      const compaction = Array.isArray(body.system) && body.system.length === 1;
+      const reason = checkBody(body, await turn.report(compaction), access);
+      if (reason) return reject(reason);
+    } catch {
+      return reject();
+    }
+    if (res.destroyed) return;
+    const controller = new AbortController();
+    res.on("close", () => controller.abort());
+    const response = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      redirect: "error",
+      signal: controller.signal
+    });
+    res.statusCode = response.status;
+    for (const name of ["content-type", "request-id", "retry-after"]) {
+      const value = response.headers.get(name);
+      if (value) res.setHeader(name, value);
+    }
+    if (response.body) await pipeline(Readable.fromWeb(response.body), res);
+    else res.end();
+  }
+  const server = createServer((req, res) => {
+    void handle(req, res).catch(() => {
+      if (res.headersSent) res.destroy();
+      else res.writeHead(502).end();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("matrix-pi: loopback unavailable");
+  return {
+    token,
+    baseUrl: "http://127.0.0.1:" + address.port,
+    close() {
+      server.close();
+      server.closeAllConnections();
+    }
+  };
+}
+
+// packages/acp-adapter/src/catalog.ts
 var DEEPSEEK_THINKING_FLASH = ["low", "high", "max"];
 var DEEPSEEK_THINKING_PRO = ["high", "max"];
 var API_THINKING = ["low", "medium", "high", "xhigh", "max"];
@@ -11841,13 +12033,18 @@ function agentModels(inputs) {
       deepseekGatewayModels(inputs.deepseekBaseUrl).providers
     );
   }
-  if (inputs.anthropic) providers.anthropic = inputs.anthropic;
+  if (inputs.anthropic) {
+    const { token, baseUrl } = inputs.anthropic;
+    providers.anthropic = { apiKey: token, baseUrl };
+  }
   if (inputs.openai !== void 0) {
     providers.openai = {
       apiKey: literalKey(inputs.openai.apiKey),
       ...inputs.openai.baseUrl === void 0 ? {} : { baseUrl: inputs.openai.baseUrl }
     };
   }
+  if (inputs.anthropic && containsAnthropicCredential(JSON.stringify(providers)))
+    throw new Error("matrix-pi: Anthropic API credentials cannot be written to Pi settings");
   return Object.keys(providers).length === 0 ? void 0 : { providers };
 }
 function literalKey(key) {
@@ -11858,7 +12055,7 @@ function prepareAgentDir(agentDir, inputs) {
   if (models === void 0) return;
   mkdirSync(agentDir, { recursive: true, mode: 448 });
   chmodSync(agentDir, 448);
-  const path = join(agentDir, "models.json");
+  const path = join2(agentDir, "models.json");
   writeFileSync(path, `${JSON.stringify(models, null, 2)}
 `, { mode: 384 });
   chmodSync(path, 384);
@@ -11874,7 +12071,8 @@ import {
 } from "@agentclientprotocol/sdk";
 import {
   getAgentDir,
-  RpcClient
+  RpcClient,
+  SessionManager
 } from "@earendil-works/pi-coding-agent";
 
 // packages/protocol/src/execution.ts
@@ -11909,12 +12107,12 @@ function targetPath(raw, cwd, home) {
   if (path.startsWith("file://")) path = fileURLToPath(path);
   else if (path === "~" || path.startsWith("~/")) {
     if (home === void 0) throw new Error("matrix-pi: target home is unavailable");
-    path = join2(home, path.slice(1));
+    path = join3(home, path.slice(1));
   }
   if (path.includes("\0")) throw new Error("matrix-pi: invalid target path");
-  return resolve(cwd, path);
+  return resolve2(cwd, path);
 }
-var { join: join2, resolve } = posix;
+var { join: join3, resolve: resolve2 } = posix;
 
 // packages/protocol/src/config.ts
 var CONFIG_ENV = "MATRIX_PI_CONFIG";
@@ -11959,6 +12157,7 @@ var FRAME_KINDS = /* @__PURE__ */ new Set([
   "context_items",
   "delivery_state",
   "anthropic_prompt",
+  "anthropic_compaction_end",
   "prefix_fingerprint",
   "model_request",
   "turn_settled",
@@ -12070,7 +12269,7 @@ function parseFrame(line) {
   if (!isRecord(body) || typeof body.kind !== "string" || !FRAME_KINDS.has(body.kind)) {
     throw new ProtocolError("unknown frame kind");
   }
-  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || !Array.isArray(body.blocks) || !body.blocks.every(
+  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || body.compaction !== void 0 && body.compaction !== true || !Array.isArray(body.blocks) || !body.blocks.every(
     (block) => isRecord(block) && Number.isSafeInteger(block.start) && typeof block.text === "string"
   )))
     throw new ProtocolError("invalid prompt report");
@@ -12148,178 +12347,6 @@ var FrameEncoder = class {
     return encodeFrame(frame);
   }
 };
-
-// packages/acp-adapter/src/anthropic.ts
-import { once } from "node:events";
-import { createServer } from "node:http";
-import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
-import { join as join3, parse, resolve as resolve2 } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
-function validKey(value) {
-  return /^sk-ant-api[0-9]+-[A-Za-z0-9_-]+$/.test(value) && !/sk-ant-oat/i.test(value);
-}
-function pathMarkers(...paths) {
-  const markers = /* @__PURE__ */ new Set();
-  for (const path of paths) {
-    if (!path) continue;
-    for (const spelling of [path, resolve2(path)]) {
-      const root = parse(spelling).root;
-      const marker = spelling.replace(/\/+$/, "");
-      if (marker.length - root.length >= 3) markers.add(marker);
-    }
-  }
-  return [...markers];
-}
-function containsPath(value, path) {
-  for (let at = value.indexOf(path); at !== -1; at = value.indexOf(path, at + 1)) {
-    const end = at + path.length;
-    if (at > 0 && !/[\s/"'`=:,;([{<>]/.test(value[at - 1])) continue;
-    if (end === value.length || /[\s/"'`=:,;\])}<>]/.test(value[end])) return true;
-    if (/[.!?]/.test(value[end]) && (end + 1 === value.length || /\s/.test(value[end + 1])))
-      return true;
-  }
-  return false;
-}
-function anthropicAccess(env, stateDir) {
-  const apiKey = env.ANTHROPIC_API_KEY ?? "";
-  if (!validKey(apiKey)) throw new Error("anthropic_subscription_token_refused");
-  const home = userInfo().homedir;
-  const paths = pathMarkers(
-    process.cwd(),
-    env.MATRIX_PI_AGENT_DIR,
-    env.PI_CODING_AGENT_DIR,
-    home,
-    homedir(),
-    env.HOME,
-    stateDir,
-    env.MATRIX_PI_STATE_DIR,
-    env.MATRIX_MACHINE_STATE_DIR,
-    env.COWBOY_MACHINE_STATE_DIR,
-    join3(home, ".local/state/matrix-machine"),
-    join3(home, ".local/state/cowboy-machine")
-  );
-  const markers = [
-    hostname(),
-    ...Object.values(networkInterfaces()).flatMap(
-      (entries) => entries?.map((entry2) => entry2.address) ?? []
-    )
-  ].filter((s) => !!s);
-  return { apiKey, markers: [...new Set(markers)], paths };
-}
-var refused = "anthropic_request_refused";
-function forbiddenBetas(value) {
-  if (value === void 0) return false;
-  const values = Array.isArray(value) ? value : [value];
-  return values.some(
-    (item) => typeof item !== "string" || item.split(",").some((flag) => /^(?:claude-code|oauth)(?:-|$)/i.test(flag.trim()))
-  );
-}
-function toolLeak(value, containsMarker) {
-  if (typeof value === "string") return containsMarker(value);
-  if (Array.isArray(value)) return value.some((item) => toolLeak(item, containsMarker));
-  return value !== null && typeof value === "object" && Object.entries(value).some(
-    ([key, item]) => containsMarker(key) || toolLeak(item, containsMarker)
-  );
-}
-function headersFor(req, key) {
-  const h = req.headers;
-  if (req.method !== "POST" || !/^\/v1\/messages(?:\?beta=true)?$/.test(req.url ?? "") || req.rawHeaders.some((value) => /sk-ant-oat/i.test(value)) || h.authorization !== void 0 || req.headersDistinct["user-agent"]?.some((value) => /claude-cli/i.test(value)) || /(?:^|,)\s*cli\s*(?:,|$)/i.test(String(h["x-app"])) || forbiddenBetas(h["anthropic-beta"]))
-    return;
-  const headers = new Headers({ "content-type": "application/json", "x-api-key": key });
-  for (const name of ["anthropic-version", "anthropic-beta"]) {
-    const value = h[name];
-    if (typeof value === "string") headers.set(name, value);
-  }
-  return headers;
-}
-function checkBody(body, report, { markers, paths }) {
-  const { system, tools, messages: _messages, ...options } = body;
-  if (!Array.isArray(system) || system.length !== 2 || system[0]?.cache_control?.type !== "ephemeral" || Object.keys(system[0].cache_control).length !== 1 || system[1]?.cache_control !== void 0 || !system.every(
-    (block) => block?.type === "text" && typeof block.text === "string" && Object.keys(block).every((k) => ["type", "text", "cache_control"].includes(k))
-  ))
-    return refused;
-  const text = system.map((block) => block.text).join("");
-  if (text !== report.prompt || !system[1].text.startsWith("\n\n<session>\n") || /^\s*You are Claude Code/i.test(text) || /sk-ant-oat/i.test(JSON.stringify({ system, tools, options })) || forbiddenBetas(options.betas))
-    return refused;
-  let cursor = 0;
-  let remainder = "";
-  for (const block of report.blocks) {
-    if (block.start < cursor || !text.startsWith(block.text, block.start)) return refused;
-    remainder += text.slice(cursor, block.start);
-    cursor = block.start + block.text.length;
-  }
-  remainder += text.slice(cursor);
-  const containsMarker = (value) => markers.some((marker) => value.includes(marker)) || paths.some((path) => containsPath(value, path));
-  if (containsMarker(remainder) || toolLeak(tools, containsMarker)) return "runtime_identity_leak";
-  return void 0;
-}
-async function startAnthropicGate(access, currentTurn) {
-  async function handle(req, res) {
-    const turn = req.headers["x-api-key"] === access.apiKey && validKey(access.apiKey) ? currentTurn() : void 0;
-    const reject = (reason = refused) => {
-      res.writeHead(400, { "content-type": "application/json" });
-      res.end(
-        JSON.stringify({
-          type: "error",
-          error: { type: "invalid_request_error", message: reason }
-        })
-      );
-      turn?.fail(reason);
-    };
-    if (!turn) return reject();
-    const headers = headersFor(req, access.apiKey);
-    if (!headers) return reject();
-    let body;
-    try {
-      let raw = "";
-      req.setEncoding("utf8");
-      for await (const chunk of req) {
-        raw += chunk;
-        if (raw.length > 32 * 1024 * 1024) return reject();
-      }
-      body = JSON.parse(raw);
-      const reason = checkBody(body, await turn.report(), access);
-      if (reason) return reject(reason);
-    } catch {
-      return reject();
-    }
-    if (res.destroyed) return;
-    const controller = new AbortController();
-    res.on("close", () => controller.abort());
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      redirect: "error",
-      signal: controller.signal
-    });
-    res.statusCode = response.status;
-    for (const name of ["content-type", "request-id", "retry-after"]) {
-      const value = response.headers.get(name);
-      if (value) res.setHeader(name, value);
-    }
-    if (response.body) await pipeline(Readable.fromWeb(response.body), res);
-    else res.end();
-  }
-  const server = createServer((req, res) => {
-    void handle(req, res).catch(() => {
-      if (res.headersSent) res.destroy();
-      else res.writeHead(502).end();
-    });
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("matrix-pi: loopback unavailable");
-  return {
-    baseUrl: "http://127.0.0.1:" + address.port,
-    close() {
-      server.close();
-      server.closeAllConnections();
-    }
-  };
-}
 
 // packages/acp-adapter/src/events.ts
 import { isAbsolute, resolve as resolve3 } from "node:path";
@@ -22600,8 +22627,8 @@ async function random(size) {
   const evenDistCutoff = Math.pow(2, 8) - Math.pow(2, 8) % mask.length;
   let result = "";
   while (result.length < size) {
-    const randomBytes2 = await getRandomValues(size - result.length);
-    for (const randomByte of randomBytes2) {
+    const randomBytes3 = await getRandomValues(size - result.length);
+    for (const randomByte of randomBytes3) {
       if (randomByte < evenDistCutoff) {
         result += mask[randomByte % mask.length];
       }
@@ -24975,28 +25002,28 @@ function piPath(stateDir, inherited = process.env.PATH) {
 
 // packages/acp-adapter/src/observability.ts
 import { execFileSync } from "node:child_process";
-import { createHash as createHash2, randomBytes } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { createHash as createHash2, randomBytes as randomBytes2 } from "node:crypto";
+import { realpathSync as realpathSync2 } from "node:fs";
 import { resolve as resolve4 } from "node:path";
 function promptCacheKey(agentDir, cwd, targetWorkspace) {
   const workspace = targetWorkspace ?? localWorkspace(cwd);
   return "mpi-" + createHash2("sha256").update(agentDir + "\0" + workspace).digest("hex").slice(0, 32);
 }
 function localWorkspace(cwd) {
-  const workspace = realpathSync(cwd);
+  const workspace = realpathSync2(cwd);
   try {
     const common = execFileSync("git", ["rev-parse", "--git-common-dir"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"]
     }).trim();
-    return realpathSync(resolve4(cwd, common));
+    return realpathSync2(resolve4(cwd, common));
   } catch {
   }
   return workspace;
 }
 function id(bytes) {
-  return randomBytes(bytes).toString("hex");
+  return randomBytes2(bytes).toString("hex");
 }
 var SessionLog = class {
   #turn = 0;
@@ -25198,6 +25225,9 @@ var SECRET_ENV = [
   "COWBOY_EXECUTION_LEDGER"
 ];
 function scrubSecrets(env = process.env) {
+  for (const [name, value] of Object.entries(env)) {
+    if (value && containsAnthropicCredential(value)) delete env[name];
+  }
   for (const name of SECRET_ENV) delete env[name];
 }
 function zionVersion(path) {
@@ -25262,6 +25292,9 @@ function locateExtension() {
 function list(value, separator) {
   return (value ?? "").split(separator).map((entry2) => entry2.trim()).filter((entry2) => entry2 !== "");
 }
+function requiresExecution(env) {
+  return env.MATRIX_PI_REQUIRE_EXECUTION === "1" || list(env.MATRIX_PI_PROVIDERS, ",").includes("anthropic");
+}
 function checkAnthropicProviders(providers, ...endpoints) {
   if (!providers.includes("anthropic")) return;
   if (providers.includes("google-ai-ultra")) {
@@ -25298,7 +25331,7 @@ function settingsFromEnv(env = process.env, args = []) {
       (providers.length === 0 ? ["google-ai-ultra"] : providers).includes("google-ai-ultra") ? join6(env.HOME ?? homedir2(), ".pi", "agent") : void 0
     )),
     stateDir,
-    requireExecution: env.MATRIX_PI_REQUIRE_EXECUTION === "1",
+    requireExecution: requiresExecution(env),
     anthropic: providers.includes("anthropic") ? anthropicAccess(env, stateDir) : void 0,
     deepseekBaseUrl,
     openai,
@@ -25328,6 +25361,7 @@ var SideChannelServer = class _SideChannelServer {
   // A report can contain the whole project guidance. Keep only the current one, even
   // across long tool loops that would evict it from the normal bounded backlog.
   #prompt;
+  #compaction;
   #socket;
   #failure;
   constructor(server, path, session, manifest) {
@@ -25375,6 +25409,7 @@ var SideChannelServer = class _SideChannelServer {
   }
   /** Resolves with the first frame (past or future) matching `predicate`. */
   waitFor(predicate, timeoutMs, what) {
+    if (this.#compaction && predicate(this.#compaction)) return Promise.resolve(this.#compaction);
     if (this.#prompt && predicate(this.#prompt)) return Promise.resolve(this.#prompt);
     const seen = this.#frames.find(predicate);
     if (seen !== void 0) return Promise.resolve(seen);
@@ -25441,10 +25476,15 @@ var SideChannelServer = class _SideChannelServer {
     socket.on("data", (chunk) => {
       try {
         for (const frame of this.#decoder.push(chunk)) {
-          if (frame.body.kind === "turn_settled" || frame.body.kind === "hello")
+          if (frame.body.kind === "turn_settled" || frame.body.kind === "hello") {
             this.#prompt = void 0;
-          if (frame.body.kind === "anthropic_prompt") this.#prompt = frame;
-          else if (frame.body.kind !== "tool_invoke" && frame.body.kind !== "exec_request" && frame.body.kind !== "exec_cancel") {
+            this.#compaction = void 0;
+          }
+          if (frame.body.kind === "anthropic_compaction_end") this.#compaction = void 0;
+          else if (frame.body.kind === "anthropic_prompt") {
+            if (frame.body.compaction) this.#compaction = frame;
+            else this.#prompt = frame;
+          } else if (frame.body.kind !== "tool_invoke" && frame.body.kind !== "exec_request" && frame.body.kind !== "exec_cancel") {
             this.#frames.push(frame);
             if (this.#frames.length > 256) this.#frames.shift();
           }
@@ -25997,12 +26037,20 @@ function prepareInput(blocks) {
   });
   return { text: texts.join("\n"), images, items };
 }
+function requireProvider(allowed, provider) {
+  if (!provider || !allowed.includes(provider))
+    throw RequestError4.invalidParams(
+      void 0,
+      `matrix-pi: provider ${provider ?? "<none>"} is not permitted`
+    );
+}
 var PiSession = class _PiSession {
   cwd;
   #client;
   #channel;
   #relay;
   #catalog;
+  #allowedProviders;
   #split;
   #gate;
   #temporaryDir;
@@ -26013,12 +26061,13 @@ var PiSession = class _PiSession {
   #settledSeq = -1;
   #model = "";
   #effort = "";
-  constructor(cwd, client, channel, relay, catalog, split) {
+  constructor(cwd, client, channel, relay, allowedProviders, split) {
     this.cwd = cwd;
     this.#client = client;
     this.#channel = channel;
     this.#relay = relay;
-    this.#catalog = catalog;
+    this.#allowedProviders = [...allowedProviders];
+    this.#catalog = catalogFor(allowedProviders);
     this.#split = split;
     split?.connection.onKeeperLost(
       () => this.#failTurn("matrix-pi: target execution keeper was lost")
@@ -26039,11 +26088,21 @@ var PiSession = class _PiSession {
     const sessionsDir = join10(settings2.stateDir, "sessions");
     mkdirSync4(sessionsDir, { recursive: true, mode: 448 });
     const descriptor = settings2.executionDescriptor;
-    if ((settings2.requireExecution || settings2.mcp.split) && descriptor === void 0) {
+    if ((settings2.requireExecution || settings2.allowedProviders.includes("anthropic") || settings2.mcp.split) && descriptor === void 0) {
       throw RequestError4.invalidParams(
         void 0,
         "matrix-pi: split placement requires an execution descriptor"
       );
+    }
+    if (resumeId === void 0) {
+      requireProvider(settings2.allowedProviders, settings2.model.split("/")[0]);
+    } else {
+      const saved = (await SessionManager.listAll(sessionsDir)).find(
+        (entry2) => entry2.id === resumeId
+      );
+      if (!saved) throw RequestError4.invalidParams(void 0, "matrix-pi: unknown saved session");
+      const recorded = SessionManager.open(saved.path, sessionsDir).buildSessionProjection().model;
+      if (recorded) requireProvider(settings2.allowedProviders, recorded.provider);
     }
     const split = descriptor === void 0 ? void 0 : await SplitSession.open(
       descriptor,
@@ -26088,7 +26147,7 @@ var PiSession = class _PiSession {
         prepareAgentDir(agentDir, {
           deepseekBaseUrl: settings2.deepseekBaseUrl,
           openai: settings2.openai,
-          anthropic: gate && settings2.anthropic ? { apiKey: settings2.anthropic.apiKey, baseUrl: gate.baseUrl } : void 0
+          anthropic: gate
         });
       const tools = split?.tools ?? (settings2.mcp.readOnly ? READ_ONLY_BUILTINS : void 0);
       const [provider, ...modelParts] = settings2.model.split("/");
@@ -26147,14 +26206,7 @@ var PiSession = class _PiSession {
         },
         args
       });
-      session = new _PiSession(
-        cwd,
-        client,
-        channel,
-        relay,
-        catalogFor(settings2.allowedProviders),
-        split
-      );
+      session = new _PiSession(cwd, client, channel, relay, settings2.allowedProviders, split);
       if (gate) session.#gate = gate;
       if (temporaryDir) session.#temporaryDir = temporaryDir;
       await client.start();
@@ -26170,6 +26222,7 @@ var PiSession = class _PiSession {
       if (resumeId !== void 0 && state.sessionId !== resumeId) {
         throw new Error(`matrix-pi: restored session ${state.sessionId}, expected ${resumeId}`);
       }
+      session.#readState(state);
       session.#nativeSessionId = state.sessionId;
       relay.pin(state.sessionId);
       session.#log = new SessionLog(
@@ -26179,7 +26232,6 @@ var PiSession = class _PiSession {
       if (split?.connection.lost) throw new Error("matrix-pi: target execution keeper was lost");
       session.#log.write("session_start");
       for (const reason of relay.invalidations) session.#log.write("invalidation", { reason });
-      session.#readState(state);
     } catch (error2) {
       if (session !== void 0) {
         await session.close();
@@ -26206,10 +26258,10 @@ var PiSession = class _PiSession {
     const previous = this.#settledSeq;
     const current = () => this.#turn === turn && !turn.relayAbort.signal.aborted && this.#settledSeq === previous;
     return {
-      report: async () => {
+      report: async (compaction) => {
         if (!current() || this.#channel.failure) throw new Error("inactive session");
         const frame = await this.#channel.waitFor(
-          (f) => f.body.kind === "anthropic_prompt" && f.seq > previous,
+          (f) => f.body.kind === "anthropic_prompt" && Boolean(f.body.compaction) === compaction && f.seq > previous,
           2e3,
           "prompt report"
         );
@@ -26305,6 +26357,7 @@ var PiSession = class _PiSession {
     turn.notify({ sessionUpdate: "usage_update", used, size });
   }
   #readState(state) {
+    requireProvider(this.#allowedProviders, state.model?.provider);
     this.#model = state.model === void 0 ? "" : `${state.model.provider}/${state.model.id}`;
     this.#effort = state.thinkingLevel;
   }
@@ -26424,9 +26477,14 @@ ${contract.instruction}`,
   }
   /** Delivers a steering message into the running turn (`now`) or after it (`next`). */
   async steer(blocks, priority) {
-    if (this.#turn === void 0) return "promptRequired";
+    const turn = this.#turn;
     const input = prepareInput(blocks);
+    if (!turn) {
+      await this.#checkInput(input);
+      return "promptRequired";
+    }
     await this.#deliverContext(input);
+    if (this.#turn !== turn) return "promptRequired";
     const disposition = priority === "now" ? await this.#client.steer(input.text, input.images) : await this.#client.followUp(input.text, input.images);
     return disposition === "queued" ? "injected" : "promptRequired";
   }
@@ -26457,9 +26515,15 @@ ${contract.instruction}`,
       }
     }
   }
-  async #deliverContext(input) {
+  async #checkInput(input) {
     const failure2 = this.#channel.failure;
     if (failure2 !== void 0) throw failure2;
+    this.#readState(await this.#client.getState());
+    if (/^\s*\/(?:model|provider)(?:\s|$)/i.test(input.text))
+      throw RequestError4.invalidParams(void 0, "matrix-pi: use ACP model selection");
+  }
+  async #deliverContext(input) {
+    await this.#checkInput(input);
     if (input.text.trimStart().startsWith("/")) return;
     const deliveryId = randomUUID5();
     this.#channel.sendContext(deliveryId, input.items);
@@ -26612,7 +26676,7 @@ function stopReason(aborted2, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.6.0";
+var ADAPTER_VERSION = "0.6.1";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {
@@ -26661,7 +26725,7 @@ function createAgent(settings2, start = PiSession.start) {
   };
   const open3 = async (cwd, mcpServers, resumeId) => {
     if (shuttingDown) throw new Error("matrix-pi: adapter is shutting down");
-    if (settings2.requireExecution && !settings2.executionDescriptor) {
+    if ((settings2.requireExecution || settings2.allowedProviders.includes("anthropic")) && !settings2.executionDescriptor) {
       throw RequestError5.invalidParams(void 0, "matrix-pi: execution descriptor required");
     }
     if (split && splitOpening) {
@@ -26776,7 +26840,7 @@ function loginArguments(piCli, provider) {
   return [piCli, "auth", "login", provider, "--no-browser"];
 }
 async function loginEnvironment(env) {
-  if (env.MATRIX_PI_REQUIRE_EXECUTION === "1") {
+  if (requiresExecution(env)) {
     const descriptor = env.COWBOY_EXECUTION_DESCRIPTOR ?? env.MATRIX_EXECUTION_DESCRIPTOR;
     if (!descriptor) throw new Error("matrix-pi: execution descriptor required");
     await readExecutionDescriptor(descriptor);
