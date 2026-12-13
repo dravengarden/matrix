@@ -14,6 +14,7 @@ pub(super) async fn seed(state: &AppState, provider: &str) -> Result<(String, St
         "matrix-pi-anthropic" => {
             include_str!("../../../../plugins/matrix-pi-anthropic/provider.json")
         }
+        "antigravity" => include_str!("../../../../plugins/antigravity/provider.json"),
         "codex" => include_str!("../../../../plugins/codex/provider.json"),
         _ => unreachable!(),
     };
@@ -61,7 +62,12 @@ pub(super) async fn seed(state: &AppState, provider: &str) -> Result<(String, St
     }
     db.replace_session_folders(Some(OWNER_ID), &folders).await?;
     state.hub.restore_session_folders(folders);
-    startup(state).await;
+    // Seed the original migration's references before default reconciliation.
+    // Conformance tests add explicit preset targets to this legacy snapshot.
+    migration::translate_legacy(state, OWNER_ID, true).await?;
+    state
+        .hub
+        .restore_session_folders(db.load_session_folders().await?);
     let agents = db.agents(OWNER_ID).await?;
     let id = agents
         .into_iter()
@@ -87,7 +93,11 @@ async fn generated_agents_are_unique_idempotent_and_never_widen_accounts() -> Re
     db.revise_agent(OWNER_ID, &id, 1, "renamed", &a.definition, false)
         .await?;
     startup(state).await;
-    assert_eq!(db.agents(OWNER_ID).await?.len(), 1);
+    assert_eq!(db.agents(OWNER_ID).await?.len(), 2);
+    let implicit = read(state, OWNER_ID, Some(&id)).await?;
+    let primary = implicit["variant_of"].as_str().unwrap();
+    let default = read(state, OWNER_ID, Some(primary)).await?;
+    assert_eq!(default["preset"], "codex/astra-6-3-medium");
     assert_eq!(db.provider_accounts(OWNER_ID).await?, before);
     assert_eq!(
         db.account_metadata(OWNER_ID, &account).await?.unwrap(),
@@ -109,7 +119,7 @@ async fn generated_agents_are_unique_idempotent_and_never_widen_accounts() -> Re
             .unwrap_err(),
         "ambiguous_legacy_target"
     );
-    assert_eq!(db.agents(OWNER_ID).await?.len(), 2);
+    assert_eq!(db.agents(OWNER_ID).await?.len(), 3);
     Ok(())
 }
 
@@ -488,6 +498,115 @@ async fn web_agent_contract_round_trips_the_owner_form() -> Result<()> {
     assert!(list["agents"].as_array().unwrap().contains(&archived));
     assert!(
         send("GET", "/api/agents/migration-report", Value::Null).await["unresolved"].is_array()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn generated_variants_keep_legacy_targets_and_use_catalog_overrides() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (implicit, account) = seed(state, "antigravity").await?;
+    let config = crate::config::check_text(
+        crate::config::Scope::Service,
+        &format!(
+            "schema = 1\n[accounts]\nnative_claude_sessions = true\nantigravity_admitted = [\"{account}\"]\n"
+        ),
+        None,
+    );
+    state.service_config.reload(&config).unwrap();
+    let db = store(state)?;
+    let registry = db.provider_accounts(OWNER_ID).await?;
+    let variant = migration::Reference::new(
+        "session",
+        "s",
+        "antigravity",
+        Some(account.clone()),
+        Some("gemini-hydrogen-xhigh".into()),
+    );
+    let (key, mut fields) = variant.resolve(state, &registry)?;
+    fields.allow_session_override = false;
+    let definition = catalog::definition(state, &fields, variant.preset.as_deref())?;
+    let id = db
+        .create_agent(OWNER_ID, "hydrogen", &definition, Some(&key))
+        .await?;
+    defaults::generate(&state.accounts, OWNER_ID).await?;
+    defaults::generate(&state.accounts, OWNER_ID).await?;
+    let list = read(state, OWNER_ID, None).await?;
+    let rows = list["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{list}");
+    let visible: Vec<_> = rows.iter().filter(|a| a["variant_of"].is_null()).collect();
+    assert_eq!(visible.len(), 1);
+    let primary = visible[0]["id"].as_str().unwrap();
+    assert_eq!(visible[0]["preset"], "antigravity/gemini-neon-high");
+    assert_eq!(visible[0]["allow_session_override"], true);
+    for old in [&implicit, &id] {
+        assert_eq!(
+            read(state, OWNER_ID, Some(old)).await?["variant_of"],
+            primary
+        );
+    }
+    let previous = legacy(
+        state,
+        OWNER_ID,
+        "antigravity",
+        Some(&account),
+        variant.preset.as_deref(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(previous.id, id);
+    let pair = json!({"model":fields.model,"effort":fields.effort});
+    assert_eq!(
+        resolve(state, OWNER_ID, primary, &pair, true)
+            .await
+            .unwrap()
+            .preset,
+        previous.preset
+    );
+    assert_eq!(
+        resolve(state, OWNER_ID, primary, &pair, false)
+            .await
+            .unwrap_err(),
+        "override_denied"
+    );
+    assert_eq!(
+        resolve(
+            state,
+            OWNER_ID,
+            primary,
+            &json!({"model":"gemini-pro-orchestrator-neon"}),
+            true
+        )
+        .await
+        .unwrap()
+        .preset
+        .as_deref(),
+        Some("antigravity/orchestrator-neon")
+    );
+    for invalid in [
+        json!({"model":"missing"}),
+        json!({"model":fields.model,"effort":"low"}),
+        json!({"effort":1}),
+        json!({"account":"other"}),
+    ] {
+        assert_eq!(
+            resolve(state, OWNER_ID, primary, &invalid, true)
+                .await
+                .unwrap_err(),
+            "invalid_override"
+        );
+    }
+    let manual = db
+        .create_agent(OWNER_ID, "Manual", &definition, None)
+        .await?;
+    let custom = read(state, OWNER_ID, Some(&manual)).await?;
+    assert!(custom["variant_of"].is_null());
+    assert_eq!(
+        resolve(state, OWNER_ID, &manual, &json!({"effort":"high"}), true)
+            .await
+            .unwrap_err(),
+        "override_denied"
     );
     Ok(())
 }

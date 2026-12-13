@@ -3,7 +3,7 @@ import antigravity from "../../../plugins/antigravity/provider.json";
 import { managementEntryFixture } from "../providerManagement.fixture";
 import { useState } from "react";
 import type { Agent } from "../api/agents";
-import { AgentPicker } from "./AgentPicker";
+import { AgentPicker, RunsOn } from "./AgentPicker";
 import { AgentsView } from "./AgentsPage";
 
 export default { title: "Agents/Management" };
@@ -23,6 +23,7 @@ const example: Agent = {
 };
 const agents = [
   example,
+  { ...example, id: "agt_high", variant_of: example.id, name: "Engineering High", effort: "high" },
   { ...example, id: "agt_second", name: "Research", account_label: "Research team" },
   {
     ...example,
@@ -54,6 +55,7 @@ export function Picker() {
 
 export function SessionPicker() {
   const [value, setValue] = useState("neon");
+  const [machine, setMachine] = useState("hawk");
   const choices = [
     {
       ...example,
@@ -68,11 +70,11 @@ export function SessionPicker() {
     {
       ...example,
       id: "opus",
-      name: "Engineering",
+      name: "claude-code",
       runtime: "claude-code",
       backend: "claude-code.anthropic",
       model: "opus",
-      effort: "max",
+      effort: "default",
       account_label: "Claude · Lark",
       runtime_machine_pin: "ovh",
     },
@@ -94,32 +96,53 @@ export function SessionPicker() {
     }));
     return entry;
   });
+  const selected = choices.find((a) => a.id === value)!;
+  const placement = {
+    installations: [
+      { provider: "antigravity", runtime_machine_id: "hawk", value: "hawk" },
+      { provider: "antigravity", runtime_machine_id: "ovh", value: "ovh" },
+      { provider: "claude-code", runtime_machine_id: "ovh", value: "claude" },
+    ],
+    installation: { value: machine },
+    selectInstallation: setMachine,
+    agentInstallation(provider: string) {
+      const entry = entries.find((e) => e.provider_id === provider);
+      return (
+        entry && {
+          entry,
+          machine: {
+            display_name: provider === "claude-code" || machine === "ovh" ? "OVH" : "Hawk",
+          },
+        }
+      );
+    },
+    machineName: (id: string) => (id === "ovh" ? "OVH" : "Hawk"),
+  };
   return (
-    <AgentPicker
-      value={value}
-      onChange={setValue}
-      agents={[
-        ...choices,
-        {
-          ...choices[0]!,
-          id: "disabled",
-          name: "Research",
-          usable: false,
-          unusable_reason: "account_unavailable",
-        },
-      ]}
-      placement={{
-        agentInstallation(provider) {
-          const entry = entries.find((e) => e.provider_id === provider);
-          return (
-            entry && {
-              entry,
-              machine: { display_name: provider === "claude-code" ? "OVH" : "Hawk" },
-            }
-          );
-        },
-        machineName: (id) => id.toUpperCase(),
-      }}
-    />
+    <div style={{ display: "grid", gap: 12, maxWidth: 440 }}>
+      <AgentPicker
+        value={value}
+        onChange={setValue}
+        placement={placement}
+        agents={[
+          ...choices,
+          {
+            ...choices[1]!,
+            id: "max",
+            name: "claude-code-opus-max",
+            effort: "max",
+            variant_of: "opus",
+          },
+          {
+            ...choices[0]!,
+            id: "disabled",
+            name: "Research",
+            usable: false,
+            unusable_reason: "account_unavailable",
+          },
+        ]}
+      />
+      <RunsOn agent={selected} placement={placement} />
+    </div>
   );
 }

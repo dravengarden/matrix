@@ -82,6 +82,16 @@ function useDefaultProjectVisibility(open: boolean, projects: readonly ProjectCh
   return hidden;
 }
 
+export function agentRuntime<T extends { provider: string; runtime_machine_id: string; value: string }>(
+  installations: readonly T[], provider: string, machineId: string, chosen: string, fallback?: string | null,
+) {
+  const eligible = installations.filter((item) => item.provider === provider);
+  return eligible.find((item) => item.value === chosen) ??
+    eligible.find((item) => item.runtime_machine_id === machineId) ??
+    eligible.find((item) => item.runtime_machine_id === fallback) ??
+    eligible[0];
+}
+
 export function useProjectPlacement(
   open: boolean,
   machines: readonly MachineSummary[],
@@ -175,6 +185,12 @@ export function useProjectPlacement(
     });
   }, [availability, machineId, machines, catalog]);
   function resolveInstallation(provider: string | null | undefined, agentSelected: boolean) {
+    if (agentSelected && provider) {
+      return {
+        installation: agentRuntime(installations, provider, machineId, installationKey, availability?.default_runtime_machine_id),
+        hintedInstallation: undefined,
+      };
+    }
     const eligibleInstallations = installations.filter((i) =>
       !provider || i.provider === provider
     );

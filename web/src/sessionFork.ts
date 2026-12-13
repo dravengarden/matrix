@@ -1,3 +1,4 @@
+import type { AgentSelection } from "./api/agents";
 import { apiFetch, apiParseJson, apiFetchText } from "./api/httpClient";
 import { projectConfigOptions } from "./configOptionProjection";
 import type { ConfigOption, MachineSummary, SessionMeta } from "./protocol";
@@ -55,6 +56,7 @@ export async function forkSession(
   sessionId: string,
   options: {
     agent_id?: string | undefined;
+    overrides?: AgentSelection["overrides"];
     messageId?: string;
     /** The newest finished turn; needs no idle source. */
     latestCompleted?: boolean;
@@ -73,6 +75,7 @@ export async function forkSession(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         agent_id: options.agent_id,
+        overrides: options.overrides,
         operation: options.operation ?? operationId(),
         ...(options.messageId ? { message_id: options.messageId } : {}),
         ...(options.latestCompleted ? { latest_completed: true } : {}),
@@ -129,6 +132,7 @@ export async function duplicateSession(
   sessionId: string,
   body: {
     agent_id?: string | undefined;
+    overrides?: AgentSelection["overrides"];
     provider: string;
     provider_account_id: string;
     preset?: string | null;
@@ -148,7 +152,7 @@ export async function duplicateSession(
       headers: { "content-type": "application/json", "idempotency-key": key },
       body: JSON.stringify({
         operation: key,
-        ...(body.agent_id ? { agent_id: body.agent_id } : {
+        ...(body.agent_id ? { agent_id: body.agent_id, overrides: body.overrides } : {
           provider: body.provider,
           provider_account_id: body.provider_account_id,
           ...(body.preset ? { preset: body.preset } : {}),

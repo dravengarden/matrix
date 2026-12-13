@@ -139,6 +139,17 @@ impl Store {
         Ok(agents)
     }
 
+    pub async fn generated_agent_ids(&self, owner: &str) -> Result<Vec<String>> {
+        Ok(both!(self, db, {
+            sql::query_scalar(
+                "SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key IS NOT NULL",
+            )
+            .bind(owner)
+            .fetch_all(&db.pool)
+            .await?
+        }))
+    }
+
     pub async fn generated_agent_id(&self, owner: &str, key: &str) -> Result<Option<String>> {
         Ok(both!(self, db, {
             sql::query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key=$2")
