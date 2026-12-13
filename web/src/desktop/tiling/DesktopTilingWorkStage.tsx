@@ -62,6 +62,7 @@ const StageReader = memo(function StageReader({
   const stage = useDesktopStage();
   const writable = writableSession(session);
   const relationCount = useBranchRelationCount(session.id);
+  const openBranches = useCallback(() => onOpenBranches(session.id), [onOpenBranches, session.id]);
   const showTab = useRef(stage.showTab);
   showTab.current = stage.showTab;
   const onOpenMessageDocument = useCallback(
@@ -80,7 +81,7 @@ const StageReader = memo(function StageReader({
           {...props}
           paneId={paneId}
           onOpenMessageDocument={onOpenMessageDocument}
-          onOpenBranches={writable || relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
+          onOpenBranches={writable || relationCount > 0 ? openBranches : undefined}
         />
       </DesktopDocRefHost>
     </StageReaderLifecycle>

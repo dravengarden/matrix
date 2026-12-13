@@ -275,18 +275,23 @@ export function CollapsibleUserBody({
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return undefined;
+    if (!el || containsImage) return undefined;
     // Only collapse when there's a meaningful amount to hide (a hair over the
     // cap isn't worth a toggle) — natural height must clear the cap + a buffer.
     // ResizeObserver supplies the natural content box after layout. Reading
     // offsetHeight synchronously for every transcript row forced a style/layout
     // flush during startup, especially on slower Mobile devices.
     const ro = new ResizeObserver(([entry]) => {
-      if (entry) setNaturalHeight(entry.contentRect.height);
+      if (!entry) return;
+      // Unmeasured and short bodies look identical under the initial cap.
+      // Only the buffer band needs an explicit unclamp.
+      const height = entry.contentRect.height;
+      setNaturalHeight(height <= USER_BUBBLE_COLLAPSE_PX ? null :
+        Math.min(height, USER_BUBBLE_COLLAPSE_PX + USER_BUBBLE_COLLAPSE_BUFFER_PX + 1));
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [containsImage]);
   // Cap from the first frame: short content is unaffected, while a long message
   // cannot flash fully expanded before the observer's initial delivery.
   // Images are already viewport-bounded thumbnails. Clamping their parent to

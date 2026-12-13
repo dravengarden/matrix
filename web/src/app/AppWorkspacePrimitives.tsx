@@ -1,7 +1,7 @@
 import { Add } from "@mui/icons-material";
 import { Button, Typography } from "@mui/material";
 import type React from "react";
-import { type ComponentProps, lazy, memo, useState } from "react";
+import { type ComponentProps, lazy, memo, useCallback, useMemo, useState } from "react";
 import type { SettingsProductFocus } from "../appSettings";
 import { ExploreTranscript } from "../explore/ExploreSurface";
 import { resolveProjectionAnchor, useExploreSessionState } from "../explore/exploreStore";
@@ -139,7 +139,8 @@ export const StoreTranscript = memo(function StoreTranscript({
   // Transcript's established render cadence and exact visual behaviour.
   const { timeline, hydrated, connected, session, rawConfigOptions } = useAppSessionDetailSlice(sessionId);
   useSessionSwitchCommit(sessionId, hydrated);
-  const configOptions = providerConfigOptions(provider, rawConfigOptions);
+  const anchorRestored = useCallback(() => resolveProjectionAnchor(sessionId), [sessionId]);
+  const configOptions = useMemo(() => providerConfigOptions(provider, rawConfigOptions), [provider, rawConfigOptions]);
   const model = configOptions.find((option) => option.id === "model");
   const reasoning = configOptions.find(
     (option) => option.id === "effort" || option.id === "reasoning_effort",
@@ -200,7 +201,7 @@ export const StoreTranscript = memo(function StoreTranscript({
           // treatment and starts below the top chrome instead.
           shortContentAtTop={desktopNavigation || surface.kind === "tablet"}
           restoreAnchorKey={transitionAnchorKey}
-          onAnchorRestored={(): void => resolveProjectionAnchor(sessionId)}
+          onAnchorRestored={anchorRestored}
         />
       )}
     </ComposerRecovery.Provider>

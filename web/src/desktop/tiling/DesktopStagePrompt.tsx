@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+import { PromptDestinationContext, usePromptDestination, type PromptDestination } from "../prompt/nonMainSend";
 import { AgentChangeNotice } from "../../agents/AgentsNavigation";
 import { Box, Stack } from "@mui/material";
 import { KeyboardDoubleArrowLeft, Refresh } from "@mui/icons-material";
@@ -20,7 +22,6 @@ function PromptEditor({ session }: { session: SessionMeta }) {
   const stage = useDesktopStage();
   return (
     <DesktopComposer
-      key={session.id}
       sessionId={session.id}
       status={session.status}
       targetStore={stage.prompt.store}
@@ -29,7 +30,19 @@ function PromptEditor({ session }: { session: SessionMeta }) {
   );
 }
 
+// Only the modal owns root-local state. Route requests through its committed
+// context so switching roots invalidates even a retained confirmation callback.
+function ConfirmationEndpoint({ endpoint }: { endpoint: React.RefObject<PromptDestination | null> }) {
+  const destination = usePromptDestination();
+  useLayoutEffect(() => {
+    endpoint.current = destination;
+    return () => { endpoint.current = null; };
+  }, [destination, endpoint]);
+  return null;
+}
+
 export function DesktopStagePrompt() {
+  const endpoint = useRef<PromptDestination | null>(null);
   const stage = useDesktopStage();
   const tokens = useUiTokens();
   const workspace = useDesktopWorkspace();
@@ -42,7 +55,7 @@ export function DesktopStagePrompt() {
   const target =
     stage.root && stage.prompt.bound ? stage.sessions.get(stage.prompt.bound.sessionId) : undefined;
   const show = stage.geometry.promptW > 0;
-  // Keep the keyed editor mounted during Zoom/Zen/Fold. A visibility change
+  // Keep the editor mounted during Zoom/Zen/Fold. A visibility change
   // never discards a draft, queue edit, Vim state or attachment encoding.
   if (!stage.hasPrompt) return null;
   const content = (
@@ -110,7 +123,7 @@ export function DesktopStagePrompt() {
             sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}
           >
             <DesktopHeldPromptRows key={`held:${target.id}`} sessionId={target.id} />
-            <PromptEditor key={`editor:${target.id}`} session={target} />
+            <PromptEditor session={target} />
           </Box>
         ) : (
           <Notice tone="warning" title="Prompt target unavailable">
@@ -122,25 +135,35 @@ export function DesktopStagePrompt() {
       </Box>
     </>
   );
-  return stage.root ? (
-    <NonMainPromptConfirmation
-      key={stage.root.id}
-      main={stage.root}
-      target={target}
-      sessions={stage.sessions}
-      retargetMain={() => {
-        const current = stage.prompt.store.get();
-        if (current.bindingRevision !== stage.prompt.state.bindingRevision) return;
-        const main = current.writableTargets.find(
-          (candidate) => candidate.sessionId === stage.root?.id,
-        );
-        if (main) stage.prompt.select(main);
-      }}
-      writable={(id) => stage.prompt.targets.some((candidate) => candidate.sessionId === id)}
-    >
-      {content}
-    </NonMainPromptConfirmation>
-  ) : (
-    content
+  const main = stage.root;
+  if (!main) return content;
+  const retargetMain = () => {
+    const current = stage.prompt.store.get();
+    if (current.bindingRevision !== stage.prompt.state.bindingRevision) return;
+    const root = current.writableTargets.find((candidate) => candidate.sessionId === main.id);
+    if (root) stage.prompt.select(root);
+  };
+  return (
+    <>
+      <NonMainPromptConfirmation
+        key={main.id}
+        main={main}
+        target={target}
+        sessions={stage.sessions}
+        retargetMain={retargetMain}
+        writable={(id) => stage.prompt.targets.some((candidate) => candidate.sessionId === id)}
+      >
+        <ConfirmationEndpoint endpoint={endpoint} />
+      </NonMainPromptConfirmation>
+      <PromptDestinationContext.Provider value={{
+        main, target, retargetMain,
+        request: (intent) => {
+          const current = endpoint.current;
+          return current?.main.id === main.id && current.request(intent);
+        },
+      }}>
+        {content}
+      </PromptDestinationContext.Provider>
+    </>
   );
 }

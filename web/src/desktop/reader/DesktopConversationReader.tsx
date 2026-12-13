@@ -107,13 +107,12 @@ export function DesktopConversationReader({
   const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenMessageDocument);
   const layerLive = useContext(DesktopExclusiveLayerContext) === null;
   const ownsEscape = reader.cursor !== null && reader.inScope && layerLive;
-  const [clearance, setClearance] = useState(DOCK_CLEARANCE);
+  const clearance = `var(--cowboy-dock-clearance, ${DOCK_CLEARANCE})`;
   const bottomInset = props.bottomInset ? `max(${props.bottomInset}, ${clearance})` : clearance;
   const viewportOverlay = (
     <>
       {props.status === "exited" && <DesktopAsleepIndicator />}
       <FollowBar
-        onClearance={setClearance}
         following={reader.following}
         paneId={paneId}
         newCount={reader.newCount}
@@ -588,41 +587,32 @@ function useDockCommands(
   }, [paneFocused, register, setJumpOpen]);
 }
 
-function useDockClearance(
-  hostRef: React.RefObject<HTMLDivElement | null>,
-  onClearance: ((value: string) => void) | undefined,
-) {
+function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
   useLayoutEffect(() => {
     const host = hostRef.current;
     const bar = host?.querySelector<HTMLElement>("[data-ui-pane-control-dock-main]");
-    if (!host || !bar) return;
-    let frame = 0;
+    const reader = host?.closest<HTMLElement>("[data-ui-conversation-reader]");
+    if (!host || !bar || !reader || typeof ResizeObserver !== "function") return;
     let previous = -1;
-    const measure = () => {
-      frame = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
       const height = Math.round(
-        bar.getBoundingClientRect().height +
-        Number.parseFloat(getComputedStyle(host).paddingBottom));
+        (entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height) +
+        Number.parseFloat(getComputedStyle(host).paddingBottom),
+      );
       if (height === previous) return;
       previous = height;
       host.style.setProperty("--cowboy-pane-dock-overlay-bottom", `${height + 6}px`);
-      onClearance?.(`${height + 8}px`);
-    };
-    measure();
-    if (typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(() => {
-      if (!frame) frame = requestAnimationFrame(measure);
+      reader.style.setProperty("--cowboy-dock-clearance", `${height + 8}px`);
     });
-    observer.observe(bar);
+    observer.observe(bar, { box: "border-box" });
     return () => {
-      cancelAnimationFrame(frame);
       observer.disconnect();
+      reader.style.removeProperty("--cowboy-dock-clearance");
     };
-  }, [hostRef, onClearance]);
+  }, [hostRef]);
 }
 
-/** Pane controls remain mounted at every width. Item verbs belong to the
- * explicit cursor, not the message that happens to be under the viewport. */
 export function FollowBar({
   following,
   newCount,
@@ -640,7 +630,6 @@ export function FollowBar({
   onOpenBranches,
   lifecycle,
   densityOverride,
-  onClearance,
 }: {
   following: boolean;
   paneId?: PaneSlotId | undefined;
@@ -658,7 +647,6 @@ export function FollowBar({
   onOpenBranches?: (() => void) | undefined;
   lifecycle?: ConversationLifecycle | undefined;
   densityOverride?: DockDensity | undefined;
-  onClearance?: (value: string) => void;
 }) {
   const [jumpOpen, setJumpOpen] = useState(false);
   const topLayer = useContext(DesktopExclusiveLayerContext);
@@ -667,7 +655,7 @@ export function FollowBar({
   const jumpId = useId();
   const density = useDockDensity(hostRef, densityOverride);
   const wrapped = cursor !== null && density !== "full";
-  useDockClearance(hostRef, onClearance);
+  useDockClearance(hostRef);
   const dismissJump = (restoreFocus: boolean) => {
     setJumpOpen(false);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });

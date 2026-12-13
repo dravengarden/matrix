@@ -41,13 +41,14 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
   const [initialHistory] = useState(() => {
     if (!seedHistoryWindow) return null;
     const viewport = getTranscriptViewport(sessionId, "history");
-    const windowed = (viewport?.following ?? true) &&
+    const windowed =
       !restoreAnchorKey && !hasPendingSessionReveal(sessionId) &&
       typeof ResizeObserver !== "undefined";
     return { sessionId, viewport, windowed };
   });
-  const stick = useRef(true);
-  const [followingLive, setFollowingLive] = useState(true);
+  const initiallyFollowing = !initialHistory?.windowed || initialHistory.viewport?.following !== false;
+  const stick = useRef(initiallyFollowing);
+  const [followingLive, setFollowingLive] = useState(initiallyFollowing);
   const [transcriptOverflowing, setTranscriptOverflowing] = useState(false);
   const freezeRef = useRef<FreezeAnchor>(createFreezeAnchor());
   const prependJumpGuardRef = useRef<{
@@ -79,9 +80,11 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
     const v = overflowing ?? el.scrollHeight > el.clientHeight + 1;
     if (v === lastScrollableRef.current) return;
     lastScrollableRef.current = v;
-    setTranscriptOverflowing(v);
+    if (!initialHistory?.windowed) setTranscriptOverflowing(v);
     onScrollableChangeRef.current?.(v);
   };
+  const requestingPrefixRef = useRef(false);
+  const committedOldestRef = useRef<number | undefined>(undefined);
   const presentedTimelineRef = useRef(timeline);
   const historyPrependDeferredRef = useRef(false);
   const latestTimelineRef = useRef(timeline);
@@ -111,6 +114,8 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
     onScrollableChangeRef,
     lastScrollableRef,
     reportScrollableRef,
+    requestingPrefixRef,
+    committedOldestRef,
     presentedTimelineRef,
     historyPrependDeferredRef,
     latestTimelineRef,

@@ -162,13 +162,11 @@ function useWorkStripWidth(scale: number) {
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const measure = () => {
-      const next = element.clientWidth / scale;
-      if (next > 0) setWidth(next);
-    };
-    measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(([entry]) => {
+      const next = (entry?.contentRect.width ?? 0) / scale;
+      if (next > 0) setWidth(next);
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, [scale]);

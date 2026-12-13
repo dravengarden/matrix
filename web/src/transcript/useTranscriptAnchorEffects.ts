@@ -728,7 +728,7 @@ export function commitTimelineLayout(
       pinTranscriptToLatest(el, freezeRef.current);
     }
     if (deferGeometry) recordGeometry();
-    const geom = deferGeometry ? lastLayoutGeometryRef.current : null;
+    const geom = lastLayoutGeometryRef.current;
     reportScrollableRef.current(geom ? geom.scrollHeight > geom.clientHeight + 1 : undefined);
   });
   return () => cancelAnimationFrame(sRaf);

@@ -1,3 +1,6 @@
+import { desktopRootKey } from "../desktopTabWorkingSet";
+import { callConversationId } from "../../managedCalls";
+import type { SessionMeta } from "../../protocol";
 import { useCallApprovalSessionIds } from "../../callApproval";
 import { useStoreSelector } from "../../store";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -123,10 +126,32 @@ export function useAgentsGroupController(parentId: string) {
   const [clearedByParent, setClearedByParent] = useState(
     new Map<string, ReadonlyMap<string, string>>(),
   );
-  // projectAgents requires an array; only materialize it when the session
-  // map changes, not on every background task update.
+  // Index once per fleet, including detached task targets via direct lookup.
   const fleet = useStageFleetSnapshot(stage.fleet);
-  const sessions = useMemo(() => [...fleet.values()], [fleet]);
+  const groups = useMemo(() => {
+    const roots = new Map<string, SessionMeta[]>();
+    for (const session of fleet.values()) {
+      const root = desktopRootKey(session.id, stage.parents);
+      const group = roots.get(root);
+      if (group) group.push(session);
+      else roots.set(root, [session]);
+    }
+    return roots;
+  }, [fleet, stage.parents]);
+  const sessions = useMemo(() => {
+    const group = new Set(groups.get(parentId));
+    const include = (id?: string | null) => {
+      const session = id && fleet.get(id);
+      if (session) group.add(session);
+    };
+    include(parentId);
+    for (const task of background.tasks) {
+      include(task.watch?.target);
+      include(task.unified?.child_session_id);
+      if (task.call) include(callConversationId(task.call));
+    }
+    return [...group];
+  }, [groups, fleet, parentId, background.tasks]);
   const calls = useCallApprovalSessionIds();
   const callIds = useMemo(() => new Set<string>(JSON.parse(calls)), [calls]);
   const authoritative = useStoreSelector(

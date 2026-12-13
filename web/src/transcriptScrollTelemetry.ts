@@ -609,9 +609,13 @@ export async function waitForScrollbackMount(
   previousContentHeight: number,
   stillCurrent: () => boolean,
   deferred: () => boolean = () => false,
+  committed?: () => boolean,
 ): Promise<boolean> {
   let deadline = performance.now() + SCROLLBACK_MOUNT_WAIT_MS;
   const changed = (): boolean => {
+    // A committed prefix can contain only non-painting events. Conversely,
+    // an unrelated resize is not evidence that this page was presented.
+    if (committed) return committed();
     const bandHeight = el.querySelector<HTMLElement>(
       "[data-transcript-scrollback-fill]",
     )?.getBoundingClientRect().height ?? 0;
@@ -624,7 +628,7 @@ export async function waitForScrollbackMount(
     if (!stillCurrent()) return false;
     if (deferred()) deadline = performance.now() + SCROLLBACK_MOUNT_WAIT_MS;
     else if (changed()) return true;
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 32));
+    if (!committed) await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 32));
   }
   return stillCurrent() && changed();
 }
