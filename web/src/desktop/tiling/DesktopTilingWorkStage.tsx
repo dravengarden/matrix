@@ -1,3 +1,4 @@
+import { ReaderLifecycle } from "../reader/DesktopConversationReader";
 import { Box, Stack } from "@mui/material";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Notice, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
@@ -59,9 +60,41 @@ const StageReader = memo(function StageReader({
 }) {
   const props = useStageReaderProps(session);
   const stage = useDesktopStage();
-  const workspace = useDesktopWorkspace();
   const writable = writableSession(session);
   const relationCount = useBranchRelationCount(session.id);
+  const showTab = useRef(stage.showTab);
+  showTab.current = stage.showTab;
+  const onOpenMessageDocument = useCallback(
+    (id: string) =>
+      showTab.current(paneId, {
+        // Keep the persisted tab identity; only the presentation name changes.
+        id: `reply:${id}`,
+        surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
+      }),
+    [paneId, session.id],
+  );
+  return (
+    <StageReaderLifecycle session={session} paneId={paneId}>
+      <DesktopDocRefHost sessionId={session.id}>
+        <DesktopConversationReader
+          {...props}
+          paneId={paneId}
+          onOpenMessageDocument={onOpenMessageDocument}
+          onOpenBranches={writable || relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
+        />
+      </DesktopDocRefHost>
+    </StageReaderLifecycle>
+  );
+});
+
+function StageReaderLifecycle({ session, paneId, children }: {
+  session: SessionMeta;
+  paneId: PaneSlotId;
+  children: React.ReactNode;
+}) {
+  const stage = useDesktopStage();
+  const workspace = useDesktopWorkspace();
+  const writable = writableSession(session);
   const providerUpdate = sessionProviderUpdate(session);
   const [providerUpdateOpen, setProviderUpdateOpen] = useState(false);
   useEffect(() => {
@@ -115,28 +148,9 @@ const StageReader = memo(function StageReader({
         }),
       }
     : undefined;
-  const showTab = useRef(stage.showTab);
-  showTab.current = stage.showTab;
-  const onOpenMessageDocument = useCallback(
-    (id: string) =>
-      showTab.current(paneId, {
-        // Keep the persisted tab identity; only the presentation name changes.
-        id: `reply:${id}`,
-        surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
-      }),
-    [paneId, session.id],
-  );
   return (
     <ComposerRecovery.Provider value={!session.system}>
-      <DesktopDocRefHost sessionId={session.id}>
-      <DesktopConversationReader
-        {...props}
-        paneId={paneId}
-        onOpenMessageDocument={onOpenMessageDocument}
-        onOpenBranches={writable || relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
-        lifecycle={lifecycle}
-      />
-      </DesktopDocRefHost>
+      <ReaderLifecycle.Provider value={lifecycle}>{children}</ReaderLifecycle.Provider>
       {writable && !promptOwns && <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} />}
       {writable && providerUpdateOpen && providerUpdate && (
         <ProviderUpdateDialog
@@ -146,7 +160,7 @@ const StageReader = memo(function StageReader({
       )}
     </ComposerRecovery.Provider>
   );
-});
+}
 
 function SessionTile({
   session,

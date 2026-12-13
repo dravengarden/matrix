@@ -1,3 +1,4 @@
+import { useSessionChrome } from "../../app/useAppChromeStore";
 import { UI_ICON, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -267,6 +268,7 @@ function RecentRow({
   onSelect: (index: number) => void;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  const session = useSessionChrome(item.kind === "session" ? item.key : undefined);
   const focused = active && modalPaneActive(useModalCockpit(), "results");
   return (
     <ButtonBase
@@ -321,7 +323,7 @@ function RecentRow({
           </Typography>
         )}
       </Stack>
-      {item.status === "busy" && (
+      {(session?.status ?? item.status) === "busy" && (
         <Box
           component="span"
           aria-label="Working"

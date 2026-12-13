@@ -1,6 +1,6 @@
 import { useMediaQuery, useTheme } from "@mui/material";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { sameAppChromeSessions } from "../appSessionChrome";
+import { sameAppChromeSessions, sameDesktopLayoutSessions } from "../sessionIdentity";
 import { useClientUpdateSettings } from "../clientUpdatePreferences";
 import { getActiveSessionId, setActiveSessionId, useActiveSessionId } from "../controlPlane";
 import { useOptionalDesktopWorkspaceLayout } from "../desktop/DesktopWorkspaceController";
@@ -23,7 +23,7 @@ import { useStoreSelector } from "../store";
 import { useBackdropDismiss } from "../useBackdropDismiss";
 import type { SettingsControllerHandle } from "./AppWorkspacePrimitives";
 
-function useAppDraftAndStoreSelectors() {
+function useAppDraftAndStoreSelectors(surface: "desktop" | "touch") {
   const draftRoute = useDraftRoute();
   const draftLibrary = useDraftLibrary();
   useEffect(() => {
@@ -58,7 +58,10 @@ function useAppDraftAndStoreSelectors() {
   const { catalog: providerCatalog } = useProviderCatalog();
   const clientUpdateSettings = useClientUpdateSettings();
   const desktopWorkspace = useOptionalDesktopWorkspaceLayout();
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions, sameAppChromeSessions);
+  const sessions = useStoreSelector(
+    (snapshot) => snapshot.sessions,
+    surface === "desktop" ? sameDesktopLayoutSessions : sameAppChromeSessions,
+  );
   const trashedSessions = useStoreSelector((snapshot) => snapshot.trashedSessions);
   const lastError = useStoreSelector((snapshot) => snapshot.lastError);
   const sessionsLoaded = useStoreSelector((snapshot) => snapshot.sessionsLoaded);
@@ -214,7 +217,7 @@ export function useAppDraftAndLayout(args: {
   onMobileDrawerOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const { surface, onMobileDrawerOpenChange } = args;
-  const store = useAppDraftAndStoreSelectors();
+  const store = useAppDraftAndStoreSelectors(surface);
   const {
     draftRoute,
     draftLibrary,

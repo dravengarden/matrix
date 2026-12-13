@@ -32,11 +32,16 @@ import { NO_COLLAPSED_FOLDERS } from "../SessionList";
 import { resolveActiveSession } from "../sessionSelection";
 import { SessionRailStatus } from "../SessionRowTitle";
 import { buildSessionTree, desktopSessionParents, displayedSessionOrder } from "../sessionTree";
-import { useAppRailFolderSlice } from "./useAppChromeStore";
+import { currentTabWork, useAppRailFolderSlice, useSessionChrome } from "./useAppChromeStore";
 import { liveDrafts } from "../trashModel";
 import { EVALS_TAB_KEY, isEvalsTabKey, openEvalsWorkspace, takeEvalsOpenRequest, useEvalsRoute } from "../evals/route";
 import { browserIdOf, browserKey } from "../standaloneBrowser/route";
 import { useStandaloneBrowserTabs } from "../standaloneBrowser/tabs";
+
+function TabStatus({ session }: { session: SessionMeta }) {
+  const live = useSessionChrome(session.id);
+  return <SessionRailStatus session={live ?? session} />;
+}
 
 function buildDesktopTabItems(
   surface: "desktop" | "touch",
@@ -99,7 +104,7 @@ function buildDesktopTabItems(
           : session.title,
         leading: (
           <>
-            <SessionRailStatus session={session} />
+            <TabStatus session={session} />
             <ProviderIcon
               provider={session.provider}
               providerVersion={session.provider_version}
@@ -207,9 +212,10 @@ export function useAppDesktopTabsAndVisits(args: {
   const routeChildId = selected && workspaceItemKey !== selected.id ? selected.id : null;
   // App's ambient focus lifecycle must follow the root, not reassert an
   // incoming child route after the stage has selected that child's reader.
-  const active = routeChildId
+  const owner = routeChildId
     ? sessionsForView.find((session) => session.id === workspaceItemKey) ?? selected
     : selected;
+  const active = useSessionChrome(surface === "desktop" ? owner?.id : undefined) ?? owner;
   const collapsedRail = useCollapsedSessionsRail(
     sessionsCollapsed, surface, sessionsForView, draftLibrary.entries, docs, workspaceItemKey, rail,
   );
@@ -236,8 +242,8 @@ export function useAppDesktopTabsAndVisits(args: {
     if (surface !== "desktop" || !workspaceItemKey) return;
     const from = tabOpenedFrom.current ? desktopRootKey(tabOpenedFrom.current, parents) : null;
     tabOpenedFrom.current = workspaceItemKey;
-    updateDesktopTabs((state) => withDesktopTab(normalizeDesktopTabs(state, parents), workspaceItemKey, from, { activeWorkKeys }));
-  }, [surface, workspaceItemKey, parents, activeWorkKeys]);
+    updateDesktopTabs((state) => withDesktopTab(normalizeDesktopTabs(state, parents), workspaceItemKey, from, { activeWorkKeys: currentTabWork(parents, pendingCreatedSession) }));
+  }, [surface, workspaceItemKey, parents, pendingCreatedSession]);
   const workspaceItemExists = useCallback(
     (key: string): boolean => {
       if (isEvalsTabKey(key)) return true;

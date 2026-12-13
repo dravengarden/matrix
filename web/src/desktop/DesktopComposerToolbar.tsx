@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useContext,
+  useMemo,
   useLayoutEffect,
   useRef,
   useState,
@@ -81,14 +82,20 @@ function primarySubmit(props: ToolbarViewProps): () => void {
 }
 
 export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): React.JSX.Element {
-  const { actions, confirmation } = usePromptSessionActions(props.sessionId, props.status);
-  return (
+  const { actions, confirmation: state } = usePromptSessionActions(props.sessionId, props.status);
+  // The dock owns the live meter. Only an open confirmation uses its
+  // readings here, so a context tick need not rebuild the editing controls.
+  const confirmation = state.open ? state : null;
+  const stop = actions.stop;
+  return useMemo(() => (
     <DesktopComposerToolbarView
       {...props}
-      session={{ ...actions, dialogs: <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} /> }}
+      session={confirmation
+        ? { stop, dialogs: <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} /> }
+        : { stop, dialogs: <></> }}
       cacheCue={<DesktopCacheGlanceButton sessionId={props.sessionId} />}
     />
-  );
+  ), [props, stop, confirmation]);
 }
 
 type ToolbarViewProps = Omit<DesktopComposerToolbarProps, "sessionId" | "status"> & {

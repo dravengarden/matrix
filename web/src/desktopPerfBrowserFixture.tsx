@@ -1,3 +1,4 @@
+import { checkBackgroundStatus } from "./desktop/statusRenderGuard";
 import { authStatusFromJson } from "./auth/authTypes";
 /** Desktop performance fixture: the real Desktop App, store and Transcript
  * under a production-sized workload (hundreds of sessions, several busy,
@@ -682,6 +683,8 @@ export async function runDesktopPerfFixture(): Promise<string[]> {
   Object.assign(globalThis, {
     cowboyPerf: {
       ...api,
+      checkBackgroundStatus: () =>
+        checkBackgroundStatus(sessions, (message) => FixtureSocket.current.publish(message)),
       warmSwitches: () => warmSwitches(container),
       switchCohorts: (trial: number) => switchCohorts(container, monitor, trial),
       restoreDeadlock: (trial: number) => restoreDeadlock(container, trial),

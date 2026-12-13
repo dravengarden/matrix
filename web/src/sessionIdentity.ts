@@ -32,21 +32,40 @@ const HIGH_FREQ_SESSION_KEYS = new Set([
   "context_size",
 ]);
 
-function sameSessionChromeMeta(a: SessionMeta, b: SessionMeta): boolean {
+const LAYOUT_IGNORED_KEYS = new Set([...HIGH_FREQ_SESSION_KEYS, "status"]);
+
+export function sameSessionChromeMeta(
+  a: SessionMeta | undefined,
+  b: SessionMeta | undefined,
+  ignored = HIGH_FREQ_SESSION_KEYS,
+): boolean {
   if (a === b) return true;
+  if (!a || !b) return false;
   const left = a as unknown as Record<string, unknown>;
   const right = b as unknown as Record<string, unknown>;
   for (const key of Object.keys(left)) {
-    if (HIGH_FREQ_SESSION_KEYS.has(key)) continue;
+    if (ignored.has(key)) continue;
     if (!Object.hasOwn(right, key) || !jsonValueEqual(left[key], right[key])) {
       return false;
     }
   }
   for (const key of Object.keys(right)) {
-    if (HIGH_FREQ_SESSION_KEYS.has(key)) continue;
+    if (ignored.has(key)) continue;
     if (!Object.hasOwn(left, key)) return false;
   }
   return true;
+}
+
+/** Desktop layout owns membership, order and metadata. Status belongs to
+ * the selected owner, tab badges, stage and navigator subscriptions. */
+export function sameDesktopLayoutSessions(
+  previous: readonly SessionMeta[],
+  next: readonly SessionMeta[],
+): boolean {
+  return previous === next || (
+    previous.length === next.length &&
+    previous.every((row, index) => sameSessionChromeMeta(row, next[index], LAYOUT_IGNORED_KEYS))
+  );
 }
 
 /** Equality comparator for `App` chrome and `SessionList`. Ignores

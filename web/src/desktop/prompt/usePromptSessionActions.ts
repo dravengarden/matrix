@@ -164,6 +164,12 @@ export function usePromptSessionActions(
   const hasCompact = compact !== null;
   const hasClear = clear !== null;
   const busy = status === "busy";
+  const stop = useMemo(() => ({
+    busy,
+    open: () => {
+      if (busy) setOpen("stop");
+    },
+  }), [busy, setOpen]);
   const compacting = busy && timeline.compactingTail;
   const context = useCompactionContext({
     sessionId,
@@ -253,12 +259,7 @@ export function usePromptSessionActions(
         },
       }),
       ...(hasClear && { clear: { open: () => setOpen("clear") } }),
-      stop: {
-        busy,
-        open: () => {
-          if (busy) setOpen("stop");
-        },
-      },
+      stop,
     },
     confirmation: {
       open,
