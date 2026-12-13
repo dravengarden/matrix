@@ -1982,8 +1982,9 @@ in the sidebar. A Bilingual card carries its reading-mode request. Only a
 sidebar Doc row (or a review whose session is archived or unavailable)
 selects the standalone Doc workspace item. To read side by side, deliberately
 choose **Open session beside** (`o` in the Doc reader), or choose a review in
-the session's work-tab picker. Workspace file/Code Review routes keep their
-session-context work panes.
+the session's work-tab picker. Workspace file refs (a Markdown file, Code
+Review, or a Plugin workspace-path chip such as a Vasco change spec) follow
+the same rule: a tab of the session's focused pane, never a split.
 
 **Doc review.** The reader owns its keys while focused
 (`data-desktop-keys="own"`; only the leader passes through): `j/k` `gg/G`

@@ -166,7 +166,8 @@ unfiled docs, without promoting it or changing the session's pane layout. A
 sidebar Doc row, or an unavailable owner, selects the standalone workspace
 item, whose top tab and jump history keep that doc identity independent of
 sidebar placement; explicit Open session beside and work-tab selection retain
-side-by-side review. File and Code Review routes retain their session work panes.
+side-by-side review. Transcript file and Code Review refs likewise open as a
+tab of the session's focused work pane, never a split.
 Settings uses the current ten-section keyboard
 workbench, including distinct Agents & Skills and Upgrades surfaces; group/
 section sticky headers and collapse preserve scroll context. Mobile retains
