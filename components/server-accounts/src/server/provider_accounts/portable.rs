@@ -103,11 +103,13 @@ fn secret_bundle(
             return Err("anthropic_subscription_token_refused");
         }
         let valid = secret
-            .strip_prefix("sk-ant-api")
+            .strip_prefix("sk-ant-")
             .and_then(|s| s.split_once('-'))
-            .is_some_and(|(version, body)| {
-                !version.is_empty()
-                    && version.bytes().all(|b| b.is_ascii_digit())
+            .is_some_and(|(kind, body)| {
+                let versioned_api = kind.strip_prefix("api").is_some_and(|version| {
+                    !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())
+                });
+                (kind == "usr" || versioned_api)
                     && !body.is_empty()
                     && body
                         .bytes()
@@ -368,11 +370,13 @@ mod tests {
         ));
         let check = |s| secret_bundle(&package, "api-key", s);
         assert!(check("sk-ant-api03-example_1-2").is_ok());
+        assert!(check("sk-ant-usr-example_1-2").is_ok());
         for input in [
             "sk-ant-oat01-secret",
             "SK-ANT-OAT01-secret",
             "sk-ant-api03-a-sk-ant-oat01-secret",
             "sk-ant-api03-a-Sk-AnT-OaT01-secret",
+            "sk-ant-usr-a-Sk-AnT-OaT01-secret",
         ] {
             assert_eq!(
                 check(input).unwrap_err(),
@@ -385,6 +389,10 @@ mod tests {
             "sk-ant-api03-",
             "sk-ant-api03-a b",
             "sk-ant-apiXY-abc",
+            "sk-ant-usr-",
+            "sk-ant-usr01-example",
+            "sk-ant-usr-a b",
+            "sk-ant-usr-a/b",
         ] {
             assert_eq!(check(input).unwrap_err(), "invalid_secret");
         }
