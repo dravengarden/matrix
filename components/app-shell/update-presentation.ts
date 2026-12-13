@@ -1,10 +1,7 @@
 // How a pending update looks while it arrives.
 //
-// The bar that announces a deploy is also the control that takes it, and it is
-// its own progress bar: one element whose background is a hard-stopped gradient
-// sized to the downloaded share (docs/offline-first-sync.md §Update policy).
-// Kept pure and DOM-free next to `update-policy`, which owns when the swap
-// happens; this owns only what the user sees while it is coming.
+// A fixed or overlay banner can composite the fill independently. Callers
+// embedded in moving chrome keep the paint-only fallback.
 
 import type { UpdatePhase } from "./update-policy.ts";
 
@@ -32,24 +29,32 @@ export function updatePercentLabel(
   return `${String(settled ? percent : Math.min(99, percent))}%`;
 }
 
-/** The bar's background, as one paint-only fill over a darker track.
- *
- *  No extra node, no transform, no shadow — the phone's moving chrome forbids
- *  all three (docs/mobile-spatial-presentation.md §2.1) — and the full state is
- *  simply the bar's ordinary solid colour, so arriving needs no separate
- *  celebration and the control never changes shape under the thumb.
- *
- *  `animate` must be false unless a batch was really seen to land mid-download:
- *  a build that was already cached resolves at once and has to snap. Sweeping a
- *  bar through progress it never spent is the kind of small lie that costs an
- *  offline-first app its credibility. */
+/** Keep the track and the hit target stationary. Only a streamed download
+ * animates. A cached build snaps directly to its final state. */
 export function updateFillSx(
   fill: string,
   track: string,
   share: number,
   animate: boolean,
-): Record<string, string> {
+  composite = false,
+) {
   const percent = Math.round(Math.max(0, Math.min(1, share)) * 100);
+  if (composite) {
+    return {
+      backgroundColor: track,
+      "&::before": {
+        content: '""',
+        position: "absolute",
+        inset: 0,
+        zIndex: -1,
+        pointerEvents: "none",
+        backgroundColor: fill,
+        transformOrigin: "left",
+        transform: `scaleX(${percent / 100})`,
+        transition: animate ? "transform 400ms cubic-bezier(0.32, 0.72, 0, 1)" : "none",
+      },
+    };
+  }
   return {
     backgroundColor: track,
     backgroundImage: `linear-gradient(0deg, ${fill}, ${fill})`,
@@ -80,6 +85,7 @@ export function updateHairlineSx(
   tint: (opacity: number) => string,
   share: number,
   animate: boolean,
-): Record<string, string> {
-  return updateFillSx(tint(0.55), tint(0.14), share, animate);
+  composite = false,
+) {
+  return updateFillSx(tint(0.55), tint(0.14), share, animate, composite);
 }

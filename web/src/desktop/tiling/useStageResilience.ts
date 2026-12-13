@@ -26,6 +26,7 @@ import { useDesktopAttention } from "../attention";
 import { useDesktopLeaderOptional } from "../commands/leaderContext";
 import { isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
 
+export const UpdateStatusContext = createContext<ReturnType<typeof useDesktopWebUpdateController>>(undefined);
 export const ShellActionContext = createContext<ShellActionInputs>({});
 export function useShellActions() {
   return useContext(ShellActionContext);
@@ -55,7 +56,8 @@ export function useStageResilience(
     },
   );
   const sync = useSyncStatus();
-  return useResilienceSnapshot(account, update, sync.phase, session?.id);
+  const actions = useResilienceSnapshot(account, update, sync.phase, session?.id);
+  return useMemo(() => ({ actions, update }), [actions, update]);
 }
 
 // The lower-level controllers recreate their presentation wrappers. The
@@ -73,7 +75,10 @@ function useResilienceSnapshot(
   const updateValue = useMemo(
     () =>
       update && {
-        ...update,
+        phase: update.phase,
+        version: update.version,
+        ...(update.requested !== undefined ? { requested: update.requested } : {}),
+        ...(update.paused !== undefined ? { paused: update.paused } : {}),
         reload: () => {
           if (latest.current.update?.version === update.version) latest.current.update.reload();
         },
@@ -89,8 +94,6 @@ function useResilienceSnapshot(
     [
       update?.phase,
       update?.version,
-      update?.seconds,
-      update?.progress,
       update?.requested,
       update?.paused,
       Boolean(update?.pause),

@@ -525,29 +525,16 @@ const PERIODIC_CAPTURE_MS = 300_000;
  *
  * The obvious trigger — save the screen as the user leaves — does not work:
  * writing to Cache Storage is asynchronous and a document being discarded
- * does not stay alive to finish it, so the write is simply lost. `pagehide`
- * and a backgrounding `visibilitychange` are therefore best-effort extras.
- * What the next open actually depends on is the capture that already
- * happened, a few seconds after the screen last settled. */
+ * does not stay alive to finish it. Keep the last cooperative capture on
+ * pagehide and visibility loss. Walking layout and styles there blocks reload. */
 export function installBootSnapshot(context: () => BootSnapshotContext | null): () => void {
-  const capture = (): void => {
-    const current = context();
-    if (current !== null && !current.busy) void captureBootSnapshot(current);
-  };
-  const onHidden = (): void => {
-    if (document.visibilityState === "hidden") capture();
-  };
   let cancelPeriodic: (() => void) | undefined;
   const onPeriodic = (): void => {
     cancelPeriodic?.();
     if (document.visibilityState === "visible") cancelPeriodic = scheduleBootSnapshot(context);
   };
-  document.addEventListener("visibilitychange", onHidden);
-  globalThis.addEventListener("pagehide", capture);
   const timer = setInterval(onPeriodic, PERIODIC_CAPTURE_MS);
   return () => {
-    document.removeEventListener("visibilitychange", onHidden);
-    globalThis.removeEventListener("pagehide", capture);
     clearInterval(timer);
     cancelPeriodic?.();
   };

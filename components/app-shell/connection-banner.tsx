@@ -833,6 +833,7 @@ export function ConnectionBanner(props: ConnectionBannerProps): ReactNode {
             (opacity: number) => alpha(theme.palette.info.main, opacity),
             updateFillShare(update.phase, update.progress),
             update.streamed,
+            true,
           ),
         })}
       />
@@ -866,6 +867,7 @@ export function ConnectionBanner(props: ConnectionBannerProps): ReactNode {
         theme.palette[palette].dark,
         updateFillShare(update.phase, update.progress),
         update.streamed,
+        true,
       )
       : {}),
   });

@@ -125,6 +125,7 @@ export function MobileConnectionBanner(
             (opacity: number) => cssTint(tokenVar("accent.solid"), opacity),
             share,
             update.streamed,
+            true,
           ),
         })}
       />
@@ -161,9 +162,8 @@ export function MobileConnectionBanner(
         fontSize: "0.8125rem",
         fontWeight: 600,
         zIndex: theme.zIndex.appBar + 2,
-        // The bar is its own progress bar: full width, so the press needs no
-        // aim, and paint-only, so it never becomes a second moving layer over
-        // the pager (docs/mobile-spatial-presentation.md §2.1).
+        // MobileProductShell mounts this overlay outside the swipe pager.
+        // Keep the transformed fill out of both moving and peek surfaces.
         // A rollback is not an announcement of something new; it is a warning
         // about something that failed, and it wears that colour.
         ...updateFillSx(
@@ -171,6 +171,7 @@ export function MobileConnectionBanner(
           update.phase === "rejected" ? theme.palette.warning.dark : tokenVar("accent.solidHover"),
           share,
           update.streamed,
+          true,
         ),
       })}
     >

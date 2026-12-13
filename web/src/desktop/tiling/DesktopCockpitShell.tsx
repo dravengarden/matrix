@@ -3,7 +3,7 @@ import { requestSessionRename } from "../../rename/renameTargets";
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
 import { Box, Stack } from "@mui/material";
 import { FullscreenExitOutlined } from "@mui/icons-material";
-import { memo, Suspense, useCallback, useEffect, useMemo, type ComponentProps, type ReactNode } from "react";
+import { memo, Suspense, useContext, useCallback, useEffect, useMemo, type ComponentProps, type ReactNode } from "react";
 import type {
   useAppDraftAndLayout,
   useAppDesktopTabsAndVisits,
@@ -30,6 +30,7 @@ import { DesktopCockpitCommands } from "./DesktopCockpitCommands";
 import { DesktopStageStatus } from "./DesktopStageStatus";
 import {
   ShellActionContext,
+  UpdateStatusContext,
   useShellActions,
   useStageResilience,
   useUpdatePauseKeys,
@@ -103,7 +104,6 @@ const WorkArea = memo(function WorkArea(props: ComponentProps<typeof AppCockpitM
 
 function ResilienceRail() {
   const stage = useDesktopStage();
-  const shell = useShellActions();
   return (
     <Box data-cockpit-resilience sx={{ display: "contents", "& > *": { pointerEvents: "auto" } }}>
       {stage.state.zenRestore && (
@@ -118,9 +118,15 @@ function ResilienceRail() {
       )}
       <DesktopConnectionNotice />
       <DesktopTopBarAlerts floating />
-      <DesktopShellResilienceHost {...shell} />
+      <ResilienceStatus />
     </Box>
   );
+}
+
+function ResilienceStatus() {
+  const shell = useShellActions();
+  const update = useContext(UpdateStatusContext);
+  return <DesktopShellResilienceHost {...shell} {...(update ? { update: { update } } : {})} />;
 }
 
 function CockpitNavigator({ listProps, ui }: ShellProps) {
@@ -135,8 +141,12 @@ function CockpitNavigator({ listProps, ui }: ShellProps) {
 // Account recovery reads live usage. Keep those updates inside the
 // provider so unchanged recovery actions leave the workspace alone.
 function ShellActions({ layout, ui, children }: ShellProps & { children: ReactNode }) {
-  const shell = useStageResilience(layout.clientUpdateSettings, ui.openSettings);
-  return <ShellActionContext.Provider value={shell}>{children}</ShellActionContext.Provider>;
+  const { actions, update } = useStageResilience(layout.clientUpdateSettings, ui.openSettings);
+  return (
+    <ShellActionContext.Provider value={actions}>
+      <UpdateStatusContext.Provider value={update}>{children}</UpdateStatusContext.Provider>
+    </ShellActionContext.Provider>
+  );
 }
 
 const CockpitContent = memo(function CockpitContent(props: ShellProps) {
