@@ -1150,6 +1150,7 @@ fn install_machine_runtime(
         runtime.attach_wrap_up_hint_tx(hint_ws_tx);
     }
     if let Some(store) = state.store.as_ref() {
+        runtime.attach_adoption_catalog(Arc::clone(&state.provider_catalog));
         runtime.attach_native_admission(machine_id.clone(), store.clone());
     }
     runtime.set_turn_end_listener(super::provider_accounts::controls::turn_end_listener(

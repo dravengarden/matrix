@@ -996,11 +996,8 @@ fn arm_worker_replay(worker: &mut super::WorkerPeer) {
         .earliest_unacked_seq
         .unwrap_or(worker.acked_runtime_seq.saturating_add(1))
         .max(worker.acked_runtime_seq.saturating_add(1));
-    if worker.highest_runtime_seq >= floor {
-        worker.replay_gate = Some((floor, worker.highest_runtime_seq));
-    } else {
-        worker.replay_gate = None;
-    }
+    let highest = worker.highest_runtime_seq;
+    worker.replay_gate = (highest >= floor).then_some((floor, highest));
     let after_runtime_seq = floor.saturating_sub(1).max(worker.acked_runtime_seq);
     let _ = worker.tx.send(Frame::Replay {
         session_id: worker.snapshot.session_id.clone(),
@@ -1318,7 +1315,7 @@ impl super::Broker {
         event_session: String,
         worker_epoch: String,
         runtime_seq: u64,
-        event: crate::runtime_wire::RuntimeEvent,
+        mut event: crate::runtime_wire::RuntimeEvent,
         diagnostics: Vec<crate::runtime_trace::SpanRecord>,
     ) {
         let Some(agent_no) = self.worker_agent_no(session_id, connection_id, &worker_epoch) else {
@@ -1331,6 +1328,7 @@ impl super::Broker {
                 .lock()
                 .contains(session_id);
             if !permanently_deleted {
+                self.observe_hibernation_event(session_id, connection_id, runtime_seq, &mut event);
                 self.record_uncertain_if_validated_peer(
                     session_id,
                     connection_id,
@@ -1958,6 +1956,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -2269,6 +2268,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -2471,6 +2471,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -2559,6 +2560,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -2626,6 +2628,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -2784,6 +2787,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -2942,6 +2946,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -3196,6 +3201,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 0,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -3440,6 +3446,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 1,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,
@@ -3793,6 +3800,7 @@ mod tests {
                 acked_runtime_seq: 0,
                 earliest_unacked_seq: None,
                 highest_runtime_seq: 1,
+                hibernating: Default::default(),
                 replay_gate: None,
                 welcomed: true,
                 replay_deferred: false,

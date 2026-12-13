@@ -59,6 +59,7 @@ mod observation;
 mod projects;
 mod reconnect;
 mod resident_state;
+mod startup;
 use resident_state::{durable_state_reply, resident_provider_generations};
 mod session_code;
 use reconnect::Backoff;
@@ -479,7 +480,7 @@ pub async fn run(command_name: &'static str) -> anyhow::Result<()> {
     run_args(args).await
 }
 
-async fn run_args(args: Args) -> anyhow::Result<()> {
+async fn run_args(mut args: Args) -> anyhow::Result<()> {
     if args.check_portable_session_deletion {
         crate::session_deletion_admission::require_empty_portable_namespace(&args.state_dir)?;
         crate::machine_components::check_portable_host_cache(
@@ -536,6 +537,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&preflight)?);
         return Ok(());
     }
+    args.state_dir = crate::machine_state::canonical_root(&args.state_dir)?;
     // An invalid Device configuration refuses startup before any state is
     // created, so a rolling update keeps the previous instance running.
     let device_config_path = crate::config::Scope::Device.path_in(&args.state_dir);
@@ -548,11 +550,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     let file_buffers_policy = crate::config::file_buffers::path(&args.state_dir);
     let _file_buffers_policy =
         crate::config::file_buffers::start(device_config.clone(), file_buffers_policy.clone())?;
-    let bootstrap_acp_generation = if args.desired_generation.is_empty() {
-        env!("CARGO_PKG_VERSION").to_owned()
-    } else {
-        args.desired_generation.clone()
-    };
+    let bootstrap_acp_generation = startup::bootstrap_generation(&args);
     let components = Arc::new(ComponentStore::new(
         args.state_dir.join("components"),
         args.artifact_public_key.as_deref(),
@@ -560,7 +558,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     )?);
     let capacity = host_resources::capacity(&args, &device_config);
     let (providers, _code_maintenance, browsers) =
-        start_plugin_runtime(&args, &device_config).await?;
+        startup::start_plugin_runtime(&args, &device_config).await?;
     // Reader floor 6a420ff5 is accepted for both components and Hawk's cold
     // bootstrap. Unadmitted Machines still open read-only without adoption.
     const INSTALLATION_TRACKING_ENABLED: bool = true;
@@ -613,7 +611,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     );
     // Memory is optional: a relay that cannot start leaves sessions without it.
     let memory_relay = if args.service_id.is_some() {
-        crate::memory_relay::MemoryRelay::start(&args.state_dir)
+        crate::memory_relay::MemoryRelay::start_at_root(&args.state_dir)
             .await
             .inspect_err(|error| tracing::warn!(%error, "memory relay unavailable"))
             .ok()
@@ -787,38 +785,6 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     )
     .map(|_| ());
     log_guard.finish(result)
-}
-
-/// Open the Plugin store, start its Code maintenance and bring up the browser
-/// manager on top of it. Units of a previous Machine process are adopted or
-/// stopped before any Controller can address them.
-async fn start_plugin_runtime(
-    args: &Args,
-    device_config: &crate::config::Handle,
-) -> anyhow::Result<(
-    Arc<MachinePluginStore>,
-    tokio::task::JoinHandle<()>,
-    Arc<crate::machine_browser::BrowserManager>,
-)> {
-    let state_dir = &args.state_dir;
-    let providers = Arc::new(MachinePluginStore::new(
-        state_dir,
-        current_platform(),
-        std::env::consts::ARCH.to_owned(),
-    )?);
-    if let Some(service_id) = args.service_id.as_deref() {
-        providers.set_service_id(service_id.to_owned());
-    }
-    let code_maintenance = providers.configure_code_maintenance(device_config.clone())?;
-    let browsers = crate::machine_browser::BrowserManager::new(
-        state_dir,
-        Arc::clone(&providers),
-        Some(device_config.clone()),
-        host_resources::memory_headroom_bytes,
-    )?;
-    browsers.reconcile_at_start().await;
-    host_resources::log_browser_pressure(Arc::downgrade(&browsers));
-    Ok((providers, code_maintenance, browsers))
 }
 
 fn managed_provider_environment(

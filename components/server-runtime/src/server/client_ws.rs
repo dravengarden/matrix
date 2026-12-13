@@ -992,7 +992,7 @@ fn handle_synchronous_command(
         // submitted. Live ownership is reconciled without a throwaway prompt.
         // Opening a trashed session is inspection only; it never wakes.
         Inbound::OpenSession { session_id } if state.hub.session_is_trashed(&session_id) => Ok(()),
-        Inbound::OpenSession { session_id } => open_session_command(state, session_id),
+        Inbound::OpenSession { session_id } => open_session_command(state, session_id, caller),
         Inbound::ResetSession { session_id } => match reset_session_command(state, session_id) {
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,

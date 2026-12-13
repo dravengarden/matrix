@@ -1292,6 +1292,21 @@ pub(super) fn project_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool
     project_snapshot_with_protocol(shared, worker, shared.protocol.load(Ordering::Acquire))
 }
 
+/// Keep Clear and retired worker epochs fenced while reconciling a pin
+/// or projecting a snapshot.
+pub(super) fn begin_snapshot_projection<'a>(
+    shared: &'a Shared,
+    worker: &WorkerSnapshot,
+) -> Option<parking_lot::RwLockReadGuard<'a, ()>> {
+    let projection = shared.hub.runtime_projection_guard();
+    if is_retired_crashed_epoch(shared, &worker.session_id, &worker.worker_epoch)
+        || !current_context(shared, worker)
+    {
+        return None;
+    }
+    Some(projection)
+}
+
 pub(super) fn project_snapshot_with_protocol(
     shared: &Shared,
     worker: &WorkerSnapshot,
@@ -1299,7 +1314,9 @@ pub(super) fn project_snapshot_with_protocol(
 ) -> bool {
     let mut worker = worker.clone();
     let mut raw_wrap = worker.wrap_up_steering;
-    let _projection = shared.hub.runtime_projection_guard();
+    let Some(_projection) = begin_snapshot_projection(shared, &worker) else {
+        return false;
+    };
     shared.wrap_up.sanitize_snapshot(
         &mut worker,
         raw_wrap,
@@ -1307,12 +1324,6 @@ pub(super) fn project_snapshot_with_protocol(
         runtime_protocol,
         &shared.hub,
     );
-    if is_retired_crashed_epoch(shared, &worker.session_id, &worker.worker_epoch) {
-        return false;
-    }
-    if !current_context(shared, &worker) {
-        return false;
-    }
     // Reconcile compatible provider release transitions before enforcing the
     // bound launch tuple, matching `apply_snapshot`.
     if admits_worker(shared, &worker) {

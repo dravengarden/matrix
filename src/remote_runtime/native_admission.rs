@@ -4,8 +4,19 @@
 //! ever falls back to the default account.
 use super::*;
 
+impl RemoteRuntime {
+    pub fn attach_native_admission(&self, machine: String, store: crate::store::Store) {
+        *self.shared.native_store.lock() = Some((machine, store));
+    }
+
+    pub fn attach_adoption_catalog(&self, catalog: Arc<crate::provider_catalog::ProviderCatalog>) {
+        let _ = self.shared.adoption_catalog.set(catalog);
+    }
+}
+
 mod portable;
-use portable::portable_vault;
+mod survivor;
+use portable::{admit_portable_snapshot, portable_vault};
 
 /// How a persisted named session is bound. Vault generations are issued
 /// above every native generation of the account, so a session names a
@@ -308,45 +319,6 @@ pub(super) async fn snapshot(
     }
 }
 
-async fn admit_portable_snapshot(
-    shared: &Shared,
-    store: &crate::store::Store,
-    (owner, machine): (&str, &str),
-    meta: &crate::model::SessionMeta,
-    launch: &StartSession,
-    call: PortableCall,
-    project: impl FnOnce() + Send,
-) -> EventAdmission {
-    let disconnected = AtomicBool::new(false);
-    match with_portable(shared, store, owner, meta, call, || async {
-        let fenced = shared.projection_fence.lock();
-        if *fenced || shared.shutdown.load(Ordering::Acquire) {
-            disconnected.store(true, Ordering::Release);
-            anyhow::bail!("runtime_disconnected");
-        }
-        anyhow::ensure!(
-            shared.hub.session_info(&meta.id).is_some_and(|info| {
-                !info.meta.closing
-                    && info.meta.owner_user_id == meta.owner_user_id
-                    && info.meta.machine_id == machine
-                    && matches(&info.meta, launch)
-            }),
-            "portable_session_binding_changed"
-        );
-        project();
-        Ok(())
-    })
-    .await
-    {
-        Ok(()) => EventAdmission::Admitted,
-        Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
-        Err(error) if is_retryable_native_store_error(&error) => EventAdmission::Retryable {
-            transient_store: true,
-        },
-        Err(_) => EventAdmission::DefinitiveDiscard,
-    }
-}
-
 async fn reconcile_uncertain_reload_rollback(
     shared: &Shared,
     store: &crate::store::Store,
@@ -530,13 +502,20 @@ async fn snapshot_admission(
     if meta.machine_id != machine {
         return EventAdmission::DefinitiveDiscard;
     }
+    let mut survivor = None;
     if !matches(&meta, launch) {
         if !shared.hub.runtime_placement_allowed(&meta) {
             return EventAdmission::DefinitiveDiscard;
         }
-        match recover_restarted_reload_rollback(shared, &store, worker, &meta, launch).await {
-            Ok(updated) => meta = updated,
-            Err(outcome) => return outcome,
+        if matches!(call, PortableCall::WorkerSnapshot)
+            && survivor::candidate(shared, &meta, worker, launch)
+        {
+            survivor = Some(worker);
+        } else {
+            match recover_restarted_reload_rollback(shared, &store, worker, &meta, launch).await {
+                Ok(updated) => meta = updated,
+                Err(outcome) => return outcome,
+            }
         }
     }
     let Some(owner) = meta.owner_user_id.as_deref() else {
@@ -569,6 +548,7 @@ async fn snapshot_admission(
             &store,
             (owner, &machine),
             &meta,
+            survivor,
             launch,
             call,
             project,
@@ -583,6 +563,7 @@ async fn snapshot_admission(
         &operation,
         &completion,
         &meta,
+        survivor,
         launch,
         project,
     )
@@ -598,6 +579,7 @@ async fn admit_native_snapshot(
     operation: &str,
     completion: &crate::store::provider_accounts::logins::NativeCompletion,
     meta: &crate::model::SessionMeta,
+    survivor: Option<&WorkerSnapshot>,
     launch: &StartSession,
     project: impl FnOnce() + Send,
 ) -> EventAdmission {
@@ -623,6 +605,9 @@ async fn admit_native_snapshot(
             if *fenced || shared.shutdown.load(Ordering::Acquire) {
                 disconnected.store(true, Ordering::Release);
                 anyhow::bail!("runtime_disconnected");
+            }
+            if let Some(worker) = survivor {
+                survivor::reconcile(shared, meta, worker, launch, Some(profile))?;
             }
             let current = shared
                 .hub
@@ -690,11 +675,15 @@ fn launch(command: &CoreCommand) -> Option<&StartSession> {
 }
 
 fn matches(meta: &crate::model::SessionMeta, session: &StartSession) -> bool {
+    meta.provider_version == session.provider_version
+        && meta.provider_generation_digest == session.provider_generation_digest
+        && matches_except_release(meta, session)
+}
+
+fn matches_except_release(meta: &crate::model::SessionMeta, session: &StartSession) -> bool {
     meta.id == session.session_id
         && meta.provider == session.provider
         && meta.provider_account_id == session.provider_account_id
-        && meta.provider_version == session.provider_version
-        && meta.provider_generation_digest == session.provider_generation_digest
         && meta.provider_auth_generation == session.provider_auth_generation
         && meta.cwd == session.cwd
         && meta.execution_binding == session.execution_binding
@@ -1496,6 +1485,7 @@ fn validate_delivery(
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod survivor;
 
     fn deepseek_packages() -> Vec<cowboy_provider_sdk::ProviderPackage> {
         [

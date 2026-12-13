@@ -42,6 +42,7 @@ mod session_agents;
 pub(crate) use runtime_cleanup::execution_namespace_root;
 mod crashed_drain;
 pub mod deletions;
+mod hibernation;
 mod host_ipv4_only;
 pub use host_ipv4_only::{DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL, HostIpv4OnlyEgressConfig};
 mod auth_generation_pins;
@@ -313,6 +314,8 @@ struct WorkerPeer {
     acked_runtime_seq: u64,
     earliest_unacked_seq: Option<u64>,
     highest_runtime_seq: u64,
+    /// Only live while this peer's hibernation reservation is held.
+    hibernating: std::sync::Weak<AtomicU64>,
     replay_gate: Option<(u64, u64)>,
     welcomed: bool,
     replay_deferred: bool,
@@ -2172,79 +2175,6 @@ impl Broker {
     async fn reset_session(self: &Arc<Self>, session: StartSession, command_id: String) {
         self.reset_session_inner(session, None, command_id, false)
             .await;
-    }
-
-    /// Release an idle session's worker without deleting the session. Unlike
-    /// [`Self::reset_session`] nothing relaunches: the declaration is dropped
-    /// and the Controller's next `EnsureSession` resumes the retained native
-    /// thread, exactly as after a Machine restart. A turn, a permission prompt
-    /// or native background work refuses, because stopping would lose it.
-    async fn hibernate_session(
-        self: &Arc<Self>,
-        session_id: String,
-        command_id: String,
-        expected_worker_epoch: Option<String>,
-    ) {
-        let cleanup_gate = self.session_lifecycle_gate(&session_id);
-        let _cleanup_guard = cleanup_gate.lock().await;
-        if self.account_session_stopped(&session_id) || self.permanently_deleted(&session_id) {
-            self.command_rejected(
-                &session_id,
-                command_id,
-                "account session is quiesced or deleted; nothing to hibernate".into(),
-            );
-            return;
-        }
-        let mut snapshot =
-            match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref()) {
-                Ok(snapshot) => snapshot,
-                Err(reason) => {
-                    self.command_rejected(&session_id, command_id, reason.to_owned());
-                    return;
-                }
-            };
-        // Retain narrowly scoped target cleanup while the hibernating worker stops.
-        let mut departing_cleanup = wrap_up::capture_departing_cleanup(self, &session_id);
-        let released = self.sessions.lock().remove(&session_id);
-        self.awaiting_reconnect.lock().remove(&session_id);
-        self.clear_terminal_exit_state(&session_id);
-        self.unpin_fallback(&session_id);
-        if !self.force_recycle_failed_start(&session_id).await {
-            if let Some(session) = released {
-                self.sessions.lock().insert(session_id.clone(), session);
-            }
-            self.release_departing_cleanup_and_republish(&mut departing_cleanup);
-            // Retain the launch fence and worker ownership for reconciliation.
-            self.command_rejected(
-                &session_id,
-                command_id,
-                "worker stop is unconfirmed; retry hibernation after reconciliation".into(),
-            );
-            return;
-        }
-        // Only revoke the gateway replay snapshot after the worker stop is confirmed,
-        // so a failed hibernation never drops protection for a still-running worker.
-        if let Some(session) = &released {
-            self.revoke_cache_protection(session, &session_id, "session_hibernated");
-        }
-        self.clear_pending_commands_and_retire_unhanded(&session_id);
-        self.release_tombstone(&session_id);
-        self.session_states.lock().remove(&session_id);
-        snapshot.state = WorkerState::Exited;
-        snapshot.exit_detail = Some("hibernated".to_owned());
-        snapshot.background_tasks = Some(0);
-        snapshot.worker_pinned_background_tasks = Some(0);
-        tracing::info!(session = %session_id, "session hibernated");
-        self.send_controller(Frame::Snapshot {
-            worker: Box::new(snapshot),
-        });
-        self.send_controller(Frame::CommandAck {
-            busy: None,
-            session_id,
-            command_id,
-            accepted: true,
-            reason: None,
-        });
     }
 
     #[cfg(test)]
@@ -4496,6 +4426,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     mod account_recovery;
     mod deletion_process;
+    mod hibernation_stop;
     mod incarnation_process;
     mod portable_launch;
 
@@ -7535,25 +7466,25 @@ mod tests {
         let mut worker = broker.snapshots().into_iter().next().expect("worker");
         worker.state = WorkerState::Running;
         worker.current_turn_id = None;
-        assert_eq!(account_unit::hibernation_refusal(&worker), None);
+        assert_eq!(hibernation::hibernation_refusal(&worker), None);
         worker.pending_permissions = vec!["permission-1".to_owned()];
-        assert!(account_unit::hibernation_refusal(&worker).is_some());
+        assert!(hibernation::hibernation_refusal(&worker).is_some());
         worker.pending_permissions.clear();
         worker.background_tasks = Some(1);
-        assert!(account_unit::hibernation_refusal(&worker).is_some());
+        assert!(hibernation::hibernation_refusal(&worker).is_some());
         worker.background_tasks = Some(0);
         worker.pending_prompt_count = 1;
-        assert!(account_unit::hibernation_refusal(&worker).is_some());
+        assert!(hibernation::hibernation_refusal(&worker).is_some());
 
         worker.pending_prompt_count = 0;
         worker.reports_worker_pins = true;
         worker.worker_pinned_background_tasks = None;
-        assert!(account_unit::hibernation_refusal(&worker).is_some());
+        assert!(hibernation::hibernation_refusal(&worker).is_some());
         worker.background_tasks = Some(2);
         worker.worker_pinned_background_tasks = Some(0);
-        assert_eq!(account_unit::hibernation_refusal(&worker), None);
+        assert_eq!(hibernation::hibernation_refusal(&worker), None);
         worker.worker_pinned_background_tasks = Some(1);
-        assert!(account_unit::hibernation_refusal(&worker).is_some());
+        assert!(hibernation::hibernation_refusal(&worker).is_some());
     }
 
     #[tokio::test]

@@ -734,6 +734,14 @@ impl Hub {
     }
 
     pub fn reconcile_provider_release(&self, worker: &WorkerSnapshot) {
+        self.reconcile_provider_release_with_carry(worker, None);
+    }
+
+    pub(crate) fn reconcile_provider_release_with_carry(
+        &self,
+        worker: &WorkerSnapshot,
+        verified: Option<(&SessionMeta, &NamedReleaseCarry)>,
+    ) {
         if !self.matches_runtime_agent(&worker.session_id, worker.agent_no)
             || !self.matches_delegation_launch(worker)
         {
@@ -754,6 +762,21 @@ impl Hub {
             let Some(session) = sessions.get_mut(&worker.session_id) else {
                 return;
             };
+            // Only the exact row admitted under the account lock can be restored.
+            // Explicit reloads retain exclusive ownership of their rollback.
+            if let Some((expected, _)) = verified
+                && (self.has_provider_reload_rollback(&worker.session_id)
+                    || session.meta.provider_update.is_some()
+                    || session.meta.machine_id != expected.machine_id
+                    || session.meta.owner_user_id != expected.owner_user_id
+                    || session.meta.provider_version != expected.provider_version
+                    || session.meta.provider_generation_digest
+                        != expected.provider_generation_digest
+                    || session.meta.provider_behavior != expected.provider_behavior
+                    || session.meta.system != expected.system)
+            {
+                return;
+            }
             // R3-H5: apply the durable StopAttempted / uncertain rollback phase
             // fence to default-account reconciliation as well so a still-live
             // old worker never rewrites the pin while Machine may already be
@@ -770,7 +793,7 @@ impl Hub {
                     .require_provider_release_transition(
                         &launch.provider_version,
                         &launch.provider_generation_digest,
-                        None,
+                        verified.map(|(_, carry)| carry),
                     )
                     .is_err()
                 || session.meta.require_runtime_launch().is_err()

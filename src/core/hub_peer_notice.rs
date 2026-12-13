@@ -105,19 +105,25 @@ impl Hub {
         }
     }
 
+    /// Borrow the session for a bounded, read-only projection.
+    pub(in crate::core) fn inspect_session<T>(
+        &self,
+        id: &str,
+        read: impl FnOnce(&Session) -> T,
+    ) -> Option<T> {
+        self.inner.sessions.lock().get(id).map(read)
+    }
+
     #[must_use]
     pub fn pending_scheduled_drafts(&self, session_id: &str) -> usize {
-        self.inner
-            .sessions
-            .lock()
-            .get(session_id)
-            .map_or(0, |session| {
-                session
-                    .drafts
-                    .iter()
-                    .filter(|draft| draft.schedule.is_some())
-                    .count()
-            })
+        self.inspect_session(session_id, |session| {
+            session
+                .drafts
+                .iter()
+                .filter(|draft| draft.schedule.is_some())
+                .count()
+        })
+        .unwrap_or(0)
     }
 
     /// Submit a prompt no human sent (call notice, peer notice, scheduled wakeup).
@@ -350,6 +356,35 @@ impl Hub {
         drop(sessions);
         self.publish_pending_snapshot(sender, &[]);
         Some(PeerNoticeQueueWrite { row_id, ack })
+    }
+
+    /// Older Controllers dropped a returned notice's memory wait after an
+    /// idle hibernation was recorded as a crash. Only recover an internal
+    /// notice still at the head, never infer delivery from a dispatch record.
+    pub fn stranded_reclaim_notice(&self, id: &str) -> Option<String> {
+        self.inspect_session(id, |s| {
+            let head = s.queue.first()?;
+            let Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source }) = &head.origin else {
+                return None;
+            };
+            if source != "session_notice"
+                || latest_crash_detail_for_session(s)?
+                    != "agent subprocess exited mid-session (signal: 15 (SIGTERM))"
+            {
+                return None;
+            }
+            let prior = s.log.iter().rev().find_map(|entry| match &entry.event {
+                Event::Lifecycle { status, .. } if *status != Status::Crashed => Some(*status),
+                _ => None,
+            });
+            let cmid = head.cmid.as_deref()?;
+            (prior == Some(Status::Running)
+                && cmid.starts_with(crate::agent_model::PEER_NOTICE_PREFIX)
+                && !s.log.iter().any(|entry| {
+                    entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry)
+                }))
+            .then(|| cmid.to_owned())
+        })?
     }
 
     /// Wake the exact durable notice if it is at the head and can run.

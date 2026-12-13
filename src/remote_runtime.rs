@@ -254,6 +254,7 @@ pub struct Shared {
     provider_auth: Option<Arc<crate::provider_service::ProviderAuthService>>,
     auth_recipient_key: Option<String>,
     telemetry: Mutex<Option<(String, crate::observability::Observability)>>,
+    adoption_catalog: std::sync::OnceLock<Arc<crate::provider_catalog::ProviderCatalog>>,
     native_store: Mutex<Option<(String, crate::store::Store)>>,
     turn_ends: Mutex<Option<turn_end::Listener>>,
     /// Dedicated execution-recovery send fences (Finding 3 & Finding 8).
@@ -409,6 +410,7 @@ impl RemoteRuntime {
                 provider_auth: Some(provider_auth),
                 auth_recipient_key,
                 telemetry: Mutex::new(None),
+                adoption_catalog: std::sync::OnceLock::new(),
                 native_store: Mutex::new(None),
                 turn_ends: Mutex::new(None),
                 recovery_fences: Mutex::new(HashMap::new()),
@@ -430,8 +432,8 @@ impl RemoteRuntime {
         provider_auth: Option<Arc<crate::provider_service::ProviderAuthService>>,
     ) -> Arc<Self> {
         let (notify, notify_rx) = mpsc::unbounded_channel();
-        let declarations = bootstrap
-            .workers
+        let workers = &bootstrap.workers;
+        let declarations = workers
             .iter()
             .filter_map(|worker| worker.launch.clone())
             .map(|mut session| {
@@ -466,27 +468,23 @@ impl RemoteRuntime {
                 declarations: Mutex::new(declarations),
                 declaration_repairs: Mutex::new(HashMap::new()),
                 workers: Mutex::new(
-                    bootstrap
-                        .workers
+                    workers
                         .iter()
                         .cloned()
                         .map(|worker| (worker.session_id.clone(), worker))
                         .collect(),
                 ),
-                crashed_worker_sightings: Mutex::new(snapshot::seed_crashed_sightings(
-                    &bootstrap.workers,
-                )),
+                crashed_worker_sightings: Mutex::new(snapshot::seed_crashed_sightings(workers)),
                 draining_crashed_epochs: Mutex::new(snapshot::seed_draining_crashed_epochs(
-                    &bootstrap.workers,
+                    workers,
                 )),
                 departing_cleanup_epochs: Mutex::new(snapshot::seed_departing_cleanup_epochs(
-                    &bootstrap.workers,
+                    workers,
                 )),
                 retired_crashed_epochs: Mutex::new(HashMap::new()),
                 config_sync_epochs: Mutex::new(HashMap::new()),
                 config_startups: Mutex::new(
-                    bootstrap
-                        .workers
+                    workers
                         .iter()
                         .filter(|worker| worker.state == WorkerState::Starting)
                         .map(|worker| worker.session_id.clone())
@@ -519,6 +517,7 @@ impl RemoteRuntime {
                 provider_auth,
                 auth_recipient_key: None,
                 telemetry: Mutex::new(None),
+                adoption_catalog: std::sync::OnceLock::new(),
                 native_store: Mutex::new(None),
                 turn_ends: Mutex::new(None),
                 recovery_fences: Mutex::new(HashMap::new()),
@@ -1033,10 +1032,6 @@ impl RemoteRuntime {
         telemetry: crate::observability::Observability,
     ) {
         *self.shared.telemetry.lock() = Some((machine, telemetry));
-    }
-
-    pub fn attach_native_admission(&self, machine: String, store: crate::store::Store) {
-        *self.shared.native_store.lock() = Some((machine, store));
     }
 
     pub fn set_teardown_notice_wake(&self, wake: TeardownNoticeWake) {

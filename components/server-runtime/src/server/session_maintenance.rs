@@ -8,6 +8,8 @@ use crate::core::settings_keys::{MACHINE_MAINTENANCE_PREFIX, SESSION_RESOURCE_WA
 use crate::machine_protocol::MachineCapacity;
 
 pub mod crashed_workers;
+#[cfg(test)]
+mod reclaim_retry_tests;
 
 pub use cowboy_server_auth::server::WAIT_PREFIX;
 pub const MACHINE_CONNECTION_WAIT: &str = "waiting for Machine connection";
@@ -90,11 +92,21 @@ pub fn queue_initial_prompt(
 pub const EXPLICIT_RETRY_WAIT: &str = "waiting to send";
 
 pub fn wait(hub: &Hub, session: &str, reason: &str) {
+    wait_for_dispatch(hub, session, reason, None);
+}
+
+/// A pre-handoff refusal on a crashed session must retain the automatic
+/// retry for that message, without acquiring an explicit send's Pause bypass.
+pub(crate) fn wait_for_dispatch(hub: &Hub, session: &str, reason: &str, cmid: Option<&str>) {
     hub.set_resource_wait(session, Some(reason.to_owned()));
     // The Hub serializes every wait write. The wait keeps when it began and
     // an admitted prompt's right to the execution-Machine retry.
     hub.edit_resource_wait(session, |current| {
-        Some(crate::core::next_wait(current.as_ref(), reason))
+        let mut wait = crate::core::next_wait(current.as_ref(), reason);
+        if let Some(cmid) = cmid {
+            wait["retry_dispatch"] = serde_json::json!(cmid);
+        }
+        Some(wait)
     });
 }
 
@@ -171,42 +183,39 @@ fn restore_held_waits(hub: &Hub, sessions: &[crate::core::SessionMeta]) {
     }
 }
 
-/// End a wait with nothing left to retry: an empty queue with nothing in
-/// flight, or a crashed or interrupted session whose wait is neither for its
-/// execution Machine nor for an explicit send. An explicit send keeps its
-/// intent across a transient wait: it bypasses Pause and revives a crashed
-/// session once, as the original send would have; an admitted send that only
-/// waits for its execution Machine still revives once. Both clears recheck
-/// where a hold is installed: a requeue may have just returned a held row.
+/// Only at startup: a subsequent permanent refusal must end the retry.
+fn restore_reclaim_waits(hub: &Hub) {
+    for meta in hub.session_list() {
+        if meta.status == Status::Crashed
+            && waiting(hub, &meta.id).is_none()
+            && let Some(cmid) = hub.stranded_reclaim_notice(&meta.id)
+        {
+            wait_for_dispatch(hub, &meta.id, EXPLICIT_RETRY_WAIT, Some(&cmid));
+        }
+    }
+}
+
+/// Empty, settled queues have no work. A crash or interruption normally
+/// ends automatic drain, except for an admitted retry or held explicit send.
+/// Never clear the wait between recording it and restoring its queue row.
 fn wait_ended(
     hub: &Hub,
     meta: &crate::core::SessionMeta,
     queued: usize,
-    target_wait: bool,
+    retry: bool,
     explicit: bool,
 ) -> bool {
-    if queued == 0
-        && !hub.session_has_in_flight_prompt(&meta.id)
+    (queued == 0
+        || (matches!(meta.status, Status::Crashed | Status::Interrupted) && !retry && !explicit))
         && hub.clear_idle_resource_wait(&meta.id)
-    {
-        return true;
-    }
-    matches!(meta.status, Status::Crashed | Status::Interrupted)
-        && !target_wait
-        && !explicit
-        && hub.clear_resource_wait_unless_held(&meta.id)
 }
 
 /// Whether maintenance retries a waiting session's head this tick: Pause
-/// holds everything but an explicit send, and only a sleeping or idle
-/// session is revived for an automatic row (a notice or ordinary drain).
-pub(crate) fn retries_wait(
-    meta: &crate::core::SessionMeta,
-    target_wait: bool,
-    explicit: bool,
-) -> bool {
+/// holds everything but an explicit send. A returned automatic dispatch
+/// retains its retry without gaining permission to bypass Pause.
+pub(crate) fn retries_wait(meta: &crate::core::SessionMeta, retry: bool, explicit: bool) -> bool {
     (!meta.paused || explicit)
-        && (target_wait || explicit || matches!(meta.status, Status::Exited | Status::Running))
+        && (retry || explicit || matches!(meta.status, Status::Exited | Status::Running))
 }
 
 /// Whether the session's wait keeps the execution-Machine retry: its reason
@@ -392,7 +401,59 @@ pub fn reload_lease(state: &Arc<AppState>, session: &str) -> Result<Box<dyn Send
         .map_err(|_| format!("{WAIT_PREFIX}maintenance is finishing"))
 }
 
+fn retry_waiting_sessions(state: &Arc<AppState>, sessions: &[crate::core::SessionMeta]) {
+    restore_held_waits(&state.hub, sessions);
+    let mut waiting_sessions = sessions
+        .iter()
+        .filter_map(|meta| {
+            waiting(&state.hub, &meta.id).map(|(since, reason)| (since, meta, reason))
+        })
+        .collect::<Vec<_>>();
+    waiting_sessions.sort_by_key(|(since, meta, _)| (*since, meta.id.as_str()));
+    let mut resumed = std::collections::HashSet::new();
+    for (_, meta, reason) in waiting_sessions {
+        let returned = (meta.status == Status::Crashed)
+            .then(|| state.hub.returned_dispatch_head(&meta.id))
+            .flatten();
+        let retry = returned.is_some() || awaits_target(&state.hub, &meta.id);
+        state.hub.set_resource_wait(&meta.id, Some(reason));
+        let Some(info) = state.hub.session_info(&meta.id) else {
+            continue;
+        };
+        let explicit = state.hub.explicit_wait(&meta.id);
+        if wait_ended(&state.hub, meta, info.queue_count, retry, explicit) {
+            continue;
+        }
+        if retries_wait(meta, retry, explicit) {
+            if retry_blocked(state, meta, explicit) {
+                continue;
+            }
+            if !holds_worker_slot(&state.runtime_router, meta) {
+                if let Some(reason) = resource_block(state, &meta.machine_id) {
+                    wait(&state.hub, &meta.id, reason);
+                    continue;
+                }
+                if session_reclaim::decisions(&meta.machine_id)
+                    .try_lock_owned()
+                    .is_err()
+                    || !resumed.insert(meta.machine_id.clone())
+                {
+                    continue;
+                }
+            }
+            if explicit {
+                state.hub.retry_explicit_wait(&meta.id);
+            } else {
+                state
+                    .hub
+                    .retry_connected_head(&meta.id, returned.as_deref());
+            }
+        }
+    }
+}
+
 pub fn start(state: &Arc<AppState>) {
+    restore_reclaim_waits(&state.hub);
     let weak = Arc::downgrade(state);
     state
         .supervisor
@@ -443,49 +504,7 @@ pub fn start(state: &Arc<AppState>) {
                 state.machine_snapshots.publish().await;
                 last_projection = projection;
             }
-            restore_held_waits(&state.hub, &sessions);
-            let mut waiting_sessions = sessions
-                .iter()
-                .filter_map(|meta| {
-                    waiting(&state.hub, &meta.id).map(|(since, reason)| (since, meta, reason))
-                })
-                .collect::<Vec<_>>();
-            waiting_sessions.sort_by_key(|(since, meta, _)| (*since, meta.id.as_str()));
-            let mut resumed = std::collections::HashSet::new();
-            for (_, meta, reason) in waiting_sessions {
-                let target_wait = awaits_target(&state.hub, &meta.id);
-                state.hub.set_resource_wait(&meta.id, Some(reason));
-                let Some(info) = state.hub.session_info(&meta.id) else {
-                    continue;
-                };
-                let explicit = state.hub.explicit_wait(&meta.id);
-                if wait_ended(&state.hub, meta, info.queue_count, target_wait, explicit) {
-                    continue;
-                }
-                if retries_wait(meta, target_wait, explicit) {
-                    if retry_blocked(&state, meta, explicit) {
-                        continue;
-                    }
-                    if !holds_worker_slot(&state.runtime_router, meta) {
-                        if let Some(reason) = resource_block(&state, &meta.machine_id) {
-                            wait(&state.hub, &meta.id, reason);
-                            continue;
-                        }
-                        if session_reclaim::decisions(&meta.machine_id)
-                            .try_lock_owned()
-                            .is_err()
-                            || !resumed.insert(meta.machine_id.clone())
-                        {
-                            continue;
-                        }
-                    }
-                    if explicit {
-                        state.hub.retry_explicit_wait(&meta.id);
-                    } else {
-                        state.hub.retry_connected_wait(&meta.id);
-                    }
-                }
-            }
+            retry_waiting_sessions(&state, &sessions);
             let capacities = state.session_maintenance.capacities.read().clone();
             for (machine, capacity) in capacities {
                 let woken = session_reclaim::recent_wakes(None);
