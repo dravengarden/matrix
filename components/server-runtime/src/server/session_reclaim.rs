@@ -256,7 +256,7 @@ pub fn candidates_in(
             let delegated = hub.is_delegated_executor(&session.id);
             Some(Candidate {
                 holds_slot: holds_worker_slot(router, &session),
-                in_flight: hub.session_has_in_flight_prompt(&session.id),
+                in_flight: hub.session_has_pending_prompt_or_queue(&session.id),
                 cache_protection: crate::managed_config::cache_protection(
                     &configuration,
                     &preferences,

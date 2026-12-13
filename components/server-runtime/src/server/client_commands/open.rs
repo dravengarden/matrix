@@ -1,9 +1,13 @@
 use super::*;
 
-/// Open a session, reviving it unless its last turn was interrupted or it
-/// failed with a terminal Provider error.
+/// Web opens inspect history. The Agent API's explicit sessions.wake uses
+/// the same authorized command path but requests an admitted worker launch.
 #[allow(clippy::too_many_arguments)]
-pub fn open_session_command(state: &Arc<AppState>, session_id: String) -> Result<(), String> {
+pub fn open_session_command(
+    state: &Arc<AppState>,
+    session_id: String,
+    caller: &crate::prompt_origin::RequestCaller,
+) -> Result<(), String> {
     // Do NOT revive an INTERRUPTED session on open. Reviving would flip it
     // to Starting→Running, hiding the fact that its last turn was cut off
     // by a restart — and a stale in-flight tool from that turn would then
@@ -29,6 +33,19 @@ pub fn open_session_command(state: &Arc<AppState>, session_id: String) -> Result
                         .is_some_and(|rule| rule.user_detail.is_some())
                 })
     });
+    if matches!(caller, crate::prompt_origin::RequestCaller::Agent { .. })
+        && meta
+            .as_ref()
+            .is_some_and(|meta| matches!(meta.status, Status::Crashed | Status::Exited))
+    {
+        if terminal_provider_error {
+            return Err("session has a terminal Provider error".into());
+        }
+        if state.supervisor.has_live_worker(&session_id) {
+            return Ok(());
+        }
+        return state.supervisor.wake_for_queued_prompt(&session_id);
+    }
     if terminal_provider_error || state.hub.status(&session_id) == Some(Status::Interrupted) {
         // Interrupted sessions remain stopped until the user submits a
         // message or explicitly sends queued work.
@@ -120,7 +137,12 @@ mod tests {
         );
         let before = state.hub.session_info("peer").unwrap();
         let mut frames = state.hub.subscribe();
-        open_session_command(state, "peer".into()).unwrap();
+        open_session_command(
+            state,
+            "peer".into(),
+            &crate::prompt_origin::RequestCaller::Person,
+        )
+        .unwrap();
         // The existing Machine projection, not a deletion, status change or
         // session error, informs the Web client.
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -145,7 +167,12 @@ mod tests {
         assert_eq!(after.queue_count, before.queue_count);
         assert_eq!(after.drafts_count, before.drafts_count);
 
-        open_session_command(state, "gone".into()).unwrap();
+        open_session_command(
+            state,
+            "gone".into(),
+            &crate::prompt_origin::RequestCaller::Person,
+        )
+        .unwrap();
         assert!(state.hub.session_info("gone").is_none());
         assert!(frames.try_recv().is_err());
     }

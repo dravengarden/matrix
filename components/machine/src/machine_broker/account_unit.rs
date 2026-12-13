@@ -991,53 +991,6 @@ impl Broker {
     }
 }
 
-impl Broker {
-    pub(super) fn reserve_hibernation(
-        &self,
-        session_id: &str,
-        expected_worker_epoch: Option<&str>,
-    ) -> Result<WorkerSnapshot, &'static str> {
-        // Use the prompt dispatch lock order. Fence further dispatch while the
-        // same snapshot that supplied the worker pins is still locked.
-        let mut cancelled = self.cancelled_sessions.lock();
-        let workers = self.workers.lock();
-        let worker = &workers
-            .get(session_id)
-            .ok_or("session has no live worker")?
-            .snapshot;
-        if expected_worker_epoch.is_some_and(|epoch| worker.worker_epoch != epoch) {
-            return Err("worker epoch changed before hibernation");
-        }
-        let dispatched = self.dispatched_prompts.lock();
-        if dispatched.has_unacked_for_epoch(session_id, &worker.worker_epoch) {
-            return Err("session has queued prompts");
-        }
-        if let Some(reason) = hibernation_refusal(worker) {
-            return Err(reason);
-        }
-        if self.launching.lock().contains(session_id) {
-            return Err("session is starting");
-        }
-        cancelled.insert(session_id.to_owned());
-        Ok(worker.clone())
-    }
-}
-
-/// Why a live worker cannot hibernate now, if anything would be lost.
-pub(super) fn hibernation_refusal(worker: &WorkerSnapshot) -> Option<&'static str> {
-    if worker.state != WorkerState::Running || worker.current_turn_id.is_some() {
-        Some("session is busy")
-    } else if !worker.pending_permissions.is_empty() {
-        Some("session is waiting for a permission decision")
-    } else if worker.has_worker_pins() {
-        Some("session has background work in progress")
-    } else if worker.pending_prompt_count > 0 {
-        Some("session has a queued prompt")
-    } else {
-        None
-    }
-}
-
 pub(super) fn cutover_concurrency() -> usize {
     std::thread::available_parallelism()
         .map_or(4, std::num::NonZeroUsize::get)
@@ -1097,6 +1050,7 @@ pub(super) fn new_registered_peer(
         acked_runtime_seq: 0,
         earliest_unacked_seq: None,
         highest_runtime_seq: 0,
+        hibernating: Default::default(),
         replay_gate: None,
         welcomed,
         replay_deferred: false,

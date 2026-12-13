@@ -537,6 +537,58 @@ pub(super) async fn confirm(store: &MachinePluginStore, session: &str) -> Result
     store.record_account_worker_exit_current(session, &receipt.account, receipt.launch)
 }
 
+impl super::Broker {
+    // A systemd stop immediately signals the entire cgroup, including ACP.
+    // Give the cooperative Stop time to finish and reap the agent first.
+    pub(super) async fn await_hibernation_exit(&self, session_id: &str, unit: &str) -> bool {
+        tokio::time::timeout(super::DIRECT_WORKER_GRACEFUL_STOP_TIMEOUT, async {
+            loop {
+                if unit_inactive(unit).await.unwrap_or(false)
+                    && confirm_recycled(&self.args.provider_store, session_id, unit)
+                        .await
+                        .is_ok()
+                {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    pub(super) async fn stop_systemd_worker(&self, session_id: &str, unit: &str) -> bool {
+        // Never stop a named unit whose incarnation has changed.
+        let stop_allowed = match stop_allowed(&self.args.provider_store, session_id, unit).await {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                tracing::warn!(session = session_id, %error, "systemd stop identity unconfirmed");
+                return false;
+            }
+        };
+        let mut command = Command::new("systemctl");
+        command.kill_on_drop(true);
+        command.args(["--user", "stop", unit]);
+        let stopped = !stop_allowed
+            || matches!(tokio::time::timeout(Duration::from_secs(30), command.status()).await, Ok(Ok(status)) if status.success());
+        // Collected default workers have no account journal. Their exact
+        // unit's observed absence can recover a failed stop; named workers
+        // still require their durable, incarnation-scoped tree proof.
+        let confirmed = confirm_recycled(&self.args.provider_store, session_id, unit)
+            .await
+            .is_ok();
+        if !stopped && !confirmed {
+            tracing::error!(
+                session = session_id,
+                "worker systemd stop was not confirmed"
+            );
+            self.cancelled_sessions.lock().insert(session_id.to_owned());
+            return false;
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
