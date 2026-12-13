@@ -1,7 +1,7 @@
 //! Authenticated HTTP routes and shared service operations for Cowboy Automations
 //! (`docs/automations.md` §4-6).
 
-pub(in crate::server) mod agent_binding;
+pub mod agent_binding;
 mod approval;
 
 use std::collections::BTreeMap;
@@ -128,20 +128,8 @@ pub async fn list(
         .await
     {
         Ok(automations) => {
-            let mut rows = vec![];
-            for a in automations {
-                let mut v = json!(a);
-                agent_binding::annotate(
-                    store,
-                    &auth_req.principal.user_id,
-                    a.active_revision_id
-                        .as_deref()
-                        .or(a.pending_revision_id.as_deref()),
-                    &mut v,
-                )
-                .await;
-                rows.push(v);
-            }
+            let rows =
+                agent_binding::list_rows(store, &auth_req.principal.user_id, automations).await;
             Json(json!({
                 "enabled": policy.enabled,
                 "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
@@ -332,11 +320,74 @@ pub async fn stage_inner(
         req.runtime_machine_id,
     )
     .await?;
+    let input = prepare_stage(
+        state,
+        owner_user_id,
+        id_or_slug,
+        PreparedBundle {
+            bundle,
+            binding: binding.as_ref(),
+            runtime,
+            operation_id: req.operation_id,
+            staged_by_session_id,
+            caller_placement,
+        },
+    )
+    .await?;
+    match binding {
+        Some(b) => {
+            store
+                .stage_bound_automation(&input, &b.id, b.revision)
+                .await
+        }
+        None => store.stage_automation_revision(&input).await,
+    }
+    .map_err(map_store_err)
+}
+
+struct PreparedBundle<'a> {
+    bundle: crate::automations::capture::CapturedContextBundle,
+    binding: Option<&'a crate::server::agents::Binding>,
+    runtime: Option<String>,
+    operation_id: String,
+    staged_by_session_id: Option<String>,
+    caller_placement: Option<CallerMachinePlacement>,
+}
+
+async fn prepare_stage(
+    state: &AppState,
+    owner_user_id: &str,
+    id_or_slug: &str,
+    prepared: PreparedBundle<'_>,
+) -> Result<StageRevisionInput, (StatusCode, &'static str, String)> {
+    let PreparedBundle {
+        bundle,
+        binding,
+        runtime,
+        operation_id,
+        staged_by_session_id,
+        caller_placement,
+    } = prepared;
+    let policy = ServicePolicy::from_state(state);
+    let store = state.store.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "store_unavailable",
+        "Store unavailable".into(),
+    ))?;
     let placement =
         resolve_authoritative_placement(state, owner_user_id, &bundle.spec, runtime.as_deref())
             .await
             .map_err(|(code, msg)| (placement_error_status(code), code, msg))?;
 
+    if binding.is_some()
+        && (placement.workspace_id.is_empty() || placement.workspace_canonical_path.is_empty())
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "automation_binding_refused",
+            "R2 Agent bindings require an enrolled project workspace".into(),
+        ));
+    }
     let existing_id = store
         .get_automation(owner_user_id, id_or_slug)
         .await
@@ -398,22 +449,14 @@ pub async fn stage_inner(
         provider_account_id: placement.provider_account_id,
         staged_by_session_id,
         caller_placement,
-        operation_id: req.operation_id,
+        operation_id,
         request_hash,
         max_automations_per_owner: policy.max_automations_per_owner,
         max_pending_revisions_per_automation: policy.max_pending_revisions_per_automation,
         max_owner_bytes: policy.max_revision_storage_bytes_per_owner,
         now_ms: now_ms(),
     };
-    match binding {
-        Some(b) => {
-            store
-                .stage_bound_automation(&input, &b.id, b.revision)
-                .await
-        }
-        None => store.stage_automation_revision(&input).await,
-    }
-    .map_err(map_store_err)
+    Ok(input)
 }
 
 pub async fn pause(
@@ -1074,7 +1117,17 @@ pub(super) fn placement_error_status(code: &str) -> StatusCode {
 
 pub(super) fn map_store_err(err: anyhow::Error) -> (StatusCode, &'static str, String) {
     let text = err.to_string();
-    if text.contains("cross_machine_denied") {
+    if text.contains("automation_binding_refused")
+        || text.contains("agent_conflict")
+        || text.contains("unsupported binding constraint")
+        || text.contains("unenforceable automation binding")
+    {
+        (
+            StatusCode::CONFLICT,
+            "automation_binding_refused",
+            "The Agent binding cannot be enforced for this automation".into(),
+        )
+    } else if text.contains("cross_machine_denied") {
         (StatusCode::FORBIDDEN, "cross_machine_denied", text)
     } else if text.contains("browser_approval_required") {
         (StatusCode::FORBIDDEN, "browser_approval_required", text)

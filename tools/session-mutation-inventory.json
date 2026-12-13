@@ -1228,7 +1228,9 @@
     "call:insert_revision_tx": 1,
     "call:write_receipt_tx": 2,
     "sql:update:automation_runs": 2,
-    "call:insert_snapshot_tx": 1
+    "call:insert_snapshot_tx": 1,
+    "call:project_snapshot_tx": 1,
+    "call:stage_revision_tx": 1
   },
   "components/store/src/store/automations/runs/admission.rs": {
     "call:admit_under_locked_automation_tx": 2,
@@ -2497,7 +2499,7 @@
     "call:mutate_row": 2
   },
   "components/store/src/store/agents.rs": {
-    "call:write_agent": 2,
+    "call:write_agent": 3,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },
@@ -2507,5 +2509,8 @@
   "components/server-runtime/src/server/agents/migration.rs": {
     "call:create_agent": 1,
     "call:restore_session_folders": 1
+  },
+  "components/store/src/store/automations/agent_edit.rs": {
+    "call:stage_revision_tx": 1
   }
 }

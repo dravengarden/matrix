@@ -121,7 +121,7 @@ pub(super) fn definition(
         account_id: f.account_id.clone(),
         model: f.model.clone(),
         effort: f.effort.clone(),
-        unattended_eligible: policy.is_empty(),
+        unattended_eligible: true,
         override_policy: policy,
         placement: Default::default(),
         tools: vec![],
@@ -254,5 +254,5 @@ pub(super) async fn options(state: &AppState, owner: &str) -> Result<Value> {
         .into_iter()
         .map(|(id, backends)| json!({"id":id,"backends":backends}))
         .collect();
-    Ok(json!({"runtimes":runtimes}))
+    Ok(json!({"runtimes":runtimes,"automation_model_note":AUTOMATION_MODEL_NOTE}))
 }

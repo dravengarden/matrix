@@ -1,5 +1,7 @@
 //! Durable persistence for Cowboy Automations (`docs/automations.md` §5).
 
+mod agent_edit;
+pub use agent_edit::Restage;
 mod binding;
 pub use binding::refused as binding_refused;
 mod queries;
@@ -35,6 +37,14 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    pub async fn automation_agent_targets(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        dispatch!(self, automation_targets(owner, id))
+    }
+
     pub async fn list_automations(
         &self,
         owner_user_id: &str,

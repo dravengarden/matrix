@@ -8,6 +8,7 @@ use anyhow::{Result, ensure};
 use cowboy_provider_sdk::{ConfigurationPreset, ProviderManifest, backend::legacy_backend};
 use serde_json::{Value, json};
 
+const AUTOMATION_MODEL_NOTE: &str = "automations use the runtime default model";
 pub mod calls;
 mod catalog;
 mod resolve;
@@ -64,7 +65,7 @@ pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Val
     for (id, a) in db.agents(owner).await? {
         agents.push(view(state, owner, &registry, &id, &a).await);
     }
-    Ok(json!({"agents":agents}))
+    Ok(json!({"agents":agents,"automation_model_note":AUTOMATION_MODEL_NOTE}))
 }
 
 async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &Agent) -> Value {
@@ -82,7 +83,7 @@ async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &
     let mut v = json!({"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
         "account_id":d.account_id,"account_label":label,"model":d.model,"effort":d.effort,
         "allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true)),
-        "archived":a.archived,"usable":reason.is_none()});
+        "archived":a.archived,"usable":reason.is_none(),"automation_model_note":AUTOMATION_MODEL_NOTE});
     if let Some(code) = reason {
         v["unusable_reason"] = json!(code);
     }
@@ -134,6 +135,7 @@ async fn write(state: &AppState, auth: &AuthenticatedProductRequest, change: Cha
 
 async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> {
     let db = store(state)?;
+    let mut staged = None;
     let id = match change {
         Change::Create(f) => {
             let d = catalog::definition(state, &f, None)?;
@@ -171,16 +173,59 @@ async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> 
             let preset = (f.backend == d.backend_id && f.model == d.model && f.effort == d.effort)
                 .then(|| catalog::preset(d))
                 .flatten();
-            let next = catalog::definition(state, &f, preset)?;
-            catalog::admit(state, owner, &next)
+            let mut next = catalog::definition(state, &f, preset)?;
+            // A partial form edit cannot discard restrictions outside the form.
+            next.tools.clone_from(&d.tools);
+            next.mcp_bindings.clone_from(&d.mcp_bindings);
+            next.skills.clone_from(&d.skills);
+            next.placement.clone_from(&d.placement);
+            next.roles.clone_from(&d.roles);
+            next.budgets.clone_from(&d.budgets);
+            next.concurrency = d.concurrency;
+            next.unattended_eligible = d.unattended_eligible;
+            let provider = catalog::admit(state, owner, &next)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            db.revise_agent(owner, &id, expected, &f.name, &next, false)
-                .await?;
+            if automation_changed(d, &next) {
+                let binding = Binding {
+                    id: id.clone(),
+                    revision: expected.checked_add(1).context("agent_conflict")?,
+                    pin: state
+                        .supervisor
+                        .single_allowed_runtime_machine(&provider)
+                        .map(str::to_owned),
+                    provider,
+                    account: next.account_id.parse().map_err(anyhow::Error::msg)?,
+                    preset: None,
+                };
+                let plans =
+                    automations::api::agent_binding::restage_plans(state, owner, &binding).await?;
+                staged = Some(
+                    db.revise_agent_with_automations(owner, &id, expected, &f.name, &next, &plans)
+                        .await?,
+                );
+            } else {
+                db.revise_agent(owner, &id, expected, &f.name, &next, false)
+                    .await?;
+            }
             id
         }
     };
-    read(state, owner, Some(&id)).await
+    let mut result = read(state, owner, Some(&id)).await?;
+    if let Some(ids) = staged {
+        result["staged_automation_revisions"] = json!(ids);
+    }
+    Ok(result)
+}
+
+fn automation_changed(old: &AgentRevision, new: &AgentRevision) -> bool {
+    old.runtime != new.runtime
+        || old.backend_id != new.backend_id
+        || old.account_id != new.account_id
+        || old.placement != new.placement
+        || old.tools != new.tools
+        || old.mcp_bindings != new.mcp_bindings
+        || old.skills != new.skills
 }
 
 #[derive(Deserialize)]

@@ -196,6 +196,11 @@ pub(crate) async fn references(state: &AppState, owner: &str) -> Result<Vec<Refe
             .flatten()
         {
             if let Some(r) = db.get_automation_revision(&id).await? {
+                // The null preset of a bound automation is the R2 launch
+                // projection, not a second legacy selector to generate.
+                if r.definition_digest.starts_with("v2:sha256:") {
+                    continue;
+                }
                 let spec: Value = serde_json::from_str(&r.canonical_config_json)?;
                 let kind = if spec["trigger"]["kind"] == "cron" {
                     "cron"

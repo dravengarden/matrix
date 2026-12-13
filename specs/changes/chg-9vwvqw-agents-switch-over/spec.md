@@ -70,6 +70,8 @@ records (step 6), cleanup (step 7).
    Agent edits stage binding-only revisions; the Agent edit dialog, when
    stepped up, offers to approve them in the same confirmation.
 
+Implementation note for Decision 9 (R2 req-rf4at2). Automations use the runtime default model. Their immutable placement-specific Agent projection keeps the source identity and revision, runtime, Backend, Account and R2-enforceable tools, MCP bindings and skills (currently empty), with model, effort and preset null. Only changes to those binding fields stage pending revisions for approval. Model and effort edits leave automation revisions unchanged.
+
 ### Agent surfaces (MCP)
 
 10. Reads: `agents.list`, `agents.get` (no credentials). Execution:

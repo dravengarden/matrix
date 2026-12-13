@@ -1,6 +1,8 @@
 //! Owner-scoped Agent heads. A committed head always names an immutable revision.
 use super::{
-    StorageBackend, Store, observed_sql as sql,
+    StorageBackend, Store,
+    automations::Restage,
+    observed_sql as sql,
     provider_accounts::Account,
     reader_floor::{Agent, AgentRevision},
 };
@@ -15,7 +17,33 @@ macro_rules! both {
     };
 }
 
+enum Write<'a> {
+    Create(Option<&'a str>),
+    Edit(i64, bool, Option<&'a [Restage]>),
+}
+
 impl Store {
+    pub async fn revise_agent_with_automations(
+        &self,
+        owner: &str,
+        id: &str,
+        expected: i64,
+        name: &str,
+        definition: &AgentRevision,
+        plans: &[Restage],
+    ) -> Result<Vec<String>> {
+        Ok(self
+            .write_agent(
+                owner,
+                id,
+                name,
+                definition,
+                Write::Edit(expected, false, Some(plans)),
+            )
+            .await?
+            .1)
+    }
+
     pub async fn agent_owners(&self) -> Result<Vec<String>> {
         Ok(both!(self, db, {
             sql::query_scalar(
@@ -90,7 +118,7 @@ impl Store {
         source: Option<&str>,
     ) -> Result<String> {
         let id = crate::model::short_id::mint_m("agt");
-        self.write_agent(owner, &id, name, definition, None, source)
+        self.write_agent(owner, &id, name, definition, Write::Create(source))
             .await?;
         Ok(id)
     }
@@ -104,8 +132,16 @@ impl Store {
         definition: &AgentRevision,
         archive: bool,
     ) -> Result<i64> {
-        self.write_agent(owner, id, name, definition, Some((expected, archive)), None)
-            .await
+        Ok(self
+            .write_agent(
+                owner,
+                id,
+                name,
+                definition,
+                Write::Edit(expected, archive, None),
+            )
+            .await?
+            .0)
     }
 
     async fn write_agent(
@@ -114,9 +150,12 @@ impl Store {
         id: &str,
         name: &str,
         definition: &AgentRevision,
-        edit: Option<(i64, bool)>,
-        source: Option<&str>,
-    ) -> Result<i64> {
+        write: Write<'_>,
+    ) -> Result<(i64, Vec<String>)> {
+        let (edit, source, plans) = match write {
+            Write::Create(key) => (None, key, None),
+            Write::Edit(expected, archive, plans) => (Some((expected, archive)), None, plans),
+        };
         ensure!(
             !owner.is_empty() && super::provider_accounts::label_valid(name) && name.trim() == name,
             "invalid_agent_name"
@@ -127,8 +166,12 @@ impl Store {
             .map_or(0, |e| e.0)
             .checked_add(1)
             .context("revision exhausted")?;
-        both!(self, db, {
+        ensure!(revision < 4_503_599_627_370_496, "revision exhausted");
+        let staged = both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
+            if let Some(plans) = plans {
+                db.lock_targets_tx(&mut tx, owner, id, plans).await?;
+            }
             let changed = if let Some((expected, archive)) = edit {
                 sql::query("UPDATE agents SET name=$3,current_revision=$4,archived=$5 WHERE owner_user_id=$1 AND id=$2 AND current_revision=$6 AND archived=FALSE")
                 .bind(owner).bind(id).bind(name).bind(revision).bind(archive).bind(expected).execute(&mut *tx).await?.rows_affected()
@@ -139,9 +182,13 @@ impl Store {
             ensure!(changed == 1, "agent_conflict");
             sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
                 .bind(owner).bind(id).bind(revision).bind(&payload).execute(&mut *tx).await?;
+            let staged = db
+                .restage_tx(&mut tx, id, revision, plans.unwrap_or_default())
+                .await?;
             sql::commit(tx).await?;
+            staged
         });
-        Ok(revision)
+        Ok((revision, staged))
     }
 }
 

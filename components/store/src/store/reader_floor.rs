@@ -262,6 +262,24 @@ impl Store {
         Ok(Some(row))
     }
 
+    /// The source revision is presentation metadata only. Approval and launch
+    /// always use the digest-bound R2 revision returned by `automation_binding`.
+    pub async fn automation_agent_source(
+        &self,
+        owner: &str,
+        revision: &str,
+    ) -> Result<Option<(String, i64)>> {
+        let Some(snapshot) = self.automation_binding(owner, revision).await? else {
+            return Ok(None);
+        };
+        let (source,)=one!(self,(Option<i64>,),"SELECT source_agent_revision FROM automation_revision_bindings WHERE owner_user_id=$1 AND revision_id=$2",owner,revision).context("missing binding")?;
+        let source = source.unwrap_or(snapshot.agent_revision);
+        self.agent_revision(owner, &snapshot.agent_id, source)
+            .await?
+            .context("missing Agent source")?;
+        Ok(Some((snapshot.agent_id, source)))
+    }
+
     pub async fn automation_binding(
         &self,
         owner: &str,

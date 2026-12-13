@@ -230,3 +230,110 @@ async fn check_stage_pin(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn automation_uses_default_model_and_only_restages_binding_edits() -> Result<()> {
+    use crate::server::automations::api::{StageRequest, stage_inner};
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (id, account) = seed(state, "codex").await?;
+    let db = store(state)?;
+    db.execute_for_test(r#"UPDATE machines SET public_key='fixture-key', inventory='{"workspaces":[{"id":"project","display_name":"Project","canonical_path":"/srv/project"}]}' WHERE id='ovh'"#).await?;
+    let p = catalog::manifest(state, "codex")?
+        .configuration
+        .presets
+        .remove(0);
+    let (model, effort) = catalog::pair(&p);
+    let view = mutate(
+        state,
+        OWNER_ID,
+        Change::Patch(
+            id.clone(),
+            json!({"expected_revision":1,"model":model,"effort":effort}),
+        ),
+    )
+    .await?;
+    assert_eq!(view["automation_model_note"], AUTOMATION_MODEL_NOTE);
+    assert_eq!(view["revision"], 2);
+    let config = json!({
+        "schema":"cowboy.automation/v1","slug":"report","title":"Report",
+        "trigger":{"kind":"manual"},"target":{"machine":"ovh","workspace":{"mode":"project_checkout","project":"project"}},
+        "agent":{"provider":"auto","execution_profile":"trusted_unattended","read_confinement":"host_wide_acknowledged"},
+        "prompt":{"file":"PROMPT.md"}
+    });
+    let request: StageRequest =
+        serde_json::from_value(json!({"operation_id":"agent-stage","agent_id":id,
+        "files":{"automation.jsonc":config.to_string(),"PROMPT.md":"Summarize changes"}}))?;
+    let staged = stage_inner(state, OWNER_ID, "report", request, None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        staged.revision.provider_account_id.as_deref(),
+        Some(account.as_str())
+    );
+    assert_eq!(staged.revision.provider_id, "codex");
+    let head = staged.revision.id;
+    let snapshot = db.automation_binding(OWNER_ID, &head).await?.unwrap();
+    let payload: Value = serde_json::from_str(&snapshot.payload)?;
+    for key in ["model", "effort", "preset"] {
+        assert_eq!(payload.get(key), Some(&Value::Null));
+    }
+    let view = mutate(
+        state,
+        OWNER_ID,
+        Change::Patch(
+            id.clone(),
+            json!({"expected_revision":2,"model":null,"effort":null}),
+        ),
+    )
+    .await?;
+    assert!(view.get("staged_automation_revisions").is_none());
+    assert_eq!(db.automation_agent_targets(OWNER_ID, &id).await?[0].1, head);
+    let revision = db.provider_accounts(OWNER_ID).await?.revision;
+    let MutationResult::Applied(created) = db
+        .mutate_provider_accounts(
+            OWNER_ID,
+            "another-account",
+            &Mutation {
+                expected_revision: revision,
+                change: AccountChange::Create {
+                    provider_id: "codex".into(),
+                    label: "second".into(),
+                },
+            },
+        )
+        .await?
+    else {
+        anyhow::bail!("missing account")
+    };
+    let view = mutate(
+        state,
+        OWNER_ID,
+        Change::Patch(
+            id.clone(),
+            json!({"expected_revision":3,"account_id":created.account_id}),
+        ),
+    )
+    .await?;
+    let pending = view["staged_automation_revisions"][0].as_str().unwrap();
+    assert_ne!(pending, head);
+    assert_eq!(
+        db.automation_agent_source(OWNER_ID, pending).await?,
+        Some((id, 4))
+    );
+    let new = db.executable_automation_revision(pending).await?.unwrap();
+    assert_eq!(
+        new.provider_account_id.as_deref(),
+        Some(created.account_id.as_str())
+    );
+    assert_eq!(new.prompt_text, "Summarize changes");
+    assert_eq!(new.approval_status.as_str(), "pending");
+    assert_eq!(
+        db.executable_automation_revision(&head)
+            .await?
+            .unwrap()
+            .provider_account_id,
+        Some(account)
+    );
+    Ok(())
+}

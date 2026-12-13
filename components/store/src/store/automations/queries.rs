@@ -388,13 +388,11 @@ macro_rules! automation_queries_impl {
                 Ok(row.map(ReceiptRow::decode))
             }
 
-            #[allow(clippy::too_many_lines)]
             pub(super) async fn stage_automation_revision(
                 &self,
                 input: &StageRevisionInput,
                 agent: Option<(&str, i64)>,
             ) -> Result<StageRevisionResult> {
-                validate_stage_nul_fields(input)?;
                 if let Some(caller) = &input.caller_placement {
                     enforce_caller_placement_match(
                         caller,
@@ -403,12 +401,23 @@ macro_rules! automation_queries_impl {
                     )?;
                 }
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "automations::stage_automation_revision").await?;
+                let result=self.stage_revision_tx(&mut tx,input,agent,None).await?;
+                sql::commit(tx).await?;
+                Ok(result)
+            }
+
+            #[allow(clippy::too_many_lines)]
+            pub(super) async fn stage_revision_tx(
+                &self, tx:&mut sqlx::Transaction<'_,$db>,input:&StageRevisionInput,
+                agent:Option<(&str,i64)>,expected_head:Option<&str>,
+            )->Result<StageRevisionResult>{
+                validate_stage_nul_fields(input)?;
                 // Serialize all owner-wide staging counts and byte budgets before inspecting rows.
                 let owner_lock = format!("owner:stage:{}", input.owner_user_id);
-                Self::lock_key_tx(&mut tx, &owner_lock, input.now_ms).await?;
+                Self::lock_key_tx(tx, &owner_lock, input.now_ms).await?;
 
                 if let Some(receipt) = Self::check_receipt_tx(
-                    &mut tx,
+                    tx,
                     &input.owner_user_id,
                     &input.operation_id,
                     &input.request_hash,
@@ -419,11 +428,13 @@ macro_rules! automation_queries_impl {
                         serde_json::from_str(&receipt.response_json)
                             .context("decoding replayed stage receipt")?;
                     parsed.replayed = true;
-                    sql::commit(tx).await?;
                     return Ok(parsed);
                 }
 
-                let existing = Self::find_or_create_automation_tx(&mut tx, input).await?;
+                let existing = Self::find_or_create_automation_tx(tx, input).await?;
+                if let Some(head) = expected_head {
+                    ensure!(existing.pending_revision_id.as_deref().or(existing.active_revision_id.as_deref())==Some(head),"agent_conflict");
+                }
                 if let Some(caller) = &input.caller_placement {
                     if let Some(active_rev_id) = existing
                         .active_revision_id
@@ -435,7 +446,7 @@ macro_rules! automation_queries_impl {
                         );
                         if let Some(rev) = sql::query_as::<_, RevisionRow>(&rev_sql)
                             .bind(active_rev_id)
-                            .fetch_optional(&mut *tx)
+                            .fetch_optional(&mut **tx)
                             .await?
                         {
                             let rev = rev.decode()?;
@@ -448,9 +459,9 @@ macro_rules! automation_queries_impl {
                     }
                 }
                 let revision_id = crate::model::short_id::mint_m("arev");
-                let snapshot = agent.map(|(id, revision)| {
-                    super::binding::snapshot(input, &existing.id, &revision_id, id, revision)
-                }).transpose()?;
+                let snapshot = if let Some((id,source))=agent {
+                    Some(self.project_snapshot_tx(tx,input,&existing.id,&revision_id,id,source).await?)
+                } else {None};
                 let snapshot_bytes = snapshot.as_ref().map_or(0, |s| {
                     i64::try_from(s.payload.len()).unwrap_or(i64::MAX)
                 });
@@ -463,7 +474,7 @@ macro_rules! automation_queries_impl {
                 } else {
                     input
                 };
-                Self::enforce_revision_quotas_tx(&mut tx, &existing.id, input, stored_bytes)
+                Self::enforce_revision_quotas_tx(tx, &existing.id, input, stored_bytes)
                     .await?;
 
                 let next_seq: i64 = sql::query_scalar(
@@ -471,11 +482,11 @@ macro_rules! automation_queries_impl {
                      FROM automation_revisions WHERE automation_id = $1",
                 )
                 .bind(&existing.id)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await?;
 
                 Self::insert_revision_tx(
-                    &mut tx,
+                    tx,
                     &revision_id,
                     &existing.id,
                     next_seq,
@@ -485,7 +496,7 @@ macro_rules! automation_queries_impl {
                 .await?;
 
                 if let Some(snapshot) = snapshot {
-                    self.insert_snapshot_tx(&mut tx, &revision_id, &input.owner_user_id, &snapshot).await?;
+                    self.insert_snapshot_tx(tx, &revision_id, &input.owner_user_id, &snapshot).await?;
                 }
                 let updated = sql::query(&format!(
                     "UPDATE automations \
@@ -499,7 +510,7 @@ macro_rules! automation_queries_impl {
                 .bind(&revision_id)
                 .bind(input.now_ms)
                 .bind(&existing.id)
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
                 ensure!(updated.rows_affected() == 1, "automation_archived");
 
@@ -507,7 +518,7 @@ macro_rules! automation_queries_impl {
                     format!("SELECT {AUTOMATION_COLS} FROM automations WHERE id = $1");
                 let automation = sql::query_as::<_, AutomationRow>(&auto_sql)
                     .bind(&existing.id)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?
                     .decode()?;
                 let rev_sql = format!(
@@ -515,7 +526,7 @@ macro_rules! automation_queries_impl {
                 );
                 let revision = sql::query_as::<_, RevisionRow>(&rev_sql)
                     .bind(&revision_id)
-                    .fetch_one(&mut *tx)
+                    .fetch_one(&mut **tx)
                     .await?
                     .decode()?;
 
@@ -526,7 +537,7 @@ macro_rules! automation_queries_impl {
                 };
                 let response_json = serde_json::to_string(&result)?;
                 Self::write_receipt_tx(
-                    &mut tx,
+                    tx,
                     &input.owner_user_id,
                     &input.operation_id,
                     "stage",
@@ -536,7 +547,6 @@ macro_rules! automation_queries_impl {
                     input.now_ms,
                 )
                 .await?;
-                sql::commit(tx).await?;
                 Ok(result)
             }
 
