@@ -446,7 +446,10 @@ pub async fn resolve_product_api_request_principal(
             let active = reads
                 .list_user_devices_for_user(&identity.user_id)
                 .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                .map_err(|error| {
+                    tracing::warn!(%error, "device_access_device_lookup_unavailable");
+                    StatusCode::SERVICE_UNAVAILABLE
+                })?
                 .into_iter()
                 .any(|device| device.id == identity.device_id && device.revoked_at_ms.is_none());
             if !active {
@@ -475,11 +478,17 @@ pub async fn resolve_product_api_request_principal(
         }
         .observe_permissions(state.hub)
         .map(Some)
-        .map_err(|_| StatusCode::UNAUTHORIZED);
+        .map_err(|error| {
+            tracing::debug!(?error, "device_access_permission_observation_rejected");
+            StatusCode::UNAUTHORIZED
+        });
     }
     resolve_request_with_reserved_reads(state.product_auth_enabled, state.store, state.hub, headers)
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|error| {
+            tracing::warn!(%error, "product_auth_control_read_unavailable");
+            StatusCode::SERVICE_UNAVAILABLE
+        })?
         .map(|(principal, cookie_session)| {
             let caller = match cookie_session.as_ref() {
                 Some(session) if session.principal_class == "human" => {
@@ -497,7 +506,10 @@ pub async fn resolve_product_api_request_principal(
             .observe_permissions(state.hub)
         })
         .transpose()
-        .map_err(|_| StatusCode::UNAUTHORIZED)
+        .map_err(|error| {
+            tracing::debug!(?error, "product_auth_permission_observation_rejected");
+            StatusCode::UNAUTHORIZED
+        })
 }
 
 pub async fn product_user_from_store_cookie(
