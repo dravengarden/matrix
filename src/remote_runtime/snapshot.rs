@@ -1487,6 +1487,7 @@ mod crashed_drain_tests {
             generation: "gen-1".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: "codex".to_owned(),

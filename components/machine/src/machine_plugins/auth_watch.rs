@@ -64,13 +64,16 @@ impl MachinePluginStore {
         let mut plan = AuthWatchPlan::default();
         plan.discover(root.clone());
         plan.discover(self.root.clone());
-        for entry in fs::read_dir(&root)? {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
+        let backend_root = self.auth_root.join("backends");
+        plan.discover(backend_root.clone());
+        for scoped in self.credential_roots()? {
+            let provider = scoped.provider;
+            let provider_root = scoped.path;
+            if scoped.backend.is_some() {
+                plan.discover(backend_root.join(&provider));
+                plan.file(&backend_root, provider_root.join("replica-current.json"));
                 continue;
             }
-            let provider = entry.file_name().to_string_lossy().into_owned();
-            let provider_root = entry.path();
             plan.file(&root, provider_root.join("replica-current.json"));
             plan.file(&self.root, self.plugin_root(&provider).join("active"));
             let runtime = provider_root.join("runtime");

@@ -460,16 +460,12 @@ impl MachinePluginStore {
             let mut scoped = self.clone();
             scoped.account_id = account;
             scoped.auth_root = entry.path();
-            let providers = scoped.auth_root.join("providers");
-            if !directory_exists(&providers)? {
-                continue;
-            }
-            for provider in fs::read_dir(providers)? {
-                let provider = provider?;
-                let name = provider.file_name().to_string_lossy().into_owned();
-                if !provider.file_type()?.is_dir() || validate_plugin_id(&name).is_err() {
+            for root in scoped.credential_roots()? {
+                // An extended candidate cannot be consumed under a legacy journal key.
+                if root.backend.is_some() {
                     continue;
                 }
+                let name = root.provider;
                 if let Err(error) = scoped.finish_native_retirements(&name, &mut 0) {
                     tracing::warn!(provider = %name, account = %scoped.account_id.as_str(), %error, "native retention recovery refused");
                 }

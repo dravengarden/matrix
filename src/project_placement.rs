@@ -39,13 +39,20 @@ fn runtime_binding<'a>(binding: &'a str, kind: &str) -> anyhow::Result<(&'a str,
     Ok((provider, machine))
 }
 
+fn restriction_key(name: &str) -> &str {
+    match name {
+        "claude-code" | "claude-code.anthropic.subscription" => "claude-code.anthropic",
+        value => value,
+    }
+}
+
 impl RuntimeRestrictions {
     pub fn parse(bindings: &[String]) -> anyhow::Result<Self> {
         let mut providers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for binding in bindings {
             let (provider, machine) = runtime_binding(binding, "restriction")?;
             providers
-                .entry(provider.into())
+                .entry(restriction_key(provider).into())
                 .or_default()
                 .insert(machine.into());
         }
@@ -53,6 +60,9 @@ impl RuntimeRestrictions {
     }
 
     pub fn allows(&self, provider: &str, machine: &str) -> bool {
+        if restriction_key(provider) == "claude-code.anthropic" {
+            return self.single_allowed(provider) == Some(machine);
+        }
         self.0
             .get(provider)
             .is_none_or(|machines| machines.contains(machine))
@@ -60,7 +70,7 @@ impl RuntimeRestrictions {
 
     pub fn single_allowed(&self, provider: &str) -> Option<&str> {
         self.0
-            .get(provider)
+            .get(restriction_key(provider))
             .filter(|machines| machines.len() == 1)
             .and_then(BTreeSet::first)
             .map(String::as_str)
@@ -72,6 +82,9 @@ impl RuntimeRestrictions {
     /// pinned Machine, so a missing restriction fails closed instead of
     /// allowing every Machine.
     pub fn pinned(&self, provider: &str, machine: &str) -> bool {
+        if restriction_key(provider) == "claude-code.anthropic" {
+            return self.single_allowed(provider) == Some(machine);
+        }
         self.0
             .get(provider)
             .is_some_and(|machines| machines.contains(machine))
@@ -81,7 +94,9 @@ impl RuntimeRestrictions {
     /// requests must come from an explicitly pinned Machine (Claude and
     /// Antigravity).
     pub fn allows_vendor_request(&self, provider: &str, machine: &str) -> bool {
-        if PINNED_VENDOR_PROVIDERS.contains(&provider) {
+        if PINNED_VENDOR_PROVIDERS.contains(&provider)
+            || restriction_key(provider) == "claude-code.anthropic"
+        {
             self.pinned(provider, machine)
         } else {
             self.allows(provider, machine)
@@ -477,7 +492,7 @@ mod tests {
         ])
         .unwrap();
         assert!(policy.allows("codex", "ovh"));
-        assert!(policy.allows("claude-code", "backup"));
+        assert!(!policy.allows("claude-code", "backup"));
         for machine in ["hawk", "falcon", "macbook-air", "local", "new-machine"] {
             assert!(!policy.allows("codex", machine));
             assert!(!policy.allows("claude-code", machine));
@@ -493,6 +508,29 @@ mod tests {
             "codex= ovh",
         ] {
             assert!(RuntimeRestrictions::parse(&[malformed.into()]).is_err());
+        }
+    }
+
+    #[test]
+    fn anthropic_backend_preserves_legacy_pin_and_refuses_absence() {
+        let names = [
+            "claude-code",
+            "claude-code.anthropic",
+            "claude-code.anthropic.subscription",
+        ];
+        for name in names {
+            let allowed = RuntimeRestrictions::parse(&[format!("{name}=ovh")]).unwrap();
+            let conflict =
+                RuntimeRestrictions::parse(&["claude-code=ovh".into(), format!("{name}=other")])
+                    .unwrap();
+            for key in names {
+                assert!(allowed.check(key, "ovh").is_ok());
+                assert!(allowed.check(key, "other").is_err());
+                assert!(RuntimeRestrictions::default().check(key, "ovh").is_err());
+                assert!(conflict.check(key, "ovh").is_err());
+                assert!(conflict.check(key, "other").is_err());
+            }
+            assert!(allowed.check("claude-code.deepseek", "other").is_ok());
         }
     }
 
@@ -514,7 +552,7 @@ mod tests {
     fn pinned_vendor_providers_need_an_explicit_pinned_machine() {
         let none = RuntimeRestrictions::parse(&[]).unwrap();
         // The raw restriction lookup alone does not enforce vendor policy.
-        assert!(none.allows("claude-code", "hawk"));
+        assert!(!none.allows("claude-code", "hawk"));
         assert!(none.allows("antigravity", "hawk"));
         assert!(none.allows_vendor_request("codex", "hawk"));
         for provider in ["claude-code", "antigravity"] {

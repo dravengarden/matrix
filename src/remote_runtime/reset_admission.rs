@@ -240,6 +240,7 @@ fn fallback_denied_session(
             .get(session_id)
             .cloned()
             .unwrap_or_else(|| StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: String::new(),

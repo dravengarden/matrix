@@ -6,11 +6,7 @@ use serde_json::Value;
 
 pub const FLOOR: u16 = 76;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scope {
-    pub backend_id: String,
-    pub custody: Custody,
-}
+pub use crate::provider_account::AccountScope as Scope;
 
 #[derive(Debug)]
 pub struct Inbound<T> {
@@ -275,35 +271,6 @@ pub fn legacy_frame(text: &str, protocol: u16) -> Result<super::MachineFrame> {
     Ok(serde_json::from_str(text)?)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn every_account_carrier_checks_floor_and_correlation() {
-        for (name, values) in [("command", COMMANDS), ("event", EVENTS)] {
-            for tag in values {
-                let raw = json!({(name):tag,"request_id":"r","backend_id":"codex.openai","custody":"portable"});
-                assert!(read_carrier(&mut raw.clone(), 75, None).is_err());
-                let mut stripped = raw.clone();
-                let scope = read_carrier(&mut stripped, 76, None).unwrap().unwrap();
-                assert!(read_carrier(&mut raw.clone(), 76, Some(("r", Some(&scope)))).is_ok());
-                assert!(read_carrier(&mut raw.clone(), 76, Some(("other", Some(&scope)))).is_err());
-                assert!(
-                    read_carrier(&mut stripped.clone(), 76, Some(("r", Some(&scope)))).is_err()
-                );
-                assert!(
-                    read_carrier(&mut stripped, 75, Some(("r", None)))
-                        .unwrap()
-                        .is_none()
-                );
-                assert!(stripped.get("backend_id").is_none() && stripped.get("custody").is_none());
-            }
-        }
-    }
-}
-
 impl Inbound<crate::runtime_wire::StartSession> {
     pub fn launch(
         value: Value,
@@ -311,7 +278,8 @@ impl Inbound<crate::runtime_wire::StartSession> {
         evidence: &Scope,
         predecessor: bool,
     ) -> Result<Self> {
-        let request: Self = Scope::read(value, protocol)?;
+        let mut request: Self = Scope::read(value, protocol)?;
+        request.legacy.account_scope.clone_from(&request.scope);
         let session = &request.legacy;
         Scope::resolve(
             &session.provider,
@@ -349,5 +317,34 @@ impl Inbound<super::portable_usage::PortableUsageRequest> {
             "portable usage requires a verified portable method"
         );
         Ok(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_account_carrier_checks_floor_and_correlation() {
+        for (name, values) in [("command", COMMANDS), ("event", EVENTS)] {
+            for tag in values {
+                let raw = json!({(name):tag,"request_id":"r","backend_id":"codex.openai","custody":"portable"});
+                assert!(read_carrier(&mut raw.clone(), 75, None).is_err());
+                let mut stripped = raw.clone();
+                let scope = read_carrier(&mut stripped, 76, None).unwrap().unwrap();
+                assert!(read_carrier(&mut raw.clone(), 76, Some(("r", Some(&scope)))).is_ok());
+                assert!(read_carrier(&mut raw.clone(), 76, Some(("other", Some(&scope)))).is_err());
+                assert!(
+                    read_carrier(&mut stripped.clone(), 76, Some(("r", Some(&scope)))).is_err()
+                );
+                assert!(
+                    read_carrier(&mut stripped, 75, Some(("r", None)))
+                        .unwrap()
+                        .is_none()
+                );
+                assert!(stripped.get("backend_id").is_none() && stripped.get("custody").is_none());
+            }
+        }
     }
 }

@@ -4717,6 +4717,7 @@ mod tests {
         let ensure = |cwd: String| Frame::CoreCommand {
             command: CoreCommand::EnsureSession {
                 session: StartSession {
+                    account_scope: None,
                     agent_no: None,
                     session_id: "session".to_owned(),
                     provider: "codex".to_owned(),

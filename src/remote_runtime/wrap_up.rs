@@ -1609,6 +1609,7 @@ mod tests {
         }]);
         let mut good_worker = busy_snapshot("s-bound", "epoch-good", true);
         good_worker.launch = Some(crate::runtime_wire::StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "s-bound".into(),
             provider: "antigravity".into(),
@@ -2216,6 +2217,7 @@ mod tests {
         }]);
         let mut good = busy_snapshot("s-ev-bound", "epoch-good", true);
         good.launch = Some(crate::runtime_wire::StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "s-ev-bound".into(),
             provider: "antigravity".into(),
@@ -2305,6 +2307,7 @@ mod tests {
         old_worker.state = WorkerState::Running;
         old_worker.current_turn_id = None;
         old_worker.launch = Some(crate::runtime_wire::StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "s-rec".into(),
             provider: "antigravity".into(),

@@ -666,7 +666,8 @@ impl Hub {
                 };
                 // Pins remain conditional so surviving default-account workers can
                 // still reconcile their release.
-                info.meta.active_agent_no != launch.agent_no.unwrap_or(1)
+                !scope_matches(None, launch.account_scope.as_ref())
+                    || info.meta.active_agent_no != launch.agent_no.unwrap_or(1)
                     || launch.execution_binding != info.meta.execution_binding
                     || launch.provider != info.meta.provider
                     || launch.provider_account_id != info.meta.provider_account_id
@@ -863,4 +864,31 @@ fn default_account_snapshot_with_another_agent_identity_is_rejected() {
     assert!(hub.matches_runtime_snapshot_binding(&worker));
     worker.launch.as_mut().unwrap().provider = "claude-code".into();
     assert!(!hub.matches_runtime_snapshot_binding(&worker));
+}
+
+fn scope_matches(
+    expected: Option<&crate::machine_protocol::account_scope::Scope>,
+    actual: Option<&crate::machine_protocol::account_scope::Scope>,
+) -> bool {
+    expected == actual
+}
+
+#[test]
+fn worker_backend_declaration_matches_pins() {
+    use crate::machine_protocol::account_scope::Scope;
+    use cowboy_provider_sdk::backend::Custody;
+    let native = Scope {
+        backend_id: "claude-code.anthropic".into(),
+        custody: Custody::MachineNative,
+    };
+    let mut other = native.clone();
+    other.custody = Custody::Portable;
+    assert!(scope_matches(None, None));
+    assert!(scope_matches(Some(&native), Some(&native)));
+    assert!(!scope_matches(Some(&native), None));
+    assert!(!scope_matches(None, Some(&native)));
+    assert!(!scope_matches(Some(&native), Some(&other)));
+    other.custody = native.custody;
+    other.backend_id = "claude-code.deepseek".into();
+    assert!(!scope_matches(Some(&native), Some(&other)));
 }

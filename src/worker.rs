@@ -43,6 +43,8 @@ const BROKER_CONNECTION_STABLE_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkerArgs {
+    #[serde(skip)]
+    pub launch_scope: Option<startup_gate::WorkerLaunchScopeV1>,
     pub mcp_plan: Option<Box<crate::mcp_binding::NativeLaunchPlan>>,
     pub socket: PathBuf,
     pub session_id: String,
@@ -565,20 +567,17 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
             "Codex delegation configuration requires the codex Provider"
         );
     }
-    let prepared = if let Some(auto) = &automation_run {
-        provider::prepare_automation(&args.provider, auto.profile).await?
-    } else if let Some(delegation) = delegation {
-        provider::prepare_delegation(&args.provider, delegation.profile).await?
-    } else {
-        provider::prepare(&args.provider, managed_profile).await?
-    };
+    let (prepared, selected_behavior) =
+        execution_launch::prepare_provider(args, automation_run.as_ref(), managed_profile).await?;
     let mut spec = prepared.spec.clone();
     if let Some(delegation) = delegation {
         execution_launch::apply_delegation_config(&mut spec, delegation.codex.as_ref())?;
     }
     let _mcp_descriptor = mcp_launch::configure(args, &prepared, &mut spec)?;
-    let provider_behavior = (!args.provider_generation_digest.is_empty())
-        .then(|| crate::provider::behavior(&args.provider));
+    let provider_behavior = selected_behavior.or_else(|| {
+        (!args.provider_generation_digest.is_empty())
+            .then(|| crate::provider::behavior(&args.provider))
+    });
     let configuration = provider_behavior.as_ref().map_or_else(
         || crate::provider::legacy_behavior(&args.provider).configuration,
         |behavior| behavior.configuration.clone(),
@@ -3346,6 +3345,7 @@ mod tests {
     fn reported_context_size_is_bounded_by_the_selected_session_budget() {
         let (shared, _rx) = shared();
         shared.snapshot.lock().launch = Some(crate::runtime_wire::StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-1".to_owned(),
             provider: "codex-deepseek".to_owned(),

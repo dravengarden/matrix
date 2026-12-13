@@ -19,6 +19,14 @@ pub fn wait(input: &mut impl Read, launch: &str) -> Result<()> {
     Ok(())
 }
 
+mod backend;
+pub use backend::{WorkerLaunchScopeV1, read_scope};
+
+#[test]
+fn worker_scope_authenticates_custody_and_launch() {
+    backend::exercise();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,6 +4,7 @@ use crate::provider_account::SessionAgentKey;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
+mod backend;
 mod scan;
 
 /// Only an observed mismatch of prepared portable credentials is retryable.
@@ -476,7 +477,7 @@ impl MachinePluginStore {
         let Some(exit) = self.account_worker_exit(key)? else {
             return Ok(None);
         };
-        if exit.tree_exited {
+        if exit.tree_exited || !self.binding_matches_scope(&exit, None)? {
             return Ok(None);
         }
         let active_donor = self
@@ -756,6 +757,7 @@ impl MachinePluginStore {
         receipt: &WorkerExit,
     ) -> Result<bool> {
         if !receipt.tree_exited
+            || !self.binding_matches_scope(receipt, launch.account_scope.as_ref())?
             || receipt.account != launch.provider_account_id
             || receipt.agent_no != launch.agent_no.unwrap_or(1)
         {
@@ -787,6 +789,11 @@ impl MachinePluginStore {
             &launch.agent_key(),
         )?;
         let previous = self.account_worker_exit(&launch.agent_key())?;
+        if let Some(exit) = &previous
+            && !self.binding_matches_scope(exit, launch.account_scope.as_ref())?
+        {
+            return Ok(false);
+        }
         if launch.provider_account_id.is_default() {
             return Ok(previous.is_none() && launch.provider_credential_auth_generation.is_none());
         }
@@ -2125,4 +2132,13 @@ fn agent_one_keeps_the_legacy_slot_formats() {
     let stop = fs::read(store.account_stop_root().join(marker_name("scope"))).unwrap();
     assert_eq!(stop, serde_json::to_vec(&(1u32, "scope", account)).unwrap());
     assert!(!store.session_agents_root().exists());
+}
+
+#[test]
+fn backend_sidecar_recovery_matrix() {
+    backend::exercise();
+}
+#[test]
+fn claude_worker_recovery_requires_native_scope() {
+    backend::exercise();
 }

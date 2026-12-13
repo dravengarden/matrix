@@ -473,7 +473,9 @@ async fn prepare_profile_at(
             preset_options: std::collections::BTreeSet::new(),
         });
     };
-    prepare_package_launch(id, profile, package_path).await
+    prepare_package_launch(id, profile, package_path, None)
+        .await
+        .map(|(launch, _)| launch)
 }
 
 /// Controller-side placeholder for an immutable Provider generation that will
@@ -498,6 +500,43 @@ pub fn remote_generation(id: &str) -> Option<LaunchSpec> {
     })
 }
 
+pub(crate) async fn prepare_backend(
+    id: &str,
+    profile: LaunchProfile,
+    scope: &crate::machine_protocol::account_scope::Scope,
+) -> Result<(
+    PreparedLaunch,
+    cowboy_provider_sdk::ProviderBehaviorContract,
+)> {
+    let path = std::env::var_os("COWBOY_PROVIDER_PACKAGE_PATH")
+        .context("Backend launch requires exact package")?;
+    prepare_package_launch(id, profile, path.into(), Some(scope)).await
+}
+
+fn select_backend(
+    package: &mut cowboy_provider_sdk::ProviderPackage,
+    id: &str,
+    scope: Option<&crate::machine_protocol::account_scope::Scope>,
+) -> Result<cowboy_provider_sdk::ProviderBehaviorContract> {
+    ensure!(package.manifest.id == id, "wrong Backend runtime");
+    if let Some(scope) = scope {
+        let backend = package.manifest.backend(&scope.backend_id)?.clone();
+        ensure!(
+            backend.methods.iter().any(|m| m.custody == scope.custody),
+            "Backend custody mismatch"
+        );
+        package.manifest.runtime = backend.runtime;
+        package.manifest.authentication = backend.projection;
+        package.manifest.configuration.presets = backend.presets;
+    } else {
+        ensure!(
+            package.manifest.backends.is_none(),
+            "explicit Backend selection required"
+        );
+    }
+    Ok(package.manifest.runtime.behavior.clone())
+}
+
 /// Resolve a signed, Machine-validated Provider generation supplied to this
 /// worker and start every declared sidecar before the ACP adapter. All links
 /// are closed SDK values; no shell interpolation or Provider code is involved.
@@ -505,11 +544,16 @@ async fn prepare_package_launch(
     id: &str,
     profile: LaunchProfile,
     package_path: PathBuf,
-) -> Result<PreparedLaunch> {
+    scope: Option<&crate::machine_protocol::account_scope::Scope>,
+) -> Result<(
+    PreparedLaunch,
+    cowboy_provider_sdk::ProviderBehaviorContract,
+)> {
     let bytes = std::fs::read(&package_path)
         .with_context(|| format!("reading Provider package {}", package_path.display()))?;
-    let package =
+    let mut package =
         parse_process_package(&bytes).context("validating exact Provider process package")?;
+    let behavior = select_backend(&mut package, id, scope)?;
     // Resolve before starting sidecars: an unsupported profile has no launch
     // effects, and must never inherit ordinary full-access arguments.
     let launch_arguments = match profile {
@@ -526,28 +570,7 @@ async fn prepare_package_launch(
             .runtime
             .delegation_launch_arguments(delegation)?,
     };
-    ensure!(
-        package.manifest.id == id,
-        "Provider package identity mismatch: expected {id:?}, got {:?}",
-        package.manifest.id
-    );
-    let os = match std::env::consts::OS {
-        "linux" => cowboy_provider_sdk::OperatingSystem::Linux,
-        "macos" => cowboy_provider_sdk::OperatingSystem::Macos,
-        value => bail!("unsupported Provider worker operating system {value:?}"),
-    };
-    let architecture = match std::env::consts::ARCH {
-        "x86_64" => cowboy_provider_sdk::Architecture::X86_64,
-        "aarch64" => cowboy_provider_sdk::Architecture::Aarch64,
-        value => bail!("unsupported Provider worker architecture {value:?}"),
-    };
-    let payload = package
-        .manifest
-        .runtime
-        .platforms
-        .iter()
-        .find(|payload| payload.os == os && payload.architecture == architecture)
-        .context("Provider package does not support this worker platform")?;
+    let payload = worker_payload(&package)?;
     let commands = verified_component_commands(&package_path, payload)?;
     reject_retired_account_sandbox(&package.manifest.runtime)?;
     let command = commands
@@ -558,6 +581,23 @@ async fn prepare_package_launch(
     }
     let command = command.display().to_string();
 
+    let bound_directories =
+        std::env::var(crate::provider_behavior::CREDENTIAL_DIRECTORIES_ENV).ok();
+    let credential_directories = bound_credential_directories(
+        &package.manifest.authentication,
+        bound_directories.as_deref(),
+    )?;
+    let mut environment = HashMap::new();
+    if let Some(scope) = scope {
+        let (variable, leaf) = match id {
+            "codex" => ("CODEX_HOME", "codex-home"),
+            "claude-code" => ("CLAUDE_CONFIG_DIR", "claude-config"),
+            _ => ("HOME", "home"),
+        };
+        let home = PathBuf::from(std::env::var_os("HOME").context("missing user home")?);
+        let path = backend_home(&home, &scope.backend_id, leaf)?;
+        environment.insert(variable.to_owned(), path.display().to_string());
+    }
     let mut sidecars = Vec::new();
     let mut sidecar_urls = BTreeMap::new();
     for sidecar in &package.manifest.runtime.sidecars {
@@ -568,13 +608,6 @@ async fn prepare_package_launch(
         sidecar_urls.insert(sidecar.id.clone(), url);
     }
 
-    let bound_directories =
-        std::env::var(crate::provider_behavior::CREDENTIAL_DIRECTORIES_ENV).ok();
-    let credential_directories = bound_credential_directories(
-        &package.manifest.authentication,
-        bound_directories.as_deref(),
-    )?;
-    let mut environment = HashMap::new();
     for (name, value) in &package.manifest.runtime.environment {
         environment.insert(
             name.clone(),
@@ -615,37 +648,62 @@ async fn prepare_package_launch(
             )
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(PreparedLaunch {
-        codex_request_observation,
-        mcp_bindings: package
-            .manifest
-            .runtime
-            .required_capabilities
-            .contains(&cowboy_provider_sdk::RuntimeCapability::ProviderMcpBindingsV1),
-        preset_options: package
-            .manifest
-            .configuration
-            .presets
-            .iter()
-            .flat_map(|preset| preset.values.keys().cloned())
-            .collect(),
-        execution_jsonrpc: package
-            .manifest
-            .runtime
-            .required_capabilities
-            .contains(&cowboy_provider_sdk::RuntimeCapability::ProviderExecutionJsonrpcV1),
-        spec: LaunchSpec {
-            id: package.manifest.id,
-            command,
-            args: arguments,
-            env: environment,
-            remove_env: Vec::new(),
-            remove_env_prefixes: Vec::new(),
-            package_remove_env: package.manifest.runtime.remove_environment,
-            package_remove_env_prefixes: package.manifest.runtime.remove_environment_prefixes,
+    Ok((
+        PreparedLaunch {
+            codex_request_observation,
+            mcp_bindings: package
+                .manifest
+                .runtime
+                .required_capabilities
+                .contains(&cowboy_provider_sdk::RuntimeCapability::ProviderMcpBindingsV1),
+            preset_options: package
+                .manifest
+                .configuration
+                .presets
+                .iter()
+                .flat_map(|preset| preset.values.keys().cloned())
+                .collect(),
+            execution_jsonrpc: package
+                .manifest
+                .runtime
+                .required_capabilities
+                .contains(&cowboy_provider_sdk::RuntimeCapability::ProviderExecutionJsonrpcV1),
+            spec: LaunchSpec {
+                id: package.manifest.id,
+                command,
+                args: arguments,
+                env: environment,
+                remove_env: Vec::new(),
+                remove_env_prefixes: Vec::new(),
+                package_remove_env: package.manifest.runtime.remove_environment,
+                package_remove_env_prefixes: package.manifest.runtime.remove_environment_prefixes,
+            },
+            sidecars,
         },
-        sidecars,
-    })
+        behavior,
+    ))
+}
+
+fn worker_payload(
+    package: &cowboy_provider_sdk::ProviderPackage,
+) -> Result<&cowboy_provider_sdk::PlatformPayload> {
+    let os = match std::env::consts::OS {
+        "linux" => cowboy_provider_sdk::OperatingSystem::Linux,
+        "macos" => cowboy_provider_sdk::OperatingSystem::Macos,
+        value => bail!("unsupported Provider worker operating system {value:?}"),
+    };
+    let architecture = match std::env::consts::ARCH {
+        "x86_64" => cowboy_provider_sdk::Architecture::X86_64,
+        "aarch64" => cowboy_provider_sdk::Architecture::Aarch64,
+        value => bail!("unsupported Provider worker architecture {value:?}"),
+    };
+    package
+        .manifest
+        .runtime
+        .platforms
+        .iter()
+        .find(|payload| payload.os == os && payload.architecture == architecture)
+        .context("Provider package does not support this worker platform")
 }
 
 fn codex_observation_opt_in(manifest: &cowboy_provider_sdk::ProviderManifest) -> bool {
@@ -1180,8 +1238,6 @@ fn prepare_isolated_provider_dir(
     plugin_id: &str,
     leaf: &str,
 ) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     if !is_isolated_path_slug(plugin_id) || !is_isolated_path_slug(leaf) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1201,8 +1257,31 @@ fn prepare_isolated_provider_dir(
     } else {
         "matrix"
     };
+    private_path(
+        user_home,
+        &[".local", "state", namespace, "providers", plugin_id, leaf],
+    )
+}
+
+fn backend_home(home: &Path, id: &str, leaf: &str) -> Result<PathBuf> {
+    let (runtime, backend) =
+        cowboy_provider_sdk::backend::backend_parts(id).context("invalid Backend path")?;
+    ensure!(
+        matches!(leaf, "home" | "codex-home" | "claude-config"),
+        "invalid Backend home leaf"
+    );
+    Ok(private_path(
+        home,
+        &[
+            ".local", "state", "matrix", "backends", runtime, backend, leaf,
+        ],
+    )?)
+}
+
+fn private_path(user_home: &Path, parts: &[&str]) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
     let mut target = user_home.to_path_buf();
-    for component in [".local", "state", namespace, "providers", plugin_id, leaf] {
+    for component in parts {
         target.push(component);
         match std::fs::symlink_metadata(&target) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
@@ -2407,4 +2486,71 @@ mod account_sandbox_tests {
             .to_string();
         assert!(error.contains("retired account_sandbox_v1"), "{error}");
     }
+}
+
+#[test]
+fn backend_homes_preserve_legacy_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let legacy = prepare_isolated_provider_dir(home, "codex", "home").unwrap();
+    let scoped = backend_home(home, "codex.codex", "home").unwrap();
+    assert_ne!(legacy, scoped);
+    assert_eq!(
+        scoped,
+        home.join(".local/state/matrix/backends/codex/codex/home")
+    );
+    std::os::unix::fs::symlink(
+        &legacy,
+        home.join(".local/state/matrix/backends/codex/other"),
+    )
+    .unwrap();
+    for id in ["codex.other", "../codex", "codex..a", "codex."] {
+        assert!(backend_home(home, id, "home").is_err());
+    }
+}
+
+#[test]
+fn package_launch_and_behavior_select_the_same_backend() {
+    use cowboy_provider_sdk::{StandardProviderSource, backend::*, build_package};
+    let package = |bytes: &str| {
+        build_package(
+            serde_json::from_str::<StandardProviderSource>(bytes)
+                .unwrap()
+                .compile()
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let mut p = package(include_str!("../../plugins/codex/provider.json"));
+    let alt = package(include_str!("../../plugins/claude-code/provider.json"));
+    let scope = crate::machine_protocol::account_scope::Scope {
+        backend_id: "codex.other".into(),
+        custody: Custody::Portable,
+    };
+    assert!(select_backend(&mut p, "codex", Some(&scope)).is_err());
+    p.manifest.backends = Some(vec![Backend {
+        id: scope.backend_id.clone(),
+        vendor: "other".into(),
+        available: true,
+        methods: vec![BackendMethod {
+            id: "key".into(),
+            kind: CredentialKind::ApiKey,
+            custody: Custody::Portable,
+            credential_schema: "test".into(),
+            requires_host_placement_pin: false,
+            service_admission_required: false,
+            network_constraints: vec![],
+            identity_extractor: "subject".into(),
+        }],
+        projection: alt.manifest.authentication.clone(),
+        runtime: alt.manifest.runtime.clone(),
+        presets: vec![],
+        model_catalog: BTreeMap::new(),
+        usage_collector: "usage".into(),
+    }]);
+    assert!(select_backend(&mut p, "codex", None).is_err());
+    let behavior = select_backend(&mut p, "codex", Some(&scope)).unwrap();
+    assert_eq!(behavior, alt.manifest.runtime.behavior);
+    assert_eq!(p.manifest.runtime, alt.manifest.runtime);
+    assert_eq!(p.manifest.authentication, alt.manifest.authentication);
 }

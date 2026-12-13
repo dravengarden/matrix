@@ -548,6 +548,9 @@ pub struct DelegationLaunchSpec {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StartSession {
+    /// Supplied only by authenticated inbound readers. Legacy serialization is unchanged.
+    #[serde(skip)]
+    pub account_scope: Option<crate::provider_account::AccountScope>,
     #[serde(
         default,
         skip_serializing_if = "crate::session_agent_key::is_legacy_agent"

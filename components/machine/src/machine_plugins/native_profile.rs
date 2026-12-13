@@ -102,6 +102,10 @@ impl MachinePluginStore {
             let entry = entry?;
             ensure!(entry.file_type()?.is_dir(), "invalid account directory");
             let account = entry.file_name().to_string_lossy().into_owned();
+            crate::machine_plugins::backend_roots::ensure_legacy_maintenance(
+                &entry.path(),
+                provider,
+            )?;
             let root = entry.path().join("providers").join(provider).join("native");
             match fs::symlink_metadata(&root) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

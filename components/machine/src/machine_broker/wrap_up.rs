@@ -1533,6 +1533,7 @@ mod tests {
             generation: "g1".into(),
             executable: None,
             launch: provider.map(|p| crate::runtime_wire::StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "s1".into(),
                 provider: p.into(),

@@ -18,6 +18,7 @@ mod artifact_cache;
 mod auth_export;
 mod auth_preflight;
 mod auth_refresh;
+mod backend_roots;
 mod bundle;
 use bundle::{validate_portable_bundle, verify_replica};
 pub mod auth_watch;
@@ -3300,9 +3301,10 @@ impl MachinePluginStore {
             if account_id.is_default() {
                 continue;
             }
-            if !fs::symlink_metadata(entry.path().join("providers"))
-                .is_ok_and(|metadata| metadata.is_dir())
-            {
+            if !["providers", "backends"].iter().any(|name| {
+                fs::symlink_metadata(entry.path().join(name))
+                    .is_ok_and(|metadata| metadata.is_dir())
+            }) {
                 continue;
             }
             let mut scope = self.clone();
@@ -3317,17 +3319,16 @@ impl MachinePluginStore {
         &self,
         observations: &mut ProviderAuthRefreshObservations,
     ) {
-        let Ok(entries) = fs::read_dir(self.auth_watch_root()) else {
+        let Ok(roots) = self.credential_roots() else {
             return;
         };
-        for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if !file_type.is_dir() {
+        for root in roots {
+            // Explicit replicas have no R2 CAS writer. Never submit a refresh
+            // under the unqualified runtime name.
+            if root.backend.is_some() {
                 continue;
             }
-            let provider_id = entry.file_name().to_string_lossy().into_owned();
+            let provider_id = root.provider;
             let mut failed = BTreeSet::new();
             // An interrupted wipe is reported every scan until it is
             // complete, so the Controller sends it again.
@@ -6505,6 +6506,27 @@ mod tests {
             assert!(!store.auth_base.join("service.pub").exists());
             assert!(!scoped.auth_provider_root(id).exists());
         }
+    }
+
+    #[test]
+    fn mixed_custody_boundary_matrix() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let account = uuid::Uuid::new_v4().to_string();
+        let root = store.auth_base.join("accounts").join(&account);
+        fs::create_dir_all(root.join("backends/codex/openai")).unwrap();
+        let scopes = store.existing_auth_scopes().unwrap();
+        let scope = scopes
+            .iter()
+            .find(|s| s.account_id.as_str() == account)
+            .unwrap();
+        let roots = scope.credential_roots().unwrap();
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].backend.as_deref(), Some("codex.openai"));
+        assert!(!root.join("providers").exists());
+        fs::create_dir_all(root.join("providers/codex")).unwrap();
+        assert!(scope.credential_roots().is_err());
+        assert!(!root.join("providers/codex/runtime").exists());
     }
 
     fn anthropic_package() -> ProviderPackage {

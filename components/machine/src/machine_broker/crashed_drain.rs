@@ -1564,6 +1564,7 @@ mod tests {
         broker.sessions.lock().insert(
             session_id.into(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: session_id.into(),
                 provider: "codex".into(),

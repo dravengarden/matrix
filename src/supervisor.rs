@@ -494,6 +494,7 @@ impl Supervisor {
             None
         };
         runtime.ensure(StartSession {
+            account_scope: None,
             agent_no: (meta.active_agent_no != 1).then_some(meta.active_agent_no),
             session_id: session_id.to_owned(),
             provider: spec.id.clone(),
@@ -1069,6 +1070,7 @@ impl Supervisor {
             None
         };
         Ok(StartSession {
+            account_scope: None,
             agent_no: (meta.active_agent_no != 1).then_some(meta.active_agent_no),
             session_id: meta.id,
             provider: meta.provider,
@@ -1485,6 +1487,7 @@ mod tests {
             generation: "test-generation".to_owned(),
             executable: Some("/bin/false".to_owned()),
             launch: Some(StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "s".to_owned(),
                 provider: "codex".to_owned(),

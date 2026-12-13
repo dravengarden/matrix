@@ -299,6 +299,7 @@ fn validate_namespace(namespace: &str) -> Result<()> {
         namespace,
         MACHINE_SIGNATURE_NAMESPACE
             | PROVIDER_AUTH_SIGNATURE_NAMESPACE
+            | "cowboy.worker.launch-scope.v1"
             | LEGACY_PROVIDER_RELEASE_SIGNATURE_NAMESPACE
             | cowboy_plugin_sdk::PLUGIN_RELEASE_SIGNATURE_NAMESPACE
     ) {
