@@ -463,6 +463,9 @@ pub struct BrowserManager {
     /// unit invocation: any unit may still run for any account, so every
     /// account's fences and opens are held.
     inventory_pending: std::sync::atomic::AtomicBool,
+    /// Only a confirmed absence at startup exempts workers from waiting
+    /// for inventory. The capability cache starts false even on browser hosts.
+    no_browser_at_start: std::sync::atomic::AtomicBool,
     /// Whether the last capability observation (the hello and every
     /// capability watch tick) found a usable Machine browser runtime. The
     /// host resource report reads only this, never the Plugin store.
@@ -563,6 +566,7 @@ impl BrowserManager {
             unconfirmed: parking_lot::Mutex::new(HashMap::new()),
             next_retention: std::sync::atomic::AtomicU64::new(1),
             inventory_pending: std::sync::atomic::AtomicBool::new(false),
+            no_browser_at_start: std::sync::atomic::AtomicBool::new(false),
             runtime_installed: std::sync::atomic::AtomicBool::new(false),
             units,
             starts: Arc::new(StartGate::default()),
@@ -971,6 +975,14 @@ impl BrowserManager {
     pub async fn reconcile_at_start(self: &Arc<Self>) {
         if let Err(error) = self.reconcile_units().await {
             tracing::warn!(%error, "browser unit reconciliation incomplete");
+            let providers = Arc::clone(&self.providers);
+            let absent = tokio::task::spawn_blocking(move || {
+                matches!(providers.machine_browser_runtime(), Ok(None))
+            })
+            .await
+            .unwrap_or(false);
+            self.no_browser_at_start
+                .store(absent, std::sync::atomic::Ordering::SeqCst);
         }
         if let Err(error) = self.reconcile_accounts().await {
             tracing::warn!(%error, "browser account reconciliation incomplete");

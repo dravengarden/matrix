@@ -585,3 +585,103 @@ async fn restart_fences_unverified_survivors_until_confirmed_exit() {
         assert_eq!(ledger.reserved_bytes(), 0);
     }
 }
+
+#[tokio::test]
+async fn worker_waits_for_inventory_then_observes_unverified_survivor_fence() {
+    let fixture = fixture().await;
+    unregistered(&fixture);
+    fixture.instance.capacity.lock().take();
+    let manager = &fixture.manager;
+    let stray = unit::unit_name("stray");
+    fixture
+        .units
+        .set(&stray, FakeUnit::live("s1").unstoppable());
+    fixture.units.list(None);
+    assert!(manager.reconcile_units().await.is_err());
+    assert!(manager.inventory_unresolved());
+    assert_eq!(manager.ledger.reserved_bytes(), 0);
+    let worker =
+        |until| manager.reserve_memory(None, (BUDGET, BUDGET), FLOOR_BYTES, until, || false);
+    assert_eq!(worker(Instant::now()).await, Admission::Exhausted);
+    let mut wait = Box::pin(worker(Instant::now() + Duration::from_secs(10)));
+    tokio::select! {
+        biased;
+        _ = &mut wait => panic!("worker admitted before inventory retry"),
+        () = tokio::task::yield_now() => {}
+    }
+    fixture.units.list(Some(&[stray.as_str()]));
+    eventually("inventory recovered", || !manager.inventory_unresolved()).await;
+    assert_eq!(
+        manager.ledger.try_worker(1, 1, || Some(8 << 30)),
+        Err(crate::launch_ledger::Refusal::Fenced)
+    );
+    assert!(
+        tokio::time::timeout(MEMORY_POLL + Duration::from_millis(100), &mut wait)
+            .await
+            .is_err()
+    );
+    fixture.units.make_stoppable(&stray);
+    assert!(matches!(
+        wait.await,
+        Admission::Reserved { waited: true, .. }
+    ));
+    assert!(manager.unconfirmed.lock().is_empty());
+}
+
+#[tokio::test]
+async fn unresolved_inventory_holds_worker_reclaim_until_deadline_or_cancellation() {
+    let fixture = fixture_headroom(None, Duration::from_secs(600), None, || Some(0)).await;
+    room_and_deadline::idle_for_a_minute(&fixture);
+    fixture.units.list(None);
+    fixture.manager.reconcile_at_start().await;
+    assert!(fixture.manager.inventory_unresolved());
+    for cancelled in [false, true] {
+        let result = fixture
+            .manager
+            .reserve_memory(
+                None,
+                (BUDGET, BUDGET),
+                FLOOR_BYTES,
+                Instant::now() + Duration::from_millis(100),
+                move || cancelled,
+            )
+            .await;
+        assert_eq!(
+            result,
+            if cancelled {
+                Admission::Cancelled
+            } else {
+                Admission::Exhausted
+            }
+        );
+    }
+    assert_eq!(fixture.instance.live.lock().phase, Phase::Detached);
+    assert!(fixture.units.terminations().is_empty());
+    fixture.units.list(Some(&[]));
+    eventually("inventory recovered", || {
+        !fixture.manager.inventory_unresolved()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failed_listing_without_browser_plugin_does_not_hold_workers() {
+    let fixture = fixture().await;
+    unregistered(&fixture);
+    fixture.instance.capacity.lock().take();
+    fixture.units.list(None);
+    fixture.manager.reconcile_at_start().await;
+    assert!(fixture.manager.inventory_unresolved());
+    let result = fixture
+        .manager
+        .reserve_memory(None, (BUDGET, BUDGET), FLOOR_BYTES, Instant::now(), || {
+            false
+        })
+        .await;
+    assert!(matches!(result, Admission::Reserved { waited: false, .. }));
+    fixture.units.list(Some(&[]));
+    eventually("inventory recovered", || {
+        !fixture.manager.inventory_unresolved()
+    })
+    .await;
+}

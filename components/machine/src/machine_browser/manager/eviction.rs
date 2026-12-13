@@ -107,7 +107,7 @@ impl BrowserManager {
             if let Some(slot) = self.capacity.try_reserve(max_instances) {
                 return Ok(slot);
             }
-            if self.starts.draining() {
+            if self.starts.draining() || self.inventory_unresolved() {
                 return Err(Reason::NotAvailable);
             }
             if !self.ledger.slot_reclaim_allowed(self.headroom) {
@@ -183,7 +183,21 @@ impl BrowserManager {
             if cancelled() {
                 return Admission::Cancelled;
             }
-            let attempt = if opener.is_some() {
+            if waited && opener.is_none() && Instant::now() >= until {
+                return Admission::Exhausted;
+            }
+            // An unlisted survivor may still need a ledger fence. Reuse the
+            // bounded memory wait without reclaiming against a partial ledger.
+            let pending = self.inventory_unresolved();
+            let attempt = if pending
+                && (opener.is_some()
+                    || !self
+                        .no_browser_at_start
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    || self.capacity.used() != 0)
+            {
+                Err(crate::launch_ledger::Refusal::Fenced)
+            } else if opener.is_some() {
                 self.ledger
                     .try_reserve(minimum, maximum, floor, self.headroom)
             } else {
@@ -212,6 +226,7 @@ impl BrowserManager {
             }
             waited = true;
             if refusal == crate::launch_ledger::Refusal::Short
+                && !pending
                 && !self.starts.draining()
                 && let Some((victim, since)) =
                     self.takeable(opener, until, &tried).into_iter().next()
@@ -267,7 +282,7 @@ impl BrowserManager {
                             self.ledger.memory_short(minimum, floor, self.headroom)
                         }
                     };
-                    if needed && !self.starts.draining() {
+                    if needed && !self.starts.draining() && !self.inventory_unresolved() {
                         Ok(())
                     } else {
                         Err(Kept)
