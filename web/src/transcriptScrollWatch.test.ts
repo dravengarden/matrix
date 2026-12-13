@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
-import { swipeShouldHaveScrolled } from "./transcriptScrollWatch";
+import { externalButtonSwipe, swipeShouldHaveScrolled } from "./transcriptScrollWatch";
 
 const sample = {
   deltaX: 0,
@@ -39,4 +39,19 @@ test("positive rubber-band overscroll at bottom edge is not treated as detached 
     swipeShouldHaveScrolled({ ...sample, deltaY: -200, scrollTop: 9 }),
     false,
   );
+});
+
+test("only a stable button outside the transcript owns the swipe", () => {
+  const button = {} as Element;
+  const icon = { closest: () => button } as unknown as Element;
+  const label = { closest: () => button } as unknown as Element;
+  const overlay = { closest: () => null } as unknown as Element;
+  const inside = { closest: () => button } as unknown as Element;
+  const scroller = { contains: (node: Node) => node === inside } as unknown as HTMLElement;
+
+  assertEquals(externalButtonSwipe(scroller, icon, label), true);
+  assertEquals(externalButtonSwipe(scroller, icon, inside), false);
+  assertEquals(externalButtonSwipe(scroller, inside, label), false);
+  assertEquals(externalButtonSwipe(scroller, overlay, overlay), false);
+  assertEquals(externalButtonSwipe(scroller, icon, null), false);
 });

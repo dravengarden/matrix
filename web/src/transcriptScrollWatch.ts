@@ -30,6 +30,18 @@ export function swipeShouldHaveScrolled(sample: {
   return deltaY > 0 ? position < range - EDGE_PX : position > EDGE_PX;
 }
 
+// Document capture also sees gestures on controls floating above the transcript.
+// Keep evidence for overlays that appeared or disappeared during confirmation.
+export function externalButtonSwipe(
+  scroller: HTMLElement,
+  target: Element | null,
+  hit: Element | null,
+): boolean {
+  if (!target || !hit || scroller.contains(target) || scroller.contains(hit)) return false;
+  const button = target.closest("button, [role='button']");
+  return button !== null && button === hit.closest("button, [role='button']");
+}
+
 /** Report a Transcript that ignored a vertical swipe, with what was under the
  *  finger. Read-only and passive: it measures only after a gesture that did not
  *  scroll within `STALL_CONFIRM_DELAY_MS`, so normal swipes and fast flicks
@@ -113,11 +125,12 @@ export function watchTranscriptScroll(
     const hit = document.elementFromPoint(finished.x, finished.y);
     // An open rail or sheet legitimately owns this touch.
     if (hit?.closest("[data-detent-sheet='true'], [role='dialog']")) return;
+    const target = finished.target instanceof Element ? finished.target : null;
+    if (externalButtonSwipe(scroller, target, hit)) return;
     const now = performance.now();
     if (now - lastReportAt < REPORT_INTERVAL_MS) return;
     lastReportAt = now;
     const style = getComputedStyle(scroller);
-    const target = finished.target instanceof Element ? finished.target : null;
     const details = {
       session_id: sessionId,
       delta_x: Math.round(deltaX),

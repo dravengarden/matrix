@@ -1,0 +1,25 @@
+version = 1
+select = """(event == 'delivery.send.captured' || (event == 'queue.mutation' && op != ''))
+&& !crumb && !context && id != ''"""
+group_by = ["surface"]
+
+[fields]
+event = { attr = "event_name", type = "string" }
+surface = { attr = "attributes.surface", type = "string" }
+context = { attr = "attributes.context_only", type = "bool", missing = "default", default = false }
+crumb = { attr = "attributes.breadcrumb", type = "bool", missing = "default", default = false }
+id = { attr = "attributes.cmid", type = "string", missing = "default", default = "" }
+op = { attr = "attributes.op_id", type = "string", missing = "default", default = "" }
+
+[track]
+pattern = "sequence"
+key = "id"
+ttl_ms = 60000
+max_keys = 256
+start = "event == 'delivery.send.captured'"
+end = "event == 'queue.mutation'"
+
+[reduce]
+admitted = { op = "count" }
+distinct_ids = { op = "count_if", expr = "id != op" }
+peak_ms = { op = "max", expr = "elapsed_ms" }

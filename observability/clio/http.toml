@@ -1,0 +1,22 @@
+version = 1
+select = """(event == 'network.http_completed' || event == 'network.http_failed') && !crumb && !context"""
+group_by = ["surface", "route", "start", "hidden"]
+
+[fields]
+event = { attr = "event_name", type = "string" }
+context = { attr = "attributes.context_only", type = "bool", missing = "default", default = false }
+crumb = { attr = "attributes.breadcrumb", type = "bool", missing = "default", default = false }
+surface = { attr = "attributes.surface", type = "string" }
+route = { attr = "attributes.route_class", type = "string" }
+start = { attr = "attributes.visibility_start", type = "string" }
+hidden = { attr = "attributes.hidden_during_request", type = "bool" }
+ms = { attr = "attributes.duration_ms", type = "int" }
+severity = { attr = "level", type = "string" }
+
+[reduce]
+requests = { op = "count" }
+failed = { op = "count_if", expr = "event == 'network.http_failed'" }
+unexpected = { op = "count_if", expr = "event == 'network.http_failed' && severity != 'info'" }
+slow = { op = "count_if", expr = "ms >= 1000" }
+peak_ms = { op = "max", expr = "ms" }
+latency = { op = "histogram", expr = "ms", bounds = [100, 250, 500, 1000, 5000, 10000] }

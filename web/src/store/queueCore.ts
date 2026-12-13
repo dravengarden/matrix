@@ -235,6 +235,7 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
   // about older held sends). It runs AFTER the preview is painted, so a slow
   // IndexedDB restore never leaves the gesture without visible feedback.
   before?: () => Promise<void>,
+  captureId?: string,
 ) {
   if (rt.productSessionAbandoned) throw new Error("product sync owner is closed");
   const previews = queuePreviews.get(sessionId) ?? new Map();
@@ -255,7 +256,17 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
     const store = await durableQueue(sessionId);
     if (previews.get(id) !== preview) throw new QueueAdmissionDiscarded();
     if (sessionActionSnapshot() && ["submitPrompt", "activateDraft", "sendQueued", "forceQueued"].includes(name)) throw new Error("Finish or cancel the pending session action before sending.");
-    return await observeMutation(sessionId, name, id, store.get().queue.length, () => store.mutateDurably(name, args, id), (args as { id?: string }).id ?? row?.id, { target: name.endsWith("Draft") ? "drafts" : name === "submitPrompt" ? "transcript" : "queue", connected: isConnected(), attachment_count: row?.attachments.length ?? 0 });
+    return await observeMutation(
+      sessionId, name, id, store.get().queue.length,
+      () => store.mutateDurably(name, args, id),
+      (args as { id?: string }).id ?? row?.id,
+      {
+        target: name.endsWith("Draft") ? "drafts" : name === "submitPrompt" ? "transcript" : "queue",
+        connected: isConnected(),
+        attachment_count: row?.attachments.length ?? 0,
+      },
+      captureId,
+    );
   } catch (error) {
     // A preview is not a saved message. Keep the editor/source row as recovery,
     // and remove only the bubble created by this failed outgoing transition.
