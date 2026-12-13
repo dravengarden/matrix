@@ -3,7 +3,8 @@ import { fetchProviderAccountsRaw } from "./api/providerApi";
 import { useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { useNativeAccountUsage } from "./nativeAccountUsage";
-import { loadUsageSnapshot, useStoreSelector } from "./store";
+import { currentSessions, loadUsageSnapshot, useStoreSelector } from "./store";
+import type { SessionMeta } from "./protocol";
 import { subscriptionQuotaHint } from "./usageLimits";
 import { accountServes, peekSubscriptionAccounts, providerDefault } from "./subscriptionAccounts";
 import {
@@ -128,8 +129,7 @@ function subscriptionUnavailableReason(
 
 /** The choosable accounts of the picker. A named-only Provider lists only
  * its named accounts: admitted, signed-in, `ok` ones enabled, every other
- * one disabled with its reason (`soleChoosableAccount` preselects one only
- * when it is the only enabled choice). */
+ * one disabled with its reason. */
 export function subscriptionChoices(
   data: Accounts | undefined,
   provider: string,
@@ -181,8 +181,53 @@ export function soleChoosableAccount(
   return usable.length === 1 ? usable[0]!.id : "";
 }
 
+interface SwitchPreference {
+  sessions: readonly Pick<SessionMeta, "provider" | "provider_account_id" | "created_at_ms" | "system" | "trashed_at_ms">[];
+  saved: string;
+}
+
+/** Replace/Fork keeps a usable saved target. For a new installation, rank
+ * only enabled picker entries by the newest session for this Provider. */
+export function switchAccount(
+  data: Accounts | undefined,
+  provider: string,
+  observations: Parameters<typeof namedOnlyLoginReason>[0],
+  { sessions, saved }: SwitchPreference,
+): string {
+  if (!data) return "";
+  const namedOnly = namedOnlyProvider(data, provider);
+  const choices = subscriptionChoices(data, provider, (id) => {
+    // Restoring a saved choice follows the same rules as a manual pick.
+    // A new named selection needs positive sign-in evidence.
+    if (id === "default" || (id === saved && !namedOnly)) {
+      return subscriptionLoginReason(observations, provider, id);
+    }
+    return namedOnlyLoginReason(observations, provider, id);
+  });
+  const usable = new Set(choices.filter((item) => !item.reason).map((item) => item.id));
+  if (usable.has(saved)) return saved;
+  let result = usable.values().next().value ?? "";
+  if (usable.size < 2) return result;
+  let newest = -1;
+  for (const session of sessions) {
+    if (session.provider !== provider || session.system || session.trashed_at_ms !== undefined) continue;
+    const id = session.provider_account_id || "default";
+    const at = session.created_at_ms ?? 0;
+    if (usable.has(id) && at > newest) {
+      newest = at;
+      result = id;
+    }
+  }
+  return result;
+}
+
 /** One shared creation field for desktop and mobile; never selects a Machine. */
-export function useSessionSubscription(active: boolean, provider: string, preferred?: string) {
+export function useSessionSubscription(
+  active: boolean,
+  provider: string,
+  preference?: string | SwitchPreference,
+) {
+  const preferred = typeof preference === "string" ? preference : undefined;
   const [data, setData] = useState<Accounts>();
   const [error, setError] = useState(false);
   const [revision, refresh] = useState(0);
@@ -223,14 +268,15 @@ export function useSessionSubscription(active: boolean, provider: string, prefer
       : "";
   // Resolve the default in this snapshot. Creation must submit the exact
   // account shown in the field, even if another client changes the default.
-  // A named-only Provider preselects only its sole choosable account; with
-  // several, the user picks (nothing rotates accounts automatically).
+  // Create keeps its sole-account rule for named-only Providers.
   const value =
     choice ||
     hinted ||
-    (data && !namedOnly
-      ? providerDefault(data, provider) || (noDefaultAccount(data, provider) ? "" : "default")
-      : soleChoosableAccount(data, provider, loginReason));
+    (typeof preference === "object"
+      ? switchAccount(data, provider, native.accounts, preference)
+      : data && !namedOnly
+        ? providerDefault(data, provider) || (noDefaultAccount(data, provider) ? "" : "default")
+        : soleChoosableAccount(data, provider, loginReason));
   useEffect(() => {
     if (!active) return;
     const changed = (event: Event) => {
@@ -299,7 +345,8 @@ export function useSessionSubscription(active: boolean, provider: string, prefer
     /** The user picked a subscription instead of the default. */
     chosen: Boolean(choice),
     allowed:
-      (subscriptionAllowed(data, provider, value) &&
+      (Boolean(value) &&
+        subscriptionAllowed(data, provider, value) &&
         !(namedOnly
           ? pickerUnavailableReason(loadedAccountControl(data, value), loginReason(value))
           : loadedAccountControl(data, value)?.state === "blocked"
@@ -311,4 +358,10 @@ export function useSessionSubscription(active: boolean, provider: string, prefer
     select: (id: string) => select({ provider, id }),
     retry: () => refresh((current) => current + 1),
   };
+}
+
+export function useSwitchSubscription(provider: string, saved: string) {
+  // Snapshot recency so unrelated session updates cannot change an open draft.
+  const [sessions] = useState(currentSessions);
+  return useSessionSubscription(true, provider, { sessions, saved });
 }
