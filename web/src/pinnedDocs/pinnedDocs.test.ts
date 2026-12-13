@@ -218,7 +218,7 @@ test("persistent right-side pin preserves session and other tabs, decodes, and r
   );
 });
 
-test("transcript pinned refs open in their session's current view, while file refs still open session review tabs", () => {
+test("transcript pinned and file refs open in their session's current view without splitting", () => {
   const calls: unknown[][] = [];
   let fleet = new Map([[origin.id, origin]]);
   const stage = {
@@ -250,8 +250,7 @@ test("transcript pinned refs open in their session's current view, while file re
   openStageRef(stage, origin.id, { kind: "file", path: "README.md" });
   assert.deepEqual(calls, [
     [
-      "review",
-      origin.id,
+      "in-place",
       origin.id,
       {
         id: `doc:${origin.id}:README.md`,
@@ -261,8 +260,9 @@ test("transcript pinned refs open in their session's current view, while file re
   ]);
   calls.length = 0;
   openStageRef(stage, origin.id, { kind: "file", path: "src/main.rs", line: 42 });
-  assert.equal(calls[0]?.[0], "review");
-  const tab = calls[0]?.[3] as ReturnType<typeof pinnedReviewTab>;
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.[0], "in-place");
+  const tab = calls[0]?.[2] as ReturnType<typeof pinnedReviewTab>;
   assert.equal(tab.surface.kind, "review");
   assert.equal(tab.surface.itemId, "file:src/main.rs");
   assert.equal(tab.surface.kind === "review" && tab.surface.line, 42);

@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=f621b15c87850206abe7ab1aa0e418f3a72ba7e4";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=1aa85b2774258a7788074381aaa3d7d94aa41eaf";
 
   # Pinned Blitz MCP v2 protocol libraries, also used for Cargo vendoring.
   inputs.blitz-mcp = {
@@ -26,7 +26,7 @@
 
   # Pinned Vasco SDD & workspace CLI (discover capabilities by feature name).
   inputs.vasco = {
-    url = "github:dravengarden/vasco/2db2cf5d616a76e24b27f72da40ac7127fe82956";
+    url = "github:dravengarden/vasco/60b7aad5d684be59136ae4ba6cda934ddaea1745";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 

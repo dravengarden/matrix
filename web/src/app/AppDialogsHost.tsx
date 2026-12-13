@@ -1,3 +1,9 @@
+import {
+  OPEN_CARD_BROWSER,
+  parseBrowserRoute,
+  openBrowserWorkspace,
+} from "../standaloneBrowser/route";
+import { refreshBrowsersSoon } from "../standaloneBrowser/store";
 import { discardSignal } from "../discardSignal";
 import { SessionActionCancelled } from "../sessionActionWait";
 import { useSessionInfo } from "../sessions/useSessionInfo";
@@ -107,6 +113,19 @@ export const SettingsController = memo(
         globalThis.removeEventListener(OPEN_APP_SETTINGS_EVENT, onOpen);
       };
     }, [openSettings]);
+    useEffect(() => {
+      if (mobile) return;
+      const openBrowser = (event: Event) => {
+        const route = (event as CustomEvent<{ route: string }>).detail?.route;
+        if (!route || !parseBrowserRoute(route)) return;
+        event.preventDefault();
+        setOpen(false);
+        refreshBrowsersSoon();
+        openBrowserWorkspace(route);
+      };
+      globalThis.addEventListener(OPEN_CARD_BROWSER, openBrowser);
+      return () => globalThis.removeEventListener(OPEN_CARD_BROWSER, openBrowser);
+    }, [mobile]);
     useImperativeHandle(ref, () => ({ open: openSettings }), [openSettings]);
     return (
       <SettingsShell

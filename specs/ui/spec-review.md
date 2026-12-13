@@ -29,9 +29,8 @@ Code read authority, including when that workspace is remote.
 ### req-7h3m2m: Vasco discovery compatibility
 
 Workspace discovery and Controller spec review run the host's `vasco` from
-`PATH` and require it to advertise the `spec` feature in
-`vasco version --format=json`. Until every host runs Vasco with unversioned
-feature names, the legacy `spec-v1` name is also accepted. Workspace
+`PATH` and require the exact `spec` feature in `vasco version --format=json`.
+Workspace
 discovery diagnoses invalid configuration or malformed index output per
 workspace. Warnings do not hide active specs.
 
@@ -157,12 +156,14 @@ archived or unavailable owner falls back to the standalone pinned-doc route,
 which a sidebar Doc row also selects. Explicit Open session beside retains the
 side-by-side reader with its current reading mode. All views use the same doc
 ID, canonical snapshot and annotations; opening a link is not sidebar
-promotion. Workspace file refs and Mobile's review sheet retain their existing
-routes.
+promotion. Workspace file refs, including Plugin workspace-path Review chips
+such as a Vasco change spec, likewise open their Markdown reader or Code
+Review as a tab of the session's focused pane without splitting the stage.
+Mobile's review sheet retains its existing route.
 
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::the actual doc commands register without conflicts against workspace paths and review regions`
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::every registered command yields to IME, and disabled actions cannot be invoked by the palette`
-- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::transcript pinned refs open in their session's current view, while file refs still open session review tabs`
+- Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::transcript pinned and file refs open in their session's current view without splitting`
 - Verified-by: `test:web/src/pinnedDocs/pinnedDocs.test.ts::an in-session review opens as a tab of the focused pane without splitting the view`
 - Verified-by: `manual:Run the pinned-docs suite of web/src/desktop/docReview/specReviewBrowserConformance.isolated.ts to verify chip/card/widget and message-pin routes, reading-mode requests, annotations, and the Mobile sheet.`
 

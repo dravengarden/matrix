@@ -51,6 +51,7 @@ export function releaseLabel(shortcut: string = DESKTOP_SHORTCUTS.browserRelease
 
 export interface DesktopBrowserModalProps {
   open: boolean;
+  embedded?: boolean;
   onClose: () => void;
   identity: {
     accountLabel: string;
@@ -124,6 +125,8 @@ export function DesktopBrowserModal(props: DesktopBrowserModalProps): React.JSX.
   useEffect(() => {
     if (!open) return undefined;
     const onKey = (event: KeyboardEvent): void => {
+      if (props.embedded && !header.current?.parentElement?.contains(document.activeElement))
+        return;
       if (!isBrowserRelease(event, DESKTOP_SHORTCUTS.browserRelease, isMac)) return;
       if (escapeClosesModal(document.activeElement)) return;
       event.preventDefault();
@@ -132,7 +135,29 @@ export function DesktopBrowserModal(props: DesktopBrowserModalProps): React.JSX.
     };
     globalThis.addEventListener("keydown", onKey, true);
     return () => globalThis.removeEventListener("keydown", onKey, true);
-  }, [open]);
+  }, [open, props.embedded]);
+  if (props.embedded)
+    return (
+      <Box
+        data-machine-browser-stage
+        sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, minWidth: 0 }}
+      >
+        <Stack
+          ref={header}
+          direction="row"
+          alignItems="center"
+          spacing={0.5}
+          sx={{ height: HEADER_HEIGHT, flexShrink: 0, px: 1 }}
+        >
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Identity {...props.identity} align="left" />
+          </Box>
+          <BrowserNavigationButtons chrome={props.chrome} touch={false} onChord={props.onChord} />
+          {props.menu}
+        </Stack>
+        {children}
+      </Box>
+    );
   const box = modalBox(maximized);
   return (
     <Dialog

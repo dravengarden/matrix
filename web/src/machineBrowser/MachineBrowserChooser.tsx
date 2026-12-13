@@ -46,7 +46,11 @@ export function MachineBrowserChooser({
         value={machine}
         disabled={busy}
         onChange={(event) => setPicked(event.target.value)}
-        helperText="This account has no Machine yet; its browser stays on the one you choose."
+        helperText={
+          read?.guarded_machines?.includes(machine)
+            ? "Claude and Anthropic sites are blocked here."
+            : "This account has no Machine yet. Its browser stays on the one you choose."
+        }
         sx={{ minWidth: 200 }}
       >
         {choices.map((choice) => (

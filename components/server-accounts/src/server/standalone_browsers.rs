@@ -100,6 +100,29 @@ fn client_row(value: &Value) -> Value {
     })
 }
 
+pub async fn http_index(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthenticatedProductRequest>,
+) -> Response {
+    respond(index_value(&state, &auth.principal.user_id).await)
+}
+
+async fn index_value(state: &AppState, owner: &str) -> Result<Value, &'static str> {
+    let mut rows = crate::server::provider_accounts::browser::index::rows(state, owner).await?;
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    for row in store
+        .standalone_browsers(owner)
+        .await
+        .map_err(logged("unavailable"))?
+    {
+        rows.push(json!({"origin":"general","id":row.browser_id,"label":row.label,
+            "machines":[{"machine_id":row.machine_id,"guarded":destination::guarded(state,&row.machine_id)}],
+            "state":lifecycle::cached_state(state,owner,&row)["state"],"pinned":false,
+            "pinned_machine":null,"accounts":[],"folder_id":row.folder_id,"deleting":row.deleting()}));
+    }
+    Ok(json!({"browsers":rows}))
+}
+
 pub async fn http_list(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
@@ -546,3 +569,111 @@ pub async fn http_reset(
 pub(crate) mod lifecycle_tests;
 #[cfg(test)]
 mod tests;
+
+#[tokio::test]
+async fn browser_index_projects_all_origins_without_keys_and_leaves_list_unchanged() {
+    use crate::server::provider_accounts::browser::navigate_tests::{
+        add_account, network_tests::change, restricted_state,
+    };
+    use crate::store::provider_accounts::{
+        Change,
+        browser_shares::{Member, share_key},
+    };
+    const OWNER: &str = "owner";
+    let dir = tempfile::tempdir().unwrap();
+    let (state, store) = restricted_state(dir.path(), &["claude-code=alpha".into()]).await;
+    let own = add_account(&store, "one", "codex", "Fox").await;
+    let linked = add_account(&store, "two", "claude-code", "Finch").await;
+    let id = change(
+        &store,
+        "group",
+        Change::CreateBrowserShare {
+            label: "Heron".into(),
+        },
+    )
+    .await
+    .unwrap();
+    change(
+        &store,
+        "join",
+        Change::SetBrowserShare {
+            member: Member::account(linked.clone()),
+            share_id: Some(id.clone()),
+        },
+    )
+    .await;
+    let key = share_key(OWNER, &id);
+    store
+        .upsert_browser_placement(
+            OWNER,
+            &crate::store::provider_accounts::browser_placements::Placement {
+                account_id: key.clone(),
+                machine_id: "alpha".into(),
+                instance_id: "private-share-instance".into(),
+                profile_revision: 1,
+                last_open_ms: 1,
+            },
+        )
+        .await
+        .unwrap();
+    let general = "brw-abc123";
+    let new = NewBrowser {
+        browser_id: general.into(),
+        machine_id: "beta".into(),
+        instance_id: "private-instance".into(),
+        label: "Docs".into(),
+        start_url: None,
+        folder_id: None,
+        position: 1,
+    };
+    store
+        .create_standalone_browser(OWNER, ("create", "hash"), &new, 1)
+        .await
+        .unwrap();
+    let index = index_value(&state, OWNER).await.unwrap();
+    let rows = &index["browsers"];
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert_eq!(rows[0]["origin"], "account");
+    assert_eq!(rows[0]["id"], own.as_str());
+    assert_eq!(rows[1]["origin"], "shared");
+    assert_eq!(rows[1]["id"], id);
+    assert_eq!(rows[1]["accounts"][0]["label"], "Finch");
+    assert_eq!(rows[1]["machines"][0]["machine_id"], "alpha");
+    assert!(!index.to_string().contains("private-share-instance"));
+    assert_eq!(rows[1]["pinned"], true);
+    assert_eq!(rows[1]["pinned_machine"], "alpha");
+    assert_eq!(rows[2]["origin"], "general");
+    assert_eq!(rows[2]["id"], general);
+    assert_eq!(rows[2]["machines"][0]["guarded"], true);
+    for key in [share_key(OWNER, &id), lifecycle::key_of(OWNER, general)] {
+        assert!(!index.to_string().contains(key.as_str()));
+    }
+    assert!(!index.to_string().contains("private-instance"));
+    assert_eq!(
+        index_value(&state, "other").await.unwrap()["browsers"],
+        json!([])
+    );
+    change(
+        &store,
+        "leave",
+        Change::SetBrowserShare {
+            member: Member::account(linked),
+            share_id: None,
+        },
+    )
+    .await;
+    let after = index_value(&state, OWNER).await.unwrap();
+    let group = after["browsers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["origin"] == "shared")
+        .unwrap();
+    assert_eq!(group["accounts"], json!([]));
+    assert_eq!(group["pinned_machine"], "alpha");
+    let list = list_value(&state, OWNER).await.unwrap();
+    assert_eq!(list["limit"], 8);
+    assert_eq!(list["browsers"].as_array().unwrap().len(), 1);
+    assert_eq!(list["browsers"][0]["browser_id"], general);
+    assert!(list["browsers"][0].get("origin").is_none());
+}

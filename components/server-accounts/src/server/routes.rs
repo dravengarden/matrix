@@ -122,6 +122,7 @@ fn provider_browser_routes() -> Router<Arc<AccountsState>> {
 fn standalone_browser_routes() -> Router<Arc<AccountsState>> {
     use super::standalone_browsers;
     Router::new()
+        .route("/api/browser-index", get(standalone_browsers::http_index))
         .route(
             "/api/browsers",
             get(standalone_browsers::http_list)
@@ -412,6 +413,11 @@ mod tests {
 
     #[tokio::test]
     async fn account_http_caller_matrix() {
+        use cowboy_server_auth::server::{RouteAuth, classify_route};
+        assert_eq!(
+            classify_route(&axum::http::Method::GET, "/api/browser-index"),
+            RouteAuth::ProductOperator
+        );
         for (auth, person) in account_caller_cases() {
             let dir = tempfile::tempdir().unwrap();
             let (state, store) = restricted_state(dir.path(), &["claude-code=ovh".into()]).await;
@@ -430,6 +436,10 @@ mod tests {
             let client =
                 AccountTestClient::new(accounts_routes().with_state(state.clone()), auth.clone())
                     .await;
+            let (status, index) = client.send("GET", "/api/browser-index", Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(index["browsers"][0]["id"], id.as_str());
+            assert_eq!(index["browsers"][0]["pinned_machine"], "ovh");
             usage::exercise(auth.clone(), false).await;
             usage::exercise(auth.clone(), true).await;
             let automation_device = auth
