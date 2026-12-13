@@ -29,9 +29,8 @@ Code read authority, including when that workspace is remote.
 ### req-7h3m2m: Vasco discovery compatibility
 
 Workspace discovery and Controller spec review run the host's `vasco` from
-`PATH` and require it to advertise the `spec` feature in
-`vasco version --format=json`. Until every host runs Vasco with unversioned
-feature names, the legacy `spec-v1` name is also accepted. Workspace
+`PATH` and require the exact `spec` feature in `vasco version --format=json`.
+Workspace
 discovery diagnoses invalid configuration or malformed index output per
 workspace. Warnings do not hide active specs.
 

@@ -207,6 +207,7 @@
     "standalone_browsers::http_create": "exception:human \u2014 a standalone browser (chg-9c8gx3) is driven only by a person, with no automation surface; agents read it through browsers.list.",
     "standalone_browsers::http_delete": "exception:human \u2014 a standalone browser (chg-9c8gx3) is driven only by a person, with no automation surface; agents read it through browsers.list.",
     "standalone_browsers::http_hibernate": "exception:human \u2014 a standalone browser (chg-9c8gx3) is driven only by a person, with no automation surface; agents read it through browsers.list.",
+    "standalone_browsers::http_index": "exception:web \u2014 Sessions and Stage combine owner browser origins for display. MCP uses accounts.list and browsers.list separately (chg-b11y68).",
     "standalone_browsers::http_list": "browsers.list",
     "standalone_browsers::http_navigate": "exception:human \u2014 a standalone browser (chg-9c8gx3) is driven only by a person, with no automation surface; agents read it through browsers.list.",
     "standalone_browsers::http_open": "exception:human \u2014 a standalone browser (chg-9c8gx3) is driven only by a person, with no automation surface; agents read it through browsers.list.",

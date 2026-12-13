@@ -18,6 +18,7 @@ import type { ViewerCallbacks } from "../machineBrowser/useViewerSession";
 export function StandaloneBrowserTouch({
   id,
   label,
+  machine,
   viewer,
   touch,
   Viewer,
@@ -27,6 +28,7 @@ export function StandaloneBrowserTouch({
 }: Omit<ViewerCallbacks, "onRemoteClipboard"> & {
   id: string;
   label: string;
+  machine?: string;
   viewer: NonNullable<BrowserModel["viewer"]>;
   touch: boolean;
   Viewer: ComponentType<MachineBrowserViewerProps>;
@@ -72,7 +74,7 @@ export function StandaloneBrowserTouch({
             variant="caption"
             color="text.secondary"
           >
-            {label} · {viewer.target.machine_id}
+            {label} · {machine ?? viewer.target.machine_id}
           </Typography>
         }
         onChord={(chord) => ui.controls?.chord(chord)}
