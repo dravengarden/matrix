@@ -48,7 +48,7 @@ impl<'a> ReadView<'a> {
             return Self::primary(store);
         };
         let reader = match lane {
-            PoolLane::ControlRead => reservations.control_reader(),
+            PoolLane::ControlRead => &reservations.control,
             PoolLane::ContentRead => &reservations.content,
             _ => unreachable!("read port must select a read lane"),
         };
@@ -85,8 +85,6 @@ impl<'a> ReadView<'a> {
 
 pub(super) struct ReadReservations {
     control: Reader,
-    extra_control: [Reader; 3],
-    next: std::sync::atomic::AtomicUsize,
     content: Reader,
 }
 
@@ -138,48 +136,14 @@ impl Reader {
 
 impl ReadReservations {
     pub(super) async fn open(path: &Path, namespace: &str) -> Result<Arc<Self>> {
-        // ReaderHandoff tracks exactly one checkout per observer. Keep
-        // that invariant with four independent one-connection lanes.
         let control = Reader::open(path, format!("{namespace}::control_read")).await?;
-        let extra_control = [
-            Reader::open(path, format!("{namespace}::control_read_2")).await?,
-            Reader::open(path, format!("{namespace}::control_read_3")).await?,
-            Reader::open(path, format!("{namespace}::control_read_4")).await?,
-        ];
         let content = Reader::open(path, format!("{namespace}::content_read")).await?;
-        Ok(Arc::new(Self {
-            control,
-            extra_control,
-            next: std::sync::atomic::AtomicUsize::new(0),
-            content,
-        }))
-    }
-
-    fn control_reader(&self) -> &Reader {
-        let start = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 4;
-        let lanes = [
-            &self.control,
-            &self.extra_control[0],
-            &self.extra_control[1],
-            &self.extra_control[2],
-        ];
-        (start..start + 4)
-            .map(|i| lanes[i % 4])
-            .find(|r| r.pool.num_idle() > 0)
-            .unwrap_or(lanes[start])
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    async fn shutdown_readers(&self) {
-        self.control.pool.close().await;
-        for reader in &self.extra_control {
-            reader.pool.close().await;
-        }
+        Ok(Arc::new(Self { control, content }))
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub(super) async fn close(&self) {
-        tokio::join!(self.shutdown_readers(), self.content.pool.close());
+        tokio::join!(self.control.pool.close(), self.content.pool.close());
     }
 }
 
@@ -215,7 +179,9 @@ impl Store {
         db.reservations
             .as_ref()
             .expect("file-backed read reservations")
-            .shutdown_readers()
+            .control
+            .pool
+            .close()
             .await;
     }
 }
@@ -352,36 +318,3 @@ impl ContentReads<'_> {
 
 #[cfg(test)]
 mod tests;
-
-#[tokio::test]
-async fn read_reservations_four_control_checkouts_progress_together() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("db.sqlite");
-    let store = Store::connect(
-        &format!("sqlite://{}", path.display()),
-        dir.path().join("artifacts"),
-    )
-    .await
-    .unwrap();
-    let StorageBackend::Sqlite(db) = &store.backend else {
-        unreachable!()
-    };
-    let readers = db.reservations.as_ref().unwrap();
-    let mut held = Vec::new();
-    for _ in 0..4 {
-        held.push(
-            tokio::time::timeout(
-                Duration::from_secs(2),
-                readers.control_reader().pool.acquire(),
-            )
-            .await
-            .unwrap()
-            .unwrap(),
-        );
-    }
-    drop(held);
-    store.close_control_reads_for_test().await;
-    for _ in 0..4 {
-        assert!(readers.control_reader().pool.is_closed());
-    }
-}

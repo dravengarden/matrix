@@ -361,6 +361,16 @@ pub async fn product_session_and_user_from_cookie(
     product_session_and_user_from_store_cookie(state.store.as_ref()?, headers).await
 }
 
+pub(super) async fn try_product_session_and_user_from_cookie(
+    state: &ProductAuthState,
+    headers: &HeaderMap,
+) -> anyhow::Result<Option<(crate::store::ProductUserSession, crate::store::ProductUser)>> {
+    let Some(store) = state.store.as_ref() else {
+        return Ok(None);
+    };
+    session_and_user_with_reads(&store.control_reads(), headers).await
+}
+
 #[cfg(test)]
 pub async fn resolve_product_principal(
     product_auth_enabled: bool,

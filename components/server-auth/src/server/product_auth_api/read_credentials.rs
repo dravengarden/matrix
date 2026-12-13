@@ -195,6 +195,11 @@ async fn product_auth_closed_control_pool_is_unavailable_not_signed_out() {
         Err(StatusCode::SERVICE_UNAVAILABLE)
     ));
     assert!(
+        session_and_user_with_reads(&h.store.control_reads(), &headers)
+            .await
+            .is_err()
+    );
+    assert!(
         try_product_auth_session_message_for(
             Some(&h.store),
             &h.hub,

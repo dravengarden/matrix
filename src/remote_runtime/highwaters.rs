@@ -415,7 +415,7 @@ async fn try_handle_new_worker_event(
     highwaters: &RuntimeHighwaters,
     key: &(String, String),
     runtime_seq: u64,
-    event: &RuntimeEvent,
+    event: &mut RuntimeEvent,
     diagnostics: &[SpanRecord],
     agent_no: Option<u32>,
 ) -> Result<EventAttempt> {
@@ -454,6 +454,9 @@ async fn try_handle_new_worker_event(
                 super::subagent_delivery::record_event(shared, &key.0, &key.1, event).await?;
             }
         }
+    }
+    if let Some(early) = prepare_admitted_worker_images(shared, key, event).await? {
+        return Ok(early);
     }
     let _stage = shared
         .pump_observation
@@ -576,19 +579,49 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     .await
 }
 
-async fn prepare_worker_event(
+async fn prepare_admitted_worker_images(
     shared: &Shared,
-    session_id: &str,
+    key: &(String, String),
     event: &mut RuntimeEvent,
-) -> Result<()> {
+) -> Result<Option<EventAttempt>> {
+    let RuntimeEvent::Update { update, .. } = event else {
+        return Ok(None);
+    };
+    if !crate::artifacts::ArtifactStore::contains_image(update) {
+        return Ok(None);
+    }
+    if shared.native_store.lock().is_some() {
+        match native_admission::event(
+            shared,
+            &key.0,
+            &key.1,
+            PortableCall::EventObservation,
+            || {},
+        )
+        .await
+        {
+            native_admission::EventAdmission::Admitted => {}
+            native_admission::EventAdmission::Disconnected => {
+                return Ok(Some(EventAttempt::Disconnected));
+            }
+            native_admission::EventAdmission::Retryable { transient_store } => {
+                return Ok(Some(EventAttempt::Retryable { transient_store }));
+            }
+            native_admission::EventAdmission::DefinitiveDiscard => {
+                return Ok(None);
+            }
+        }
+    }
+    shared.hub.prepare_worker_images(&key.0, update).await?;
+    Ok(None)
+}
+
+async fn prepare_worker_event(shared: &Shared, session_id: &str) -> Result<()> {
     let _stage = shared.pump_observation.enter_worker(WorkerStage::Hydration);
     shared
         .hub
         .ensure_resident(session_id, "worker_event")
         .await?;
-    if let RuntimeEvent::Update { update, .. } = event {
-        shared.hub.prepare_worker_images(session_id, update).await?;
-    }
     Ok(())
 }
 
@@ -623,7 +656,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
         );
     }
     if previous.is_none_or(|previous| runtime_seq > previous) {
-        prepare_worker_event(shared, &session_id, &mut event).await?;
+        prepare_worker_event(shared, &session_id).await?;
         for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
             if shared.shutdown.load(Ordering::Acquire)
                 || !shared.hub.matches_runtime_agent(&session_id, agent_no)
@@ -635,7 +668,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
                 &highwaters,
                 &key,
                 runtime_seq,
-                &event,
+                &mut event,
                 &diagnostics,
                 agent_no,
             )

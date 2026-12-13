@@ -64,7 +64,11 @@ pub async fn api_auth_status(
         "providers": state.product_authentication.public_providers(),
         "host_plugins": host_plugins,
     });
-    if let Some((session, user)) = product_session_and_user_from_cookie(&state, &headers).await {
+    let session_user = match try_product_session_and_user_from_cookie(&state, &headers).await {
+        Ok(session_user) => session_user,
+        Err(error) => return product_session_policy_unavailable(error),
+    };
+    if let Some((session, user)) = session_user {
         let me = match product_me_for_user(
             state.store.as_ref(),
             &state.hub,

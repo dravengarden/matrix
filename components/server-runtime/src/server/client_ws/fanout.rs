@@ -247,7 +247,11 @@ async fn maintain_capacity(
 
 async fn close_lagged(sink: &mut (impl futures::Sink<Message> + Unpin), dropped: u64) {
     tracing::warn!(dropped, "WS client lagged; closing to force a resync");
-    let _ = sink.send(retry_close("resync")).await;
+    let _ = tokio::time::timeout(
+        WEBSOCKET_FRAME_SEND_TIMEOUT,
+        sink.send(retry_close("resync")),
+    )
+    .await;
 }
 
 async fn validate_connection(
