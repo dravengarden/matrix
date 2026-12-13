@@ -58,8 +58,11 @@ export function openStageRef(
     else if (stage.root) stage.nav.openPinnedDocHere(stage.root.id, sessionId, ref.doc_id, mode);
     return;
   }
+  // Workspace file refs (Markdown reader or Code Review) opened from a
+  // session's own surfaces also stay in its current view: a tab of the
+  // focused pane, never a split. Only explicit Open beside splits.
   if (/\.md$/i.test(ref.path)) {
-    showSessionReview(stage, sessionId, {
+    showSessionReviewInPlace(stage, sessionId, {
       id: `doc:${sessionId}:${ref.path}`,
       surface: { kind: "doc", sessionId, itemId: ref.path },
     });
@@ -78,7 +81,7 @@ export function openStageRef(
       ...(ref.line !== undefined ? { line: ref.line } : {}),
     },
   };
-  if (stage.root?.id === sessionId) showSessionReview(stage, sessionId, tab);
+  if (stage.root) showSessionReviewInPlace(stage, sessionId, tab);
   else
     void stage.nav
       .openWithSession(sessionId, tab)

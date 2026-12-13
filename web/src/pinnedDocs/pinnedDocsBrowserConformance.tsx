@@ -731,15 +731,19 @@ async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {
   // Widget renderer, not direct leaf components, must dispatch to the host.
   const widget = document.querySelector('[data-widget-row="ref"]');
   check(widget, "Widget row missing");
+  const panes = () => document.querySelectorAll("[data-desktop-stage-pane]").length;
+  const panesBefore = panes();
   clickText("Open Markdown file", widget);
   await until(
     () =>
-      document
-        .querySelector("[data-desktop-stage-pane='2'] [data-ui-doc-review]")
-        ?.textContent?.includes("Workspace Markdown"),
+      [...document.querySelectorAll("[data-desktop-stage-pane] [data-ui-doc-review]")].some(
+        (reader) => reader.textContent?.includes("Workspace Markdown"),
+      ),
     "Widget file did not open the Markdown reader",
   );
-  clickText("Pinned spec link", widget);
+  check(panes() === panesBefore, "Widget file split the stage instead of opening in place");
+  if (!document.querySelector('[data-widget-row="ref"]')) await backToTranscript();
+  clickText("Pinned spec link", document.querySelector('[data-widget-row="ref"]')!);
   await until(
     () => sessionReview(SPEC_ID),
     "Widget LinkNode did not open pinned review in the session",
