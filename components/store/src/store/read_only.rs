@@ -15,6 +15,13 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 
 impl Store {
+    /// Serving persistence isolation applies only to the writable file Store.
+    pub fn has_writable_sqlite_file(&self) -> bool {
+        matches!(&self.backend, StorageBackend::Sqlite(db) if db.reservations.is_some())
+    }
+}
+
+impl Store {
     /// Open an existing database read-only. `SQLite` opens the file with
     /// `SQLITE_OPEN_READONLY` (a missing file is an error, never created);
     /// `PostgreSQL` sessions default every transaction to read-only and
@@ -65,6 +72,7 @@ impl Store {
         };
         Ok(Self {
             backend,
+            ci: std::sync::Arc::default(),
             passkey_storage: std::sync::Arc::default(),
             observed_storage_metrics: std::sync::Arc::default(),
         })

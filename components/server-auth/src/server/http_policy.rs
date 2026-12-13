@@ -326,7 +326,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     if path == "/api/doc-translation/cache" {
         return RouteAuth::ProductOperator;
     }
-    if path == "/api/experiments" || path.starts_with("/api/experiments/") {
+    if is_ci_route(path) || path == "/api/experiments" || path.starts_with("/api/experiments/") {
         return if matches!(*method, Method::GET | Method::HEAD) {
             RouteAuth::Product
         } else {
@@ -423,6 +423,18 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
         return RouteAuth::AdminOperator;
     }
     RouteAuth::Public
+}
+
+fn is_ci_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/ci/changes" | "/api/ci/bundles" | "/api/ci/fleet/state"
+    ) || path.strip_prefix("/api/ci/changes/").is_some_and(|rest| {
+        let mut parts = rest.split('/');
+        parts.next().is_some_and(|id| !id.is_empty())
+            && matches!(parts.next(), None | Some("revise" | "withdraw"))
+            && parts.next().is_none()
+    })
 }
 
 fn is_simple_product_path(path: &str) -> bool {
