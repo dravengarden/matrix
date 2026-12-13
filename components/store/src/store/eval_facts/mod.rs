@@ -274,6 +274,7 @@ impl Store {
         };
         Ok(Self {
             backend,
+            ci: Arc::default(),
             passkey_storage: Arc::default(),
             observed_storage_metrics: Arc::new(StoreObservation {
                 eval_ledger: Some(eval_ledger),

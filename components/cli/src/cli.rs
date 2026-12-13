@@ -79,6 +79,12 @@ pub enum Command {
     /// Author, validate, stage, inspect, and control Matrix Automations.
     #[cfg(feature = "full")]
     Automation(crate::product_cli::automations::AutomationArgs),
+    /// Submit and follow CI changes and atomic bundles.
+    #[cfg(feature = "full")]
+    Change(crate::product_cli::changes::ChangeArgs),
+    /// Inspect CI workers and integration trains.
+    #[cfg(feature = "full")]
+    Fleet(crate::product_cli::fleet::FleetArgs),
     /// Manage declarative session A/B experiments, approval proposals, and telemetry reports.
     #[cfg(feature = "full")]
     Experiments(crate::product_cli::experiments::ExperimentsArgs),
@@ -381,6 +387,10 @@ impl Cli {
             Command::Account(args) => Box::pin(crate::product_cli::accounts::run(args)).await,
             #[cfg(feature = "full")]
             Command::Automation(args) => Box::pin(crate::product_cli::automations::run(args)).await,
+            #[cfg(feature = "full")]
+            Command::Change(args) => Box::pin(crate::product_cli::changes::run(args)).await,
+            #[cfg(feature = "full")]
+            Command::Fleet(args) => Box::pin(crate::product_cli::fleet::run(args)).await,
             #[cfg(feature = "full")]
             Command::Experiments(args) => {
                 Box::pin(crate::product_cli::experiments::run(args)).await

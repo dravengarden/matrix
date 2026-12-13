@@ -3,4 +3,5 @@
 pub use cowboy_server_runtime::server::*;
 
 pub mod agent_api;
+pub mod ci_routes;
 pub mod routes;
