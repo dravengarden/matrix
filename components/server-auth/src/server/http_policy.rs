@@ -326,7 +326,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     if path == "/api/doc-translation/cache" {
         return RouteAuth::ProductOperator;
     }
-    if is_ci_route(path) || path == "/api/experiments" || path.starts_with("/api/experiments/") {
+    if is_ci_route(method, path) || is_experiment_route(path) {
         return if matches!(*method, Method::GET | Method::HEAD) {
             RouteAuth::Product
         } else {
@@ -425,7 +425,40 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     RouteAuth::Public
 }
 
-fn is_ci_route(path: &str) -> bool {
+fn is_experiment_route(path: &str) -> bool {
+    path == "/api/experiments" || path.starts_with("/api/experiments/")
+}
+
+#[cfg(test)]
+#[test]
+fn ci_worker_posts_require_operator() {
+    for path in [
+        "/api/ci/workers/register",
+        "/api/ci/jobs",
+        "/api/ci/jobs/claim",
+        "/api/ci/jobs/j1/renew",
+        "/api/ci/jobs/j1/complete",
+    ] {
+        assert_eq!(
+            classify_route(&Method::POST, path),
+            RouteAuth::ProductOperator
+        );
+        assert_eq!(classify_route(&Method::GET, path), RouteAuth::AdminOperator);
+    }
+}
+
+fn is_ci_route(method: &Method, path: &str) -> bool {
+    if method == Method::POST
+        && (matches!(
+            path,
+            "/api/ci/workers/register" | "/api/ci/jobs" | "/api/ci/jobs/claim"
+        ) || path
+            .strip_prefix("/api/ci/jobs/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(id, action)| !id.is_empty() && matches!(action, "renew" | "complete")))
+    {
+        return true;
+    }
     matches!(
         path,
         "/api/ci/changes" | "/api/ci/bundles" | "/api/ci/fleet/state"

@@ -20,6 +20,7 @@ use crate::core::{Inbound, Outbound, SessionMeta};
 pub mod accounts;
 pub mod automations;
 pub mod changes;
+pub mod ci_worker;
 pub mod experiments;
 pub mod fleet;
 mod session_prompt;
