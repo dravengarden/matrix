@@ -165,9 +165,10 @@ Source: `components/server-runtime/src/server/peer_notices.rs`,
 
 The Codex Plugin signs only `gpt-6.3-astra` presets (`astra-6-3-<effort>`),
 defaults to `medium`, and Codex routing rows name only `gpt-6.3-astra`:
-review routine `medium` (explicit `low`/`medium`), review high `high`,
-economy, analysis and context ask `low`, delegation routine/elevated
-`medium` and critical `high`. Fresh managed calls and agent-created sessions
+routine, elevated and declared high-risk reviews and design reviews,
+economy, analysis, context asks and noncritical delegation use `medium`.
+Only the critical class automatically selects `high`. Routine reviews
+still allow explicit `low` or `medium`. Fresh managed calls and agent-created sessions
 that name a `gpt-6.2-*` model or a retired Codex preset are refused with
 `model_retired`; continuations of existing children resolve their recorded
 preset on the child's pinned generation and are never refused or
@@ -191,9 +192,9 @@ preferences never bypass the gate.
 
 ### req-cx63rc: Path-derived risk never selects Codex's critical row
 
-In route resolution, Codex reaches its `critical` class row only from a
-declared `high`/`critical` risk with a category and a non-empty reason; a
-class raised only by repository risk-profile paths is capped at `elevated`
+In route resolution, Codex automatically selects its `critical` row only for
+declared `critical` risk with a category and a non-empty reason. A critical
+class derived from `high` or repository paths is capped at `elevated`
 for Codex and reported as a hint, while other Providers' classes are
 unchanged.
 

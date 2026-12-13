@@ -2,6 +2,7 @@ import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ComposerMobileActionRow } from "./ComposerMobileActionRow";
 import { CloseFullscreen, KeyboardHide, OpenInFull } from "@mui/icons-material";
 import { Box, IconButton, Paper, type Theme, Tooltip } from "@mui/material";
+import { useSyncExternalStore } from "react";
 import type React from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
@@ -72,7 +73,8 @@ export interface ComposerMobileCardProps {
   agentActionsDisabled: boolean;
   sendable: boolean;
   holding: boolean;
-  text: string;
+  readText: () => string;
+  watchText: (listener: () => void) => () => void;
   setText: (next: string) => void;
   initialDraftText: React.MutableRefObject<string>;
   autoFocus: boolean;
@@ -319,6 +321,7 @@ function ComposerMobileExpandControl({
 }
 
 function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JSX.Element {
+  const text = useSyncExternalStore(props.watchText, props.readText, props.readText);
   const {
     sessionId,
     column,
@@ -332,7 +335,6 @@ function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JS
     vim,
     preparing,
     sendable,
-    text,
     setText,
     initialDraftText,
     autoFocus,

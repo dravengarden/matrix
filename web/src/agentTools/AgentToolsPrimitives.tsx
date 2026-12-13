@@ -125,7 +125,7 @@ export function ReviewPreferenceRows({
               label={`${name} review cost`}
               description={
                 family === "gpt"
-                  ? "Balanced: routine and high-risk reviews use Sol Max; Astra Max only when explicitly requested or approved by the user. Economy: routine reviews start at Medium."
+                  ? "Balanced and Economy use Astra 6.3 Medium, including for high-risk reviews. Only the critical class automatically selects High. Efforts above High require an explicit user request or approval."
                   : "Balanced: routine uses Opus High; high-risk uses Opus Max. Fable only when explicitly requested by the user. Economy: routine uses Opus default."
               }
             >

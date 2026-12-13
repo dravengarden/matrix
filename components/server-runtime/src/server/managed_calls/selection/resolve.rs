@@ -537,6 +537,7 @@ fn candidates(
         };
         rows.retain(|p| {
             automatic_allowed(p)
+                && !(routing::model(p) == Some("gpt-6.3-astra") && routing::effort(p) == "low")
                 && !explicit_only.iter().any(|r| {
                     routing::model(p)
                         .and_then(routing::analysis_family)
@@ -626,10 +627,14 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
             .map(|(_, p)| p)
             .or(intent.preset.as_deref())
             .or(target.preset.as_deref());
-        let class_for = provider_class(&provider.id, class, declared_critical);
+        // High with a category still classifies as critical. Only an explicit
+        // critical declaration selects the automatic Codex critical row.
+        let use_critical =
+            declared_critical && (named.is_some() || intent.risk.as_deref() == Some("critical"));
+        let class_for = provider_class(&provider.id, class, use_critical);
         if class_for != class {
             trace.push(json!({"step":"codex_class_cap","from":class,"to":class_for,
-                "hint":"path-derived critical class; declare risk high with a category and reason for GPT-6.3-Astra High"}));
+                "hint":"declare risk critical with a category and reason for GPT-6.3-Astra High"}));
         }
         let (rows, priority, denied) = candidates(intent, ctx, provider, class_for, &traits, named);
         outside |= denied;
@@ -744,6 +749,25 @@ mod tests {
             owner_fable: false,
             previous: None,
         })
+    }
+
+    #[test]
+    fn codex_delegation_uses_medium_until_declared_critical() {
+        with_context(&profile(), |ctx| {
+            let mut i = intent();
+            i.role = "implementer".into();
+            i.category = Some(Category::BlastRadius);
+            i.reason = Some("Incompatible shared contract".into());
+            for risk in ["routine", "elevated", "high", "critical"] {
+                i.risk = Some(risk.into());
+                let expected = if risk == "critical" {
+                    "astra-6-3-high"
+                } else {
+                    "astra-6-3-medium"
+                };
+                assert_eq!(resolve(&i, &ctx)["binding"]["preset"], expected, "{risk}");
+            }
+        });
     }
 
     #[test]
@@ -878,6 +902,11 @@ mod tests {
         codex.category = Some(Category::BlastRadius);
         codex.reason = Some("Incompatible shared contract".into());
         assert_eq!(resolve(&codex, &ctx)["binding"]["preset"], "astra-6-3-high");
+        codex.risk = Some("high".into());
+        let high = resolve(&codex, &ctx);
+        assert_eq!(high["class"], "critical");
+        assert_eq!(high["binding"]["preset"], "astra-6-3-medium");
+        codex.risk = Some("critical".into());
         codex.reason = Some("  ".into());
         assert_eq!(
             resolve(&codex, &ctx)["binding"]["preset"],

@@ -1,3 +1,4 @@
+import { useDesktopFleet, useLiveTabWork } from "../../app/useAppChromeStore";
 import { requestSessionRename } from "../../rename/renameTargets";
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
 import { Box, Stack } from "@mui/material";
@@ -54,13 +55,14 @@ function AgentsHost({ parent, children }: { parent: string | undefined; children
 
 function CockpitTopBar({ layout, nav, ui }: ShellProps) {
   const openSettings = useCallback(() => ui.openSettings("settings"), [ui.openSettings]);
+  const items = useLiveTabWork(nav.desktopTabItems, nav.parents, layout.pendingCreatedSession);
   return (
     <AppCockpitTopBar
       sessions={layout.sessions}
       workspaceItemExists={nav.workspaceItemExists}
       beforeDraftRename={(id) => layout.draftRoute.id === id ? layout.draftBeforeLeave.current() : Promise.resolve()}
       workspaceItemKey={nav.workspaceItemKey}
-      desktopTabItems={nav.desktopTabItems}
+      desktopTabItems={items}
       desktopVisitKeys={nav.desktopVisitKeys}
       onOpenSettings={openSettings}
     />
@@ -121,20 +123,31 @@ function ResilienceRail() {
   );
 }
 
-function CockpitContent(props: ShellProps) {
-  const { layout, ui, nav, listProps, dialogs } = props;
-  const shell = useStageResilience(layout.clientUpdateSettings, ui.openSettings);
+function CockpitNavigator({ listProps, ui }: ShellProps) {
+  const sessions = useDesktopFleet(listProps.pendingCreatedSession);
   const navigator = useMemo(
-    () => ({ ...listProps, sessions: nav.sessionsForView, desktop: true }),
-    [listProps, nav.sessionsForView],
+    () => ({ ...listProps, sessions, desktop: true }),
+    [listProps, sessions],
   );
+  return <AppCockpitSidebarChrome navigator={navigator} openSettings={ui.openSettings} />;
+}
+
+// Account recovery reads live usage. Keep those updates inside the
+// provider so unchanged recovery actions leave the workspace alone.
+function ShellActions({ layout, ui, children }: ShellProps & { children: ReactNode }) {
+  const shell = useStageResilience(layout.clientUpdateSettings, ui.openSettings);
+  return <ShellActionContext.Provider value={shell}>{children}</ShellActionContext.Provider>;
+}
+
+const CockpitContent = memo(function CockpitContent(props: ShellProps) {
+  const { layout, ui, nav, dialogs } = props;
   const openSettings = useCallback(() => ui.openSettings("settings"), [ui.openSettings]);
   const rename = useMemo(() => {
     const active = nav.active;
     return active && !layout.draftRoute.id ? () => requestSessionRename(active) : undefined;
   }, [nav.active, layout.draftRoute.id]);
   return (
-    <ShellActionContext.Provider value={shell}>
+    <ShellActions {...props}>
       <DesktopCockpitCommands
         onNewSession={layout.openNewSession}
         onOpenSettings={openSettings}
@@ -149,7 +162,7 @@ function CockpitContent(props: ShellProps) {
         <CockpitTopBar {...props} />
         <Box sx={{ display: "flex", flex: 1, minHeight: 0, width: "100%", overflow: "hidden" }}>
           <Suspense fallback={null}>
-            <AppCockpitSidebarChrome navigator={navigator} openSettings={ui.openSettings} />
+            <CockpitNavigator {...props} />
           </Suspense>
           <WorkArea
             sessionsLoaded={layout.sessionsLoaded}
@@ -162,9 +175,9 @@ function CockpitContent(props: ShellProps) {
         <DesktopStageStatus />
         {dialogs}
       </DesktopCockpitCommands>
-    </ShellActionContext.Provider>
+    </ShellActions>
   );
-}
+});
 
 export function DesktopCockpitShell(props: ShellProps) {
   // The outer DesktopApp commits while this boot-critical lazy module is
@@ -175,12 +188,13 @@ export function DesktopCockpitShell(props: ShellProps) {
       __cowboyDesktopBootReady?: () => (() => void) | undefined;
     }).__cowboyDesktopBootReady?.(), []);
   const { layout, nav, ui, sessionFx } = props;
+  const sessions = useDesktopFleet(layout.pendingCreatedSession);
   const stage = useDesktopStageController({
     root: nav.active,
     parents: nav.parents,
     routeChildId: nav.routeChildId,
     rootKey: nav.workspaceItemKey,
-    sessions: nav.sessionsForView,
+    sessions,
     drafts: layout.draftLibrary.entries,
     pick: sessionFx.pick,
     selectWorkspaceItem: sessionFx.selectWorkspaceItem,

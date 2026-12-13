@@ -571,10 +571,12 @@ behavior until a person opts a kind into `standard`.
 Since 2026-11-21 the routing table in [`review-routing.md`](review-routing.md)
 supersedes the effort ordering above for Providers and generations it covers:
 `high` gets the high-risk reviewer (`opus-max` on Claude, falling back to
-`opus-high` on older plugin generations; `astra-6-3-high` on Codex), routine gets
+`opus-high` on older plugin generations; `astra-6-3-medium` on Codex), routine gets
 the routine tier (`opus-high` / `astra-6-3-medium`) and refuses a stronger explicit
 preset (`preset_outside_tier`), `high` needs a caller-written reason
-(`risk_reason_required`), and `standard` selects the economy tier. Since
+(`risk_reason_required`), and `standard` selects the economy tier. Codex uses
+Medium for economy, analysis, context asks and noncritical delegation. Only
+the critical class automatically selects `astra-6-3-high`. Since
 2026-12-04, Fable presets (`fable-max` / `fable-high`) are strictly restricted
 to explicit human user requests (or owner-configured Fable-first Tools
 preferences) and are otherwise refused with

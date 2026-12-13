@@ -44,15 +44,36 @@ function usePromptFocusRequest(
   }, [editorRef, focusRegion, sessionId]);
 }
 
+// Keep the shared plan/draft/approval subscriptions, but forward only
+// fields the desktop editor consumes. Usage ticks belong to the dock.
+export function useDesktopPromptSelection(sessionId: string) {
+  const {
+    sessionState, draftList, supportsCurrentTurn, timelineState, callApproval,
+    approvalDocked, dismissPlan, showPlan, handedOff, predictedPrompt, serverConnected,
+  } = useComposerStoreSlices(sessionId);
+  const { provider, providerVersion, providerDigest, wrapUpSteering, paused } = sessionState;
+  return useMemo(() => ({
+    sessionState: { provider, providerVersion, providerDigest, wrapUpSteering, paused },
+    draftList, supportsCurrentTurn, timelineState, callApproval, approvalDocked, dismissPlan,
+    showPlan, handedOff, predictedPrompt, serverConnected,
+    plan: timelineState.plan,
+    pendingPermission: timelineState.pendingPermission,
+  }), [
+    provider, providerVersion, providerDigest, wrapUpSteering, paused, draftList,
+    supportsCurrentTurn, timelineState, callApproval, approvalDocked, dismissPlan,
+    showPlan, handedOff, predictedPrompt, serverConnected,
+  ]);
+}
+
 export function useDesktopPromptController(
   sessionId: string,
   status: Status,
+  selection: ReturnType<typeof useDesktopPromptSelection>,
   targetStore?: PromptTargetStore,
 ) {
   const editorRef = useRef<ComposerEditorHandle>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const selection = useComposerStoreSlices(sessionId);
   const draft = useComposerDraftController(sessionId, editorRef, { mirrorTextInReact: false });
   const queue = useComposerQueue(sessionId);
   const binding = usePromptBinding(sessionId, editorRef, draft.attachments, targetStore);

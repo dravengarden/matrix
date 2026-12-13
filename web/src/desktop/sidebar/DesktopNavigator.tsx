@@ -7,7 +7,7 @@ import type { SidebarView } from "./sidebarViews";
 import { SearchOutlined } from "@mui/icons-material";
 import { Box, List, Stack, Typography } from "@mui/material";
 import type React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { desktopScrollbarSx } from "../../desktop/desktopScrollbar";
 import { HintTooltip } from "../../HintTooltip";
 import {
@@ -26,7 +26,7 @@ import { tokenVar } from "../../ui/themes/variables";
 import { useDesktopCommand, useDesktopCommandActions } from "../commands/DesktopCommandProvider";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
-import type { useSessionFoldControl } from "../../SessionFoldControl";
+import type { SessionFoldControl } from "../../SessionFoldControl";
 import { TriggerSessionsSection } from "../../TriggerSessions";
 import { LoadingState, type MovePickSubject } from "../../sessions/SessionListChrome";
 import { SessionListOverlays } from "../../sessions/SessionListOverlays";
@@ -172,8 +172,8 @@ function NavigatorSearchAction({ disabled }: { disabled: boolean }) {
   );
 }
 
-function NavigatorHeader({
-  props,
+const NavigatorHeader = memo(function NavigatorHeader({
+  onCreate,
   view,
   onViewChange,
   fold,
@@ -181,10 +181,10 @@ function NavigatorHeader({
   movePick,
   pinned,
 }: {
-  props: DesktopNavigatorProps;
+  onCreate: DesktopNavigatorProps["onCreate"];
   view: SidebarView;
   onViewChange: (view: SidebarView) => void;
-  fold: ReturnType<typeof useSessionFoldControl>;
+  fold: Omit<SessionFoldControl, "pulseSx">;
   movePicking: boolean;
   movePick: MovePickSubject | null;
   pinned: boolean;
@@ -240,14 +240,14 @@ function NavigatorHeader({
             </HintTooltip>
           )}
           <NavigatorSearchAction disabled={movePicking || pinned} />
-          {props.onCreate && props.allowNewSession !== false && !movePicking && (
-            <DesktopCreateAction onCreate={props.onCreate} />
+          {onCreate && !movePicking && (
+            <DesktopCreateAction onCreate={onCreate} />
           )}
         </>
       )}
     </Box>
   );
-}
+});
 
 function LegacyNavigatorHeader({
   props,
@@ -327,15 +327,22 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
     desktopHeaderActions = null,
   } = props;
   const listSx = useNavigatorListSx(desktop, mobileDrawer, state);
+  const foldRun = useRef(fold.run);
+  foldRun.current = fold.run;
+  // The icon depends only on the action. Execute against the latest tree.
+  const headerFold = useMemo(
+    () => ({ action: fold.action, label: fold.label, icon: fold.icon, run: () => foldRun.current() }),
+    [fold.action, fold.label],
+  );
   const unifiedHeader = desktop && !props.hideTitle && !desktopHeaderActions;
   return (
     <>
       {unifiedHeader && (
         <NavigatorHeader
-          props={props}
+          onCreate={allowNewSession ? props.onCreate : undefined}
           view={view}
           onViewChange={onViewChange}
-          fold={fold}
+          fold={headerFold}
           movePicking={state.movePicking}
           movePick={state.movePick}
           pinned={state.pinned}

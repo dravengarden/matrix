@@ -18,6 +18,7 @@ import {
 import { Box, Stack } from "@mui/material";
 import {
   type ComponentProps,
+  createContext,
   useContext,
   useEffect,
   useId,
@@ -299,13 +300,19 @@ function MessageFocusActions({
   );
 }
 
+// Stage usage readings change independently of transcript content. Only
+// the dock listens, keeping the reader and its viewport overlay stable.
+export const ReaderLifecycle = createContext<ConversationLifecycle | undefined>(undefined);
+
 function LifecycleControls({
-  lifecycle,
+  lifecycle: supplied,
   inScope,
 }: {
   lifecycle?: ConversationLifecycle | undefined;
   inScope: boolean;
 }) {
+  const staged = useContext(ReaderLifecycle);
+  const lifecycle = supplied ?? staged;
   return (
     <>
       <Box data-dock-action="stop" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>

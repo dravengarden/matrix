@@ -134,11 +134,11 @@ pub fn without_retired(presets: &Value) -> Value {
 
 pub fn retired_hint(choice: &str) -> String {
     format!(
-        "{choice} names a GPT 6.2 model, which is retired for new work. Omit preset for automatic routing (Codex: GPT-6.3-Astra) or name an astra-6-3-* preset ({DEFAULT_PRESET} by default; astra-6-3-low for very simple work, astra-6-3-high only for declared high risk). Existing 6.2 children can still be continued."
+        "{choice} names a GPT 6.2 model, which is retired for new work. Omit preset for automatic routing (Codex: GPT-6.3-Astra) or name an astra-6-3-* preset ({DEFAULT_PRESET} by default; astra-6-3-high only for the critical class). Existing 6.2 children can still be continued."
     )
 }
 
-pub const RESTRICTED_HINT: &str = "Astra efforts above high (xhigh, max, ultra, persistent) require an explicit human request or approval. Omit preset for automatic routing (astra-6-3-medium; astra-6-3-high for declared high risk). Only when a stronger effort is genuinely warranted, ask the user in chat, or for calls resubmit with ask:true and notify:true to request one-time approval in Matrix.";
+pub const RESTRICTED_HINT: &str = "Astra efforts above high (xhigh, max, ultra, persistent) require an explicit human request or approval. Omit preset for automatic routing (astra-6-3-medium; astra-6-3-high for the critical class). Only when a stronger effort is genuinely warranted, ask the user in chat, or for calls resubmit with ask:true and notify:true to request one-time approval in Matrix.";
 
 #[cfg(test)]
 mod tests {

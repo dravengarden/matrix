@@ -151,6 +151,17 @@ export function uiFocusItemSx(clipSafe = false, focused = true) {
   } as const;
 }
 
+/** A list with separate selection and cursor marks needs only the opaque
+ * item edge. Tab focus and the virtual cursor share the same paint. */
+export function uiFocusItemEdgeSx(focused: boolean) {
+  const edge = { boxShadow: UI_BORDER.focusItem, ...forcedOutline(true) };
+  return {
+    ...uiFocusItemSx(true, false),
+    ...(focused && edge),
+    "&&:focus-visible, &&.Mui-focusVisible": edge,
+  } as const;
+}
+
 /** Interactive controls have their own edge, not the stronger row edge.
  * Flush controls (tabs, rails and edge-to-edge strips) may paint inward. */
 export function uiFocusControlSx(clipSafe = false) {

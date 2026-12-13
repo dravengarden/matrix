@@ -5,7 +5,7 @@ Status: implemented and active on Hawk (Controller and Web `7a821ea64`,
 was reviewed by Sol Max (`call-e1837ba3d988af644704918d`, 16 findings);
 §Revision 1 findings lists how each was resolved.
 
-## Current Codex policy (2026-12-12, chg-vr90x2)
+## Current Codex policy (2026-12-13)
 
 Codex runs only GPT-6.3-Astra for new work; the sections below keep the
 2026-11 history that led here.
@@ -13,8 +13,9 @@ Codex runs only GPT-6.3-Astra for new work; the sections below keep the
 | Codex tier | Automatic | Explicit |
 | --- | --- | --- |
 | routine review / design review | `astra-6-3-medium` | `astra-6-3-low`, `astra-6-3-medium` |
-| `risk: "high"` + reason | `astra-6-3-high` | any reviewer; efforts above high still gated |
-| economy, analysis, context ask | `astra-6-3-low` | |
+| `risk: "high"` + reason | `astra-6-3-medium` | any reviewer; efforts above high still gated |
+| elevated, economy, analysis, context ask | `astra-6-3-medium` | |
+| critical review / design review | `astra-6-3-high` | |
 | delegation routine / elevated / critical | medium / medium / high | |
 
 Claude and Antigravity (2026-12-12, owner request): Claude reviews run Opus
@@ -24,11 +25,11 @@ at default effort (`opus-default`) for routine, elevated and declared
 (category and reason required). `opus-max` is never automatic. Agents should
 omit `preset` instead of naming a stronger one.
 
-- **High is only for declared high risk.** Live review admission reaches the
-  high tier only through `risk: "high"` with a concrete reason. In the route
-  resolver, a Codex class raised to critical only by repository risk-profile
-  paths is capped at elevated (medium) and reported as a `codex_class_cap`
-  hint; Claude and Antigravity classes are unchanged.
+- **Only declared critical work automatically selects Astra High.** The
+  resolver requires `risk: "critical"`, a category and a nonempty reason.
+  For automatic Codex selection, a critical class derived from `risk: "high"`
+  or repository paths uses the elevated row (Medium) and reports a
+  `codex_class_cap` hint. Risk classification and round limits stay unchanged.
 - **Astra efforts above high** (`xhigh`, `max`, `ultra`, `persistent`, and any
   unknown effort) need an explicit human request or approval: a request in
   the owner's current or previous prompt (for example "use astra 6.3 xhigh"),

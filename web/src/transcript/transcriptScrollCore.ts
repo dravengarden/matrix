@@ -261,16 +261,16 @@ export function createScrollCoreHelpers(
     itemsCount: 0,
   });
   const { sGeom, lastGeometry } = createScrollGeometry(el);
-  const cancelMagneticSettle = (): boolean => {
+  const cancelMagneticSettle = (cached?: ScrollGeometry): boolean => {
     if (!state.magneticSettling) return false;
     state.magneticSettling = false;
     state.magneticCancelled = true;
     globalThis.clearTimeout(state.nativeScrollSettleTimer);
     state.nativeScrollSettleTimer = undefined;
-    el.scrollTo({ top: el.scrollTop, behavior: "instant" });
+    el.scrollTo({ top: cached?.scrollTop ?? el.scrollTop, behavior: "instant" });
     return true;
   };
-  const detach = (trigger: TranscriptScrollTrigger, geom?: TranscriptScrollGeometry): void => {
+  const detach = (trigger: TranscriptScrollTrigger, geom?: ScrollGeometry): void => {
     cancelMagneticSettle();
     state.directManipulationShouldFollow = false;
     cancelHistoryRelease();
@@ -422,4 +422,29 @@ export function finishRestorePosition(args: RestoreLoopArgs, el: HTMLElement | n
       anchorOffset: freezeRef.current.top, scrollOffset: el.scrollTop, following: false,
     });
   }
+}
+
+// Horizontal translation preserves the settled reading row. If it interrupted
+// vertical momentum, persist the pending offset now and refresh the row before
+// the catch-up frame, once the moving styles have been removed.
+export function checkpointAfterSwipe(
+  el: HTMLDivElement,
+  refs: TranscriptSharedRefs,
+  core: ScrollCoreHelpers,
+): void {
+  if (!core.checkpoint.hasPending()) {
+    const cached = core.lastGeometry();
+    if (cached.clientHeight > 0) core.checkpoint.save(cached.scrollTop, false, refs.freezeRef.current);
+    return;
+  }
+  core.checkpoint.savePending(false, refs.freezeRef.current);
+  const session = refs.sessionIdRef.current;
+  requestAnimationFrame(() => {
+    if (
+      refs.parentRef.current !== el || refs.sessionIdRef.current !== session ||
+      refs.nativeScrollActiveRef.current || refs.viewportRestoreActiveRef.current || refs.stick.current
+    ) return;
+    core.captureAnchor();
+    core.saveViewport();
+  });
 }

@@ -1,8 +1,9 @@
+import { memo } from "react";
 import { Box } from "@mui/material";
 import type { ComposerWorkspaceProps } from "../composer/contracts";
 import { ManagedChildNotice } from "../managedCalls/ManagedChildNotice";
 import { useDesktopManagedChildParent } from "./useDesktopStoreControllers";
-import { useDesktopPromptController } from "./prompt/useDesktopPromptController";
+import { useDesktopPromptController, useDesktopPromptSelection } from "./prompt/useDesktopPromptController";
 import type { PromptTargetStore } from "./prompt/promptSendCapture";
 import { DesktopPromptWorkbench } from "./DesktopPromptWorkbench";
 import { NewPromptCanvas } from "./prompt/NewPromptCanvas";
@@ -23,7 +24,12 @@ export interface DesktopComposerProps extends ComposerWorkspaceProps {
 export function DesktopComposer(props: DesktopComposerProps): React.JSX.Element {
   const parent = useDesktopManagedChildParent(props.sessionId);
   if (parent !== null) return <ManagedChildNotice parent={parent} child={props.sessionId} />;
-  return <BoundDesktopComposer key={props.sessionId} {...props} />;
+  return <DesktopPromptSelection key={props.sessionId} {...props} />;
+}
+
+function DesktopPromptSelection(props: DesktopComposerProps) {
+  const selection = useDesktopPromptSelection(props.sessionId);
+  return <BoundDesktopComposer {...props} selection={selection} />;
 }
 
 const APPROVAL_SLOTS = {
@@ -78,14 +84,14 @@ function PromptLeadingSlots({
   );
 }
 
-function BoundDesktopComposer({
+const BoundDesktopComposer = memo(function BoundDesktopComposer({
+  selection,
   sessionId,
   status,
   targetStore,
   autoFocus = false,
-}: DesktopComposerProps) {
-  const ctrl = useDesktopPromptController(sessionId, status, targetStore);
-  const { selection } = ctrl;
+}: DesktopComposerProps & { selection: ReturnType<typeof useDesktopPromptSelection> }) {
+  const ctrl = useDesktopPromptController(sessionId, status, selection, targetStore);
   const plan = selection.showPlan ? selection.plan : null;
   return (
     <Box
@@ -133,4 +139,4 @@ function BoundDesktopComposer({
       />
     </Box>
   );
-}
+});
