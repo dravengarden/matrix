@@ -5,13 +5,24 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { bootAssetPaths } from "./bootAssets";
+import { checkedBootAssets } from "./bootAssets";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
 
 // In dev, proxy the WebSocket + health endpoints to a locally running daemon
 // (`cowboy serve`). Override the target with COWBOY_DEV_BACKEND.
 const devBackend = process.env.COWBOY_DEV_BACKEND ?? "http://127.0.0.1:3333";
+
+const groups = new Map<string, string>();
+const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
+const shellEntries = [
+  ["auth/passkeyExternalPage.ts", "shared-auth"],
+  ["admin/main.tsx", "shared-admin"],
+  ["main.tsx", "core"],
+  ["desktop/DesktopApp.tsx", "app"],
+  ["mobile/MobileApp.tsx", "mobile"],
+  ["desktop/tiling/DesktopCockpitShell.tsx", "cockpit"],
+] as const;
 
 export default defineConfig({
   build: {
@@ -24,75 +35,53 @@ export default defineConfig({
     // chunk fetches, and the syntax-highlighter chunk only loads once a
     // message bubble renders (Markdown is React.lazy'd).
     rollupOptions: {
+      treeshake: {
+        // This workbench re-export has no registration side effects. The
+        // shared UI barrel must not initialize CodeMirror for every reader.
+        moduleSideEffects: (id) => !id.endsWith(workbenchEditor),
+      },
       input: {
         main: resolve(webRoot, "index.html"),
         admin: resolve(webRoot, "admin.html"),
         passkey: resolve(webRoot, "passkey.html"),
       },
       output: {
-        manualChunks(id: string): string | undefined {
-          // Only split out what's behind a React.lazy boundary. Splitting
-          // react / emotion / mui across chunks creates a Rollup cycle
-          // ("Cannot access 'X' before initialization" at runtime — these
-          // libs use top-level side effects + cross-imports). They go in
-          // the main entry chunk together; lazy chunks load in parallel
-          // via modulepreload anyway.
-          // The Evals workspace (evals/EvalsLazy.tsx) is deliberately NOT
-          // listed: Rolldown captures a group's dependencies recursively, so
-          // naming app modules here pulls React/MUI into that chunk and makes
-          // every entry import it. Its React.lazy boundary already emits the
-          // separate `EvalsWorkspaceHost-*` chunk.
-          if (id.includes("node_modules")) {
-            // CodeMirror (editor core + autocomplete + uiw wrapper + lezer +
-            // its small deps). Split from the entry so the ~400 KB editor
-            // fetches in parallel with — and caches independently of — the app
-            // shell. No react/emotion cross-import cycle here, so it's safe to
-          // hoist out (unlike react/mui). Vim is already its own lazy chunk
-          // (desktop-only dynamic import), so it's not pulled in here.
-          if (
-              // Keep Code Review language packages behind their native dynamic
-              // imports. Hoisting every `lang-*`, parser, and legacy mode into
-              // `editor` turns opening one source file into a 1.6 MB download.
-              // Markdown is the one statically used language (the composer).
-              id.includes("@codemirror/lang-markdown") ||
-              (
-                id.includes("@codemirror") &&
-                !id.includes("@codemirror/language-data") &&
-                !id.includes("@codemirror/lang-") &&
-                !id.includes("@codemirror/legacy-modes")
-              ) ||
-              id.includes("@uiw/react-codemirror") ||
-              id.includes("@lezer/common") ||
-              id.includes("@lezer/highlight") ||
-              id.includes("@lezer/lr") ||
-              id.includes("@lezer/markdown") ||
-              id.includes("/crelt/") ||
-              id.includes("/style-mod/") ||
-              id.includes("/w3c-keyname/")
-            ) {
-              return "editor";
-            }
-            if (
-              id.includes("react-syntax-highlighter") ||
-              id.includes("refractor") ||
-              id.includes("/highlight.js/") ||
-              id.includes("prismjs")
-            ) {
-              return "highlighter";
-            }
-            if (
-              id.includes("react-markdown") ||
-              id.includes("remark") ||
-              id.includes("rehype") ||
-              id.includes("micromark") ||
-              id.includes("mdast") ||
-              id.includes("hast") ||
-              id.includes("unified")
-            ) {
-              return "markdown";
-            }
-          }
-          return undefined;
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            { name: "react-vendor", priority: 10, test: /\/node_modules\/(react|react-dom|scheduler)\// },
+            { name: "preload", priority: 10, test: /vite\/preload-helper/ },
+            { name: "babel-runtime", priority: 10, test: /\/node_modules\/@babel\/runtime\// },
+            { name: "mui", test: /\/node_modules\/(@mui|@emotion)\// },
+            { name: "highlighter", priority: 5, includeDependenciesRecursively: true, test: /\/node_modules\/(react-syntax-highlighter|refractor|highlight\.js|prismjs)\// },
+            // Markdown embeds HTML, CSS and JS parsers. Keep their static dependencies
+            // together with Lezer to prevent a parser ↔ editor initialization cycle.
+            { name: "editor", test: /\/node_modules\/(@codemirror\/(lang-(markdown|html|javascript|css)|(?!language-data|lang-|legacy-modes)[^/]+)|@uiw\/(react-codemirror|codemirror-extensions-basic-setup)|@lezer\/(common|highlight|lr|markdown|html|javascript|css)|crelt|style-mod|w3c-keyname)\// },
+            { name: "markdown", includeDependenciesRecursively: true, test: /\/node_modules\/(react-markdown|remark[^/]*|rehype[^/]*|micromark[^/]*|mdast[^/]*|hast[^/]*|unified)\// },
+            {
+              // Coalesce shared local modules by the earliest static shell
+              // that reaches them. Leave entry modules, dynamic imports and
+              // vendor dependencies to Rolldown to preserve evaluation order.
+              debugName: "shell",
+              minShareCount: 2,
+              name(id, ctx) {
+                if (!groups.size) {
+                  for (const [root, name] of shellEntries) {
+                    const entry = resolve(webRoot, "src", root);
+                    const pending = [...(ctx.getModuleInfo(entry)?.importedIds ?? [])];
+                    while (pending.length) {
+                      const next = pending.pop()!;
+                      if (groups.has(next) || next.includes("node_modules") || !next.startsWith("/")) continue;
+                      if (next.endsWith(workbenchEditor)) continue;
+                      groups.set(next, name);
+                      pending.push(...(ctx.getModuleInfo(next)?.importedIds ?? []));
+                    }
+                  }
+                }
+                return groups.get(id);
+              },
+            },
+          ],
         },
       },
     },
@@ -135,16 +124,18 @@ export default defineConfig({
       // The service worker promotes a freshly deployed shell only after the
       // assets it needs to paint are cached (web/public/sw.js). The document
       // names its entry and static preloads, but the app surfaces are lazy
-      // chunks (including Desktop's nested Cockpit and recovery identities),
-      // so list their static and CSS closure here for both surfaces.
+      // chunks. Cache both ordinary offline paths including the nested
+      // Cockpit. Recovery uses separate, network-first module identities.
       name: "cowboy-boot-assets",
+      buildStart() {
+        groups.clear();
+      },
       apply: "build",
       transformIndexHtml: {
         order: "post",
         handler(html, ctx): string {
           if (!ctx.bundle || !ctx.filename.endsWith("index.html")) return html;
-          const assets = bootAssetPaths(Object.values(ctx.bundle).filter((output) => output.type === "chunk"));
-          if (assets.length === 0) return html;
+          const assets = checkedBootAssets(Object.values(ctx.bundle).filter((output) => output.type === "chunk"));
           const list = JSON.stringify(assets);
           return html.replace(
             "</head>",

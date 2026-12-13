@@ -256,7 +256,10 @@ function ToastProgress({ progress, variant }: { progress: number; variant: Toast
         overflow: "hidden",
       }}
     >
-      <Box sx={{ bgcolor: palette.fg, height: "100%", width: `${percent}%` }} />
+      <Box
+        sx={{ bgcolor: palette.fg, height: "100%", transformOrigin: "left" }}
+        style={{ transform: `scaleX(${percent / 100})` }}
+      />
     </Box>
   );
 }
@@ -265,6 +268,7 @@ function toastSurfaceSx(
   tokens: CowboyUiTokens,
   tone: ReturnType<typeof toastTone>,
   isRich: boolean,
+  downloading: boolean,
 ) {
   const dark = tokens.mode === "dark";
   const washStart = cssTint(tone.solid, toastWashOpacity(tokens.mode));
@@ -277,10 +281,10 @@ function toastSurfaceSx(
     flexShrink: 0,
     position: "relative",
     pointerEvents: "auto",
-    bgcolor: cssTint(tokens.surface.elevated, dark ? 0.86 : 0.9),
+    bgcolor: downloading ? tokens.surface.elevated : cssTint(tokens.surface.elevated, dark ? 0.86 : 0.9),
     backgroundImage: `linear-gradient(135deg, ${washStart}, ${washEnd})`,
-    backdropFilter: "blur(16px) saturate(140%)",
-    WebkitBackdropFilter: "blur(16px) saturate(140%)",
+    backdropFilter: downloading ? "none" : "blur(16px) saturate(140%)",
+    WebkitBackdropFilter: downloading ? "none" : "blur(16px) saturate(140%)",
     border: `1px solid ${tone.border}`,
     borderRadius: `${isRich ? UI_RADIUS.bubble : UI_RADIUS.panel}px`,
     "&::before": {
@@ -353,7 +357,7 @@ export function ToastSurface(props: ToastSurfaceProps) {
       data-ui-toast-persistent={persistent ? "true" : undefined}
       data-ui-toast-metadata={metadata}
       gap={uiSize(7)}
-      sx={[toastSurfaceSx(tokens, tone, isRich), ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}
+      sx={[toastSurfaceSx(tokens, tone, isRich, progress !== undefined), ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}
     >
       <Stack direction="row" alignItems={isRich ? "flex-start" : "center"} gap={uiSize(8)}>
         <Box

@@ -11,10 +11,12 @@ interface BootChunk {
 
 const bootRoot = /(?:^|\/)(?:MobileApp|DesktopApp|DesktopCockpitShell)\.tsx(?:\?.*)?$/;
 
-export function bootAssetPaths(chunks: readonly BootChunk[]): string[] {
+export function bootAssetPaths(chunks: readonly BootChunk[], includeRecovery = true): string[] {
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const pending = chunks.filter((chunk) =>
-    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some((id) => bootRoot.test(id))
+    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some((id) =>
+      bootRoot.test(id) && (includeRecovery || !id.includes("?bundle-recovery"))
+    )
   ).map((chunk) => chunk.fileName);
   const visited = new Set<string>();
   const assets = new Set<string>();
@@ -28,4 +30,33 @@ export function bootAssetPaths(chunks: readonly BootChunk[]): string[] {
     pending.push(...chunk.imports);
   }
   return [...assets].map((name) => `/${name}`).sort();
+}
+
+// Run against the actual emitted graph on every production build. The entry
+// can acquire an eager dependency through a shared chunk or a side-effect
+// import even when its own import list looks clean.
+export function checkedBootAssets(chunks: readonly BootChunk[]): string[] {
+  const assets = bootAssetPaths(chunks, false);
+  const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
+  const main = chunks.find((chunk) => /^assets\/main-[^/]+\.js$/.test(chunk.fileName));
+  if (!main) throw new Error("Missing main entry chunk");
+  const pending = [main.fileName];
+  const visited = new Set<string>();
+  while (pending.length) {
+    const name = pending.pop()!;
+    if (visited.has(name)) continue;
+    visited.add(name);
+    if (/^assets\/(editor|highlighter)-/.test(name)) {
+      throw new Error(`Heavy static dependency of main: ${name}`);
+    }
+    pending.push(...(byName.get(name)?.imports ?? []));
+  }
+  const boot = new Set([...assets, ...Array.from(visited, (name) => `/${name}`)]);
+  if (assets.length === 0 || boot.size >= 80) throw new Error(`Unexpected boot size: ${boot.size}`);
+  for (const chunk of chunks) {
+    if (boot.has(`/${chunk.fileName}`) && chunk.facadeModuleId?.includes("?bundle-recovery")) {
+      throw new Error(`Eager recovery facade: ${chunk.fileName}`);
+    }
+  }
+  return assets;
 }

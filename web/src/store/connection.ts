@@ -159,7 +159,11 @@ function reconnectNow(reason: string): void {
     network_online: navigator.onLine,
   });
   outage.begin();
+  const timedOut = reason === "liveness_stale" || reason === "foreground_probe_timeout";
+  // Claim the loss before notifying subscribers or calling close. The
+  // bound close handler only counts a socket that still owns rt.socket.
   rt.socket = undefined;
+  if (timedOut && stale) outage.countFailure();
   resetCallApprovals();
   rt.socketReady = false;
   clearReconnectWork();
@@ -171,8 +175,7 @@ function reconnectNow(reason: string): void {
   stale?.close();
   if (reconnectAdmission !== recoveryTicket) return;
   reconnectAdmission = undefined;
-  if (reason === "liveness_stale" || reason === "foreground_probe_timeout") {
-    outage.countFailure();
+  if (timedOut) {
     scheduleReconnect(conn.connectionLost());
   } else {
     rt.nextConnectReason = reason;
@@ -276,7 +279,7 @@ async function probeProductAuth(): Promise<MeHandshake> {
   try {
     const response = await apiFetch("/api/auth/me", {
       expectedStatuses: [401, 403],
-      signal: AbortSignal.timeout(4_000), cache: "no-store", credentials: "same-origin", headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(FOREGROUND_PROBE_MS), cache: "no-store", credentials: "same-origin", headers: { accept: "application/json" },
     });
     if (response.status === 200) globalThis.dispatchEvent(new Event(PRODUCT_AUTH_LOST_EVENT));
     await apiReadBody(response, async () => { await response.body?.cancel(); }, true, "http");

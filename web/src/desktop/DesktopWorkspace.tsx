@@ -482,7 +482,7 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
 // The production Cockpit mounts this single stage; the original one-pane
 // DesktopWorkspace above remains the isolated browser-fixture adapter until
 // the Wave 5 conformance migration.
-export function DesktopCockpitWorkspace(): React.JSX.Element {
+export const DesktopCockpitWorkspace = memo(function DesktopCockpitWorkspace(): React.JSX.Element {
   const stage = useDesktopStage();
   return (
     <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
@@ -491,4 +491,4 @@ export function DesktopCockpitWorkspace(): React.JSX.Element {
       <DesktopTilingWorkStage />
     </Box>
   );
-}
+});

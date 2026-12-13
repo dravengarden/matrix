@@ -178,7 +178,7 @@ export const FOREGROUND_RECOVERY_COALESCE_MS = 1_000;
 
 export const LIVENESS_CHECK_MS = 15_000;
 
-export const FOREGROUND_PROBE_MS = 4_000;
+export const FOREGROUND_PROBE_MS = 8_000;
 
 export const NETWORK_ACTION_TIMEOUT_MS = 10_000;
 

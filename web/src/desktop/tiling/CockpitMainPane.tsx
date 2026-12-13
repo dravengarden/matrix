@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 import { pinnedDocId } from "../../pinnedDocs/model";
 import { standalonePinnedDocMode } from "../../pinnedDocs/navigation";
 import { StagePinnedDoc } from "./StagePinnedDoc";
@@ -17,7 +17,7 @@ import { EmptyWorkspaceState } from "../../app/AppWorkspacePrimitives";
 import { LoadingState } from "../../SessionList";
 import type { AppMainPaneBodyProps } from "../../app/AppMainPaneBody";
 
-export function AppCockpitMainPaneBody({
+export const AppCockpitMainPaneBody = memo(function AppCockpitMainPaneBody({
   sessionsLoaded,
   draftRouteId,
   draftBeforeLeave,
@@ -75,7 +75,7 @@ export function AppCockpitMainPaneBody({
       {sessionsLoaded ? <EmptyWorkspaceState onNewSession={openNewSession} /> : <LoadingState />}
     </Stack>
   );
-}
+});
 
 function StandalonePinnedDoc({ id }: { id: string }) {
   const mode = standalonePinnedDocMode(id);

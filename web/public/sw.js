@@ -12,7 +12,7 @@
 //     network-first: a stale transcript or a pinned old icon is worse than an
 //     offline notice.
 // VERSION names this worker's cache generation. A new value evicts the old
-// caches on the next activation, and the app's foreground update-check
+// caches after the next successful refresh, and the app's foreground update-check
 // (main.tsx) only detects a new worker when this string changes. Every surface
 // downloads the deployed build as soon as it is detected, then reloads itself
 // after a visible countdown once its user is idle; a press only brings that
@@ -69,36 +69,32 @@ self.addEventListener("install", () => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    (async () => {
-      const keys = await caches.keys();
-      // Keep the immediately previous Matrix cache generation as a rolling
-      // hand-off. An already-open client can request one of its old lazy chunks
-      // in the short interval between claim() and controllerchange reload. If
-      // activation deletes that cache first, the independently switched web
-      // root no longer contains the old hash and the dynamic import crashes.
-      // Two generations bound storage while making web-only deploys atomic from
-      // every open client's point of view. Never delete another app's caches.
-      const cowboyVersions = [...new Set(keys.flatMap((key) => {
-        const match = /^cowboy-v(\d+)-/.exec(key);
-        return match ? [Number(match[1])] : [];
-      }))].sort((a, b) => b - a);
-      const keep = new Set(cowboyVersions.slice(0, 2));
-      const stale = keys.filter((key) => {
-        const match = /^cowboy-v(\d+)-/.exec(key);
-        return match != null && !keep.has(Number(match[1]));
-      });
-      await Promise.all(stale.map((k) => caches.delete(k)));
-      await self.clients.claim();
-      // `clients.claim()` changes the active controller for every open window.
-      // main.tsx owns the ONE resulting navigation via its `controllerchange`
-      // handler. Do not also call `client.navigate()` here: the two navigations
-      // race, which made desktop shells intermittently appear frozen during a
-      // web-only deploy. Installed PWAs still refresh automatically because they
-      // re-check sw.js on launch/foreground and surface an update once.
-    })(),
-  );
+  // main.tsx owns the single navigation on controllerchange. Don't hold
+  // activation (and the old client's interaction) behind storage cleanup.
+  event.waitUntil(self.clients.claim());
 });
+
+let pruned = false;
+async function pruneGenerations() {
+  if (pruned) return;
+  const keys = await caches.keys();
+  // Keep the immediately previous Matrix cache generation as a rolling
+  // hand-off for old clients and rollback. Never delete another app's caches.
+  const cowboyVersions = [...new Set(keys.flatMap((key) => {
+    const match = /^cowboy-v(\d+)-/.exec(key);
+    return match ? [Number(match[1])] : [];
+  }))].sort((a, b) => b - a);
+  // A delayed cleanup by an older worker must never evict a newer worker
+  // or lose the current shell during a rollback to an earlier release.
+  const current = Number(VERSION.slice("cowboy-v".length));
+  const previous = cowboyVersions.find((version) => version < current);
+  const stale = keys.filter((key) => {
+    const match = /^cowboy-v(\d+)-/.exec(key);
+    return match != null && previous !== undefined && Number(match[1]) < previous;
+  });
+  for (const key of stale) await caches.delete(key);
+  pruned = true;
+}
 
 const NOTIFICATION_CATEGORIES = new Set([
   "completed",
@@ -317,16 +313,51 @@ function validBootAsset(url, response) {
   return true;
 }
 
-async function cachedBootAsset(url) {
+async function cachedBootAsset(url, promoteTo) {
+  const current = await caches.match(url, { cacheName: ASSET_CACHE });
+  if (validBootAsset(url, current)) return current;
   const hit = await caches.match(url);
-  if (validBootAsset(url, hit)) return hit;
-  // An older retained generation may have cached a non-module answer under
-  // this URL. Prefer a repaired current-generation copy over that hit.
-  if (hit) {
-    const current = await caches.match(url, { cacheName: ASSET_CACHE });
-    if (validBootAsset(url, current)) return current;
+  if (!validBootAsset(url, hit)) return undefined;
+  // A boot dependency must survive eviction of its original generation.
+  if (promoteTo) await promoteTo.put(url, hit.clone());
+  return hit;
+}
+
+async function cacheBootAssets(urls) {
+  const assets = await caches.open(ASSET_CACHE);
+  let next = 0;
+  let done = 0;
+  let failed = false;
+  let lastProgress = 0;
+  publishShellProgress(0, urls.length);
+  async function worker() {
+    while (!failed && next < urls.length) {
+      const url = urls[next++];
+      try {
+        if (!await cachedBootAsset(url, assets)) {
+          const asset = await fetch(url, { cache: "no-store", credentials: "omit" });
+          if (!validBootAsset(url, asset)) {
+            failed = true;
+            return;
+          }
+          await assets.put(url, asset);
+        }
+        done++;
+        // Keep the first meaningful sample for clients that distinguish a
+        // streamed download from a cache hit. Coalesce subsequent samples.
+        const now = Date.now();
+        if (done === urls.length || (done >= BOOT_ASSET_FETCHES && now - lastProgress >= 150)) {
+          publishShellProgress(done, urls.length);
+          lastProgress = now;
+        }
+      } catch (error) {
+        failed = true;
+        await reportCacheFailure(error);
+      }
+    }
   }
-  return undefined;
+  await Promise.all(Array.from({ length: Math.min(BOOT_ASSET_FETCHES, urls.length) }, worker));
+  return !failed;
 }
 
 // Fetch the deployed shell and cache its boot assets; promote it only when the
@@ -341,25 +372,12 @@ function refreshShell(candidate) {
       if (!isShellResponse({ pathname: "/" }, response)) return false;
       const html = await response.clone().text();
       const urls = bootAssetUrls(html);
-      const assets = await caches.open(ASSET_CACHE);
-      publishShellProgress(0, urls.length);
-      for (let index = 0; index < urls.length; index += BOOT_ASSET_FETCHES) {
-        const batch = await Promise.all(
-          urls.slice(index, index + BOOT_ASSET_FETCHES).map(async (url) => {
-            if (await cachedBootAsset(url)) return true;
-            const asset = await fetch(url, { cache: "no-store", credentials: "same-origin" });
-            if (!validBootAsset(url, asset)) return false;
-            await assets.put(url, asset);
-            return true;
-          }),
-        );
-        if (!batch.every(Boolean)) return false;
-        publishShellProgress(Math.min(index + BOOT_ASSET_FETCHES, urls.length), urls.length);
-      }
+      if (!await cacheBootAssets(urls)) return false;
       // Re-checked: a rollback can land while this refresh is in flight, and
       // promoting here would undo it.
       if (await rollbackAttempts() > 0) return false;
       await (await caches.open(SHELL_CACHE)).put("/", response);
+      await pruneGenerations().catch(reportCacheFailure);
       return true;
     } catch (error) {
       await reportCacheFailure(error);
@@ -370,6 +388,30 @@ function refreshShell(candidate) {
     shellProgress = undefined;
   });
   return shellRefresh;
+}
+
+// Explicit requests share one check. If a navigation had picked its HTML
+// already, compare the deployed document before acknowledging it. Only a
+// different build (or a failed refresh) needs a second asset scan.
+let updateRefresh;
+function refreshDeployedShell() {
+  updateRefresh ??= (async () => {
+    const background = shellRefresh;
+    if (!background) return refreshShell();
+    try {
+      const deployed = await fetch("/", { cache: "no-store", credentials: "same-origin" });
+      if (!isShellResponse({ pathname: "/" }, deployed)) return false;
+      if (await background) {
+        const current = await caches.match("/", { cacheName: SHELL_CACHE });
+        if (current && await current.text() === await deployed.clone().text()) return true;
+      }
+      return refreshShell(deployed);
+    } catch (error) {
+      await reportCacheFailure(error);
+      return false;
+    }
+  })().finally(() => { updateRefresh = undefined; });
+  return updateRefresh;
 }
 
 self.addEventListener("message", (event) => {
@@ -405,10 +447,7 @@ self.addEventListener("message", (event) => {
         shellProgressPorts.add(port);
         if (shellProgress) port.postMessage(shellProgress);
       }
-      // A background refresh can have fetched its HTML before this deploy.
-      // Wait for it, then start a fresh lookup for requests that arrived while
-      // it was in flight; its success alone cannot acknowledge this update.
-      const ok = await (shellRefresh ? shellRefresh.then(() => refreshShell()) : refreshShell());
+      const ok = await refreshDeployedShell();
       if (!port) return;
       if (watching) shellProgressPorts.delete(port);
       port.postMessage({ ok });
@@ -536,7 +575,7 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       cachedBootAsset(request).then((cached) => {
         if (cached) return cached;
-        return fetch(request).then((resp) => {
+        return fetch(request, { credentials: "omit" }).then((resp) => {
           if (validBootAsset(url, resp)) {
             const copy = resp.clone();
             void caches.open(ASSET_CACHE).then((c) => c.put(request, copy)).catch(reportCacheFailure);
