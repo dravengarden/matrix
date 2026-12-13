@@ -13,6 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod account_scope;
 pub mod background_command;
 pub mod code_buffer_navigation;
 pub mod code_buffer_sync;
@@ -1664,6 +1665,45 @@ mod tests {
     }
 
     #[test]
+    fn signed_provider_inventory_keeps_contract_four() {
+        let inventory = cowboy_provider_sdk::ProviderContractInventory::current_machine();
+        assert_eq!(inventory.provider_sdk_version, "3.11.0");
+        assert_eq!(
+            (inventory.min_package_schema, inventory.max_package_schema),
+            (2, 3)
+        );
+        assert_eq!(
+            (
+                inventory.min_runtime_binding_schema,
+                inventory.max_runtime_binding_schema
+            ),
+            (2, 2)
+        );
+        assert_eq!(inventory.machine_contract, 4);
+        let mut hello:MachineHello=serde_json::from_value(serde_json::json!({
+            "machine_id":"hawk","display_name":"Hawk","platform":"linux","arch":"x86_64",
+            "connection_mode":"local_uds","min_protocol":3,"max_protocol":79,"min_runtime_protocol":1,
+            "max_runtime_protocol":3,"host_build":"reader","provider_contracts":inventory
+        })).unwrap();
+        let proof = challenge_proof_v3("id", "nonce", 42, &hello);
+        let decoded: MachineHello =
+            serde_json::from_slice(&serde_json::to_vec(&hello).unwrap()).unwrap();
+        assert_eq!(challenge_proof_v3("id", "nonce", 42, &decoded), proof);
+        hello
+            .provider_contracts
+            .as_mut()
+            .unwrap()
+            .max_package_schema = 2;
+        assert_ne!(challenge_proof_v3("id", "nonce", 42, &hello), proof);
+        let mut invalid = serde_json::to_value(inventory).unwrap();
+        invalid["max_auth_schema"] = serde_json::json!(2);
+        assert!(
+            serde_json::from_value::<cowboy_provider_sdk::ProviderContractInventory>(invalid)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn machine_hello_accepts_legacy_provider_contract_inventory() {
         let hello: MachineHello = serde_json::from_value(serde_json::json!({
             "machine_id": "hawk",
@@ -1932,5 +1972,95 @@ mod tests {
             assert!(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION <= MACHINE_PROTOCOL_VERSION);
             assert!(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION > WORKFLOWS_PROTOCOL_VERSION);
         }
+    }
+}
+
+#[cfg(test)]
+mod reader_tests {
+    use super::account_scope::{Inbound, Scope};
+    use cowboy_provider_sdk::backend::Custody;
+    use serde_json::json;
+
+    #[test]
+    fn claude_subscription_legacy_and_explicit_custody_matrix() {
+        let evidence = Scope {
+            backend_id: "claude-code.anthropic".into(),
+            custody: Custody::MachineNative,
+        };
+        for mut fixture in [
+            json!({}),
+            json!({"backend_id":"claude-code.anthropic","custody":"machine_native"}),
+        ] {
+            let pair = Scope::take(&mut fixture, 76).unwrap();
+            assert_eq!(
+                Scope::resolve("claude-code", &evidence, true, pair.as_ref()).unwrap(),
+                evidence
+            );
+            assert_eq!(
+                Scope::resolve("claude-code", &evidence, false, pair.as_ref()).is_ok(),
+                pair.is_some()
+            );
+        }
+        for mut fixture in [
+            json!({"backend_id":"claude-code.anthropic"}),
+            json!({"custody":"machine_native"}),
+            json!({"backend_id":"claude-code.anthropic","custody":null}),
+            json!({"backend_id":"claude-code.anthropic","custody":"unknown"}),
+            json!({"backend_id":"claude-code.anthropic","custody":"portable"}),
+            json!({"backend_id":"claude-code.deepseek","custody":"machine_native"}),
+        ] {
+            assert!(
+                Scope::take(&mut fixture, 76)
+                    .and_then(|pair| Scope::resolve("claude-code", &evidence, true, pair.as_ref()))
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn backend_custody_proof_vectors() {
+        let raw = json!({"envelope_schema":3,"provider_id":"codex","account_id":"11111111-1111-4111-8111-111111111111",
+            "backend_id":"codex.openai","custody":"portable","auth_generation":1,"auth_contract_fingerprint":"f",
+            "projection_schema":"p","action":"apply","ephemeral_public_key":"e","nonce":"n","ciphertext":"c","service_public_key":"s","signature":"sig"});
+        let signed = Inbound::sealed(raw.clone(), 76).unwrap();
+        assert_ne!(signed.proof(), signed.aad());
+        for field in [
+            "backend_id",
+            "custody",
+            "account_id",
+            "provider_id",
+            "auth_generation",
+            "auth_contract_fingerprint",
+            "projection_schema",
+            "action",
+            "service_public_key",
+            "ephemeral_public_key",
+            "nonce",
+            "ciphertext",
+        ] {
+            let mut item = raw.clone();
+            item[field] = match field {
+                "backend_id" => json!("codex.other"),
+                "custody" => json!("machine_native"),
+                "account_id" => json!("default"),
+                "auth_generation" => json!(2),
+                "action" => json!("wipe"),
+                _ => json!("other"),
+            };
+            assert_ne!(signed.proof(), Inbound::sealed(item, 76).unwrap().proof());
+        }
+        for version in [1, 2, 4] {
+            let mut down = raw.clone();
+            down["envelope_schema"] = json!(version);
+            assert!(Inbound::sealed(down, 76).is_err());
+        }
+        let mut old = raw;
+        old.as_object_mut().unwrap().remove("backend_id");
+        old.as_object_mut().unwrap().remove("custody");
+        assert!(Inbound::sealed(old.clone(), 76).is_err());
+        old["envelope_schema"] = json!(2);
+        let legacy = Inbound::sealed(old, 75).unwrap();
+        assert_eq!(legacy.proof(), legacy.legacy.proof());
+        assert_eq!(legacy.aad(), legacy.legacy.authentication_aad());
     }
 }

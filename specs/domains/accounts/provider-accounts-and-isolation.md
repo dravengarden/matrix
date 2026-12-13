@@ -270,3 +270,80 @@ with `anthropic_subscription_token_refused`.
 - Verified-by: `test:components/server-runtime/src/server/provider_auth_flow/reconciler.rs::custody_removal_reopens_only_matching_account_delivery`
 - Verified-by: `test:components/machine/src/machine_plugins.rs::pinned_custody_apply_refused_before_write_wipe_accepted_and_wiped_on_start`
 - Verified-by: `test:components/server-accounts/src/server/provider_accounts/portable.rs::anthropic_api_key_form_required_and_oauth_refused`
+
+### req-rf4kd4: Account credential readers preserve one identity and lineage
+
+For `specs/domains/accounts/provider-accounts-and-isolation.md`, credential
+lifecycle (`unset`, `ready`, `expiring`, `needs_reauth`, `revoking`, `revoked`)
+is independent of control severity, revisions, fences and admission.
+Read frozen custody by method and credential compatibility by schema.
+Preserve legacy method ids, portable schemas, contract fingerprints and
+refresh lineage. Treat unversioned identity as `v1:<legacy provider_id>`,
+accept `v2:<credential_schema>` only with verified provenance, and never
+advance identity on read or infer verification from `owner_declared_v1`.
+Require compatible signed native layout for cross-format home carry.
+
+- Verified-by: test:components/store/src/store/provider_accounts.rs::native_identity_fingerprint_is_scoped_and_unambiguous
+- Verified-by: test:components/wire/src/provider_account/portable_contract.rs::native_recipes_do_not_change_legacy_credentials_but_remain_signed
+- Verified-by: test:components/wire/src/provider_account.rs::versioned_identity_and_native_layout_matrix
+
+### req-rf4wr3: Backend and Account custody survive every reader boundary
+
+For `specs/domains/accounts/provider-accounts-and-isolation.md`, read Backend
+and custody on launch, named retention, sealed proof, portable usage and
+worker recovery. Only legacy absence defaults to the single mapped Backend
+and existing native-only rules. Preserve per-Backend isolation and require
+host pins where declared for login, refresh, launch, usage, vendor requests
+and resets. Use explicit custody for native lookup and retention, scoped
+auth, Service-key pinning, carry evidence, donor admission, vault roll,
+portable login, secret export, usage and replica CAS scans. Never fall back
+from missing native credentials to portable auth. Require a portable method
+for portable apply and refuse conflicts with machine-native lineage for the
+same account and Backend. Preserve promotable Antigravity legacy lineage.
+Bind Backend and custody into the versioned proof for apply and wipe.
+Verify the source fingerprint before native-layout carry or promotion.
+Authenticate portable method and lineage before any pending roll or
+replica write even without an active package. Keep legacy signatures
+and payload formats unchanged. Protocol 76 carries optional paired scope
+on enclosing commands and events, unused by R2 writers. Explicit homes
+and auth material live in sibling Backend trees outside `providers/`.
+An explicit worker launch requires the retained executable's Backend flag
+and authenticated launch-frame capability. Verify Account custody from
+the broker's signed per-launch frame before preparing any Provider. Use
+one verified Backend for package launch, behavior, the worker's own
+declaration and Hub pin checks. Legacy workers receive no new arguments
+or frames.
+
+An Anthropic subscription always requires the single host-pinned Machine.
+Only verified predecessor records omitting both fields resolve legacy
+`claude-code` to `claude-code.anthropic` and `machine_native`. Reject
+missing or unknown custody otherwise, portable projection and any
+conflicting evidence. Preserve `claude-code=ovh` through Backend lookup.
+Missing pin denies every identity use, including on rollback.
+
+| Decision 0 test row | Assertion |
+| --- | --- |
+| Launch and retention | `StartSession` and `NamedAccountAuthRequest` normalize to the native pair. Only the pinned Machine may use the identity. |
+| Portable boundaries | `SealedProviderAuth` and `PortableUsageRequest` normalize legacy Claude subscription scope to native and refuse portable operations before effects. |
+| Worker and recovery | Old worker bindings keep native scope. Missing or invalid explicit custody fails closed. Copy, restart and predecessor rollback preserve the pin or refuse activation. |
+
+- Verified-by: test:src/project_placement.rs::pinned_vendor_providers_need_an_explicit_pinned_machine
+- Verified-by: test:components/wire/src/machine_protocol.rs::claude_subscription_legacy_and_explicit_custody_matrix
+- Verified-by: test:src/generation_retention.rs::claude_retention_never_defaults_to_portable
+- Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::claude_worker_recovery_requires_native_scope
+- Verified-by: test:src/project_placement.rs::anthropic_backend_preserves_legacy_pin_and_refuses_absence
+- Verified-by: test:src/supervisor.rs::claude_reader_floor_rollback_preserves_host_pin
+
+- Verified-by: test:components/machine/src/machine_broker/worker_launch.rs::retained_worker_requires_backend_flag_and_scope_reader
+- Verified-by: test:src/worker/startup_gate.rs::worker_scope_authenticates_custody_and_launch
+- Verified-by: test:src/provider/mod.rs::package_launch_and_behavior_select_the_same_backend
+
+- Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::agent_one_keeps_the_legacy_slot_formats
+- Verified-by: test:components/machine/src/machine_plugins.rs::portable_source_tuple_matrix
+- Verified-by: test:components/machine/src/machine_plugins.rs::scoped_auth_failure_preserves_replica_tree
+- Verified-by: test:src/core/hub_provider_pins.rs::worker_backend_declaration_matches_pins
+- Verified-by: test:src/provider/mod.rs::backend_homes_preserve_legacy_paths
+- Verified-by: test:components/wire/src/machine_protocol.rs::backend_custody_proof_vectors
+- Verified-by: test:src/generation_retention.rs::legacy_and_explicit_custody_requests
+- Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::backend_sidecar_recovery_matrix
+- Verified-by: test:components/machine/src/machine_plugins.rs::mixed_custody_boundary_matrix

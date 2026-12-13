@@ -1577,7 +1577,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
                             if text.len() >= crate::machine_lanes::LANE_MIN_BYTES {
                                 open_lane(&mut opener);
                             }
-                            let frame: MachineFrame = serde_json::from_str(&text)
+                            let frame: MachineFrame = crate::machine_protocol::account_scope::legacy_frame(&text,protocol)
                                 .context("parsing Machine controller frame")?;
                             match frame {
                                 MachineFrame::Runtime { frame } => {
@@ -1667,7 +1667,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
                             if text.len() >= crate::machine_lanes::LANE_MIN_BYTES {
                                 open_lane(&mut opener);
                             }
-                            let Ok(MachineFrame::Runtime { frame }) = serde_json::from_str(&text) else {
+                            let Ok(MachineFrame::Runtime { frame }) = crate::machine_protocol::account_scope::legacy_frame(&text,protocol) else {
                                 continue;
                             };
                             let crate::runtime_wire::Frame::ExecutionReply { reply } = &frame else {
@@ -4717,6 +4717,7 @@ mod tests {
         let ensure = |cwd: String| Frame::CoreCommand {
             command: CoreCommand::EnsureSession {
                 session: StartSession {
+                    account_scope: None,
                     agent_no: None,
                     session_id: "session".to_owned(),
                     provider: "codex".to_owned(),

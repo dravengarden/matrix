@@ -2401,6 +2401,7 @@ fi
         broker.sessions.lock().insert(
             "sess-2".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-2".to_owned(),
                 provider: "antigravity".to_owned(),
@@ -2503,6 +2504,7 @@ fi
         broker.install_controller(ctrl_tx);
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let launch = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-adopt".to_owned(),
             provider: "antigravity".to_owned(),
@@ -2616,6 +2618,7 @@ fi
         // Simulate an account stop that retained a dormant launch declaration
         // after confirming worker tree exit for an UNRELATED conversation.
         let mut dormant = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-dormant".to_owned(),
             provider: "antigravity".to_owned(),
@@ -2785,6 +2788,7 @@ fi
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();
         let launch = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-reset-fenced".to_owned(),
             provider: "antigravity".to_owned(),

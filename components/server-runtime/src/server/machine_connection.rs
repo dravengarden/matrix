@@ -720,6 +720,7 @@ pub async fn handle_machine_ws(
         machine_lanes::register(
             token,
             machine_lanes::LaneTarget {
+                protocol: handshake.protocol,
                 connection: connection.clone(),
                 machine_id: hello.machine_id.clone(),
                 execution_calls: Arc::clone(&execution_calls),
@@ -927,7 +928,9 @@ pub async fn handle_machine_ws(
             }
             continue;
         };
-        let Ok(frame) = serde_json::from_str::<crate::machine_protocol::MachineFrame>(&text) else {
+        let Ok(frame) =
+            crate::machine_protocol::account_scope::legacy_frame(&text, handshake.protocol)
+        else {
             break;
         };
         if !state.machine_control.is_current(&connection) {

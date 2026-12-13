@@ -246,6 +246,7 @@ mod tests {
 
     fn controller_hub() -> Hub {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=local");
         hub.create_local_session(
             SESSION.to_owned(),
             "antigravity".to_owned(),

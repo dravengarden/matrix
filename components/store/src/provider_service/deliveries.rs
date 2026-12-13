@@ -224,7 +224,7 @@ impl ProviderAuthService {
     /// `provider_id` with their current enrollment.
     pub fn unacknowledged(&self, provider_id: &str, recipients: &[Recipient]) -> Vec<String> {
         let Some(generation) = self
-            .status(provider_id)
+            .replica_status(provider_id)
             .map(|status| status.auth_generation)
         else {
             return Vec::new();
@@ -251,7 +251,7 @@ impl ProviderAuthService {
         recipients: &[Recipient],
         failed: &BTreeSet<String>,
     ) -> Result<Option<ProviderAuthenticationStatus>> {
-        let Some(status) = self.status(provider_id) else {
+        let Some(status) = self.replica_status(provider_id) else {
             return Ok(None);
         };
         let missing = self.unacknowledged(provider_id, recipients);

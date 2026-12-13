@@ -3,6 +3,7 @@
 //! scheduling math, root-anchored directory capture, and pre-decode bounded
 //! `PreflightResultV1` / `AutomationOutcomeV1` validation (`docs/automations.md`).
 
+pub mod binding;
 pub mod capture;
 pub mod schedule;
 pub mod spec;
@@ -620,4 +621,69 @@ mod tests {
         assert_ne!(d1, d2);
         assert_ne!(r1, r2);
     }
+}
+
+#[test]
+fn snapshot_digest_covers_execution_parameters() {
+    use binding::AutomationBindingV1 as Snapshot;
+    let raw = r#"{
+  "schema": 1,
+  "owner_user_id": "élise",
+  "automation_id": "a",
+  "revision_id": "r",
+  "agent_id": "g",
+  "agent_revision": 1,
+  "runtime": "codex",
+  "backend_id": "codex.openai",
+  "account_id": "acct-1",
+  "placement": {
+    "execution_machine_id": "hawk",
+    "execution_machine_fingerprint": "fp",
+    "runtime_machine_id": "hawk",
+    "runtime_machine_fingerprint": "fp",
+    "workspace_id": "ws",
+    "workspace_canonical_path": "/srv/入力",
+    "provider_id": "codex",
+    "provider_account_id": "acct-1",
+    "pinned_runtime_id": null,
+    "pinned_exec_sha256": null
+  },
+  "model": null,
+  "effort": null,
+  "preset": null,
+  "tools": [],
+  "mcp_bindings": [],
+  "skills": [],
+  "constraints": {},
+  "execution_profile": "read_only_offline",
+  "read_confinement": "strict_inputs",
+  "session_mode": "fresh_isolated"
+}"#;
+    let legacy = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let expected = (
+        "sha256:b7b3dc75a294f1707c16559ac98f2131bd4068208c6eb7e4e18d9189782ad6d2".to_owned(),
+        "v2:sha256:0c3b58ba800f8a6a3d934c3764c515b80797e4cb52a8d0144db13e424260fbe3".to_owned(),
+    );
+    let snapshot = Snapshot::parse(raw).unwrap();
+    assert_eq!(snapshot.digests(legacy).unwrap(), expected);
+    let mut value = serde_json::to_value(snapshot).unwrap();
+    value.sort_all_objects();
+    assert_eq!(
+        Snapshot::parse(&value.to_string())
+            .unwrap()
+            .digests(legacy)
+            .unwrap(),
+        expected
+    );
+    for key in value.as_object().unwrap().keys() {
+        let mut missing = value.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        assert!(Snapshot::parse(&missing.to_string()).is_err(), "{key}");
+        let mut changed = value.clone();
+        changed[key] = serde_json::json!("other");
+        if let Ok(binding) = Snapshot::parse(&changed.to_string()) {
+            assert_ne!(binding.digests(legacy).unwrap(), expected);
+        }
+    }
+    assert!(Snapshot::parse(&raw.replacen('{', r#"{"schema":1,"#, 1)).is_err());
 }

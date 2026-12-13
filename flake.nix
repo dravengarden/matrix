@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=1aa85b2774258a7788074381aaa3d7d94aa41eaf";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=eaa88265a48746b6558c52e80d440c615960cb1d";
 
   # Pinned Blitz MCP v2 protocol libraries, also used for Cargo vendoring.
   inputs.blitz-mcp = {
@@ -688,7 +688,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-S97S1j7PZhN2yrNatvF3ch7UqxVIUxvBVgaU/mXChTE=";
+        hash = "sha256-aBW+SJ9yXuFU9lqUUilyleNMKRfp8UvVwXt7W6I7rYs=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';

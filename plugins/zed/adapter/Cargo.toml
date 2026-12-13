@@ -1,6 +1,6 @@
 [package]
 name = "cowboy-zed-adapter"
-version = "1.39.23"
+version = "1.39.24"
 edition = "2024"
 publish = false
 license = "GPL-3.0-or-later"

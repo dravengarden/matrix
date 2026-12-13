@@ -22,6 +22,7 @@ pub(super) fn fixture_input(provider: &str) -> (WorkerArgs, PreparedLaunch) {
     spec.env
         .insert("CODEX_PATH".into(), "/fixture/codex".into());
     let args = WorkerArgs {
+        launch_scope: None,
         mcp_plan: None,
         socket: "/fixture/broker".into(),
         session_id: "fixture-session".into(),

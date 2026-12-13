@@ -25,12 +25,15 @@ export function knownCapabilities(
 }
 
 /** The Provider supports this Matrix's Controller and Machine contracts. */
-export function validateProviderCompatibility(compatibility: Record<string, unknown>): void {
+export function validateProviderCompatibility(
+  compatibility: Record<string, unknown>,
+  controller = 2,
+): void {
   if (
     typeof compatibility.min_controller_contract !== "number" ||
     typeof compatibility.max_controller_contract !== "number" ||
-    compatibility.min_controller_contract > 2 ||
-    compatibility.max_controller_contract < 2 ||
+    compatibility.min_controller_contract > controller ||
+    compatibility.max_controller_contract < controller ||
     typeof compatibility.min_machine_contract !== "number" ||
     typeof compatibility.max_machine_contract !== "number" ||
     compatibility.min_machine_contract > 4 ||

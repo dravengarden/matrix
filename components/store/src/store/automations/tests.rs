@@ -316,6 +316,7 @@ async fn postgres_core_approval_and_first_stage_contract() {
         .unwrap();
     store.migrate().await.unwrap();
     run_core_store_contract(&store).await;
+    run_binding_contract(&store).await;
     run_round3_store_contract(&store).await;
 }
 
@@ -1490,4 +1491,199 @@ async fn run_round3_store_contract(store: &Store) {
 async fn sqlite_round3_settling_defer_followup_and_machine_scoped_fences() {
     let store = test_store().await;
     run_round3_store_contract(&store).await;
+}
+
+#[tokio::test]
+async fn revision_binding_enforcement_matrix() {
+    run_binding_contract(&test_store().await).await;
+}
+
+async fn run_binding_contract(store: &Store) {
+    use cowboy_wire::automations::{
+        binding::AutomationBindingV1, capture::build_canonical_bundle,
+        compute_placement_bound_definition_digest,
+    };
+    use serde_json::json;
+    let files=std::collections::BTreeMap::from([
+        ("automation.jsonc".into(),json!({
+            "schema":"cowboy.automation/v1","slug":"bound","title":"Bound",
+            "trigger":{"kind":"manual"},"target":{"machine":"hawk","workspace":{"mode":"context_only"}},
+            "agent":{"provider":"codex","account":"acct-1","execution_profile":"read_only_offline","read_confinement":"strict_inputs"},
+            "prompt":{"file":"PROMPT.md"}
+        }).to_string()),
+        ("PROMPT.md".into(),"Do work".into())
+    ]);
+    let capture = build_canonical_bundle(
+        files,
+        cowboy_wire::automations::spec::ValidationPolicy::default(),
+    )
+    .unwrap();
+    let mut input = sample_stage_input("binding-owner", "bound", "binding-op", "bound");
+    input.bundle_definition_digest = capture.definition_digest;
+    input.context_tree_digest = capture.context_tree_digest;
+    input.bundle_bytes = i64::try_from(capture.bundle_bytes).unwrap();
+    input.canonical_config_json = capture.canonical_config_json;
+    input.prompt_text = capture.prompt_text;
+    input.context_files_json = serde_json::to_string(&capture.files).unwrap();
+    input.pinned_files_json = serde_json::to_string(&capture.pinned_files).unwrap();
+    let staged = store.stage_automation_revision(&input).await.unwrap();
+    let id = staged.revision.id;
+    let aid = staged.automation.id;
+    let placement = json!({"provider_id":"codex","provider_account_id":"acct-1","execution_machine_id":"hawk","runtime_machine_id":"hawk",
+        "execution_machine_fingerprint":"sha256:fp-hawk","runtime_machine_fingerprint":"sha256:fp-hawk","workspace_id":"ws-main","workspace_canonical_path":"/srv/workspace",
+        "pinned_runtime_id":null,"pinned_exec_sha256":null});
+    let payload = json!({"schema":1,"owner_user_id":"binding-owner","automation_id":aid,"revision_id":id,"agent_id":"g","agent_revision":1,
+        "runtime":"codex","backend_id":"codex.openai","account_id":"acct-1","placement":placement,"model":null,"effort":null,"preset":null,
+        "tools":[],"mcp_bindings":[],"skills":[],"constraints":{},"execution_profile":"read_only_offline","read_confinement":"strict_inputs","session_mode":"fresh_isolated"});
+    let agent = json!({"runtime":"codex","backend_id":"codex.openai","account_id":"acct-1","placement":placement,"model":null,"effort":null,"override_policy":{},
+        "tools":[],"mcp_bindings":[],"skills":[],"budgets":{},"concurrency":1,"roles":[],"unattended_eligible":true});
+    let legacy = compute_placement_bound_definition_digest(
+        &input.bundle_definition_digest,
+        &input.context_tree_digest,
+        &serde_json::from_value(placement).unwrap(),
+    );
+    let (snapshot, def) = AutomationBindingV1::parse(&payload.to_string())
+        .unwrap()
+        .digests(&legacy)
+        .unwrap();
+    let insert = format!(
+        "INSERT INTO automation_revision_bindings VALUES ('{id}','binding-owner','snap',2,'{snapshot}')"
+    );
+    for sql in [
+        "INSERT INTO agents VALUES ('binding-owner','g','Agent',FALSE,1)".to_owned(),
+        format!("INSERT INTO agent_revisions VALUES ('binding-owner','g',1,1,'{agent}')"),
+        format!(
+            "INSERT INTO binding_snapshots VALUES ('binding-owner','snap','g',1,1,'{payload}','{snapshot}')"
+        ),
+        insert.clone(),
+    ] {
+        store.execute_for_test(&sql).await.unwrap();
+    }
+    assert!(super::binding_refused(
+        &store.executable_automation_revision(&id).await.unwrap_err()
+    ));
+    store
+        .execute_for_test(&format!(
+            "UPDATE automation_revisions SET definition_digest='{def}' WHERE id='{id}'"
+        ))
+        .await
+        .unwrap();
+    store
+        .executable_automation_revision(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .execute_for_test(
+            "UPDATE agents SET current_revision=2 WHERE owner_user_id='binding-owner'",
+        )
+        .await
+        .unwrap();
+    store
+        .executable_automation_revision(&id)
+        .await
+        .unwrap()
+        .unwrap();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let owner = "binding-owner";
+    let slug = "bound";
+    let op_approve = format!("op-approve-{slug}-{nonce}");
+    let tok_sha = format!("tok-sha-{slug}-{nonce}");
+    let challenge = store
+        .create_automation_approval_challenge(&CreateChallengeInput {
+            automation_id: aid.clone(),
+            owner_user_id: owner.to_owned(),
+            kind: ChallengeKind::Challenge,
+            action: ChallengeAction::Approve,
+            revision_id: Some(id.clone()),
+            expected_definition_digest: Some(def.clone()),
+            expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+            expected_pause_epoch: staged.automation.pause_epoch,
+            expected_state: staged.automation.state.as_str().to_owned(),
+            operation_id: op_approve.clone(),
+            browser_session_id: Some("bsess-1".to_owned()),
+            token_sha256: tok_sha.clone(),
+            expires_at_ms: 1_700_000_600_000,
+            now_ms: 1_700_000_000_100,
+        })
+        .await
+        .unwrap();
+    store
+        .execute_for_test(
+            "UPDATE binding_snapshots SET payload='{}' WHERE owner_user_id='binding-owner'",
+        )
+        .await
+        .unwrap();
+    let failure = store
+        .consume_automation_approval_challenge(&ConsumeChallengeInput {
+            challenge_id: challenge.challenge_id,
+            automation_id: aid.clone(),
+            owner_user_id: owner.to_owned(),
+            action: ChallengeAction::Approve,
+            token_sha256: tok_sha,
+            browser_session_id: "bsess-1".to_owned(),
+            operation_id: op_approve,
+            expected_revision_id: Some(id.clone()),
+            expected_definition_digest: Some(def.clone()),
+            expected_context_tree_digest: Some(staged.revision.context_tree_digest.clone()),
+            expected_pause_epoch: staged.automation.pause_epoch,
+            next_slot_at_ms: Some(1_700_000_300_000),
+            next_due_at_ms: Some(1_700_000_305_000),
+            now_ms: 1_700_000_000_200,
+        })
+        .await
+        .unwrap_err();
+    assert!(super::binding_refused(&failure));
+    assert_eq!(
+        store
+            .get_automation_revision(&id)
+            .await
+            .unwrap()
+            .unwrap()
+            .approval_status,
+        ApprovalStatus::Pending
+    );
+    assert!(super::binding_refused(
+        &store.executable_automation_revision(&id).await.unwrap_err()
+    ));
+    store
+        .execute_for_test(&format!(
+            "UPDATE binding_snapshots SET payload='{payload}' WHERE owner_user_id='binding-owner'"
+        ))
+        .await
+        .unwrap();
+    store
+        .execute_for_test(&format!(
+            "DELETE FROM automation_revision_bindings WHERE revision_id='{id}'"
+        ))
+        .await
+        .unwrap();
+    assert!(super::binding_refused(
+        &store.executable_automation_revision(&id).await.unwrap_err()
+    ));
+    store.execute_for_test(&insert).await.unwrap();
+    store
+        .execute_for_test(&format!(
+            "UPDATE automations SET pending_revision_id=NULL WHERE id='{aid}'"
+        ))
+        .await
+        .unwrap();
+    store
+        .execute_for_test(&format!("DELETE FROM automation_revisions WHERE id='{id}'"))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .automation_binding("binding-owner", &id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .binding_snapshot("binding-owner", "snap")
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

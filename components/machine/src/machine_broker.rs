@@ -3066,6 +3066,7 @@ impl Broker {
     }
 
     async fn spawn_worker(&self, session: &StartSession) -> Result<worker_launch::WorkerExit> {
+        self.check_backend_worker(session).await?;
         let lease = self.worker_dispatch_admission(session)?;
         if let Some(lease) = &lease {
             lease.before_worker_spawn(&self.args.provider_store).await?;
@@ -4635,6 +4636,7 @@ mod tests {
     #[test]
     fn session_context_environment_accepts_only_known_provider_budgets() {
         let mut session = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "s".to_owned(),
             provider: "claude-deepseek".to_owned(),
@@ -4790,6 +4792,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-heartbeat-reset".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-heartbeat-reset".to_owned(),
                 provider: "codex".to_owned(),
@@ -4881,6 +4884,7 @@ mod tests {
         broker.sessions.lock().insert(
             session_id.to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: session_id.to_owned(),
                 provider: "codex".to_owned(),
@@ -5112,6 +5116,7 @@ mod tests {
             host_ipv4_only_egress: None,
         });
         let session = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-fast-failure".to_owned(),
             provider: "codex".to_owned(),
@@ -5317,6 +5322,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-1".to_owned(),
                 provider: "codex".to_owned(),
@@ -5431,6 +5437,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-1".to_owned(),
                 provider: "claude-code".to_owned(),
@@ -5610,6 +5617,7 @@ mod tests {
             broker.sessions.lock().insert(
                 session_id.to_owned(),
                 StartSession {
+                    account_scope: None,
                     agent_no: None,
                     session_id: session_id.to_owned(),
                     provider: "codex".to_owned(),
@@ -5713,6 +5721,7 @@ mod tests {
             })
             .expect("register worker");
         let launch = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-1".to_owned(),
             provider: "codex".to_owned(),
@@ -6068,6 +6077,7 @@ mod tests {
             host_ipv4_only_egress: None,
         });
         let launch = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-launch".to_owned(),
             provider: "codex".to_owned(),
@@ -8758,6 +8768,7 @@ mod tests {
             broker.sessions.lock().insert(
                 session_id.to_owned(),
                 StartSession {
+                    account_scope: None,
                     agent_no: None,
                     session_id: session_id.to_owned(),
                     provider: provider.to_owned(),
@@ -8833,6 +8844,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-late".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-late".to_owned(),
                 provider: "codex".to_owned(),
@@ -8929,6 +8941,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-ready".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-ready".to_owned(),
                 provider: "codex".to_owned(),
@@ -8961,6 +8974,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-fallback".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-fallback".to_owned(),
                 provider: "codex".to_owned(),
@@ -9082,6 +9096,7 @@ mod tests {
             host_ipv4_only_egress: None,
         });
         let launch = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-1".to_owned(),
             provider: "codex".to_owned(),
@@ -9157,6 +9172,7 @@ mod tests {
         }));
         broker
             .ensure_session(StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-adopt".to_owned(),
                 provider: "codex".to_owned(),
@@ -9240,6 +9256,7 @@ mod tests {
 
         broker
             .ensure_session(StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-terminal".to_owned(),
                 provider: "codex".to_owned(),
@@ -9341,6 +9358,7 @@ mod tests {
 
         broker
             .ensure_session(StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-retired".to_owned(),
                 provider: "codex".to_owned(),
@@ -9423,6 +9441,7 @@ mod tests {
 
         broker
             .ensure_session(StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-dormant".to_owned(),
                 provider: "codex".to_owned(),
@@ -9496,6 +9515,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-reset".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-reset".to_owned(),
                 provider: "codex".to_owned(),
@@ -9575,6 +9595,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-reset-race".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-reset-race".to_owned(),
                 provider: "codex".to_owned(),
@@ -10183,6 +10204,7 @@ mod tests {
             }
         });
         let session = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-replacement".to_owned(),
             provider: "codex".to_owned(),
@@ -10365,6 +10387,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-delete".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-delete".to_owned(),
                 provider: "codex".to_owned(),
@@ -10461,6 +10484,7 @@ mod tests {
         broker.sessions.lock().insert(
             "sess-connected-delete".to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: "sess-connected-delete".to_owned(),
                 provider: "codex".to_owned(),
@@ -10620,6 +10644,7 @@ mod tests {
         broker.sessions.lock().insert(
             id.to_owned(),
             StartSession {
+                account_scope: None,
                 agent_no: None,
                 session_id: id.to_owned(),
                 provider: "codex".to_owned(),
@@ -10938,6 +10963,7 @@ mod tests {
         let error = broker
             .spawn_with_fallback(
                 StartSession {
+                    account_scope: None,
                     agent_no: None,
                     session_id: "sess-deleted".to_owned(),
                     provider: "codex".to_owned(),
@@ -11003,6 +11029,7 @@ mod tests {
         }));
         *broker.previous_generation.lock() = Some("gen-machine".to_owned());
         let named = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-named".to_owned(),
             provider: "claude-code".to_owned(),
@@ -11317,6 +11344,7 @@ mod tests {
             })
             .expect("register worker");
         let launch = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-agy-1".to_owned(),
             provider: "antigravity".to_owned(),
@@ -11636,6 +11664,7 @@ mod tests {
             .unwrap();
 
         let old_launch = StartSession {
+            account_scope: None,
             agent_no: None,
             session_id: "sess-portable-carry".into(),
             provider: pkg_old.manifest.id.clone(),

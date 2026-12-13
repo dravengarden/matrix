@@ -744,6 +744,40 @@ macro_rules! automation_queries_impl {
                 &self,
                 input: &CreateChallengeInput,
             ) -> Result<ApprovalChallengeRecord> {
+                let mut tx =
+                    sql::labeled_begin(&self.pool, $begin, "automations::create_challenge").await?;
+                if matches!(
+                    input.action,
+                    ChallengeAction::Approve | ChallengeAction::ResumeCircuit
+                ) {
+                    let active: Option<String> = sql::query_scalar(&format!(
+                        "SELECT active_revision_id FROM automations WHERE id=$1 AND owner_user_id=$2{}",
+                        $for_update
+                    ))
+                    .bind(&input.automation_id)
+                    .bind(&input.owner_user_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    let selected = if input.action == ChallengeAction::Approve {
+                        input.revision_id.as_ref()
+                    } else {
+                        active.as_ref()
+                    };
+                    if let Some(id) = selected {
+                        let revision = self.verify_revision_tx(&mut tx, id).await?;
+                        ensure!(
+                            revision.automation_id == input.automation_id
+                                && revision.owner_user_id == input.owner_user_id,
+                            "challenge owner mismatch"
+                        );
+                        if revision.definition_digest.starts_with("v2:") {
+                            ensure!(
+                                input.expected_definition_digest.as_ref() == Some(&revision.definition_digest),
+                                "revision_mismatch"
+                            );
+                        }
+                    }
+                }
                 let challenge_id = crate::model::short_id::mint_m(match input.kind {
                     ChallengeKind::Intent => "aint",
                     ChallengeKind::Challenge => "achg",
@@ -773,8 +807,9 @@ macro_rules! automation_queries_impl {
                 .bind(&input.token_sha256)
                 .bind(input.expires_at_ms)
                 .bind(input.now_ms)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
+                sql::commit(tx).await?;
                 let sql = format!(
                     "SELECT {CHALLENGE_COLS} FROM automation_approval_challenges \
                      WHERE challenge_id = $1"
@@ -888,6 +923,30 @@ macro_rules! automation_queries_impl {
                     );
                 }
 
+                if matches!(
+                    input.action,
+                    ChallengeAction::Approve | ChallengeAction::ResumeCircuit
+                ) {
+                    let selected = if input.action == ChallengeAction::Approve {
+                        challenge_rev.as_ref()
+                    } else {
+                        automation.active_revision_id.as_ref()
+                    };
+                    if let Some(id) = selected {
+                        let revision = self.verify_revision_tx(&mut tx, id).await?;
+                        ensure!(
+                            revision.automation_id == automation.id
+                                && revision.owner_user_id == automation.owner_user_id,
+                            "challenge owner mismatch"
+                        );
+                        if revision.definition_digest.starts_with("v2:") {
+                            ensure!(
+                                challenge_def.as_ref() == Some(&revision.definition_digest),
+                                "revision_mismatch"
+                            );
+                        }
+                    }
+                }
                 Self::apply_challenge_effect_tx(
                     &mut tx,
                     &automation,
@@ -1341,6 +1400,10 @@ macro_rules! automation_queries_impl {
                 &self,
                 input: &AdvanceScheduleNeutralInput,
             ) -> Result<bool> {
+                let mut tx =
+                    sql::labeled_begin(&self.pool, $begin, "automations::advance_schedule").await?;
+                self.verify_revision_tx(&mut tx, &input.expected_revision_id)
+                    .await?;
                 let res = sql::query(&format!(
                     "UPDATE automations \
                      SET last_scheduled_slot_ms = $1, next_slot_at_ms = $2, \
@@ -1359,65 +1422,10 @@ macro_rules! automation_queries_impl {
                 .bind(input.expected_pause_epoch)
                 .bind(input.expected_next_slot_at_ms)
                 .bind(input.expected_next_due_at_ms)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
+                sql::commit(tx).await?;
                 Ok(res.rows_affected() > 0)
-            }
-
-            pub(super) async fn due_automations(
-                &self,
-                now_ms: i64,
-                limit: i64,
-            ) -> Result<Vec<AutomationRecord>> {
-                let sql = format!(
-                    "SELECT {AUTOMATION_COLS} FROM automations \
-                     WHERE state = 'active' AND circuit_open_latched = FALSE \
-                       AND next_due_at_ms IS NOT NULL AND next_due_at_ms <= $1 \
-                     ORDER BY next_due_at_ms ASC LIMIT $2"
-                );
-                let rows = sql::query_as::<_, AutomationRow>(&sql)
-                    .bind(now_ms)
-                    .bind(limit.clamp(1, 200))
-                    .fetch_all(&self.pool)
-                    .await?;
-                rows.into_iter().map(AutomationRow::decode).collect()
-            }
-
-            pub(super) async fn earliest_automation_wake_ms(
-                &self,
-                dispatch_enabled: bool,
-            ) -> Result<Option<i64>> {
-                if !dispatch_enabled {
-                    return Ok(None);
-                }
-                let has_admitted: i64 = sql::query_scalar(
-                    "SELECT COUNT(*) FROM automation_runs WHERE state = 'admitted'",
-                )
-                .fetch_one(&self.pool)
-                .await?;
-                if has_admitted > 0 {
-                    return Ok(Some(0));
-                }
-                let next_auto: Option<i64> = sql::query_scalar(
-                    "SELECT MIN(next_due_at_ms) FROM automations \
-                     WHERE state = 'active' AND circuit_open_latched = FALSE \
-                       AND next_due_at_ms IS NOT NULL",
-                )
-                .fetch_one(&self.pool)
-                .await?;
-                let next_defer: Option<i64> = sql::query_scalar(
-                    "SELECT MIN(deferred_until_ms) FROM automation_runs \
-                     WHERE state IN ('deferred_quota', 'deferred_capacity') \
-                       AND deferred_until_ms IS NOT NULL",
-                )
-                .fetch_one(&self.pool)
-                .await?;
-                Ok(match (next_auto, next_defer) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
-                })
             }
 
             pub(super) async fn check_receipt_tx(

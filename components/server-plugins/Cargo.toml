@@ -19,8 +19,8 @@ test-support = ["cowboy/test-support", "cowboy-server-auth/test-support"]
 
 [dependencies]
 cowboy = { version = "0.1.0", path = "../.." }
-cowboy-plugin-sdk = { version = "1.29.0", path = "../plugin-sdk" }
-cowboy-provider-sdk = { version = "3.10.0", path = "../provider-sdk" }
+cowboy-plugin-sdk = { version = "1.30.0", path = "../plugin-sdk" }
+cowboy-provider-sdk = { version = "3.11.0", path = "../provider-sdk" }
 cowboy-server-auth = { version = "0.1.0", path = "../server-auth" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }

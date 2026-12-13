@@ -1,5 +1,7 @@
 //! Durable persistence for Cowboy Automations (`docs/automations.md` §5).
 
+mod binding;
+pub use binding::refused as binding_refused;
 mod queries;
 mod runs;
 #[cfg(test)]
@@ -68,6 +70,13 @@ impl Store {
         revision_id: &str,
     ) -> Result<Option<AutomationRevisionRecord>> {
         dispatch!(self, get_automation_revision(revision_id))
+    }
+
+    pub async fn executable_automation_revision(
+        &self,
+        revision_id: &str,
+    ) -> Result<Option<AutomationRevisionRecord>> {
+        dispatch!(self, executable_automation_revision(revision_id))
     }
 
     pub async fn stage_automation_revision(
@@ -445,5 +454,41 @@ impl Store {
                 now_ms
             )
         )
+    }
+}
+
+type AdmissionCheck = std::sync::Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+#[derive(Clone, Default)]
+pub(super) struct RuntimePolicy(Option<AdmissionCheck>);
+impl RuntimePolicy {
+    fn allows(&self, provider: &str, machine: &str) -> bool {
+        self.0.as_ref().map_or_else(
+            || {
+                !matches!(
+                    provider,
+                    "claude-code"
+                        | "claude-code.anthropic"
+                        | "matrix-pi-anthropic"
+                        | "matrix-pi.anthropic"
+                        | "antigravity"
+                )
+            },
+            |check| check(provider, machine),
+        )
+    }
+}
+impl Store {
+    /// Attach the same host-owned placement predicate used for interactive launches.
+    #[must_use]
+    pub fn with_automation_runtime_policy(
+        mut self,
+        check: impl Fn(&str, &str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let policy = RuntimePolicy(Some(std::sync::Arc::new(check)));
+        match &mut self.backend {
+            StorageBackend::Postgres(db) => db.runtime_policy = policy,
+            StorageBackend::Sqlite(db) => db.runtime_policy = policy,
+        }
+        self
     }
 }

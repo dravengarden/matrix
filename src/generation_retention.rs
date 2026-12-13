@@ -169,6 +169,39 @@ pub struct NamedAccountAuthRequest {
 }
 
 impl NamedAccountAuthRequest {
+    /// Read against independently verified account and package evidence.
+    pub fn read_scoped(
+        raw: serde_json::Value,
+        protocol: u16,
+        verified: &crate::machine_protocol::account_scope::Scope,
+        predecessor: bool,
+    ) -> anyhow::Result<crate::machine_protocol::account_scope::Inbound<Self>> {
+        use crate::machine_protocol::account_scope::Scope;
+        use cowboy_provider_sdk::backend::Custody;
+        let value = Scope::read::<Self>(raw, protocol)?;
+        let request = &value.legacy;
+        anyhow::ensure!(request.is_valid(), "invalid retention request");
+        Scope::resolve(
+            &request.provider_id,
+            verified,
+            predecessor,
+            value.scope.as_ref(),
+        )?;
+        anyhow::ensure!(
+            matches!(
+                (request.native, verified.custody),
+                (NativeAuthRetention::KeepAll, _)
+                    | (
+                        NativeAuthRetention::ActiveNative { .. },
+                        Custody::MachineNative
+                    )
+                    | (NativeAuthRetention::Portable { .. }, Custody::Portable)
+            ),
+            "retention custody mismatch"
+        );
+        Ok(value)
+    }
+
     #[must_use]
     pub fn is_valid(&self) -> bool {
         !self.account_id.is_default()
@@ -202,6 +235,44 @@ pub struct NamedAccountAuthOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_and_explicit_custody_requests() {
+        use crate::machine_protocol::account_scope::Scope;
+        let raw = serde_json::json!({"provider_id":"codex","account_id":"11111111-1111-4111-8111-111111111111","referenced":[1],"native":{"kind":"portable","generation":1}});
+        let evidence = Scope {
+            backend_id: "codex.openai".into(),
+            custody: cowboy_provider_sdk::backend::Custody::Portable,
+        };
+        assert!(NamedAccountAuthRequest::read_scoped(raw.clone(), 75, &evidence, true).is_ok());
+        let mut explicit = raw.clone();
+        explicit["backend_id"] = "codex.openai".into();
+        assert!(
+            NamedAccountAuthRequest::read_scoped(explicit.clone(), 76, &evidence, false).is_err()
+        );
+        explicit["custody"] = "portable".into();
+        let read = NamedAccountAuthRequest::read_scoped(explicit, 76, &evidence, false).unwrap();
+        assert_eq!(serde_json::to_value(read.legacy).unwrap(), raw);
+    }
+
+    #[test]
+    fn claude_retention_never_defaults_to_portable() {
+        use crate::machine_protocol::account_scope::Scope;
+        let mut raw = serde_json::json!({"provider_id":"claude-code","account_id":"11111111-1111-4111-8111-111111111111","referenced":[3],"native":{"kind":"active_native","generation":3}});
+        let evidence = Scope {
+            backend_id: "claude-code.anthropic".into(),
+            custody: cowboy_provider_sdk::backend::Custody::MachineNative,
+        };
+        assert!(NamedAccountAuthRequest::read_scoped(raw.clone(), 76, &evidence, true).is_ok());
+        assert!(NamedAccountAuthRequest::read_scoped(raw.clone(), 76, &evidence, false).is_err());
+        raw["backend_id"] = "claude-code.anthropic".into();
+        raw["custody"] = "machine_native".into();
+        assert!(NamedAccountAuthRequest::read_scoped(raw.clone(), 76, &evidence, false).is_ok());
+        raw["native"]["kind"] = "portable".into();
+        assert!(NamedAccountAuthRequest::read_scoped(raw.clone(), 76, &evidence, false).is_err());
+        raw["custody"] = "portable".into();
+        assert!(NamedAccountAuthRequest::read_scoped(raw, 76, &evidence, false).is_err());
+    }
 
     #[test]
     fn auth_requests_bound_and_reject_generation_zero() {

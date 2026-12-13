@@ -9,10 +9,6 @@
 //! re-modelling every variant, a passed-through agent update is carried as the
 //! serialized `SessionUpdate` JSON ([`Event::Update`]); only the cowboy-specific
 //! events (permission lifecycle, process lifecycle) get their own variants.
-//!
-//! **v1 storage.** The event log is in-memory (snapshot + live tail within the
-//! process lifetime). `SQLite` persistence is deferred together with restart
-//! `session/load` resume (design §7) — both land in the same follow-up.
 
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1652,6 +1648,7 @@ impl Drop for ContextEditGuard {
 type InFlightConfig = HashMap<String, (serde_json::Value, std::time::Instant)>;
 
 struct HubInner {
+    runtime_restrictions: Mutex<Arc<crate::project_placement::RuntimeRestrictions>>,
     mcp_launch: Mutex<Option<std::sync::Arc<mcp_launch::Resolver>>>,
     sessions: Mutex<HashMap<String, Session>>,
     residency_store: Mutex<Option<crate::store::Store>>,
@@ -1851,6 +1848,7 @@ impl Hub {
         let (tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         Self {
             inner: std::sync::Arc::new(HubInner {
+                runtime_restrictions: Mutex::default(),
                 mcp_launch: Mutex::new(None),
                 sessions: Mutex::new(HashMap::new()),
                 residency_store: Mutex::new(None),

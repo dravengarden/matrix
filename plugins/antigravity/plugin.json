@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "antigravity",
-  "version": "0.2.118",
-  "component_release": "3.245.0",
+  "version": "0.2.119",
+  "component_release": "3.246.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.29.0"
+      "version": "1.30.0"
     },
     {
       "id": "cowboy.plugin-api",
@@ -21,11 +21,11 @@
     },
     {
       "id": "cowboy.provider-sdk",
-      "version": "3.10.0"
+      "version": "3.11.0"
     },
     {
       "id": "cowboy.provider-ui",
-      "version": "3.13.0"
+      "version": "3.14.0"
     },
     {
       "id": "cowboy.provider-runtime",

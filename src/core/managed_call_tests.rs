@@ -52,6 +52,7 @@ fn a_bound_session_settles_on_its_surviving_workers_release_before_acceptance() 
     let mut worker = super::runtime_reconciliation_tests::worker_snapshot("bound", "epoch-1");
     worker.agent_session_id.clone_from(&meta.agent_session_id);
     worker.launch = Some(crate::runtime_wire::StartSession {
+        account_scope: None,
         agent_no: None,
         session_id: meta.id.clone(),
         provider: meta.provider.clone(),
@@ -132,6 +133,7 @@ fn an_exited_worker_never_undoes_a_dormant_re_pin() {
     worker.state = WorkerState::Exited;
     worker.agent_session_id.clone_from(&meta.agent_session_id);
     worker.launch = Some(crate::runtime_wire::StartSession {
+        account_scope: None,
         agent_no: None,
         session_id: meta.id.clone(),
         provider: meta.provider.clone(),

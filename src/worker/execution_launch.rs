@@ -50,6 +50,49 @@ pub(super) fn validate_automation_run_binding(
     Ok(automation_run)
 }
 
+pub(super) async fn prepare_provider(
+    args: &WorkerArgs,
+    automation_run: Option<&crate::execution_environment::AutomationRunV1>,
+    managed_profile: Option<cowboy_provider_sdk::ManagedRuntimeProfile>,
+) -> Result<(
+    PreparedLaunch,
+    Option<cowboy_provider_sdk::ProviderBehaviorContract>,
+)> {
+    use crate::provider;
+    let delegation = args.delegation_launch.as_ref();
+    Ok(if let Some(scope) = &args.launch_scope {
+        anyhow::ensure!(
+            scope.matches(args, &scope.backend_id),
+            "worker argument mismatch"
+        );
+        let profile = if let Some(auto) = &automation_run {
+            provider::LaunchProfile::Automation(auto.profile)
+        } else if let Some(delegation) = delegation {
+            provider::LaunchProfile::Delegation(delegation.profile)
+        } else {
+            managed_profile.map_or(
+                provider::LaunchProfile::Ordinary,
+                provider::LaunchProfile::Managed,
+            )
+        };
+        let pair = crate::machine_protocol::account_scope::Scope {
+            backend_id: scope.backend_id.clone(),
+            custody: scope.custody,
+        };
+        let (launch, behavior) = provider::prepare_backend(&args.provider, profile, &pair).await?;
+        (launch, Some(behavior))
+    } else {
+        let prepared = if let Some(auto) = &automation_run {
+            provider::prepare_automation(&args.provider, auto.profile).await?
+        } else if let Some(delegation) = delegation {
+            provider::prepare_delegation(&args.provider, delegation.profile).await?
+        } else {
+            provider::prepare(&args.provider, managed_profile).await?
+        };
+        (prepared, None)
+    })
+}
+
 pub(super) fn worker_launch_declaration(
     args: &WorkerArgs,
     provider_behavior: Option<cowboy_provider_sdk::ProviderBehaviorContract>,
@@ -57,7 +100,13 @@ pub(super) fn worker_launch_declaration(
     cache_protection: Option<bool>,
 ) -> crate::runtime_wire::StartSession {
     crate::runtime_wire::StartSession {
-        agent_no: None,
+        account_scope: args.launch_scope.as_ref().map(|s| {
+            crate::machine_protocol::account_scope::Scope {
+                backend_id: s.backend_id.clone(),
+                custody: s.custody,
+            }
+        }),
+        agent_no: args.launch_scope.as_ref().map(|s| s.agent_no),
         session_id: args.session_id.clone(),
         provider: args.provider.clone(),
         provider_version: args.provider_version.clone(),
@@ -566,6 +615,7 @@ pub(super) fn colocated_worker_args(
         )
         .unwrap();
     WorkerArgs {
+        launch_scope: None,
         session_id: "s".into(),
         provider: "antigravity".into(),
         provider_version: "1.0.0".into(),

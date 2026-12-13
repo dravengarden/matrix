@@ -1536,6 +1536,18 @@ pub(super) mod tests {
         Fixture::new(Arc::new(UnusedAgentApi)).await
     }
 
+    pub(in crate::server) async fn pinned_fixture() -> Fixture {
+        Fixture::with_pins(
+            Arc::new(UnusedAgentApi),
+            Hub::new(),
+            "capability-test",
+            None,
+            None,
+            &["claude-code=hawk".into(), "antigravity=hawk".into()],
+        )
+        .await
+    }
+
     pub(in crate::server) async fn document_fixture() -> Fixture {
         Fixture::with_hub(Arc::new(UnusedAgentApi), Hub::new(), "service-test").await
     }

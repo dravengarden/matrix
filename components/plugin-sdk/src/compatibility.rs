@@ -187,7 +187,7 @@ impl PluginContractInventory {
             max_package_schema: PACKAGE_SCHEMA_VERSION,
             min_release_schema: RELEASE_SCHEMA_MIN_VERSION,
             max_release_schema: REVIEW_EXTENSION_RELEASE_SCHEMA_VERSION,
-            min_agent_provider_schema: PROVIDER_PACKAGE_SCHEMA_VERSION,
+            min_agent_provider_schema: cowboy_provider_sdk::LEGACY_PACKAGE_SCHEMA_VERSION,
             max_agent_provider_schema: PROVIDER_PACKAGE_SCHEMA_VERSION,
             min_authentication_provider_schema: AUTHENTICATION_PROVIDER_SCHEMA_MIN_VERSION,
             max_authentication_provider_schema: AUTHENTICATION_PROVIDER_SCHEMA_VERSION,

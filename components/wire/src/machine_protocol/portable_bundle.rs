@@ -1,15 +1,5 @@
 //! Material comparison of portable credential bundles.
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PortableCredentialBundle {
-    pub portable_schema: String,
-    pub method_id: String,
-    /// Opaque values encoded with standard base64. Bundle keys are declared by
-    /// the Provider authentication contract and never appear in logs.
-    pub values: std::collections::BTreeMap<String, String>,
-}
+pub use crate::provider_account::PortableCredentialBundle;
 
 impl PortableCredentialBundle {
     /// A Provider CLI may rewrite its credential file without refreshing it:

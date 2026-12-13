@@ -102,6 +102,10 @@ impl MachinePluginStore {
             let entry = entry?;
             ensure!(entry.file_type()?.is_dir(), "invalid account directory");
             let account = entry.file_name().to_string_lossy().into_owned();
+            crate::machine_plugins::backend_roots::ensure_legacy_maintenance(
+                &entry.path(),
+                provider,
+            )?;
             let root = entry.path().join("providers").join(provider).join("native");
             match fs::symlink_metadata(&root) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -171,14 +175,14 @@ impl MachinePluginStore {
         scoped.native_profile_receipt(provider, generation, request)
     }
 
-    /// Called only by the authenticated wipe writer. Retain operation fences
-    /// and bound identity; deleting them would let old login requests be reused.
+    /// Seed legacy revoked profiles for recovery fixtures.
     #[cfg(test)]
     pub(super) fn revoke_native_profiles(&self, provider: &str) -> Result<()> {
         let _guard = self.auth_candidates.lock();
         self.revoke_native_profiles_locked(provider)
     }
 
+    #[cfg(test)]
     pub(super) fn revoke_native_profiles_locked(&self, provider: &str) -> Result<()> {
         let root = self.native_profile_root(provider);
         match fs::symlink_metadata(&root) {
@@ -598,24 +602,25 @@ impl MachinePluginStore {
     ) -> Result<(PathBuf, Profile)> {
         let (directory, profile) =
             self.read_native_profile_metadata(&package.manifest.id, generation)?;
-        ensure!(
-            profile.contract == package.manifest.compatibility.auth_contract_fingerprint,
-            "native profile scope or contract mismatch"
-        );
-        // A later release may use this login's home in place only when its
-        // signed authentication is identical to the retained signed-in release.
-        if profile.version != package.manifest.version {
-            let signed_in = retained(&package.manifest.id, &profile.digest)
+        let original;
+        let source = if profile.version == package.manifest.version {
+            &package.manifest
+        } else {
+            original = retained(&profile.provider, &profile.digest)
                 .context("native profile release is not retained")?;
             ensure!(
-                signed_in.manifest.version == profile.version
-                    && crate::provider_account::native_release_compatible(
-                        &signed_in.manifest,
-                        &package.manifest
-                    ),
+                original.manifest.version == profile.version,
                 "native profile scope or contract mismatch"
             );
-        }
+            &original.manifest
+        };
+        crate::provider_account::lineage::native_method(
+            source,
+            &package.manifest,
+            &profile.contract,
+            &profile.method,
+        )
+        .context("native profile scope or contract mismatch")?;
         Ok((directory, profile))
     }
 
@@ -1314,7 +1319,7 @@ pub(in crate::machine_plugins) mod tests {
                 .compatibility
                 .auth_contract_fingerprint
                 .clone(),
-            method: "fixture".into(),
+            method: "claude-subscription".into(),
             version: package.manifest.version.clone(),
             digest: "fixture".into(),
             identity: Some(identity),
@@ -1991,7 +1996,7 @@ pub(in crate::machine_plugins) mod tests {
     }
 
     #[tokio::test]
-    async fn only_authenticated_scoped_wipes_revoke_native_profiles() {
+    async fn portable_wipe_cannot_revoke_native_profiles_even_with_a_trusted_signer() {
         let temp = tempfile::tempdir().unwrap();
         let store = MachinePluginStore::new(
             temp.path(),
@@ -2049,16 +2054,11 @@ pub(in crate::machine_plugins) mod tests {
             "waiting for a native process must not block other Providers"
         );
         drop(observation);
-        let receipt = wipe.await.unwrap();
-        assert_eq!(
-            receipt.materialization_state,
-            ProviderMaterializationState::NotInstalled
-        );
-        assert!(!home.exists());
-        assert!(scoped.native_profile_home(&package, 1).is_err());
-        // Identical retry must finish cleanup rather than recreate a home.
-        store.apply_auth(&envelope).await.unwrap();
-        assert!(!home.exists());
+        assert!(wipe.await.is_err());
+        assert!(home.exists());
+        assert_eq!(scoped.native_profile_home(&package, 1).unwrap(), home);
+        assert!(store.apply_auth(&envelope).await.is_err());
+        assert!(home.exists());
     }
 
     #[test]

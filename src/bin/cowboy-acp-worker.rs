@@ -15,6 +15,8 @@ struct Args {
     session_id: String,
     #[arg(long)]
     provider: String,
+    #[arg(long, value_parser=parse_backend_id)]
+    backend_id: Option<String>,
     #[arg(long, default_value = "")]
     provider_version: String,
     #[arg(long, default_value = "")]
@@ -67,6 +69,12 @@ const CHECK_PROVIDER_PACKAGE: &str = "--check-provider-package";
 const CHECK_CAPABILITY: &str = "--check-capability";
 const MANAGED_RESUME_CAPABILITY: &str = "managed-resume-v1";
 
+fn parse_backend_id(value: &str) -> Result<String, String> {
+    cowboy_provider_sdk::backend::backend_parts(value)
+        .map(|_| value.to_owned())
+        .ok_or_else(|| "invalid Backend selector".to_owned())
+}
+
 fn check_provider_package(path: &Path) -> anyhow::Result<()> {
     let bytes = std::fs::read(path)
         .with_context(|| format!("reading Provider package {}", path.display()))?;
@@ -76,7 +84,8 @@ fn check_provider_package(path: &Path) -> anyhow::Result<()> {
 
 fn check_capability(name: &std::ffi::OsStr) -> anyhow::Result<()> {
     anyhow::ensure!(
-        name == std::ffi::OsStr::new(MANAGED_RESUME_CAPABILITY),
+        name == std::ffi::OsStr::new(MANAGED_RESUME_CAPABILITY)
+            || name == std::ffi::OsStr::new("backend-launch-v1"),
         "unsupported worker capability"
     );
     Ok(())
@@ -121,6 +130,21 @@ async fn main() -> anyhow::Result<()> {
             &std::env::var(cowboy::worker::startup_gate::LAUNCH_ENV)?,
         )?;
     }
+    let launch_scope = if let Some(selector) = &args.backend_id {
+        let trust = reservation_pipe()?;
+        let scope = cowboy::worker::startup_gate::read_scope(std::io::stdin().lock(), trust)?;
+        anyhow::ensure!(scope.backend_id == *selector, "worker selector mismatch");
+        if args.launch_gate {
+            anyhow::ensure!(
+                scope.launch.to_string()
+                    == std::env::var(cowboy::worker::startup_gate::LAUNCH_ENV)?,
+                "worker launch token mismatch"
+            );
+        }
+        Some(scope)
+    } else {
+        None
+    };
     let mut context = cowboy::logs::Context::new("cowboy-worker");
     context.session = args.session_id.clone();
     context.generation = args.generation.clone();
@@ -168,6 +192,7 @@ async fn main() -> anyhow::Result<()> {
     );
     logs.finish(
         cowboy::worker::run_until_terminated(WorkerArgs {
+            launch_scope,
             mcp_plan: args
                 .mcp_plan
                 .map(|value| serde_json::from_str(&value))
@@ -212,6 +237,29 @@ async fn main() -> anyhow::Result<()> {
     )
 }
 
+/// The trusted launcher reserves fd 3 exclusively for a read-only pipe.
+/// Tokio event descriptors and files must never be adopted as reservation data.
+#[allow(
+    unsafe_code,
+    reason = "the launcher transfers its single-use reservation pipe to this process"
+)]
+fn reservation_pipe() -> anyhow::Result<std::fs::File> {
+    use std::os::unix::{fs::FileTypeExt as _, io::FromRawFd as _};
+    anyhow::ensure!(
+        std::fs::metadata("/proc/self/fd/3")?.file_type().is_fifo(),
+        "missing reservation pipe"
+    );
+    // SAFETY: the launcher transfers the pipe on fd 3 to the explicit worker.
+    // This runs once before any Provider can access the inherited descriptor.
+    let file = unsafe { std::fs::File::from_raw_fd(3) };
+    let mode = rustix::fs::fcntl_getfl(&file)?;
+    anyhow::ensure!(
+        (mode & rustix::fs::OFlags::ACCMODE) == rustix::fs::OFlags::RDONLY,
+        "reservation is not read-only"
+    );
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +281,15 @@ mod tests {
         ];
         let ordinary = Args::try_parse_from(base).unwrap();
         assert!(ordinary.initial_config_preferences.is_none());
+        assert!(ordinary.backend_id.is_none());
+        for invalid in ["", "codex", "codex../other", "Codex.openai"] {
+            assert!(
+                Args::try_parse_from(base.into_iter().chain(["--backend-id", invalid])).is_err()
+            );
+        }
+        let explicit =
+            Args::try_parse_from(base.into_iter().chain(["--backend-id", "codex.openai"])).unwrap();
+        assert_eq!(explicit.backend_id.as_deref(), Some("codex.openai"));
         let raw = r#"{"model":"fixture","enabled":true}"#;
         let parsed = Args::try_parse_from(
             base.into_iter()

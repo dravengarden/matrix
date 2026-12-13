@@ -54,3 +54,31 @@ Source: `components/server-runtime/src/server/automations/engine/launch.rs`,
 `components/store/src/store/automations/`.
 
 - Verified-by: `test:components/store/src/store/automations/tests.rs::sqlite_round3_settling_defer_followup_and_machine_scoped_fences`
+
+### req-rf4at2: Approval and execution enforce the revision binding
+
+For `specs/domains/execution/automations.md`, bind the concrete Agent id and
+revision, runtime, Backend, Account, model, effort, tools, MCP bindings,
+skills and effective constraints to the approved automation revision via
+a canonical side-table digest included in the versioned `definition_digest`.
+Keep `canonical_config_json`, placement, preset and `provider_account_id`
+legacy-compatible. Legacy digest with absent side row retains old behavior.
+Reject missing, inconsistent, unsupported or unenforceable versioned evidence
+before approval or execution. Runs, retries and recovery use that pinned
+binding before capacity admission and never resolve a live Route or Agent.
+For v2, hash the length-framed RFC 8785 snapshot under
+`cowboy.automation.binding.v1`. Bind that raw SHA-256 digest after the
+legacy ASCII definition digest under `cowboy.automation.rev.v2` using
+NUL-terminated domains and unsigned 64-bit big-endian byte lengths.
+Encode the result as `v2:sha256:<lowerhex>`. Only accept a matching
+legacy launch with explicit named Account and placement, null model,
+effort and preset, empty tools, MCP bindings and skills, no extra
+constraints or read scopes and calls disabled. Revision
+deletion cascades to its side row. Verify every grant including follow-up
+promotion and recovery. A refusal must leave other automations schedulable.
+
+- Verified-by: test:components/server-runtime/src/server/automations/engine.rs::refused_bindings_do_not_starve_due_runs
+
+- Verified-by: test:components/store/src/store/automations/tests.rs::sqlite_core_approval_and_replay_contract
+- Verified-by: test:components/store/src/store/automations/tests.rs::revision_binding_enforcement_matrix
+- Verified-by: test:components/wire/src/automations.rs::snapshot_digest_covers_execution_parameters

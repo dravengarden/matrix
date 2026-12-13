@@ -160,7 +160,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         // Plugin host or runtime starts (see open_persistence).
         let Persistence {
             hub,
-            mut store,
+            store,
             health: persistence_health,
             session_id_floor,
             plugin_lifecycle_fences,
@@ -176,6 +176,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             &mut lifetime,
         )
         .await?;
+        let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
             None => crate::plugin_storage::PluginStorage::sqlite_files(plugin_dir.clone()),
@@ -605,3 +606,14 @@ fn spawn_background_tasks(
 
 #[cfg(test)]
 mod persistence_tests;
+
+fn automation_store(
+    store: Option<crate::store::Store>,
+    policy: Arc<crate::project_placement::RuntimeRestrictions>,
+) -> Option<crate::store::Store> {
+    store.map(|store| {
+        store.with_automation_runtime_policy(move |provider, machine| {
+            policy.allows_vendor_request(provider, machine)
+        })
+    })
+}

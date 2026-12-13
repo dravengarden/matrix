@@ -193,18 +193,14 @@ impl MachinePluginStore {
     pub(super) fn recover_completed_auth_candidates(&self) -> Result<()> {
         let boot = current_boot_id();
         for scope in self.existing_auth_scopes()? {
-            let providers = scope.auth_watch_root();
-            if !real_directory(&providers) {
-                continue;
-            }
-            for provider in fs::read_dir(providers)? {
-                let provider = provider?;
-                let name = provider.file_name().to_string_lossy().into_owned();
-                if !provider.file_type()?.is_dir() || super::validate_plugin_id(&name).is_err() {
+            for root in scope.credential_roots()? {
+                // An extended candidate cannot be consumed under a legacy journal key.
+                if root.backend.is_some() {
                     continue;
                 }
+                let name = root.provider;
                 scope.recover_auth_candidate_stops(&name)?;
-                let candidates = provider.path().join("candidates");
+                let candidates = root.path.join("candidates");
                 if !real_directory(&candidates) {
                     continue;
                 }
@@ -582,12 +578,21 @@ mod tests {
     fn restart_retains_and_fences_unknown_login_without_touching_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
-        let path = candidate(&store);
+        let path = store.auth_candidate_root("codex").join("request");
+        fs::create_dir_all(path.join("home")).unwrap();
+        fs::write(path.join("home/credential"), b"synthetic").unwrap();
+        assert_eq!(
+            store
+                .create_auth_candidate_home("claude-code", "replacement")
+                .unwrap_err()
+                .to_string(),
+            "native_owned_credentials_required"
+        );
         drop(store);
         let reopened =
             MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
         let error = reopened
-            .create_auth_candidate_home("claude-code", "replacement")
+            .create_auth_candidate_home("codex", "replacement")
             .unwrap_err();
         assert!(error.to_string().contains("unresolved native login"));
         assert_eq!(
@@ -823,9 +828,9 @@ mod tests {
             MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap(),
         );
         let home = store
-            .create_auth_candidate_home("claude-code", "request")
+            .create_auth_candidate_home("codex", "request")
             .unwrap();
-        let mut guard = AuthCandidateCleanup::new(store.clone(), "claude-code", "request");
+        let mut guard = AuthCandidateCleanup::new(store.clone(), "codex", "request");
         guard.process_started();
         assert!(guard.discard().is_err());
         let (started, ready) = tokio::sync::oneshot::channel();
@@ -838,18 +843,14 @@ mod tests {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         assert!(home.is_dir());
-        assert!(
-            store
-                .create_auth_candidate_home("claude-code", "retry")
-                .is_err()
-        );
+        assert!(store.create_auth_candidate_home("codex", "retry").is_err());
         drop(store);
         let reopened =
             MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
         assert!(home.is_dir());
         assert!(
             reopened
-                .create_auth_candidate_home("claude-code", "retry")
+                .create_auth_candidate_home("codex", "retry")
                 .is_err()
         );
     }

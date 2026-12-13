@@ -411,7 +411,7 @@ impl Effects for LiveEffects {
             return false;
         }
         let plugin = &self.release.desired().release.plugin_id;
-        let authentication = self.state.provider_auth.status(plugin);
+        let authentication = self.state.provider_auth.replica_status(plugin);
         if !before_install {
             return authentication.is_some();
         }
@@ -840,7 +840,7 @@ pub async fn confirmed_reconcile_install(
     }
 
     let needs_auth = before.intent.plugin_kind == cowboy_plugin_sdk::PluginKind::AgentProvider
-        && state.provider_auth.status(&plugin).is_some();
+        && state.provider_auth.replica_status(&plugin).is_some();
     let auth_current = if needs_auth {
         sync_reconciled_provider_auth(&state, &machine, &plugin, &authority, &before).await
     } else {

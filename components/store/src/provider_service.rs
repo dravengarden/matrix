@@ -137,33 +137,6 @@ struct TransientAuthenticationStatus {
     status: ProviderAuthenticationStatus,
 }
 
-impl StoredProviderAuthentication {
-    fn require_legacy_admission(&self) -> Result<()> {
-        ensure!(
-            self.promotion_commitment.is_none(),
-            "Provider grant requires current journal admission"
-        );
-        Ok(())
-    }
-
-    fn status(&self) -> ProviderAuthenticationStatus {
-        ProviderAuthenticationStatus {
-            provider_id: self.provider_id.clone(),
-            account_id: self.account_id.clone(),
-            recipient_key: self.recipient_key.clone(),
-            auth_generation: self.auth_generation,
-            authentication_state: self.authentication_state,
-            distribution_state: self.distribution_state,
-            auth_contract_fingerprint: self.auth_contract_fingerprint.clone(),
-            authentication_scope: self.portable_schema.clone(),
-            portable_schema: self.portable_schema.clone(),
-            projection_schema: self.projection_schema.clone(),
-            account_label: self.account_label.clone(),
-            updated_at_ms: self.updated_at_ms,
-        }
-    }
-}
-
 // Closing one descriptor does not release flock while a forked child still
 // holds the same open-file description before exec. Release the logical vault
 // owner's lock explicitly so immediate reopen does not depend on child timing.
@@ -266,6 +239,10 @@ impl ProviderAuthService {
             retired_root: std::sync::OnceLock::new(),
         };
         for stored in service.providers.read().values() {
+            if stored.retired() {
+                tracing::warn!(provider = %stored.provider_id, account = stored.account_id.as_str(), "retired portable credential retained for wipe only");
+                continue;
+            }
             validate_vault_plaintext(stored, &service.open_vault(stored)?)?;
         }
         service.reopen_scopes()?;
@@ -451,6 +428,7 @@ impl ProviderAuthService {
         self.providers
             .read()
             .values()
+            .filter(|stored| !stored.retired())
             .map(StoredProviderAuthentication::status)
             .collect()
     }
@@ -804,14 +782,7 @@ impl ProviderAuthService {
         let current_bundle: PortableCredentialBundle =
             serde_json::from_slice(&self.open_vault(&current)?)
                 .context("decoding current Provider credential bundle")?;
-        validate_bundle(
-            &portable_contract::contract(requested_package),
-            &current_bundle,
-        )?;
-        ensure!(
-            current_bundle.method_id == bundle.method_id,
-            "credential refresh cannot change authentication method"
-        );
+        check_refresh_lineage(requested_package, &current, &current_bundle, bundle)?;
         if antigravity_refresh::refresh_is_unchanged(
             current.authentication_state,
             &current_bundle,
@@ -1089,6 +1060,9 @@ impl ProviderAuthService {
             stored.auth_generation == generation,
             "stale Provider distribution receipt"
         );
+        if stored.retired() {
+            return Ok(stored.status());
+        }
         stored.distribution_state = state;
         stored.updated_at_ms = now_ms();
         self.replace_locked(&mut providers, stored)
@@ -1106,7 +1080,7 @@ impl ProviderAuthService {
         let Some(mut stored) = providers.get(provider_id).cloned() else {
             return Ok(None);
         };
-        if stored.auth_generation != generation {
+        if stored.retired() || stored.auth_generation != generation {
             return Ok(None);
         }
         if stored.authentication_state == ServiceAuthenticationState::Expired {
@@ -1183,11 +1157,13 @@ impl ProviderAuthService {
     }
 
     fn open_vault(&self, stored: &StoredProviderAuthentication) -> Result<Vec<u8>> {
-        crate::provider_account::portable_credentials_allowed(
-            &self.account_id,
-            &stored.provider_id,
-        )
-        .map_err(anyhow::Error::msg)?;
+        if stored.action == ProviderAuthAction::Apply {
+            crate::provider_account::portable_credentials_allowed(
+                &self.account_id,
+                &stored.provider_id,
+            )
+            .map_err(anyhow::Error::msg)?;
+        }
         ensure!(
             stored.account_id == self.account_id,
             "Provider vault account mismatch"
@@ -1204,6 +1180,11 @@ impl ProviderAuthService {
         ensure!(
             ciphertext.len() <= MAX_BUNDLE_BYTES + 64,
             "vault entry is too large"
+        );
+        // The action is outside the legacy AAD. Only a tag can be an empty wipe.
+        ensure!(
+            stored.action != ProviderAuthAction::Wipe || ciphertext.len() == 16,
+            "invalid wipe ciphertext"
         );
         XChaCha20Poly1305::new(Key::from_slice(&self.vault_key))
             .decrypt(
@@ -1315,6 +1296,9 @@ fn validate_stored(stored: &StoredProviderAuthentication) -> Result<()> {
         );
     }
     ensure!(stored.updated_at_ms > 0, "invalid Provider auth timestamp");
+    if stored.retired() {
+        return Ok(());
+    }
     vault_encoding::nonce(&stored.nonce)?;
     let ciphertext = vault_encoding::ciphertext(&stored.ciphertext, "decoding vault ciphertext")?;
     ensure!(
@@ -1356,6 +1340,30 @@ fn validate_vault_plaintext(stored: &StoredProviderAuthentication, plaintext: &[
             }
         }
     }
+    Ok(())
+}
+
+fn check_refresh_lineage(
+    requested_package: &ProviderPackage,
+    current: &StoredProviderAuthentication,
+    current_bundle: &PortableCredentialBundle,
+    bundle: &PortableCredentialBundle,
+) -> Result<()> {
+    portable_contract::verified_source(
+        requested_package,
+        current_bundle,
+        &current.auth_contract_fingerprint,
+        &current.projection_schema,
+        current.auth_generation,
+    )?;
+    validate_bundle(
+        &portable_contract::contract(requested_package),
+        current_bundle,
+    )?;
+    ensure!(
+        current_bundle.method_id == bundle.method_id,
+        "credential refresh cannot change authentication method"
+    );
     Ok(())
 }
 
@@ -1567,11 +1575,10 @@ mod tests {
                 .seal_vault("claude-deepseek", 1, "contract", b"synthetic-api-key", None)
                 .is_ok()
         );
-        assert!(
-            service
-                .seal_vault("claude-code", 1, "contract", b"synthetic-legacy", None)
-                .is_ok()
-        );
+        let error = service
+            .seal_vault("claude-code", 1, "contract", b"synthetic-legacy", None)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "native_owned_credentials_required");
         let package = package("claude-deepseek");
         account
             .commit(&package, &bundle(&package), None, None)
@@ -2287,8 +2294,7 @@ mod tests {
     fn native_login_addition_preserves_the_legacy_refresh_contract() {
         let (root, service) = service();
         let source: cowboy_provider_sdk::StandardProviderSource =
-            serde_json::from_str(include_str!("../../../plugins/claude-code/provider.json"))
-                .unwrap();
+            serde_json::from_str(include_str!("../../../plugins/grok/provider.json")).unwrap();
         let next = cowboy_provider_sdk::build_package(source.clone().compile().unwrap()).unwrap();
         let mut previous = source;
         previous
@@ -2298,9 +2304,9 @@ mod tests {
         let previous = cowboy_provider_sdk::build_package(previous.compile().unwrap()).unwrap();
         let original = PortableCredentialBundle {
             portable_schema: previous.manifest.authentication.portable_schema.clone(),
-            method_id: "claude-account".into(),
+            method_id: "xai-account".into(),
             values: BTreeMap::from([(
-                "credentials_json".into(),
+                "auth_json".into(),
                 base64::engine::general_purpose::STANDARD.encode(b"synthetic-original"),
             )]),
         };
@@ -2312,11 +2318,11 @@ mod tests {
         );
         let mut rotated = original;
         rotated.values.insert(
-            "credentials_json".into(),
+            "auth_json".into(),
             base64::engine::general_purpose::STANDARD.encode(b"synthetic-rotated"),
         );
         let ProviderAuthRefreshResult::Updated(statuses) = service
-            .compare_and_swap_refresh(std::slice::from_ref(&next), &rotated, "claude-code", 1)
+            .compare_and_swap_refresh(std::slice::from_ref(&next), &rotated, "grok", 1)
             .unwrap()
         else {
             panic!("refresh was not committed");
@@ -2330,10 +2336,7 @@ mod tests {
         drop(service);
         let reopened = ProviderAuthService::open(&root).unwrap();
         assert_eq!(
-            reopened
-                .status("claude-code")
-                .unwrap()
-                .auth_contract_fingerprint,
+            reopened.status("grok").unwrap().auth_contract_fingerprint,
             expected
         );
         drop(reopened);

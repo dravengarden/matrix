@@ -686,8 +686,10 @@ impl Broker {
 async fn worker_accepts_argument(worker: &Path, name: &str) -> Result<bool> {
     static HELP: std::sync::LazyLock<Mutex<HashMap<PathBuf, String>>> =
         std::sync::LazyLock::new(Default::default);
-    if let Some(help) = HELP.lock().get(worker) {
-        return Ok(help.contains(name));
+    if worker.starts_with("/nix/store")
+        && let Some(help) = HELP.lock().get(worker)
+    {
+        return Ok(help.split_ascii_whitespace().any(|arg| arg == name));
     }
     let output = tokio::time::timeout(
         Duration::from_secs(10),
@@ -704,8 +706,10 @@ async fn worker_accepts_argument(worker: &Path, name: &str) -> Result<bool> {
     } else {
         String::new()
     };
-    let accepted = help.contains(name);
-    HELP.lock().insert(worker.to_path_buf(), help);
+    let accepted = help.split_ascii_whitespace().any(|arg| arg == name);
+    if worker.starts_with("/nix/store") {
+        HELP.lock().insert(worker.to_path_buf(), help);
+    }
     Ok(accepted)
 }
 
@@ -1954,4 +1958,63 @@ async fn colocated_in_place_broker_launch_rechecks_registry_and_permanent_deleti
             .await
             .is_err()
     );
+}
+
+async fn ensure_backend_worker(worker: &Path) -> Result<()> {
+    ensure!(
+        worker_accepts_argument(worker, "--backend-id").await?,
+        "retained worker lacks Backend selection"
+    );
+    let probe = tokio::time::timeout(
+        Duration::from_secs(10),
+        Command::new(worker)
+            .args(["--check-capability", "backend-launch-v1"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("scope probe timed out")??;
+    ensure!(
+        probe.status.success(),
+        "retained worker lacks authenticated launch scope"
+    );
+    Ok(())
+}
+
+impl Broker {
+    pub(super) async fn check_backend_worker(&self, session: &StartSession) -> Result<()> {
+        if session.account_scope.is_none() {
+            return Ok(());
+        }
+        let worker = self
+            .generation_commands
+            .lock()
+            .get(&session.generation)
+            .cloned()
+            .context("unknown retained worker")?;
+        ensure_backend_worker(&worker).await?;
+        // R2 has no reservation descriptor writer. A later writer must both
+        // recheck the authenticated reservation and deliver the private pipe.
+        anyhow::bail!("Backend launch requires authenticated reservation")
+    }
+}
+
+#[tokio::test]
+async fn retained_worker_requires_backend_flag_and_scope_reader() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    for (index, (flag, code)) in [
+        ("--backend-id-extra", 0),
+        ("--backend-id", 1),
+        ("--backend-id", 0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let worker = dir.path().join(index.to_string());
+        std::fs::write(&worker,format!("#!/bin/sh\nif [ \"$1\" = --help ]; then echo {flag}; exit 0; fi\n[ \"$2\" = backend-launch-v1 ] || exit 1\nexit {code}\n")).unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(ensure_backend_worker(&worker).await.is_ok(), index == 2);
+    }
 }

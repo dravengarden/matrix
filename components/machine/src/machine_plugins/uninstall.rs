@@ -175,6 +175,7 @@ const CANDIDATES: &str = "candidates";
 /// check. Named credentials are never an uninstall's to delete, and neither
 /// is an outstanding login candidate home (default scope or named).
 pub(super) fn named_credential_refusal(auth: &Path, provider_id: &str) -> Result<()> {
+    crate::machine_plugins::backend_roots::ensure_legacy_maintenance(auth, provider_id)?;
     remove_projection::ensure_provider_traversable(auth, provider_id)?;
     // An outstanding login candidate home may hold plaintext until its own
     // finalization or discard, which needs the installed Provider.
@@ -204,6 +205,10 @@ pub(super) fn named_credential_refusal(auth: &Path, provider_id: &str) -> Result
             entry.file_type()?.is_dir() && entry.file_name().to_str().is_some(),
             "invalid Provider account directory"
         );
+        crate::machine_plugins::backend_roots::ensure_legacy_maintenance(
+            &entry.path(),
+            provider_id,
+        )?;
         native_profile::ensure_revoked(
             &entry
                 .path()

@@ -5,7 +5,78 @@
 
 use super::*;
 
+impl StoredProviderAuthentication {
+    // Keep metadata for explicit logout. Never use an old Apply as evidence
+    // of current custody, even when its original status was Ready.
+    pub(super) fn retired(&self) -> bool {
+        self.action == ProviderAuthAction::Apply
+            && crate::provider_account::portable_credentials_allowed(
+                &self.account_id,
+                &self.provider_id,
+            )
+            .is_err()
+    }
+
+    pub(super) fn require_legacy_admission(&self) -> Result<()> {
+        ensure!(!self.retired(), "retired portable credential");
+        ensure!(
+            self.promotion_commitment.is_none(),
+            "Provider grant requires current journal admission"
+        );
+        Ok(())
+    }
+
+    pub(super) fn status(&self) -> ProviderAuthenticationStatus {
+        let retired = self.retired();
+        ProviderAuthenticationStatus {
+            provider_id: self.provider_id.clone(),
+            account_id: self.account_id.clone(),
+            recipient_key: self.recipient_key.clone(),
+            auth_generation: self.auth_generation,
+            authentication_state: if retired {
+                ServiceAuthenticationState::Error
+            } else {
+                self.authentication_state
+            },
+            distribution_state: if retired {
+                ServiceDistributionState::None
+            } else {
+                self.distribution_state
+            },
+            auth_contract_fingerprint: self.auth_contract_fingerprint.clone(),
+            authentication_scope: self.portable_schema.clone(),
+            portable_schema: self.portable_schema.clone(),
+            projection_schema: self.projection_schema.clone(),
+            account_label: if retired {
+                None
+            } else {
+                self.account_label.clone()
+            },
+            updated_at_ms: self.updated_at_ms,
+        }
+    }
+}
+
 impl ProviderAuthService {
+    /// Durable status for delivery and Plugin reconciliation, including wipes.
+    pub fn replica_status(&self, provider_id: &str) -> Option<ProviderAuthenticationStatus> {
+        self.providers
+            .read()
+            .get(provider_id)
+            .filter(|stored| !stored.retired())
+            .map(StoredProviderAuthentication::status)
+    }
+
+    /// Explicit revocation must include retired credentials even though they
+    /// are absent from delivery inventory. Exclude transient login attempts.
+    pub fn wipe_scope_statuses(&self) -> Vec<ProviderAuthenticationStatus> {
+        self.providers
+            .read()
+            .values()
+            .map(StoredProviderAuthentication::status)
+            .collect()
+    }
+
     pub(super) fn require_portable_packages(&self, packages: &[ProviderPackage]) -> Result<()> {
         for package in packages {
             crate::provider_account::portable_credentials_allowed(

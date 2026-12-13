@@ -203,12 +203,16 @@ async fn source(
             &profile.generation_digest,
         )
         .ok_or("release_unavailable")?;
-    if !crate::provider_account::native_release_compatible(&original.manifest, &package.manifest)
-        || profile.auth_contract_fingerprint
-            != package.manifest.compatibility.auth_contract_fingerprint
-    {
-        return Err("native_promotion_contract_mismatch");
-    }
+    crate::provider_account::lineage::native_method(
+        &original.manifest,
+        &package.manifest,
+        &profile.auth_contract_fingerprint,
+        &profile.method,
+    )
+    .map_err(|error| {
+        tracing::warn!(%error,"native credential lineage refused");
+        "native_promotion_contract_mismatch"
+    })?;
     let public_key = store
         .machine_encryption_public_key(&input.machine_id)
         .await

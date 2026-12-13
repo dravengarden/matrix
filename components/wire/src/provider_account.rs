@@ -4,6 +4,24 @@
 pub use crate::session_agent_key::{SessionAgentKey, is_legacy_agent};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableCredentialBundle {
+    pub portable_schema: String,
+    pub method_id: String,
+    /// Opaque values encoded with standard base64. Bundle keys are declared by
+    /// the Provider authentication contract and never appear in logs.
+    pub values: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountScope {
+    pub backend_id: String,
+    pub custody: cowboy_provider_sdk::backend::Custody,
+}
+
+#[cfg(any(feature = "full", feature = "machine-host", test))]
+pub mod lineage;
 #[cfg(any(feature = "full", feature = "machine-host", test))]
 pub mod portable_contract;
 
@@ -439,9 +457,8 @@ pub fn requires_service_admission(provider: &str) -> bool {
     named_only(provider)
 }
 
-/// A named account of a native-only Provider never holds portable
-/// credentials. The default account retains its existing boundary, except for
-/// a named-only Provider, which may only hold a named account vault.
+/// Legacy native credentials never become portable through a default account.
+/// A future API-key method requires separate authenticated custody evidence.
 #[cfg(any(feature = "full", feature = "machine-host", test))]
 pub fn portable_credentials_allowed(
     account: &ProviderAccountId,
@@ -449,7 +466,7 @@ pub fn portable_credentials_allowed(
 ) -> Result<(), &'static str> {
     if account.is_default() && no_default_account(provider) {
         Err("named_account_required")
-    } else if !account.is_default() && native_only(provider) {
+    } else if native_only(provider) || provider == "claude-code.anthropic" {
         Err("native_owned_credentials_required")
     } else {
         Ok(())
@@ -514,6 +531,109 @@ mod tests {
     use super::*;
 
     #[test]
+    fn versioned_identity_and_native_layout_matrix() {
+        use cowboy_provider_sdk::{
+            NativeIdentityRecipe, StandardProviderSource,
+            backend::{Backend, BackendMethod, CredentialKind, Custody},
+            build_package,
+        };
+        use sha2::{Digest as _, Sha256};
+        let source: StandardProviderSource =
+            serde_json::from_str(include_str!("../../../plugins/claude-code/provider.json"))
+                .unwrap();
+        let signed = build_package(source.compile().unwrap()).unwrap().manifest;
+        let method = signed
+            .authentication
+            .methods
+            .iter()
+            .find(|m| m.native_identity.is_some())
+            .unwrap();
+        let recipe = method.native_identity.as_ref().unwrap();
+        let NativeIdentityRecipe::FreshLoginJsonV1 { authority, .. } = recipe else {
+            panic!()
+        };
+        let identity = NativeIdentity {
+            authority: authority.clone(),
+            subject: "user".into(),
+            tenant: Some("tenant".into()),
+        };
+        let legacy = identity.fingerprint_at(1, &signed.id, recipe).unwrap();
+        assert_eq!(identity.fingerprint(&signed.id).unwrap(), legacy);
+        let schema = &signed.authentication.portable_schema;
+        let v2 = identity.fingerprint_at(2, schema, recipe).unwrap();
+        assert_ne!(legacy, v2);
+        for other in [
+            NativeIdentity {
+                subject: "other".into(),
+                ..identity.clone()
+            },
+            NativeIdentity {
+                tenant: None,
+                ..identity.clone()
+            },
+        ] {
+            assert_ne!(other.fingerprint_at(2, schema, recipe).unwrap(), v2);
+            assert_ne!(other.fingerprint_at(1, &signed.id, recipe).unwrap(), legacy);
+        }
+        assert!(
+            identity
+                .fingerprint_at(
+                    2,
+                    schema,
+                    &NativeIdentityRecipe::OwnerDeclaredV1 {
+                        authority: authority.clone()
+                    }
+                )
+                .is_err()
+        );
+        let mut target = signed.clone();
+        let mut unified = method.clone();
+        unified.id = "unified".into();
+        target.authentication.schema_version = 2;
+        target.authentication.methods = vec![unified.clone()];
+        target.compatibility.auth_contract_fingerprint = format!(
+            "sha256:{:x}",
+            Sha256::digest(serde_json::to_vec(&target.authentication).unwrap())
+        );
+        target.backends = Some(vec![Backend {
+            id: "claude-code.anthropic".into(),
+            vendor: "anthropic".into(),
+            available: true,
+            methods: vec![BackendMethod {
+                id: unified.id.clone(),
+                kind: CredentialKind::Subscription,
+                custody: Custody::MachineNative,
+                credential_schema: schema.clone(),
+                requires_host_placement_pin: true,
+                service_admission_required: false,
+                network_constraints: vec![],
+                identity_extractor: "subject".into(),
+            }],
+            projection: target.authentication.clone(),
+            runtime: target.runtime.clone(),
+            presets: vec![],
+            model_catalog: Default::default(),
+            usage_collector: "usage".into(),
+        }]);
+        let receipt = &signed.compatibility.auth_contract_fingerprint;
+        assert_eq!(
+            lineage::native_method(&signed, &target, receipt, &method.id)
+                .unwrap()
+                .id,
+            "unified"
+        );
+        assert!(lineage::native_method(&signed, &target, "bad", &method.id).is_err());
+        let mut sibling = target.clone();
+        sibling.backends.as_mut().unwrap()[0].id = "claude-code.deepseek".into();
+        assert!(lineage::native_method(&signed, &sibling, receipt, &method.id).is_err());
+        target.backends.as_mut().unwrap()[0]
+            .projection
+            .credential_files
+            .clear();
+        assert!(lineage::native_method(&signed, &target, receipt, &method.id).is_err());
+    }
+
+    #[test]
     fn a_login_follows_only_releases_with_identical_signed_authentication() {
         let source: cowboy_provider_sdk::StandardProviderSource =
             serde_json::from_str(include_str!("../../../plugins/claude-code/provider.json"))
@@ -557,7 +677,9 @@ mod tests {
             portable_credentials_allowed(&named, "claude-code"),
             Err("native_owned_credentials_required")
         );
-        assert!(portable_credentials_allowed(&ProviderAccountId::default(), "claude-code").is_ok());
+        assert!(
+            portable_credentials_allowed(&ProviderAccountId::default(), "claude-code").is_err()
+        );
         // Every other named account keeps its credential in the vault.
         for provider in ["claude-deepseek", "codex", "grok", "antigravity"] {
             assert!(portable_credentials_allowed(&named, provider).is_ok());

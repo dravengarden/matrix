@@ -93,20 +93,43 @@ Source: `components/provider-sdk/src/lib.rs`,
 
 ### req-6m3v9e: Agent decoder contract (CR-6)
 
-Current Rust and TypeScript Provider SDK is 3.9.0. Compatibility is same
+Current Rust and TypeScript Provider SDK is 3.11.0. Compatibility is same
 major and no newer than the validating host for new authoring; retained
-historical packages still undergo structural validation.
+historical packages still undergo structural validation. Component release
+3.245.0 shipped SDK 3.10.0 before the Backend grammar was available.
+The first reader for Backend and method metadata is therefore 3.11.0.
 
 | Layer | Schema / contract |
 | --- | --- |
-| Provider package / runtime binding | 2 / 2 |
+| Provider package / runtime binding | 2–3 / 2 |
 | UI / host presentation | 1–2 / 1–2 |
-| Logic / auth | 1 / 1 |
-| Controller / Machine Provider contract | 2 / 4 |
+| Logic / auth | 1 / 1–2 |
+| Controller / Machine Provider contract | legacy 2 / 4, Backend reader 3 / 4 |
 
 Fingerprints, closed schemas, assets, runtime bindings, exact dependency
 links, platform and authentication contracts are validated independently of
 SDK version. Agent compatibility complements the generic Plugin predicate.
+
+The Controller, Machine and Web readers accept versioned Backend manifests
+and per-method kind, credential_schema, custody (`portable` or
+`machine_native`), host-pin and Service-admission requirements, network
+constraints and identity extractor. Signed data never names Machines.
+Old packages remain readable through their original contracts. The floor
+does not emit new manifest fields or require new packages. Backend metadata
+requires SDK 3.11.0 or newer in the compatible major, package 3, auth 2
+and support for 3/4. Every signed Hello and projected MachineSummary
+retains `machine_contract=4`. Express reader support through the existing
+package interval 2..3 and keep 2..2 peers usable. Web checks each signed
+Provider entry's package schema against that interval. Only a legacy
+entry without a schema defaults to 2. Advance SDK and schema capabilities
+in the final registry release with their component and Plugin closure.
+
+- Verified-by: test:components/wire/src/machine_protocol.rs::signed_provider_inventory_keeps_contract_four
+- Verified-by: test:web/src/providerSdk.test.ts::Provider compatibility uses each catalog entry package schema
+- Verified-by: test:web/src/providerSdk.test.ts::legacy MachineSummary accepts contract four Providers
+
+- Verified-by: test:components/provider-sdk/src/lib.rs::backend_manifest_reader_matrix
+- Verified-by: test:web/src/providerSdk.test.ts::Backend reader preserves legacy projections
 
 Source: `components/provider-sdk/Cargo.toml`,
 `components/provider-sdk/src/lib.rs`, `components/provider-ui/src/index.ts`.

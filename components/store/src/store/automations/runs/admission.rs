@@ -380,6 +380,7 @@ macro_rules! automation_admission_impl {
 
             #[allow(clippy::too_many_arguments)]
             async fn admit_under_locked_automation_tx(
+                &self,
                 tx: &mut sqlx::Transaction<'_, $db>,
                 automation: &AutomationRecord,
                 revision: &AutomationRevisionRecord,
@@ -390,6 +391,7 @@ macro_rules! automation_admission_impl {
                 limits: AdmissionLimits,
                 now_ms: i64,
             ) -> Result<AdmitRunOutcome> {
+                self.verify_revision_tx(tx, &revision.id).await?;
                 let active_primary: Option<(String, String, String)> = sql::query_as(&format!(
                     "SELECT id, state, execution_machine_id FROM automation_runs \
                      WHERE automation_id = $1 \
@@ -555,6 +557,7 @@ macro_rules! automation_admission_impl {
                     .fetch_one(&mut *tx)
                     .await?
                     .decode()?;
+                self.verify_revision_tx(&mut tx, &revision.id).await?;
 
                 // If account changed relative to pre-read, ensure account lock is held too.
                 let actual_acct = revision.provider_account_id.as_deref().unwrap_or("");
@@ -576,7 +579,7 @@ macro_rules! automation_admission_impl {
                     return Ok(AdmitRunOutcome::SlotAlreadyClaimed);
                 }
 
-                let outcome = Self::admit_under_locked_automation_tx(
+                let outcome = self.admit_under_locked_automation_tx(
                     &mut tx,
                     &automation,
                     &revision,
@@ -685,6 +688,7 @@ macro_rules! automation_admission_impl {
                     .fetch_one(&mut *tx)
                     .await?
                     .decode()?;
+                self.verify_revision_tx(&mut tx, &revision.id).await?;
                 if let Some(caller) = &input.caller_placement
                     && (caller.execution_machine_id != revision.execution_machine_id
                         || caller.runtime_machine_id != revision.runtime_machine_id)
@@ -699,7 +703,7 @@ macro_rules! automation_admission_impl {
                     sql::rollback(tx).await?;
                     return Ok(AdmitRunOutcome::StaleSnapshot);
                 }
-                let outcome = Self::admit_under_locked_automation_tx(
+                let outcome = self.admit_under_locked_automation_tx(
                     &mut tx,
                     &automation,
                     &revision,
@@ -785,6 +789,7 @@ macro_rules! automation_admission_impl {
                     return Ok(None);
                 };
                 let run = run_row.decode()?;
+                self.verify_run_tx(&mut tx, run_id).await?;
                 if !matches!(
                     run.state,
                     RunState::DeferredQuota | RunState::DeferredCapacity
@@ -919,6 +924,7 @@ macro_rules! automation_admission_impl {
                     return Ok(None);
                 };
                 let run = run_row.decode()?;
+                self.verify_run_tx(&mut tx, run_id).await?;
                 if run.state != RunState::Admitted {
                     sql::commit(tx).await?;
                     return Ok(None);

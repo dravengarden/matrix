@@ -95,6 +95,10 @@ impl MachinePluginStore {
             native_retained: Vec::new(),
             freed_bytes: 0,
         };
+        crate::machine_plugins::backend_roots::ensure_legacy_maintenance(
+            &self.auth_root,
+            provider,
+        )?;
         let provider_root = self.auth_provider_root(provider);
         for directory in [
             self.auth_base.clone(),

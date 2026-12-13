@@ -15,6 +15,7 @@ impl ProviderAuthService {
         identity: &NativeIdentity,
     ) -> Result<ProviderAuthRefreshResult> {
         let provider = &package.manifest.id;
+        self.require_portable_packages(std::slice::from_ref(package))?;
         let commitment = self
             .providers
             .read()
