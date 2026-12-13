@@ -864,9 +864,11 @@ test("every authenticated Provider package keeps a public sign-in method", async
     } catch {
       continue;
     }
-    const authentication = (JSON.parse(raw) as {
-      authentication?: { required?: boolean; methods?: Array<{ native_identity?: unknown }> };
-    }).authentication;
+    const authentication = (
+      JSON.parse(raw) as {
+        authentication?: { required?: boolean; methods?: Array<{ native_identity?: unknown }> };
+      }
+    ).authentication;
     if (!authentication?.required) continue;
     // The Catalog strips native-identity methods; without a portable twin the
     // published UI contract has no method and the Web UI must drop the release.
@@ -1634,4 +1636,94 @@ test("a retained older-SDK generation still renders but never installs", () => {
     Error,
     "Invalid Provider manifest envelope",
   );
+});
+
+function backendFixture(): ProviderUiManifest {
+  const m = uiManifest();
+  m.sdk_version = "3.11.0";
+  m.authentication.schema_version = 2;
+  m.compatibility.min_controller_contract = 3;
+  m.compatibility.max_controller_contract = 3;
+  const method = {
+    id: "login",
+    kind: "subscription" as const,
+    custody: "machine_native" as const,
+    credential_schema: "native",
+    requires_host_placement_pin: true,
+    service_admission_required: false,
+    identity_extractor: "subject",
+    network_constraints: [],
+  };
+  m.backends = [
+    {
+      id: "example.primary",
+      available: true,
+      vendor: "vendor",
+      methods: [method, { ...method, id: "key", kind: "api_key", custody: "portable" }],
+    },
+    { id: "example.disabled", available: false, vendor: "other", methods: [method] },
+  ];
+  return m;
+}
+
+test("Backend reader preserves legacy projections", () => {
+  const legacy = uiManifest();
+  const original = JSON.stringify(legacy);
+  validateProviderUiManifest(legacy);
+  assertEquals(JSON.stringify(legacy), original);
+  for (const backends of [null, [], backendFixture().backends])
+    assertThrows(() => validateProviderUiManifest({ ...legacy, backends }));
+  const candidate = backendFixture();
+  validateProviderUiManifest(candidate);
+  const b = candidate.backends![0]!;
+  for (const bad of [
+    { ...b, id: "example../other" },
+    { ...b, machine: "ovh" },
+    { ...b, methods: [] },
+    { ...b, methods: [{ ...b.methods[0], custody: null }] },
+    { ...b, methods: [b.methods[0], b.methods[0]] },
+  ]) {
+    assertThrows(() => validateProviderUiManifest({ ...candidate, backends: [bad] }));
+  }
+  for (const sdk_version of ["3.10.0", "4.0.0", "3.12.0"])
+    assertThrows(() => validateProviderUiManifest({ ...candidate, sdk_version }));
+  assertThrows(() => validateProviderUiManifest({ ...candidate, backends: [b, b] }));
+});
+
+test("Provider compatibility uses each catalog entry package schema", () => {
+  const old = readyCatalogEntry(uiManifest(), "1");
+  const future = { ...readyCatalogEntry(backendFixture(), "2"), provider_package_schema: 3 };
+  const catalog = { providers: [old, future], authentications: [], authentication_executors: [] };
+  validateProviderCatalog(catalog);
+  for (const provider_package_schema of [null, undefined, 2, 4, "3"])
+    assertThrows(() =>
+      validateProviderCatalog({ ...catalog, providers: [{ ...future, provider_package_schema }] }),
+    );
+  for (const max_package_schema of [2, 3]) {
+    const target = {
+      platform: "linux" as const,
+      architecture: "x86_64" as const,
+      provider_contracts: {
+        provider_sdk_version: "3.11.0",
+        min_package_schema: 2,
+        max_package_schema,
+        min_runtime_binding_schema: 2,
+        max_runtime_binding_schema: 2,
+        min_ui_schema: 1,
+        max_ui_schema: 2,
+        min_host_schema: 1,
+        max_host_schema: 2,
+        machine_contract: 4,
+      },
+    };
+    const [a, b] = validateProviderCatalog(catalog).providers;
+    assertEquals(
+      providerCompatibilityProblem({ ...a!, release_state: "unbound" }, target),
+      undefined,
+    );
+    assertEquals(
+      providerCompatibilityProblem({ ...b!, release_state: "unbound" }, target)?.code,
+      max_package_schema === 2 ? "package_schema_unsupported" : undefined,
+    );
+  }
 });

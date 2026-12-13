@@ -1,3 +1,4 @@
+import { type ProviderBackend, packageSchema, validateBackends } from "./backend.ts";
 import {
   type MachinePluginKind,
   type PluginKind,
@@ -305,6 +306,7 @@ export interface EffectSchema {
 }
 
 export interface ProviderManifest {
+  backends?: ProviderBackend[];
   id: string;
   version: string;
   publisher: string;
@@ -485,6 +487,7 @@ export type ProviderUiManifest = Pick<
   | "version"
   | "publisher"
   | "sdk_version"
+  | "backends"
   | "display"
   | "ui"
   | "logic"
@@ -501,6 +504,7 @@ export type ProviderUiManifest = Pick<
 };
 
 export interface ProviderCatalogEntry {
+  provider_package_schema?: number;
   provider_id: string;
   provider_version: string;
   package_digest: string;
@@ -852,6 +856,7 @@ export function validateProviderCatalog(input: unknown): ProviderCatalogResponse
     // Their runtime compatibility is evaluated separately; presentation is
     // safe as long as the data-only UI and host schemas remain supported.
     validateProviderUiManifestContract(manifest, false);
+    packageSchema({ ...raw, manifest });
     if (raw.compatibility_requirements !== undefined) {
       const requirements = validatePluginCompatibilityRequirements(raw.compatibility_requirements);
       if (requirements.plugin_kind !== "agent_provider") {
@@ -1336,7 +1341,7 @@ export function validateProviderManifest(input: unknown): asserts input is Provi
     sidecarAuthEnvironment,
     input.sdk_version,
   );
-  validateProviderCompatibility(compatibility);
+  validateProviderCompatibility(compatibility, "backends" in input ? 3 : 2);
 }
 
 function validateProviderBehavior(input: Record<string, unknown>): void {
@@ -1413,7 +1418,7 @@ function validateAuthentication(
 ): void {
   const environmentProjection = authentication.environment_projection;
   if (
-    authentication.schema_version !== 1 ||
+    (authentication.schema_version !== 1 && authentication.schema_version !== 2) ||
     typeof authentication.required !== "boolean" ||
     !["service", "compare_and_swap"].includes(String(authentication.refresh)) ||
     !Array.isArray(authentication.methods) ||
@@ -1621,7 +1626,12 @@ function validateProviderUiManifestContract(
   ) {
     throw new Error("Invalid Provider manifest envelope");
   }
-  if (enforceSdkCompatibility && !isCompatibleProviderSdkVersion(input.sdk_version)) {
+  validateBackends(input, enforceSdkCompatibility, compareProviderVersions);
+  if (
+    enforceSdkCompatibility &&
+    !("backends" in input) &&
+    !isCompatibleProviderSdkVersion(input.sdk_version)
+  ) {
     throw new Error(
       `Provider SDK ${input.sdk_version} is incompatible with Matrix Provider SDK ${PROVIDER_SDK_VERSION}`,
     );
@@ -1634,7 +1644,7 @@ function validateProviderUiManifestContract(
   }
   if (
     !isRecord(input.authentication) ||
-    input.authentication.schema_version !== 1 ||
+    input.authentication.schema_version !== ("backends" in input ? 2 : 1) ||
     typeof input.authentication.required !== "boolean" ||
     !Array.isArray(input.authentication.methods) ||
     !hasOnlyKeys(input.authentication, [
@@ -1701,7 +1711,7 @@ function validateProviderUiManifestContract(
     !isCompatibleContract(
       input.compatibility.min_controller_contract,
       input.compatibility.max_controller_contract,
-      2,
+      "backends" in input ? 3 : 2,
     ) ||
     !isCompatibleContract(
       input.compatibility.min_machine_contract,
@@ -2935,13 +2945,16 @@ export function providerCompatibilityProblem(
   const version = entry.provider_version;
   const update = (requirement: string): string =>
     `${display} ${version} requires ${requirement}. Update Matrix Machine before installing or upgrading this Provider.`;
-  if (
-    PROVIDER_PACKAGE_SCHEMA_VERSION < inventory.min_package_schema ||
-    PROVIDER_PACKAGE_SCHEMA_VERSION > inventory.max_package_schema
-  ) {
+  let schema: number;
+  try {
+    schema = packageSchema(entry);
+  } catch {
+    return { code: "package_schema_unsupported", detail: "Invalid Provider package schema" };
+  }
+  if (schema < inventory.min_package_schema || schema > inventory.max_package_schema) {
     return {
       code: "package_schema_unsupported",
-      detail: update(`Provider package schema ${PROVIDER_PACKAGE_SCHEMA_VERSION}`),
+      detail: update(`Provider package schema ${schema}`),
     };
   }
   if (

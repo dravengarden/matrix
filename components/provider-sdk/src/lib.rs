@@ -15,6 +15,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+pub mod backend;
 pub const PACKAGE_SCHEMA_VERSION: u16 = 2;
 pub const PROVIDER_SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UI_SCHEMA_MIN_VERSION: u16 = 1;
@@ -49,6 +50,8 @@ pub struct ProviderPackage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderManifest {
+    #[serde(default, deserialize_with = "backend::present", skip_serializing)]
+    pub backends: Option<Vec<backend::Backend>>,
     pub id: String,
     pub version: String,
     pub publisher: String,
@@ -1485,6 +1488,7 @@ impl ProviderPackage {
     /// Returns an error when the bytes are not a closed Provider package or
     /// when any linked contract, digest, or compatibility constraint fails.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        backend::check_envelope(bytes, true)?;
         let package: Self = serde_json::from_slice(bytes).context("decoding Provider package")?;
         package.validate()?;
         Ok(package)
@@ -1499,6 +1503,7 @@ impl ProviderPackage {
     /// Returns an error when the bytes are not a closed Provider package or
     /// when any structural contract, digest, or compatibility check fails.
     pub fn from_historical_bytes(bytes: &[u8]) -> Result<Self> {
+        backend::check_envelope(bytes, false)?;
         let package: Self = serde_json::from_slice(bytes).context("decoding Provider package")?;
         package.validate_historical()?;
         Ok(package)
@@ -1519,7 +1524,12 @@ impl ProviderPackage {
 
     fn validate_with_sdk_policy(&self, require_current_sdk: bool) -> Result<()> {
         ensure!(
-            self.package_schema == PACKAGE_SCHEMA_VERSION,
+            self.package_schema
+                == if self.manifest.backends.is_some() {
+                    backend::PACKAGE
+                } else {
+                    PACKAGE_SCHEMA_VERSION
+                },
             "unsupported Provider package schema {}",
             self.package_schema
         );
@@ -1540,6 +1550,10 @@ impl ProviderPackage {
     /// Returns an error when the package is invalid or cannot be serialized.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>> {
         self.validate()?;
+        ensure!(
+            self.manifest.backends.is_none(),
+            "Backend packages are read only"
+        );
         serde_json::to_vec(self).context("encoding canonical Provider package")
     }
 
@@ -1687,7 +1701,8 @@ impl ProviderManifest {
         validate_id(&self.id, "Provider id")?;
         validate_semantic_version(&self.version, "Provider version")?;
         validate_id(&self.publisher, "Provider publisher")?;
-        if require_current_sdk {
+        self.validate_backends(require_current_sdk)?;
+        if require_current_sdk && self.backends.is_none() {
             validate_provider_sdk_version(&self.sdk_version)?;
         } else {
             validate_semantic_version(&self.sdk_version, "Provider SDK version")?;
@@ -1721,10 +1736,15 @@ impl ProviderManifest {
         self.runtime.validate()?;
         self.authentication.validate()?;
         validate_auth_runtime_link(&self.authentication, &self.runtime)?;
+        let controller = if self.backends.is_some() {
+            backend::CONTROLLER
+        } else {
+            CONTROLLER_CONTRACT_VERSION
+        };
         ensure!(
-            self.compatibility.min_controller_contract <= CONTROLLER_CONTRACT_VERSION
-                && self.compatibility.max_controller_contract >= CONTROLLER_CONTRACT_VERSION,
-            "Provider does not support Controller contract {CONTROLLER_CONTRACT_VERSION}"
+            self.compatibility.min_controller_contract <= controller
+                && self.compatibility.max_controller_contract >= controller,
+            "Provider does not support Controller contract {controller}"
         );
         ensure!(
             self.compatibility.min_machine_contract <= MACHINE_CONTRACT_VERSION
@@ -2634,7 +2654,7 @@ impl AuthenticationContract {
     #[allow(clippy::too_many_lines)]
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.schema_version == AUTH_SCHEMA_VERSION,
+            matches!(self.schema_version, AUTH_SCHEMA_VERSION | backend::AUTH),
             "unsupported authentication schema"
         );
         validate_id(&self.portable_schema, "portable credential schema")?;
@@ -3070,6 +3090,10 @@ fn validate_runtime_artifacts(
 /// Returns an error when computed fields cannot be serialized or the complete
 /// manifest fails validation.
 pub fn build_package(mut manifest: ProviderManifest) -> Result<ProviderPackage> {
+    ensure!(
+        manifest.backends.is_none() && manifest.authentication.schema_version == 1,
+        "Backend authoring is disabled"
+    );
     for asset in &mut manifest.ui.assets {
         if asset.digest.is_empty() {
             asset.digest = fingerprint_typed_json(&asset.content)?;
@@ -3476,6 +3500,7 @@ impl StandardProviderSource {
             asset(loading_asset, AssetRole::Loading),
         ];
         Ok(ProviderManifest {
+            backends: None,
             id: self.id,
             version: self.version,
             publisher: self.publisher,
@@ -3530,7 +3555,7 @@ impl StandardProviderSource {
 /// # Errors
 /// Returns an error when the contract graph cannot be serialized.
 pub fn contract_fingerprint(manifest: &ProviderManifest) -> Result<String> {
-    fingerprint_json(&serde_json::json!({
+    let mut input = serde_json::json!({
         "sdk_version": manifest.sdk_version,
         "ui": manifest.ui,
         "logic": manifest.logic,
@@ -3538,7 +3563,11 @@ pub fn contract_fingerprint(manifest: &ProviderManifest) -> Result<String> {
         "host": manifest.host,
         "runtime": manifest.runtime,
         "authentication": manifest.authentication,
-    }))
+    });
+    if let Some(backends) = &manifest.backends {
+        input["backends"] = serde_json::to_value(backends)?;
+    }
+    fingerprint_json(&input)
 }
 
 /// Canonically serialize a JSON value and return its SHA-256 content identity.
@@ -3564,22 +3593,11 @@ fn fingerprint_typed_json(value: &impl Serialize) -> Result<String> {
     ))
 }
 
-fn validate_display(display: &ProviderDisplay) -> Result<()> {
-    for (name, value) in [
-        ("display name", &display.name),
-        ("vendor", &display.vendor),
-        ("summary", &display.summary),
-    ] {
-        ensure!(
-            !value.trim().is_empty() && value.len() <= 512,
-            "invalid {name}"
-        );
-    }
-    validate_color(&display.accent, "accent color")?;
-    validate_color(&display.secondary_accent, "secondary accent color")?;
-    validate_id(&display.logo_asset, "logo asset")?;
-    validate_id(&display.icon_asset, "icon asset")
-}
+mod display_validation;
+use display_validation::{
+    validate_color, validate_display, validate_vector_gradient, validate_vector_path,
+    validate_view_box,
+};
 
 fn validate_node(
     node: &UiNode,
@@ -3794,107 +3812,6 @@ fn validate_expression(
             validate_expression(value, state, depth.saturating_add(1))?;
         }
     }
-    Ok(())
-}
-
-fn validate_view_box(value: &str) -> Result<()> {
-    let values: Vec<_> = value
-        .split_ascii_whitespace()
-        .map(str::parse::<f64>)
-        .collect::<std::result::Result<_, _>>()
-        .context("vector asset viewBox is invalid")?;
-    ensure!(
-        values.len() == 4
-            && values.iter().all(|value| value.is_finite())
-            && values[2] > 0.0
-            && values[3] > 0.0,
-        "vector asset viewBox is invalid"
-    );
-    Ok(())
-}
-
-fn validate_vector_gradient(gradient: &VectorGradient) -> Result<()> {
-    for coordinate in [
-        gradient.x1_percent,
-        gradient.y1_percent,
-        gradient.x2_percent,
-        gradient.y2_percent,
-    ] {
-        ensure!(
-            (-100..=200).contains(&coordinate),
-            "vector gradient coordinate is out of bounds"
-        );
-    }
-    ensure!(
-        (2..=8).contains(&gradient.stops.len()),
-        "vector gradient stop count is invalid"
-    );
-    let mut previous = None;
-    for stop in &gradient.stops {
-        ensure!(
-            stop.offset_percent <= 100,
-            "vector gradient stop is out of bounds"
-        );
-        if let Some(previous) = previous {
-            ensure!(
-                stop.offset_percent >= previous,
-                "vector gradient stops are not ordered"
-            );
-        }
-        validate_color(&stop.color, "vector gradient stop color")?;
-        previous = Some(stop.offset_percent);
-    }
-    Ok(())
-}
-
-fn validate_vector_path(value: &str) -> Result<()> {
-    ensure!(
-        !value.trim().is_empty()
-            && value.len() <= 65_536
-            && value.bytes().all(|byte| {
-                byte.is_ascii_digit()
-                    || byte.is_ascii_whitespace()
-                    || matches!(
-                        byte,
-                        b'M' | b'm'
-                            | b'Z'
-                            | b'z'
-                            | b'L'
-                            | b'l'
-                            | b'H'
-                            | b'h'
-                            | b'V'
-                            | b'v'
-                            | b'C'
-                            | b'c'
-                            | b'S'
-                            | b's'
-                            | b'Q'
-                            | b'q'
-                            | b'T'
-                            | b't'
-                            | b'A'
-                            | b'a'
-                            | b'E'
-                            | b'e'
-                            | b'+'
-                            | b'-'
-                            | b'.'
-                            | b','
-                    )
-            }),
-        "vector asset path is invalid"
-    );
-    Ok(())
-}
-
-fn validate_color(value: &str, label: &str) -> Result<()> {
-    ensure!(
-        value.len() == 7
-            && value.starts_with('#')
-            && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "invalid {label}"
-    );
     Ok(())
 }
 
@@ -4886,6 +4803,11 @@ mod tests {
         unknown_variant["host"]["transcript"]["thought"]["variant"] =
             serde_json::Value::String("provider_canvas".to_owned());
         assert!(serde_json::from_value::<StandardProviderSource>(unknown_variant).is_err());
+    }
+
+    #[test]
+    fn backend_manifest_reader_matrix() {
+        backend::exercise_reader(first_party_package("../../../plugins/grok/provider.json"));
     }
 
     fn first_party_package(path: &str) -> ProviderPackage {
