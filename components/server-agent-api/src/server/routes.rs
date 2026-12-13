@@ -3,7 +3,10 @@
 use super::*;
 
 pub fn product_routes(state: &AppState) -> Router<Arc<AppState>> {
-    widget_routes().merge(ci_routes::routes().with_state(state.store.clone()))
+    let workers = ci_worker_routes::routes().with_state(state.store.clone());
+    widget_routes()
+        .merge(ci_routes::routes().with_state(state.store.clone()))
+        .merge(workers)
 }
 
 /// Interactive widget decision and full-DOM app message routes, and the
