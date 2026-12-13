@@ -360,8 +360,8 @@ export function useSessionSubscription(
   };
 }
 
-export function useSwitchSubscription(provider: string, saved: string) {
+export function useSwitchSubscription(provider: string, saved: string, enabled = true) {
   // Snapshot recency so unrelated session updates cannot change an open draft.
   const [sessions] = useState(currentSessions);
-  return useSessionSubscription(true, provider, { sessions, saved });
+  return useSessionSubscription(enabled, provider, { sessions, saved });
 }

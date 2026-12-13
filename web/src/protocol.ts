@@ -1,3 +1,4 @@
+import type { AgentBinding } from "./api/agents";
 // Wire protocol — mirrors src/core.rs (Outbound/Envelope/Event) and the
 // inbound commands parsed in components/server/src/server.rs. The ACP pass-through `update`
 // payloads are typed loosely; their discriminant is `sessionUpdate`.
@@ -207,7 +208,7 @@ export interface ChildPendingInput {
   input: PeerWatchInput;
 }
 
-export interface SessionMeta {
+export interface SessionMeta extends AgentBinding {
   created_at_ms?: number;
   parent_session_id?: string;
   /** Presentation-only override when the original parent was Replaced. */

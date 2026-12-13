@@ -1,3 +1,4 @@
+import { agentProvider, useAgentChoice } from "./agents/useAgents";
 import { Action, ChromeAction, Text, uiSize } from "./ui";
 import { ArrowBack } from "@mui/icons-material";
 import { ContextNotice } from "./desktop/runConfig/NewSessionFormFields";
@@ -347,38 +348,32 @@ function NewSessionForm({
   const [error, setError] = useState("");
   const { liveOptions, machines, queued } = useSessionContextSettingsStore(session.id);
   const execution = sessionExecution(session);
+  const choice = useAgentChoice(true, snapshot.staged_agent?.id ?? snapshot.next_agent?.agent_id, session.id, false, session);
   const defaults = {
     project: snapshot.next_agent?.cwd || session.workspace_id || null,
     machine: snapshot.next_agent?.machine_id || execution.machineId || null,
     runtime_machine: snapshot.next_agent?.runtime_machine_id || session.machine_id || null,
-    provider: snapshot.next_agent?.provider || session.provider,
+    provider: choice.agent ? agentProvider(choice.agent) : snapshot.next_agent?.provider || session.provider,
   };
-  const placement = useProjectPlacement(true, machines, defaults);
+  const placement = useProjectPlacement(true, machines, defaults, undefined, Boolean(choice.agent));
   const provider = placement.installation?.provider || defaults.provider;
   const sourceAccount = session.provider_account_id || "default";
   const sameInstallation = provider === defaults.provider &&
     (!placement.runtimeMachineId || placement.runtimeMachineId === defaults.runtime_machine);
   const subscription = useSwitchSubscription(
     provider,
-    sameInstallation ? snapshot.next_agent?.provider_account_id || sourceAccount : "",
+    choice.legacy && sameInstallation ? snapshot.next_agent?.provider_account_id || sourceAccount : "",
+    choice.legacy,
   );
+  const account = choice.agent?.account_id ?? subscription.value;
   const desktop = useSurfaceProfile().kind === "desktop";
   const unresolved =
     observed.delivery?.state === "preparing" || observed.delivery?.state === "unknown";
-  const presets = installationPresetsForAccount(
-    provider,
-    placement.installation,
-    subscription.data,
-    subscription.value,
-  );
-  const [preset, setPreset] = useTargetPreset(
-    snapshot.next_agent,
-    provider,
-    session.provider,
-    presets,
-  );
+  const presets = installationPresetsForAccount(provider, placement.installation, subscription.data, account);
+  const [legacyPreset, setPreset] = useTargetPreset(snapshot.next_agent, provider, session.provider, presets);
+  const preset = choice.legacy ? legacyPreset : "";
   const validPreset = !preset || presets.some((entry) => `${provider}/${entry.id}` === preset);
-  const sameAccount = provider === session.provider && subscription.value === sourceAccount;
+  const sameAccount = provider === session.provider && account === sourceAccount;
   const targetGen = placement.installation?.installed.generation_digest ?? "";
   const [rawOverrides, setOverrides] = useScopedForkOverrides(
     JSON.stringify([
@@ -406,12 +401,13 @@ function NewSessionForm({
       (!targetGen || targetGen === (session.provider_generation_digest ?? ""))
       ? liveOptions
       : undefined,
-    Boolean(subscription.value && placement.installation),
+    Boolean(choice.legacy && subscription.value && placement.installation),
   );
   const overrideState = resolveForkOverrides(rawOverrides, target.loadedOptions);
   const nextAgent = {
     provider,
-    provider_account_id: subscription.value,
+    provider_account_id: account,
+    ...choice.selection,
     machine_id: placement.machineId,
     runtime_machine_id: placement.runtimeMachineId || null,
     cwd: placement.project?.projectId || "",
@@ -441,10 +437,11 @@ function NewSessionForm({
       supportsWorkspaceMode,
       sourceAccount,
       provider,
-      account: subscription.value,
+      agentId: choice.selection?.agent_id,
+      account,
       preset,
       inheritSettings,
-      overrides: overrideState.submitted,
+      overrides: choice.legacy ? overrideState.submitted : {},
       copyUncommitted,
       queued,
       initialForkPoint,
@@ -455,7 +452,7 @@ function NewSessionForm({
   const continueSources =
     snapshot.next_agent || sources.includes(session.id) ? sources : [session.id, ...sources];
   const full = continueSources.length > observed.max_sources;
-  const ready = placement.ready && subscription.allowed && validPreset && overrideState.ready;
+  const ready = placement.ready && (choice.legacy ? subscription.allowed && validPreset && overrideState.ready : Boolean(choice.selection));
   const locked = busy || changedElsewhere || unresolved;
   useEffect(() => {
     if (changedElsewhere && !touched && !busy) onRestart();
@@ -496,7 +493,7 @@ function NewSessionForm({
       busy={busy}
       onReplace={continueWork}
       onFork={forkWork}
-      replaceDetail={`Replace: new ${placement.installation?.label ?? provider} session takes over on next prompt · original → Trash`}
+      replaceDetail={`Replace: new ${choice.agent?.name ?? placement.installation?.label ?? provider} session takes over on next prompt · original → Trash`}
       forkDetail={
         samePlacement
           ? `Fork: ${forkMode === "fork" ? "conversation copy" : "handoff digest"} · original kept`
@@ -539,6 +536,7 @@ function NewSessionForm({
       }}
       onTouched={() => setTouched(true)}
       fields={{
+        choice,
         compact,
         desktop,
         placement,

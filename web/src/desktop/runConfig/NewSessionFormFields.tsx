@@ -1,3 +1,5 @@
+import { AgentFields } from "../../agents/AgentPicker";
+import type { useAgentChoice } from "../../agents/useAgents";
 import { useRef } from "react";
 
 import { Alert, Box, Button } from "@mui/material";
@@ -57,6 +59,7 @@ const targetGridSx = {
 };
 
 export interface NewSessionFormFieldsProps {
+  choice: ReturnType<typeof useAgentChoice>;
   compact: boolean;
   desktop: boolean;
   placement: ReturnType<typeof useProjectPlacement>;
@@ -171,6 +174,7 @@ export function NewSessionFormFields(props: NewSessionFormFieldsProps) {
         </ContextNotice>
       )}
       <ForkConfiguration
+        agentMode={!props.choice.legacy}
         disclosure={
           <Button
             size="small"
@@ -206,6 +210,7 @@ export function NewSessionFormFields(props: NewSessionFormFieldsProps) {
 }
 
 function TargetFields({
+  choice,
   compact,
   desktop,
   placement,
@@ -258,6 +263,7 @@ function TargetFields({
   );
   return (
     <>
+      <AgentFields choice={choice} disabled={locked} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
       <Box
         data-new-session-target
         sx={desktop && !compact ? targetGridSx : { display: "contents" }}
@@ -296,6 +302,7 @@ function TargetFields({
           (delta) => stepChoice(subscriptionChoices(subscription.data, provider, subscription.loginReason).filter((item) => !item.reason).map((item) => item.id), subscription.value, delta, subscription.select),
         )}
       </Box>
+      </AgentFields>
       {compact && field("Project", "W", project, placement.project?.help, placement.project?.label, (delta) => stepChoice(placement.projects.filter((item) => !item.hidden || item.value === placement.project?.value).map((item) => item.value), placement.project?.value, delta, placement.selectProject))}
       {allowFork &&
         samePlacement &&

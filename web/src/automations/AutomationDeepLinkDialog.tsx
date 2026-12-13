@@ -1,3 +1,5 @@
+import { useAgents } from "../agents/useAgents";
+import type { AgentBinding } from "../api/agents";
 import { Alert, Box, Button, Chip, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
 import { useProductAuth } from "../auth/ProductAuthGate";
@@ -11,6 +13,13 @@ import {
   clearAutomationDeepLinkSearch,
   parseAutomationDeepLink,
 } from "./automationApi";
+
+function AutomationAgent({ binding }: { binding: AgentBinding }) {
+  const { agents } = useAgents(Boolean(binding.agent_id));
+  if (!agents || !binding.agent_id) return null;
+  const agent = agents.find((item) => item.id === binding.agent_id);
+  return <Chip size="small" label={`${agent?.name ?? binding.agent_id} · revision ${binding.agent_revision ?? "unknown"}${binding.agent_changed ? " · Agent changed" : ""}`} />;
+}
 
 function formatActionLabel(action: string): string {
   switch (action) {
@@ -66,6 +75,7 @@ function IntentApprovalBody({
         </Alert>
       )}
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+        <AutomationAgent binding={intentData.revision?.agent_id ? intentData.revision : intentData.automation} />
         <Chip size="small" label={intentData.automation.slug} />
         <Chip size="small" label={`State: ${intentData.automation.state}`} />
         {intentData.revision && (
@@ -155,6 +165,7 @@ function RunHandoffBody({
         </Alert>
       )}
       <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+        <AutomationAgent binding={runData.revision?.agent_id ? runData.revision : runData.automation} />
         <Chip size="small" label={runData.automation.slug} />
         <Chip size="small" label={`Run: ${runData.run.state}`} />
         {runData.run.seen_at_ms ? (

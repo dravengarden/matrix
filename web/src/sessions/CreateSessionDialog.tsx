@@ -1,3 +1,5 @@
+import { AgentFields } from "../agents/AgentPicker";
+import { agentProvider, useAgentChoice } from "../agents/useAgents";
 import { DetentSheet } from "@cowboy/app-shell";
 import {
   Alert,
@@ -101,14 +103,15 @@ export function CreateDialog({
         () => folderSessionHints(allSessions, sessionDirectories, directory || null),
         [allSessions, sessionDirectories, directory],
     );
-    const placement = useProjectPlacement(open && !folderOnly, machines, directoryDefaults.values, sessionHints);
+    const choice = useAgentChoice(open, directoryDefaults.values.default_agent_id, directory, true);
+    const placement = useProjectPlacement(open && !folderOnly, machines, choice.agent ? { ...directoryDefaults.values, provider: agentProvider(choice.agent) } : directoryDefaults.values, sessionHints, Boolean(choice.agent));
     const [presetOverride, setPresetOverride] = useState<string | undefined>();
     const fullInstallation = placement.installations.find((installation) => installation.full);
     const machineId = placement.machineId;
     const cwd = placement.project?.projectId ?? "";
     const provider = placement.installation?.provider ?? "";
     const subscription = useSessionSubscription(
-        open && variant === "session",
+        open && variant === "session" && choice.legacy,
         provider,
         sessionHints?.provider === provider ? sessionHints.account : undefined,
     );
@@ -126,7 +129,7 @@ export function CreateDialog({
     const [folderDefaultField, setFolderDefaultField] = useState<FolderDefaultKey | null>(null);
     const editingFolderDefault = variant === "folder" && folderDefaultField !== null;
     const folderEffective = { ...directoryDefaults.values, ...folderDefaults };
-    const folderPresetMismatch = Boolean(folderEffective.preset && !folderEffective.preset.startsWith(`${folderEffective.provider ?? "claude-code"}/`));
+    const folderPresetMismatch = choice.legacy && Boolean(folderEffective.preset && !folderEffective.preset.startsWith(`${folderEffective.provider ?? "claude-code"}/`));
     const { catalog: folderCatalog, error: folderCatalogError } = useProviderCatalog(open && variant === "folder");
     // Cancel, Esc, backdrop and swipe-down ask before throwing away input.
     // Captured at open, so the generated default titles do not count as edits.
@@ -219,7 +222,7 @@ export function CreateDialog({
             title !== openedDefaults.current.title ||
             directory !== (initialFolder ?? "") || effectivePresetOverride !== undefined ||
             workItemId !== "" || contextSources.length > 0 ||
-            placement.chosen || subscription.chosen;
+            choice.changed || placement.chosen || subscription.chosen;
     }
     const navbarAtBottom = useNavbarAtBottom();
     // Field geometry for the touch Create cover, whose sheet a phone has
@@ -266,12 +269,12 @@ export function CreateDialog({
             onClose();
             return;
         }
-        if (creating || !placement.ready || !providerAvailable(provider) || !presetAvailable || !machineId || !cwd) return;
+        if (creating || !placement.ready || !providerAvailable(provider) || !(choice.legacy ? presetAvailable : choice.selection) || !machineId || !cwd) return;
         if (directory && !sessionDirectories.folders.some((folder) => folder.id === directory)) {
             setCreateError("The Sessions directory was removed. Choose another directory or Global.");
             return;
         }
-        if (!subscription.allowed) {
+        if (choice.legacy && !subscription.allowed) {
             setCreateError("Choose an available subscription before creating this session.");
             return;
         }
@@ -288,14 +291,12 @@ export function CreateDialog({
                     separate: placement.separate,
                     idempotencyKey: createKeyRef.current,
                     payload: {
-                        provider,
-                        provider_account_id: subscription.value || undefined,
+                        ...(choice.selection ?? { provider, provider_account_id: subscription.value || undefined, preset: selectedPreset }),
                         context_sources: contextSources,
                         machine_id: machineId,
                         runtime_machine_id: placement.runtimeMachineId,
                         cwd,
                         folder_id: directory,
-                        preset: selectedPreset,
                         initial_prompt: selectedWorkItem
                             ? `Resume Columbus work item ${selectedWorkItem.id}. Read its durable metadata and relevant artifact, then set the native agent goal when supported. Keep plan, progress, review, and session state in the active agent runtime.`
                             : undefined,
@@ -315,6 +316,7 @@ export function CreateDialog({
                 onCreated({
                     id: data.session_id,
                     provider,
+                    ...(data.agent_id ? { agent_id: data.agent_id, agent_revision: data.agent_revision ?? null } : choice.selection ? { agent_id: choice.selection.agent_id } : {}),
                     ...(selectedProviderEntry
                         ? {
                             provider_version:
@@ -385,13 +387,14 @@ export function CreateDialog({
         explicitSources: Object.values(directoryDefaults.sources).map((id) => sessionFolderById(sessionDirectories, id)?.name ?? "directory"),
         hintSession: placement.hinted.project || placement.hinted.installation || subscription.hinted ? sessionHints?.session.title : undefined,
     });
-    const saveableDefaults = variant === "session" && directory && placement.ready && placement.project && placement.installation
+    const saveableDefaults = variant === "session" && (choice.legacy || choice.selection) && directory && placement.ready && placement.project && placement.installation
         ? createDefaultsChanges(directoryDefaults.values, {
             project: placement.project.projectId,
             projectName: placement.project.name,
             machine: placement.project.machineId,
             runtime_machine: placement.installation.runtime_machine_id,
             provider: placement.installation.provider,
+            agentId: choice.selection?.agent_id,
             // Only a picked preset is pinned; the agent default stays live.
             preset: effectivePresetOverride || undefined,
         })
@@ -415,7 +418,7 @@ export function CreateDialog({
                 }}
             >
                 {createError ? <Alert severity="error">{createError}</Alert> : null}
-                {variant === "session" && !presetAvailable && <Alert severity="warning">The inherited preset is unavailable for this agent. Choose a compatible preset or Agent default.</Alert>}
+                {variant === "session" && choice.legacy && !presetAvailable && <Alert severity="warning">The inherited preset is unavailable for this agent. Choose a compatible preset or Agent default.</Alert>}
                 {!editingFolderDefault && <>
                 {!folderOnly && <CreateFormPane desktop={desktop} pane="type" label="Type" entry="[aria-selected='true']"><CreateVariantPicker
                     value={variant}
@@ -527,7 +530,7 @@ export function CreateDialog({
                                     hierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
                                     entries={directoryChoices}
                                     value={directory}
-                                    onChange={(next): void => { setDirectory(next); setPresetOverride(undefined); }}
+                                    onChange={(next): void => { setDirectory(next); choice.reset(); setPresetOverride(undefined); }}
                                 />
                                 {directory && (
                                     <Stack direction="row" alignItems="center" flexWrap="wrap" data-create-defaults-summary sx={{ gap: desktop ? uiSize(4) : 1, mt: desktop ? 0 : "4px !important" }}>
@@ -580,8 +583,9 @@ export function CreateDialog({
                                 ) : null}
                             </Stack>
                             </CreateFormPane>
-                            <CreateFormPane desktop={desktop} pane="provider" label="Provider & Preset" section="Runtime / Provider & Preset">
+                            <CreateFormPane desktop={desktop} pane="provider" label={choice.legacy ? "Provider & Preset" : "Agent"} section={choice.legacy ? "Runtime / Provider & Preset" : "Agent"}>
                             <Stack spacing={desktop ? uiSize(12) : 1.5} sx={{ minWidth: 0 }}>
+                                <AgentFields choice={choice} disabled={creating} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
                                 <AiInstallationPicker
                                     cockpit={desktop}
                                     installations={placement.installations}
@@ -599,6 +603,7 @@ export function CreateDialog({
                                 />
                                 <SessionSubscription cockpit={desktop} state={subscription} disabled={creating} desktop={desktop} helperText={subscription.hinted ? `Same as “${sessionHints?.session.title ?? "latest session"}”` : undefined} />
                                 <SessionPresetPicker cockpit={desktop} provider={provider} presets={availablePresets} value={selectedPreset} onChange={setPresetOverride} helperText={effectivePresetOverride === undefined && inheritedPreset && directoryDefaults.sources.preset ? `Inherited from ${sessionFolderById(sessionDirectories, directoryDefaults.sources.preset)?.name ?? "directory"}` : "Applied before the first prompt"} />
+                                </AgentFields>
                                 <SessionContextPicker cockpit={desktop} value={contextSources} onChange={setContextSources} disabled={creating} />
                                 <Typography variant="caption" color="text.secondary">
                                     Git projects open in a session worktree. Other directories are shared in place.
@@ -633,8 +638,8 @@ export function CreateDialog({
     );
     const canCreate = !creating && (editingFolderDefault || (variant === "browser" ? browser.ready && (!folderName.trim() || folderName.trim().length <= 80) :
         variant === "folder" ? normalizeSessionFolderName(folderName) !== null && !folderPresetMismatch
-            : subscription.allowed && placement.ready && providerAvailable(provider) && presetAvailable && Boolean(provider && machineId && cwd)));
-    const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : variant === "browser" ? "Create browser" : "Create session";
+            : (choice.legacy ? subscription.allowed && presetAvailable : Boolean(choice.selection)) && placement.ready && providerAvailable(provider) && Boolean(provider && machineId && cwd)));
+    const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : variant === "browser" ? "Create browser" : choice.legacy ? "Create session" : "Start";
     const dialogTitle = editingFolderDefault ? FOLDER_DEFAULT_FIELDS[folderDefaultField!] : folderOnly ? "New folder" : "Create";
     // The cover sheet is the touch presentation. A Desktop window below the
     // lg breakpoint is still Desktop: it keeps the dialog whose Esc, Mod+Enter

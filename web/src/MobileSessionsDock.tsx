@@ -1,5 +1,6 @@
+import { useAgentsPage } from "./agents/AgentsNavigation";
 import { Box } from "@mui/material";
-import { Add, Close as CloseIcon, InfoOutlined, Settings as SettingsIcon } from "@mui/icons-material";
+import { SmartToyOutlined, Add, Close as CloseIcon, InfoOutlined, Settings as SettingsIcon } from "@mui/icons-material";
 import { FLOATING_CONTROLS_BOTTOM, MobileSheetActionGroup, readerBottomEdge } from "@cowboy/app-shell";
 import type { SessionFoldControl } from "./SessionFoldControl";
 
@@ -15,6 +16,7 @@ export function MobileSessionsDock({ phone, fold, onNew, onClose, onOpenAbout, o
   onOpenAbout?: (() => void) | undefined;
   onOpenSettings?: (() => void) | undefined;
 }): React.JSX.Element {
+  const { show, page } = useAgentsPage();
   const glyph = { fontSize: "1.25em" };
   return (
     <Box
@@ -40,8 +42,10 @@ export function MobileSessionsDock({ phone, fold, onNew, onClose, onOpenAbout, o
         "& > [data-mobile-sheet-footer-shield]": { width: "auto", flex: "0 0 auto" },
       })}
     >
+      {page}
       <MobileSheetActionGroup
         actions={[
+          ...(show ? [{ key: "agents", label: "Agents", onPress: show, icon: <SmartToyOutlined aria-hidden sx={glyph} /> }] : []),
           ...(onNew ? [{ key: "new", label: "Create", onPress: onNew, icon: <Add aria-hidden sx={{ fontSize: "1.35em" }} /> }] : []),
           { key: "fold", label: fold.label, visible: fold.action !== null, onPress: fold.run, icon: fold.icon },
         ]}

@@ -1,3 +1,4 @@
+import { AgentChangeNotice } from "../agents/AgentsNavigation";
 import { MobileDocRefHost } from "../pinnedDocs/MobileDocRefHost";
 import { Box, Stack, type Theme } from "@mui/material";
 import type React from "react";
@@ -354,6 +355,7 @@ function AppSplitDesktopWorkspace(
         />
       </Suspense>
       <Suspense fallback={null}>
+        <AgentChangeNotice key={active.id} session={active} />
         <DesktopStatusLine sessionId={active.id} status={active.status} />
       </Suspense>
     </>
@@ -439,6 +441,7 @@ function AppMobileSessionFooter(
             }}
           />
         )}
+        <AgentChangeNotice key={active.id} session={active} />
         {active.system ? (
           <Box sx={{ p: 1.5, textAlign: "center", fontSize: desktopSize(13), opacity: 0.6 }}>
             View-only system session — managed by cowboy
