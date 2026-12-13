@@ -1,7 +1,9 @@
 use super::*;
 
 mod advance;
+mod base;
 pub use advance::attest_existing_colocated;
+pub use base::prepare_from_base;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn create_worktree(
@@ -27,6 +29,7 @@ pub(super) async fn create_worktree(
         session_branch,
         session_branch_ref,
         branch_existed,
+        None,
     )
     .await
 }
@@ -46,6 +49,7 @@ async fn create_worktree_from_branch(
     session_branch: String,
     session_branch_ref: String,
     branch_existed: bool,
+    explicit_revision: Option<String>,
 ) -> Result<PreparedWorkspace> {
     let base_ref = format!("refs/cowboy/session-bases/{}", request.session_id);
     let fork_base = resolve_fork_base(&repository, &request, branch_existed).await?;
@@ -60,19 +64,12 @@ async fn create_worktree_from_branch(
             None,
             false,
         )
+    } else if let Some(revision) = explicit_revision {
+        (revision, None, false)
     } else if let Some(base) = &fork_base {
         (base.revision.clone(), None, false)
-    } else if git_output(&repository, ["remote"]).await?.is_empty() {
-        (
-            git_output(&repository, ["rev-parse", "--verify", "HEAD^{commit}"])
-                .await
-                .context("local workspace needs an initial commit before it can be isolated")?,
-            None,
-            false,
-        )
     } else {
-        let (revision, head_ref) = fetch_default_branch(&repository, &base_ref).await?;
-        (revision, Some(head_ref), true)
+        base::default_revision(&repository, &base_ref).await?
     };
 
     tokio::fs::create_dir_all(worktree_root)
@@ -182,54 +179,6 @@ async fn create_worktree_from_branch(
         isolated: true,
         created: true,
     })
-}
-
-async fn fetch_default_branch(repository: &Path, base_ref: &str) -> Result<(String, String)> {
-    let remote_head = git_remote_output(repository, ["ls-remote", "--symref", "origin", "HEAD"])
-        .await
-        .context("resolving origin default branch")?;
-    let head_ref = parse_remote_head(&remote_head)?;
-    let remote_branch = head_ref
-        .strip_prefix("refs/heads/")
-        .context("origin HEAD is not a branch")?;
-    git_output(repository, ["check-ref-format", "--branch", remote_branch])
-        .await
-        .context("validating origin default branch")?;
-    let refspec = format!("+{head_ref}:{base_ref}");
-    // A plain fetch also refreshes `refs/remotes/origin/*`, which Review
-    // compares against. When another fetch holds that ref (two sessions
-    // prepared at once from one checkout, or the user's own fetch), it
-    // fails with "cannot lock ref"; the competing fetch refreshes the
-    // tracking ref anyway, so retry writing only this session's base.
-    let fetched = git_remote_output(repository, ["fetch", "origin", refspec.as_str()]).await;
-    match fetched {
-        Err(error) if format!("{error:#}").contains("cannot lock ref") => {
-            tracing::warn!(
-                repository = %repository.display(),
-                error = %format!("{error:#}"),
-                "remote-tracking ref busy; fetching only the session base"
-            );
-            git_remote_output(
-                repository,
-                [
-                    "fetch",
-                    "--no-write-fetch-head",
-                    "--refmap=",
-                    "origin",
-                    refspec.as_str(),
-                ],
-            )
-            .await
-            .map(|_| ())
-        }
-        other => other.map(|_| ()),
-    }
-    .context("fetching origin default branch for isolated session")?;
-    let revision_spec = format!("{base_ref}^{{commit}}");
-    let revision = git_output(repository, ["rev-parse", revision_spec.as_str()])
-        .await
-        .context("resolving fetched session base")?;
-    Ok((revision, head_ref))
 }
 
 use cowboy_wire::execution_environment::{
@@ -467,6 +416,7 @@ async fn prepare_attested(
                 branch.clone(),
                 branch_ref.clone(),
                 branch_existed,
+                None,
             )
             .await;
             let prepared = match prepared {
