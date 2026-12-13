@@ -67,35 +67,48 @@ export function DesktopPromptTargetMenu() {
   const { prompt } = stage;
   const { pinned, target } = prompt.state;
   const nonMain = !!target && target.sessionId !== stage.root?.id;
+  const showPane = prompt.targets.some((item) => item.paneId !== prompt.targets[0]?.paneId);
   const options: ChoiceMenuOption<string>[] = prompt.targets.map((candidate) => {
     const session = stage.sessions.get(candidate.sessionId);
-    const title =
-      candidate.sessionId === stage.root?.id ? "Main" : (session?.title ?? candidate.sessionId);
+    const main = candidate.sessionId === stage.root?.id;
+    const title = main ? "Main" : (session?.title ?? candidate.sessionId);
+    const providerIcon =
+      session && !main ? (
+        <ProviderIcon
+          provider={session.provider}
+          providerVersion={session.provider_version}
+          providerDigest={session.provider_generation_digest}
+          fontSize="inherit"
+        />
+      ) : null;
     return {
       id: candidate.sessionId,
       title,
-      short: candidate.sessionId === stage.root?.id ? `[${candidate.paneId}] → ${title}` : title,
-      icon:
-        session && candidate.sessionId !== stage.root?.id ? (
+      short: main ? `[${candidate.paneId}] → ${title}` : title,
+      icon: providerIcon ?? (
+        <StatusDot
+          size={6}
+          tone={targetTone(session, pinned && candidate.sessionId === target?.sessionId)}
+        />
+      ),
+      triggerIcon: providerIcon ? (
+        <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}>
+          <ArrowForward />
+          {providerIcon}
+        </Box>
+      ) : undefined,
+      detail: (
+        <>
+          {/* Keep the full spoken destination even when every target shares a pane. */}
           <Box
             component="span"
-            sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+            sx={showPane ? undefined : { position: "absolute", clipPath: "inset(50%)" }}
           >
-            <ArrowForward />
-            <ProviderIcon
-              provider={session.provider}
-              providerVersion={session.provider_version}
-              providerDigest={session.provider_generation_digest}
-              fontSize="inherit"
-            />
+            {`Pane ${candidate.paneId} · `}
           </Box>
-        ) : (
-          <StatusDot
-            size={6}
-            tone={targetTone(session, pinned && candidate.sessionId === target?.sessionId)}
-          />
-        ),
-      detail: `Pane ${candidate.paneId} · ${session?.provider ?? ""}`,
+          {session?.provider}
+        </>
+      ),
     };
   });
   if (target && !options.some((candidate) => candidate.id === target.sessionId))
@@ -118,6 +131,7 @@ export function DesktopPromptTargetMenu() {
       <Box sx={{ minWidth: 0, display: "flex", flexShrink: 1 }}>
         <ChoiceMenu
           label="Prompt target"
+          rowLayout="summary"
           chord="␣WT"
           options={options}
           value={target?.sessionId}

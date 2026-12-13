@@ -1,14 +1,7 @@
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, ButtonBase, ClickAwayListener, Popper, type PopperProps } from "@mui/material";
 import { CheckRounded } from "@mui/icons-material";
-import {
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   UI_CHIP_LABEL,
   UI_FONT_FAMILY,
@@ -24,6 +17,7 @@ import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import {
   UI_FOCUS_ITEM_GUTTER,
   uiFocusControlChromeSx,
+  uiFocusItemEdgeSx,
   uiFocusItemSx,
   uiFocusSurfaceSx,
 } from "../primitives/focusStyles";
@@ -55,9 +49,11 @@ const compactIconSx = {
 export interface ChoiceMenuOption<T extends string> {
   readonly id: T;
   readonly title: string;
-  readonly detail?: string | undefined;
+  readonly detail?: ReactNode;
   /** Compact glyph shown in the trigger and the option row. */
   readonly icon?: ReactNode | undefined;
+  /** Optional extra context for the closed trigger only. */
+  readonly triggerIcon?: ReactNode;
   /** Short label shown in the trigger next to the icon (e.g. `1+2`). */
   readonly short?: string | undefined;
   /**
@@ -84,6 +80,8 @@ export interface ChoiceMenuProps<T extends string> {
   /** Accessible name and menu heading, e.g. `Layout`. */
   label: string;
   options: readonly ChoiceMenuOption<T>[];
+  /** Summary rows align leading marks and reserve space for two lines plus metadata. */
+  rowLayout?: "default" | "summary" | undefined;
   /** Current choice. Omit for a command menu (no check marks, trigger shows `triggerIcon`). */
   value?: T | undefined;
   /** Command-menu trigger glyph (e.g. `+` for Create). */
@@ -309,7 +307,7 @@ function ChoiceMenuPanel<T extends string>({
   ...rows
 }: Pick<
   ChoiceMenuProps<T>,
-  "label" | "options" | "value" | "onChange" | "onOpenChange" | "onAction"
+  "label" | "rowLayout" | "options" | "value" | "onChange" | "onOpenChange" | "onAction"
 > & {
   actions: readonly ChoiceMenuAction[];
   cursor: number;
@@ -379,7 +377,21 @@ function ChoiceMenuPanel<T extends string>({
   );
 }
 
-function choiceMenuRowSx(tokens: ReturnType<typeof useUiTokens>, focused: boolean, selected = false) {
+const summaryTitleSx = {
+  display: "-webkit-box",
+  WebkitBoxOrient: "vertical",
+  WebkitLineClamp: 2,
+  lineHeight: 1.25,
+  overflow: "hidden",
+  overflowWrap: "anywhere",
+} as const;
+
+function choiceMenuRowSx(
+  tokens: ReturnType<typeof useUiTokens>,
+  focused: boolean,
+  selected = false,
+  summary = false,
+) {
   const bg = focused ? tokens.accent.softBg : selected ? tokens.surface.selected : "transparent";
   return {
     display: "flex",
@@ -392,16 +404,17 @@ function choiceMenuRowSx(tokens: ReturnType<typeof useUiTokens>, focused: boolea
     textAlign: "left" as const,
     boxSizing: "border-box",
     border: "1px solid transparent",
-    ...uiFocusItemSx(false, focused),
-    bgcolor: bg,
+    ...(summary ? uiFocusItemEdgeSx(focused) : uiFocusItemSx(false, focused)),
+    bgcolor: summary ? "transparent" : bg,
     // A bare trailing icon shares the menu row's glyph step; nested badges keep their size.
     "& > .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
-    "&:hover": { bgcolor: focused || selected ? bg : tokens.surface.hover },
+    "&:hover": { bgcolor: !summary && (focused || selected) ? bg : tokens.surface.hover },
   };
 }
 
 function ChoiceMenuRows<T extends string>({
   options,
+  rowLayout,
   actions,
   cursor,
   value,
@@ -412,7 +425,10 @@ function ChoiceMenuRows<T extends string>({
   keyOf,
   tokens,
   live,
-}: Pick<ChoiceMenuProps<T>, "options" | "value" | "onChange" | "onOpenChange" | "onAction"> & {
+}: Pick<
+  ChoiceMenuProps<T>,
+  "rowLayout" | "options" | "value" | "onChange" | "onOpenChange" | "onAction"
+> & {
   actions: readonly ChoiceMenuAction[];
   cursor: number;
   setCursor: (index: number) => void;
@@ -420,6 +436,7 @@ function ChoiceMenuRows<T extends string>({
   tokens: ReturnType<typeof useUiTokens>;
   live: boolean;
 }) {
+  const summary = rowLayout === "summary";
   const focusedRow = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     if (live) focusedRow.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -441,7 +458,11 @@ function ChoiceMenuRows<T extends string>({
               onChange(option.id);
               onOpenChange(false);
             }}
-            sx={choiceMenuRowSx(tokens, focused, selected)}
+            title={summary ? option.title : undefined}
+            sx={{
+              ...choiceMenuRowSx(tokens, focused, selected, summary),
+              ...(summary && { minHeight: uiSize(50), py: uiSize(3) }),
+            }}
           >
             {/* Glyph and text block centre in the row together; the
                             glyph sits on the title line, not the row's top (D-07). */}
@@ -455,8 +476,10 @@ function ChoiceMenuRows<T extends string>({
               }}
             >
               <FirstLineGlyph
+                lineHeight={summary ? summaryTitleSx.lineHeight : undefined}
                 sx={{
-                  color: selected ? tokens.accent.fg : tokens.text.secondary,
+                  ...(summary && { width: UI_ICON.sm }),
+                  color: selected && !summary ? tokens.accent.fg : tokens.text.secondary,
                   // Keep alignment to the caption's first line.
                   "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
                 }}
@@ -464,11 +487,15 @@ function ChoiceMenuRows<T extends string>({
                 {option.icon}
               </FirstLineGlyph>
               <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
-                <Text role="caption" weight={selected ? UI_WEIGHT.strong : UI_WEIGHT.medium}>
+                <Text
+                  role="caption"
+                  weight={selected && !summary ? UI_WEIGHT.strong : UI_WEIGHT.medium}
+                  sx={summary ? summaryTitleSx : undefined}
+                >
                   {option.title}
                 </Text>
                 {option.detail ? (
-                  <Text role="micro" tone="muted">
+                  <Text role="micro" tone="muted" truncate={summary}>
                     {option.detail}
                   </Text>
                 ) : null}
@@ -499,7 +526,7 @@ function ChoiceMenuRows<T extends string>({
               onAction?.(action.id);
               onOpenChange(false);
             }}
-            sx={choiceMenuRowSx(tokens, focused)}
+            sx={choiceMenuRowSx(tokens, focused, false, summary)}
           >
             <Box
               component="span"
@@ -568,7 +595,11 @@ function ChoiceMenuTrigger<T extends string>({
       : tone === "accent"
         ? tokens.accent.fg
         : tokens.text.secondary;
-  const icon = current ? (appearance === "title" ? undefined : current.icon) : triggerIcon;
+  const icon = current
+    ? appearance === "title"
+      ? undefined
+      : (current.triggerIcon ?? current.icon)
+    : triggerIcon;
 
   return (
     <ButtonBase
