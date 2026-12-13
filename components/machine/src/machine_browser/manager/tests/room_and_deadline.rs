@@ -97,6 +97,70 @@ fn registered(fixture: &Fixture) -> bool {
 }
 
 #[tokio::test]
+async fn full_slot_skips_eviction_when_headroom_is_missing_or_ledger_is_fenced() {
+    for fenced in [false, true] {
+        let mut fixture = if fenced {
+            fixture().await
+        } else {
+            fixture_headroom(None, Duration::from_secs(600), None, || None).await
+        };
+        let _fence = fenced.then(|| fixture.manager.ledger.force_survivor(1, true));
+        idle_for_a_minute(&fixture);
+        let slot = fixture.manager.slot(&fixture.account);
+        let lock = slot.lifecycle.lock().await;
+        // Refuse before dispatching a stop that would have to wait for this lock.
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            reserve(&fixture.manager, &other_account(), 1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.err(), Some(Reason::Memory));
+        drop(lock);
+        assert!(launcher_idle(&mut fixture.launcher).await);
+        assert!(registered(&fixture));
+        assert_eq!(fixture.instance.live.lock().phase, Phase::Detached);
+        assert!(fixture.units.terminations().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn full_slot_rechecks_measurement_and_fence_under_the_victim_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static MEASURED: AtomicBool = AtomicBool::new(true);
+    for fence in [false, true] {
+        MEASURED.store(true, Ordering::SeqCst);
+        let mut fixture = fixture_headroom(None, Duration::from_secs(600), None, || {
+            MEASURED.load(Ordering::SeqCst).then_some(8 << 30)
+        })
+        .await;
+        idle_for_a_minute(&fixture);
+        let slot = fixture.manager.slot(&fixture.account);
+        let lock = slot.lifecycle.lock().await;
+        let account = other_account();
+        let mut admission = Box::pin(reserve(&fixture.manager, &account, 1));
+        // Poll through selection and dispatch, holding the victim's lock.
+        tokio::select! {
+            biased;
+            _ = &mut admission => panic!("slot eviction did not wait for the victim"),
+            () = tokio::task::yield_now() => {}
+        }
+        let _fence = if fence {
+            Some(fixture.manager.ledger.force_survivor(1, true))
+        } else {
+            MEASURED.store(false, Ordering::SeqCst);
+            None
+        };
+        drop(lock);
+        assert_eq!(admission.await.err(), Some(Reason::Memory));
+        assert!(launcher_idle(&mut fixture.launcher).await);
+        assert!(registered(&fixture));
+        assert_eq!(fixture.instance.live.lock().phase, Phase::Detached);
+        assert!(fixture.units.terminations().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn an_open_on_a_full_machine_hibernates_an_idle_browser_with_its_snapshot() {
     let mut fixture = fixture().await;
     fixture.units.make_stoppable("cowboy-browser-inst-1");

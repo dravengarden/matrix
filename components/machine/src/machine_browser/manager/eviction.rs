@@ -110,6 +110,15 @@ impl BrowserManager {
             if self.starts.draining() {
                 return Err(Reason::NotAvailable);
             }
+            if !self.ledger.slot_reclaim_allowed(self.headroom) {
+                tracing::info!(
+                    event_name = signal_codes::SignalCode::BrowserOpenRefused.as_str(),
+                    browser_account = %account_id.as_str(),
+                    reason = "Memory",
+                    "browser open refused: memory admission blocked before slot reclaim"
+                );
+                return Err(Reason::Memory);
+            }
             let idle = self.takeable(Some(account_id), until, &tried);
             let Some((victim, since)) = idle.first().cloned() else {
                 break;
@@ -252,6 +261,7 @@ impl BrowserManager {
                                 .takeable(room.opener.as_ref(), room.until, &room.tried)
                                 .len();
                             (1..=able).contains(&self.missing_slots(limit))
+                                && self.ledger.slot_reclaim_allowed(self.headroom)
                         }
                         Need::Memory { minimum, floor, .. } => {
                             self.ledger.memory_short(minimum, floor, self.headroom)

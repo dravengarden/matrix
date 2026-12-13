@@ -157,11 +157,15 @@ pub(crate) enum Refusal {
 }
 
 impl Held {
-    fn grant(&self, headroom: Option<u64>, min: u64, max: u64, floor: u64) -> Result<u64, Refusal> {
+    fn measured(&self, headroom: Option<u64>) -> Result<u64, Refusal> {
         if self.entries.values().any(|entry| entry.fenced) {
             return Err(Refusal::Fenced);
         }
-        let available = headroom.ok_or(Refusal::Unmeasured)?;
+        headroom.ok_or(Refusal::Unmeasured)
+    }
+
+    fn grant(&self, headroom: Option<u64>, min: u64, max: u64, floor: u64) -> Result<u64, Refusal> {
+        let available = self.measured(headroom)?;
         Ledger::grant(
             available.saturating_sub(floor.saturating_sub(FLOOR_BYTES)),
             self.outstanding(),
@@ -177,7 +181,7 @@ impl Held {
         })
     }
 
-    fn insert(&mut self, bytes: u64) -> u64 {
+    fn insert(&mut self, bytes: u64, fenced: bool) -> u64 {
         let id = self.next;
         self.next += 1;
         self.entries.insert(
@@ -185,7 +189,7 @@ impl Held {
             Entry {
                 bytes,
                 cgroup: None,
-                fenced: false,
+                fenced,
             },
         );
         id
@@ -292,7 +296,7 @@ impl Ledger {
         };
         Ok(Reservation {
             ledger: self,
-            id: held.insert(bytes),
+            id: held.insert(bytes, false),
             bytes,
         })
     }
@@ -308,9 +312,15 @@ impl Ledger {
         let bytes = held.grant(headroom(), min, max, floor)?;
         Ok(Reservation {
             ledger: self,
-            id: held.insert(bytes),
+            id: held.insert(bytes, false),
             bytes,
         })
+    }
+
+    /// Eviction can relieve a measured shortage, but cannot supply a
+    /// missing measurement or prove the limit of a fenced unit.
+    pub(crate) fn slot_reclaim_allowed(&self, headroom: impl FnOnce() -> Option<u64>) -> bool {
+        self.held.lock().measured(headroom()).is_ok()
     }
 
     pub(crate) fn memory_short(
@@ -326,7 +336,13 @@ impl Ledger {
     /// Reserve `bytes` whatever the headroom: memory a running unit (one that
     /// survived a restart) may already use or grow into.
     pub fn force(&'static self, bytes: u64) -> Reservation {
-        let id = self.held.lock().insert(bytes);
+        self.force_survivor(bytes, false)
+    }
+
+    /// Install the fence together with the reservation. It follows the
+    /// same guard through adoption or termination retries until exit.
+    pub(crate) fn force_survivor(&'static self, bytes: u64, fenced: bool) -> Reservation {
+        let id = self.held.lock().insert(bytes, fenced);
         Reservation {
             ledger: self,
             id,

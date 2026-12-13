@@ -475,8 +475,10 @@ impl BrowserManager {
     /// alive (a restart survivor, adopted or not), counted whatever the
     /// current limit and headroom. The budget is the unit's own `MemoryMax`
     /// (including any admitted growth), or `browser.memory_max` when it is not
-    /// known; once the unit's `cgroup` is known its usage is credited
-    /// against it. Without headroom for it the budget is reserved anyway:
+    /// known. A fallback amount is only an estimate: until confirmed exit
+    /// an unverified limit also fences every new admission. A known cgroup
+    /// receives credit for its usage. Even without headroom the budget is
+    /// reserved anyway:
     /// the unit's pages are already resident and every later admission must
     /// see what it may still grow into, while stopping it only for
     /// accounting would lose its unsaved state.
@@ -486,7 +488,13 @@ impl BrowserManager {
         memory_max: Option<u64>,
         cgroup: Option<&Path>,
     ) -> CapacityGuard {
-        let bytes = memory_max.unwrap_or(self.settings().memory_max);
+        let finite = memory_max.filter(|bytes| *bytes != u64::MAX);
+        let verified = finite.is_some_and(|bytes| unit::verify_budget(cgroup, bytes).is_ok());
+        let bytes = finite.unwrap_or_else(|| self.settings().memory_max);
+        if !verified {
+            tracing::warn!(unit = %unit_name, budget_bytes = bytes,
+                "surviving browser limit unverified; memory admission fenced until exit");
+        }
         let headroom = (self.headroom)();
         let reserved = self.ledger.reserved_bytes();
         if headroom.is_some_and(|headroom| !Ledger::fits(headroom, reserved, bytes)) {
@@ -499,7 +507,7 @@ impl BrowserManager {
                 "surviving browser budget exceeds the memory headroom; reserved anyway"
             );
         }
-        let budget = self.ledger.force(bytes);
+        let budget = self.ledger.force_survivor(bytes, !verified);
         if let Some(cgroup) = cgroup {
             budget.charge_to(cgroup);
         }

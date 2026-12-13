@@ -739,8 +739,10 @@ hibernated ──open──▶ starting ──ready──▶ detached ◀──a
   overrides and checks the resulting cgroup `memory.max` after activation.
   The Machine rounds byte limits down to whole native pages before admission.
   A mismatch stops the unit and fences all new grants until confirmed exit.
-  Opens and growth require measured headroom. Missing samples alone never
-  trigger memory eviction. Workers keep their unmeasured fallback.
+  Opens and growth require measured headroom. Neither a missing sample nor
+  a fenced ledger permits eviction, even for a full slot. Slot reclaim
+  checks both before choosing a victim and again under its lifecycle lock.
+  Workers keep their unmeasured fallback.
   Growth waits for restart inventory to account for every survivor, including
   background retries. When charged usage comes within 128 MiB of
   `MemoryHigh`, supervision may reserve another 256 MiB under the same
@@ -2327,7 +2329,10 @@ the text above:
   refused at adoption, ending, of the retired sign-in purpose, or
   unobservable) and an unrecorded or replacement invocation. The budget is
   the `MemoryMax` systemd reports for the unit, or `browser.memory_max` when
-  it reports none or cannot be observed. Without headroom for it the budget
+  it reports none or cannot be observed. Unless a finite reported limit
+  matches the live cgroup's `memory.max`, that reservation also blocks
+  all new grants until the unit's exit is confirmed. The configured
+  fallback is only an estimate. Without headroom for it the budget
   is force-reserved with a WARN: its pages are already resident, every later
   admission (browser or worker) must see what it may still grow into, and
   stopping it would only lose unsaved state for accounting. The cgroup

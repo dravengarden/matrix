@@ -70,7 +70,7 @@ async fn fixture_network(
     runtime_left: Duration,
     network: Option<BrowserNetwork>,
 ) -> Fixture {
-    fixture_headroom(device_toml, runtime_left, network, || None).await
+    fixture_headroom(device_toml, runtime_left, network, || Some(8 << 30)).await
 }
 
 async fn fixture_headroom(

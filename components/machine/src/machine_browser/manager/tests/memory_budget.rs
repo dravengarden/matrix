@@ -205,9 +205,11 @@ async fn a_survivor_slot_holds_its_own_memory_max_credited_only_with_a_known_cgr
         (300 * MIB).to_string(),
     )
     .unwrap();
+    std::fs::write(fixture.cgroup.join("memory.max"), BUDGET.to_string()).unwrap();
     let slot = fixture
         .manager
         .survivor_slot(UNIT, Some(BUDGET), Some(&fixture.cgroup));
+    assert!(ledger.try_worker(1, 1, || Some(8 << 30)).is_ok());
     assert_eq!(slot.memory_bytes(), Some(BUDGET));
     assert_eq!(fixture.manager.capacity.used(), used + 1);
     assert_eq!(ledger.reserved_bytes(), BUDGET - 300 * MIB);
@@ -255,6 +257,10 @@ async fn an_unobservable_recorded_survivor_holds_its_budget_until_its_confirmed_
     assert_eq!(fixture.manager.capacity.used(), used + 1);
     assert_eq!(ledger.reserved_bytes(), memory_max);
     assert!(worker_refused(ledger, memory_max).await);
+    assert_eq!(
+        ledger.try_worker(1, 1, || None),
+        Err(crate::launch_ledger::Refusal::Fenced)
+    );
     // Observable and stoppable again: the retry confirms the exit and
     // releases slot and budget once.
     fixture.units.set(UNIT, FakeUnit::live("invocation"));
@@ -463,7 +469,7 @@ async fn unresolved_inventory_blocks_growth_even_during_background_retry() {
 
 #[tokio::test]
 async fn missing_headroom_does_not_evict_a_detached_browser() {
-    let fixture = fixture().await;
+    let fixture = fixture_headroom(None, Duration::from_secs(600), None, || None).await;
     room_and_deadline::idle_for_a_minute(&fixture);
     let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
     let result = fixture
@@ -516,5 +522,66 @@ async fn cancelled_or_dropped_worker_wait_cannot_stop_a_browser_after_lock_conte
             .unwrap();
         assert_eq!(fixture.instance.live.lock().phase, Phase::Detached);
         assert!(fixture.units.terminations().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn restart_fences_unverified_survivors_until_confirmed_exit() {
+    use crate::launch_ledger::Refusal;
+    for (reported, actual) in [
+        (None, Some("max")),
+        (Some(BUDGET), Some("max")),
+        (Some(BUDGET), None),
+        (Some(BUDGET), Some("2147483648")),
+        (Some(u64::MAX), Some("18446744073709551615")),
+    ] {
+        let fixture = fixture().await;
+        unregistered(&fixture);
+        let ledger = fixture.manager.ledger;
+        let survivor = record(
+            &fixture,
+            &fixture.account,
+            "inst-1",
+            "invocation",
+            Purpose::Tab,
+        );
+        state_file::write_instance(&fixture.manager.state_dir, &survivor).unwrap();
+        let mut unit = FakeUnit::live("invocation").unstoppable();
+        if let Some(bytes) = reported {
+            unit = unit.memory_max(bytes);
+        }
+        if let Some(limit) = actual {
+            std::fs::write(fixture.cgroup.join("memory.max"), limit).unwrap();
+        }
+        fixture.units.set(UNIT, unit);
+        fixture.units.list(Some(&[UNIT]));
+        fixture.manager.reconcile_units().await.unwrap();
+        assert!(!fixture.manager.inventory_unresolved());
+        assert_eq!(fixture.manager.unconfirmed.lock().len(), 1);
+        let browser = || ledger.try_reserve(BUDGET, BUDGET, FLOOR_BYTES, || Some(8 << 30));
+        assert_eq!(browser(), Err(Refusal::Fenced));
+        assert_eq!(
+            ledger.try_worker(1, 1, || Some(8 << 30)),
+            Err(Refusal::Fenced)
+        );
+        assert_eq!(ledger.try_worker(1, 1, || None), Err(Refusal::Fenced));
+        // A readable limit on a later inventory pass cannot clear the fence.
+        std::fs::write(fixture.cgroup.join("memory.max"), BUDGET.to_string()).unwrap();
+        fixture.units.set(
+            UNIT,
+            FakeUnit::live("invocation")
+                .memory_max(BUDGET)
+                .unstoppable(),
+        );
+        fixture.manager.inventory_pass().await.unwrap();
+        assert_eq!(browser(), Err(Refusal::Fenced));
+        fixture.units.make_stoppable(UNIT);
+        eventually("termination retry confirmed the survivor's exit", || {
+            fixture.manager.unconfirmed.lock().is_empty()
+        })
+        .await;
+        assert!(browser().is_ok());
+        assert!(ledger.try_worker(1, 1, || None).is_ok());
+        assert_eq!(ledger.reserved_bytes(), 0);
     }
 }
