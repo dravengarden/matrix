@@ -149,3 +149,36 @@ pub async fn effective_agent_use(
         }
     }
 }
+
+/// Make sure the Account's metadata row exists (projected from its signed
+/// manifest) before a write that updates it.
+pub async fn ensure(
+    state: &AccountsState,
+    owner: &str,
+    id: &ProviderAccountId,
+) -> Result<(), &'static str> {
+    let unavailable = |error: anyhow::Error| {
+        tracing::warn!(%error, account = id.as_str(), "account metadata unavailable");
+        "unavailable"
+    };
+    let store = state.store.as_ref().ok_or("unavailable")?;
+    let registry = store.provider_accounts(owner).await.map_err(unavailable)?;
+    let account = registry
+        .accounts
+        .iter()
+        .find(|a| &a.id == id)
+        .ok_or("account_not_found")?;
+    if store
+        .account_metadata(owner, id.as_str())
+        .await
+        .map_err(unavailable)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    let manifest = account_manifest(state, &account.provider_id).map_err(unavailable)?;
+    let method = method(&manifest).map_err(unavailable)?;
+    persist(state, owner, id, &account.provider_id, &method)
+        .await
+        .map_err(unavailable)
+}
