@@ -91284,9 +91284,7 @@
             "source_digest": "sha256:b27f5363e6a5d5882de6b06d75ef71aa85e3120514c9b198f2a1f9fcd59aeb09"
           }
         }
-      },
-      "date": "2026-12-13",
-      "summary": "Version app-shell update progress isolation and state-sync-idb idle connection lifetime"
+      }
     }
   ]
 }
