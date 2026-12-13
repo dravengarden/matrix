@@ -164,6 +164,12 @@ fn portable_credentials(
         .collect()
 }
 
+fn retired_default_providers() -> Vec<&'static str> {
+    let mut providers = crate::store::provider_accounts::legacy_cards::retired_providers();
+    providers.extend_from_slice(crate::provider_account::NO_DEFAULT_ACCOUNT_PROVIDERS);
+    providers
+}
+
 pub async fn read_value(state: &Arc<AppState>, owner: &str) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
     let registry = store
@@ -204,9 +210,9 @@ pub async fn read_value(state: &Arc<AppState>, owner: &str) -> Result<Value, &'s
         // kill switch's logout. Their Providers have no default account.
         "named_only_providers":crate::provider_account::NAMED_ONLY_PROVIDERS,
         "account_control_providers":crate::provider_account::ACCOUNT_CONTROL_PROVIDERS,
-        // The retired legacy default cards: these Providers have no Service
-        // (`default`) account either (`docs/legacy-card-retirement.md`).
-        "retired_default_providers":crate::store::provider_accounts::legacy_cards::retired_providers(),
+        // The picker hides the Service account for both retired cards and
+        // Providers that never offered a default account.
+        "retired_default_providers":retired_default_providers(),
         "account_controls":controls::read_value(state, &registry)}),
     )
 }
@@ -478,6 +484,13 @@ async fn retired_update(state: &AppState, principal: &ProductPrincipal, input: V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_excludes_retired_and_never_supported_defaults() {
+        let providers = retired_default_providers();
+        assert!(providers.contains(&"codex"));
+        assert!(providers.contains(&"matrix-pi-anthropic"));
+    }
 
     #[test]
     fn a_legacy_change_hashes_as_the_previous_writer_recorded_it() {

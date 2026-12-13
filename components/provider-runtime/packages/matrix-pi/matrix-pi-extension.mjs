@@ -1,5 +1,3 @@
-// Vendored from dravengarden/matrix-pi@8992738 (just bundle): packages/extension/src/index.ts.
-// Do not edit here; change matrix-pi and re-vendor.
 // packages/extension/src/index.ts
 import {
   isToolCallEventType,
@@ -165,6 +163,7 @@ var FRAME_KINDS = /* @__PURE__ */ new Set([
   "context_items",
   "delivery_state",
   "anthropic_prompt",
+  "anthropic_compaction_end",
   "prefix_fingerprint",
   "model_request",
   "turn_settled",
@@ -276,7 +275,7 @@ function parseFrame(line) {
   if (!isRecord2(body) || typeof body.kind !== "string" || !FRAME_KINDS.has(body.kind)) {
     throw new ProtocolError("unknown frame kind");
   }
-  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || !Array.isArray(body.blocks) || !body.blocks.every(
+  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || body.compaction !== void 0 && body.compaction !== true || !Array.isArray(body.blocks) || !body.blocks.every(
     (block) => isRecord2(block) && Number.isSafeInteger(block.start) && typeof block.text === "string"
   )))
     throw new ProtocolError("invalid prompt report");
@@ -529,6 +528,9 @@ var ExtensionChannel = class _ExtensionChannel {
   }
   turnSettled() {
     this.#send({ kind: "turn_settled" });
+  }
+  endCompaction() {
+    this.#send({ kind: "anthropic_compaction_end" });
   }
   reportPrompt(report) {
     this.#send({ kind: "anthropic_prompt", ...report });
@@ -823,7 +825,9 @@ function freezePrompt(event, target) {
       blocks.push({ start, text });
       cursor = start + text.length;
     };
-    if (options.customPrompt) record(options.customPrompt);
+    if (options.customPrompt) {
+      record(stable === options.customPrompt.trimEnd() ? stable : options.customPrompt);
+    }
     if (options.appendSystemPrompt)
       record("<addendum>\n" + options.appendSystemPrompt + "\n</addendum>");
     for (const { path, content } of options.contextFiles) {
@@ -1420,8 +1424,11 @@ function breakpointCount(value) {
 }
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.6.0";
+var EXTENSION_VERSION = "0.6.1";
 var TARGET_PROMPT_VERSION = 1;
+var SUMMARY_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
+
+Do NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.`;
 var ALLOWED_PROVIDERS = /* @__PURE__ */ new Set([
   "google-ai-ultra",
   "deepseek",
@@ -1528,6 +1535,16 @@ async function matrixPi(pi) {
     resync(ctx);
     channel.invalidation("effort_change");
   });
+  if (allowed.has("anthropic")) {
+    pi.on("session_before_compact", (_event, ctx) => {
+      if (ctx.model?.provider === "anthropic") {
+        channel.reportPrompt({ prompt: SUMMARY_PROMPT, blocks: [], compaction: true });
+      }
+    });
+    const endSummary = () => channel.endCompaction();
+    pi.on("session_compact_failed", endSummary);
+    pi.on("session_compact", endSummary);
+  }
   pi.on("session_compact", (_event, ctx) => {
     resync(ctx);
     channel.invalidation("compaction");

@@ -29,11 +29,13 @@ async function loadAdapter() {
           format: "module",
           source: `
           export const ndJsonStream = null, PROTOCOL_VERSION = 1, RequestError = Error,
-            getAgentDir = () => process.env.HOME, truncateTail = null;
+            getAgentDir = () => process.env.HOME, truncateTail = null, SessionManager = null;
           export class RpcClient {
-            constructor({args}) {
-              // Pi would receive the key file here. Wait for SIGKILL without
-              // running any cleanup or contacting an external service.
+            constructor({args, env}) {
+              // Check both sources of the Pi subprocess environment before SIGKILL.
+              if (env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY) {
+                throw new Error("Pi inherited the Anthropic key");
+              }
               process.send(args[args.indexOf("--agent-dir") + 1]);
               setInterval(() => {}, 1000);
             }
@@ -56,7 +58,7 @@ async function loadAdapter() {
         ...result,
         source:
           source.slice(0, at) +
-          "export { settingsFromEnv, catalogFor, PiSession, createAgent, SplitSession, McpRelay, SideChannelServer };",
+          "export { settingsFromEnv, PiSession, createAgent, SplitSession, McpRelay, SideChannelServer };",
       };
     },
   });
@@ -81,11 +83,12 @@ if (process.argv[2] === "custody-worker") {
   await PiSession.start({ ...settings, executionDescriptor: {} }, process.cwd());
 } else {
   test("Anthropic manifest starts matrix-pi and switches all presets", async () => {
-    const { settingsFromEnv, catalogFor, PiSession, createAgent } = await loadAdapter();
+    const { settingsFromEnv, PiSession, createAgent } = await loadAdapter();
     const settings = settingsFromEnv(
       {
         ...manifest.runtime.environment,
-        ANTHROPIC_API_KEY: "sk-ant-api03-fixture",
+        MATRIX_PI_REQUIRE_EXECUTION: "0",
+        ANTHROPIC_API_KEY: "sk-ant-usr-fixture",
       },
       [],
     );
@@ -115,7 +118,7 @@ if (process.argv[2] === "custody-worker") {
       client,
       { subscribe() {} },
       {},
-      catalogFor(settings.allowedProviders),
+      settings.allowedProviders,
     );
     // The executor and the Pi subprocess are offline doubles. Drive the
     // adapter through its actual ACP handlers, including model admission.
@@ -123,7 +126,7 @@ if (process.argv[2] === "custody-worker") {
       await session.configure("model", settings.model);
       return session;
     });
-    assert.equal(app.initialize().agentInfo.version, "0.6.0");
+    assert.equal(app.initialize().agentInfo.version, "0.6.1");
     const { sessionId } = await app["session/new"]({ params: { cwd: "/", mcpServers: [] } });
     for (const preset of manifest.configuration_presets) {
       for (const [id, value] of Object.entries(preset.values)) {
@@ -135,7 +138,7 @@ if (process.argv[2] === "custody-worker") {
     }
   });
 
-  test("Pi writes no key outside the account Provider root even after SIGKILL", async () => {
+  test("Pi receives only a local gate token and leaves no Anthropic key after SIGKILL", async () => {
     const root = mkdtempSync(join(tmpdir(), "pi-custody-"));
     const provider = join(root, "account", "providers", manifest.id);
     const home = join(provider, "runtime", "generations", "2", "home");
@@ -179,7 +182,10 @@ if (process.argv[2] === "custody-worker") {
         readdirSync(root, { recursive: true })
           .map((name) => join(root, name))
           .filter((path) => statSync(path).isFile() && readFileSync(path).includes(key));
-      assert.deepEqual(keyedFiles(), [join(dir, "models.json")]);
+      const models = JSON.parse(readFileSync(join(dir, "models.json"), "utf8"));
+      assert.equal(new URL(models.providers.anthropic.baseUrl).hostname, "127.0.0.1");
+      assert.ok(models.providers.anthropic.apiKey);
+      assert.deepEqual(keyedFiles(), []);
       rmSync(provider, { recursive: true });
       assert.deepEqual(keyedFiles(), []);
     } finally {
