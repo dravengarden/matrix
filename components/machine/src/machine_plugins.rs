@@ -2180,6 +2180,13 @@ impl MachinePluginStore {
         if envelope.action == ProviderAuthAction::Wipe {
             return Ok(PreparedProviderAuth::Wipe);
         }
+        // Install and reactivation read retained replicas without live preflight.
+        self.check_custody(envelope)?;
+        crate::provider_account::portable_credentials_allowed(
+            &self.account_id,
+            &envelope.provider_id,
+        )
+        .map_err(anyhow::Error::msg)?;
         let Some(package) = package else {
             return Ok(PreparedProviderAuth::NotInstalled);
         };
@@ -6364,6 +6371,11 @@ mod tests {
                 .contains("pinned_custody_refused")
         );
         assert!(!root.exists());
+        assert!(
+            scoped
+                .prepare_auth_inner(&envelope, Some(&package))
+                .is_err_and(|error| error.to_string().contains("pinned_custody_refused"))
+        );
         let mut wipe = envelope.clone();
         wipe.action = ProviderAuthAction::Wipe;
         wipe.auth_generation = 1;
@@ -9511,10 +9523,110 @@ exit 0\n";
                 .is_dir()
         );
     }
+    #[tokio::test]
+    async fn claude_install_and_reactivation_refuse_retained_legacy_replica() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let root = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("signer"))
+                .unwrap();
+        store.pin_service_key(signer.public_key()).unwrap();
+        let source = include_str!("../../../plugins/claude-code/provider.json");
+        let mut previous: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(source).unwrap();
+        previous
+            .authentication
+            .methods
+            .retain(|method| method.native_identity.is_none());
+        let previous = cowboy_provider_sdk::build_package(previous.compile().unwrap()).unwrap();
+        let bundle = PortableCredentialBundle {
+            portable_schema: previous.manifest.authentication.portable_schema.clone(),
+            method_id: "claude-account".into(),
+            values: BTreeMap::from([(
+                "credentials_json".into(),
+                base64::engine::general_purpose::STANDARD.encode("synthetic-original"),
+            )]),
+        };
+        let envelope = seal_auth_for_test(&store, &previous, &signer, 1, &bundle);
+        let script = b"#!/bin/sh\necho ok\n";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let desired = test_provider_release(
+            &signer,
+            &format!("http://{}/runtime", listener.local_addr().unwrap()),
+            &format!("sha256:{:x}", Sha256::digest(script)),
+            source,
+            include_str!("../../../plugins/claude-code/plugin.json"),
+        );
+        let server = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert!(stream.read(&mut [0; 4096]).await.unwrap() > 0);
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            script.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                stream.write_all(script).await.unwrap();
+            }
+        };
+        let auth = store.auth_provider_root("claude-code");
+        fs::create_dir_all(&auth).unwrap();
+        let replica = auth.join("replica-current.json");
+        let bytes = serde_json::to_vec(&envelope).unwrap();
+        fs::write(&replica, &bytes).unwrap();
+        let exercise = async {
+            let err = store.install(&desired).await.unwrap_err();
+            assert!(
+                format!("{err:#}").contains("native_owned_credentials_required"),
+                "{err:#}"
+            );
+            fs::remove_file(&replica).unwrap();
+            let installed = store.install(&desired).await.unwrap();
+            fs::write(&replica, &bytes).unwrap();
+            let err = store
+                .reactivate("claude-code", &installed.generation_digest)
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{err:#}").contains("native_owned_credentials_required"),
+                "{err:#}"
+            );
+        };
+        tokio::select! {
+            () = server => unreachable!(),
+            () = exercise => {}
+        }
+        assert_eq!(fs::read(replica).unwrap(), bytes);
+        assert!(!auth.join("runtime").exists());
+        assert!(!auth.join("materialized").exists());
+    }
+
     fn grok_provider_release(
         publisher: &crate::machine_auth::MachineIdentity,
         runtime_url: &str,
         script_digest: &str,
+    ) -> DesiredPlugin {
+        test_provider_release(
+            publisher,
+            runtime_url,
+            script_digest,
+            include_str!("../../../plugins/grok/provider.json"),
+            include_str!("../../../plugins/grok/plugin.json"),
+        )
+    }
+
+    fn test_provider_release(
+        publisher: &crate::machine_auth::MachineIdentity,
+        runtime_url: &str,
+        script_digest: &str,
+        source: &str,
+        manifest: &str,
     ) -> DesiredPlugin {
         use cowboy_plugin_sdk::{
             PluginArtifactFormat, PluginArtifactProbe, PluginComponentKind, PluginManifest,
@@ -9525,11 +9637,9 @@ exit 0\n";
             PlatformTarget, PrivateComponentKind, StandardProviderSource, build_package,
         };
 
-        let source: StandardProviderSource =
-            serde_json::from_str(include_str!("../../../plugins/grok/provider.json")).unwrap();
+        let source: StandardProviderSource = serde_json::from_str(source).unwrap();
         let package = build_package(source.compile().unwrap()).unwrap();
-        let manifest: PluginManifest =
-            serde_json::from_str(include_str!("../../../plugins/grok/plugin.json")).unwrap();
+        let manifest: PluginManifest = serde_json::from_str(manifest).unwrap();
         let component_release = manifest.component_release.clone();
         let plugin_package = PluginPackage::new(
             manifest,
@@ -9538,7 +9648,7 @@ exit 0\n";
         )
         .unwrap();
         let bytes = plugin_package.canonical_bytes().unwrap();
-        let dep_version = &package.manifest.runtime.dependencies[0].version;
+        let dependencies = &package.manifest.runtime.dependencies;
         let runtime_artifacts = package
             .manifest
             .runtime
@@ -9563,7 +9673,12 @@ exit 0\n";
                         },
                         slot: req.slot.clone(),
                         dependency: req.dependency.clone(),
-                        version: dep_version.clone(),
+                        version: dependencies
+                            .iter()
+                            .find(|dep| dep.id == req.dependency)
+                            .unwrap()
+                            .version
+                            .clone(),
                         command: req.command.clone(),
                         artifact_url: runtime_url.to_owned(),
                         artifact_digest: script_digest.to_owned(),
@@ -9578,7 +9693,7 @@ exit 0\n";
             })
             .collect();
         let mut release = PluginRelease {
-            release_schema: 1,
+            release_schema: plugin_package.minimum_release_schema(),
             plugin_id: package.manifest.id.clone(),
             plugin_version: package.manifest.version.clone(),
             plugin_kind: cowboy_plugin_sdk::PluginKind::AgentProvider,

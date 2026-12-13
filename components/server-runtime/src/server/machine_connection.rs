@@ -720,6 +720,7 @@ pub async fn handle_machine_ws(
         machine_lanes::register(
             token,
             machine_lanes::LaneTarget {
+                protocol: handshake.protocol,
                 connection: connection.clone(),
                 machine_id: hello.machine_id.clone(),
                 execution_calls: Arc::clone(&execution_calls),

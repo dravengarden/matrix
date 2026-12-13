@@ -1667,7 +1667,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
                             if text.len() >= crate::machine_lanes::LANE_MIN_BYTES {
                                 open_lane(&mut opener);
                             }
-                            let Ok(MachineFrame::Runtime { frame }) = serde_json::from_str(&text) else {
+                            let Ok(MachineFrame::Runtime { frame }) = crate::machine_protocol::account_scope::legacy_frame(&text,protocol) else {
                                 continue;
                             };
                             let crate::runtime_wire::Frame::ExecutionReply { reply } = &frame else {

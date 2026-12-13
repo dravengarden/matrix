@@ -1,12 +1,14 @@
 //! Host-owned runtime admission and automatic-placement preferences.
 
-use super::Supervisor;
+use super::{AgentCommand, Supervisor};
 use crate::project_placement::{RuntimePreferences, RuntimeRestrictions};
 use std::sync::Arc;
 
 impl Supervisor {
     #[must_use]
     pub fn with_runtime_restrictions(mut self, restrictions: Arc<RuntimeRestrictions>) -> Self {
+        self.hub
+            .configure_runtime_restrictions(Arc::clone(&restrictions));
         self.runtime_restrictions = restrictions;
         self
     }
@@ -15,6 +17,36 @@ impl Supervisor {
     pub fn with_runtime_preferences(mut self, preferences: Arc<RuntimePreferences>) -> Self {
         self.runtime_preferences = preferences;
         self
+    }
+
+    pub(super) fn check_delivery_placement(&self, session_id: &str) -> Result<(), String> {
+        let info = self
+            .hub
+            .session_info(session_id)
+            .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        self.runtime_restrictions
+            .check(&info.meta.provider, &info.meta.machine_id)
+    }
+
+    pub(super) fn authorize_prompt_delivery(
+        &self,
+        session_id: &str,
+        command: &AgentCommand,
+    ) -> Result<(), String> {
+        self.check_delivery_placement(session_id)?;
+        self.hub.authorize_automation_prompt(session_id, command)?;
+        if let AgentCommand::Prompt(_, cmid, _) = command
+            && !cmid
+                .as_deref()
+                .is_some_and(|cmid| cmid.starts_with(crate::core::MANAGED_CALL_CMID_PREFIX))
+            && self.hub.is_managed_child(session_id)
+        {
+            // Only the parent's managed call controls a child conversation.
+            return Err(
+                "this child conversation is controlled by its parent's managed call".into(),
+            );
+        }
+        Ok(())
     }
 
     pub fn runtime_allowed(&self, provider: &str, machine: &str) -> bool {

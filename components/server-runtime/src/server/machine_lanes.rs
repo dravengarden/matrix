@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 /// What a lane needs from its authenticated primary connection.
 #[derive(Clone)]
 pub struct LaneTarget {
+    pub protocol: u16,
     pub connection: crate::machine_control::ConnectionToken,
     pub machine_id: String,
     pub execution_calls: Arc<tokio::sync::Semaphore>,
@@ -193,7 +194,7 @@ async fn serve(socket: WebSocket, state: Arc<AppState>, target: LaneTarget) {
         // A lane carries execution requests only.
         let Ok(crate::machine_protocol::MachineFrame::Runtime {
             frame: crate::runtime_wire::Frame::ExecutionRequest { request },
-        }) = serde_json::from_str(&text)
+        }) = crate::machine_protocol::account_scope::legacy_frame(&text, target.protocol)
         else {
             break;
         };

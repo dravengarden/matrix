@@ -640,6 +640,27 @@ impl Hub {
             })
     }
 
+    #[cfg(test)]
+    pub(crate) fn pin_test_runtime(&self, binding: &str) {
+        self.configure_runtime_restrictions(Arc::new(
+            crate::project_placement::RuntimeRestrictions::parse(&[binding.to_owned()]).unwrap(),
+        ));
+    }
+
+    pub(crate) fn configure_runtime_restrictions(
+        &self,
+        policy: Arc<crate::project_placement::RuntimeRestrictions>,
+    ) {
+        *self.inner.runtime_restrictions.lock() = policy;
+    }
+
+    pub(crate) fn runtime_placement_allowed(&self, meta: &SessionMeta) -> bool {
+        self.inner
+            .runtime_restrictions
+            .lock()
+            .allows_vendor_request(&meta.provider, &meta.machine_id)
+    }
+
     /// Settle an interrupted Provider reload against the surviving native
     /// worker. The reset and write-behind persistence travel independently;
     /// after reconnect the actual owner, not an unacknowledged intent, defines
@@ -650,9 +671,20 @@ impl Hub {
     /// provider account receives a snapshot whose launch spec does not match
     /// the session's bound execution/provider tuple.
     pub fn matches_runtime_snapshot_binding(&self, worker: &WorkerSnapshot) -> bool {
+        self.snapshot_matches(worker, true)
+    }
+
+    /// Stopping a surviving worker requires its identity even after the pin moves.
+    pub(crate) fn matches_stop_target(&self, worker: &WorkerSnapshot) -> bool {
+        self.snapshot_matches(worker, false)
+    }
+
+    fn snapshot_matches(&self, worker: &WorkerSnapshot, require_placement: bool) -> bool {
         self.matches_runtime_agent(&worker.session_id, worker.agent_no)
             && !self.session_info(&worker.session_id).is_some_and(|info| {
-                if !self.matches_delegation_launch(worker) {
+                if (require_placement && !self.runtime_placement_allowed(&info.meta))
+                    || !self.matches_delegation_launch(worker)
+                {
                     return true;
                 }
                 let enforce_binding = info.meta.execution_binding.is_some()
@@ -729,7 +761,8 @@ impl Hub {
             if self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &session.meta) {
                 return;
             }
-            if session.meta.active_agent_no != launch.agent_no.unwrap_or(1)
+            if !self.runtime_placement_allowed(&session.meta)
+                || session.meta.active_agent_no != launch.agent_no.unwrap_or(1)
                 || session.meta.provider != launch.provider
                 || session.meta.provider_account_id != launch.provider_account_id
                 || session

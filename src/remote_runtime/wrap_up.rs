@@ -512,6 +512,7 @@ mod tests {
     #[tokio::test]
     async fn wrap_up_single_session_refresh_publishes_only_changed_session() {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=local");
         for id in ["s1", "s2"] {
             hub.create_local_session(
                 id.into(),
@@ -545,6 +546,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_hint_returns_false_and_sends_single_frame() {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=local");
         hub.create_local_session(
             "s1".into(),
             "antigravity".into(),
@@ -582,6 +584,7 @@ mod tests {
     #[tokio::test]
     async fn rollout_drain_current_turn_wrap_up_hint() {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=local");
         hub.create_local_session(
             "s1".into(),
             "antigravity".into(),
@@ -668,6 +671,7 @@ mod tests {
             (2, true, true),
         ] {
             let hub = Hub::new();
+            hub.pin_test_runtime("antigravity=local");
             hub.create_local_session(
                 "s1".into(),
                 "antigravity".into(),
@@ -727,6 +731,7 @@ mod tests {
         for provider in ["codex", "antigravity"] {
             for version in [0, 1, 2] {
                 let hub = Hub::new();
+                hub.pin_test_runtime("antigravity=local");
                 hub.create_local_session(
                     "s1".into(),
                     provider.into(),
@@ -1403,6 +1408,7 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     async fn live_replacement_snapshot_retires_superseded_prompt_and_guards_recovery_draft() {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=local");
         hub.create_local_session(
             "s-sync".into(),
             "antigravity".into(),
@@ -1593,6 +1599,7 @@ mod tests {
             })),
         );
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=local");
         hub.restore_reconciling_runtime(vec![crate::core::RestoredSession {
             meta: bound_meta.clone(),
             log: vec![],

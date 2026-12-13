@@ -1430,7 +1430,7 @@ impl RemoteRuntime {
                     && worker.has_connected_owner()
                     && !worker.drain_requested
                     && matches!(worker.state, WorkerState::Running | WorkerState::Busy)
-                    && self.shared.hub.matches_runtime_snapshot_binding(&worker)
+                    && self.shared.hub.matches_stop_target(&worker)
             })
     }
 
@@ -3129,6 +3129,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn background_task_level_is_session_metadata_restored_from_snapshots() {
         let hub = Hub::new();
+        hub.pin_test_runtime("claude-code=local");
         hub.create_local_session(
             "s".to_owned(),
             "claude-code".to_owned(),
@@ -3671,6 +3672,7 @@ pub(crate) mod tests {
     async fn refusal_holds_queued_work_through_idle_and_reconnect_until_explicit_send() {
         for (provider, stop_reason) in [("claude-code", "Refusal"), ("codex", "refusal")] {
             let hub = Hub::new();
+            hub.pin_test_runtime("claude-code=local");
             hub.create_local_session(
                 "s".to_owned(),
                 provider.to_owned(),
@@ -4626,6 +4628,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn context_rejection_keeps_all_claude_workers_live_but_sessions_errored() {
         let hub = Hub::new();
+        hub.pin_test_runtime("claude-code=local");
         hub.create_local_session(
             "s".to_owned(),
             "claude-deepseek".to_owned(),
@@ -6316,6 +6319,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn recoverable_live_worker_flag_clears_on_worker_death_absence_and_disconnect() {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=ovh");
         let source: cowboy_provider_sdk::StandardProviderSource =
             serde_json::from_str(include_str!("../plugins/antigravity/provider.json")).unwrap();
         let behavior = source.compile().unwrap().runtime.behavior;
@@ -9089,6 +9093,7 @@ pub(crate) mod tests {
         let health = Arc::new(crate::core::PersistenceHealth::default());
         let (sink, mut store_rx) = crate::core::StoreSink::channel(32, health);
         let hub = Hub::with_store(Some(sink));
+        hub.pin_test_runtime("antigravity=local");
         let acks = hub.store_ack_sink();
         let (disp_tx, mut disp_rx) = tokio::sync::mpsc::channel(8);
         hub.set_dispatch_tx(disp_tx);
@@ -9192,6 +9197,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn r5_h5_reconnect_snapshot_with_pending_prompt_adopts_guard_before_projecting_running() {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=local");
         let (disp_tx, mut disp_rx) = tokio::sync::mpsc::channel(8);
         hub.set_dispatch_tx(disp_tx);
         hub.create_local_session(

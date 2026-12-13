@@ -15,7 +15,7 @@
     "components/wire/src/automations/binding.rs": "934b9c2968d1d205df8dd62f25de914abfb75e6e8d6ca1e63bd50b07f7a3bb27",
     "components/wire/src/machine_auth.rs": "adffa28275d9c72d0466cddce25b70b6112600520ab9c886117147f66cb3c14b",
     "components/wire/src/machine_protocol.rs": "f02d64fea5f4b22a7d63a3b5d5051e6aa1ee2c3c166810d8bc26d35464243d6a",
-    "components/wire/src/machine_protocol/account_scope.rs": "620ee1ded7a6d4008eb0f07bdb0f7d07edd879f13bef0b7864b8ba75babb5331",
+    "components/wire/src/machine_protocol/account_scope.rs": "56ae83271b08b717173c59d27dbec53fa591902afe55ad217aab1b3279c9f2d6",
     "components/wire/src/machine_protocol/portable_bundle.rs": "6cbb7737df0a1c3b9a183c1aa17a40eb04489b5b8d038576bfa587b72d28aa76",
     "components/wire/src/provider_account.rs": "5c68d37aa87fd8a74518e0a69720211d8e2925d4bd779e3d5d0dd1c74663a9b4",
     "components/wire/src/provider_account/lineage.rs": "17306668fb2033fe3329ab10721ad93066fc94837bd144769999444a5ead92bb",

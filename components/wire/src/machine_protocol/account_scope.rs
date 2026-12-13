@@ -258,12 +258,32 @@ pub fn legacy_frame(text: &str, protocol: u16) -> Result<super::MachineFrame> {
             }
         }
         if let Some(frame) = raw.get_mut("frame") {
-            for key in ["session", "launch", "start"] {
-                if let Some(launch) = frame.get_mut(key).filter(|v| v.is_object()) {
+            let check = |launch: &mut Value| -> Result<()> {
+                if launch.is_object() {
                     ensure!(
                         Scope::take(launch, protocol)?.is_none(),
                         "extended launch requires authenticated scope"
                     );
+                }
+                Ok(())
+            };
+            for path in [
+                "/session",
+                "/launch",
+                "/start",
+                "/command/session",
+                "/worker/launch",
+            ] {
+                if let Some(launch) = frame.pointer_mut(path) {
+                    check(launch)?;
+                }
+            }
+            if let Some(workers) = frame.get_mut("workers").and_then(Value::as_array_mut) {
+                for launch in workers
+                    .iter_mut()
+                    .filter_map(|worker| worker.get_mut("launch"))
+                {
+                    check(launch)?;
                 }
             }
         }
@@ -324,6 +344,43 @@ impl Inbound<super::portable_usage::PortableUsageRequest> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn legacy_runtime_refuses_nested_launch_scopes() {
+        let session =
+            json!({"session_id":"s","provider":"claude-code","cwd":"/work","generation":"g"});
+        let worker = json!({"session_id":"s","worker_epoch":"e","generation":"g","state":"busy","launch":session});
+        for (frame, path) in [
+            (
+                json!({"type":"core_command","command":{"command":"ensure_session","session":session}}),
+                "/command/session",
+            ),
+            (json!({"type":"snapshot","worker":worker}), "/worker/launch"),
+            (
+                json!({"type":"welcome","protocol":1,"controller_epoch":1,"workers":[worker,worker]}),
+                "/workers/1/launch",
+            ),
+        ] {
+            let mut raw = json!({"type":"runtime","frame":frame});
+            legacy_frame(&raw.to_string(), 77).unwrap();
+            let launch = raw["frame"].pointer_mut(path).unwrap();
+            launch["backend_id"] = json!("claude-code.anthropic");
+            assert!(legacy_frame(&raw.to_string(), 77).is_err());
+            raw["frame"].pointer_mut(path).unwrap()["custody"] = json!("portable");
+            for protocol in [75, 77] {
+                assert!(legacy_frame(&raw.to_string(), protocol).is_err());
+            }
+            if path == "/command/session" {
+                raw["frame"]["command"]["command"] = json!("recover_execution_session");
+                assert!(
+                    legacy_frame(&raw.to_string(), 77)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("extended launch")
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_account_carrier_checks_floor_and_correlation() {

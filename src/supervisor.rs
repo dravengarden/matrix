@@ -534,6 +534,7 @@ impl Supervisor {
         target: Option<&crate::send_delivery::DeliveryTarget>,
         next_checkpoint: bool,
     ) -> Result<crate::remote_runtime::SteeringDelivery, String> {
+        self.check_delivery_placement(session_id)?;
         if self.hub.is_managed_child(session_id)
             || self.hub.is_orchestrated_child(session_id)
             || self.hub.is_automation_run(session_id)
@@ -612,7 +613,9 @@ impl Supervisor {
     }
 
     pub fn refresh_wrap_up_steering(&self, session_id: &str) {
-        if let Ok(runtime) = self.runtime_for_session(session_id) {
+        if self.check_delivery_placement(session_id).is_ok()
+            && let Ok(runtime) = self.runtime_for_session(session_id)
+        {
             runtime.refresh_session_wrap_up_steering(session_id);
         }
     }
@@ -631,7 +634,9 @@ impl Supervisor {
         target: &crate::send_delivery::DeliveryTarget,
         follow_up: Option<crate::core::WrapUpFollowUp<'_>>,
     ) -> bool {
-        if self.hub.wrap_up_hint_blocked(session_id) {
+        if self.check_delivery_placement(session_id).is_err()
+            || self.hub.wrap_up_hint_blocked(session_id)
+        {
             return false;
         }
         self.runtime_for_session(session_id).is_ok_and(|runtime| {
@@ -664,26 +669,6 @@ impl Supervisor {
             None
         };
         admission.map(|admit| admit(session_id)).transpose()
-    }
-
-    fn authorize_prompt_delivery(
-        &self,
-        session_id: &str,
-        command: &AgentCommand,
-    ) -> Result<(), String> {
-        self.hub.authorize_automation_prompt(session_id, command)?;
-        if let AgentCommand::Prompt(_, cmid, _) = command
-            && !cmid
-                .as_deref()
-                .is_some_and(|cmid| cmid.starts_with(crate::core::MANAGED_CALL_CMID_PREFIX))
-            && self.hub.is_managed_child(session_id)
-        {
-            // Only the parent's managed call controls a child conversation.
-            return Err(
-                "this child conversation is controlled by its parent's managed call".into(),
-            );
-        }
-        Ok(())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1545,9 +1530,13 @@ mod tests {
     }
 
     fn preparing_web_session(hub: &Hub, cwd: &str) {
+        preparing_provider_session(hub, cwd, "codex");
+    }
+
+    fn preparing_provider_session(hub: &Hub, cwd: &str, provider: &str) {
         hub.create_session(SessionRegistration {
             id: "s".to_owned(),
-            provider: "codex".to_owned(),
+            provider: provider.to_owned(),
             provider_version: String::new(),
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
@@ -1571,6 +1560,72 @@ mod tests {
         let router = RuntimeRouter::new();
         router.install("hawk".to_owned(), runtime);
         Supervisor::new(hub, root, 0, router)
+    }
+
+    #[tokio::test]
+    async fn surviving_busy_claude_requires_current_pin_for_adoption_and_delivery() {
+        let root = TestDir::new();
+        let cwd = root.path().display().to_string();
+        for pin in [None, Some("ovh"), Some("hawk")] {
+            let hub = Hub::new();
+            preparing_provider_session(&hub, &cwd, "claude-code");
+            let mut worker = worker_snapshot(&cwd);
+            worker.launch.as_mut().unwrap().provider = "claude-code".into();
+            worker.state = WorkerState::Busy;
+            worker.current_turn_id = Some("turn".into());
+            worker.supports_current_turn = true;
+            let runtime = RemoteRuntime::for_test(hub.clone(), vec![worker.clone()]);
+            runtime.connect_for_test();
+            let bindings = pin
+                .map(|machine| format!("claude-code={machine}"))
+                .into_iter()
+                .collect::<Vec<_>>();
+            let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone())
+                .with_runtime_restrictions(Arc::new(
+                    crate::project_placement::RuntimeRestrictions::parse(&bindings).unwrap(),
+                ));
+            let allowed = pin == Some("hawk");
+            assert_eq!(hub.accept_runtime_snapshot(&worker), allowed);
+            assert!(hub.matches_stop_target(&worker));
+            let steer = supervisor.start_steer("s", vec![], "cmid".into(), None, false);
+            if allowed {
+                assert!(steer.is_ok());
+                continue;
+            }
+            assert!(steer.is_err_and(|error| error.contains("not permitted")));
+            for command in [
+                AgentCommand::Prompt(vec![], None, None),
+                AgentCommand::Permission {
+                    request_id: "r".into(),
+                    option_id: Some("allow".into()),
+                },
+            ] {
+                assert!(
+                    supervisor
+                        .send("s", command)
+                        .unwrap_err()
+                        .contains("not permitted")
+                );
+            }
+            assert!(runtime.pending_for_test().is_empty());
+            let mut wire = Vec::new();
+            assert!(
+                !runtime
+                    .send_native_test(
+                        &mut wire,
+                        CoreCommand::EnsureSession {
+                            session: worker.launch.unwrap()
+                        }
+                    )
+                    .await
+                    .unwrap()
+            );
+            assert!(wire.is_empty());
+            supervisor.send("s", AgentCommand::Cancel).unwrap();
+            let cancel = runtime.pending_for_test().pop().unwrap();
+            assert!(matches!(cancel, CoreCommand::Cancel { .. }));
+            assert!(runtime.send_native_test(&mut wire, cancel).await.unwrap());
+        }
     }
 
     #[tokio::test]

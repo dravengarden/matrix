@@ -5251,6 +5251,7 @@ async fn provider_reload_rejects_a_prompt_that_won_the_race() {
 #[test]
 fn provider_reload_reconciles_interrupted_reset_without_migrating_native_identity() {
     let (hub, before) = provider_reload_fixture();
+    hub.pin_test_runtime("claude-code=local");
     let behavior = crate::provider::legacy_behavior("codex");
     hub.begin_provider_reload(
         &before,

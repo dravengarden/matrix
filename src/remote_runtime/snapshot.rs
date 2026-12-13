@@ -508,7 +508,7 @@ fn authorize_draining_crashed_epoch_locked(
         &worker.session_id,
         &worker.worker_epoch,
         worker.agent_session_id.as_deref(),
-    ) || !shared.hub.matches_runtime_snapshot_binding(worker)
+    ) || !shared.hub.matches_stop_target(worker)
     {
         clear_draining_crashed_epoch_if_matches(shared, &worker.session_id, &worker.worker_epoch);
         return false;
@@ -1547,6 +1547,7 @@ mod crashed_drain_tests {
     #[tokio::test]
     async fn custody_removal_exit_reason_reaches_session_history() {
         let hub = crate::core::Hub::new();
+        hub.pin_test_runtime("matrix-pi-anthropic=local");
         hub.create_local_session(
             "s-1".into(),
             "matrix-pi-anthropic".into(),

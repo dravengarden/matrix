@@ -51,10 +51,16 @@ impl RuntimeRestrictions {
         let mut providers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for binding in bindings {
             let (provider, machine) = runtime_binding(binding, "restriction")?;
-            providers
-                .entry(restriction_key(provider).into())
-                .or_default()
-                .insert(machine.into());
+            let key = restriction_key(provider);
+            let machines = providers.entry(key.into()).or_default();
+            // A predecessor interprets repeated flags as a union after rollback.
+            if matches!(key, "claude-code.anthropic" | "matrix-pi-anthropic") {
+                ensure!(
+                    machines.is_empty(),
+                    "{provider} accepts only one --provider-runtime-machine entry"
+                );
+            }
+            machines.insert(machine.into());
         }
         Ok(Self(providers))
     }
@@ -468,7 +474,6 @@ mod tests {
     fn single_allowed_runtime_requires_exactly_one_distinct_machine() {
         let policy = RuntimeRestrictions::parse(&[
             "claude-code=ovh".into(),
-            "claude-code=ovh".into(),
             "antigravity=ovh".into(),
             "antigravity=hawk".into(),
         ])
@@ -485,12 +490,8 @@ mod tests {
 
     #[test]
     fn runtime_restrictions_fail_closed_for_new_machines_and_keep_variants_independent() {
-        let policy = RuntimeRestrictions::parse(&[
-            "codex=ovh".into(),
-            "claude-code=ovh".into(),
-            "claude-code=backup".into(),
-        ])
-        .unwrap();
+        let policy =
+            RuntimeRestrictions::parse(&["codex=ovh".into(), "claude-code=ovh".into()]).unwrap();
         assert!(policy.allows("codex", "ovh"));
         assert!(!policy.allows("claude-code", "backup"));
         for machine in ["hawk", "falcon", "macbook-air", "local", "new-machine"] {
@@ -520,17 +521,37 @@ mod tests {
         ];
         for name in names {
             let allowed = RuntimeRestrictions::parse(&[format!("{name}=ovh")]).unwrap();
-            let conflict =
+            assert!(
                 RuntimeRestrictions::parse(&["claude-code=ovh".into(), format!("{name}=other")])
-                    .unwrap();
+                    .is_err()
+            );
             for key in names {
                 assert!(allowed.check(key, "ovh").is_ok());
                 assert!(allowed.check(key, "other").is_err());
                 assert!(RuntimeRestrictions::default().check(key, "ovh").is_err());
-                assert!(conflict.check(key, "ovh").is_err());
-                assert!(conflict.check(key, "other").is_err());
             }
             assert!(allowed.check("claude-code.deepseek", "other").is_ok());
+        }
+    }
+
+    #[test]
+    fn controller_rejects_repeated_anthropic_pins_before_rollback() {
+        for provider in ["claude-code", "matrix-pi-anthropic"] {
+            for other in ["ovh", "hawk"] {
+                assert!(
+                    RuntimeRestrictions::parse(&[
+                        format!("{provider}=ovh"),
+                        format!("{provider}={other}")
+                    ])
+                    .is_err()
+                );
+            }
+        }
+        let policy =
+            RuntimeRestrictions::parse(&["antigravity=ovh".into(), "antigravity=hawk".into()])
+                .unwrap();
+        for machine in ["ovh", "hawk"] {
+            assert!(policy.allows_vendor_request("antigravity", machine));
         }
     }
 

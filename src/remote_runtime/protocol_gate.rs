@@ -574,6 +574,7 @@ mod tests {
     async fn pre_62_wire_send_strips_baseline_and_blocks_non_baseline_without_emitting_experiment()
     {
         let hub = Hub::new();
+        hub.pin_test_runtime("antigravity=ovh");
         for id in ["daily-ai", "treat-1"] {
             hub.create_session(crate::core::SessionRegistration {
                 id: id.to_owned(),

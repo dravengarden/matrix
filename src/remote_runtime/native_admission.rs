@@ -531,6 +531,9 @@ async fn snapshot_admission(
         return EventAdmission::DefinitiveDiscard;
     }
     if !matches(&meta, launch) {
+        if !shared.hub.runtime_placement_allowed(&meta) {
+            return EventAdmission::DefinitiveDiscard;
+        }
         match recover_restarted_reload_rollback(shared, &store, worker, &meta, launch).await {
             Ok(updated) => meta = updated,
             Err(outcome) => return outcome,
@@ -1100,6 +1103,23 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         .and_then(|id| shared.hub.session_info(id))
         .map(|info| info.meta);
     if command.session_id().is_some() && meta.is_none() {
+        return Ok(SendOutcome::Denied);
+    }
+    // Recheck queued delivery at the writer, including legacy default accounts.
+    if !matches!(
+        command,
+        CoreCommand::CancelTurn { .. }
+            | CoreCommand::StopSession { .. }
+            | CoreCommand::DrainSession { .. }
+            | CoreCommand::HibernateSession { .. }
+    ) && meta.as_ref().is_some_and(|meta| {
+        !shared.hub.runtime_placement_allowed(meta)
+            || shared
+                .machine_id
+                .as_ref()
+                .is_some_and(|machine| *machine != meta.machine_id)
+            || launch(&command).is_some_and(|launch| launch.provider != meta.provider)
+    }) {
         return Ok(SendOutcome::Denied);
     }
     if !mcp_launch_current(&shared.hub, &command) {
