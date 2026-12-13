@@ -150,7 +150,8 @@ if (process.argv[2] === "custody-worker") {
       await session.configure("model", settings.model);
       return session;
     });
-    assert.equal(app.initialize().agentInfo.version, "0.6.2");
+    assert.equal(manifest.runtime.network, "ipv4_only_v1");
+    assert.equal(app.initialize().agentInfo.version, "0.6.3");
     const { sessionId } = await app["session/new"]({ params: { cwd: "/", mcpServers: [] } });
     for (const preset of manifest.configuration_presets) {
       for (const [id, value] of Object.entries(preset.values)) {

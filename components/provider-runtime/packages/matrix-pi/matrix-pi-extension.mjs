@@ -84,6 +84,9 @@ function parseConfig(raw) {
   if (value.promptCacheKey !== void 0 && (typeof value.promptCacheKey !== "string" || !/^mpi-[0-9a-f]{32}$/.test(value.promptCacheKey))) {
     throw new ConfigError("invalid promptCacheKey");
   }
+  if (value.anthropicCacheTtl !== void 0 && value.anthropicCacheTtl !== "5m" && value.anthropicCacheTtl !== "1h") {
+    throw new ConfigError("invalid anthropicCacheTtl");
+  }
   if (value.readOnly !== void 0 && typeof value.readOnly !== "boolean") {
     throw new ConfigError("readOnly must be boolean");
   }
@@ -103,6 +106,7 @@ function parseConfig(raw) {
     ...value.split === void 0 ? {} : { split: value.split },
     ...value.readOnly === void 0 ? {} : { readOnly: value.readOnly },
     ...value.promptCacheKey === void 0 ? {} : { promptCacheKey: value.promptCacheKey },
+    ...value.anthropicCacheTtl === void 0 ? {} : { anthropicCacheTtl: value.anthropicCacheTtl },
     session: value.session,
     socket: value.socket,
     allowedProviders: allowed,
@@ -915,15 +919,43 @@ function explicitCache(payload, prompt, key) {
     ]
   };
 }
-function anthropicCache(payload, prompt) {
+function upgradeEphemeralCache(value, cacheControl) {
+  if (Array.isArray(value)) {
+    let changed = false;
+    const mapped = value.map((entry) => {
+      const next2 = upgradeEphemeralCache(entry, cacheControl);
+      if (next2 !== entry) changed = true;
+      return next2;
+    });
+    return changed ? mapped : value;
+  }
+  if (typeof value !== "object" || value === null) return value;
+  const record = value;
+  let next;
+  const existing = record.cache_control;
+  if (typeof existing === "object" && existing !== null && existing.type === "ephemeral") {
+    next = { ...record, cache_control: { ...cacheControl } };
+  }
+  if (Array.isArray(record.content)) {
+    const content = upgradeEphemeralCache(record.content, cacheControl);
+    if (content !== record.content) next = { ...next ?? record, content };
+  }
+  return next ?? value;
+}
+function anthropicCache(payload, prompt, ttl) {
   const body = payload;
   const system = body?.system;
   if (!Array.isArray(system) || system.length !== 1 || system[0]?.text !== fullPrompt(prompt))
     return payload;
+  const cacheControl = ttl === void 0 ? { type: "ephemeral" } : { type: "ephemeral", ttl };
+  const tools = ttl === void 0 || !Array.isArray(body.tools) ? body.tools : upgradeEphemeralCache(body.tools, cacheControl);
+  const messages = ttl === void 0 || !Array.isArray(body.messages) ? body.messages : upgradeEphemeralCache(body.messages, cacheControl);
   return {
     ...body,
+    ...tools === body.tools ? {} : { tools },
+    ...messages === body.messages ? {} : { messages },
     system: [
-      { type: "text", text: prompt.stable, cache_control: { type: "ephemeral" } },
+      { type: "text", text: prompt.stable, cache_control: cacheControl },
       { type: "text", text: "\n\n" + prompt.session }
     ]
   };
@@ -1424,7 +1456,7 @@ function breakpointCount(value) {
 }
 
 // packages/extension/src/index.ts
-var EXTENSION_VERSION = "0.6.2";
+var EXTENSION_VERSION = "0.6.3";
 var TARGET_PROMPT_VERSION = 1;
 var SUMMARY_PROMPT = `You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.
 
@@ -1617,7 +1649,7 @@ async function matrixPi(pi) {
       channel.refusal(reason);
       return void 0;
     }
-    const payload = ctx.model?.api === "openai-responses" && runPrompt !== void 0 ? explicitCache(event.payload, runPrompt, config.promptCacheKey) : ctx.model?.provider === "anthropic" && runPrompt !== void 0 ? anthropicCache(event.payload, runPrompt) : event.payload;
+    const payload = ctx.model?.api === "openai-responses" && runPrompt !== void 0 ? explicitCache(event.payload, runPrompt, config.promptCacheKey) : ctx.model?.provider === "anthropic" && runPrompt !== void 0 ? anthropicCache(event.payload, runPrompt, config.anthropicCacheTtl) : event.payload;
     requestsSeen = true;
     const observation = tracker.observe(payload, frozen?.stable);
     request = {

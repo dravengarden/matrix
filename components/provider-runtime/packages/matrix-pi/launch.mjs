@@ -11752,6 +11752,7 @@ import { join as join2 } from "node:path";
 
 // packages/acp-adapter/src/anthropic.ts
 import { randomBytes } from "node:crypto";
+import { setDefaultResultOrder } from "node:dns";
 import { realpathSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -11845,9 +11846,17 @@ function headersFor(req, key) {
   }
   return headers;
 }
+function validCacheControl(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record4 = value;
+  if (record4.type !== "ephemeral") return false;
+  const keys = Object.keys(record4);
+  if (keys.length === 1) return true;
+  return keys.length === 2 && (record4.ttl === "5m" || record4.ttl === "1h");
+}
 function checkBody(body, report, { markers, paths }) {
   const { system, messages: _messages, ...options } = body;
-  if (!Array.isArray(system) || (report.compaction ? system.length !== 1 || system[0]?.cache_control !== void 0 || report.blocks.length !== 0 : system.length !== 2 || system[0]?.cache_control?.type !== "ephemeral" || Object.keys(system[0].cache_control).length !== 1 || system[1]?.cache_control !== void 0) || !system.every(
+  if (!Array.isArray(system) || (report.compaction ? system.length !== 1 || system[0]?.cache_control !== void 0 || report.blocks.length !== 0 : system.length !== 2 || !validCacheControl(system[0]?.cache_control) || system[1]?.cache_control !== void 0) || !system.every(
     (block) => block?.type === "text" && typeof block.text === "string" && Object.keys(block).every((k) => ["type", "text", "cache_control"].includes(k))
   ))
     return refused;
@@ -11872,6 +11881,7 @@ function checkBody(body, report, { markers, paths }) {
 }
 async function startAnthropicGate(access, currentTurn) {
   if (!validKey(access.apiKey)) throw new Error("anthropic_subscription_token_refused");
+  setDefaultResultOrder("ipv4first");
   const token = randomBytes(32).toString("hex");
   async function handle(req, res) {
     const turn = req.headers["x-api-key"] === token ? currentTurn() : void 0;
@@ -25299,6 +25309,12 @@ function list(value, separator) {
 function requiresExecution(env) {
   return env.MATRIX_PI_REQUIRE_EXECUTION === "1" || list(env.MATRIX_PI_PROVIDERS, ",").includes("anthropic");
 }
+function anthropicCacheTtl(env) {
+  const value = env.MATRIX_PI_ANTHROPIC_CACHE_TTL?.trim();
+  if (!value) return void 0;
+  if (value === "5m" || value === "1h") return value;
+  throw new Error("MATRIX_PI_ANTHROPIC_CACHE_TTL must be 5m or 1h");
+}
 function checkAnthropicProviders(providers, ...endpoints) {
   if (!providers.includes("anthropic")) return;
   if (providers.includes("google-ai-ultra")) {
@@ -25337,6 +25353,7 @@ function settingsFromEnv(env = process.env, args = []) {
     stateDir,
     requireExecution: requiresExecution(env),
     anthropic: providers.includes("anthropic") ? anthropicAccess(env, stateDir) : void 0,
+    anthropicCacheTtl: anthropicCacheTtl(env),
     deepseekBaseUrl,
     openai,
     allowedProviders: providers.length > 0 ? providers : ["google-ai-ultra", "deepseek"],
@@ -26196,6 +26213,7 @@ var PiSession = class _PiSession {
             session: launchId,
             socket,
             promptCacheKey: promptCacheKey(credentialDir, cwd, split?.cacheWorkspace),
+            ...settings2.anthropicCacheTtl === void 0 ? {} : { anthropicCacheTtl: settings2.anthropicCacheTtl },
             allowedProviders: settings2.allowedProviders,
             writeRoots: settings2.mcp.readOnly || split !== void 0 ? [] : [cwd],
             readOnly: settings2.mcp.readOnly,
@@ -26676,7 +26694,7 @@ function stopReason(aborted2, last) {
 
 // packages/acp-adapter/src/agent.ts
 var ADAPTER_NAME = "matrix-pi-acp";
-var ADAPTER_VERSION = "0.6.2";
+var ADAPTER_VERSION = "0.6.3";
 function parseSteering(raw) {
   const params = raw ?? {};
   if (typeof params.sessionId !== "string" || !Array.isArray(params.prompt)) {

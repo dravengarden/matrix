@@ -1,11 +1,11 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
-    "name": "Matrix Pi · Gemini",
+    "name": "Matrix Pi \u00b7 Gemini",
     "vendor": "Pi",
     "summary": "Matrix-tuned Pi coding agent on your Google AI Ultra plan, with byte-stable prompt caching",
     "accent": "#1D4ED8",
@@ -33,8 +33,8 @@
   "configuration_presets": [
     {
       "id": "gemini-neon-high",
-      "name": "Neon · High",
-      "detail": "Gemini 4 Neon · High reasoning",
+      "name": "Neon \u00b7 High",
+      "detail": "Gemini 4 Neon \u00b7 High reasoning",
       "is_default": true,
       "values": {
         "model": "google-ai-ultra/gemini-4-neon",
@@ -43,8 +43,8 @@
     },
     {
       "id": "gemini-neon-xhigh",
-      "name": "Neon · XHigh",
-      "detail": "Gemini 4 Neon · Xhigh reasoning",
+      "name": "Neon \u00b7 XHigh",
+      "detail": "Gemini 4 Neon \u00b7 Xhigh reasoning",
       "is_default": false,
       "values": {
         "model": "google-ai-ultra/gemini-4-neon",
@@ -53,8 +53,8 @@
     },
     {
       "id": "gemini-hydrogen-high",
-      "name": "Hydrogen · High",
-      "detail": "Gemini 4 Hydrogen · High reasoning",
+      "name": "Hydrogen \u00b7 High",
+      "detail": "Gemini 4 Hydrogen \u00b7 High reasoning",
       "is_default": false,
       "values": {
         "model": "google-ai-ultra/gemini-4-hydrogen",
@@ -63,8 +63,8 @@
     },
     {
       "id": "gemini-carbon-high",
-      "name": "Carbon · High",
-      "detail": "Gemini 4 Carbon · High reasoning",
+      "name": "Carbon \u00b7 High",
+      "detail": "Gemini 4 Carbon \u00b7 High reasoning",
       "is_default": false,
       "values": {
         "model": "google-ai-ultra/gemini-4-carbon",
@@ -91,10 +91,10 @@
         "Working"
       ],
       "interval_ms": 4200,
-      "suffix": "…",
+      "suffix": "\u2026",
       "effect": "shimmer"
     },
-    "accessible_label": "Matrix Pi · Gemini is working"
+    "accessible_label": "Matrix Pi \u00b7 Gemini is working"
   },
   "host": {
     "schema_version": 2,
@@ -206,9 +206,9 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.6.2",
+        "version": "0.6.3",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:16ad5606816be447fdea72b9615f54f119ab45e51ab23574fef5298c1a48eb10",
+        "integrity": "sha256:e19e6b4bad72aadeb991556bb2858fdfedee162d50028fb397006f35431ee23e",
         "private": true
       },
       {

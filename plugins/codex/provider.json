@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex",
-  "version": "3.7.9",
+  "version": "3.7.10",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -33,7 +33,7 @@
         "Working"
       ],
       "interval_ms": 4200,
-      "suffix": "…",
+      "suffix": "\u2026",
       "effect": "shimmer"
     },
     "accessible_label": "Codex is working"
@@ -41,8 +41,8 @@
   "configuration_presets": [
     {
       "id": "astra-6-3-medium",
-      "name": "Astra 6.3 · Medium",
-      "detail": "GPT-6.3-Astra · Medium reasoning",
+      "name": "Astra 6.3 \u00b7 Medium",
+      "detail": "GPT-6.3-Astra \u00b7 Medium reasoning",
       "is_default": true,
       "values": {
         "model": "gpt-6.3-astra",
@@ -51,8 +51,8 @@
     },
     {
       "id": "astra-6-3-low",
-      "name": "Astra 6.3 · Low",
-      "detail": "GPT-6.3-Astra · Low reasoning",
+      "name": "Astra 6.3 \u00b7 Low",
+      "detail": "GPT-6.3-Astra \u00b7 Low reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -61,8 +61,8 @@
     },
     {
       "id": "astra-6-3-high",
-      "name": "Astra 6.3 · High",
-      "detail": "GPT-6.3-Astra · High reasoning",
+      "name": "Astra 6.3 \u00b7 High",
+      "detail": "GPT-6.3-Astra \u00b7 High reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -71,8 +71,8 @@
     },
     {
       "id": "astra-6-3-xhigh",
-      "name": "Astra 6.3 · XHigh",
-      "detail": "GPT-6.3-Astra · Extra high reasoning",
+      "name": "Astra 6.3 \u00b7 XHigh",
+      "detail": "GPT-6.3-Astra \u00b7 Extra high reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -81,8 +81,8 @@
     },
     {
       "id": "astra-6-3-max",
-      "name": "Astra 6.3 · Max",
-      "detail": "GPT-6.3-Astra · Max reasoning",
+      "name": "Astra 6.3 \u00b7 Max",
+      "detail": "GPT-6.3-Astra \u00b7 Max reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",
@@ -91,8 +91,8 @@
     },
     {
       "id": "astra-6-3-ultra",
-      "name": "Astra 6.3 · Ultra",
-      "detail": "GPT-6.3-Astra · Ultra reasoning",
+      "name": "Astra 6.3 \u00b7 Ultra",
+      "detail": "GPT-6.3-Astra \u00b7 Ultra reasoning",
       "is_default": false,
       "values": {
         "model": "gpt-6.3-astra",

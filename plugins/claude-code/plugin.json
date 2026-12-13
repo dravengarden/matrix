@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "claude-code",
-  "version": "3.20.166",
-  "component_release": "3.249.0",
+  "version": "3.20.167",
+  "component_release": "3.251.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
@@ -29,7 +29,7 @@
     },
     {
       "id": "cowboy.provider-runtime",
-      "version": "1.3.108"
+      "version": "1.3.109"
     },
     {
       "id": "cowboy.memory-client",
