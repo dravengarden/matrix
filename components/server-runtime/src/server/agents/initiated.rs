@@ -107,35 +107,6 @@ pub async fn child_allowed(
     .await
 }
 
-/// Why a Provider is never a candidate of an agent's managed call: the owner
-/// kept its resolved Account for their own sessions. Unresolvable accounts
-/// keep their own refusals downstream.
-pub async fn call_candidate_refusal(
-    state: &AppState,
-    owner: Option<&str>,
-    provider: &str,
-) -> Option<&'static str> {
-    let owner = owner?;
-    let account = provider_accounts::resolve_for_create(
-        &state.accounts,
-        owner,
-        provider,
-        calls::account(provider).as_ref(),
-    )
-    .await
-    .ok()?;
-    agent_initiated_allowed(
-        &state.accounts,
-        owner,
-        provider,
-        &account,
-        CallerKind::AgentInitiated,
-    )
-    .await
-    .err()
-    .map(|refusal| refusal.code)
-}
-
 /// Session creation: the typed HTTP refusal of a `deny` Account for a caller
 /// that is not a person, before any session row or worker exists.
 pub async fn creation_refusal(
@@ -158,4 +129,28 @@ pub async fn child_of_allowed(state: &AppState, parent_session_id: &str) -> Resu
         Some(info) => child_allowed(state, &info.meta).await,
         None => Ok(()),
     }
+}
+
+/// A new managed call on a selected Agent's owner-started-only Account: the
+/// schema-1 refusal naming the safe Account label.
+pub async fn selected_call_refusal(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    selected: Option<&Binding>,
+) -> Option<Value> {
+    let binding = selected?;
+    let owner = meta.owner_user_id.as_deref()?;
+    let caller = CallerKind::AgentInitiated;
+    let refusal = agent_initiated_allowed(
+        &state.accounts,
+        owner,
+        &binding.provider,
+        &binding.account,
+        caller,
+    )
+    .await
+    .err()?;
+    Some(json!({"schema":1,"state":"error","error":{
+        "code":refusal.code,"admission":"not_submitted",
+        "account":refusal.account_label,"message":refusal.message()}}))
 }

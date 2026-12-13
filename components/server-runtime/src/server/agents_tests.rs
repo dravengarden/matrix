@@ -756,10 +756,6 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
     assert_eq!(state.hub.session_list().len(), before);
 
     // (c)(f) Managed calls and Route/auto selection never see the Provider.
-    assert_eq!(
-        initiated::call_candidate_refusal(state, Some(OWNER_ID), "matrix-pi-anthropic").await,
-        Some("agent_initiated_use_denied")
-    );
 
     // (d) Children of a session on the Account: subagents, swarm workers,
     // workflows. The parent exists, but no child row or worker is created.
@@ -774,12 +770,6 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
     let sub: crate::server::subagents::StartSubagentRequest =
         serde_json::from_value(json!({"prompt":"work","workspace":"share"}))?;
     let err = crate::server::subagents::start_subagent(state, "parent", "op-sub", sub)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "agent_initiated_use_denied");
-    let worker: crate::server::swarms::AddWorkerRequest =
-        serde_json::from_value(json!({"name":"w","brief":"work"}))?;
-    let err = crate::server::swarms::swarm_add(state, "parent", "op-swarm", worker)
         .await
         .unwrap_err();
     assert_eq!(err.code, "agent_initiated_use_denied");
@@ -808,10 +798,6 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
 
     // The owner allows it; every path admits again.
     set_use(state, &account, Allow, "allow-anthropic").await;
-    assert_eq!(
-        initiated::call_candidate_refusal(state, Some(OWNER_ID), "matrix-pi-anthropic").await,
-        None
-    );
     assert!(initiated::child_allowed(state, &parent).await.is_ok());
     let (status, body) = create(crate::prompt_origin::RequestCaller::agent("parent")).await;
     assert_ne!(
@@ -867,5 +853,176 @@ async fn owner_started_sessions_use_deny_accounts() -> Result<()> {
     // admission path of an existing session consults the policy.
     let agent = read(state, OWNER_ID, Some(&id)).await?;
     assert_eq!(agent["agent_initiated"], false, "{agent}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn unclassified_named_accounts_fail_closed_but_the_ambient_default_does_not() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let revision = db.provider_accounts(OWNER_ID).await?.revision;
+    let MutationResult::Applied(created) = db
+        .mutate_provider_accounts(
+            OWNER_ID,
+            "unclassified",
+            &Mutation {
+                expected_revision: revision,
+                change: AccountChange::Create {
+                    provider_id: "codex".into(),
+                    label: "Unclassified".into(),
+                },
+            },
+        )
+        .await?
+    else {
+        anyhow::bail!("create refused")
+    };
+    // No metadata row and no signed manifest: nothing classifies the Account.
+    assert!(
+        db.account_metadata(OWNER_ID, created.account_id.as_str())
+            .await?
+            .is_none()
+    );
+    use crate::store::provider_accounts::agent_use::AgentInitiatedUse::{Allow, Deny};
+    assert_eq!(
+        initiated::effective_use(&state.accounts, OWNER_ID, "codex", &created.account_id).await,
+        Deny
+    );
+    let refusal = agent_initiated_allowed(
+        &state.accounts,
+        OWNER_ID,
+        "codex",
+        &created.account_id,
+        CallerKind::AgentInitiated,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refusal.account_label, "Unclassified");
+    // The legacy ambient default has no metadata row by construction.
+    assert_eq!(
+        initiated::effective_use(&state.accounts, OWNER_ID, "codex", &Default::default()).await,
+        Allow
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_facing_agent_lists_hide_owner_started_only_agents() -> Result<()> {
+    let fixture = capability_exposure::test_support::Fixture::with_pins(
+        Arc::new(peer_notices::tests::UnusedAgentApi),
+        Hub::new(),
+        "agents",
+        None,
+        None,
+        &["matrix-pi-anthropic=hawk".into()],
+    )
+    .await;
+    let state = &fixture.state;
+    let (id, _) = seed(state, "matrix-pi-anthropic").await?;
+    let list = |kind| {
+        let state = state.clone();
+        async move {
+            body_code(list(State(state), Extension(caller(kind))).await)
+                .await
+                .1
+        }
+    };
+    let find = |body: &Value| {
+        body["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let owner = find(&list(crate::prompt_origin::RequestCaller::Person).await);
+    assert_eq!(owner["agent_initiated"], false);
+    assert_eq!(
+        owner["usable"], true,
+        "owners keep the complete list: {owner}"
+    );
+    let agent = find(&list(crate::prompt_origin::RequestCaller::agent("parent")).await);
+    assert_eq!(agent["agent_initiated"], false);
+    assert_eq!(agent["usable"], false);
+    assert_eq!(agent["unusable_reason"], "agent_initiated_use_denied");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_cannot_stage_a_legacy_next_agent_on_an_owner_started_only_account() -> Result<()>
+{
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (_, session) = tests_support::deny_parent(state, "ctx").await;
+    let meta = state.hub.session_info(&session).unwrap().meta;
+    store(state)?.insert_session(&meta).await?;
+    let account = meta.provider_account_id.clone();
+    let edit = |account: &crate::provider_account::ProviderAccountId| -> session_context::Edit {
+        serde_json::from_value(json!({"revision":0,"sources":[],"next_agent":{
+            "provider":"codex","provider_account_id":account,
+            "machine_id":"project","cwd":"/project"}}))
+        .unwrap()
+    };
+    let stage = |kind| {
+        let state = state.clone();
+        let edit = edit(&account);
+        let auth = caller(kind).observe_permissions(&state.hub).unwrap();
+        async move {
+            body_code(
+                session_context::set(
+                    State(state),
+                    Extension(auth),
+                    Path("ctx".into()),
+                    Json(edit),
+                )
+                .await,
+            )
+            .await
+            .1
+        }
+    };
+    let refused = stage(crate::prompt_origin::RequestCaller::agent("ctx")).await;
+    assert!(
+        refused.to_string().contains("agent_initiated_use_denied")
+            && refused.to_string().contains("OpenAI API"),
+        "{refused}"
+    );
+    // A person's own switch is never refused for the policy.
+    let person = stage(crate::prompt_origin::RequestCaller::Person).await;
+    assert!(
+        !person.to_string().contains("agent_initiated_use_denied"),
+        "{person}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_selected_agents_new_call_is_refused_with_the_account_label() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (_, session) = tests_support::deny_parent(state, "caller").await;
+    let meta = state.hub.session_info(&session).unwrap().meta;
+    let binding = Binding {
+        id: "agent".into(),
+        revision: 1,
+        provider: "codex".into(),
+        account: meta.provider_account_id.clone(),
+        preset: None,
+        pin: None,
+    };
+    let refusal = initiated::selected_call_refusal(state, &meta, Some(&binding))
+        .await
+        .unwrap();
+    assert_eq!(refusal["error"]["code"], "agent_initiated_use_denied");
+    assert_eq!(refusal["error"]["admission"], "not_submitted");
+    assert_eq!(refusal["error"]["account"], "OpenAI API");
+    // Without a selected Agent the refusal comes from candidate readiness.
+    assert!(
+        initiated::selected_call_refusal(state, &meta, None)
+            .await
+            .is_none()
+    );
     Ok(())
 }

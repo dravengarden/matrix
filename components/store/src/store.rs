@@ -87,6 +87,7 @@ pub use managed_calls::{
     NoticeDeliveryState, NoticeEchoEvidence, NoticeReconciliation, completion_id_for_call,
     is_completed_turn_stop_reason,
 };
+pub mod operation_probe;
 pub mod preferences;
 pub mod provider_accounts;
 pub mod reader_floor;

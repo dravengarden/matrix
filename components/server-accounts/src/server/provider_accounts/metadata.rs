@@ -129,6 +129,11 @@ pub async fn effective_agent_use(
     account: &ProviderAccountId,
 ) -> AgentInitiatedUse {
     let manifest = account_manifest(state, provider).ok();
+    // The legacy default account is the ambient native login: it has no
+    // metadata row and is classified by its Provider alone.
+    if account.is_default() && manifest.is_none() {
+        return AgentInitiatedUse::Allow;
+    }
     let Some(db) = state.store.as_ref().filter(|_| !account.is_default()) else {
         return effective_agent_initiated_use(None, manifest.as_ref());
     };

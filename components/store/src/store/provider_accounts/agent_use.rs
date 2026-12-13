@@ -54,7 +54,8 @@ fn secret_input_api_key(manifest: &ProviderManifest) -> bool {
 
 /// An explicit value wins. Otherwise API-key Accounts are `deny` and
 /// subscriptions `allow`. Missing metadata fails closed when the Provider's
-/// method is a secret-input API key.
+/// method is a secret-input API key, or when neither metadata nor a manifest
+/// classifies the Account.
 #[must_use]
 pub fn effective_agent_initiated_use(
     account: Option<AccountUseFacts<'_>>,
@@ -68,7 +69,8 @@ pub fn effective_agent_initiated_use(
         Some(AccountUseFacts {
             kind: "api_key", ..
         }) => AgentInitiatedUse::Deny,
-        None if provider_manifest.is_some_and(secret_input_api_key) => AgentInitiatedUse::Deny,
+        // No classification evidence at all fails closed.
+        None if provider_manifest.is_none_or(secret_input_api_key) => AgentInitiatedUse::Deny,
         Some(_) | None => AgentInitiatedUse::Allow,
     }
 }
@@ -144,10 +146,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_provider_without_metadata_is_not_an_api_key() {
+    fn unclassified_accounts_fail_closed() {
         assert_eq!(
             effective_agent_initiated_use(None, None),
-            AgentInitiatedUse::Allow
+            AgentInitiatedUse::Deny
         );
     }
 

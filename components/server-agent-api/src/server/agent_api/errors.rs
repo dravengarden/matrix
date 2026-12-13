@@ -195,6 +195,14 @@ impl From<&'static str> for ActionError {
 }
 
 impl ActionError {
+    /// A typed refusal whose `detail` is already safe to show (never a credential).
+    pub(super) fn with_detail(code: &'static str, detail: String) -> Self {
+        Self {
+            code,
+            detail: Some(detail),
+        }
+    }
+
     pub(super) fn argument(detail: impl Into<String>) -> Self {
         Self {
             code: "invalid_argument",

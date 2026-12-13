@@ -338,6 +338,27 @@ fn workflow_async_json(wf: &WorkflowRecord) -> Value {
 }
 
 /// Start a Stage 4 Target-hosted workflow for `parent_session_id`.
+/// A workflow runs on the parent's Account. A retry of an operation that
+/// already exists replays its receipt, so only a new workflow is judged.
+async fn refuse_new_workflow(
+    state: &AppState,
+    parent: &crate::core::SessionMeta,
+    operation_id: &str,
+) -> Result<(), WorkflowError> {
+    if let Some(store) = state.store.as_ref()
+        && store
+            .get_workflow_by_operation(&parent.id, operation_id)
+            .await
+            .map_err(|e| WorkflowError::new("storage_error", e.to_string()))?
+            .is_some()
+    {
+        return Ok(());
+    }
+    crate::server::agents::initiated::child_allowed(state, parent)
+        .await
+        .map_err(|refusal| WorkflowError::new(refusal.code, refusal.message()))
+}
+
 pub async fn start_workflow(
     state: &Arc<AppState>,
     parent_session_id: &str,
@@ -346,9 +367,7 @@ pub async fn start_workflow(
 ) -> Result<Value, WorkflowError> {
     let info = state.hub.session_info(parent_session_id);
     if let Some(info) = &info {
-        crate::server::agents::initiated::child_allowed(state, &info.meta)
-            .await
-            .map_err(|refusal| WorkflowError::new(refusal.code, refusal.message()))?;
+        refuse_new_workflow(state, &info.meta, operation_id).await?;
     }
     if let Some(info) = &info
         && !capability_exposure::policy(state, &info.meta).workflows

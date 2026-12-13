@@ -782,6 +782,7 @@ async fn handle_agent_call(
     let is_follow_up = spec.existing_agent_id.is_some();
 
     let admitted_agent = match admit_agent_with_capacity_wait(
+        state,
         store,
         wf,
         rpc_id,
@@ -853,6 +854,7 @@ async fn handle_agent_call(
 
 #[allow(clippy::too_many_arguments, clippy::result_large_err)]
 async fn admit_agent_with_capacity_wait(
+    state: &AppState,
     store: &crate::store::Store,
     wf: &WorkflowRecord,
     rpc_id: &str,
@@ -883,6 +885,11 @@ async fn admit_agent_with_capacity_wait(
                 })
                 .await
         } else {
+            // A running workflow's fresh agent is a new child: the owner may
+            // have switched the Account to owner-started only since it began,
+            // including while this call waited for capacity. Turns of an
+            // existing agent keep their admission.
+            refuse_new_agent(state, &wf.parent_session_id).await?;
             let new_agent_id = format!(
                 "{WORKFLOW_AGENT_ID_PREFIX}{}",
                 &uuid::Uuid::new_v4().simple().to_string()[..12]
@@ -937,6 +944,13 @@ async fn admit_agent_with_capacity_wait(
             Err(e) => return Err(rpc_err("storage_error", e.to_string(), false)),
         }
     }
+}
+
+#[allow(clippy::result_large_err)]
+async fn refuse_new_agent(state: &AppState, parent_session_id: &str) -> Result<(), RpcResponse> {
+    crate::server::agents::initiated::child_of_allowed(state, parent_session_id)
+        .await
+        .map_err(|refusal| rpc_err(refusal.code, refusal.message(), false))
 }
 
 fn map_admit_rejection(outcome: AdmitWorkflowAgentOutcome) -> RpcResponse {
@@ -1606,5 +1620,47 @@ mod tests {
             resolve_agent_type_policy(&wf, "nonexistent", WorkflowAgentWorkspaceMode::Inherit)
                 .unwrap_err();
         assert_eq!(unknown.0, "unknown_agent_type");
+    }
+}
+
+#[cfg(test)]
+mod owner_policy_tests {
+    use super::*;
+    use crate::server::agents::tests_support::deny_parent;
+    use crate::store::provider_accounts::agent_use::AgentInitiatedUse;
+
+    #[tokio::test]
+    async fn a_running_workflow_cannot_spawn_a_fresh_agent_on_a_denied_account() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (_, parent) = deny_parent(state, "wf-parent").await;
+        let denied = refuse_new_agent(state, &parent).await.unwrap_err();
+        assert!(matches!(
+            denied,
+            RpcResponse::Error { ref code, .. } if code == "agent_initiated_use_denied"
+        ));
+        // Switching the owner policy applies to the very next fresh agent.
+        let info = state.hub.session_info(&parent).unwrap().meta;
+        let db = state.store.as_ref().unwrap();
+        let revision = db
+            .provider_accounts(&info.owner_user_id.clone().unwrap())
+            .await
+            .unwrap()
+            .revision;
+        crate::server::provider_accounts::update_value(
+            &state.accounts,
+            info.owner_user_id.as_deref().unwrap(),
+            "wf-allow",
+            &crate::store::provider_accounts::Mutation {
+                expected_revision: revision,
+                change: crate::store::provider_accounts::Change::SetAgentInitiatedUse {
+                    id: info.provider_account_id.clone(),
+                    value: AgentInitiatedUse::Allow,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert!(refuse_new_agent(state, &parent).await.is_ok());
     }
 }

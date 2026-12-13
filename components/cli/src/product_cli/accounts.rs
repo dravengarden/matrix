@@ -173,7 +173,7 @@ fn read_change(reader: impl std::io::Read) -> Result<crate::store::provider_acco
     );
     serde_json::from_slice(&bytes).map_err(|_| {
         anyhow!(
-            "invalid account metadata change; expected create, rename, set_enabled or set_default"
+            "invalid account metadata change; expected create, rename, set_enabled, set_default or set_agent_initiated_use"
         )
     })
 }

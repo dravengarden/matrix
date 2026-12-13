@@ -952,6 +952,15 @@ async fn start(
         Ok(None) => {}
         Err(_) => return error("capacity", "not_submitted"),
     }
+    // A new call on a selected Agent's Account needs the owner's allow. This
+    // follows the receipt lookup so retrying an already accepted call still
+    // observes it after the owner switches the Account to owner-started only.
+    if let Some(refusal) =
+        crate::server::agents::initiated::selected_call_refusal(state, meta, selected.as_ref())
+            .await
+    {
+        return refusal;
+    }
     // What the caller submitted: the replay of a repeated request id matches
     // against it, not against the agent a continuation resolves below.
     let submitted = requested;

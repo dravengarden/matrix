@@ -142,11 +142,40 @@ async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &
 type Auth = Extension<AuthenticatedProductRequest>;
 type Server = State<Arc<AppState>>;
 
+/// Agent-facing candidate hints: an Agent on an owner-started-only Account is
+/// not a candidate for a caller that is not a person. Owners keep the complete
+/// list (with the "Owner-started only" badge).
+fn for_caller(value: &mut Value, person: bool) {
+    if person {
+        return;
+    }
+    let mut rows: Vec<&mut Value> = match value.get_mut("agents").and_then(Value::as_array_mut) {
+        Some(rows) => rows.iter_mut().collect(),
+        None => vec![value],
+    };
+    for row in &mut rows {
+        if row["agent_initiated"] == false {
+            row["usable"] = json!(false);
+            row["unusable_reason"] = json!(initiated::DENIED);
+        }
+    }
+}
+
 pub async fn list(State(s): Server, Extension(a): Auth) -> Response {
-    response(read(&s, &a.principal.user_id, None).await)
+    let person = a.is_person();
+    let result = read(&s, &a.principal.user_id, None).await;
+    response(result.map(|mut v| {
+        for_caller(&mut v, person);
+        v
+    }))
 }
 pub async fn one(State(s): Server, Extension(a): Auth, Path(id): Path<String>) -> Response {
-    response(read(&s, &a.principal.user_id, Some(&id)).await)
+    let person = a.is_person();
+    let result = read(&s, &a.principal.user_id, Some(&id)).await;
+    response(result.map(|mut v| {
+        for_caller(&mut v, person);
+        v
+    }))
 }
 async fn options(State(s): Server, Extension(a): Auth) -> Response {
     response(catalog::options(&s, &a.principal.user_id).await)
@@ -315,6 +344,9 @@ async fn archive(
 ) -> Response {
     write(&s, &a, Change::Archive(id, v.expected_revision)).await
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests_support;
 
 #[cfg(test)]
 #[path = "agents_tests.rs"]

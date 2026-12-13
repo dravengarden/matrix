@@ -576,7 +576,6 @@ pub async fn swarm_add(
     req: AddWorkerRequest,
 ) -> Result<(Vec<SwarmMemberRecord>, bool), SwarmError> {
     if let Some(info) = state.hub.session_info(caller_session_id) {
-        SwarmError::check_account(state, &info.meta).await?;
         SwarmError::check_creation(state, &info.meta)?;
     }
     let brief = req.brief.trim();
@@ -603,6 +602,15 @@ pub async fn swarm_add(
         .as_ref()
         .ok_or_else(|| SwarmError::new("storage_unavailable", "durable storage unavailable"))?;
     let ctx = resolve_spawn_context(state, store, caller_session_id).await?;
+    // An operation already admitted in this swarm replays its receipt.
+    if !store
+        .swarm_member_operation_exists(&ctx.swarm_id, operation_id)
+        .await
+        .map_err(|e| SwarmError::new("storage_error", e.to_string()))?
+        && let Some(info) = state.hub.session_info(caller_session_id)
+    {
+        SwarmError::check_account(state, &info.meta).await?;
+    }
     let channel = match req.channel.as_deref() {
         Some(raw) => validate_channel_name(raw)?,
         None => ctx.default_channel.clone(),
@@ -1473,4 +1481,20 @@ pub async fn swarm_kill(
     });
     state.hub.broadcast_swarm_updated(&coord_id, &swarm_id);
     Ok(stopping)
+}
+
+#[cfg(test)]
+mod owner_policy_tests {
+    use super::*;
+    use crate::server::agents::tests_support::deny_parent;
+
+    #[tokio::test]
+    async fn a_swarm_worker_of_a_denied_account_is_refused_with_the_typed_code() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (_, parent) = deny_parent(state, "swarm-parent").await;
+        let meta = state.hub.session_info(&parent).unwrap().meta;
+        let refused = SwarmError::check_account(state, &meta).await.unwrap_err();
+        assert_eq!(refused.code, "agent_initiated_use_denied");
+    }
 }

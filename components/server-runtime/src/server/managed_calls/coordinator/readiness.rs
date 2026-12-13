@@ -409,6 +409,56 @@ async fn remote_ready(
     Ok(())
 }
 
+/// The one Account a call to `provider` runs on, resolved once and admitted
+/// for agent-initiated use before generation selection or any child exists.
+async fn call_account(
+    state: &AppState,
+    owner: Option<&str>,
+    provider: &str,
+) -> Result<crate::provider_account::ProviderAccountId, &'static str> {
+    // A child runs on its owner's default subscription of the Provider, as a
+    // session created without an explicit account would. A named default
+    // needs its native login on this Machine; it never falls back.
+    let explicit = crate::server::agents::calls::account(provider);
+    let account = match owner {
+        Some(owner) => {
+            match super::super::super::provider_accounts::resolve_for_create(
+                &state.accounts,
+                owner,
+                provider,
+                explicit.as_ref(),
+            )
+            .await
+            {
+                Ok(account) => account,
+                // A retired card default needs a named selection, not a sign-in.
+                Err("named_account_required") => return Err("named_account_required"),
+                Err(_) => return Err("authentication_required"),
+            }
+        }
+        None => match super::super::super::provider_accounts::creatable_default(provider) {
+            Ok(()) => Default::default(),
+            Err(reason) => return Err(reason),
+        },
+    };
+    // Managed calls are agent-initiated: an Account the owner kept for their
+    // own sessions is refused on this exact resolution, before generation
+    // selection or any child exists. Image calls take the same path.
+    if let Some(owner) = owner
+        && let Err(refusal) = crate::server::agents::agent_initiated_allowed(
+            &state.accounts,
+            owner,
+            provider,
+            &account,
+            crate::server::agents::CallerKind::AgentInitiated,
+        )
+        .await
+    {
+        return Err(refusal.code);
+    }
+    Ok(account)
+}
+
 /// Whether the exact installed Provider on the target can run this request.
 pub(in crate::server::managed_calls) async fn provider_readiness(
     state: &AppState,
@@ -419,13 +469,10 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
     profile: cowboy_provider_sdk::ManagedRuntimeProfile,
 ) -> ProviderReadiness {
     let unavailable = ProviderReadiness::unavailable;
-    // Managed calls are agent-initiated: owner-started-only Accounts are never
-    // candidates (checked first, independent of Machine state).
-    if let Some(code) =
-        crate::server::agents::initiated::call_candidate_refusal(state, owner, provider).await
-    {
-        return unavailable(code);
-    }
+    let account = match call_account(state, owner, provider).await {
+        Ok(account) => account,
+        Err(reason) => return unavailable(reason),
+    };
     let Some(store) = state.store.as_ref() else {
         return unavailable("provider_unavailable");
     };
@@ -452,31 +499,6 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
         return unavailable("runtime_policy");
     }
     let inventory = super::super::super::execution::sessions::providers(record);
-    // A child runs on its owner's default subscription of the Provider, as a
-    // session created without an explicit account would. A named default
-    // needs its native login on this Machine; it never falls back.
-    let explicit = crate::server::agents::calls::account(provider);
-    let account = match owner {
-        Some(owner) => {
-            match super::super::super::provider_accounts::resolve_for_create(
-                &state.accounts,
-                owner,
-                provider,
-                explicit.as_ref(),
-            )
-            .await
-            {
-                Ok(account) => account,
-                // A retired card default needs a named selection, not a sign-in.
-                Err("named_account_required") => return unavailable("named_account_required"),
-                Err(_) => return unavailable("authentication_required"),
-            }
-        }
-        None => match super::super::super::provider_accounts::creatable_default(provider) {
-            Ok(()) => Default::default(),
-            Err(reason) => return unavailable(reason),
-        },
-    };
     if let Err(reason) = account_admission_ready(state, machine, provider, &account, None).await {
         return unavailable(reason);
     }
@@ -1260,6 +1282,51 @@ mod placement_tests {
             assert_eq!(runtime, "hawk");
             assert_eq!(readiness.reason, Some(expected));
         }
+    }
+}
+
+#[cfg(test)]
+mod owner_policy_tests {
+    use super::*;
+    use crate::server::agents::tests_support::deny_parent;
+
+    #[tokio::test]
+    async fn a_call_never_runs_on_an_owner_started_only_account() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (owner, _) = deny_parent(state, "call-parent").await;
+        // The account is the owner's only `codex` Account: made the default,
+        // it is what a call resolves, and the single resolution is refused
+        // even for image calls and without any Machine.
+        let db = state.store.as_ref().unwrap();
+        let registry = db.provider_accounts(&owner).await.unwrap();
+        let id = registry.accounts[0].id.clone();
+        db.mutate_provider_accounts(
+            &owner,
+            "default-codex",
+            &crate::store::provider_accounts::Mutation {
+                expected_revision: registry.revision,
+                change: crate::store::provider_accounts::Change::SetDefault {
+                    provider_id: "codex".into(),
+                    id,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        for profile in [
+            cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+            cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1,
+        ] {
+            let readiness =
+                provider_readiness(state, Some(&owner), "hawk", "hawk", "codex", profile).await;
+            assert!(!readiness.available);
+            assert_eq!(readiness.reason, Some("agent_initiated_use_denied"));
+        }
+        assert_eq!(
+            call_account(state, Some(&owner), "codex").await,
+            Err("agent_initiated_use_denied")
+        );
     }
 }
 

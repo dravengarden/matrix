@@ -567,6 +567,18 @@ pub async fn set(
             )
             .await
             .map_err(str::to_owned)?;
+            // A staged switch is a later person-started admission: only the
+            // staging caller's own authority may pick an owner-started-only
+            // Account, whichever way the target was named.
+            agents::agent_initiated_allowed(
+                &state.accounts,
+                &auth.principal.user_id,
+                &target.provider,
+                &target.provider_account_id,
+                agents::CallerKind::of(&auth),
+            )
+            .await
+            .map_err(|refusal| format!("{}: {}", refusal.code, refusal.message()))?;
         } else if edit.sources.contains(&id) {
             return Err("Linking this session to itself requires a fresh agent".into());
         }

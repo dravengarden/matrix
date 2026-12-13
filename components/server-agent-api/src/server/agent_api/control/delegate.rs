@@ -380,6 +380,24 @@ pub(super) async fn admit_target(
     Ok(reservation)
 }
 
+/// The reserved delegation's Account, refused for agent-initiated use before
+/// any quota refresh against the vendor or placement.
+async fn reserved_account(
+    state: &Arc<AppState>,
+    auth: &web::AuthenticatedProductRequest,
+    parent: &SessionMeta,
+    (provider, preset): (&str, &str),
+    selected: Option<&ProviderAccountId>,
+) -> Result<ProviderAccountId, Value> {
+    use super::super::super::provider_accounts;
+    let owner = &auth.principal.user_id;
+    let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, selected)
+        .await
+        .map_err(|code| gate::account_unavailable(state, parent, preset, owner, code))?;
+    refuse_denied_account(state, auth, provider, Some(&account)).await?;
+    Ok(account)
+}
+
 pub(super) async fn admit(
     state: &Arc<AppState>,
     auth: &web::AuthenticatedProductRequest,
@@ -387,7 +405,6 @@ pub(super) async fn admit(
     create: &mut Value,
     delegation: &mut Value,
 ) -> Result<Option<gate::Reservation>, Value> {
-    use super::super::super::provider_accounts;
     let provider = create["body"]["provider"]
         .as_str()
         .ok_or_else(|| refuse("invalid_preset"))?;
@@ -424,9 +441,7 @@ pub(super) async fn admit(
     };
     let owner = &auth.principal.user_id;
     let account =
-        provider_accounts::resolve_for_create(&state.accounts, owner, provider, selected.as_ref())
-            .await
-            .map_err(|code| gate::account_unavailable(state, parent, preset, owner, code))?;
+        reserved_account(state, auth, parent, (provider, preset), selected.as_ref()).await?;
     gate::check_quota(state, parent, owner, &account).await?;
     let runtime = resolve_runtime(state, auth, parent, create, Some(&account)).await?;
     create["body"]["runtime_machine_id"] = json!(runtime);
@@ -918,6 +933,36 @@ fn validate_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn reserved_delegation_refuses_a_denied_account_before_quota_or_placement() {
+        use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("parent", "codex", false).await;
+        let account = web::agents::tests_support::deny_account(state).await;
+        let auth = web::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::agent("parent"),
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let refused = reserved_account(
+            state,
+            &auth,
+            &parent,
+            ("codex", "codex/astra-6-3-medium"),
+            Some(&account),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused, refuse("agent_initiated_use_denied"));
+    }
 
     #[tokio::test]
     async fn delegation_refuses_an_owner_started_only_account_before_placement() {

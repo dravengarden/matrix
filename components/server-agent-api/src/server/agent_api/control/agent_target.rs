@@ -1,13 +1,18 @@
 //! Normalize before checking placement, delegation policy or Tools inheritance.
 use super::*;
 
+/// The safe, typed refusal: its code and the Account label, never a credential.
+fn denied(refusal: web::agents::Refusal) -> ActionError {
+    ActionError::with_detail(refusal.code, refusal.message())
+}
+
 /// Everything reaching this module is agent-initiated: refuse a `deny`
 /// Account before any session, worker or credential exists.
 async fn gate(
     state: &AppState,
     owner: &str,
     binding: &web::agents::Binding,
-) -> Result<(), &'static str> {
+) -> Result<(), ActionError> {
     web::agents::agent_initiated_allowed(
         &state.accounts,
         owner,
@@ -16,7 +21,7 @@ async fn gate(
         web::agents::CallerKind::AgentInitiated,
     )
     .await
-    .map_err(|refusal| refusal.code)
+    .map_err(denied)
 }
 
 pub(super) async fn select(
@@ -135,6 +140,38 @@ pub(super) async fn legacy_delegation(
     )
     .await
     .map_err(refused)?;
-    gate(state, owner, &binding).await.map_err(refused)?;
+    gate(state, owner, &binding).await.map_err(|error| {
+        let mut refusal = refused(error.code);
+        refusal["message"] = json!(String::from(error));
+        refusal
+    })?;
     project(body, &binding, &Value::Null, true).map_err(|error| refused(error.code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+
+    #[tokio::test]
+    async fn mcp_refusals_carry_the_typed_code_and_the_safe_account_label() {
+        let fixture = Fixture::new(Arc::new(super::super::super::Bridge)).await;
+        let state = &fixture.state;
+        let account = web::agents::tests_support::deny_account(state).await;
+        let binding = web::agents::Binding {
+            id: "agent".into(),
+            revision: 1,
+            provider: "codex".into(),
+            account,
+            preset: None,
+            pin: None,
+        };
+        let error = gate(state, OWNER_ID, &binding).await.unwrap_err();
+        assert_eq!(error.code, "agent_initiated_use_denied");
+        let text = String::from(error);
+        assert!(
+            text.contains("OpenAI API") && !text.contains("key-v1"),
+            "{text}"
+        );
+    }
 }

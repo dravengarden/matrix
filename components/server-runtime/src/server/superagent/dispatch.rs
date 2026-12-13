@@ -4,6 +4,11 @@ use crate::store::agent_api_operations::Admission;
 use crate::superagent::DispatchContext;
 
 async fn admitted(state: &AppState, context: &DispatchContext) -> Result<(), &'static str> {
+    // An unattended wake or follow-up is agent-initiated: its target session
+    // runs on an Account the owner may have kept for their own use.
+    crate::server::agents::initiated::child_of_allowed(state, context.target())
+        .await
+        .map_err(|refusal| refusal.code)?;
     let (revision, config) = settings(state, &context.owner).await?;
     if revision != context.revision {
         return Err("superagent_settings_changed");
@@ -150,4 +155,32 @@ async fn deliver(
             .send_superagent_existing(context, text, cmid.to_owned())
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::agents::tests_support::deny_parent;
+
+    #[tokio::test]
+    async fn unattended_wakes_and_follow_ups_respect_owner_started_only_accounts() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (owner, worker) = deny_parent(state, "sa-worker").await;
+        for follow_up in [false, true] {
+            let context = DispatchContext {
+                owner: owner.clone(),
+                coordinator: worker.clone(),
+                worker: worker.clone(),
+                revision: 1,
+                evidence: "marker".into(),
+                follow_up,
+            };
+            assert_eq!(
+                admitted(state, &context).await,
+                Err("agent_initiated_use_denied"),
+                "follow_up={follow_up}"
+            );
+        }
+    }
 }

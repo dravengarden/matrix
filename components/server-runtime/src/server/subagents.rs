@@ -618,6 +618,27 @@ fn validate_requested_model(
     Ok(Some(trimmed.to_owned()))
 }
 
+/// Children run on the parent's Account: owner-started only unless allowed. A
+/// retry of an operation that already exists replays its receipt instead, so
+/// the policy is judged only for a genuinely new child.
+async fn refuse_new_child(
+    state: &AppState,
+    parent_session_id: &str,
+    operation_id: &str,
+) -> Result<(), SubagentError> {
+    if let Some(store) = state.store.as_ref()
+        && store
+            .subagent_operation_exists(parent_session_id, operation_id)
+            .await
+            .map_err(|e| SubagentError::new("storage_error", e.to_string()))?
+    {
+        return Ok(());
+    }
+    crate::server::agents::initiated::child_of_allowed(state, parent_session_id)
+        .await
+        .map_err(|refusal| SubagentError::new(refusal.code, refusal.message()))
+}
+
 /// Start a durable Tier B subagent (`workspace: "share" | "branch"`).
 pub async fn start_subagent(
     state: &Arc<AppState>,
@@ -625,10 +646,7 @@ pub async fn start_subagent(
     operation_id: &str,
     req: StartSubagentRequest,
 ) -> Result<(SubagentView, bool), SubagentError> {
-    // Children run on the parent's Account: owner-started only unless allowed.
-    crate::server::agents::initiated::child_of_allowed(state, parent_session_id)
-        .await
-        .map_err(|refusal| SubagentError::new(refusal.code, refusal.message()))?;
+    refuse_new_child(state, parent_session_id, operation_id).await?;
     let (workspace_mode, parent_meta, parent_binding) =
         validate_start_request(state, parent_session_id, &req)?;
     refuse_serialized_subagent(state, &parent_meta)?;
@@ -1546,5 +1564,53 @@ mod tests {
         .expect("set model preference");
         let prefs = hub.config_preferences("child-1").expect("prefs");
         assert_eq!(prefs["model"], "claude-sonnet-5-5");
+    }
+}
+
+#[cfg(test)]
+mod owner_policy_tests {
+    use super::*;
+    use crate::server::agents::tests_support::deny_parent;
+
+    #[tokio::test]
+    async fn retrying_an_accepted_subagent_replays_after_the_account_turns_owner_only() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (owner, parent) = deny_parent(state, "sub-parent").await;
+        let store = state.store.as_ref().unwrap();
+        store
+            .insert_session(&state.hub.session_info(&parent).unwrap().meta)
+            .await
+            .unwrap();
+        // A new operation on the denied Account is refused.
+        let refused = refuse_new_child(state, &parent, "op-new")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "agent_initiated_use_denied");
+        // An operation accepted before the switch still replays its receipt.
+        store
+            .admit_subagent_start(AdmitSubagentStart {
+                subagent_id: "sub-aaaaaaaa".into(),
+                parent_session_id: parent.clone(),
+                child_session_id: "child-1".into(),
+                operation_id: "op-old".into(),
+                args_hash: "hash".into(),
+                owner_user_id: owner,
+                provider_account_id: String::new(),
+                runtime_machine_id: "hawk".into(),
+                target_machine_id: "hawk".into(),
+                type_name: "research".into(),
+                role: "Inspector".into(),
+                workspace_mode: SubagentWorkspaceMode::Share,
+                model: None,
+                enable_write_tools: false,
+                enable_mcp_tools: false,
+                prompt_preview: "work".into(),
+                clear_generation: 0,
+                now_ms: 1,
+            })
+            .await
+            .unwrap();
+        assert!(refuse_new_child(state, &parent, "op-old").await.is_ok());
     }
 }
