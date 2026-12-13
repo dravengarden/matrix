@@ -61,14 +61,7 @@ impl Vasco {
                     .await?;
                 let version: Version = serde_json::from_slice(&json)
                     .map_err(|_| "Vasco version response is unavailable")?;
-                // The Controller runs the host's `vasco` from PATH, whose revision follows
-                // the host configuration rather than Matrix's flake pin. Accept the
-                // pre-unversioned `spec-v1` name until every host runs current Vasco.
-                if !version
-                    .features
-                    .iter()
-                    .any(|feature| matches!(feature.as_str(), "spec" | "spec-v1"))
-                {
+                if !version.features.iter().any(|feature| feature == "spec") {
                     return Err("Vasco does not advertise the spec feature");
                 }
                 Ok(version.version)
@@ -301,11 +294,7 @@ mod tests {
                 r#"{"version":"1.0.0","features":["dsl","spec"]}"#,
                 Ok("1.0.0"),
             ),
-            (
-                r#"{"version":"1.0.0","api_version":3,"features":["dsl-v1","spec-v1"]}"#,
-                Ok("1.0.0"),
-            ),
-            (r#"{"version":"1.0.0","features":["spec-v2"]}"#, unsupported),
+            (r#"{"version":"1.0.0","features":["spec-v1"]}"#, unsupported),
             (r#"{"version":"1.0.0","features":["dsl"]}"#, unsupported),
             (r#"{"version":"1.0.0"}"#, unsupported),
         ] {
