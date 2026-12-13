@@ -491,7 +491,13 @@ impl Hub {
     /// Maintenance's retry of a waiting session whose execution Machine it
     /// found connected: the only automatic drain a target wait lets through.
     pub fn retry_connected_wait(&self, session_id: &str) {
-        self.drain_head_inner(session_id, true, false, None, None, true, None);
+        self.retry_connected_head(session_id, None);
+    }
+
+    /// A returned dispatch can revive a crashed session only while that
+    /// same row remains at the front. Keep Pause and editing protections.
+    pub fn retry_connected_head(&self, id: &str, row: Option<&str>) {
+        self.drain_head_inner(id, true, false, None, row, true, None);
     }
 
     /// Retry a previously explicit send parked on a resource wait, preserving

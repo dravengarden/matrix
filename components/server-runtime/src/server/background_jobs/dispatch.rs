@@ -748,37 +748,23 @@ pub fn retain_failed_dispatch(
     error: &str,
     explicit: bool,
 ) {
-    if let Some(reason) = error.strip_prefix(session_maintenance::WAIT_PREFIX) {
-        session_maintenance::wait(hub, &session_id, reason);
-        hub.requeue_dispatch(
-            &session_id,
-            text,
-            content,
-            cmid,
-            origin,
-            initiator,
-            explicit,
-        );
-        return;
-    }
-    // A Controller restart authenticates the Machine WebSocket before the
-    // ACP runtime handshake finishes. The prompt is durable; do not toast a
-    // transient "not connected" as a user-facing send failure.
-    if is_transient_machine_disconnect(error) {
-        tracing::warn!(
-            session = %session_id,
-            error = %error,
-            "queued dispatch deferred until Machine runtime is ready"
-        );
-        // Every returned prompt gets the maintenance retry, not only an
-        // explicit send: an automatic drain (a session or call notice, an
-        // ordinary queue drain) that revived a sleeping session has no other
-        // trigger once the Machine is ready, and a later notice queues behind
-        // it without draining. The retry still honours Pause unless explicit.
-        session_maintenance::wait(
+    let reason = error
+        .strip_prefix(session_maintenance::WAIT_PREFIX)
+        .or_else(|| {
+            is_transient_machine_disconnect(error).then(|| {
+                tracing::warn!(session = %session_id, error = %error,
+                    "queued dispatch deferred until Machine runtime is ready");
+                session_maintenance::MACHINE_CONNECTION_WAIT
+            })
+        });
+    if let Some(reason) = reason {
+        // A disconnected Machine or missing capacity refused the handoff.
+        // Keep the exact automatic row eligible even across a crashed owner.
+        session_maintenance::wait_for_dispatch(
             hub,
             &session_id,
-            session_maintenance::MACHINE_CONNECTION_WAIT,
+            reason,
+            cmid.as_deref().filter(|_| !explicit),
         );
         hub.requeue_dispatch(
             &session_id,

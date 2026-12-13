@@ -82,6 +82,11 @@ pub fn next_wait(current: Option<&serde_json::Value>, reason: &str) -> serde_jso
         .and_then(|v| v.get("since_ms").and_then(serde_json::Value::as_i64))
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let mut wait = serde_json::json!({"reason": reason, "since_ms": since});
+    // A second blocker may change the displayed reason while the same
+    // undelivered head still owns the retry.
+    if let Some(cmid) = current.and_then(|value| value.get("retry_dispatch")) {
+        wait["retry_dispatch"] = cmid.clone();
+    }
     if reason == TARGET_WAIT_REASON || current.is_some_and(wait_awaits_target) {
         wait[TARGET_RETRY_FIELD] = serde_json::Value::Bool(true);
     }
@@ -229,6 +234,13 @@ impl ExplicitIntent {
             .iter()
             .any(|(settled, at)| settled == cmid && now.saturating_sub(*at) <= RECEIPT_RETENTION_MS)
     }
+}
+
+fn resource_wait_key(session_id: &str) -> String {
+    format!(
+        "{}{session_id}",
+        settings_keys::SESSION_RESOURCE_WAIT_PREFIX
+    )
 }
 
 fn held_sends_key(session_id: &str) -> String {
@@ -541,10 +553,7 @@ impl Hub {
         {
             return HoldOutcome::Replayed { waiting };
         }
-        let key = format!(
-            "{}{session_id}",
-            settings_keys::SESSION_RESOURCE_WAIT_PREFIX
-        );
+        let key = resource_wait_key(session_id);
         let previous = self.setting(&key);
         let previous_reason = self
             .inner
@@ -589,6 +598,18 @@ impl Hub {
         }
     }
 
+    /// Only the original, undelivered queue head can retry after a crash.
+    /// Resolve its current row id since requeueing assigns a new one.
+    pub fn returned_dispatch_head(&self, id: &str) -> Option<String> {
+        let wait = self.setting(&resource_wait_key(id))?;
+        let cmid = wait.get("retry_dispatch")?.as_str()?;
+        self.inspect_session(id, |session| {
+            let head = session.queue.first()?;
+            (session.meta.status == Status::Crashed && head.cmid.as_deref() == Some(cmid))
+                .then(|| head.id.clone())
+        })?
+    }
+
     /// Clear the session's resource wait, unless its head is a held explicit
     /// send (held meanwhile for another row): that keeps the wait it needs.
     /// Checked under the section that installs a hold. Whether it cleared.
@@ -608,19 +629,25 @@ impl Hub {
         true
     }
 
-    /// Clear the wait of a session with nothing left to deliver: no queued
-    /// row and no prompt in flight, checked in the section that installs a
-    /// hold, so a requeue that just returned an explicit row keeps its retry.
-    /// Whether it cleared.
+    /// Retire an empty wait or a terminal session's abandoned wait. Recheck
+    /// under the same wait writer lock as the dispatch that returned a row.
     pub fn clear_idle_resource_wait(&self, session_id: &str) -> bool {
         let _serial = wait_serial();
-        if self
-            .inner
-            .sessions
-            .lock()
-            .get(session_id)
-            .is_some_and(|s| !s.queue.is_empty() || s.in_flight)
-        {
+        let wait = self.setting(&resource_wait_key(session_id));
+        let returned = wait
+            .as_ref()
+            .and_then(|v| v.get("retry_dispatch")?.as_str());
+        if self.inner.sessions.lock().get(session_id).is_some_and(|s| {
+            s.in_flight
+                || s.queue.first().is_some_and(|head| {
+                    !matches!(s.meta.status, Status::Crashed | Status::Interrupted)
+                        || s.explicit.awaits_target
+                        || s.explicit_head()
+                        || (s.meta.status == Status::Crashed
+                            && returned.is_some()
+                            && head.cmid.as_deref() == returned)
+                })
+        }) {
             return false;
         }
         self.set_resource_wait(session_id, None);
@@ -653,10 +680,7 @@ impl Hub {
         session_id: &str,
         edit: impl FnOnce(Option<serde_json::Value>) -> Option<serde_json::Value>,
     ) {
-        let key = format!(
-            "{}{session_id}",
-            settings_keys::SESSION_RESOURCE_WAIT_PREFIX
-        );
+        let key = resource_wait_key(session_id);
         let current = self.setting(&key);
         let mut edited = edit(current.clone());
         // The intent binding moved onto the rows; a legacy one is dropped.
