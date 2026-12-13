@@ -1,8 +1,8 @@
 //! Signed account method selection shared by Agent admission and registry writes.
 use super::*;
-use crate::provider_account::{
-    ProviderAccountId,
-    agent_use::{AccountUseFacts, AgentInitiatedUse, effective_agent_initiated_use},
+use crate::provider_account::ProviderAccountId;
+use crate::store::provider_accounts::agent_use::{
+    AccountUseFacts, AgentInitiatedUse, effective_agent_initiated_use,
 };
 use anyhow::ensure;
 use cowboy_provider_sdk::{

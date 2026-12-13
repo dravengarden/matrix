@@ -628,7 +628,7 @@ fn caller(kind: crate::prompt_origin::RequestCaller) -> AuthenticatedProductRequ
 async fn set_use(
     state: &AppState,
     account: &str,
-    value: crate::provider_account::agent_use::AgentInitiatedUse,
+    value: crate::store::provider_accounts::agent_use::AgentInitiatedUse,
     operation: &str,
 ) {
     let db = store(state).unwrap();
@@ -692,7 +692,7 @@ async fn body_code(response: Response) -> (StatusCode, Value) {
 
 #[tokio::test]
 async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<()> {
-    use crate::provider_account::agent_use::AgentInitiatedUse::{Allow, Deny};
+    use crate::store::provider_accounts::agent_use::AgentInitiatedUse::{Allow, Deny};
     let fixture = peer_notices::tests::fixture().await;
     let state = &fixture.state;
     let (_, account) = seed(state, "matrix-pi-anthropic").await?;

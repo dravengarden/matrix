@@ -125,7 +125,7 @@ async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &
     ) {
         (Ok(provider), Ok(account)) => {
             initiated::effective_use(&state.accounts, owner, &provider, &account).await
-                == crate::provider_account::agent_use::AgentInitiatedUse::Allow
+                == crate::store::provider_accounts::agent_use::AgentInitiatedUse::Allow
         }
         _ => false,
     };

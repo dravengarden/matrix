@@ -988,7 +988,7 @@ mod tests {
                     expected_revision: store.provider_accounts(OWNER_ID).await.unwrap().revision,
                     change: crate::store::provider_accounts::Change::SetAgentInitiatedUse {
                         id: account.clone(),
-                        value: crate::provider_account::agent_use::AgentInitiatedUse::Allow,
+                        value: crate::store::provider_accounts::agent_use::AgentInitiatedUse::Allow,
                     },
                 },
             )

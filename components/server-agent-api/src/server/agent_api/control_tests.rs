@@ -2576,7 +2576,7 @@ async fn agent_initiated_use_toggle_is_person_only() {
             value,
         },
     };
-    use crate::provider_account::agent_use::AgentInitiatedUse::{Allow, Deny};
+    use crate::store::provider_accounts::agent_use::AgentInitiatedUse::{Allow, Deny};
     // The HTTP handler and the MCP adapter share this predicate.
     assert!(web::provider_accounts::requires_person(&toggle(
         registry.revision,

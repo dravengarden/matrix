@@ -6,6 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod agent_use;
 pub mod browser_families;
 pub mod browser_pending_navigations;
 pub mod browser_placements;
@@ -124,7 +125,7 @@ pub enum Change {
     /// transaction as the registry receipt; always person-only.
     SetAgentInitiatedUse {
         id: ProviderAccountId,
-        value: crate::provider_account::agent_use::AgentInitiatedUse,
+        value: crate::store::provider_accounts::agent_use::AgentInitiatedUse,
     },
     /// Create an owner-defined shared browser profile (no members yet).
     CreateBrowserShare {

@@ -3,7 +3,8 @@
 //! Evaluated after a target resolves to a concrete Account and before any
 //! session row, worker, credential projection or vendor request exists.
 use super::*;
-use crate::provider_account::{ProviderAccountId, agent_use::AgentInitiatedUse};
+use crate::provider_account::ProviderAccountId;
+use crate::store::provider_accounts::agent_use::AgentInitiatedUse;
 
 pub const DENIED: &str = "agent_initiated_use_denied";
 
