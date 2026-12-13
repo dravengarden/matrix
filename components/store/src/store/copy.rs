@@ -751,7 +751,7 @@ mod tests {
         );
         for statement in [
             r#"INSERT INTO provider_account_registries VALUES ('o',1,'{"revision":1,"accounts":[{"id":"12345678-1234-1234-1234-123456789abc","provider_id":"codex","label":"test","enabled":true}],"defaults":{}}')"#,
-            "INSERT INTO account_metadata VALUES ('o','12345678-1234-1234-1234-123456789abc','openai','api_key','key-v1','portable','unset',1,'codex',NULL)",
+            "INSERT INTO account_metadata VALUES ('o','12345678-1234-1234-1234-123456789abc','openai','api_key','key-v1','portable','unset',1,'codex',NULL,'allow')",
             "INSERT INTO agents VALUES ('o','a','Agent',FALSE,1,NULL)",
             REVISION,
             r#"INSERT INTO routes VALUES ('o','route','review','routine',1,'["a"]')"#,
@@ -769,15 +769,13 @@ mod tests {
     }
 
     async fn check_readers(store: &Store) {
-        assert_eq!(
-            store
-                .account_metadata("o", ACCOUNT)
-                .await
-                .unwrap()
-                .unwrap()
-                .identity_version,
-            1
-        );
+        let metadata = store
+            .account_metadata("o", ACCOUNT)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(metadata.identity_version, 1);
+        assert_eq!(metadata.agent_initiated_use.as_deref(), Some("allow"));
         assert!(store.agent("other", "a").await.unwrap().is_none());
         assert_eq!(
             store

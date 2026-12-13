@@ -21,6 +21,8 @@ pub struct AccountScope {
 }
 
 #[cfg(any(feature = "full", feature = "machine-host", test))]
+pub mod agent_use;
+#[cfg(any(feature = "full", feature = "machine-host", test))]
 pub mod lineage;
 #[cfg(any(feature = "full", feature = "machine-host", test))]
 pub mod portable_contract;

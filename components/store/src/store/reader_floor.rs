@@ -24,6 +24,8 @@ pub struct AccountMetadata {
     pub identity_version: i64,
     pub identity_scope: String,
     pub fingerprint: Option<String>,
+    /// Owner choice (`deny`|`allow`); `None` uses the kind default.
+    pub agent_initiated_use: Option<String>,
     registry: String,
 }
 
@@ -147,7 +149,11 @@ impl Store {
                 && !row.vendor.is_empty()
                 && !row.credential_schema.is_empty()
                 && &row.identity_scope == expected
-                && row.fingerprint.as_ref().is_none_or(|s| !s.is_empty()),
+                && row.fingerprint.as_ref().is_none_or(|s| !s.is_empty())
+                && row
+                    .agent_initiated_use
+                    .as_deref()
+                    .is_none_or(|v| v == "deny" || v == "allow"),
             "inconsistent account metadata"
         );
         Ok(Some(row))
