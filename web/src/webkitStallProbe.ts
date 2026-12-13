@@ -136,7 +136,7 @@ export function startWebKitStallProbe(
   const probe = createWebKitStallProbe(
     {
       now: () => performance.now(),
-      visible: () => document.visibilityState === "visible",
+      visible: () => document.visibilityState === "visible" && document.hasFocus?.() !== false,
       timer: (callback, delay) => window.setTimeout(callback, delay),
       cancelTimer: (id) => window.clearTimeout(id),
       frame: (callback) => requestAnimationFrame(callback),
@@ -163,6 +163,8 @@ export function startWebKitStallProbe(
   document.addEventListener("input", input, { capture: true, passive: true });
   document.addEventListener("compositionstart", input, { capture: true, passive: true });
   document.addEventListener("visibilitychange", visibility);
+  window.addEventListener("blur", probe.suspend);
+  window.addEventListener("focus", probe.resume);
   window.addEventListener("pagehide", probe.suspend);
   window.addEventListener("pageshow", probe.resume);
   return () => {
@@ -173,6 +175,8 @@ export function startWebKitStallProbe(
     document.removeEventListener("input", input, true);
     document.removeEventListener("compositionstart", input, true);
     document.removeEventListener("visibilitychange", visibility);
+    window.removeEventListener("blur", probe.suspend);
+    window.removeEventListener("focus", probe.resume);
     window.removeEventListener("pagehide", probe.suspend);
     window.removeEventListener("pageshow", probe.resume);
   };

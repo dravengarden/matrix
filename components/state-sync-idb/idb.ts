@@ -31,7 +31,7 @@ export interface IdbOwnerOpts {
    * Transaction lifetime avoids idle handles blocking cross-version peers;
    * it never closes/aborts an admitted transaction or changes an outbox baseline.
    */
-  connectionLifetime?: "owner" | "transaction";
+  connectionLifetime?: "owner" | "transaction" | "idle";
   /** Logical open deadline, not cancellation of the native request. 1..60000ms. */
   openTimeoutMs?: number;
   /** Injectable browser boundary. Omit for ambient IndexedDB; null disables it. */
@@ -98,6 +98,8 @@ export interface IdbPersistenceOwner {
   /** Atomically inspect and delete an outbox record inside ONE readwrite
    *  transaction only when `shouldRetire(stored)` returns true. */
   retireOutboxIf<S>(key: string, shouldRetire: (stored: S | null) => boolean): Promise<boolean>;
+  /** Release a connection without sealing the owner or aborting native work. */
+  releaseConnection(): void;
   readonly lifecycle: IdbSnapshot;
   /** Seal new calls, drain admitted transactions, then close all generations.
    * A native open cannot be cancelled: late handles are closed, and a stuck
@@ -124,6 +126,7 @@ interface Generation {
   ready: ReturnType<typeof deferred<IDBDatabase>>;
   closed: ReturnType<typeof deferred<void>>;
   nativeFinished: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
   retired: boolean;
   closeAttempted: boolean;
   db?: IDBDatabase;
@@ -295,7 +298,7 @@ async function discardRecordIf<S>(
   }
 }
 
-export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersistenceOwner {
+function connectionSettings(opts: IdbOwnerOpts) {
   // Snapshot configuration before any externally supplied factory can reenter.
   const dbName = opts.dbName ?? "shared-utils-sync";
   const storeName = opts.storeName ?? "clients";
@@ -305,13 +308,18 @@ export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersisten
   }
   const factory = opts.factory;
   const connectionLifetime = opts.connectionLifetime ?? "owner";
-  if (connectionLifetime !== "owner" && connectionLifetime !== "transaction") {
-    throw new RangeError("IndexedDB connection lifetime must be owner or transaction");
+  if (connectionLifetime !== "owner" && connectionLifetime !== "transaction" && connectionLifetime !== "idle") {
+    throw new RangeError("IndexedDB connection lifetime must be owner, transaction or idle");
   }
   const timeoutMs = opts.openTimeoutMs ?? 10_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
     throw new RangeError("IndexedDB open deadline must be 1..60000ms");
   }
+  return { dbName, storeName, schemaVersion, factory, connectionLifetime, timeoutMs };
+}
+
+export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersistenceOwner {
+  const { dbName, storeName, schemaVersion, factory, connectionLifetime, timeoutMs } = connectionSettings(opts);
   const scope = createOwnedResourceScope();
   const generations = new Set<Generation>();
   const recordModes = new Map<string, "value" | "outbox">();
@@ -329,6 +337,7 @@ export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersisten
   };
 
   const retire = (gen: Generation): void => {
+    clearTimeout(gen.idleTimer);
     gen.retired = true;
     // Abandoned but unresolved opens stay current: repeated calls must not
     // accumulate an unbounded native open queue behind another tab's upgrade.
@@ -426,7 +435,9 @@ export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersisten
       const close = (): void => retire(gen);
       gen.db.addEventListener("versionchange", close);
       gen.db.addEventListener("close", close);
+      if (connectionLifetime === "idle") globalThis.window?.addEventListener("pagehide", close);
       gen.detach = (): void => {
+        if (connectionLifetime === "idle") globalThis.window?.removeEventListener("pagehide", close);
         gen.db!.removeEventListener("versionchange", close);
         gen.db!.removeEventListener("close", close);
       };
@@ -472,6 +483,7 @@ export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersisten
       let transaction: IDBTransaction;
       try {
         transaction = db.transaction(storeName, mode);
+        clearTimeout(gen.idleTimer);
       } catch (error) {
         if (error instanceof DOMException && error.name === "InvalidStateError") {
           retire(gen);
@@ -541,7 +553,9 @@ export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersisten
             request?.removeEventListener("error", error);
             gen.transactions.delete(transaction);
             if (connectionLifetime === "transaction" && gen.transactions.size === 0) retire(gen);
-            else finishClose(gen);
+            else if (connectionLifetime === "idle" && !gen.retired && gen.transactions.size === 0) {
+              gen.idleTimer = setTimeout(() => retire(gen), 20_000);
+            } else finishClose(gen);
             if (aborted || failure || !hasResult) {
               reject(
                 failure ??
@@ -588,6 +602,9 @@ export function createIdbPersistenceOwner(opts: IdbOwnerOpts = {}): IdbPersisten
   };
 
   return {
+    releaseConnection: () => {
+      if (current?.db) retire(current);
+    },
     persistence: <S>(key: string, writeOpts: IdbWriteOpts = {}): ValuePersistence<S> => {
       scope.assertActive();
       if (recordModes.get(key) === "outbox") {

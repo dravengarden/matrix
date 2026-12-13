@@ -1,3 +1,4 @@
+import { jsonValueEqual } from "./sessionIdentity";
 import { apiFetch, apiFetchJson, apiFetchStatus } from "./api/httpClient";
 import { isContextClear } from "./contextBoundaries";
 import { compactModelDisplayLabel } from "./modelPresentation";
@@ -559,8 +560,19 @@ export function cachedCallSummary(parent: string, callId: string): ManagedCallSu
   return callFeeds.get(parent)?.snapshot.calls.find((c) => c.call_id === callId) ?? null;
 }
 
+// Older anchored calls can still change outside an unchanged first page.
+// Let those readers retry without invalidating every React subscriber.
+const unchangedPolls = new Set<(parent: string, at: number) => void>();
+export function onUnchangedCalls(listener: (parent: string, at: number) => void): () => void {
+  unchangedPolls.add(listener);
+  return () => { unchangedPolls.delete(listener); };
+}
+
 function publishFeed(feed: CallsFeed, next: Partial<CallsSnapshot>): void {
-  feed.snapshot = { ...feed.snapshot, ...next };
+  const previous = feed.snapshot;
+  if (next.error === previous.error && (!next.calls ||
+    (previous.observedAt !== null && jsonValueEqual(previous.calls, next.calls)))) return;
+  feed.snapshot = { ...previous, ...next };
   for (const listener of feed.listeners) listener();
 }
 
@@ -578,7 +590,12 @@ function loadFeed(parent: string, feed: CallsFeed): void {
   void fetchCalls(parent, controller.signal).then((next) => {
     if (controller.signal.aborted) return;
     feed.active = next.some((call) => callActive(call.state));
-    publishFeed(feed, { calls: next, observedAt: Date.now(), error: null });
+    const previous = feed.snapshot;
+    const at = Date.now();
+    publishFeed(feed, { calls: next, observedAt: at, error: null });
+    if (previous === feed.snapshot) {
+      for (const notify of unchangedPolls) notify(parent, at);
+    }
   }).catch((reason: unknown) => {
     if (!controller.signal.aborted) {
       publishFeed(feed, {
@@ -707,4 +724,24 @@ export function useManagedCall(
     return (): void => controller.abort();
   }, [parent, call, revision]);
   return { detail, error };
+}
+
+const meta = import.meta;
+if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.require === "function") {
+  const { test } = meta.require("bun:test");
+  const { assertEquals } = meta.require("../../tools/test-assert.ts");
+  test("[ci-count] unchanged call polls preserve the snapshot without notifying subscribers", () => {
+    let emissions = 0;
+    const feed: CallsFeed = {
+      snapshot: EMPTY_CALLS, listeners: new Set([() => { emissions++; }]),
+      controller: null, timer: undefined, active: false,
+    };
+    const calls = [{ call_id: "a", state: "running" }] as ManagedCallSummary[];
+    publishFeed(feed, { calls, observedAt: 1, error: null });
+    const first = feed.snapshot;
+    publishFeed(feed, { calls: structuredClone(calls), observedAt: 2, error: null });
+    assertEquals([emissions, feed.snapshot === first], [1, true]);
+    publishFeed(feed, { calls: [], observedAt: 3, error: null });
+    assertEquals(emissions, 2);
+  });
 }

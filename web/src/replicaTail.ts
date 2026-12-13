@@ -8,9 +8,15 @@ import type { Envelope } from "./protocol.ts";
 export const REPLICA_TAIL_MAX_EVENTS = 200;
 export const REPLICA_TAIL_MAX_BYTES = 128 * 1024;
 
+// Timelines retain immutable envelopes across successive checkpoints.
+const envelopeBytes = new WeakMap<Envelope, number>();
 function estimateBytes(event: Envelope): number {
   try {
-    return JSON.stringify(event).length;
+    const cached = envelopeBytes.get(event);
+    if (cached !== undefined) return cached;
+    const bytes = JSON.stringify(event).length;
+    envelopeBytes.set(event, bytes);
+    return bytes;
   } catch {
     // A non-serializable envelope cannot be stored anyway; charge the budget so
     // the caller keeps only what IndexedDB can actually clone.
@@ -29,10 +35,10 @@ export function trimReplicaTail(
   const maxBytes = bounds.maxBytes ?? REPLICA_TAIL_MAX_BYTES;
   const kept: Envelope[] = [];
   let bytes = 0;
-  for (let index = events.length - 1; index >= 0; index -= 1) {
+  for (let index = events.length - 1; index >= 0 && kept.length < maxEvents; index -= 1) {
     const event = events[index]!;
     const size = estimateBytes(event);
-    if (kept.length >= maxEvents || bytes + size > maxBytes) break;
+    if (bytes + size > maxBytes) break;
     kept.push(event);
     bytes += size;
   }

@@ -12,6 +12,7 @@ import {
 } from "@cowboy/state-sync-idb";
 import { productSyncPrincipal } from "./productSyncIdentity.ts";
 import { productSessionSignal } from "./productSessionEnd.ts";
+import { isUiTelemetryBusy, recoverUiSpool } from "./uiTelemetry";
 import { emptySpool, type SpoolState } from "./uiSignalSpool";
 
 export interface SyncDataset {
@@ -313,6 +314,9 @@ async function queueRecoverySessions(
   assertCurrent: () => void,
   recoveryOnly: boolean,
 ): Promise<string[]> {
+  // Give first paint and the opened tail a turn before discovery. Keep
+  // recovery moving under continuous input, with only one read at a time.
+  if (recoveryOnly) await new Promise<void>(resolve => setTimeout(resolve, 0));
   const start = await resolvePrefix();
   const sessionPrefix = `${start}session:`;
   assertCurrent();
@@ -324,8 +328,11 @@ async function queueRecoverySessions(
   const held = new Set(delivery);
   const candidates = [...new Set([...sessions, ...delivery])];
   const selected: string[] = [];
-  for (let i = 0; i < candidates.length; i += 8) {
-    const batch = candidates.slice(i, i + 8);
+  for (let i = 0; i < candidates.length;) {
+    const busy = isUiTelemetryBusy();
+    const batch = candidates.slice(i, i + (busy ? 1 : 4));
+    i += batch.length;
+    assertCurrent();
     const needed = await Promise.all(batch.map(async (id) => {
       try {
         const key = `${start}session:${id}:`;
@@ -348,7 +355,7 @@ async function queueRecoverySessions(
     }));
     assertCurrent();
     selected.push(...batch.filter((_, index) => needed[index]));
-    if (i + 8 < candidates.length) await new Promise<void>(resolve => setTimeout(resolve, 0));
+    if (i < candidates.length) await new Promise<void>(resolve => setTimeout(resolve, busy ? 50 : 0));
   }
   return selected;
 }
@@ -407,19 +414,66 @@ async function sealOwnedSignalSpool(owner: IdbPersistenceOwner, start: string | 
   assertCurrent();
 }
 
+function serializeLegacy(key: string, value: unknown): string {
+  // Bounded JSON-only export, NEVER import/resend. Stored data may be
+  // malformed, cyclic, oversized or belong to a previous account.
+  let budget = 8 * 1024 * 1024;
+  let nodes = 100_000;
+  const visit = (item: unknown, depth: number): void => {
+    if (--nodes < 0 || depth > 64 || budget < 0) invalid();
+    if (typeof item === "string") {
+      budget -= item.length * 6 + 2;
+      return;
+    }
+    if (
+      item === null ||
+      typeof item === "boolean" ||
+      (typeof item === "number" && Number.isFinite(item))
+    ) {
+      budget -= 32;
+      return;
+    }
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child, depth + 1);
+      return;
+    }
+    if (item && typeof item === "object" && Object.getPrototypeOf(item) === Object.prototype) {
+      for (const [name, child] of Object.entries(item)) {
+        budget -= name.length * 6 + 4;
+        visit(child, depth + 1);
+      }
+      return;
+    }
+    invalid();
+  };
+  visit(value, 0);
+  if (budget < 0) invalid();
+  const serialized = JSON.stringify({
+    schema: "dravengarden.cowboy.unowned-outbox-export/v1",
+    replay_authorized: false,
+    key,
+    value,
+  });
+  if (new TextEncoder().encode(serialized).byteLength > 8 * 1024 * 1024) {
+    invalid();
+  }
+  return serialized;
+}
+
 export function createProductSyncDatabase(
   currentPrincipal: () => string | undefined,
   discover = discoverSyncDataset,
   opts: Pick<IdbOwnerOpts, "factory" | "dbName" | "openTimeoutMs"> & {
     readonly context?: AbortSignal;
     readonly datasetCache?: SyncDatasetCache;
+    readonly onAdopt?: () => void;
   } = {},
 ) {
-  const { context, datasetCache, ...storageOptions } = opts;
+  const { context, datasetCache, onAdopt, ...storageOptions } = opts;
   const owner: IdbPersistenceOwner = createIdbPersistenceOwner({
     ...storageOptions,
     schemaVersion: 2,
-    connectionLifetime: "transaction",
+    connectionLifetime: "idle",
   });
   let dataset: SyncDataset | undefined;
   let loading: Promise<SyncDataset> | undefined;
@@ -428,6 +482,7 @@ export function createProductSyncDatabase(
   const lifetime = new AbortController();
   const endAdmission = () => {
     context?.removeEventListener("abort", endAdmission);
+    owner.releaseConnection();
     lifetime.abort();
   };
   const seal = () => {
@@ -462,6 +517,7 @@ export function createProductSyncDatabase(
     const remembered = datasetCache?.read(principal);
     if (remembered) {
       dataset = remembered;
+      onAdopt?.();
       return Promise.resolve(dataset);
     }
     // Only discovery before ownership may be retried. Never change an adopted
@@ -475,6 +531,7 @@ export function createProductSyncDatabase(
         }
         dataset = decodeSyncDataset(value, principal);
         datasetCache?.write(dataset);
+        onAdopt?.();
         return dataset;
       })
       .finally(() => {
@@ -641,49 +698,7 @@ export function createProductSyncDatabase(
       const value = await owner.persistence<unknown>(key).load();
       assertAdmission();
       if (value === null) invalid();
-      // Bounded JSON-only export, NEVER import/resend. Stored data may be
-      // malformed, cyclic, oversized or belong to a previous account.
-      let budget = 8 * 1024 * 1024;
-      let nodes = 100_000;
-      const visit = (item: unknown, depth: number): void => {
-        if (--nodes < 0 || depth > 64 || budget < 0) invalid();
-        if (typeof item === "string") {
-          budget -= item.length * 6 + 2;
-          return;
-        }
-        if (
-          item === null ||
-          typeof item === "boolean" ||
-          (typeof item === "number" && Number.isFinite(item))
-        ) {
-          budget -= 32;
-          return;
-        }
-        if (Array.isArray(item)) {
-          for (const child of item) visit(child, depth + 1);
-          return;
-        }
-        if (item && typeof item === "object" && Object.getPrototypeOf(item) === Object.prototype) {
-          for (const [name, child] of Object.entries(item)) {
-            budget -= name.length * 6 + 4;
-            visit(child, depth + 1);
-          }
-          return;
-        }
-        invalid();
-      };
-      visit(value, 0);
-      if (budget < 0) invalid();
-      const serialized = JSON.stringify({
-        schema: "dravengarden.cowboy.unowned-outbox-export/v1",
-        replay_authorized: false,
-        key,
-        value,
-      });
-      if (new TextEncoder().encode(serialized).byteLength > 8 * 1024 * 1024) {
-        invalid();
-      }
-      return serialized;
+      return serializeLegacy(key, value);
     },
     /** Discard one retained record on this device. Deliberately reachable only
      * from an explicit reader action: v2 fences v1 writers without deleting
@@ -712,5 +727,33 @@ export function createProductSyncDatabase(
 export const productSyncDatabase = createProductSyncDatabase(
   productSyncPrincipal,
   discoverSyncDataset,
-  { context: productSessionSignal(), datasetCache: localStorageDatasetCache() },
+  { context: productSessionSignal(), datasetCache: localStorageDatasetCache(), onAdopt: recoverUiSpool },
 );
+
+const meta = import.meta;
+if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.require === "function") {
+  const { test } = meta.require("bun:test");
+  const { assertEquals } = meta.require("../../tools/test-assert.ts");
+  test("[ci-count] consecutive product transactions reuse one native connection", async () => {
+    const { FakeIndexedDb } = await import("./idbPersistence.fixture");
+    const factory = new FakeIndexedDb();
+    const db = createProductSyncDatabase(() => "owner", async () => ({
+      schema: "dravengarden.cowboy.product-sync-dataset/v1",
+      dataset_id: "dataset-" + "a".repeat(64), user_id: "owner",
+      database_version: 2, outbox_contract: "atomic-delta-v1",
+    }), { factory });
+    try {
+      const cache = db.cache<number>({ kind: "service", state: "sessions" }, { strict: true });
+      await cache.save(1);
+      assertEquals(await cache.load(), 1);
+      assertEquals(factory.requests.length, 1);
+      factory.databases[0]!.dispatchEvent(new Event("versionchange"));
+      assertEquals(factory.databases[0]!.closeCalls, 1);
+      assertEquals(await cache.load(), 1);
+      assertEquals(factory.requests.length, 2);
+    } finally {
+      await db.dispose();
+    }
+    assertEquals(factory.databases[1]!.closeCalls, 1);
+  });
+}

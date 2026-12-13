@@ -717,7 +717,7 @@ export function discardDraft(sessionId: string): void {
 // terminal). Called when an authoritative session list arrives. Fully tolerant:
 // a missing localStorage or a failed removeItem is swallowed, never thrown — a
 // gone session must never surface an error on the input path.
-export function pruneDrafts(liveSessionIds: Set<string>): void {
+export function pruneDrafts(liveSessionIds: Set<string>, scanStorage = true): void {
   // Deleting the current key during Map iteration is safe (spec-guaranteed), so
   // no snapshot copy is needed.
   for (const id of drafts.keys()) {
@@ -731,6 +731,7 @@ export function pruneDrafts(liveSessionIds: Set<string>): void {
   for (const id of databaseDrafts) {
     if (!liveSessionIds.has(id)) discardDatabaseDraft(id);
   }
+  if (!scanStorage) return;
   const ls = globalThis.localStorage;
   if (!ls) return;
   try {
