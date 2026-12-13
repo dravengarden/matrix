@@ -65,6 +65,8 @@ pub mod machine_code_plugins;
 #[cfg(feature = "machine-host")]
 pub mod machine_plugins;
 #[cfg(feature = "machine-host")]
+mod machine_state;
+#[cfg(feature = "machine-host")]
 pub mod memory_relay;
 
 #[cfg(all(test, target_os = "linux", feature = "machine-host"))]
