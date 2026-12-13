@@ -75,7 +75,7 @@ impl Reference {
                 account_id: account.as_str().into(),
                 model,
                 effort,
-                allow_session_override: false,
+                allow_session_override: true,
             },
         ))
     }
@@ -336,7 +336,11 @@ impl Translation {
     }
 }
 
-async fn migrate(state: &AppState, owner: &str, write: bool) -> Result<Vec<Value>> {
+pub(super) async fn translate_legacy(
+    state: &AppState,
+    owner: &str,
+    write: bool,
+) -> Result<Vec<Value>> {
     let db = store(state)?;
     let registry = db.provider_accounts(owner).await?;
     let mut issues = vec![];
@@ -399,6 +403,11 @@ async fn migrate(state: &AppState, owner: &str, write: bool) -> Result<Vec<Value
             issues.push(json!({"kind":r.kind,"id":r.id,"provider":r.provider,"preset":r.preset,"reason":"unresolved_target"}));
         }
     }
+    Ok(issues)
+}
+
+async fn migrate(state: &AppState, owner: &str, write: bool) -> Result<Vec<Value>> {
+    let issues = translate_legacy(state, owner, write).await?;
     if write {
         defaults::generate(&state.accounts, owner).await?;
     }

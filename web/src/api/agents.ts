@@ -21,6 +21,7 @@ export interface Agent extends AgentDraft {
   revision: number;
   account_label: string | null;
   preset?: string | null;
+  variant_of?: string | null;
   runtime_machine_pin?: string | null;
   archived: boolean;
   usable: boolean;

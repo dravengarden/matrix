@@ -37,7 +37,23 @@ fn narrow(
         return Err("invalid_override");
     }
     let model = map.get("model").unwrap_or(&d.model);
-    let effort = map.get("effort").unwrap_or(&d.effort);
+    // A model-only preset (e.g. Antigravity orchestrator) has no effort.
+    // Clear the previous effort only when the catalog declares exactly that pair.
+    let effort = if person
+        && model != &d.model
+        && !map.contains_key("effort")
+        && catalog::provider(&state.accounts, &d.backend_id)
+            .and_then(|p| catalog::manifest(state, &p))
+            .is_ok_and(|m| {
+                m.configuration
+                    .presets
+                    .iter()
+                    .any(|p| catalog::pair(p) == (model.clone(), Value::Null))
+            }) {
+        &Value::Null
+    } else {
+        map.get("effort").unwrap_or(&d.effort)
+    };
     if model == &d.model && effort == &d.effort {
         return Ok(catalog::preset(d).map(str::to_owned));
     }
@@ -76,14 +92,34 @@ pub async fn resolve(
     person: bool,
 ) -> Result<Binding, &'static str> {
     let db = state.store.as_ref().ok_or("unavailable")?;
-    let a = db
+    let mut a = db
         .agent(owner, id)
         .await
         .map_err(refusal("unavailable"))?
         .filter(|a| !a.archived)
         .ok_or("agent_not_found")?;
+    let provider = catalog::admit(&state.accounts, owner, &a.definition).await?;
+    if person
+        && a.current_revision == 1
+        && !a
+            .definition
+            .override_policy
+            .contains_key("allow_session_override")
+        && overrides.as_object().is_some_and(|map| !map.is_empty())
+    {
+        let d = &a.definition;
+        let key = json!([provider, d.account_id, catalog::preset(d)]).to_string();
+        if db
+            .generated_agent_id(owner, &key)
+            .await
+            .map_err(refusal("unavailable"))?
+            .as_deref()
+            == Some(id)
+        {
+            defaults::interactive(&mut a);
+        }
+    }
     let d = &a.definition;
-    let provider = catalog::admit(&state.accounts, owner, d).await?;
     let pin = state
         .supervisor
         .single_allowed_runtime_machine(&provider)
@@ -186,6 +222,13 @@ pub(in crate::server) async fn prepare_session(
         }
         req.runtime_machine_id = Some(pin.clone());
     }
+    if req
+        .runtime_machine_id
+        .as_deref()
+        .is_some_and(|m| !state.supervisor.runtime_allowed(&b.provider, m))
+    {
+        return Err("runtime_policy");
+    }
     req.provider = b.provider.clone();
     req.provider_account_id = Some(b.account.clone());
     req.preset = b.preset.clone();
@@ -269,6 +312,13 @@ pub(in crate::server) async fn stage_target(
             && fields
                 .get("runtime_machine_id")
                 .is_some_and(|v| !v.is_null() && v != pin)
+        {
+            return Err("runtime_policy".into());
+        }
+        if fields
+            .get("runtime_machine_id")
+            .and_then(Value::as_str)
+            .is_some_and(|m| !state.supervisor.runtime_allowed(&b.provider, m))
         {
             return Err("runtime_policy".into());
         }

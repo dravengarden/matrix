@@ -1,3 +1,4 @@
+import type { AgentSelection } from "./api/agents";
 import { CockpitTextField } from "./desktop/modalCockpitViews";
 import { MenuItem, Stack, Typography } from "@mui/material";
 import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
@@ -25,12 +26,13 @@ import { newUuid } from "./uuid";
 export const LATEST_FORK_POINT_KEY = "latest";
 
 export type PendingSettingsFork =
-  | { mode: "fork"; agent_id?: string; operation: string; messageId?: string | undefined; config: ForkConfig }
+  | { mode: "fork"; agent_id?: string; overrides?: AgentSelection["overrides"]; operation: string; messageId?: string | undefined; config: ForkConfig }
   | {
       mode: "linked";
       operation: string;
       body: {
         agent_id?: string;
+        overrides?: AgentSelection["overrides"];
         provider: string;
         provider_account_id: string;
         preset: string | null;
@@ -43,6 +45,7 @@ export type PendingSettingsFork =
 
 export function buildSettingsForkAttempt(input: {
   agentId?: string | undefined;
+  agentOverrides?: AgentSelection["overrides"];
   forkMode: "fork" | "linked";
   provider: string;
   account: string;
@@ -55,7 +58,7 @@ export function buildSettingsForkAttempt(input: {
   if (input.forkMode === "fork") {
     return {
       mode: "fork",
-      ...(input.agentId ? { agent_id: input.agentId } : {}),
+      ...(input.agentId ? { agent_id: input.agentId, overrides: input.agentOverrides } : {}),
       operation: `duplicate-${newUuid()}`,
       ...(input.forkPoint?.messageId ? { messageId: input.forkPoint.messageId } : {}),
       config: input.overrides,
@@ -65,7 +68,7 @@ export function buildSettingsForkAttempt(input: {
     mode: "linked",
     operation: `duplicate-${newUuid()}`,
     body: {
-      ...(input.agentId ? { agent_id: input.agentId } : {}),
+      ...(input.agentId ? { agent_id: input.agentId, overrides: input.agentOverrides } : {}),
       provider: input.provider,
       provider_account_id: input.account,
       preset: input.preset || null,
@@ -83,6 +86,7 @@ export function submitSettingsFork(sessionId: string, attempt: PendingSettingsFo
   return attempt.mode === "fork"
     ? forkSession(sessionId, {
         agent_id: attempt.agent_id,
+        overrides: attempt.overrides,
         operation: attempt.operation,
         ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
         config: attempt.config,
@@ -232,6 +236,7 @@ export function useSettingsForkPlan(input: {
   supportsWorkspaceMode: boolean;
   sourceAccount: string;
   agentId?: string | undefined;
+  agentOverrides?: AgentSelection["overrides"];
   provider: string;
   account: string;
   preset: string | undefined;
@@ -265,6 +270,7 @@ export function useSettingsForkPlan(input: {
     : undefined;
   const choiceSignature = JSON.stringify([
     input.agentId,
+    input.agentOverrides,
     input.provider,
     input.account,
     input.preset,
@@ -282,6 +288,7 @@ export function useSettingsForkPlan(input: {
         attempt: buildSettingsForkAttempt({
           forkMode,
           agentId: input.agentId,
+          agentOverrides: input.agentOverrides,
           provider: input.provider,
           account: input.account,
           preset: input.preset,

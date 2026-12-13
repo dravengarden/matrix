@@ -2,12 +2,13 @@ import { postCreateSession } from "../sessions/createSessionSubmit";
 import { test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert";
-import { AgentFields, AgentPicker } from "./AgentPicker";
+import { agentRuntime } from "../useProjectPlacement";
+import { AgentFields, AgentPicker, RunsOn } from "./AgentPicker";
 import { AutomationStage } from "./AutomationStage";
 import { AgentsView } from "./AgentsPage";
 import { agentOptions, agentsApi, type Agent } from "../api/agents";
 import { managementEntryFixture } from "../providerManagement.fixture";
-import { agentProvider, initialAgentId } from "./useAgents";
+import { agentPreselection, agentProvider, initialAgentId } from "./useAgents";
 import { contextEditPayload } from "../sessionContext";
 import { buildSettingsForkAttempt, submitSettingsFork } from "../ForkPointPicker";
 import { resolveFolderDefaults } from "../folderDefaults";
@@ -235,6 +236,7 @@ test("Agent creation and native and linked copies send only the chosen identity"
         buildSettingsForkAttempt({
           forkMode,
           agentId: agent.id,
+          agentOverrides: { model: "b", effort: "high" },
           provider: "legacy",
           account: "legacy",
           preset: undefined,
@@ -249,6 +251,8 @@ test("Agent creation and native and linked copies send only the chosen identity"
       ["/api/sessions", "/api/sessions/source/fork", "/api/sessions/source/duplicate"],
     );
     assertEquals(requests[0]?.body.overrides, { effort: "low" });
+    for (const { body } of requests.slice(1))
+      assertEquals(body.overrides, { model: "b", effort: "high" });
     for (const { body } of requests) {
       assertEquals(body.agent_id, agent.id);
       assert(!("provider" in body || "provider_account_id" in body || "preset" in body));
@@ -323,5 +327,76 @@ test("selected Agent uses Provider preset text and resolved Machine, including t
     );
     assertStringIncludes(html, 'aria-label="icon"');
     assert(!html.includes("raw-model") && !html.includes("Antigravity ·"));
+  }
+});
+
+test("Hawk project resolves native first and limits Runs on to allowed installations", () => {
+  const installations = [
+    { provider: "antigravity", runtime_machine_id: "ovh", value: "remote" },
+    { provider: "antigravity", runtime_machine_id: "hawk", value: "local" },
+    { provider: "claude-code", runtime_machine_id: "ovh", value: "pinned" },
+  ];
+  const machineName = (id: string) => (id === "hawk" ? "Hawk" : "OVH");
+  const agents = ["antigravity", "claude-code"].map((runtime) => ({
+    ...agent,
+    id: runtime,
+    name: runtime,
+    runtime,
+    backend: runtime + ".backend",
+    runtime_machine_pin: runtime === "claude-code" ? "ovh" : null,
+  }));
+  const variants = agents.map((a) => ({
+    ...a,
+    id: a.id + "-variant",
+    name: a.name + "-variant",
+    variant_of: a.id,
+    model: "b",
+    effort: "high",
+  }));
+  const rows = [...variants, ...agents];
+  const page = renderToStaticMarkup(
+    <AgentsView agents={rows} canConfigure onTask={() => {}} unresolved={0} />,
+  );
+  assertStringIncludes(page, "Show variants");
+  assert(!page.includes("claude-code-variant") && !page.includes("antigravity-variant"));
+  assertEquals(initialAgentId(rows, undefined), "antigravity");
+  for (const variant of variants) {
+    const { agent: primary, id, reference } = agentPreselection(rows, variant.id);
+    assert(primary);
+    assertEquals(id, variant.variant_of);
+    assertEquals([reference?.model, reference?.effort], ["b", "high"]);
+    const installation = agentRuntime(installations, id, "hawk", "", "ovh");
+    const placement = {
+      installations,
+      installation,
+      machineName,
+      agentInstallation: (provider: string) => ({
+        entry: managementEntryFixture(provider),
+        machine: { display_name: machineName(installation!.runtime_machine_id) },
+      }),
+    };
+    const picker = renderToStaticMarkup(
+      <AgentPicker placement={placement} agents={rows} value={variant.id} onChange={() => {}} />,
+    );
+    assert(!picker.includes("-variant"));
+    assertStringIncludes(picker, id);
+    const html = renderToStaticMarkup(<RunsOn agent={primary} placement={placement} />);
+    assertStringIncludes(html, "Runs on");
+    if (id === "antigravity") {
+      assertStringIncludes(picker, "Hawk");
+      assertEquals(installation?.value, "local");
+      assertEquals(agentRuntime(installations, id, "hawk", "remote")?.value, "remote");
+      assertStringIncludes(html, ">Hawk</div>");
+      const remote = renderToStaticMarkup(
+        <RunsOn agent={primary} placement={{ ...placement, installation: installations[0] }} />,
+      );
+      assertStringIncludes(remote, ">OVH</div>");
+      assert(!html.includes('aria-disabled="true"'));
+    } else {
+      assertStringIncludes(picker, "OVH only");
+      assertStringIncludes(html, ">OVH only</div>");
+      assert(!html.includes("Hawk"));
+      assertStringIncludes(html, 'aria-disabled="true"');
+    }
   }
 });

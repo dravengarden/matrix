@@ -13,18 +13,28 @@ pub(super) async fn generate(state: &AccountsState, owner: &str) -> Result<()> {
     let db = state.store.as_ref().context("unavailable")?;
     let registry = db.provider_accounts(owner).await?;
     let mut names = BTreeSet::new();
+    let mut targets = BTreeSet::new();
     let mut covered = BTreeSet::new();
     for (_, agent) in db.agents(owner).await? {
         names.insert(agent.name);
         // Archiving an Agent is intentional. Never recreate it on an account edit.
-        covered.insert(agent.definition.account_id);
+        let d = &agent.definition;
+        if let Ok(provider) = catalog::provider(state, &d.backend_id) {
+            targets.insert((provider, d.account_id.clone()));
+        }
+        covered.insert((
+            d.backend_id.clone(),
+            d.account_id.clone(),
+            catalog::preset(d).map(str::to_owned),
+        ));
     }
     for account in &registry.accounts {
-        if account.id.is_default() || !account.available() || covered.contains(account.id.as_str())
-        {
-            continue;
+        if !account.id.is_default() && account.available() {
+            targets.insert((account.provider_id.clone(), account.id.as_str().to_owned()));
         }
-        let provider = account.provider_id.as_str();
+    }
+    for (provider, account_id) in &targets {
+        let provider = provider.as_str();
         let Some(backend) = legacy_backend(provider) else {
             continue;
         };
@@ -34,14 +44,17 @@ pub(super) async fn generate(state: &AccountsState, owner: &str) -> Result<()> {
         let preset = manifest.configuration.presets.iter().find(|p| p.is_default);
         let (model, effort) = preset.map(catalog::pair).unwrap_or_default();
         let preset = preset.map(|p| format!("{provider}/{}", p.id));
+        if covered.contains(&(backend.into(), account_id.clone(), preset.clone())) {
+            continue;
+        }
         let fields = Fields {
             name: name(provider).into(),
             runtime: backend.split_once('.').context("unknown_backend")?.0.into(),
             backend: backend.into(),
-            account_id: account.id.as_str().into(),
+            account_id: account_id.clone(),
             model,
             effort,
-            allow_session_override: false,
+            allow_session_override: true,
         };
         let Ok(d) = catalog::account_definition(state, &fields, preset.as_deref()) else {
             continue;
@@ -49,7 +62,7 @@ pub(super) async fn generate(state: &AccountsState, owner: &str) -> Result<()> {
         if catalog::admit(state, owner, &d).await.is_err() {
             continue;
         }
-        let key = serde_json::to_string(&(provider, &account.id, &preset))?;
+        let key = serde_json::to_string(&(provider, account_id, &preset))?;
         if db.generated_agent_id(owner, &key).await?.is_some() {
             continue;
         }
@@ -60,6 +73,29 @@ pub(super) async fn generate(state: &AccountsState, owner: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Before the picker exposed session overrides, generation omitted the flag.
+// Apply the new default only to untouched generated heads. User-authored
+// policies and immutable revisions used by existing bindings stay intact.
+pub(super) fn interactive(a: &mut Agent) {
+    if a.current_revision == 1 {
+        a.definition
+            .override_policy
+            .entry("allow_session_override")
+            .or_insert(Value::Bool(true));
+    }
+}
+
+pub(super) fn default_preset(state: &AppState, d: &AgentRevision) -> Option<String> {
+    let provider = catalog::provider(&state.accounts, &d.backend_id).ok()?;
+    let p = catalog::manifest(state, &provider)
+        .ok()?
+        .configuration
+        .presets
+        .into_iter()
+        .find(|p| p.is_default)?;
+    Some(format!("{provider}/{}", p.id))
 }
 
 // Use the same post-commit announcements for HTTP and MCP account writes.

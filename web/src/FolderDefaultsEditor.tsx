@@ -188,7 +188,7 @@ export function FolderDefaultsEditor({
   const selectedProject = findDirectoryProject(projects, projectValue);
   const provider = effective.values.provider ?? "claude-code";
   const choices: Record<FolderDefaultKey, { value: string; label: string; detail?: string }[]> = {
-    default_agent_id: (agents ?? []).filter(selectable).map((a) => ({ value: a.id, label: a.name, detail: [a.runtime, a.model, a.account_label].filter(Boolean).join(" · ") })),
+    default_agent_id: (agents ?? []).filter((a) => selectable(a) && !a.variant_of).map((a) => ({ value: a.id, label: a.name, detail: [a.runtime, a.model, a.account_label].filter(Boolean).join(" · ") })),
     review_directory: [],
     language_servers: LANGUAGE_SERVER_CHOICES,
     project: projects,

@@ -11,6 +11,9 @@ type Placement = {
     provider: string,
   ): { machine: { display_name: string }; entry: ProviderCatalogEntry } | undefined;
   machineName(id: string): string;
+  installations?: readonly { provider: string; runtime_machine_id: string; value: string }[];
+  installation?: { value: string } | undefined;
+  selectInstallation?(value: string): void;
 };
 
 function presetLabel(agent: Agent, entry?: ProviderCatalogEntry) {
@@ -36,7 +39,7 @@ function AgentRow({ agent, placement }: { agent: Agent; placement?: Placement | 
   const display = entry?.manifest.display.name ?? provider;
   const pin = agent.runtime_machine_pin;
   const machine = pin
-    ? (placement?.machineName(pin) ?? pin) + " only"
+    ? (pin.toLowerCase() === "ovh" ? "OVH" : (placement?.machineName(pin) ?? pin)) + " only"
     : installation?.machine.display_name;
   const reason = agent.archived
     ? "Archived"
@@ -91,7 +94,8 @@ export function AgentPicker({
   onChange: (id: string) => void;
   disabled?: boolean;
 }) {
-  const selected = agents.find((a) => a.id === value);
+  const reference = agents.find((a) => a.id === value);
+  const selected = agents.find((a) => a.id === (reference?.variant_of ?? value));
   return (
     <TextField
       select
@@ -117,14 +121,55 @@ export function AgentPicker({
       }
       onChange={(e) => onChange(e.target.value)}
     >
-      {agents.map((a) => (
-        <MenuItem key={a.id} value={a.id} disabled={!a.usable || a.archived}>
-          <AgentRow agent={a} placement={placement} />
-        </MenuItem>
-      ))}
+      {agents
+        .filter((a) => !a.variant_of)
+        .map((a) => (
+          <MenuItem key={a.id} value={a.id} disabled={!a.usable || a.archived}>
+            <AgentRow agent={a} placement={placement} />
+          </MenuItem>
+        ))}
     </TextField>
   );
 }
+export function RunsOn({
+  agent,
+  placement,
+  disabled,
+}: {
+  agent: Agent;
+  placement: Placement;
+  disabled?: boolean;
+}) {
+  const pin = agent.runtime_machine_pin;
+  const choices =
+    placement.installations?.filter(
+      (item) => item.provider === agentProvider(agent) && (!pin || pin === item.runtime_machine_id),
+    ) ?? [];
+  const pinned =
+    pin && (pin.toLowerCase() === "ovh" ? "OVH" : placement.machineName(pin)) + " only";
+  return (
+    <TextField
+      select
+      fullWidth
+      size="small"
+      label="Runs on"
+      disabled={disabled || Boolean(pin) || choices.length < 2}
+      value={pinned || placement.installation?.value || ""}
+      onChange={(event) => placement.selectInstallation?.(event.target.value)}
+    >
+      {pinned ? (
+        <MenuItem value={pinned}>{pinned}</MenuItem>
+      ) : (
+        choices.map((item) => (
+          <MenuItem key={item.value} value={item.value}>
+            {placement.machineName(item.runtime_machine_id)}
+          </MenuItem>
+        ))
+      )}
+    </TextField>
+  );
+}
+
 export function AgentFields({
   placement,
   choice,
@@ -153,9 +198,15 @@ export function AgentFields({
         placement={placement}
         agents={agents}
         value={id}
-        onChange={select}
+        onChange={(next) => {
+          placement?.selectInstallation?.("");
+          select(next);
+        }}
         disabled={disabled}
       />
+      {agent && placement?.installations && (
+        <RunsOn agent={agent} placement={placement} disabled={disabled} />
+      )}
       {unavailable && choice.selection && (
         <Alert severity="warning">
           This Agent cannot run on the selected project. Choose another Agent or project.
@@ -189,14 +240,12 @@ export function AgentFields({
             onChange={(e) => select(id, model?.model, e.target.value)}
             slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
           >
-            {model?.efforts
-              .filter((e) => e || !agent.effort)
-              .map((e) => (
-                <MenuItem key={e} value={e}>
-                  {e || "Auto"}
-                  {e === (agent.effort ?? "") ? " · Default" : ""}
-                </MenuItem>
-              ))}
+            {model?.efforts.map((e) => (
+              <MenuItem key={e} value={e}>
+                {e || "Auto"}
+                {e === (agent.effort ?? "") ? " · Default" : ""}
+              </MenuItem>
+            ))}
           </TextField>
         </Stack>
       ) : null}

@@ -58,14 +58,45 @@ fn response(result: Result<Value>) -> Response {
 pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Value> {
     let db = store(state)?;
     let registry = db.provider_accounts(owner).await?;
-    if let Some(id) = id {
-        let a = db.agent(owner, id).await?.context("agent_not_found")?;
-        return Ok(view(state, owner, &registry, id, &a).await);
+    let generated: BTreeSet<_> = db.generated_agent_ids(owner).await?.into_iter().collect();
+    let rows = db.agents(owner).await?;
+    let mut primary = BTreeMap::new();
+    for (key, a) in &rows {
+        let d = &a.definition;
+        if !a.archived
+            && let Some(preset) = defaults::default_preset(state, d)
+            && catalog::preset(d) == Some(&preset)
+        {
+            let group = (d.backend_id.clone(), d.account_id.clone());
+            if generated.contains(key) || !primary.contains_key(&group) {
+                primary.insert(group, key.clone());
+            }
+        }
     }
     let mut agents = vec![];
-    for (id, a) in db.agents(owner).await? {
-        agents.push(view(state, owner, &registry, &id, &a).await);
+    for (key, mut a) in rows {
+        if id.is_some_and(|wanted| wanted != key) {
+            continue;
+        }
+        let generated = generated.contains(&key);
+        if generated {
+            defaults::interactive(&mut a);
+        }
+        let mut row = view(state, owner, &registry, &key, &a).await;
+        let d = &a.definition;
+        if generated
+            && let Some(parent) = primary
+                .get(&(d.backend_id.clone(), d.account_id.clone()))
+                .filter(|parent| **parent != key)
+        {
+            row["variant_of"] = json!(parent);
+        }
+        if id.is_some() {
+            return Ok(row);
+        }
+        agents.push(row);
     }
+    ensure!(id.is_none(), "agent_not_found");
     Ok(json!({"agents":agents,"automation_model_note":AUTOMATION_MODEL_NOTE}))
 }
 

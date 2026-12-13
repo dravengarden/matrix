@@ -103,7 +103,9 @@ export function initialAgentId(
   options?: readonly ConfigOption[],
   preset?: string | null,
 ) {
-  const usable = agents.filter(selectable);
+  const usable = agents
+    .filter(selectable)
+    .sort((a, b) => Number(Boolean(a.variant_of)) - Number(Boolean(b.variant_of)));
   const explicit = usable.find((a) => a.id === preferred);
   if (explicit) return explicit.id;
   const bound = usable.find((a) => a.id === binding);
@@ -139,6 +141,12 @@ export function initialAgentId(
     ""
   );
 }
+export function agentPreselection(agents: readonly Agent[], referenceId: string) {
+  const reference = agents.find((a) => a.id === referenceId);
+  const agent = agents.find((a) => a.id === reference?.variant_of && selectable(a)) ?? reference;
+  return { agent, reference, id: agent?.id ?? referenceId };
+}
+
 export function useAgentChoice(
   enabled: boolean,
   preferred: string | null | undefined,
@@ -147,8 +155,10 @@ export function useAgentChoice(
   {
     session,
     liveOptions,
+    staged,
     preset,
   }: {
+    staged?: AgentSelection["overrides"] | null;
     session?: SessionMeta;
     liveOptions?: readonly ConfigOption[] | undefined;
     preset?: string | null | undefined;
@@ -168,10 +178,10 @@ export function useAgentChoice(
   }, [enabled]);
   const current = choice?.scope === scope ? choice : undefined;
   const source = useSessionAgent(session, agents);
-  const id =
+  const referenceId =
     current?.id ??
     initialAgentId(agents ?? [], preferred, source?.agent_id, session, liveOptions, preset);
-  const agent = agents?.find((a) => a.id === id);
+  const { agent, reference, id } = agentPreselection(agents ?? [], referenceId);
   const allow = Boolean(enabled && overrides && agent?.allow_session_override);
   useEffect(() => {
     if (!allow) return;
@@ -192,27 +202,30 @@ export function useAgentChoice(
     ? options?.backends?.find((b) => b.runtime === agent?.runtime && b.backend === agent?.backend)
         ?.models
     : undefined;
-  const models = available?.filter(
-    (m) => (m.model || !agent?.model) && (m.efforts.some(Boolean) || !agent?.effort),
-  );
+  const models = available?.filter((m) => m.model || !agent?.model);
   const picked = current?.revision === agent?.revision ? current : undefined;
-  const model = models?.find((m) => m.model === (picked?.model || agent?.model || ""));
-  const defaultEffort = agent?.effort ?? "";
+  const saved = !current && preferred === referenceId ? staged : undefined;
+  const modelId = picked?.model || saved?.model || reference?.model || agent?.model || "";
+  const model = models?.find((m) => m.model === modelId);
+  const defaultEffort =
+    saved?.effort ?? (reference?.model ? reference.effort : agent?.effort) ?? "";
   const effort =
-    model && picked?.effort && model.efforts.includes(picked.effort)
+    picked?.effort && model?.efforts.includes(picked.effort)
       ? picked.effort
-      : model?.efforts.includes(defaultEffort)
+      : !model || model.efforts.includes(defaultEffort)
         ? defaultEffort
-        : model?.efforts.find(Boolean);
+        : model.efforts[0];
+  const customModel = modelId && modelId !== agent?.model;
+  const customEffort = effort && effort !== agent?.effort;
   const selection: AgentSelection | undefined =
     agent && selectable(agent)
       ? {
-          agent_id: id,
-          ...(model && (model.model !== (agent.model ?? "") || (effort && effort !== agent.effort))
+          agent_id: allow ? id : referenceId,
+          ...(allow && (customModel || customEffort)
             ? {
                 overrides: {
-                  ...(model.model !== (agent.model ?? "") ? { model: model.model } : {}),
-                  ...(effort && effort !== agent.effort ? { effort } : {}),
+                  ...(customModel ? { model: modelId } : {}),
+                  ...(customEffort ? { effort } : {}),
                 },
               }
             : {}),

@@ -3,7 +3,9 @@ import { resetProviderCatalog } from "../providerCatalogRegistry";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { BrowserProductTheme } from "../browserProductTheme";
-import { AgentFields } from "./AgentPicker";
+import { useState } from "react";
+import { agentRuntime } from "../useProjectPlacement";
+import { AgentFields, AgentPicker, RunsOn } from "./AgentPicker";
 import { AgentChangeNotice, AgentsNavigation } from "./AgentsNavigation";
 import { useAgentChoice, refreshAgents } from "./useAgents";
 import type { Agent } from "../api/agents";
@@ -23,8 +25,16 @@ const base: Agent = {
   archived: false,
 };
 const preferred = { ...base, id: "second", name: "Engineering", allow_session_override: true };
+const variant = {
+  ...preferred,
+  id: "old",
+  variant_of: preferred.id,
+  name: "Engineering Max",
+  model: "beta",
+  effort: "max",
+};
 function Form({ admit }: { admit: boolean }) {
-  const choice = useAgentChoice(true, preferred.id, "folder", true);
+  const choice = useAgentChoice(true, variant.id, "folder", true);
   return (
     <BrowserProductTheme>
       <AgentsNavigation />
@@ -47,8 +57,95 @@ function Form({ admit }: { admit: boolean }) {
     </BrowserProductTheme>
   );
 }
-export async function runAgentBrowserChecks() {
-  resetProviderCatalog();
+async function checkAgentMenus(
+  container: HTMLElement,
+  root: ReturnType<typeof createRoot>,
+  until: (check: () => boolean, message: string) => Promise<void>,
+) {
+  const agents = ["antigravity", "claude-code"].map((runtime) => ({
+    ...base,
+    runtime,
+    backend: runtime + ".backend",
+    id: runtime,
+    name: runtime,
+    runtime_machine_pin: runtime === "claude-code" ? "ovh" : null,
+  }));
+  const variants = agents.map((a) => ({
+    ...a,
+    id: a.id + "-high",
+    name: a.name + "-high",
+    variant_of: a.id,
+  }));
+  const installations = [
+    { provider: "antigravity", runtime_machine_id: "ovh", value: "remote" },
+    { provider: "antigravity", runtime_machine_id: "hawk", value: "local" },
+    { provider: "claude-code", runtime_machine_id: "ovh", value: "pinned" },
+  ];
+  const machineName = (id: string) => (id === "hawk" ? "Hawk" : "OVH");
+  function Picker() {
+    const [id, select] = useState("antigravity");
+    const [chosen, choose] = useState("");
+    const placement = {
+      installations,
+      machineName,
+      selectInstallation: choose,
+      installation: agentRuntime(installations, id, "hawk", chosen, "ovh"),
+      agentInstallation(provider: string) {
+        const item = agentRuntime(installations, provider, "hawk", chosen, "ovh");
+        return (
+          item && {
+            entry: managementEntryFixture(provider),
+            machine: { display_name: machineName(item.runtime_machine_id) },
+          }
+        );
+      },
+    };
+    return (
+      <BrowserProductTheme>
+        <AgentPicker
+          placement={placement}
+          agents={[...variants, ...agents]}
+          value={id}
+          onChange={select}
+        />
+        <RunsOn placement={placement} agent={agents.find((a) => a.id === id)!} />
+      </BrowserProductTheme>
+    );
+  }
+  flushSync(() => root.render(<Picker />));
+  const field = (index: number) =>
+    container.querySelectorAll<HTMLElement>('[role="combobox"]')[index]!;
+  const rows = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  async function pick(index: number, labels: string[], selected: string) {
+    flushSync(() =>
+      field(index).dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true })),
+    );
+    await until(() => rows().length === labels.length, "Unexpected picker row count");
+    if (
+      !labels.every((label) => rows().some((row) => row.textContent?.includes(label))) ||
+      rows().some((row) => row.textContent?.includes("-high"))
+    )
+      throw new Error("Unexpected Agent or runtime options");
+    flushSync(() =>
+      rows()
+        .find((row) => row.textContent?.includes(selected))!
+        .click(),
+    );
+    await until(() => !rows().length, "Picker menu stayed open");
+  }
+  if (!field(0).textContent?.includes("Hawk")) throw new Error("Missing native Machine");
+  await pick(1, ["Hawk", "OVH"], "OVH");
+  if (!field(0).textContent?.includes("OVH"))
+    throw new Error("Agent detail did not follow Runs on");
+  await pick(0, ["antigravity", "claude-code"], "claude-code");
+  if (
+    !field(1).textContent?.includes("OVH only") ||
+    field(1).getAttribute("aria-disabled") !== "true"
+  )
+    throw new Error("Missing Anthropic pin");
+}
+
+function codexEntry() {
   const entry = managementEntryFixture("codex");
   entry.publisher = entry.manifest.publisher;
   entry.manifest.display.name = "Codex";
@@ -61,6 +158,12 @@ export async function runAgentBrowserChecks() {
       values: { model: "alpha", reasoning_effort: "medium" },
     },
   ];
+  return entry;
+}
+
+export async function runAgentBrowserChecks() {
+  resetProviderCatalog();
+  const entry = codexEntry();
   const original = globalThis.fetch;
   const container = document.createElement("div");
   document.body.append(container);
@@ -85,6 +188,7 @@ export async function runAgentBrowserChecks() {
                   choices: [
                     { model: "alpha", effort: "medium" },
                     { model: "alpha", effort: "low" },
+                    { model: "beta", effort: "max" },
                   ],
                 },
               ],
@@ -99,6 +203,7 @@ export async function runAgentBrowserChecks() {
         agents: [
           base,
           preferred,
+          variant,
           {
             ...base,
             id: "disabled",
@@ -147,6 +252,7 @@ export async function runAgentBrowserChecks() {
     await until(() => !find(), "Menu did not close");
   }
   try {
+    await checkAgentMenus(container, root, until);
     flushSync(() => root.render(<Form admit={false} />));
     await until(
       () => has("Engineering") && has("Effort") && has("Continue in a new session"),
@@ -160,6 +266,12 @@ export async function runAgentBrowserChecks() {
         has("Codex · Alpha · Medium · Work"),
       "Selected Agent logo and preset",
     );
+    await until(
+      () => has('"agent_id":"second"') && has('"model":"beta"') && has('"effort":"max"'),
+      "Legacy variant preselection",
+    );
+    await pick(1, "alpha");
+    await until(() => !has('"overrides"'), "Default model reset");
     await pick(2, "low");
     await until(() => has('"effort":"low"'), "Effort override");
     await pick(0, "General");
@@ -176,6 +288,14 @@ export async function runAgentBrowserChecks() {
         ),
       "Agent management and migration notice",
     );
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const toggle = [...dialog.querySelectorAll("label")].find((label) =>
+      label.textContent?.includes("Show variants"),
+    );
+    if (!toggle || dialog.textContent?.includes(variant.name))
+      throw new Error("Variant visible by default");
+    flushSync(() => toggle.click());
+    await until(() => Boolean(dialog.textContent?.includes(variant.name)), "Show variants");
     legacy = true;
     refreshAgents();
     await until(

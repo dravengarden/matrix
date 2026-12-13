@@ -209,6 +209,7 @@ export function AgentsView({
   onTask: (task: Task) => void;
   canConfigure: boolean;
 }) {
+  const [showVariants, setShowVariants] = useState(false);
   return (
     <Stack spacing={1.5}>
       {unresolved > 0 && (
@@ -230,43 +231,53 @@ export function AgentsView({
           Create an Agent to reuse a runtime, account and model across sessions.
         </Typography>
       )}
-      {agents.map((agent) => (
-        <Card key={agent.id} variant="outlined" sx={{ p: 1.5 }}>
-          <Stack spacing={1}>
-            <Stack direction="row" alignItems="center" gap={1}>
-              <Typography variant="subtitle1" sx={{ flex: 1, overflowWrap: "anywhere" }}>
-                {agent.name}
-              </Typography>
-              <Chip
-                size="small"
-                color={agent.usable && !agent.archived ? "success" : "default"}
-                label={agent.archived ? "Archived" : agent.usable ? "Ready" : "Unavailable"}
-              />
-            </Stack>
-            <Stack direction="row" gap={0.75} flexWrap="wrap">
-              <Chip size="small" label={agent.runtime} />
-              <Chip size="small" label={agent.model || "Default model"} />
-              <Chip size="small" label={agent.account_label || "Missing account"} />
-            </Stack>
-            {!agent.archived && agent.unusable_reason && (
-              <Typography color="error" variant="body2">
-                {agent.unusable_reason}
-              </Typography>
-            )}
-            <Stack direction="row" flexWrap="wrap">
-              {!agent.archived && (
-                <Button disabled={!canConfigure} onClick={() => onTask({ kind: "Edit", agent })}>
-                  Edit
-                </Button>
+      {agents.some((a) => a.variant_of) && (
+        <FormControlLabel
+          label="Show variants"
+          control={
+            <Checkbox checked={showVariants} onChange={(_, checked) => setShowVariants(checked)} />
+          }
+        />
+      )}
+      {agents
+        .filter((a) => showVariants || !a.variant_of)
+        .map((agent) => (
+          <Card key={agent.id} variant="outlined" sx={{ p: 1.5 }}>
+            <Stack spacing={1}>
+              <Stack direction="row" alignItems="center" gap={1}>
+                <Typography variant="subtitle1" sx={{ flex: 1, overflowWrap: "anywhere" }}>
+                  {agent.name}
+                </Typography>
+                <Chip
+                  size="small"
+                  color={agent.usable && !agent.archived ? "success" : "default"}
+                  label={agent.archived ? "Archived" : agent.usable ? "Ready" : "Unavailable"}
+                />
+              </Stack>
+              <Stack direction="row" gap={0.75} flexWrap="wrap">
+                <Chip size="small" label={agent.runtime} />
+                <Chip size="small" label={agent.model || "Default model"} />
+                <Chip size="small" label={agent.account_label || "Missing account"} />
+              </Stack>
+              {!agent.archived && agent.unusable_reason && (
+                <Typography color="error" variant="body2">
+                  {agent.unusable_reason}
+                </Typography>
               )}
-              <Button onClick={() => onTask({ kind: "Duplicate", agent })}>Duplicate</Button>
-              {!agent.archived && (
-                <Button onClick={() => onTask({ kind: "Archive", agent })}>Archive</Button>
-              )}
+              <Stack direction="row" flexWrap="wrap">
+                {!agent.archived && (
+                  <Button disabled={!canConfigure} onClick={() => onTask({ kind: "Edit", agent })}>
+                    Edit
+                  </Button>
+                )}
+                <Button onClick={() => onTask({ kind: "Duplicate", agent })}>Duplicate</Button>
+                {!agent.archived && (
+                  <Button onClick={() => onTask({ kind: "Archive", agent })}>Archive</Button>
+                )}
+              </Stack>
             </Stack>
-          </Stack>
-        </Card>
-      ))}
+          </Card>
+        ))}
     </Stack>
   );
 }
