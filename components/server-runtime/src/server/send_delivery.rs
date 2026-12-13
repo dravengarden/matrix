@@ -990,7 +990,7 @@ mod tests {
 
     #[tokio::test]
     async fn current_turn_options_keep_idle_capabilities_without_a_live_target() {
-        let fixture = fixture().await;
+        let fixture = super::super::peer_notices::tests::pinned_fixture().await;
         let id = "between-turns";
         fixture.add(id, "claude-code", false).await;
         let mut snapshot = worker(id, "busy");
@@ -1020,7 +1020,7 @@ mod tests {
 
     #[tokio::test]
     async fn rollout_drain_current_turn_delivery_options_gate_retained_workers() {
-        let fixture = fixture().await;
+        let fixture = super::super::peer_notices::tests::pinned_fixture().await;
         let cases = [
             (1, false, true),
             (2, false, true),

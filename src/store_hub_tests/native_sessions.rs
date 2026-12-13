@@ -115,6 +115,7 @@ pub(super) async fn contract(store: &Store, completion: &NativeCompletion, repla
     let meta = session(completion);
     let (sink, mut writes) = crate::core::StoreSink::channel(16, std::sync::Arc::default());
     let hub = crate::core::Hub::with_store(Some(sink));
+    hub.pin_test_runtime(&format!("claude-code={}", meta.machine_id));
     // Catalog retention keeps the release this login was made under.
     assert!(
         store

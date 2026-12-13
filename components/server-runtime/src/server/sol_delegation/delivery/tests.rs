@@ -348,7 +348,7 @@ async fn sol_delegation_delivery_clear_retires_marker_and_claim_durably() {
 
 #[tokio::test]
 async fn sol_delegation_delivery_never_mutates_commands_or_steers() {
-    let fixture = fixture().await;
+    let fixture = crate::server::peer_notices::tests::pinned_fixture().await;
     let meta = fixture.add(ID, "claude-code", false).await;
     let state = &fixture.state;
     let hub = &state.hub;

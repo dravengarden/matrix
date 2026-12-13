@@ -1414,7 +1414,7 @@ mod tests {
     ) -> (Fixture, tokio::sync::watch::Sender<bool>) {
         use super::super::super::peer_notices::tests as fixtures;
         use crate::store::preferences::PreferenceChange;
-        let mut fixture = fixtures::fixture().await;
+        let mut fixture = fixtures::pinned_fixture().await;
         fixture.add(id, provider, false).await;
         let (stop, shutdown) = tokio::sync::watch::channel(false);
         Arc::get_mut(&mut fixture.state).unwrap().shutdown = shutdown;
