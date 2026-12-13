@@ -59,10 +59,14 @@ whose resolved Account is `deny` is refused at admission with
 projection or vendor request exists; owner-started interactive use is never
 affected.
 
-- Verified-by: manual:planned — test:components/server-runtime/src/server/agents_tests.rs::api_key_accounts_refuse_every_agent_initiated_entry_point
-- Verified-by: manual:planned — test:components/server-runtime/src/server/agents_tests.rs::owner_started_sessions_use_deny_accounts
-- Verified-by: manual:planned — test:components/server-agent-api/src/server/agent_api/control_tests.rs::agent_initiated_use_toggle_is_person_only
-- Verified-by: manual:planned — test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::routes_exclude_deny_accounts
+- Verified-by: test:components/server-runtime/src/server/agents_tests.rs::api_key_accounts_refuse_every_agent_initiated_entry_point
+- Verified-by: test:components/server-runtime/src/server/agents_tests.rs::owner_started_sessions_use_deny_accounts
+- Verified-by: test:components/server-agent-api/src/server/agent_api/control_tests.rs::agent_initiated_use_toggle_is_person_only
+- Verified-by: test:components/server-runtime/src/server/managed_calls/selection/resolve.rs::routes_exclude_deny_accounts
+- Verified-by: test:components/server-agent-api/src/server/agent_api/control/delegate.rs::delegation_refuses_an_owner_started_only_account_before_placement
+- Verified-by: test:components/wire/src/provider_account/agent_use.rs::api_key_accounts_default_to_deny
+- Verified-by: test:components/wire/src/provider_account/agent_use.rs::subscriptions_default_to_allow
+- Verified-by: test:components/wire/src/provider_account/agent_use.rs::missing_metadata_fails_closed_for_secret_input_providers_only
 
 ## Verification
 
