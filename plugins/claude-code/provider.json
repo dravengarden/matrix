@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.162",
+  "version": "3.20.163",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.10.0",
+  "sdk_version": "3.11.0",
   "display": {
     "name": "Claude Code",
     "vendor": "Anthropic",

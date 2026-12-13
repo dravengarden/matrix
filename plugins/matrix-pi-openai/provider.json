@@ -1,9 +1,9 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-openai",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "publisher": "cowboy-first-party",
-  "sdk_version": "3.10.0",
+  "sdk_version": "3.11.0",
   "display": {
     "name": "Matrix Pi · OpenAI",
     "vendor": "Pi",

@@ -260,3 +260,15 @@ active transport cutover.
 - Verified-by: `test:components/server-runtime/src/server/persistence_lifetime/tests.rs::sqlite_persistence_fatal_overrides_success_and_retains_lock_until_reap`
 - Verified-by: `test:components/server/src/main.rs::fatal_persistence_exit_does_not_wait_for_primary_runtime_drop`
 - Verified-by: `check:check-compact`
+
+### req-rf4st1: Reader schema preserves existing owner data
+
+For `specs/domains/durable-store.md`, additive per-Account metadata,
+Agents, immutable revisions, ordered Routes, binding snapshots and automation
+revision bindings are readable on PostgreSQL and SQLite with equivalent
+keys, owner isolation and lossless store copy. No registry rewrite or
+automatic population occurs. Existing closed records remain decodable
+by the predecessor.
+
+- Verified-by: test:components/store/src/store/copy.rs::copy_contract_covers_the_complete_migrated_schema
+- Verified-by: test:components/store/src/store/copy.rs::reader_floor_preserves_binding_rows

@@ -30,14 +30,16 @@ import {
  * effects. No Provider JavaScript is evaluated in the browser.
  */
 
-export const PROVIDER_PACKAGE_SCHEMA_VERSION = 2 as const;
+export const PROVIDER_PACKAGE_SCHEMA_VERSION = 3 as const;
+export const PROVIDER_AUTH_SCHEMA_VERSION = 2 as const;
+export const PROVIDER_CONTROLLER_CONTRACT_VERSION = 3 as const;
 export const AGENT_RUNTIME_BINDING_SCHEMA_VERSION = 2 as const;
 export const PROVIDER_UI_SCHEMA_MIN_VERSION = 1 as const;
 export const PROVIDER_UI_SCHEMA_VERSION = 2 as const;
 export const PROVIDER_HOST_SCHEMA_MIN_VERSION = 1 as const;
 export const PROVIDER_HOST_SCHEMA_VERSION = 2 as const;
 export const PROVIDER_MACHINE_CONTRACT_VERSION = 4 as const;
-export const PROVIDER_SDK_VERSION = "3.10.0" as const;
+export const PROVIDER_SDK_VERSION = "3.11.0" as const;
 export {
   type TelemetryBackendContract,
   validateTelemetryBackendContract,

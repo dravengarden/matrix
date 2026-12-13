@@ -1727,3 +1727,32 @@ test("Provider compatibility uses each catalog entry package schema", () => {
     );
   }
 });
+
+test("legacy MachineSummary accepts contract four Providers", () => {
+  const max_package_schema = 3;
+  const target = {
+    platform: "linux" as const,
+    architecture: "x86_64" as const,
+    provider_contracts: {
+      provider_sdk_version: "3.11.0",
+      min_package_schema: 2,
+      max_package_schema,
+      min_runtime_binding_schema: 2,
+      max_runtime_binding_schema: 2,
+      min_ui_schema: 1,
+      max_ui_schema: 2,
+      min_host_schema: 1,
+      max_host_schema: 2,
+      machine_contract: 4,
+    },
+  };
+
+  const legacy = uiManifest();
+  legacy.compatibility.max_machine_contract = 4;
+  const entry = readyCatalogEntry(legacy, "1");
+  assertEquals(
+    providerCompatibilityProblem({ ...entry, release_state: "unbound" }, target),
+    undefined,
+  );
+  assertEquals(Object.hasOwn(entry, "provider_package_schema"), false);
+});

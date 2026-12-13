@@ -56,7 +56,11 @@ for (const path of process.argv.slice(2)) {
   }
   if (payload?.kind !== "agent_provider") continue;
   const envelope = record(payload.contract);
-  if (!envelope || envelope.package_schema !== PROVIDER_PACKAGE_SCHEMA_VERSION) {
+  if (
+    !envelope ||
+    envelope.package_schema !==
+      (record(envelope.manifest)?.backends === undefined ? 2 : PROVIDER_PACKAGE_SCHEMA_VERSION)
+  ) {
     throw new Error(`${path}: unsupported Agent Provider payload`);
   }
   if (

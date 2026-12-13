@@ -1574,6 +1574,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn claude_reader_floor_rollback_preserves_host_pin() {
+        let root = TestDir::new();
+        let hub = Hub::new();
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        for alias in ["claude-code", "claude-code.anthropic"] {
+            let controller = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+            assert!(!controller.runtime_allowed(alias, "ovh"));
+            let pinned = controller.with_runtime_restrictions(Arc::new(
+                crate::project_placement::RuntimeRestrictions::parse(&[format!("{alias}=ovh")])
+                    .unwrap(),
+            ));
+            for key in [
+                "claude-code",
+                "claude-code.anthropic",
+                "claude-code.anthropic.subscription",
+            ] {
+                assert!(pinned.runtime_allowed(key, "ovh"));
+                assert!(!pinned.runtime_allowed(key, "hawk"));
+            }
+        }
+        assert!(runtime.pending_for_test().is_empty());
+    }
+
+    #[tokio::test]
     async fn initial_config_preferences_filter_host_managed_and_interactive_only_values() {
         let root = TestDir::new();
         for (system, managed) in [(false, false), (true, false), (false, true)] {

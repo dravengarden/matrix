@@ -1665,6 +1665,45 @@ mod tests {
     }
 
     #[test]
+    fn signed_provider_inventory_keeps_contract_four() {
+        let inventory = cowboy_provider_sdk::ProviderContractInventory::current_machine();
+        assert_eq!(inventory.provider_sdk_version, "3.11.0");
+        assert_eq!(
+            (inventory.min_package_schema, inventory.max_package_schema),
+            (2, 3)
+        );
+        assert_eq!(
+            (
+                inventory.min_runtime_binding_schema,
+                inventory.max_runtime_binding_schema
+            ),
+            (2, 2)
+        );
+        assert_eq!(inventory.machine_contract, 4);
+        let mut hello:MachineHello=serde_json::from_value(serde_json::json!({
+            "machine_id":"hawk","display_name":"Hawk","platform":"linux","arch":"x86_64",
+            "connection_mode":"local_uds","min_protocol":3,"max_protocol":79,"min_runtime_protocol":1,
+            "max_runtime_protocol":3,"host_build":"reader","provider_contracts":inventory
+        })).unwrap();
+        let proof = challenge_proof_v3("id", "nonce", 42, &hello);
+        let decoded: MachineHello =
+            serde_json::from_slice(&serde_json::to_vec(&hello).unwrap()).unwrap();
+        assert_eq!(challenge_proof_v3("id", "nonce", 42, &decoded), proof);
+        hello
+            .provider_contracts
+            .as_mut()
+            .unwrap()
+            .max_package_schema = 2;
+        assert_ne!(challenge_proof_v3("id", "nonce", 42, &hello), proof);
+        let mut invalid = serde_json::to_value(inventory).unwrap();
+        invalid["max_auth_schema"] = serde_json::json!(2);
+        assert!(
+            serde_json::from_value::<cowboy_provider_sdk::ProviderContractInventory>(invalid)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn machine_hello_accepts_legacy_provider_contract_inventory() {
         let hello: MachineHello = serde_json::from_value(serde_json::json!({
             "machine_id": "hawk",

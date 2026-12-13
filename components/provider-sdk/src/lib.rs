@@ -16,15 +16,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 pub mod backend;
-pub const PACKAGE_SCHEMA_VERSION: u16 = 2;
+/// The authoring path stays on the original contract until writer rollout.
+pub const LEGACY_PACKAGE_SCHEMA_VERSION: u16 = 2;
+pub const PACKAGE_SCHEMA_VERSION: u16 = backend::PACKAGE;
 pub const PROVIDER_SDK_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const UI_SCHEMA_MIN_VERSION: u16 = 1;
 pub const UI_SCHEMA_VERSION: u16 = 2;
 pub const HOST_SCHEMA_MIN_VERSION: u16 = 1;
 pub const HOST_SCHEMA_VERSION: u16 = 2;
 pub const LOGIC_SCHEMA_VERSION: u16 = 1;
-pub const AUTH_SCHEMA_VERSION: u16 = 1;
-pub const CONTROLLER_CONTRACT_VERSION: u16 = 2;
+pub const AUTH_SCHEMA_VERSION: u16 = backend::AUTH;
+pub const CONTROLLER_CONTRACT_VERSION: u16 = backend::CONTROLLER;
 pub const MACHINE_CONTRACT_VERSION: u16 = 4;
 pub const RUNTIME_BINDING_SCHEMA_VERSION: u16 = 2;
 
@@ -1327,7 +1329,7 @@ impl ProviderContractInventory {
     pub fn current_machine() -> Self {
         Self {
             provider_sdk_version: PROVIDER_SDK_VERSION.to_owned(),
-            min_package_schema: PACKAGE_SCHEMA_VERSION,
+            min_package_schema: LEGACY_PACKAGE_SCHEMA_VERSION,
             max_package_schema: PACKAGE_SCHEMA_VERSION,
             min_runtime_binding_schema: RUNTIME_BINDING_SCHEMA_VERSION,
             max_runtime_binding_schema: RUNTIME_BINDING_SCHEMA_VERSION,
@@ -1528,7 +1530,7 @@ impl ProviderPackage {
                 == if self.manifest.backends.is_some() {
                     backend::PACKAGE
                 } else {
-                    PACKAGE_SCHEMA_VERSION
+                    LEGACY_PACKAGE_SCHEMA_VERSION
                 },
             "unsupported Provider package schema {}",
             self.package_schema
@@ -1737,9 +1739,9 @@ impl ProviderManifest {
         self.authentication.validate()?;
         validate_auth_runtime_link(&self.authentication, &self.runtime)?;
         let controller = if self.backends.is_some() {
-            backend::CONTROLLER
-        } else {
             CONTROLLER_CONTRACT_VERSION
+        } else {
+            2
         };
         ensure!(
             self.compatibility.min_controller_contract <= controller
@@ -2654,7 +2656,7 @@ impl AuthenticationContract {
     #[allow(clippy::too_many_lines)]
     fn validate(&self) -> Result<()> {
         ensure!(
-            matches!(self.schema_version, AUTH_SCHEMA_VERSION | backend::AUTH),
+            matches!(self.schema_version, 1 | AUTH_SCHEMA_VERSION),
             "unsupported authentication schema"
         );
         validate_id(&self.portable_schema, "portable credential schema")?;
@@ -3120,7 +3122,7 @@ pub fn build_package(mut manifest: ProviderManifest) -> Result<ProviderPackage> 
     manifest.validate()?;
     let contract_fingerprint = contract_fingerprint(&manifest)?;
     Ok(ProviderPackage {
-        package_schema: PACKAGE_SCHEMA_VERSION,
+        package_schema: LEGACY_PACKAGE_SCHEMA_VERSION,
         manifest,
         contract_fingerprint,
     })
@@ -4898,6 +4900,21 @@ mod tests {
             current.compatibility_problem(&package, &release, &target),
             None
         );
+
+        assert_eq!(package.package_schema, 2);
+        assert_eq!(package.manifest.authentication.schema_version, 1);
+        assert!(package.manifest.backends.is_none());
+        let mut old = current.clone();
+        old.max_package_schema = 2;
+        let mut future = package.clone();
+        future.package_schema = 3;
+        assert_eq!(
+            old.compatibility_problem(&future, &release, &target)
+                .unwrap()
+                .code,
+            ProviderCompatibilityCode::PackageSchemaUnsupported
+        );
+        assert_eq!(old.compatibility_problem(&package, &release, &target), None);
 
         let mut host_schema_one = current.clone();
         host_schema_one.max_host_schema = 1;

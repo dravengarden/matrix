@@ -1,6 +1,6 @@
 [package]
 name = "cowboy-provider-sdk"
-version = "3.10.0"
+version = "3.11.0"
 edition = "2024"
 description = "Typed authoring and artifact contracts for Cowboy Providers"
 license = "MIT"
