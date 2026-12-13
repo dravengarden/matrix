@@ -610,3 +610,262 @@ async fn generated_variants_keep_legacy_targets_and_use_catalog_overrides() -> R
     );
     Ok(())
 }
+
+fn caller(kind: crate::prompt_origin::RequestCaller) -> AuthenticatedProductRequest {
+    AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: kind,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    }
+}
+
+async fn set_use(
+    state: &AppState,
+    account: &str,
+    value: crate::provider_account::agent_use::AgentInitiatedUse,
+    operation: &str,
+) {
+    let db = store(state).unwrap();
+    let revision = db.provider_accounts(OWNER_ID).await.unwrap().revision;
+    provider_accounts::update_value(
+        &state.accounts,
+        OWNER_ID,
+        operation,
+        &Mutation {
+            expected_revision: revision,
+            change: AccountChange::SetAgentInitiatedUse {
+                id: account.parse().unwrap(),
+                value,
+            },
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A session of `account`, as a parent that starts children.
+fn parent_on(
+    state: &AppState,
+    id: &str,
+    provider: &str,
+    account: &str,
+) -> crate::core::SessionMeta {
+    state.hub.create_session(crate::core::SessionRegistration {
+        id: id.into(),
+        provider: provider.into(),
+        provider_version: "0.2.59".into(),
+        provider_generation_digest: "sha256:test".into(),
+        provider_account_id: account.parse().unwrap(),
+        provider_auth_generation: None,
+        provider_behavior: None,
+        machine_id: "hawk".into(),
+        workspace_id: Some("cowboy".into()),
+        workspace_name: None,
+        workspace_source_path: Some("/sources/cowboy".into()),
+        execution_binding: None,
+        cwd: "/tasks/cowboy".into(),
+        title: "Parent".into(),
+        origin: crate::core::SessionOrigin::Api,
+        system: false,
+        owner_user_id: Some(OWNER_ID.into()),
+        owner_username: None,
+    });
+    state.hub.session_info(id).unwrap().meta
+}
+
+async fn body_code(response: Response) -> (StatusCode, Value) {
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes))),
+    )
+}
+
+#[tokio::test]
+async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<()> {
+    use crate::provider_account::agent_use::AgentInitiatedUse::{Allow, Deny};
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (_, account) = seed(state, "matrix-pi-anthropic").await?;
+    let id: crate::provider_account::ProviderAccountId = account.parse().unwrap();
+    // Default for an API-key Account: owner-started only.
+    let metadata = store(state)?
+        .account_metadata(OWNER_ID, &account)
+        .await?
+        .unwrap();
+    assert_eq!(
+        (metadata.kind.as_str(), metadata.agent_initiated_use),
+        ("api_key", None)
+    );
+    let refusal = agent_initiated_allowed(
+        &state.accounts,
+        OWNER_ID,
+        "matrix-pi-anthropic",
+        &id,
+        CallerKind::AgentInitiated,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refusal.code, "agent_initiated_use_denied");
+    assert_eq!(refusal.account_label, "matrix-pi-anthropic");
+    assert!(!refusal.message().contains("sk-"));
+
+    // (a) HTTP / MCP session creation: refused before any session exists.
+    let create = |kind| {
+        let state = state.clone();
+        let auth = caller(kind);
+        let account = account.clone();
+        async move {
+            let body: session_api::AgentCreationBody = serde_json::from_value(json!({
+                "provider":"matrix-pi-anthropic","provider_account_id":account,
+                "machine_id":"project","cwd":"/project"}))
+            .unwrap();
+            body_code(
+                session_api::api_new_session_with_inheritance(
+                    State(state),
+                    Extension(auth),
+                    None,
+                    None,
+                    None,
+                    Json(body),
+                )
+                .await,
+            )
+            .await
+        }
+    };
+    let before = state.hub.session_list().len();
+    for kind in [
+        crate::prompt_origin::RequestCaller::agent("parent"),
+        crate::prompt_origin::RequestCaller::Automation,
+    ] {
+        let (status, body) = create(kind).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["error"]["code"], "agent_initiated_use_denied");
+        assert_eq!(body["error"]["account"], "matrix-pi-anthropic");
+    }
+    assert_eq!(state.hub.session_list().len(), before);
+
+    // (c)(f) Managed calls and Route/auto selection never see the Provider.
+    assert_eq!(
+        initiated::call_candidate_refusal(state, OWNER_ID, "matrix-pi-anthropic").await,
+        Some("agent_initiated_use_denied")
+    );
+
+    // (d) Children of a session on the Account: subagents, swarm workers,
+    // workflows. The parent exists, but no child row or worker is created.
+    let parent = parent_on(state, "parent", "matrix-pi-anthropic", &account);
+    assert_eq!(
+        initiated::child_allowed(state, &parent)
+            .await
+            .unwrap_err()
+            .code,
+        "agent_initiated_use_denied"
+    );
+    let sub: crate::server::subagents::StartSubagentRequest =
+        serde_json::from_value(json!({"prompt":"work","workspace":"share"}))?;
+    let err = crate::server::subagents::start_subagent(state, "parent", "op-sub", sub)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "agent_initiated_use_denied");
+    let worker: crate::server::swarms::AddWorkerRequest =
+        serde_json::from_value(json!({"name":"w","brief":"work"}))?;
+    let err = crate::server::swarms::swarm_add(state, "parent", "op-swarm", worker)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "agent_initiated_use_denied");
+    let flow: crate::server::workflows::StartWorkflowRequest =
+        serde_json::from_value(json!({"description":"flow","script":"1"}))?;
+    let err = crate::server::workflows::start_workflow(state, "parent", flow, "op-flow")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "agent_initiated_use_denied");
+    assert!(store(state)?.session_agent_scope("parent", 1).await.is_ok());
+
+    // (e) Unattended automation and cron runs fail with the typed reason.
+    assert!(matches!(
+        crate::server::automations::engine::admit_account(
+            state,
+            OWNER_ID,
+            "matrix-pi-anthropic",
+            &id
+        )
+        .await,
+        Err(crate::server::automations::engine::ProviderBlock::Fail {
+            code: "agent_initiated_use_denied",
+            ..
+        })
+    ));
+
+    // The owner allows it; every path admits again.
+    set_use(state, &account, Allow, "allow-anthropic").await;
+    assert_eq!(
+        initiated::call_candidate_refusal(state, OWNER_ID, "matrix-pi-anthropic").await,
+        None
+    );
+    assert!(initiated::child_allowed(state, &parent).await.is_ok());
+    let (status, body) = create(crate::prompt_origin::RequestCaller::agent("parent")).await;
+    assert_ne!(
+        body["error"]["code"], "agent_initiated_use_denied",
+        "{status} {body}"
+    );
+    // ...and a later switch back refuses new admissions again.
+    set_use(state, &account, Deny, "deny-anthropic").await;
+    assert!(initiated::child_allowed(state, &parent).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn owner_started_sessions_use_deny_accounts() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (id, account) = seed(state, "matrix-pi-anthropic").await?;
+    let account_id: crate::provider_account::ProviderAccountId = account.parse().unwrap();
+    assert!(
+        agent_initiated_allowed(
+            &state.accounts,
+            OWNER_ID,
+            "matrix-pi-anthropic",
+            &account_id,
+            CallerKind::PersonInteractive,
+        )
+        .await
+        .is_ok()
+    );
+    let auth = caller(crate::prompt_origin::RequestCaller::Person);
+    assert_eq!(CallerKind::of(&auth), CallerKind::PersonInteractive);
+    // Same Account, same request shape: the person is never refused for it.
+    let body: session_api::AgentCreationBody = serde_json::from_value(json!({
+        "agent_id":id,"machine_id":"project","cwd":"/project"}))
+    .unwrap();
+    let (status, body) = body_code(
+        session_api::api_new_session_with_inheritance(
+            State(state.clone()),
+            Extension(auth),
+            None,
+            None,
+            None,
+            Json(body),
+        )
+        .await,
+    )
+    .await;
+    assert_ne!(
+        body["error"]["code"], "agent_initiated_use_denied",
+        "{status} {body}"
+    );
+    // Owner prompts and steering on existing sessions are unaffected: no
+    // admission path of an existing session consults the policy.
+    let agent = read(state, OWNER_ID, Some(&id)).await?;
+    assert_eq!(agent["agent_initiated"], false, "{agent}");
+    Ok(())
+}

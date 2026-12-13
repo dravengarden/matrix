@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 const AUTOMATION_MODEL_NOTE: &str = "automations use the runtime default model";
 pub mod calls;
 mod catalog;
+pub mod initiated;
 mod resolve;
+pub use initiated::{CallerKind, Refusal, agent_initiated_allowed};
 pub use resolve::{Binding, legacy, resolve};
 pub(super) use resolve::{persist, prepare_session, stage_target};
 mod defaults;
@@ -115,7 +117,19 @@ async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &
     let pin = catalog::provider(&state.accounts, &d.backend_id)
         .ok()
         .and_then(|provider| state.supervisor.single_allowed_runtime_machine(&provider));
-    let mut v = json!({"runtime_machine_pin":pin,"preset":catalog::preset(d),"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
+    // Whether sessions and calls that an agent starts may use this Agent's
+    // Account (`req-ap7s01`); owner-started use is never affected.
+    let agent_initiated = match (
+        catalog::provider(&state.accounts, &d.backend_id),
+        d.account_id.parse(),
+    ) {
+        (Ok(provider), Ok(account)) => {
+            initiated::effective_use(&state.accounts, owner, &provider, &account).await
+                == crate::provider_account::agent_use::AgentInitiatedUse::Allow
+        }
+        _ => false,
+    };
+    let mut v = json!({"agent_initiated":agent_initiated,"runtime_machine_pin":pin,"preset":catalog::preset(d),"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
         "account_id":d.account_id,"account_label":label,"model":d.model,"effort":d.effort,
         "allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true)),
         "archived":a.archived,"usable":reason.is_none(),"automation_model_note":AUTOMATION_MODEL_NOTE});

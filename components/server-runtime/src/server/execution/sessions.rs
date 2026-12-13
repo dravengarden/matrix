@@ -257,6 +257,17 @@ pub async fn create(
             Ok(account) => account,
             Err(error) => return (StatusCode::CONFLICT, error).into_response(),
         };
+    if let Err(refusal) = super::super::agents::agent_initiated_allowed(
+        &state.accounts,
+        &authenticated.principal.user_id,
+        &request.provider,
+        &provider_account_id,
+        super::super::agents::CallerKind::of(&authenticated),
+    )
+    .await
+    {
+        return super::super::session_api::agent_use_refused(&refusal);
+    }
     if request.runtime_machine_id == request.machine_id
         && state
             .provider_catalog

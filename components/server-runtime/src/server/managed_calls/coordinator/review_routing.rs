@@ -1144,6 +1144,8 @@ pub async fn resolve_models(
                 presets: ready.presets(state, id),
                 quota: account_quota(state, meta, &ready.account).await,
                 generation: json!(ready.generation.as_ref().map(|g| &g.digest)),
+                // An unavailable readiness already carries the owner's denial.
+                agent_initiated: true,
             });
         }
     }
@@ -1255,6 +1257,8 @@ fn locked_provider(
         presets,
         quota: None,
         generation: json!(child.provider_generation_digest),
+        // A continuation keeps the admission of its existing child.
+        agent_initiated: true,
     })
 }
 

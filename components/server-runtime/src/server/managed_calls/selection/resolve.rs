@@ -125,6 +125,9 @@ pub(in crate::server::managed_calls) struct Provider {
     pub presets: Value,
     pub quota: Option<(Value, i64)>,
     pub generation: Value,
+    /// False when the Provider's Account is owner-started only
+    /// (`agent_initiated_use = deny`): never a candidate of an agent's call.
+    pub agent_initiated: bool,
 }
 
 pub(in crate::server::managed_calls) struct Context<'a> {
@@ -331,6 +334,7 @@ pub(in crate::server::managed_calls) fn live_binding(
                 presets: Value::Null,
                 quota: None,
                 generation: Value::Null,
+                agent_initiated: true,
             };
             let resolved = binding(&entry, p);
             live["model"] = resolved["model"].clone();
@@ -619,7 +623,11 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
         json!({"step":"class","class":class,"traits":traits}),
     ];
     for (index, target) in targets.iter().enumerate() {
-        let Some(provider) = ctx.providers.iter().find(|p| p.id == target.agent) else {
+        let Some(provider) = ctx
+            .providers
+            .iter()
+            .find(|p| p.id == target.agent && p.agent_initiated)
+        else {
             continue;
         };
         let named = ctx
@@ -733,6 +741,7 @@ mod tests {
             ]),
             quota: None,
             generation: json!("digest"),
+            agent_initiated: true,
         }]
     }
 
@@ -749,6 +758,37 @@ mod tests {
             owner_fable: false,
             previous: None,
         })
+    }
+
+    #[test]
+    fn routes_exclude_deny_accounts() {
+        let mut denied = providers();
+        denied[0].agent_initiated = false;
+        let profile = profile();
+        let (policy, skills) = (policy(), SkillsPreferences::default());
+        let context = |providers| Context {
+            policy: &policy,
+            skills: &skills,
+            caller_provider: "claude-code",
+            caller_configuration: None,
+            profile: &profile,
+            providers,
+            continuation: None,
+            owner_astra: false,
+            owner_fable: false,
+            previous: None,
+        };
+        let all = providers();
+        let allowed = resolve(&intent(), &context(&all));
+        assert!(allowed["binding"].is_object(), "{allowed}");
+        // An automatic choice never lands on an owner-started-only Account.
+        let mut auto = intent();
+        auto.provider = None;
+        let result = resolve(&auto, &context(&denied));
+        assert!(result["binding"].is_null(), "{result}");
+        assert_eq!(result["refusal"]["code"], "preset_unavailable");
+        let result = resolve(&intent(), &context(&denied));
+        assert!(result["binding"].is_null(), "{result}");
     }
 
     #[test]
@@ -870,6 +910,7 @@ mod tests {
             ]),
             quota: None,
             generation: json!("digest"),
+            agent_initiated: true,
         });
         let policy: CallsPolicy = serde_json::from_value(json!({"enabled":true,
             "targets":[{"agent":"codex"},{"agent":"claude-code"}],"default":"auto","max_concurrent":4}))

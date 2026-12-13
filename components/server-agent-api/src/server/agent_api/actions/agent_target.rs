@@ -48,6 +48,15 @@ pub(super) async fn select_agent(
         let preset = map.get("preset").and_then(Value::as_str);
         agents::legacy(state, &owner, provider, account, preset).await?
     };
+    agents::agent_initiated_allowed(
+        &state.accounts,
+        &owner,
+        &b.provider,
+        &b.account,
+        agents::CallerKind::AgentInitiated,
+    )
+    .await
+    .map_err(|refusal| refusal.code)?;
     map.remove("provider_account_id");
     map.insert("provider".into(), json!(b.provider));
     map.insert(

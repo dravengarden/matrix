@@ -2,7 +2,9 @@
 //! crash recovery, durable admitted-work claiming, CAS schedule advancement,
 //! and atomic settlement (`docs/automations.md` §5).
 
-mod launch;
+pub(super) mod launch;
+#[cfg(test)]
+pub(crate) use launch::{ProviderBlock, admit_account};
 mod observe;
 pub mod quota;
 

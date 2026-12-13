@@ -1,6 +1,24 @@
 //! Normalize before checking placement, delegation policy or Tools inheritance.
 use super::*;
 
+/// Everything reaching this module is agent-initiated: refuse a `deny`
+/// Account before any session, worker or credential exists.
+async fn gate(
+    state: &AppState,
+    owner: &str,
+    binding: &web::agents::Binding,
+) -> Result<(), &'static str> {
+    web::agents::agent_initiated_allowed(
+        &state.accounts,
+        owner,
+        &binding.provider,
+        &binding.account,
+        web::agents::CallerKind::AgentInitiated,
+    )
+    .await
+    .map_err(|refusal| refusal.code)
+}
+
 pub(super) async fn select(
     state: &AppState,
     owner: &str,
@@ -19,6 +37,7 @@ pub(super) async fn select(
         {
             let binding =
                 web::agents::resolve(state, owner, id, &target["overrides"], false).await?;
+            gate(state, owner, &binding).await?;
             let overrides = target["overrides"].clone();
             project(target, &binding, &overrides, name != "sessions.duplicate")?;
         }
@@ -62,6 +81,7 @@ pub(super) async fn select(
         let account = fields.get("provider_account_id").and_then(Value::as_str);
         web::agents::legacy(state, owner, provider, account, preset).await?
     };
+    gate(state, owner, &binding).await?;
     if delegate {
         fields.remove("provider_account_id");
         fields.remove("provider");
@@ -115,5 +135,6 @@ pub(super) async fn legacy_delegation(
     )
     .await
     .map_err(refused)?;
+    gate(state, owner, &binding).await.map_err(refused)?;
     project(body, &binding, &Value::Null, true).map_err(|error| refused(error.code))
 }

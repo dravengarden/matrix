@@ -192,8 +192,16 @@ pub async fn read_value(state: &Arc<AppState>, owner: &str) -> Result<Value, &'s
         .await
         .map_err(|_| "unavailable")?;
     let (shares, families) = browser::shares::list_value(state, owner).await?;
+    // The effective owner policy per Account (`agent_initiated_use`), so the
+    // card shows what admission will enforce, defaults included.
+    let mut agent_initiated_use = serde_json::Map::new();
+    for account in &registry.accounts {
+        let value =
+            metadata::effective_agent_use(state, owner, &account.provider_id, &account.id).await;
+        agent_initiated_use.insert(account.id.as_str().to_owned(), json!(value.as_str()));
+    }
     Ok(
-        json!({"registry":registry,"display_preferences":display,"revoked_accounts":revoked,"session_admission":if enabled {"enabled"} else {"not_enabled"},
+        json!({"registry":registry,"agent_initiated_use":agent_initiated_use,"display_preferences":display,"revoked_accounts":revoked,"session_admission":if enabled {"enabled"} else {"not_enabled"},
         "session_providers":if enabled {session_providers(state).into_iter().collect()} else {Vec::<String>::new()},
         // Accounts of these Providers take an API key instead of a sign-in;
         // each inner list is one credential scope an account serves whole.

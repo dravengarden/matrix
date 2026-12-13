@@ -781,6 +781,11 @@ pub fn place_agent_session(
     hub.refresh_session_sidebar_meta(session);
 }
 
+/// The typed refusal of an Account the owner reserved for their own sessions.
+pub(super) fn agent_use_refused(refusal: &agents::Refusal) -> Response {
+    (StatusCode::FORBIDDEN, Json(refusal.body())).into_response()
+}
+
 pub async fn api_new_session_with_inheritance(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
@@ -898,6 +903,17 @@ async fn create_new_session(
             Ok(resolved) => resolved,
             Err(response) => return response,
         };
+    if let Err(refusal) = agents::agent_initiated_allowed(
+        &state.accounts,
+        &principal.user_id,
+        &req.provider,
+        &provider_account_id,
+        agents::CallerKind::of(&authenticated),
+    )
+    .await
+    {
+        return agent_use_refused(&refusal);
+    }
     if let Some(runtime) = runtime.filter(|runtime| runtime != &req.machine_id) {
         if req.system {
             return (
@@ -1084,6 +1100,17 @@ pub(super) async fn create_machine_session(
     inheritance: Option<&SessionCreationInheritance>,
 ) -> Response {
     let principal = &authenticated.principal;
+    if let Err(refusal) = agents::agent_initiated_allowed(
+        &state.accounts,
+        &principal.user_id,
+        &req.provider,
+        &provider_account_id,
+        agents::CallerKind::of(authenticated),
+    )
+    .await
+    {
+        return agent_use_refused(&refusal);
+    }
     if !state
         .project_placement
         .snapshot()

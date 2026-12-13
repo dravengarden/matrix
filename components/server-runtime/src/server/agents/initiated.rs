@@ -1,0 +1,135 @@
+//! Admission of agent-initiated use of an Account (`req-ap7s01`).
+//!
+//! Evaluated after a target resolves to a concrete Account and before any
+//! session row, worker, credential projection or vendor request exists.
+use super::*;
+use crate::provider_account::{ProviderAccountId, agent_use::AgentInitiatedUse};
+
+pub const DENIED: &str = "agent_initiated_use_denied";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallerKind {
+    /// A person acting interactively (Web or CLI).
+    PersonInteractive,
+    /// Anything that does not come from a person: MCP, children, automations.
+    AgentInitiated,
+}
+
+impl CallerKind {
+    pub fn of(auth: &AuthenticatedProductRequest) -> Self {
+        if auth.is_person() {
+            Self::PersonInteractive
+        } else {
+            Self::AgentInitiated
+        }
+    }
+}
+
+/// A typed refusal. It names the Account label, never a credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub account_label: String,
+}
+
+impl Refusal {
+    pub fn message(&self) -> String {
+        format!(
+            "Account \"{}\" is owner-started only; the owner can allow agents to start sessions with it in Settings > Accounts",
+            self.account_label
+        )
+    }
+
+    pub fn body(&self) -> Value {
+        json!({"error":{"code":self.code,"account":self.account_label}})
+    }
+}
+
+async fn label(
+    state: &AccountsState,
+    owner: &str,
+    provider: &str,
+    id: &ProviderAccountId,
+) -> String {
+    let Some(db) = state.store.as_ref() else {
+        return provider.to_owned();
+    };
+    db.provider_accounts(owner)
+        .await
+        .ok()
+        .and_then(|registry| {
+            registry
+                .accounts
+                .into_iter()
+                .find(|account| &account.id == id)
+                .map(|account| account.label)
+        })
+        .unwrap_or_else(|| provider.to_owned())
+}
+
+pub use provider_accounts::metadata::effective_agent_use as effective_use;
+
+/// Person-started interactive use is always allowed. Agent-initiated use
+/// needs the owner's `allow` (explicit, or the kind default).
+pub async fn agent_initiated_allowed(
+    state: &AccountsState,
+    owner: &str,
+    provider: &str,
+    account: &ProviderAccountId,
+    caller: CallerKind,
+) -> Result<(), Refusal> {
+    if caller == CallerKind::PersonInteractive {
+        return Ok(());
+    }
+    if effective_use(state, owner, provider, account).await == AgentInitiatedUse::Allow {
+        return Ok(());
+    }
+    Err(Refusal {
+        code: DENIED,
+        account_label: label(state, owner, provider, account).await,
+    })
+}
+
+/// A child started by another session runs on its parent's Account.
+pub async fn child_allowed(
+    state: &AppState,
+    parent: &crate::core::SessionMeta,
+) -> Result<(), Refusal> {
+    let owner = parent.owner_user_id.as_deref().unwrap_or("system");
+    agent_initiated_allowed(
+        &state.accounts,
+        owner,
+        &parent.provider,
+        &parent.provider_account_id,
+        CallerKind::AgentInitiated,
+    )
+    .await
+}
+
+/// Why a Provider is never a candidate of an agent's managed call: the owner
+/// kept its resolved Account for their own sessions. Unresolvable accounts
+/// keep their own refusals downstream.
+pub async fn call_candidate_refusal(
+    state: &AppState,
+    owner: &str,
+    provider: &str,
+) -> Option<&'static str> {
+    let account = provider_accounts::resolve_for_create(
+        &state.accounts,
+        owner,
+        provider,
+        calls::account(provider).as_ref(),
+    )
+    .await
+    .ok()?;
+    agent_initiated_allowed(
+        &state.accounts,
+        owner,
+        provider,
+        &account,
+        CallerKind::AgentInitiated,
+    )
+    .await
+    .err()
+    .map(|refusal| refusal.code)
+}

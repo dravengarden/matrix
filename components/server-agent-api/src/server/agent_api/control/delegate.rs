@@ -510,6 +510,29 @@ async fn resolve_runtime_match(
     let provider = body["provider"]
         .as_str()
         .ok_or_else(|| refuse("invalid_preset"))?;
+    // Delegation is always agent-initiated; refuse a `deny` Account before any
+    // placement, session row or worker exists. Unresolvable accounts keep
+    // their existing refusals below.
+    {
+        let owner = &auth.principal.user_id;
+        let named = match account {
+            Some(account) => Some(account.clone()),
+            None => provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
+                .await
+                .ok(),
+        };
+        if let Some(named) = named {
+            web::agents::agent_initiated_allowed(
+                &state.accounts,
+                owner,
+                provider,
+                &named,
+                web::agents::CallerKind::AgentInitiated,
+            )
+            .await
+            .map_err(|refusal| refuse(refusal.code))?;
+        }
+    }
     let target = body["machine_id"]
         .as_str()
         .ok_or_else(|| refuse("unknown_machine"))?;
@@ -893,6 +916,89 @@ fn validate_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn delegation_refuses_an_owner_started_only_account_before_placement() {
+        use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("parent", "codex", false).await;
+        let store = state.store.as_ref().unwrap();
+        let crate::store::provider_accounts::MutationResult::Applied(created) = store
+            .mutate_provider_accounts(
+                OWNER_ID,
+                "seed",
+                &crate::store::provider_accounts::Mutation {
+                    expected_revision: 0,
+                    change: crate::store::provider_accounts::Change::Create {
+                        provider_id: "codex".into(),
+                        label: "OpenAI API".into(),
+                    },
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("create refused")
+        };
+        let account = created.account_id;
+        store
+            .backfill_account_metadata(
+                OWNER_ID,
+                &account,
+                "codex",
+                &cowboy_provider_sdk::backend::BackendMethod {
+                    id: "api-key".into(),
+                    kind: cowboy_provider_sdk::backend::CredentialKind::ApiKey,
+                    custody: cowboy_provider_sdk::backend::Custody::Portable,
+                    credential_schema: "key-v1".into(),
+                    requires_host_placement_pin: false,
+                    service_admission_required: false,
+                    network_constraints: vec![],
+                    identity_extractor: String::new(),
+                },
+                "openai",
+            )
+            .await
+            .unwrap();
+        let auth = web::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::agent("parent"),
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let create = json!({"body":{"provider":"codex","preset":"codex/astra-6-3-medium",
+            "machine_id":"nowhere","cwd":"cowboy"}});
+        // Refused ahead of the placement lookups (the Machine does not exist).
+        let refused = resolve_runtime_match(state, &auth, &parent, &create, Some(&account), None)
+            .await
+            .unwrap_err();
+        assert_eq!(refused, refuse("agent_initiated_use_denied"));
+        // The owner's allow moves the refusal on to ordinary placement.
+        store
+            .mutate_provider_accounts(
+                OWNER_ID,
+                "allow",
+                &crate::store::provider_accounts::Mutation {
+                    expected_revision: store.provider_accounts(OWNER_ID).await.unwrap().revision,
+                    change: crate::store::provider_accounts::Change::SetAgentInitiatedUse {
+                        id: account.clone(),
+                        value: crate::provider_account::agent_use::AgentInitiatedUse::Allow,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let next = resolve_runtime_match(state, &auth, &parent, &create, Some(&account), None)
+            .await
+            .unwrap_err();
+        assert_eq!(next, refuse("unknown_machine"));
+    }
 
     #[tokio::test]
     async fn split_only_provider_skips_colocated_runtime_and_requires_an_alternative() {

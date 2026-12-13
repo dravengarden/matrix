@@ -1,6 +1,9 @@
 //! Signed account method selection shared by Agent admission and registry writes.
 use super::*;
-use crate::provider_account::ProviderAccountId;
+use crate::provider_account::{
+    ProviderAccountId,
+    agent_use::{AccountUseFacts, AgentInitiatedUse, effective_agent_initiated_use},
+};
 use anyhow::ensure;
 use cowboy_provider_sdk::{
     ProviderManifest,
@@ -113,5 +116,36 @@ pub(super) async fn refresh(
     .await;
     if let Err(error) = result {
         tracing::warn!(%owner, account = id.as_str(), %error, "account metadata refresh failed");
+    }
+}
+
+/// The effective agent-initiated-use policy of one concrete Account
+/// (`req-ap7s01`): the owner's stored value, else the kind default. A stored
+/// value that cannot be read fails closed.
+pub async fn effective_agent_use(
+    state: &AccountsState,
+    owner: &str,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> AgentInitiatedUse {
+    let manifest = account_manifest(state, provider).ok();
+    let Some(db) = state.store.as_ref().filter(|_| !account.is_default()) else {
+        return effective_agent_initiated_use(None, manifest.as_ref());
+    };
+    match db.account_metadata(owner, account.as_str()).await {
+        Ok(row) => effective_agent_initiated_use(
+            row.as_ref().map(|row| AccountUseFacts {
+                kind: row.kind.as_str(),
+                explicit: row
+                    .agent_initiated_use
+                    .as_deref()
+                    .and_then(AgentInitiatedUse::parse),
+            }),
+            manifest.as_ref(),
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "account metadata unreadable; agent-initiated use denied");
+            AgentInitiatedUse::Deny
+        }
     }
 }

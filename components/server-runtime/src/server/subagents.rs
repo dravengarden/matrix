@@ -625,6 +625,12 @@ pub async fn start_subagent(
     operation_id: &str,
     req: StartSubagentRequest,
 ) -> Result<(SubagentView, bool), SubagentError> {
+    if let Some(info) = state.hub.session_info(parent_session_id) {
+        // Children run on the parent's Account: owner-started only unless allowed.
+        crate::server::agents::initiated::child_allowed(state, &info.meta)
+            .await
+            .map_err(|refusal| SubagentError::new(refusal.code, refusal.message()))?;
+    }
     let (workspace_mode, parent_meta, parent_binding) =
         validate_start_request(state, parent_session_id, &req)?;
     refuse_serialized_subagent(state, &parent_meta)?;

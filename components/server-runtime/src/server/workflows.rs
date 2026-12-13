@@ -345,6 +345,11 @@ pub async fn start_workflow(
     operation_id: &str,
 ) -> Result<Value, WorkflowError> {
     let info = state.hub.session_info(parent_session_id);
+    if let Some(info) = &info {
+        crate::server::agents::initiated::child_allowed(state, &info.meta)
+            .await
+            .map_err(|refusal| WorkflowError::new(refusal.code, refusal.message()))?;
+    }
     if let Some(info) = &info
         && !capability_exposure::policy(state, &info.meta).workflows
     {

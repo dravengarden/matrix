@@ -769,11 +769,7 @@ mod tests {
     }
 
     async fn check_readers(store: &Store) {
-        let metadata = store
-            .account_metadata("o", ACCOUNT)
-            .await
-            .unwrap()
-            .unwrap();
+        let metadata = store.account_metadata("o", ACCOUNT).await.unwrap().unwrap();
         assert_eq!(metadata.identity_version, 1);
         assert_eq!(metadata.agent_initiated_use.as_deref(), Some("allow"));
         assert!(store.agent("other", "a").await.unwrap().is_none());

@@ -530,7 +530,30 @@ async fn verify_live_workspace_enrollment(
     Ok(())
 }
 
-enum ProviderBlock {
+/// Unattended runs are agent-initiated even though the owner approved the
+/// definition: refuse a `deny` Account before any session, worker or
+/// credential exists.
+pub(crate) async fn admit_account(
+    state: &AppState,
+    owner: &str,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> Result<(), ProviderBlock> {
+    crate::server::agents::agent_initiated_allowed(
+        &state.accounts,
+        owner,
+        provider,
+        account,
+        crate::server::agents::CallerKind::AgentInitiated,
+    )
+    .await
+    .map_err(|refusal| ProviderBlock::Fail {
+        code: refusal.code,
+        detail: refusal.message(),
+    })
+}
+
+pub(crate) enum ProviderBlock {
     Defer(&'static str),
     Fail { code: &'static str, detail: String },
 }
@@ -598,6 +621,7 @@ async fn resolve_signed_provider(
             detail: format!("Provider account resolution failed ({code})"),
         })?,
     };
+    admit_account(state, &run.owner_user_id, &revision.provider_id, &account).await?;
     let resolved = if !account.is_default() {
         crate::server::provider_accounts::registration::generation(
             &state.accounts,

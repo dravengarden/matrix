@@ -58,7 +58,7 @@ fn secret_input_api_key(manifest: &ProviderManifest) -> bool {
 #[must_use]
 pub fn effective_agent_initiated_use(
     account: Option<AccountUseFacts<'_>>,
-    provider_manifest: &ProviderManifest,
+    provider_manifest: Option<&ProviderManifest>,
 ) -> AgentInitiatedUse {
     match account {
         Some(AccountUseFacts {
@@ -67,7 +67,7 @@ pub fn effective_agent_initiated_use(
         }) => value,
         Some(AccountUseFacts { kind, .. }) if kind == "api_key" => AgentInitiatedUse::Deny,
         Some(_) => AgentInitiatedUse::Allow,
-        None if secret_input_api_key(provider_manifest) => AgentInitiatedUse::Deny,
+        None if provider_manifest.is_some_and(secret_input_api_key) => AgentInitiatedUse::Deny,
         None => AgentInitiatedUse::Allow,
     }
 }
@@ -102,7 +102,7 @@ mod tests {
             "matrix-pi-deepseek",
         ] {
             assert_eq!(
-                effective_agent_initiated_use(facts("api_key"), &manifest(plugin)),
+                effective_agent_initiated_use(facts("api_key"), Some(&manifest(plugin))),
                 AgentInitiatedUse::Deny,
                 "{plugin}"
             );
@@ -113,7 +113,7 @@ mod tests {
     fn subscriptions_default_to_allow() {
         for plugin in ["antigravity", "claude-code", "codex"] {
             assert_eq!(
-                effective_agent_initiated_use(facts("subscription"), &manifest(plugin)),
+                effective_agent_initiated_use(facts("subscription"), Some(&manifest(plugin))),
                 AgentInitiatedUse::Allow,
                 "{plugin}"
             );
@@ -130,27 +130,38 @@ mod tests {
         };
         let m = manifest("matrix-pi-openai");
         assert_eq!(
-            effective_agent_initiated_use(explicit("api_key", AgentInitiatedUse::Allow), &m),
+            effective_agent_initiated_use(explicit("api_key", AgentInitiatedUse::Allow), Some(&m)),
             AgentInitiatedUse::Allow
         );
         assert_eq!(
-            effective_agent_initiated_use(explicit("subscription", AgentInitiatedUse::Deny), &m),
+            effective_agent_initiated_use(
+                explicit("subscription", AgentInitiatedUse::Deny),
+                Some(&m)
+            ),
             AgentInitiatedUse::Deny
+        );
+    }
+
+    #[test]
+    fn unknown_provider_without_metadata_is_not_an_api_key() {
+        assert_eq!(
+            effective_agent_initiated_use(None, None),
+            AgentInitiatedUse::Allow
         );
     }
 
     #[test]
     fn missing_metadata_fails_closed_for_secret_input_providers_only() {
         assert_eq!(
-            effective_agent_initiated_use(None, &manifest("matrix-pi-anthropic")),
+            effective_agent_initiated_use(None, Some(&manifest("matrix-pi-anthropic"))),
             AgentInitiatedUse::Deny
         );
         assert_eq!(
-            effective_agent_initiated_use(None, &manifest("codex-deepseek")),
+            effective_agent_initiated_use(None, Some(&manifest("codex-deepseek"))),
             AgentInitiatedUse::Deny
         );
         assert_eq!(
-            effective_agent_initiated_use(None, &manifest("claude-code")),
+            effective_agent_initiated_use(None, Some(&manifest("claude-code"))),
             AgentInitiatedUse::Allow
         );
     }

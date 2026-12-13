@@ -26,6 +26,9 @@ fn shared_hint(code: &str) -> Option<&'static str> {
         "revision_conflict" => {
             "re-read the current revision and rebase the intended change or selection before retrying"
         }
+        "agent_initiated_use_denied" => {
+            "this Account is owner-started only; choose an Agent on an allowed Account, or ask the owner to allow agent-initiated use in Settings > Accounts"
+        }
         "permission_denied" => {
             "the current session or caller is not authorized; use only operations available to this session"
         }
