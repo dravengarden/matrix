@@ -3525,3 +3525,23 @@ runs. A slow chunk can still lose the race. Keep the existing disabled fallback
 and initial interactive EditorState boundary so Vim never attaches during
 native composition. The diagnostic Desktop profile counts cold views before
 typing. This change leaves touch editors and the physical iPhone issue alone.
+
+### 2026-12-13 Bounded `mdlive` foreground parse & quiet-period cursor telemetry
+
+Post-`3b72e041e` field telemetry on macOS Desktop WebKit still showed elevated
+`prompt_long_input` (high `input_delay`) and IME typing frame gaps. Source audit
+identified two composer-adjacent synchronous costs:
+1. `mdlive/inline-preview.ts` called `ensureSyntaxTree(state, doc.length, 200)`
+   on interactive doc/selection/composition-resume updates and rebuilt the
+   whole-document `DecorationSet` even on same-line horizontal cursor moves on
+   plain text. Capped the foreground parse budget to `8ms` (`tree-progress.ts`
+   idle ticks to `12ms`) and added an unchanged `doc`+`tree`+active-line-key
+   skip while keeping composition mapping, active-link / mid-typing emphasis
+   reveal, and non-viewport scroll stability intact.
+2. `composer/cursorMissingTelemetry.ts` scheduled a 300ms timer after every
+   `compositionend`, running `getComputedStyle` and `Range.getBoundingClientRect`
+   on every ~1s Chinese IME phrase commit and even while anomaly rate-limiting
+   was already active. Deferred `compositionend`-originated inspections behind a
+   1200ms typing-quiet period (reset by `beforeinput`/`compositionstart`) and
+   short-circuited geometry reads when the anomaly rate limiter cannot admit.
+   No selection, focus, caret ownership, or iOS #69 behavior changed.

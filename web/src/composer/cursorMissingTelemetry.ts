@@ -32,11 +32,17 @@ export function cursorMissing(sample: CursorObservation): boolean {
   return !sample.nativeCaret && !sample.nativeSelection && !sample.vimPiece;
 }
 
+export const TRANSITION_SETTLE_MS = 300;
+export const COMPOSITION_QUIET_MS = 1_200;
+
 /** Shared across remounts: at most one incident per minute per page. */
 export class CursorMissingRate {
   private last = -Infinity;
+  canAdmit(now: number): boolean {
+    return now - this.last >= 60_000;
+  }
   admit(now: number): boolean {
-    if (now - this.last < 60_000) return false;
+    if (!this.canAdmit(now)) return false;
     this.last = now;
     return true;
   }
@@ -121,11 +127,12 @@ function visibleVimPiece(root: HTMLElement): boolean {
 }
 
 /** One deferred read per settled transition; no selection, focus or paint writes. */
-class CursorMonitor {
+export class CursorMonitor {
   private frame: number | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private transition: CursorTransition = "other";
   private transitionAt = 0;
+  private pendingFromComposition = false;
   private readonly doc: Document;
   private readonly overlay: MutationObserver;
   private covered = false;
@@ -148,6 +155,8 @@ class CursorMonitor {
     });
     this.doc.addEventListener("focusin", this.onFocus);
     this.doc.addEventListener("visibilitychange", this.onVisibility);
+    view.contentDOM.addEventListener("compositionstart", this.onCompositionStart, { passive: true });
+    view.contentDOM.addEventListener("beforeinput", this.onBeforeInput, { passive: true });
     view.contentDOM.addEventListener("compositionend", this.onCompositionEnd);
     this.doc.defaultView?.addEventListener("focus", this.onWindowFocus);
     this.schedule("other");
@@ -192,7 +201,22 @@ class CursorMonitor {
       this.schedule(kind);
   };
 
-  private readonly onCompositionEnd = (): void => this.schedule("mode_change");
+  private readonly onCompositionStart = (): void => {
+    // Active composition cancels any deferred post-composition read; the new
+    // composition's own compositionend will reschedule once typing settles.
+    if (this.pendingFromComposition) this.cancel();
+  };
+
+  private readonly onBeforeInput = (): void => {
+    // Keep pushing post-composition cursor checks behind active typing bursts
+    // so forced style/layout reads never run between keystrokes.
+    if (this.pendingFromComposition) {
+      this.schedule("mode_change", COMPOSITION_QUIET_MS, true);
+    }
+  };
+
+  private readonly onCompositionEnd = (): void =>
+    this.schedule("mode_change", COMPOSITION_QUIET_MS, true);
 
   private readonly onWindowFocus = (): void => this.schedule("window_focus");
 
@@ -200,17 +224,23 @@ class CursorMonitor {
     if (!this.doc.hidden) this.schedule("window_focus");
   };
 
-  schedule(kind: CursorTransition): void {
+  schedule(
+    kind: CursorTransition,
+    delayMs = TRANSITION_SETTLE_MS,
+    fromComposition = false,
+  ): void {
     if (!this.owner(this.doc.activeElement)) return;
     this.transition = kind;
     this.transitionAt = performance.now();
     this.cancel();
+    this.pendingFromComposition = fromComposition;
     this.frame = requestAnimationFrame(() => {
       this.frame = undefined;
       this.timer = setTimeout(() => {
         this.timer = undefined;
+        this.pendingFromComposition = false;
         this.inspect();
-      }, 300);
+      }, delayMs);
     });
   }
 
@@ -224,7 +254,8 @@ class CursorMonitor {
       !view.state.facet(EditorView.editable) ||
       !doc.hasFocus() ||
       doc.hidden ||
-      this.overlayActive()
+      this.overlayActive() ||
+      !rate.canAdmit(performance.now())
     )
       return;
     const sink = view.dom.querySelector<HTMLElement>("[data-vim-command-sink]");
@@ -267,6 +298,7 @@ class CursorMonitor {
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     if (this.timer !== undefined) clearTimeout(this.timer);
     this.frame = this.timer = undefined;
+    this.pendingFromComposition = false;
   }
 
   destroy(): void {
@@ -275,6 +307,8 @@ class CursorMonitor {
     this.overlay.disconnect();
     this.doc.removeEventListener("focusin", this.onFocus);
     this.doc.removeEventListener("visibilitychange", this.onVisibility);
+    this.view.contentDOM.removeEventListener("compositionstart", this.onCompositionStart);
+    this.view.contentDOM.removeEventListener("beforeinput", this.onBeforeInput);
     this.view.contentDOM.removeEventListener("compositionend", this.onCompositionEnd);
     this.doc.defaultView?.removeEventListener("focus", this.onWindowFocus);
   }
