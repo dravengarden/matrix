@@ -1,6 +1,6 @@
 import { CockpitTextField } from "./desktop/modalCockpitViews";
 import { MenuItem, Stack, Typography } from "@mui/material";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { notifyLineageChanged } from "./ancestorHistory";
 import { derive } from "./derive";
 import type { ForkConfig } from "./ForkConfiguration";
@@ -15,7 +15,7 @@ import {
 } from "./sessionSettingsOpen";
 import { useForkSessionTimeline } from "./useForkPointsStore";
 import {
-  extractCompletedTurnForkPoints,
+  completedTurnForkPointMap,
   formatTurnForkLabel,
   latestContextClearSeq,
   type TurnForkPoint,
@@ -92,6 +92,7 @@ export function useNewFromDisclosure(
   hasData: boolean,
   inlineLinks: boolean,
   actionsRef: RefObject<HTMLDivElement | null>,
+  onReopen: () => void,
 ): {
   open: boolean;
   setOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -103,9 +104,12 @@ export function useNewFromDisclosure(
   const [requestedForkPoint, setRequestedForkPoint] = useState<ForkPointSelection | null>(null);
 
   useEffect(() => {
-    const take = () => {
+    const take = (event?: Event) => {
       const detail = takeNewFromRequestDetail(sessionId);
       if (!detail.matched) return;
+      // On mount useSessionContext is already reading this session. Later
+      // requests must revalidate even if the form was previously displayed.
+      if (event) onReopen();
       setRequestedForkPoint(detail.forkPoint ?? null);
       setOpen(true);
       setReveal(true);
@@ -113,7 +117,7 @@ export function useNewFromDisclosure(
     take();
     document.addEventListener(SESSION_NEW_FROM_EVENT, take);
     return () => document.removeEventListener(SESSION_NEW_FROM_EVENT, take);
-  }, [sessionId]);
+  }, [sessionId, onReopen]);
 
   const ready = open && hasData;
   useEffect(() => {
@@ -146,6 +150,7 @@ export function useNewFromDisclosure(
     setOpen,
     requestedForkPoint,
     toggleOpen: () => {
+      if (!open) onReopen();
       setRequestedForkPoint(null);
       setOpen((value) => !value);
     },
@@ -167,7 +172,7 @@ export function useSessionForkPoints(
   const sourceBusy = session.status === "busy" || session.status === "starting";
   const items = useMemo(() => derive(timeline), [timeline]);
   const turns = useMemo(
-    () => extractCompletedTurnForkPoints(items, sourceBusy),
+    () => [...completedTurnForkPointMap(items, sourceBusy).values()],
     [items, sourceBusy],
   );
   const clearSeq = useMemo(() => latestContextClearSeq(items), [items]);
@@ -219,8 +224,6 @@ export function useSessionForkPoints(
 export function useSettingsForkPlan(input: {
   session: SessionMeta;
   machines: readonly MachineSummary[];
-  allowFork: boolean;
-  samePlacement: boolean;
   supportsWorkspaceMode: boolean;
   sourceAccount: string;
   provider: string;
@@ -230,12 +233,10 @@ export function useSettingsForkPlan(input: {
   overrides: ForkConfig;
   copyUncommitted: boolean;
   queued: number;
-  initialForkPoint: ForkPointSelection | null;
+  selectedTurn: TurnForkPoint | null;
   onForked: () => void;
 }) {
-  const { session, machines, allowFork, samePlacement, supportsWorkspaceMode } = input;
-  const forkPoints = useSessionForkPoints(session, input.initialForkPoint);
-  const selectedTurn = allowFork && samePlacement ? forkPoints.selectedTurn : null;
+  const { session, machines, selectedTurn, supportsWorkspaceMode } = input;
   const fork = forkAvailability(session, machines);
   const baseForkMode = duplicateMode({
     sourceProvider: session.provider,
@@ -293,8 +294,6 @@ export function useSettingsForkPlan(input: {
   };
 
   return {
-    forkPoints,
-    selectedTurn,
     forkMode,
     sourceBusy,
     waitForTurn,
@@ -305,7 +304,7 @@ export function useSettingsForkPlan(input: {
 
 /** Compact turn selector inside Replace or fork so both Mobile and Desktop can
  *  branch from any completed turn without putting noisy controls in the transcript. */
-export function ForkPointPicker({
+export const ForkPointPicker = memo(function ForkPointPicker({
   turns,
   selectedKey,
   selectedTurn,
@@ -324,10 +323,13 @@ export function ForkPointPicker({
   compact?: boolean;
   onChange: (key: string) => void;
 }): React.JSX.Element | null {
+  const [open, setOpen] = useState(false);
   if (!compact && turns.length === 0 && !selectedTurn) return null;
-  const newestFirst = [...turns].reverse();
+  // MUI clones every Select child even while closed. Keep only the current
+  // value and Latest until the user actually opens the history menu.
+  const newestFirst = open ? [...turns].reverse() : [];
   const hasSynthetic =
-    selectedTurn !== null && !turns.some((turn) => turn.itemKey === selectedTurn.itemKey);
+    selectedTurn !== null && !newestFirst.some((turn) => turn.itemKey === selectedTurn.itemKey);
   const newestCompletedKey = turns.at(-1)?.itemKey;
 
   const renderLabel = (): string => {
@@ -346,7 +348,7 @@ export function ForkPointPicker({
       disabled={disabled}
       data-fork-point-picker
       slotProps={{
-        select: { renderValue: renderLabel },
+        select: { renderValue: renderLabel, onOpen: () => setOpen(true), onClose: () => setOpen(false) },
         inputLabel: { shrink: true },
       }}
       helperText={
@@ -371,7 +373,7 @@ export function ForkPointPicker({
       {hasSynthetic && selectedTurn && (
         <MenuItem value={selectedTurn.itemKey}>
           <Stack sx={{ minWidth: 0, whiteSpace: "normal" }}>
-            <span>{formatTurnForkLabel(selectedTurn)}</span>
+            <span>{open ? formatTurnForkLabel(selectedTurn) : renderLabel()}</span>
           </Stack>
         </MenuItem>
       )}
@@ -395,4 +397,4 @@ export function ForkPointPicker({
       })}
     </CockpitTextField>
   );
-}
+});

@@ -21,8 +21,6 @@ export function useRunConfigFork(
       title: "",
     },
     machines,
-    allowFork: Boolean(source),
-    samePlacement: true,
     supportsWorkspaceMode: false,
     sourceAccount: source?.provider_account_id || "default",
     provider: source?.provider ?? "",
@@ -32,7 +30,7 @@ export function useRunConfigFork(
     overrides: Object.fromEntries(changes.map(({ configId, value }) => [configId, value])),
     copyUncommitted: false,
     queued,
-    initialForkPoint: null,
+    selectedTurn: null,
     onForked: onClose,
   });
   return { available: Boolean(source && !plan.forkWaits), run: plan.executeFork };

@@ -38,12 +38,30 @@ function refresh(): void {
   for (const l of listeners) l();
 }
 
+/** Overlay stacking and scroll locks also write root styles. Comparing inline
+ * inputs avoids flushing the whole page's computed style on those mutations. */
+export function scaleMutationHandler(root: HTMLElement, update: () => void): () => void {
+  const inputs = () => [
+    root.className,
+    root.style.fontSize,
+    root.style.getPropertyValue("--cowboy-font-scale"),
+    root.style.getPropertyValue("--apple-dynamic-type-scale"),
+  ];
+  let previous = inputs();
+  return () => {
+    const next = inputs();
+    if (next.every((value, index) => value === previous[index])) return;
+    previous = next;
+    update();
+  };
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1 && typeof document !== "undefined") {
     current = readScale();
     const observer =
-      typeof MutationObserver === "undefined" ? undefined : new MutationObserver(refresh);
+      typeof MutationObserver === "undefined" ? undefined : new MutationObserver(scaleMutationHandler(document.documentElement, refresh));
     observer?.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ["style", "class"],

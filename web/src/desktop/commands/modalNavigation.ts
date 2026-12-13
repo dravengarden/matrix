@@ -126,24 +126,24 @@ export function modalRows<T>(
   stops: readonly T[],
   box: (stop: T) => ModalBox,
 ): T[][] {
-  const sorted = [...stops].sort((a, b) => {
-    const left = box(a);
-    const right = box(b);
+  // Snapshot geometry once for this keypress, including the horizontal sort.
+  const sorted = stops.map((stop) => ({ stop, rect: box(stop) }));
+  sorted.sort(({ rect: left }, { rect: right }) => {
     return (left.top + left.bottom) - (right.top + right.bottom) ||
       left.left - right.left;
   });
-  const rows: { band: ModalBox; stops: T[] }[] = [];
-  for (const stop of sorted) {
-    const rect = box(stop);
+  const rows: { band: ModalBox; stops: typeof sorted }[] = [];
+  for (const item of sorted) {
+    const { rect } = item;
     const centre = (rect.top + rect.bottom) / 2;
     const row = rows.find(({ band }) =>
       centre >= band.top && centre <= band.bottom
     );
-    if (row) row.stops.push(stop);
-    else rows.push({ band: rect, stops: [stop] });
+    if (row) row.stops.push(item);
+    else rows.push({ band: rect, stops: [item] });
   }
   return rows.map((row) =>
-    row.stops.sort((a, b) => box(a).left - box(b).left)
+    row.stops.sort((a, b) => a.rect.left - b.rect.left).map(({ stop }) => stop)
   );
 }
 

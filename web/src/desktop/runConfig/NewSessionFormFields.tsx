@@ -6,7 +6,7 @@ import { Action, Notice } from "../../ui";
 import { AiInstallationPicker } from "../../AiInstallationPicker";
 import { WorkspacePicker } from "../../WorkspacePicker";
 import { ForkOutcome } from "../../ForkOutcome";
-import { ForkPointPicker, type useSettingsForkPlan } from "../../ForkPointPicker";
+import { ForkPointPicker, type useSessionForkPoints } from "../../ForkPointPicker";
 import {
   ForkConfiguration,
   type useForkTargetOptions,
@@ -66,8 +66,8 @@ export interface NewSessionFormFieldsProps {
   locked: boolean;
   allowFork: boolean;
   samePlacement: boolean;
-  forkPoints: ReturnType<typeof useSettingsForkPlan>["forkPoints"];
-  selectedTurn: ReturnType<typeof useSettingsForkPlan>["selectedTurn"];
+  forkPoints: ReturnType<typeof useSessionForkPoints>;
+  selectedTurn: ReturnType<typeof useSessionForkPoints>["selectedTurn"];
   sourceBusy: boolean;
   forkOnly: boolean;
   sameAccount: boolean;

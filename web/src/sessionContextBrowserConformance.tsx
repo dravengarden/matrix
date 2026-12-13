@@ -103,6 +103,8 @@ export async function runSessionContextBrowserConformance(
   let parentDismissals = 0;
   const writes: { url: string; body: Record<string, unknown>; targetAccount?: string }[] = [];
   const contextReads: string[] = [];
+  const contextRequests = () =>
+    contextReads.filter((url) => url.endsWith(`/${sessions[0]!.id}/context`)).length;
   let heldMessage: WireQueued | undefined;
   let staleQueueView = false;
   let legacyQueueSend = false;
@@ -755,6 +757,7 @@ export async function runSessionContextBrowserConformance(
         );
         button("Fewer options").click();
       }
+      const beforeSelection = contextRequests();
       container.querySelector<HTMLElement>(
         '[data-new-session-editor] [data-session-subscription] [role="combobox"]',
       )!
@@ -767,8 +770,12 @@ export async function runSessionContextBrowserConformance(
         container.querySelector("[data-new-session-continue]")?.textContent
           ?.includes("continues in a new session") === true
       );
-      check(true, `${mode}: another subscription explains that the work moves`);
+      check(
+        contextRequests() === beforeSelection,
+        `${mode}: another subscription explains the move without refetching context`,
+      );
       await observe?.(`${mode}-selection`);
+      const beforeSubmit = contextRequests();
       continueRun().click();
       await until(() =>
         Boolean(context.next_agent) &&
@@ -776,8 +783,9 @@ export async function runSessionContextBrowserConformance(
       );
       check(
         context.next_agent?.provider === "claude-code" &&
-          writes.length === beforeAgent + 1,
-        `${mode}: agent choice remains staged until send`,
+          writes.length === beforeAgent + 1 &&
+          contextRequests() === beforeSubmit + 2,
+        `${mode}: stage once with one shared context refresh until send (${contextRequests() - beforeSubmit} requests)`,
       );
       check(
         context.sources.length === 3 && context.sources[0] === sessions[0]!.id,
@@ -1231,6 +1239,30 @@ export async function runSessionContextBrowserConformance(
       button("Replace or fork").click();
       await until(() => Boolean(forkMode()) && !forkRun().disabled);
     };
+    // Direct turn entry arrives before Settings mounts. The closed picker
+    // must retain the selection, then expose Latest when its menu opens.
+    const beforeOpen = contextRequests();
+    requestNewFrom(sessions[0]!.id, { itemKey: "turn", beforeSeq: 100, turnNumber: 7 });
+    // Isolate the settings reader from the Composer and provenance readers.
+    flushSync(() => root.render(
+      <SurfaceContext.Provider value={classifySurface({
+        finePointer: true, hover: true, tabletWidth: false, touchCapable: false, desktopHost: true,
+      })}>
+        <BrowserProductTheme>
+          <SessionContextSettings session={sessions[0]!} provenance={false} inlineLinks />
+        </BrowserProductTheme>
+      </SurfaceContext.Provider>,
+    ));
+    await until(() => Boolean(container.querySelector("[data-new-session-fork-run] button:enabled")));
+    const point = container.querySelector<HTMLElement>("[data-fork-point-picker] [role=combobox]")!;
+    if (!point.textContent?.includes("Turn 7") || contextRequests() !== beforeOpen + 1) {
+      throw new Error(`Direct fork entry: ${point.textContent}, ${contextRequests() - beforeOpen} context requests`);
+    }
+    point.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    await until(() => Boolean(option("Whole conversation")));
+    option("Whole conversation").click();
+    await until(() => Boolean(container.querySelector("[data-new-session-continue-run] button:enabled")));
+    flushSync(() => root.render(null));
     flushSync(() => root.render(<Fixture desktop />));
     await openForm();
     check(

@@ -94,11 +94,12 @@ export function runConfigPanes(panel: HTMLElement): HTMLElement[] {
 /** A pane's fields top to bottom. */
 export function paneFields(pane: HTMLElement): Field[] {
   type Item = { element: HTMLElement; config: boolean };
+  const stops = modalStops(pane);
   const items: Item[] = [
     ...[...pane.querySelectorAll<HTMLElement>(ROW)]
       .filter((row) => shown(row) && (configChoices(row).length > 0 || modalStops(row).length > 0))
       .map((element) => ({ element, config: true })),
-    ...modalStops(pane)
+    ...stops
       .filter((stop) => stop.closest(ROW) === null)
       .map((element) => ({ element, config: false })),
     // A tree's rows are not buttons; the tree is one stop at its roving row.
@@ -109,7 +110,7 @@ export function paneFields(pane: HTMLElement): Field[] {
           tree.querySelector<HTMLElement>("[role='treeitem']"),
       )
       .filter((row): row is HTMLElement => row !== null && shown(row))
-      .filter((row) => !modalStops(pane).includes(row))
+      .filter((row) => !stops.includes(row))
       .map((element) => ({ element, config: false })),
   ];
   const box = ({ element }: Item): DOMRect =>

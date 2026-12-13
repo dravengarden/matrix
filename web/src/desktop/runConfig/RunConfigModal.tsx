@@ -282,6 +282,7 @@ export function RunConfigModal({
           ref={panelRef}
           data-desktop-shortcut-scope="exclusive"
           data-run-config-panel
+          data-modal-pane-count="3"
           onFocusCapture={(event) => {
             if (event.target instanceof Node && event.currentTarget.contains(event.target))
               onFocusTarget?.(event.target);

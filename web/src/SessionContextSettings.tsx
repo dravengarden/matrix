@@ -33,7 +33,7 @@ import { SessionProvenance } from "./SessionContextCue";
 import { useHistorySession } from "./sessionHistory";
 import { useSubscriptionAccounts } from "./subscriptionAccounts";
 import { accountIdentity } from "./accountIdentity";
-import { useNewFromDisclosure, useSettingsForkPlan } from "./ForkPointPicker";
+import { useNewFromDisclosure, useSessionForkPoints, useSettingsForkPlan } from "./ForkPointPicker";
 import {
   closeSessionSettings,
   type ForkPointSelection,
@@ -75,19 +75,18 @@ export function SessionContextSettings({
     Boolean(data),
     inlineLinks,
     actions,
+    reload,
   );
   if (disclosureRef) disclosureRef.current = toggleOpen;
   useEffect(() => {
     onDisclosureChange?.(open);
   }, [open, onDisclosureChange]);
-  const onSaved = () => {
-    void reload();
-    setOpen(false);
-  };
-  // The injection ends with its turn, without a context announcement.
+  // saveSessionContext already announces the write to every mounted reader.
+  const onSaved = () => setOpen(false);
+  // Injection can end silently. Opening is handled by useNewFromDisclosure.
   useEffect(() => {
     if (open) void reload();
-  }, [open, reload, session.status]);
+  }, [reload, session.status]);
   const stagedAgent = Boolean(data?.next_agent) && data?.revision !== data?.applied_revision;
   return (
     <Box data-session-context sx={{ minWidth: 0, pb: inlineLinks ? 0 : open ? 2 : 0 }}>
@@ -333,7 +332,7 @@ function NewSessionForm({
     observed.delivery?.operation !== snapshot.delivery?.operation;
   // Nothing chosen here yet: follow the change instead of asking for a
   // reopen. Once the form was used, its choices wait for an explicit Reload.
-  const [touched, setTouched] = useState(false);
+  const touched = useRef(false);
   const [advanced, setAdvanced] = useState(false);
   const [forkOpts, setForkOpts] = useState(() => ({
     inherit: snapshot.next_agent?.inherit_settings ?? true,
@@ -432,12 +431,12 @@ function NewSessionForm({
     sameHome && (nextAgent.runtime_machine_id || session.machine_id) === session.machine_id;
   const submittedRunning = observed.injection_pending === true && session.status === "busy";
   const replaceWaits = queued > 0 || submittedRunning;
-  const { forkPoints, selectedTurn, forkMode, sourceBusy, waitForTurn, forkWaits, executeFork } =
+  const forkPoints = useSessionForkPoints(session, initialForkPoint);
+  const selectedTurn = allowFork && samePlacement ? forkPoints.selectedTurn : null;
+  const { forkMode, sourceBusy, waitForTurn, forkWaits, executeFork } =
     useSettingsForkPlan({
       session,
       machines,
-      allowFork,
-      samePlacement,
       supportsWorkspaceMode,
       sourceAccount,
       provider,
@@ -447,7 +446,7 @@ function NewSessionForm({
       overrides: overrideState.submitted,
       copyUncommitted,
       queued,
-      initialForkPoint,
+      selectedTurn,
       onForked,
     });
   // The first send needs this session as a source unless it was removed from
@@ -458,8 +457,8 @@ function NewSessionForm({
   const ready = placement.ready && subscription.allowed && validPreset && overrideState.ready;
   const locked = busy || changedElsewhere || unresolved;
   useEffect(() => {
-    if (changedElsewhere && !touched && !busy) onRestart();
-  }, [changedElsewhere, touched, busy]);
+    if (changedElsewhere && !touched.current && !busy) onRestart();
+  }, [changedElsewhere, busy]);
   useEffect(() => setError(""), [queued, session.status]);
   const run = async (action: () => Promise<void>, failure: string) => {
     setBusy(true);
@@ -537,7 +536,7 @@ function NewSessionForm({
         footerTarget,
         actions,
       }}
-      onTouched={() => setTouched(true)}
+      onTouched={() => { touched.current = true; }}
       fields={{
         compact,
         desktop,

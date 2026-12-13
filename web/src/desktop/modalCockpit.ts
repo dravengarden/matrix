@@ -236,12 +236,17 @@ export function handleModalPaneMotion(
   return false;
 }
 
-function readModalFocus(
-  root: HTMLElement,
-  panes: readonly HTMLElement[],
-): ModalCockpitFocus | null {
+/** Fixed workbenches keep all panes visible even in their stacked layout.
+ * Hints need only the count. Actual motion always checks live geometry. */
+export function modalHintPaneCount(root: HTMLElement, active: HTMLElement): number {
+  const count = active.closest<HTMLElement>("[data-modal-pane-count]")?.dataset.modalPaneCount;
+  return count === undefined ? modalPanes(root).length : Number(count);
+}
+
+function readModalFocus(root: HTMLElement): ModalCockpitFocus | null {
   const active = root.ownerDocument.activeElement;
   if (!(active instanceof HTMLElement) || !belongsToModal(root, active)) return null;
+  const paneCount = modalHintPaneCount(root, active);
   const pane = modalPaneFor(root, active);
   const claimed = DIRECTIONS.filter((direction) =>
     modalPickerClaimsMotion(root, active, direction),
@@ -252,10 +257,10 @@ function readModalFocus(
   if (pane) cursorByPane.set(pane, active);
   return {
     pane: pane?.dataset.modalPane ?? null,
-    paneLabel: pane?.dataset.modalPaneLabel ?? (panes.length > 0 ? "Actions" : "Body"),
+    paneLabel: pane?.dataset.modalPaneLabel ?? (paneCount > 0 ? "Actions" : "Body"),
     mode: picker ? "PICKER" : editing ? "INPUT" : "NORMAL",
     motionKeys:
-      panes.length > 1 && motions.length > 0
+      paneCount > 1 && motions.length > 0
         ? `⌃${motions.map((direction) => direction.toUpperCase()).join("/")}`
         : "",
     hasTextField: !!root.querySelector(EDITABLE_SELECTOR),
@@ -292,7 +297,7 @@ function observeModalCockpit(id: string, report: (focus: ModalCockpitFocus) => v
   let previous: ModalCockpitFocus | undefined;
   const refresh = () => {
     if (!modalLayerOwnsKeys(id)) return;
-    const focus = readModalFocus(root, modalPanes(root));
+    const focus = readModalFocus(root);
     if (focus && !sameFocus(previous, focus)) {
       previous = focus;
       report(focus);

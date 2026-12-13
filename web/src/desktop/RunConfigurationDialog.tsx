@@ -1,5 +1,5 @@
 import { Box, Divider } from "@mui/material";
-import { useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { SessionToolsSection } from "../AgentToolsPanel";
 import { useVisibleClockMs } from "../cache/PromptCacheSections";
 import { ConfigRevertBack } from "../ConfigRevertBack";
@@ -49,6 +49,10 @@ export function RunConfigurationDialog({
   return <RunConfigurationDialogContent {...props} initialFocus={initialFocus} />;
 }
 
+// Header context, cache and draft updates must not repaint independent panes.
+const ContextSettings = memo(SessionContextSettings);
+const Tools = memo(SessionToolsSection);
+
 function RunConfigContextBody({
   sessionId,
   liveSession,
@@ -83,7 +87,7 @@ function RunConfigContextBody({
       )}
       {liveSession && (
         <Box data-run-config-context-settings sx={runConfigContextSx}>
-          <SessionContextSettings session={liveSession} inlineLinks disclosureRef={disclosureRef} onDisclosureChange={onDisclosureChange} footerTarget={footerTarget} />
+          <ContextSettings session={liveSession} inlineLinks disclosureRef={disclosureRef} onDisclosureChange={onDisclosureChange} footerTarget={footerTarget} />
         </Box>
       )}
     </>
@@ -241,7 +245,7 @@ function RunConfigurationDialogContent({
         }
         toolsContent={
           <Box data-run-config-tools sx={runConfigToolsSx}>
-            <SessionToolsSection sessionId={sessionId} heading={false} />
+            <Tools sessionId={sessionId} heading={false} />
           </Box>
         }
         contextContent={
