@@ -1,3 +1,5 @@
+import { SubscriptionBrowserActions } from "../SubscriptionBrowserActions";
+import { AccountOrigin, SharedOrigin } from "./StandaloneBrowserTile.stories";
 import { createElement } from "react";
 import { test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -49,7 +51,9 @@ test("Start page and Machine use the static Create field on Desktop and retain m
       state: { ...state, machine: "hawk", guarded: true },
     }),
   );
-  assert(alternate.includes("Traffic leaves from hawk; Claude and Anthropic sites are blocked there."));
+  assert(
+    alternate.includes("Traffic leaves from hawk; Claude and Anthropic sites are blocked there."),
+  );
   assert(desktop.includes("Use one browser per signed-in account."));
   for (const desktop of [true, false]) {
     const error = renderToStaticMarkup(
@@ -167,5 +171,58 @@ test("mobile_browser_rows_offer_open_only", () => {
     assert(html.includes("Research"));
     assert(html.includes("Running · ovh"));
     assertEquals(html.includes('aria-label="Actions for Research"'), desktop);
+  }
+});
+
+test("AccountOrigin renders an embedded pinned Stage without a Machine chooser", () => {
+  const stage = renderToStaticMarkup(createElement(AccountOrigin));
+  assert(stage.includes("data-machine-browser-stage"));
+  assert(stage.includes("Finch"));
+  assert(stage.includes("ALPHA only"));
+  assert(stage.includes("Open browser"));
+  assert(!stage.includes("data-machine-browser-chooser"));
+  assert(!stage.includes("data-machine-browser-modal"));
+});
+
+test("SharedOrigin offers each member and warns about the destination guard", () => {
+  const picker = renderToStaticMarkup(createElement(SharedOrigin));
+  assert(picker.includes("codex · Finch"));
+  assert(picker.includes("grok · Fox"));
+  assert(picker.includes("Claude and Anthropic sites are blocked"));
+});
+
+test("account cards show the linked browser and offer Open and Change", () => {
+  const account = {
+    id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    label: "Finch",
+    provider_id: "codex",
+    enabled: true,
+    browser_enabled: true,
+  };
+  for (const shared of [
+    undefined,
+    { share_id: "group", revision: 1, label: "Research", members: ["Finch"] },
+  ]) {
+    const html = renderToStaticMarkup(
+      createElement(SubscriptionBrowserActions, {
+        account,
+        shared,
+        owner: "owner",
+        dataset: "d",
+        disabled: false,
+        save: async () => true,
+        onSetBrowserEnabled: noop,
+        snapshot: {
+          dataset: { dataset_id: "d", user_id: "owner" },
+          registry: { revision: 1, defaults: {}, accounts: [account] },
+          browser_shares: [],
+          machine_browser: "enabled",
+          session_admission: "enabled",
+        },
+      }),
+    );
+    assert(html.includes(shared ? "Group Research" : "Browser · Finch"));
+    assert(html.includes(">Open<"));
+    assert(html.includes(">Change<"));
   }
 });

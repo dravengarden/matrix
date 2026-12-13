@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 pub mod coordinator;
 pub(crate) mod destination;
 pub(super) mod families;
+pub(crate) mod index;
 pub mod legacy;
 pub mod machine_stream;
 #[cfg(test)]
@@ -511,6 +512,7 @@ pub async fn state_value(
     if let Ok(gate) = &share_gate {
         native.retain(|m| gate.check(state, m).is_ok());
     }
+    let pins = share_gate.as_ref().map_or(&[][..], network::Gate::pins);
     let choose = owner_chooses_machine(&placements, &native);
     let restricted: Vec<_> = placements.iter().filter(|row| {
         matches!(&share_gate, Ok(gate) if families::pinned_machine_allowed(state, gate.pins(), &row.machine_id).is_err())
@@ -549,8 +551,19 @@ pub async fn state_value(
     for placement in &mut placements {
         placement.account_id = account_id.clone();
     }
+    let pin = index::pinned_machine(state, pins);
+    let guarded = capable
+        .iter()
+        .filter_map(|row| row["machine_id"].as_str())
+        .chain(placements.iter().map(|p| p.machine_id.as_str()))
+        .chain(target.as_deref())
+        .chain(pin)
+        .filter(|id| destination::guarded(state, id))
+        .collect::<std::collections::BTreeSet<_>>();
     let mut value = json!({"machine_id": Value::Null, "state": Value::Null, "placements": placements, "admission": gate,
         "choose_machine": choose, "capable_machines": capable,
+        "pinned": !pins.is_empty(), "pinned_machine": pin,
+        "guarded_machines": guarded,
         "share": resolved.shared().map(|share| share.value(owner)), "browser_identity": resolved.identity(),
         "restricted_placements": restricted, "navigate_identity_fenced": true});
     if let Some(observed) =

@@ -18,7 +18,7 @@ test("start_pages_are_https_pages_the_machine_and_the_launcher_accept", () => {
   assertEquals(normalizeStartUrl(""), null);
 });
 
-test("browser_workspace_keys_and_routes_name_only_brw_ids", () => {
+test("browser_workspace_keys_and_routes_preserve_origin", () => {
   assertEquals(browserIdOf(browserKey("brw-abc123")), "brw-abc123");
   assertEquals(browserIdOf("browser:sess-1"), null);
   assertEquals(browserIdOf("pinned_doc:x"), null);
@@ -108,7 +108,10 @@ test("mobile_browser_rows_follow_folder_expansion_and_keep_the_standalone_key", 
 });
 
 test("returning to a standalone tab only reopens eligible hibernations", () => {
-  const event = { instance: { account_id: "brw-a", instance_id: "a", incarnation: 1 }, observed_at_ms: 1 };
+  const event = {
+    instance: { account_id: "brw-a", instance_id: "a", incarnation: 1 },
+    observed_at_ms: 1,
+  };
   assertEquals(resumeHiddenStandalone(null), "stop");
   assertEquals(resumeHiddenStandalone({ ...event, state: "detached" }), "attach");
   assertEquals(resumeHiddenStandalone({ ...event, state: "attached" }), "stop");
@@ -116,4 +119,38 @@ test("returning to a standalone tab only reopens eligible hibernations", () => {
   for (const reason of ["deadline", "owner_request", "reclaim", "failed"]) {
     assertEquals(resumeHiddenStandalone({ ...event, state: "hibernated", reason }), "stop");
   }
+});
+
+test("same id in different origins opens separate tabs and only general browsers keep standalone keys", () => {
+  const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const common = {
+    label: "Fox",
+    machines: [],
+    accounts: [],
+    pinned: false,
+    pinned_machine: null,
+    state: null,
+    deleting: false,
+  };
+  const rows = sidebarBrowsers({
+    status: "ready",
+    list: { gate: "enabled", limit: 8, capable_machines: [], browsers: [] },
+    index: [
+      { ...common, id, origin: "account", pinned: true, pinned_machine: "alpha" },
+      { ...common, id, origin: "shared", state: "attached" },
+      { ...common, id: "brw-abc123", origin: "general" },
+    ],
+  });
+  assertEquals(
+    rows.map((row) => row.browser_id),
+    [`account/${id}`, `shared/${id}`, "brw-abc123"],
+  );
+  assertEquals(rows[0]?.machine_id, "ALPHA only");
+  assert(rows[1]?.running);
+  for (const row of rows) {
+    assertEquals(browserIdOf(browserKey(row.browser_id)), row.browser_id);
+    assertEquals(browserHashId(`#browser/${row.browser_id}`), row.browser_id);
+  }
+  assertEquals(browserHashId("#browser/account/brw-abc123"), null);
+  assertEquals(browserHashId(`#browser/shared/${id}/extra`), null);
 });

@@ -79,12 +79,13 @@ export function SidebarBrowserRow({
       <ListItemText
         primary={row.browser.label}
         secondary={state}
+        title={state}
         slotProps={{
           primary: { noWrap: true },
           secondary: { noWrap: true, sx: { fontSize: "0.75rem" } },
         }}
       />
-      {ctx.desktop && (
+      {ctx.desktop && row.browser.browser_id.startsWith("brw-") && (
         <Box onPointerDown={(event) => event.stopPropagation()}>
           <IconButton
             className="cowboy-session-actions"

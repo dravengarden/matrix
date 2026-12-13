@@ -209,8 +209,8 @@ Account labels and never a Machine-wire key; `GET /api/browsers` and MCP
 `browsers.list` are unchanged; Desktop opens all origins in the Stage tab
 through each origin's own routes.
 
-- Verified-by: manual:planned B2 — test:components/server-accounts/src/server/standalone_browsers.rs::browser_index_projects_all_origins_without_keys_and_leaves_list_unchanged
-- Verified-by: manual:planned B2 — story:web/src/standaloneBrowser/StandaloneBrowserTile.stories.tsx::AccountOrigin
+- Verified-by: test:components/server-accounts/src/server/standalone_browsers.rs::browser_index_projects_all_origins_without_keys_and_leaves_list_unchanged
+- Verified-by: story:web/src/standaloneBrowser/StandaloneBrowserTile.stories.tsx::AccountOrigin
 
 ## Verification
 
