@@ -35,16 +35,7 @@ export function StandaloneBrowserTouch({
   onHibernate: () => void;
   onClose: () => void;
 }) {
-  const [model, dispatch] = useReducer(reduceBrowser, { ...INITIAL_BROWSER_MODEL, viewer });
-  const ui = useBrowserChrome(id, model);
-  const paste = useDevicePaste(ui.controls);
-  const clipboard = useRemoteClipboard(model, dispatch);
-  const items = clipboardMenuItems(
-    model.clips?.items.length ?? 0,
-    ui.chrome.paste,
-    paste.start,
-    clipboard.openSheet,
-  );
+  const { ui, paste, clipboard, items, onRemoteClipboard } = useStandaloneChrome(id, viewer);
   return (
     <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}>
       <Box sx={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
@@ -57,9 +48,7 @@ export function StandaloneBrowserTouch({
           touch={touch}
           onControls={ui.setPublished}
           onKeyboard={ui.setKeyboardOpen}
-          onRemoteClipboard={(text) =>
-            dispatch({ type: "remote_clipboard", text, now: Date.now() })
-          }
+          onRemoteClipboard={onRemoteClipboard}
         />
         {clipboard.prompt}
       </Box>
@@ -92,4 +81,21 @@ export function StandaloneBrowserTouch({
       {clipboard.dialog}
     </Box>
   );
+}
+
+export function useStandaloneChrome(id: string, viewer: BrowserModel["viewer"]) {
+  const [clips, dispatch] = useReducer(reduceBrowser, INITIAL_BROWSER_MODEL);
+  const model = { ...clips, viewer };
+  const ui = useBrowserChrome(id, model);
+  const paste = useDevicePaste(ui.controls);
+  const clipboard = useRemoteClipboard(model, dispatch);
+  const items = clipboardMenuItems(
+    model.clips?.items.length ?? 0,
+    ui.chrome.paste,
+    paste.start,
+    clipboard.openSheet,
+  );
+  const onRemoteClipboard = (text: string) =>
+    dispatch({ type: "remote_clipboard", text, now: Date.now() });
+  return { ui, paste, clipboard, items, onRemoteClipboard };
 }

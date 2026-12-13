@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
+  detachedSpacerExpansion,
   liveTranscriptMountedRows,
   liveTranscriptWindow,
   needsLiveTranscriptRowMeasurements,
@@ -117,4 +118,19 @@ test("a short seeded suffix grows only once its heights are known", () => {
   assertEquals(liveTranscriptMountedRows(100, ["a", "b", "c"], heights, 28), null);
   assertEquals(liveTranscriptMountedRows(100, ["a", "b"], heights, 28), 28);
   assertEquals(liveTranscriptMountedRows(0, ["a", "b"], heights, 28), null);
+});
+
+test("continuous upward input reveals bounded batches at the detached spacer", () => {
+  let mounted = 20;
+  // A 1003px viewport moved 1937px from the bottom of compact 60px rows.
+  let commits = 0;
+  while (mounted * 60 < 1003 + 1937 + 120) {
+    const next = detachedSpacerExpansion(mounted, 143, true);
+    assertEquals(next, mounted + 8);
+    mounted = next!;
+    commits++;
+  }
+  assertEquals(commits, 4);
+  assertEquals(detachedSpacerExpansion(mounted, 143, false), null);
+  assertEquals(detachedSpacerExpansion(20, 25, true), null);
 });

@@ -25,6 +25,8 @@ import { advanceTimelinePresentation, revealHistoryPrepend } from "../timelinePr
 import { toolRuns } from "../tools/runs";
 import {
   TRANSCRIPT_LIVE_MOUNTED_ROWS,
+  DETACH_ROWS_PER_FRAME,
+  detachedSpacerExpansion,
   liveTranscriptMountedRows,
   liveTranscriptWindow,
   needsLiveTranscriptRowMeasurements,
@@ -173,7 +175,6 @@ function useOptimisticTranscriptMessages(
   return { pendingMessages, optimisticMsgs: transcriptMsgs, optimisticCmids };
 }
 
-const DETACH_ROWS_PER_FRAME = 8;
 const RECYCLED_SPACER_LOOKAHEAD_PX = 120;
 
 function useLiveRowMeasurements(
@@ -346,13 +347,17 @@ function useLiveTranscriptWindow(
     if (!root || !spacer) return undefined;
     // Geometry can change without input (for example a resize or Markdown
     // shrink). The actual spacer edge decides when local rows must come back.
+    let observing = true;
     const observer = new IntersectionObserver(
       (entries) => {
-        const entry = entries[0];
-        if (!entry?.isIntersecting || nativeScrollActiveRef.current) return;
+        const entry = entries.at(-1);
+        if (!entry?.isIntersecting || !observing) return;
+        const active = nativeScrollActiveRef.current;
         if (expanding) {
-          startTransition(() => setExpandingRows(null, true));
-        } else if (entry.intersectionRect.height > 1) {
+          const next = detachedSpacerExpansion(mountedRows, items.length, active);
+          if (active) setExpandingRows(next);
+          else startTransition(() => setExpandingRows(next, true));
+        } else if (!active && entry.intersectionRect.height > 1) {
           setLiveMountedRows((current) => current === null
             ? null
             : Math.max(current, mountedRows + DETACH_ROWS_PER_FRAME));
@@ -361,8 +366,11 @@ function useLiveTranscriptWindow(
       { root, rootMargin: expanding ? `${RECYCLED_SPACER_LOOKAHEAD_PX}px 0px 0px` : "0px" },
     );
     observer.observe(spacer);
-    return () => observer.disconnect();
-  }, [windowLive, expanding, mountedRows, drawerCatchupStep]);
+    return () => {
+      observing = false;
+      observer.disconnect();
+    };
+  }, [windowLive, expanding, mountedRows, items.length, drawerCatchupStep]);
   useLiveRowMeasurements(sessionId, refs, { items, mountedItems, seeded, windowLive, mountedRows, liveMountedRows, followingLive, expandingRows }, mountedRowKeys, setLiveMountedRows);
   return { windowLive, mountedItems, mountedRowKeys, recycledHeight };
 }

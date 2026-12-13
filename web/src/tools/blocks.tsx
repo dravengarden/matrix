@@ -1,3 +1,4 @@
+import { codeChunkSx } from "../scrollPaint";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 import { useToolLineWrap } from "./lineWrapPreference";
@@ -179,7 +180,7 @@ export function CodeView({
                 <Box
                   component="span"
                   key={index}
-                  sx={{ display: "block", contentVisibility: "auto", containIntrinsicSize: "auto 1920px" }}
+                  sx={codeChunkSx}
                 >
                   {chunk}
                 </Box>

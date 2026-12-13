@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from "react";
+import { startTransition, useEffect, useLayoutEffect } from "react";
 import { magneticHaptic } from "../haptic";
 import { isImeKeyEvent } from "../imeKey";
 import { getSticky, requestStickToBottom, setSticky, subscribeSticky } from "../stickyStore";
@@ -21,7 +21,7 @@ import {
   scrollColumnReverseTowardLatest,
 } from "../transcriptScrollAnchor";
 import type { TranscriptScrollTrigger } from "../transcriptScrollTelemetry";
-import { historyPrefetchTransition, magneticHapticTransition, wheelHistoryPrefetch } from "../transcriptViewport";
+import { deferHistoryPrepend, historyPrefetchTransition, magneticHapticTransition, wheelHistoryPrefetch } from "../transcriptViewport";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./TranscriptTailIndicators";
 import {
   bindScrollInteractionReset,
@@ -265,6 +265,24 @@ export function recoverAsyncPrepend(
   return true;
 }
 
+function updateHistoryEdge(refs: TranscriptSharedRefs, fromTop: number, clientHeight: number): void {
+  // An older prefix can arrive while still far away. Crossing its reveal
+  // threshold needs one presentation pass even if the store stays quiet.
+  if (refs.historyPrependDeferredRef.current && !deferHistoryPrepend(true, fromTop, clientHeight)) {
+    refs.historyPrependDeferredRef.current = false;
+    startTransition(() => refs.setDrawerCatchupStep((step) => step + 1));
+  }
+  const prefetch = historyPrefetchTransition({
+    managed: refs.managesScrollHistoryRef.current,
+    detached: !refs.stick.current,
+    armed: refs.historyPrefetchArmedRef.current,
+    fromTop,
+    threshold: clientHeight * 3,
+  });
+  refs.historyPrefetchArmedRef.current = prefetch.armed;
+  if (prefetch.request) refs.requestOlderPageRef.current();
+}
+
 export function createOnScrollHandler(
   el: HTMLDivElement,
   refs: TranscriptSharedRefs,
@@ -279,9 +297,7 @@ export function createOnScrollHandler(
     workingRef,
     managesScrollHistoryRef,
     magneticHapticsRef,
-    historyPrefetchArmedRef,
     reportScrollableRef,
-    requestOlderPageRef,
   } = refs;
   const {
     magneticThreshold, tracker, sCtx, sGeom,
@@ -400,15 +416,7 @@ export function createOnScrollHandler(
     // sample. The settle/navigation handoff captures and persists the anchor.
     checkpoint.remember(geom.scrollTop, true);
     const fromTop = geom.scrollHeight - geom.clientHeight - fromBottom;
-    const prefetch = historyPrefetchTransition({
-      managed: managesScrollHistoryRef.current,
-      detached: !stick.current,
-      armed: historyPrefetchArmedRef.current,
-      fromTop,
-      threshold: geom.clientHeight * 3,
-    });
-    historyPrefetchArmedRef.current = prefetch.armed;
-    if (prefetch.request) requestOlderPageRef.current();
+    updateHistoryEdge(refs, fromTop, geom.clientHeight);
     reportScrollableRef.current(overflowing);
   };
 }

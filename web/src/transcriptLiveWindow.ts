@@ -101,3 +101,13 @@ export function recycledTranscriptHeight(
   }
   return total;
 }
+
+export const DETACH_ROWS_PER_FRAME = 8;
+
+/** An intersecting detached spacer is reader demand. During native motion
+ * reveal just one batch and observe the new edge again. The idle path can
+ * restore everything, subject to the normal ownership check at commit. */
+export function detachedSpacerExpansion(mounted: number, total: number, active: boolean): number | null {
+  const next = mounted + DETACH_ROWS_PER_FRAME;
+  return active && next < total ? next : null;
+}

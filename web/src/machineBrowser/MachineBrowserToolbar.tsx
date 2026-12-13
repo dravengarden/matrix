@@ -42,8 +42,10 @@ const NAVIGATION: readonly { chord: BrowserChord; label: string; icon: ReactNode
   { chord: "reload", label: "Reload", icon: <RefreshRounded /> },
 ];
 
+export const DESKTOP_TARGET = 34;
+
 function targetSize(touch: boolean): number {
-  return touch ? 46 : 34;
+  return touch ? 46 : DESKTOP_TARGET;
 }
 
 export function BrowserNavigationButtons({
@@ -111,7 +113,9 @@ export function BrowserMenu({
         slotProps={{ list: { dense: !touch, "aria-label": "Browser actions" } }}
       >
         {items.flatMap((item, index) => [
-          ...(item.group && index > 0 ? [<Divider key={`${item.key}-divider`} />] : []),
+          ...((item.group || item.destructive || items[index - 1]?.destructive) && index > 0
+            ? [<Divider key={`${item.key}-divider`} />]
+            : []),
           <MenuItem
             key={item.key}
             disabled={item.disabled}

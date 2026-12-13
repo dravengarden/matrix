@@ -4,13 +4,7 @@
  * With focus in the remote frame every key belongs to the page; the release
  * chord returns focus to Matrix. Closing the tab only detaches: the Machine
  * hibernates the browser after its grace and keeps its profile. */
-import {
-  BedtimeOutlined,
-  ContentCopyOutlined,
-  CloseRounded,
-  OpenInBrowserOutlined,
-  SwapHorizOutlined,
-} from "@mui/icons-material";
+import { CloseRounded, OpenInBrowserOutlined, SwapHorizOutlined } from "@mui/icons-material";
 import { Box, Stack, TextField, Typography } from "@mui/material";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
@@ -29,7 +23,8 @@ import { devicePortrait, useTouchInput } from "../machineBrowser/inputProfile";
 import { AccountBrowserTile } from "./AccountBrowserTile";
 import { indexDestination } from "./destination";
 import { leaveBrowserWorkspace } from "./route";
-import { StandaloneBrowserTouch } from "./StandaloneBrowserTouch";
+import { DesktopBrowserActions } from "../machineBrowser/DesktopBrowserActions";
+import { StandaloneBrowserTouch, useStandaloneChrome } from "./StandaloneBrowserTouch";
 import { isMac } from "../platform";
 import { ChromeAction, Notice, uiSize } from "../ui";
 import {
@@ -222,7 +217,7 @@ function GeneralBrowserTile({ id }: { id: string }) {
     hibernate,
   } = useStandaloneViewer(id, touch);
   const [address, setAddress] = useState("");
-  const [remoteClip, setRemoteClip] = useState<string | null>(null);
+  const tools = useStandaloneChrome(id, compact && phase.kind === "open" ? phase : undefined);
   const headerRef = useRef<HTMLDivElement | null>(null);
   const go = async () => {
     const url = normalizeStartUrl(address);
@@ -275,7 +270,7 @@ function GeneralBrowserTile({ id }: { id: string }) {
           setAddress={setAddress}
           open={phase.kind === "open"}
           onGo={() => go().catch(failed)}
-          remoteClip={remoteClip}
+          tools={tools}
           onHibernate={phase.kind === "open" ? hibernate : undefined}
         />
       )}
@@ -291,11 +286,11 @@ function GeneralBrowserTile({ id }: { id: string }) {
                 target={phase.target}
                 takeover={phase.takeover}
                 touch={touch}
-                onControls={() => undefined}
+                onControls={tools.ui.setPublished}
                 onKeyboard={() => undefined}
                 onState={onState}
                 onEnded={onEnded}
-                onRemoteClipboard={setRemoteClip}
+                onRemoteClipboard={tools.onRemoteClipboard}
                 onNotice={setNotice}
               />
             ) : (
@@ -331,7 +326,10 @@ function GeneralBrowserTile({ id }: { id: string }) {
             }
           />
         )}
+        {compact && tools.clipboard.prompt}
       </Box>
+      {compact && tools.clipboard.dialog}
+      {compact && tools.paste.dialog}
     </Box>
   );
 }
@@ -346,19 +344,19 @@ function BrowserTileHeader(props: {
   setAddress: (value: string) => void;
   open: boolean;
   onGo: () => void;
-  remoteClip: string | null;
+  tools: ReturnType<typeof useStandaloneChrome>;
   onHibernate: (() => void) | undefined;
 }): React.JSX.Element {
-  const { remoteClip } = props;
+  const { ui, items } = props.tools;
   return (
     <Stack
       ref={props.headerRef}
       tabIndex={-1}
       direction="row"
       alignItems="center"
-      sx={{ gap: uiSize(8), px: uiSize(8), minHeight: uiSize(32), outline: "none" }}
+      sx={{ gap: 0.5, px: 1, minHeight: 40, outline: "none", containerType: "inline-size" }}
     >
-      <Typography noWrap sx={{ fontWeight: 600, flexShrink: 0 }}>
+      <Typography noWrap title={props.title} sx={{ fontWeight: 600, minWidth: 0 }}>
         {props.title}
       </Typography>
       <Typography noWrap color="text.secondary" title={props.machine} sx={{ minWidth: 0 }}>
@@ -377,19 +375,24 @@ function BrowserTileHeader(props: {
           }
         }}
         inputProps={{ "aria-label": "Open address in the browser" }}
-        sx={{ flex: 1, minWidth: uiSize(120) }}
+        sx={{ flex: "0 1 240px", minWidth: "min(120px, 25%)" }}
       />
-      {remoteClip !== null && (
-        <ChromeAction
-          label="Copy remote clipboard"
-          icon={<ContentCopyOutlined />}
-          onClick={() => globalThis.navigator?.clipboard?.writeText(remoteClip).catch(failed)}
-        />
-      )}
-      {props.onHibernate && (
-        <ChromeAction label="Hibernate" icon={<BedtimeOutlined />} onClick={props.onHibernate} />
-      )}
-      <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
+      <DesktopBrowserActions
+        chrome={ui.chrome}
+        onChord={(chord) => ui.controls?.chord(chord)}
+        items={[
+          ...items,
+          ...(props.onHibernate
+            ? [{ key: "hibernate", label: "Hibernate", onSelect: props.onHibernate }]
+            : []),
+          { key: "close", label: "Close", onSelect: leaveBrowserWorkspace },
+        ]}
+      />
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        sx={{ flexShrink: 0, "@container (max-width: 900px)": { display: "none" } }}
+      >
         {releaseLabel()} returns to Matrix
       </Typography>
     </Stack>

@@ -490,7 +490,7 @@ function usePanelFrame(props: MachineBrowserPanelProps) {
   const { model } = browser;
   const areaRef = useRef<HTMLDivElement | null>(null);
   const state = model.read?.state ?? null;
-  const machineLabel = panelDestination(model.read,machines);
+  const machineLabel = panelDestination(model.read, machines);
   const linkUpgradeRequired =
     link !== undefined &&
     linkRequiresControllerUpgrade(model.read, link.expectedBrowser ?? props.boundIdentity);
@@ -517,21 +517,15 @@ function usePanelFrame(props: MachineBrowserPanelProps) {
   // arrives the inventory's view stands in.
   const { shared, confirm, sharedChrome } = usePanelSharing(props, model, commands, ui.chrome);
   const chrome = linkUpgradeRequired ? { ...sharedChrome, restart: false } : sharedChrome;
-  const menu = (
-    <BrowserMenu
-      touch={!desktop}
-      upward={!desktop}
-      items={browserMenuItems({
-        model,
-        chrome,
-        commands,
-        ask: confirm.ask,
-        onPaste: paste.start,
-        onClipboard: clipboard.openSheet,
-        onClose,
-      })}
-    />
-  );
+  const items = browserMenuItems({
+    model,
+    chrome,
+    commands,
+    ask: confirm.ask,
+    onPaste: paste.start,
+    onClipboard: clipboard.openSheet,
+    onClose,
+  });
   const chord = (value: Parameters<ViewerControls["chord"]>[0]): void => ui.controls?.chord(value);
   const pinned = link?.machine !== undefined || model.read?.pinned === true;
   const frameProps: BrowserFrameProps = {
@@ -564,7 +558,7 @@ function usePanelFrame(props: MachineBrowserPanelProps) {
     chrome,
     frameProps,
     chord,
-    menu,
+    items,
     desktop,
     ui,
     dialogs: (
@@ -579,7 +573,7 @@ function usePanelFrame(props: MachineBrowserPanelProps) {
 
 function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element {
   const { account, dataset, open, onClose } = props;
-  const { identity, chrome, frameProps, chord, menu, desktop, ui, dialogs } = usePanelFrame(props);
+  const { identity, chrome, frameProps, chord, items, desktop, ui, dialogs } = usePanelFrame(props);
   const { browser, touch } = frameProps;
   const { model } = browser;
   const observed = model.observedIdentity ?? model.read?.browser_identity;
@@ -603,7 +597,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
         identity={identity}
         chrome={chrome}
         onChord={chord}
-        menu={menu}
+        items={items}
       >
         <Box
           data-machine-browser-sheet={account.id}
@@ -641,7 +635,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
           onChord={chord}
           onKeyboard={() => ui.controls?.toggleKeyboard()}
           onClose={onClose}
-          menu={menu}
+          menu={<BrowserMenu touch upward items={items} />}
         />
       </Box>
       {dialogs}

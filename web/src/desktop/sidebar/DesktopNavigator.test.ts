@@ -8,8 +8,15 @@ test("desktop sidebar skips offscreen row work except during drag and preserves 
   const source = await Bun.file(
     new URL("../../sessions/desktopSidebarListSx.ts", import.meta.url),
   ).text();
-  expect(source).toContain('contain: "layout style paint"');
-  expect(source).toContain('contentVisibility: "auto"');
+  const { desktopSidebarListSx } = await import("../../sessions/desktopSidebarListSx");
+  for (const pinned of [true, false]) {
+    const apple = desktopSidebarListSx(pinned, "webkit");
+    expect(apple["& > *"]).toEqual({ contain: "layout" });
+    expect(JSON.stringify(apple)).not.toMatch(/contentVisibility|containIntrinsicSize/);
+    const blink = desktopSidebarListSx(pinned, "blink");
+    expect(blink["& > *"]).toEqual({ contain: "layout style paint" });
+    expect(JSON.stringify(blink)).toContain('"contentVisibility":"auto"');
+  }
   expect(source).toContain("not([data-dragging='true'])");
   expect(source).toContain("[data-scrolling='true'] *");
   expect(source).toContain('transitionDuration: "0s !important"');

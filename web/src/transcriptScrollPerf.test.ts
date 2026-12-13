@@ -71,11 +71,14 @@ test("scrollback skeleton fades without animating layout height", () => {
   assert.match(skeleton, /"@media \(prefers-reduced-motion: reduce\)": \{ transition: "none" \}/);
 });
 
-test("recycled spacer intersection defers expansion under native scroll ownership", () => {
+test("only a detached spacer entering the lookahead may reveal a batch during native scrolling", () => {
   const text = source("./transcript/useTranscriptPresentation.ts");
-  assert.match(text, /if \(!entry\?\.isIntersecting \|\| nativeScrollActiveRef\.current\) return;\s*if \(expanding\) \{\s*startTransition\(\(\) => setExpandingRows\(null, true\)\)/);
+  assert.match(text, /if \(!entry\?\.isIntersecting \|\| !observing\) return;/);
+  assert.match(text, /if \(expanding\) \{\s*const next = detachedSpacerExpansion\(mountedRows, items.length, active\);\s*if \(active\) setExpandingRows\(next\);\s*else startTransition\(\(\) => setExpandingRows\(next, true\)\)/);
+  assert.match(text, /else if \(!active && entry\.intersectionRect\.height > 1\)/);
+  assert.match(text, /requestAnimationFrame\(\(\) => \{\s*if \(nativeScrollActiveRef\.current\) return;/);
   assert.match(text, /const next = expandingRows \+ DETACH_ROWS_PER_FRAME;[\s\S]*?startTransition\(\(\) => setExpandingRows\(next >= items\.length \? null : next, true\)\)/);
-  assert.match(text, /\[windowLive, expanding, mountedRows, drawerCatchupStep\]/);
+  assert.match(text, /\[windowLive, expanding, mountedRows, items.length, drawerCatchupStep\]/);
 });
 
 test("desktop history layout repin respects the native scroll owner and marks self corrections", () => {
