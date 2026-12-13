@@ -1,3 +1,4 @@
+import { offscreenScrollSx, scrollEngine } from "../scrollPaint";
 import { MOVE_CHEVRON_WIDTH } from "./SessionMovePickRows";
 import { sidebarRenameLayoutSx } from "../rename/sidebarRenameLayout";
 import { desktopInsetRowSx } from "./sessionListRowStyles";
@@ -8,7 +9,7 @@ import { UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
 /** Shared by the cockpit Navigator and the standalone Sessions list. Legacy
  * automation/Trash controls keep their compact sizes; workspace rows own
  * their own chrome rather than inheriting touch-target geometry. */
-export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
+export function desktopSidebarListSx(pinned: boolean, engine = scrollEngine): Record<string, unknown> {
   return {
     ...sidebarRenameLayoutSx,
     px: uiSize(6),
@@ -81,14 +82,13 @@ export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
     },
     // Keep the scroll lane cheap, especially with several moving status
     // glyphs. During a reorder every row must participate in hit testing.
-    "& > *": { contain: "layout style paint" },
+    "& > *": { contain: engine === "webkit" ? "layout" : "layout style paint" },
     "&[data-dragging='true'] > [data-desktop-item]": {
       transition: "transform 0.18s ease",
       userSelect: "none",
     },
     "&:not([data-dragging='true']):not([data-drag-pending='true']) > [data-desktop-item]": {
-      contentVisibility: "auto",
-      containIntrinsicSize: `auto ${uiSize(32)}`,
+      ...offscreenScrollSx(uiSize(32), engine),
     },
     "&[data-scrolling='true'] *": {
       transitionDuration: "0s !important",

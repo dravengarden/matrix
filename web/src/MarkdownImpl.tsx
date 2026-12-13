@@ -14,6 +14,7 @@
 // Heavy stuff (Prism, language defs) is dynamic-imported by RSH on first
 // use so the initial page load stays light.
 
+import { codeChunkSx } from "./scrollPaint";
 import {
   type HTMLAttributes,
   isValidElement,
@@ -380,14 +381,7 @@ function CodeBlock({
               <Box
                 component="span"
                 key={index}
-                sx={{
-                  display: "block",
-                  // The browser lays out only chunks near the sheet viewport.
-                  // The intrinsic height keeps the parent fold measurable while
-                  // thousands of off-screen lines remain out of the render path.
-                  contentVisibility: "auto",
-                  containIntrinsicSize: "auto 1920px",
-                }}
+                sx={codeChunkSx}
               >
                 {chunk}
               </Box>

@@ -154,7 +154,7 @@ test("transcript items do not allocate backdrop blur layers inside the scroller"
 
 test("desktop sessions list contains direct children at layout level", async () => {
   const { desktopSidebarListSx } = await import("./sessions/desktopSidebarListSx");
-  assertEquals(desktopSidebarListSx(false)["& > *"], { contain: "layout style paint" });
+  assertEquals(desktopSidebarListSx(false, "blink")["& > *"], { contain: "layout style paint" });
   for (const path of ["./SessionList.tsx", "./desktop/sidebar/DesktopNavigator.tsx"]) {
     const source = await readFile(new URL(path, import.meta.url), "utf8");
     assert(source.includes("desktopSidebarListSx(pinned)"));
@@ -206,4 +206,18 @@ test("visible scrollback and viewport backfill never lose hydration to a stale r
   assert(backfillBlock.includes("loadPreviousQuestionPage(currentSessionId)"));
   assert(!backfillBlock.includes("loadOlder(sessionId)"));
   assert(!backfillBlock.includes("loadPreviousQuestionPage(sessionId)"));
+});
+
+test("WebKit paints returning Markdown and tool chunks without intrinsic placeholders", async () => {
+  const { offscreenScrollSx } = await import("./scrollPaint");
+  assertEquals(offscreenScrollSx("1920px", "webkit"), {});
+  assertEquals(offscreenScrollSx("1920px", "blink"), {
+    contentVisibility: "auto",
+    containIntrinsicSize: "auto 1920px",
+  });
+  const tools = await readFile(new URL("./tools/blocks.tsx", import.meta.url), "utf8");
+  for (const source of [markdownSource, tools]) {
+    assert(source.includes("sx={codeChunkSx}"));
+    assertEquals(source.includes("contentVisibility:"), false);
+  }
 });

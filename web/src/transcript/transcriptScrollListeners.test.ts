@@ -79,7 +79,7 @@ function scrollFixture() {
   } as unknown as HTMLDivElement;
   const refs = {
     parentRef: ref(el), stick: ref(false), freezeRef: ref({ key: null, self: false }),
-    prependJumpGuardRef: ref(null), lastLayoutGeometryRef: ref(null),
+    historyPrependDeferredRef: ref(false), prependJumpGuardRef: ref(null), lastLayoutGeometryRef: ref(null),
     nativeScrollActiveRef: ref(false), viewportRestoreActiveRef: ref(false),
     cancelViewportRestoreRef: ref(() => { restoreCancels += 1; }),
     setMaskingViewportRestore: (value: boolean) => { masked = value; },
@@ -254,6 +254,31 @@ test("interrupted momentum saves the offset and skips stale anchor work after na
     globalThis.requestAnimationFrame = originalFrame;
     capture.mockRestore();
     clearTranscriptViewport(session);
+    f.core.resetStuckInteraction();
+  }
+});
+
+test("a deferred prefix gets one near-edge presentation during a continuous wheel gesture", () => {
+  const f = scrollFixture();
+  let presentations = 0;
+  f.refs.setDrawerCatchupStep = () => { presentations++; };
+  try {
+    f.core.markNativeScrollActive("wheel");
+    f.refs.historyPrependDeferredRef.current = true;
+    for (let offset = 100; offset < 1000; offset += 10) {
+      f.el.scrollTop = -offset;
+      f.onScroll();
+    }
+    assertEquals(presentations, 0);
+    for (let offset = 1000; offset <= 1500; offset += 10) {
+      f.el.scrollTop = -offset;
+      f.onScroll();
+    }
+    assertEquals(presentations, 1);
+    assertEquals(f.refs.renderPausedRef.current, true);
+    assertEquals(f.refs.nativeScrollActiveRef.current, true);
+    assertEquals(f.writes, []);
+  } finally {
     f.core.resetStuckInteraction();
   }
 });
