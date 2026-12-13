@@ -2,6 +2,10 @@ use super::*;
 use cowboy_provider_sdk::backend::{BackendMethod, CredentialKind, Custody};
 
 pub(super) fn manifest(state: &AppState, provider: &str) -> Result<ProviderManifest> {
+    account_manifest(&state.accounts, provider)
+}
+
+pub(super) fn account_manifest(state: &AccountsState, provider: &str) -> Result<ProviderManifest> {
     let (_, _, package) = state
         .provider_catalog
         .latest_package(provider)
@@ -74,7 +78,7 @@ pub(super) fn method(m: &ProviderManifest) -> Result<BackendMethod> {
     })
 }
 
-pub(super) fn provider(state: &AppState, backend: &str) -> Result<String> {
+pub(super) fn provider(state: &AccountsState, backend: &str) -> Result<String> {
     state
         .provider_catalog
         .entries()
@@ -104,6 +108,14 @@ pub(super) fn definition(
     f: &Fields,
     original: Option<&str>,
 ) -> Result<AgentRevision> {
+    account_definition(&state.accounts, f, original)
+}
+
+pub(super) fn account_definition(
+    state: &AccountsState,
+    f: &Fields,
+    original: Option<&str>,
+) -> Result<AgentRevision> {
     let provider = provider(state, &f.backend)?;
     ensure!(
         f.backend
@@ -111,7 +123,7 @@ pub(super) fn definition(
             .is_some_and(|(runtime, _)| runtime == f.runtime),
         "runtime_mismatch"
     );
-    let m = manifest(state, &provider)?;
+    let m = account_manifest(state, &provider)?;
     let mut policy = serde_json::Map::new();
     if original.is_some() || !f.model.is_null() || !f.effort.is_null() {
         let mut matches = m.configuration.presets.iter().filter(|p| {
@@ -152,12 +164,12 @@ pub(super) fn definition(
 }
 
 pub(super) async fn admit(
-    state: &AppState,
+    state: &AccountsState,
     owner: &str,
     d: &AgentRevision,
 ) -> Result<String, &'static str> {
     let provider = provider(state, &d.backend_id).map_err(refusal("unknown_backend"))?;
-    let m = manifest(state, &provider).map_err(refusal("provider_unavailable"))?;
+    let m = account_manifest(state, &provider).map_err(refusal("provider_unavailable"))?;
     let expected = method(&m).map_err(refusal("missing_account_method"))?;
     let account = crate::provider_account::ProviderAccountId::try_from(d.account_id.clone())?;
     if account.is_default() {
@@ -173,7 +185,7 @@ pub(super) async fn admit(
         .iter()
         .find(|a| a.id == account)
         .ok_or("account_unavailable")?;
-    let source = manifest(state, &member.provider_id)
+    let source = account_manifest(state, &member.provider_id)
         .and_then(|s| method(&s))
         .map_err(refusal("missing_account_method"))?;
     if source.credential_schema != expected.credential_schema
@@ -182,8 +194,7 @@ pub(super) async fn admit(
     {
         return Err("incompatible_account");
     }
-    provider_accounts::resolve_for_create(&state.accounts, owner, &provider, Some(&account))
-        .await?;
+    provider_accounts::resolve_for_create(state, owner, &provider, Some(&account)).await?;
     if matches!(provider.as_str(), "claude-code" | "matrix-pi-anthropic")
         && state
             .supervisor

@@ -6,7 +6,8 @@ import { AgentFields, AgentPicker } from "./AgentPicker";
 import { AutomationStage } from "./AutomationStage";
 import { AgentsView } from "./AgentsPage";
 import { agentOptions, agentsApi, type Agent } from "../api/agents";
-import { agentProvider } from "./useAgents";
+import { managementEntryFixture } from "../providerManagement.fixture";
+import { agentProvider, initialAgentId } from "./useAgents";
 import { contextEditPayload } from "../sessionContext";
 import { buildSettingsForkAttempt, submitSettingsFork } from "../ForkPointPicker";
 import { resolveFolderDefaults } from "../folderDefaults";
@@ -254,5 +255,73 @@ test("Agent creation and native and linked copies send only the chosen identity"
     }
   } finally {
     Object.assign(globalThis, { fetch: original });
+  }
+});
+
+test("preselection honors folder, binding and live Provider/account/preset before a usable fallback", () => {
+  const disabled = { ...agent, usable: false, id: "disabled" };
+  const other = { ...agent, id: "other", account_id: "other" };
+  const exact = { ...agent, id: "match", effort: "high", preset: "codex-deepseek/high" };
+  const agents = [disabled, other, agent, exact];
+  const session = { provider: "codex-deepseek", provider_account_id: "team" };
+  const options = ["model", "reasoning_effort"].map((id) => ({
+    id,
+    name: id,
+    currentValue: id === "model" ? "model-a" : "high",
+    options: [],
+  }));
+  assertEquals(initialAgentId(agents, undefined, undefined, session, options), exact.id);
+  assertEquals(initialAgentId(agents, undefined, exact.id, session), exact.id);
+  assertEquals(initialAgentId(agents, agent.id), agent.id);
+  assertEquals(
+    initialAgentId(agents, undefined, undefined, undefined, undefined, exact.preset),
+    exact.id,
+  );
+  assertEquals(initialAgentId(agents, disabled.id), other.id);
+  assertEquals(initialAgentId(agents, "gone", undefined, { provider: "grok" }), other.id);
+});
+
+test("selected Agent uses Provider preset text and resolved Machine, including the Anthropic pin", () => {
+  for (const pinned of [false, true]) {
+    const provider = pinned ? "claude-code" : "antigravity";
+    const entry = managementEntryFixture(provider);
+    entry.manifest.display.name = pinned ? "Claude Code" : "Antigravity";
+    const name = pinned ? "Opus · Max" : "Gemini 4 Neon · High";
+    entry.manifest.configuration.presets = [
+      {
+        id: "choice",
+        name,
+        detail: name,
+        is_default: true,
+        values: { model: "raw-model", effort: "max" },
+      },
+    ];
+    const item = {
+      ...agent,
+      name: pinned ? "Engineering" : provider,
+      runtime: provider,
+      backend: pinned ? "claude-code.anthropic" : "antigravity.google",
+      model: pinned ? "raw-model" : null,
+      effort: pinned ? "max" : null,
+      runtime_machine_pin: pinned ? "ovh" : null,
+    };
+    const html = renderToStaticMarkup(
+      <AgentPicker
+        agents={[item]}
+        value={item.id}
+        onChange={() => {}}
+        placement={{
+          agentInstallation: (id) =>
+            id === provider ? { entry, machine: { display_name: "Hawk" } } : undefined,
+          machineName: (id) => id.toUpperCase(),
+        }}
+      />,
+    );
+    assertStringIncludes(
+      html,
+      pinned ? "Claude Code · Opus · Max · Team · OVH only" : "Gemini 4 Neon · High · Team · Hawk",
+    );
+    assertStringIncludes(html, 'aria-label="icon"');
+    assert(!html.includes("raw-model") && !html.includes("Antigravity ·"));
   }
 });

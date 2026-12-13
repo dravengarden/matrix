@@ -1,4 +1,5 @@
 import { SvgIcon, type SvgIconProps } from "@mui/material";
+import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
 import { useId } from "react";
 import {
   providerPresentationEntry,
@@ -10,14 +11,16 @@ export function ProviderIcon({
   provider,
   providerVersion,
   providerDigest,
+  installedEntry,
   ...props
 }: SvgIconProps & {
   provider: string;
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
+  installedEntry?: ProviderCatalogEntry | undefined;
 }): React.JSX.Element | null {
   const { catalog } = useProviderCatalog();
-  const entries = catalog?.providers ?? [];
+  const entries = catalog?.providers ?? (installedEntry ? [installedEntry] : []);
   const presentationEntry = providerPresentationEntry(
     entries,
     provider,

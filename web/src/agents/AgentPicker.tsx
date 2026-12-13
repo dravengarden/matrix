@@ -1,13 +1,91 @@
-import { Alert, Button, MenuItem, Stack, TextField } from "@mui/material";
+import { Alert, Box, Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import type { Agent } from "../api/agents";
-import { refreshAgents, type useAgentChoice } from "./useAgents";
+import { agentProvider, refreshAgents, type useAgentChoice } from "./useAgents";
+
+import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
+import { ProviderIcon } from "../ProviderIcon";
+import { providerPresentationEntry, useProviderCatalog } from "../providerCatalog";
+
+type Placement = {
+  agentInstallation(
+    provider: string,
+  ): { machine: { display_name: string }; entry: ProviderCatalogEntry } | undefined;
+  machineName(id: string): string;
+};
+
+function presetLabel(agent: Agent, entry?: ProviderCatalogEntry) {
+  const presets = entry?.manifest.configuration.presets ?? [];
+  const preset = presets.find((p) => {
+    if (agent.preset) return agent.preset === agentProvider(agent) + "/" + p.id;
+    if (!agent.model && !agent.effort) return p.is_default;
+    const v = p.values;
+    return (
+      (v.model ?? null) === agent.model &&
+      (v.reasoning_effort ?? v.effort ?? v.thought_level ?? null) === agent.effort
+    );
+  });
+  return preset?.name ?? (agent.model || agent.effort ? "Unknown preset" : "Runtime default");
+}
+
+function AgentRow({ agent, placement }: { agent: Agent; placement?: Placement | undefined }) {
+  const provider = agentProvider(agent);
+  const installation = placement?.agentInstallation(provider);
+  const { catalog } = useProviderCatalog(!installation);
+  const entry =
+    installation?.entry ?? providerPresentationEntry(catalog?.providers ?? [], provider);
+  const display = entry?.manifest.display.name ?? provider;
+  const pin = agent.runtime_machine_pin;
+  const machine = pin
+    ? (placement?.machineName(pin) ?? pin) + " only"
+    : installation?.machine.display_name;
+  const reason = agent.archived
+    ? "Archived"
+    : !agent.usable
+      ? agent.unusable_reason?.replaceAll("_", " ") || "Unavailable"
+      : "";
+  const detail = [
+    display.toLowerCase() === agent.name.toLowerCase() ? "" : display,
+    presetLabel(agent, entry),
+    agent.account_label || "Missing account",
+    machine,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <Stack direction="row" spacing={1.25} alignItems="center" sx={{ minWidth: 0, width: "100%" }}>
+      <ProviderIcon
+        provider={provider}
+        installedEntry={entry}
+        providerVersion={entry?.provider_version}
+        providerDigest={entry?.artifact_digest ?? undefined}
+        fontSize="small"
+        sx={{ flexShrink: 0 }}
+      />
+      <Box sx={{ minWidth: 0, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+        <Typography component="span" display="block">
+          {agent.name}
+        </Typography>
+        <Typography component="span" display="block" variant="body2" color="text.secondary">
+          {detail}
+        </Typography>
+        {reason && (
+          <Typography component="span" display="block" variant="body2">
+            {reason}
+          </Typography>
+        )}
+      </Box>
+    </Stack>
+  );
+}
 
 export function AgentPicker({
+  placement,
   agents,
   value,
   onChange,
   disabled = false,
 }: {
+  placement?: Placement | undefined;
   agents: Agent[];
   value: string;
   onChange: (id: string) => void;
@@ -21,6 +99,11 @@ export function AgentPicker({
       size="small"
       label="Agent"
       value={selected?.id ?? ""}
+      slotProps={{
+        select: {
+          renderValue: () => selected && <AgentRow agent={selected} placement={placement} />,
+        },
+      }}
       disabled={disabled}
       error={Boolean(value && (!selected?.usable || selected.archived))}
       helperText={
@@ -34,24 +117,22 @@ export function AgentPicker({
       }
       onChange={(e) => onChange(e.target.value)}
     >
-      {agents
-        .filter((a) => !a.archived || a.id === value)
-        .map((a) => (
-          <MenuItem key={a.id} value={a.id} disabled={!a.usable || a.archived}>
-            {a.name} · {a.runtime} · {a.model || "Default model"} ·{" "}
-            {a.account_label || "Missing account"}
-            {!a.usable ? " · Unavailable" : ""}
-          </MenuItem>
-        ))}
+      {agents.map((a) => (
+        <MenuItem key={a.id} value={a.id} disabled={!a.usable || a.archived}>
+          <AgentRow agent={a} placement={placement} />
+        </MenuItem>
+      ))}
     </TextField>
   );
 }
 export function AgentFields({
+  placement,
   choice,
   disabled = false,
   unavailable = false,
   children,
 }: {
+  placement?: Placement;
   choice: ReturnType<typeof useAgentChoice>;
   disabled?: boolean;
   unavailable?: boolean;
@@ -68,7 +149,13 @@ export function AgentFields({
   const { agents, id, select, models, model, effort, agent } = choice;
   return (
     <Stack spacing={1}>
-      <AgentPicker agents={agents} value={id} onChange={select} disabled={disabled} />
+      <AgentPicker
+        placement={placement}
+        agents={agents}
+        value={id}
+        onChange={select}
+        disabled={disabled}
+      />
       {unavailable && choice.selection && (
         <Alert severity="warning">
           This Agent cannot run on the selected project. Choose another Agent or project.

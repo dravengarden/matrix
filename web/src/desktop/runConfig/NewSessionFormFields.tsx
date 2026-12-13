@@ -263,7 +263,7 @@ function TargetFields({
   );
   return (
     <>
-      <AgentFields choice={choice} disabled={locked} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
+      <AgentFields choice={choice} placement={placement} disabled={locked} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
       <Box
         data-new-session-target
         sx={desktop && !compact ? targetGridSx : { display: "contents" }}

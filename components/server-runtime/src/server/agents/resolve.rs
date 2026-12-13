@@ -83,7 +83,7 @@ pub async fn resolve(
         .filter(|a| !a.archived)
         .ok_or("agent_not_found")?;
     let d = &a.definition;
-    let provider = catalog::admit(state, owner, d).await?;
+    let provider = catalog::admit(&state.accounts, owner, d).await?;
     let pin = state
         .supervisor
         .single_allowed_runtime_machine(&provider)

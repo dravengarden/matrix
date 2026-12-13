@@ -1243,6 +1243,8 @@ export async function runSessionContextBrowserConformance(
     };
     // Direct turn entry arrives before Settings mounts. The closed picker
     // must retain the selection, then expose Latest when its menu opens.
+    // Start this cold-open request count without the preceding fixture’s cached context.
+    announceContext(sessions[0]!.id);
     const beforeOpen = contextRequests();
     requestNewFrom(sessions[0]!.id, { itemKey: "turn", beforeSeq: 100, turnNumber: 7 });
     // Isolate the settings reader from the Composer and provenance readers.

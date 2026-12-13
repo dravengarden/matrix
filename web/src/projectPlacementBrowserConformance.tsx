@@ -208,7 +208,10 @@ export async function runProjectPlacementBrowserConformance(): Promise<
     await wait(() => current?.ready, "initial readiness");
     check(
       current?.machineId === "hawk" && current.runtimeMachineId === "ovh" &&
-        current.separate,
+        current.separate &&
+        current.agentInstallation("claude-code")?.machine.id === current.runtimeMachineId &&
+        current.agentInstallation("codex")?.machine.id === "ovh" &&
+        current.agentInstallation("absent") === undefined,
       "AI and project Machines must be independent",
     );
     check(

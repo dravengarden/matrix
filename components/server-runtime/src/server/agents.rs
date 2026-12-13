@@ -14,6 +14,7 @@ mod catalog;
 mod resolve;
 pub use resolve::{Binding, legacy, resolve};
 pub(super) use resolve::{persist, prepare_session, stage_target};
+mod defaults;
 mod migration;
 pub use migration::startup;
 
@@ -78,9 +79,12 @@ async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &
     let reason = if a.archived {
         Some("archived")
     } else {
-        catalog::admit(state, owner, d).await.err()
+        catalog::admit(&state.accounts, owner, d).await.err()
     };
-    let mut v = json!({"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
+    let pin = catalog::provider(&state.accounts, &d.backend_id)
+        .ok()
+        .and_then(|provider| state.supervisor.single_allowed_runtime_machine(&provider));
+    let mut v = json!({"runtime_machine_pin":pin,"preset":catalog::preset(d),"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
         "account_id":d.account_id,"account_label":label,"model":d.model,"effort":d.effort,
         "allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true)),
         "archived":a.archived,"usable":reason.is_none(),"automation_model_note":AUTOMATION_MODEL_NOTE});
@@ -139,14 +143,14 @@ async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> 
     let id = match change {
         Change::Create(f) => {
             let d = catalog::definition(state, &f, None)?;
-            catalog::admit(state, owner, &d)
+            catalog::admit(&state.accounts, owner, &d)
                 .await
                 .map_err(anyhow::Error::msg)?;
             db.create_agent(owner, &f.name, &d, None).await?
         }
         Change::Duplicate(id, name) => {
             let a = db.agent(owner, &id).await?.context("agent_not_found")?;
-            catalog::admit(state, owner, &a.definition)
+            catalog::admit(&state.accounts, owner, &a.definition)
                 .await
                 .map_err(anyhow::Error::msg)?;
             db.create_agent(owner, &name, &a.definition, None).await?
@@ -183,7 +187,7 @@ async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> 
             next.budgets.clone_from(&d.budgets);
             next.concurrency = d.concurrency;
             next.unattended_eligible = d.unattended_eligible;
-            let provider = catalog::admit(state, owner, &next)
+            let provider = catalog::admit(&state.accounts, owner, &next)
                 .await
                 .map_err(anyhow::Error::msg)?;
             if automation_changed(d, &next) {

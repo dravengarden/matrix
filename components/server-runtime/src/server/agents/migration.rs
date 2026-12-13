@@ -251,14 +251,26 @@ pub(crate) async fn references(
     Ok(refs)
 }
 
-fn available_name(names: &BTreeSet<String>, source: &Reference) -> String {
-    if !names.contains(&source.provider) {
-        return source.provider.clone();
+pub(super) async fn insert_generated(
+    db: &Store,
+    owner: &str,
+    key: &str,
+    d: &AgentRevision,
+    names: &mut BTreeSet<String>,
+    preferred: &str,
+    alternate: Option<&str>,
+) -> Result<String> {
+    let name = available_name(names, preferred, alternate);
+    let id = db.create_agent(owner, &name, d, Some(key)).await?;
+    names.insert(name);
+    Ok(id)
+}
+
+fn available_name(names: &BTreeSet<String>, preferred: &str, alternate: Option<&str>) -> String {
+    if !names.contains(preferred) {
+        return preferred.into();
     }
-    let base = source
-        .preset
-        .as_deref()
-        .map_or_else(|| source.provider.clone(), |p| p.replace('/', "-"));
+    let base = alternate.map_or_else(|| preferred.to_owned(), |p| p.replace('/', "-"));
     if !names.contains(&base) {
         return base;
     }
@@ -301,9 +313,18 @@ impl Translation {
                 write && db.generated_agent_id(owner, &key).await?.is_none(),
                 "agent_not_found"
             );
-            let name = available_name(&self.names, r);
-            targets.push(db.create_agent(owner, &name, &d, Some(&key)).await?);
-            self.names.insert(name);
+            targets.push(
+                insert_generated(
+                    db,
+                    owner,
+                    &key,
+                    &d,
+                    &mut self.names,
+                    &r.provider,
+                    r.preset.as_deref(),
+                )
+                .await?,
+            );
         }
         let [id] = targets.as_slice() else {
             anyhow::bail!("ambiguous_legacy_target")
@@ -367,6 +388,9 @@ async fn migrate(state: &AppState, owner: &str, write: bool) -> Result<Vec<Value
             issues.push(json!({"kind":r.kind,"id":r.id,"provider":r.provider,"preset":r.preset,"reason":"unresolved_target"}));
         }
     }
+    if write {
+        defaults::generate(&state.accounts, owner).await?;
+    }
     Ok(issues)
 }
 
@@ -374,6 +398,7 @@ pub async fn startup(state: &AppState) {
     let Some(db) = state.store.as_ref() else {
         return;
     };
+    defaults::observe(&state.accounts);
     match db.agent_owners().await {
         Err(error) => tracing::warn!(%error,"Agent owner scan failed"),
         Ok(owners) => {

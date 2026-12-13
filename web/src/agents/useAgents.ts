@@ -1,5 +1,5 @@
 import type { AgentBinding } from "../api/agents";
-import type { SessionMeta } from "../protocol";
+import type { ConfigOption, SessionMeta } from "../protocol";
 import { useEffect, useState } from "react";
 import { agentsApi, type Agent, type AgentOptions, type AgentSelection } from "../api/agents";
 
@@ -95,12 +95,64 @@ export function useSessionAgent(
 export function selectable(a: Agent) {
   return !a.archived && a.usable;
 }
+export function initialAgentId(
+  agents: readonly Agent[],
+  preferred?: string | null,
+  binding?: string | null,
+  session?: Pick<SessionMeta, "provider" | "provider_account_id">,
+  options?: readonly ConfigOption[],
+  preset?: string | null,
+) {
+  const usable = agents.filter(selectable);
+  const explicit = usable.find((a) => a.id === preferred);
+  if (explicit) return explicit.id;
+  const bound = usable.find((a) => a.id === binding);
+  if (session) {
+    const same = usable.filter(
+      (a) =>
+        agentProvider(a) === session.provider &&
+        (!session.provider_account_id || a.account_id === session.provider_account_id),
+    );
+    const value = (...keys: string[]) => options?.find((o) => keys.includes(o.id))?.currentValue;
+    const model = value("model");
+    const effort = value("reasoning_effort", "effort", "thought_level");
+    const exact = same.filter(
+      (a) => (!model || a.model === model) && (!effort || a.effort === effort),
+    );
+    return (
+      (
+        exact.find((a) => a === bound) ??
+        exact[0] ??
+        same.find((a) => a === bound) ??
+        same[0] ??
+        bound ??
+        usable[0]
+      )?.id ??
+      preferred ??
+      binding ??
+      ""
+    );
+  }
+  return (
+    (bound ?? ((preset && usable.find((a) => a.preset === preset)) || usable[0]))?.id ??
+    preferred ??
+    ""
+  );
+}
 export function useAgentChoice(
   enabled: boolean,
   preferred: string | null | undefined,
   scope: string,
   overrides = false,
-  session?: SessionMeta,
+  {
+    session,
+    liveOptions,
+    preset,
+  }: {
+    session?: SessionMeta;
+    liveOptions?: readonly ConfigOption[] | undefined;
+    preset?: string | null | undefined;
+  } = {},
 ) {
   const { agents, error } = useAgents(enabled);
   const [choice, setChoice] = useState<{
@@ -117,11 +169,8 @@ export function useAgentChoice(
   const current = choice?.scope === scope ? choice : undefined;
   const source = useSessionAgent(session, agents);
   const id =
-    current?.id ||
-    preferred ||
-    source?.agent_id ||
-    (session ? "" : agents?.find(selectable)?.id) ||
-    "";
+    current?.id ??
+    initialAgentId(agents ?? [], preferred, source?.agent_id, session, liveOptions, preset);
   const agent = agents?.find((a) => a.id === id);
   const allow = Boolean(enabled && overrides && agent?.allow_session_override);
   useEffect(() => {

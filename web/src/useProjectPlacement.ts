@@ -174,36 +174,40 @@ export function useProjectPlacement(
       }];
     });
   }, [availability, machineId, machines, catalog]);
-  const eligibleInstallations = installations.filter((i) =>
-    !defaults.provider || i.provider === defaults.provider
-  );
-  const preferredRuntime = defaults.runtime_machine ??
-    availability?.default_runtime_machine_id;
-  const preferredInstallations = eligibleInstallations.filter((i) =>
-    i.runtime_machine_id === preferredRuntime &&
-    !i.full
-  );
-  const defaultCandidates = preferredRuntime && (!agentSelected || preferredInstallations.length)
-    ? preferredInstallations
-    : eligibleInstallations.filter((i) => !i.full);
-  const defaultProvider = defaultNewSessionProvider(
-    defaultCandidates.map((i) => i.provider),
-  );
-  const explicitProvider = Object.hasOwn(defaults, "provider");
-  const explicitRuntime = Object.hasOwn(defaults, "runtime_machine");
-  const hintedInstallation = hints && !(explicitProvider && explicitRuntime)
-    ? eligibleInstallations.find((i) =>
-      !i.full &&
-      i.runtime_machine_id ===
-        (explicitRuntime ? preferredRuntime : hints.runtime_machine) &&
-      i.provider ===
-        (explicitProvider ? defaults.provider ?? defaultProvider : hints.provider)
-    )
-    : undefined;
-  const installation = installationKey && !agentSelected
-    ? installations.find((i) => i.value === installationKey)
-    : hintedInstallation ??
-      defaultCandidates.find((i) => i.provider === defaultProvider);
+  function resolveInstallation(provider: string | null | undefined, agentSelected: boolean) {
+    const eligibleInstallations = installations.filter((i) =>
+      !provider || i.provider === provider
+    );
+    const preferredRuntime = defaults.runtime_machine ??
+      availability?.default_runtime_machine_id;
+    const preferredInstallations = eligibleInstallations.filter((i) =>
+      i.runtime_machine_id === preferredRuntime &&
+      !i.full
+    );
+    const defaultCandidates = preferredRuntime && (!agentSelected || preferredInstallations.length)
+      ? preferredInstallations
+      : eligibleInstallations.filter((i) => !i.full);
+    const defaultProvider = defaultNewSessionProvider(
+      defaultCandidates.map((i) => i.provider),
+    );
+    const explicitProvider = agentSelected || Object.hasOwn(defaults, "provider");
+    const explicitRuntime = Object.hasOwn(defaults, "runtime_machine");
+    const hintedInstallation = hints && !(explicitProvider && explicitRuntime)
+      ? eligibleInstallations.find((i) =>
+        !i.full &&
+        i.runtime_machine_id ===
+          (explicitRuntime ? preferredRuntime : hints.runtime_machine) &&
+        i.provider ===
+          (explicitProvider ? provider ?? defaultProvider : hints.provider)
+      )
+      : undefined;
+    const installation = installationKey && !agentSelected
+      ? installations.find((i) => i.value === installationKey)
+      : hintedInstallation ??
+        defaultCandidates.find((i) => i.provider === defaultProvider);
+    return { installation, hintedInstallation };
+  }
+  const { installation, hintedInstallation } = resolveInstallation(defaults.provider, agentSelected);
   return {
     projects,
     project,
@@ -220,6 +224,8 @@ export function useProjectPlacement(
     setDefaultProject: (value: string): void =>
       newSessionProjectPreference.set(value),
     installations,
+    agentInstallation: (provider: string) => resolveInstallation(provider, true).installation,
+    machineName: (id: string) => machines.find((m) => m.id === id)?.display_name ?? id,
     installation,
     selectProject: (value: string): void => {
       setProjectKey(value);

@@ -35,7 +35,7 @@ pub async fn restore(state: &AppState, record: &Record) -> Result<Option<Binding
         .agent_revision(&owner, id, revision)
         .await?
         .context("agent_not_found")?;
-    let provider = catalog::admit(state, &owner, &d)
+    let provider = catalog::admit(&state.accounts, &owner, &d)
         .await
         .map_err(anyhow::Error::msg)?;
     ensure!(provider == record.provider, "agent_conflict");

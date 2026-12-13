@@ -103,7 +103,7 @@ export function CreateDialog({
         () => folderSessionHints(allSessions, sessionDirectories, directory || null),
         [allSessions, sessionDirectories, directory],
     );
-    const choice = useAgentChoice(open, directoryDefaults.values.default_agent_id, directory, true);
+    const choice = useAgentChoice(open, directoryDefaults.values.default_agent_id, directory, true, { preset: directoryDefaults.values.preset });
     const placement = useProjectPlacement(open && !folderOnly, machines, choice.agent ? { ...directoryDefaults.values, provider: agentProvider(choice.agent) } : directoryDefaults.values, sessionHints, Boolean(choice.agent));
     const [presetOverride, setPresetOverride] = useState<string | undefined>();
     const fullInstallation = placement.installations.find((installation) => installation.full);
@@ -585,7 +585,7 @@ export function CreateDialog({
                             </CreateFormPane>
                             <CreateFormPane desktop={desktop} pane="provider" label={choice.legacy ? "Provider & Preset" : "Agent"} section={choice.legacy ? "Runtime / Provider & Preset" : "Agent"}>
                             <Stack spacing={desktop ? uiSize(12) : 1.5} sx={{ minWidth: 0 }}>
-                                <AgentFields choice={choice} disabled={creating} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
+                                <AgentFields choice={choice} placement={placement} disabled={creating} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
                                 <AiInstallationPicker
                                     cockpit={desktop}
                                     installations={placement.installations}

@@ -354,7 +354,7 @@ function NewSessionForm({
   const [error, setError] = useState("");
   const { liveOptions, machines, queued } = useSessionContextSettingsStore(session.id);
   const execution = sessionExecution(session);
-  const choice = useAgentChoice(true, snapshot.staged_agent?.id ?? snapshot.next_agent?.agent_id, session.id, false, session);
+  const choice = useAgentChoice(true, snapshot.staged_agent?.id ?? snapshot.next_agent?.agent_id, session.id, false, { session, liveOptions });
   const defaults = {
     project: snapshot.next_agent?.cwd || session.workspace_id || null,
     machine: snapshot.next_agent?.machine_id || execution.machineId || null,

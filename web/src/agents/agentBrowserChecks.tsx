@@ -1,3 +1,5 @@
+import { managementEntryFixture } from "../providerManagement.fixture";
+import { resetProviderCatalog } from "../providerCatalogRegistry";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { BrowserProductTheme } from "../browserProductTheme";
@@ -46,12 +48,29 @@ function Form({ admit }: { admit: boolean }) {
   );
 }
 export async function runAgentBrowserChecks() {
+  resetProviderCatalog();
+  const entry = managementEntryFixture("codex");
+  entry.publisher = entry.manifest.publisher;
+  entry.manifest.display.name = "Codex";
+  entry.manifest.configuration.presets = [
+    {
+      id: "alpha",
+      name: "Alpha · Medium",
+      detail: "Fixture",
+      is_default: true,
+      values: { model: "alpha", reasoning_effort: "medium" },
+    },
+  ];
   const original = globalThis.fetch;
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   let legacy = false;
   globalThis.fetch = ((input: RequestInfo | URL) => {
+    if (String(input) === "/api/plugins")
+      return Promise.resolve(
+        Response.json({ providers: [entry], authentications: [], authentication_executors: [] }),
+      );
     if (legacy) return Promise.resolve(new Response(null, { status: 404 }));
     if (String(input) === "/api/agents/options")
       return Promise.resolve(
@@ -75,7 +94,21 @@ export async function runAgentBrowserChecks() {
       );
     if (String(input) === "/api/agents/migration-report")
       return Promise.resolve(Response.json({ unresolved: [{}] }));
-    return Promise.resolve(Response.json({ agents: [base, preferred] }));
+    return Promise.resolve(
+      Response.json({
+        agents: [
+          base,
+          preferred,
+          {
+            ...base,
+            id: "disabled",
+            name: "Offline",
+            usable: false,
+            unusable_reason: "account_unavailable",
+          },
+        ],
+      }),
+    );
   }) as typeof fetch;
   async function until(check: () => boolean, message: string) {
     for (let i = 0; i < 100; i++) {
@@ -93,6 +126,23 @@ export async function runAgentBrowserChecks() {
         el.textContent?.includes(label),
       );
     await until(() => Boolean(find()), "Missing choice " + label);
+    if (index === 0) {
+      const items = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+      if (
+        items.length !== 3 ||
+        !items.every(
+          (item) =>
+            item.querySelector('svg[role="img"]') &&
+            item.textContent?.includes("Codex · Alpha · Medium · Work"),
+        )
+      )
+        throw new Error("Agent option logo or label missing");
+      if (
+        !items[2]?.matches('[aria-disabled="true"]') ||
+        !items[2].textContent?.includes("account unavailable")
+      )
+        throw new Error("Missing disabled Agent or reason");
+    }
     flushSync(() => find()!.click());
     await until(() => !find(), "Menu did not close");
   }
@@ -104,6 +154,12 @@ export async function runAgentBrowserChecks() {
     );
     if (has("Switch at next turn") || has("Legacy subscription"))
       throw new Error("Unexpected Agent action");
+    await until(
+      () =>
+        Boolean(container.querySelector('[role="combobox"] svg[role="img"]')) &&
+        has("Codex · Alpha · Medium · Work"),
+      "Selected Agent logo and preset",
+    );
     await pick(2, "low");
     await until(() => has('"effort":"low"'), "Effort override");
     await pick(0, "General");
@@ -129,6 +185,7 @@ export async function runAgentBrowserChecks() {
   } finally {
     flushSync(() => root.unmount());
     container.remove();
+    resetProviderCatalog();
     globalThis.fetch = original;
   }
 }
