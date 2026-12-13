@@ -17,6 +17,8 @@ mod antigravity_refresh;
 mod artifact_cache;
 mod auth_export;
 mod auth_refresh;
+mod bundle;
+use bundle::{validate_portable_bundle, verify_replica};
 pub mod auth_watch;
 #[cfg(all(test, target_os = "linux"))]
 mod code_agent_conformance;
@@ -2189,7 +2191,7 @@ impl MachinePluginStore {
         let plaintext = self.encryption.open(envelope)?;
         let bundle: PortableCredentialBundle =
             serde_json::from_slice(&plaintext).context("decoding portable credential bundle")?;
-        validate_portable_bundle(&portable_contract::contract(package), &bundle)?;
+        verify_replica(package, envelope, &bundle)?;
         Ok(PreparedProviderAuth::Apply(bundle))
     }
 
@@ -2820,7 +2822,7 @@ impl MachinePluginStore {
         }
         let plaintext = self.encryption.open(envelope)?;
         let bundle: PortableCredentialBundle = serde_json::from_slice(&plaintext)?;
-        validate_portable_bundle(&portable_contract::contract(package), &bundle)?;
+        verify_replica(package, envelope, &bundle)?;
         Ok(materialization_contains_bundle(
             &package.manifest.authentication,
             &generation,
@@ -3381,7 +3383,7 @@ impl MachinePluginStore {
         let baseline: PortableCredentialBundle =
             serde_json::from_slice(&self.encryption.open(&envelope)?)
                 .context("decoding signed Provider credential replica")?;
-        validate_portable_bundle(&portable_contract::contract(&package), &baseline)?;
+        verify_replica(&package, &envelope, &baseline)?;
         let (bundles, incomplete) = self.projected_refresh_bundles(&package, &baseline)?;
         if incomplete {
             failed.insert(provider_id.to_owned());
@@ -4065,42 +4067,6 @@ fn prune_auth_replicas(root: &Path, current_generation: u64) -> Result<()> {
         fs::remove_file(&path)
             .with_context(|| format!("removing retired auth replica {}", path.display()))?;
     }
-    Ok(())
-}
-
-fn validate_portable_bundle(
-    auth: &cowboy_provider_sdk::AuthenticationContract,
-    bundle: &PortableCredentialBundle,
-) -> Result<()> {
-    ensure!(
-        bundle.portable_schema == auth.portable_schema,
-        "portable credential schema mismatch"
-    );
-    let method = auth
-        .methods
-        .iter()
-        .find(|method| method.id == bundle.method_id)
-        .context("portable credential bundle references an unknown authentication method")?;
-    let allowed: BTreeSet<_> = auth
-        .credential_files
-        .iter()
-        .map(|file| file.bundle_key.as_str())
-        .chain(auth.environment_projection.values().map(String::as_str))
-        .collect();
-    ensure!(
-        bundle
-            .values
-            .keys()
-            .all(|key| allowed.contains(key.as_str())),
-        "portable credential bundle contains undeclared values"
-    );
-    ensure!(
-        method
-            .required_bundle_keys
-            .iter()
-            .all(|key| bundle.values.contains_key(key)),
-        "portable credential bundle is missing a method-required value"
-    );
     Ok(())
 }
 
@@ -6466,6 +6432,43 @@ mod tests {
         fs::remove_file(home.join(".local/state")).unwrap();
         scoped.prepare_pi_state(&home).unwrap();
         assert!(home.join(".local/state/matrix-pi").is_dir());
+    }
+
+    #[test]
+    fn portable_source_tuple_matrix() {
+        let package = anthropic_package();
+        let bundle = anthropic_test_credential(&package, 3);
+        let fingerprint = portable_contract::fingerprint(&package).unwrap();
+        let projection = &package.manifest.authentication.projection_schema;
+        let source =
+            portable_contract::verified_source(&package, &bundle, &fingerprint, projection, 3)
+                .unwrap();
+        assert_eq!((source.method, source.generation), ("api-key", 3));
+        for (proof, layout, generation) in [
+            ("bad", projection.as_str(), 3),
+            (fingerprint.as_str(), "wrong", 3),
+            (&fingerprint, projection, 0),
+        ] {
+            assert!(
+                portable_contract::verified_source(&package, &bundle, proof, layout, generation)
+                    .is_err()
+            );
+        }
+        for invalid in [
+            PortableCredentialBundle {
+                method_id: "other".into(),
+                ..bundle.clone()
+            },
+            PortableCredentialBundle {
+                portable_schema: "other".into(),
+                ..bundle.clone()
+            },
+        ] {
+            assert!(
+                portable_contract::verified_source(&package, &invalid, &fingerprint, projection, 3)
+                    .is_err()
+            );
+        }
     }
 
     fn anthropic_package() -> ProviderPackage {

@@ -320,21 +320,22 @@ impl MachinePluginStore {
             .context("Provider is not installed")?;
         ensure!(
             digest == request.generation_digest
-                && package.manifest.version == request.provider_version
-                && package.manifest.compatibility.auth_contract_fingerprint
-                    == profile.auth_contract_fingerprint,
+                && package.manifest.version == request.provider_version,
             "native_promotion_release_changed"
         );
         let (original, _) = self.package_for_generation(provider, &profile.generation_digest)?;
         ensure!(
-            original.manifest.version == profile.provider_version
-                && crate::provider_account::native_release_compatible(
-                    &original.manifest,
-                    &package.manifest
-                ),
+            original.manifest.version == profile.provider_version,
             "native_promotion_release_changed"
         );
-        let (method, twin) = sign_in_method(&self.account_id, &package, &profile.method)?;
+        let mapped = crate::provider_account::lineage::native_method(
+            &original.manifest,
+            &package.manifest,
+            &profile.auth_contract_fingerprint,
+            &profile.method,
+        )
+        .context("native_promotion_release_changed")?;
+        let (method, twin) = sign_in_method(&self.account_id, &package, &mapped.id)?;
         ensure!(twin == "google-account", "native_promotion_method_changed");
         // Exact persistent home for the non-sandboxed Antigravity profile.
         // native_profile_receipt above checks its existence and receipt.

@@ -598,24 +598,25 @@ impl MachinePluginStore {
     ) -> Result<(PathBuf, Profile)> {
         let (directory, profile) =
             self.read_native_profile_metadata(&package.manifest.id, generation)?;
-        ensure!(
-            profile.contract == package.manifest.compatibility.auth_contract_fingerprint,
-            "native profile scope or contract mismatch"
-        );
-        // A later release may use this login's home in place only when its
-        // signed authentication is identical to the retained signed-in release.
-        if profile.version != package.manifest.version {
-            let signed_in = retained(&package.manifest.id, &profile.digest)
+        let original;
+        let source = if profile.version == package.manifest.version {
+            &package.manifest
+        } else {
+            original = retained(&profile.provider, &profile.digest)
                 .context("native profile release is not retained")?;
             ensure!(
-                signed_in.manifest.version == profile.version
-                    && crate::provider_account::native_release_compatible(
-                        &signed_in.manifest,
-                        &package.manifest
-                    ),
+                original.manifest.version == profile.version,
                 "native profile scope or contract mismatch"
             );
-        }
+            &original.manifest
+        };
+        crate::provider_account::lineage::native_method(
+            source,
+            &package.manifest,
+            &profile.contract,
+            &profile.method,
+        )
+        .context("native profile scope or contract mismatch")?;
         Ok((directory, profile))
     }
 
@@ -1314,7 +1315,7 @@ pub(in crate::machine_plugins) mod tests {
                 .compatibility
                 .auth_contract_fingerprint
                 .clone(),
-            method: "fixture".into(),
+            method: "claude-subscription".into(),
             version: package.manifest.version.clone(),
             digest: "fixture".into(),
             identity: Some(identity),

@@ -804,14 +804,7 @@ impl ProviderAuthService {
         let current_bundle: PortableCredentialBundle =
             serde_json::from_slice(&self.open_vault(&current)?)
                 .context("decoding current Provider credential bundle")?;
-        validate_bundle(
-            &portable_contract::contract(requested_package),
-            &current_bundle,
-        )?;
-        ensure!(
-            current_bundle.method_id == bundle.method_id,
-            "credential refresh cannot change authentication method"
-        );
+        check_refresh_lineage(requested_package, &current, &current_bundle, bundle)?;
         if antigravity_refresh::refresh_is_unchanged(
             current.authentication_state,
             &current_bundle,
@@ -1359,6 +1352,30 @@ fn validate_vault_plaintext(stored: &StoredProviderAuthentication, plaintext: &[
     Ok(())
 }
 
+fn check_refresh_lineage(
+    requested_package: &ProviderPackage,
+    current: &StoredProviderAuthentication,
+    current_bundle: &PortableCredentialBundle,
+    bundle: &PortableCredentialBundle,
+) -> Result<()> {
+    portable_contract::verified_source(
+        requested_package,
+        current_bundle,
+        &current.auth_contract_fingerprint,
+        &current.projection_schema,
+        current.auth_generation,
+    )?;
+    validate_bundle(
+        &portable_contract::contract(requested_package),
+        current_bundle,
+    )?;
+    ensure!(
+        current_bundle.method_id == bundle.method_id,
+        "credential refresh cannot change authentication method"
+    );
+    Ok(())
+}
+
 fn validate_refresh_request<'a>(
     packages: &'a [ProviderPackage],
     bundle: &PortableCredentialBundle,
@@ -1567,11 +1584,10 @@ mod tests {
                 .seal_vault("claude-deepseek", 1, "contract", b"synthetic-api-key", None)
                 .is_ok()
         );
-        assert!(
-            service
-                .seal_vault("claude-code", 1, "contract", b"synthetic-legacy", None)
-                .is_ok()
-        );
+        let error = service
+            .seal_vault("claude-code", 1, "contract", b"synthetic-legacy", None)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "native_owned_credentials_required");
         let package = package("claude-deepseek");
         account
             .commit(&package, &bundle(&package), None, None)
@@ -2287,8 +2303,7 @@ mod tests {
     fn native_login_addition_preserves_the_legacy_refresh_contract() {
         let (root, service) = service();
         let source: cowboy_provider_sdk::StandardProviderSource =
-            serde_json::from_str(include_str!("../../../plugins/claude-code/provider.json"))
-                .unwrap();
+            serde_json::from_str(include_str!("../../../plugins/grok/provider.json")).unwrap();
         let next = cowboy_provider_sdk::build_package(source.clone().compile().unwrap()).unwrap();
         let mut previous = source;
         previous
@@ -2298,9 +2313,9 @@ mod tests {
         let previous = cowboy_provider_sdk::build_package(previous.compile().unwrap()).unwrap();
         let original = PortableCredentialBundle {
             portable_schema: previous.manifest.authentication.portable_schema.clone(),
-            method_id: "claude-account".into(),
+            method_id: "xai-account".into(),
             values: BTreeMap::from([(
-                "credentials_json".into(),
+                "auth_json".into(),
                 base64::engine::general_purpose::STANDARD.encode(b"synthetic-original"),
             )]),
         };
@@ -2312,11 +2327,11 @@ mod tests {
         );
         let mut rotated = original;
         rotated.values.insert(
-            "credentials_json".into(),
+            "auth_json".into(),
             base64::engine::general_purpose::STANDARD.encode(b"synthetic-rotated"),
         );
         let ProviderAuthRefreshResult::Updated(statuses) = service
-            .compare_and_swap_refresh(std::slice::from_ref(&next), &rotated, "claude-code", 1)
+            .compare_and_swap_refresh(std::slice::from_ref(&next), &rotated, "grok", 1)
             .unwrap()
         else {
             panic!("refresh was not committed");
@@ -2330,10 +2345,7 @@ mod tests {
         drop(service);
         let reopened = ProviderAuthService::open(&root).unwrap();
         assert_eq!(
-            reopened
-                .status("claude-code")
-                .unwrap()
-                .auth_contract_fingerprint,
+            reopened.status("grok").unwrap().auth_contract_fingerprint,
             expected
         );
         drop(reopened);

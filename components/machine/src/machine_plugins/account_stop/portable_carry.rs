@@ -359,7 +359,7 @@ impl MachinePluginStore {
         let plaintext = self.encryption.open(&envelope)?;
         let bundle: PortableCredentialBundle = serde_json::from_slice(&plaintext)
             .context("decoding Provider runtime credential bundle")?;
-        super::super::validate_portable_bundle(&portable_contract::contract(package), &bundle)?;
+        super::super::verify_replica(package, &envelope, &bundle)?;
         if envelope.auth_generation > generation {
             let materialized = self
                 .auth_provider_root(provider_id)
@@ -369,6 +369,7 @@ impl MachinePluginStore {
                 .context("validating historical Provider auth materialization")?;
         }
         if let Ok(prev_pkg) = retained(&previous.provider, &previous.digest) {
+            super::super::verify_replica(&prev_pkg, &envelope, &bundle)?;
             ensure!(
                 prev_pkg.manifest.id == previous.provider
                     && prev_pkg.manifest.version == previous.version
@@ -550,7 +551,7 @@ impl MachinePluginStore {
         let plaintext = self.encryption.open(&envelope)?;
         let bundle: PortableCredentialBundle = serde_json::from_slice(&plaintext)
             .context("decoding Provider runtime credential bundle")?;
-        super::super::validate_portable_bundle(&portable_contract::contract(package), &bundle)?;
+        super::super::verify_replica(package, &envelope, &bundle)?;
         if let Some(admission) = admission {
             admission.remaining()?;
         }
