@@ -74,6 +74,7 @@ test("VALIDATION_REQUIRED is attributed from the process's structured error", ()
   assert.deepEqual(prior, [
     {
       kind: "request_failure",
+      goroutine: 220,
       status: "PERMISSION_DENIED",
       code: 403,
       reasons: ["VALIDATION_REQUIRED"],
@@ -248,6 +249,7 @@ test("suspension classifier matches explicit ErrorInfo reasons and structured 40
   assert.deepEqual(parsedSuspended, [
     {
       kind: "request_failure",
+      goroutine: 9001,
       status: "PERMISSION_DENIED",
       code: 403,
       reasons: [],
@@ -548,6 +550,81 @@ test("agy 1.5.20 ccpahttp transport errors classify 429/403 refusals and expose 
   const rProse = classify(parseRecords(prose));
   assert.equal(rProse.class, "ok");
   assert.equal(terminalStepFailureFor(rProse), undefined);
+});
+
+test("agy 1.5.29 paired INVALID_ARGUMENT reports consume only their own open SSE stream", () => {
+  const url = "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+  const request = `I1213 09:45:32.000000 33988 http_helpers.go:824] URL: ${url} Trace: 0x123`;
+  const success = `${request} ResponseID: R480`;
+  const first =
+    "E1213 09:46:00.425228 33988 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const second =
+    "E1213 09:46:00.425804 33988 errorreport.go:282] generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+  const observe = (...lines) => classify(parseRecords(lines.join("\n")));
+  const result = observe(success, first, second);
+  const failure = { status: "INVALID_ARGUMENT", code: 400, recoverable: true, midStream: true };
+  assert.equal(result.successes, 1);
+  assert.deepEqual(observedStepFailuresFor(result), [failure, failure]);
+  assert.equal(isAutoContinuableStepFailure(terminalStepFailureFor(result)), true);
+  for (const change of [{ code: null }, { status: null }]) {
+    assert.equal(isAutoContinuableStepFailure({ ...failure, ...change }), true);
+  }
+  for (const change of [
+    { code: 404 },
+    { status: "UNKNOWN" },
+    { unrecognizedStatus: true },
+    { recoverable: false },
+    { localCatalogMiss: true },
+    { midStream: false },
+  ]) {
+    assert.equal(isAutoContinuableStepFailure({ ...failure, ...change }), false);
+  }
+  const confirmation =
+    "I1213 09:45:59.000000 806 server.go:2738] Tool confirmation for conversation abc step 480";
+  const rejected = [
+    `E1213 09:45:59.000000 33988 http_helpers.go:876] Failed to make code assist backend request (${url}): {`,
+    '  "error": {"status":"INVALID_ARGUMENT","code":400}',
+    "}",
+  ].join("\n");
+  const retry =
+    "W1213 09:45:59.000000 33988 run.go:123] Run: attempt 1 failed (INTERNAL (code 500))";
+  const boundaries = [request, confirmation, rejected, retry];
+  assert.deepEqual(
+    parseRecords(boundaries.join("\n")).map((r) => r.goroutine),
+    [33988, 806, 33988, 33988],
+  );
+  assert.equal(hasBackendActivity(observe(request, confirmation)), false);
+  assert.equal(parseStepTimings([request, confirmation].join("\n")), undefined);
+  for (const lines of [
+    [first, second],
+    [success.replace("33988", "32761"), first, second],
+    [success, first, second.replace(".425804", ".900000")],
+    [success, first, confirmation, second],
+    [success, first.replace("InvalidArgument", "OtherStatus"), second],
+    [success, first.replace("InvalidArgument", "Unavailable"), second],
+    [
+      success,
+      rejected.replace(
+        '"code":400',
+        '"code":400,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCOUNT_SUSPENDED"}]',
+      ),
+      first,
+    ],
+    ...boundaries.map((boundary) => [success, boundary, first, second]),
+    [success, "I1213 09:45:59.000000 1 server.go:1] ACP Request received: session/prompt", first],
+    [
+      success,
+      "I1213 09:45:59.000000 1 server.go:1] Sending user message to conversation abc (items=1, media=0)",
+      first,
+    ],
+  ]) {
+    const terminal = terminalStepFailureFor(observe(...lines));
+    assert.equal(terminal?.midStream, undefined, lines.join("\n"));
+    assert.equal(isAutoContinuableStepFailure(terminal), false);
+  }
+  const refused = observe(rejected.replace("400", "429"), success, first, second);
+  assert.equal(refused.class, "rate_limited");
+  assert.ok(observedStepFailuresFor(refused).every((entry) => !entry.midStream));
 });
 
 test("isAutoContinuableStepFailure strictly allowlists transient 404/5xx terminal failures", () => {

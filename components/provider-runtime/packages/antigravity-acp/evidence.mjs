@@ -34,6 +34,7 @@ const MAX_WINDOW = 4 * 1024 * 1024;
 const MAX_JSON_BLOCK = 64 * 1024;
 
 const PREFIX = String.raw`^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+ `;
+const GOROUTINE = /^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+(\d+) /;
 const GLOG_TIME = /^[IWEF](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{1,6})\s+\d+ /;
 
 function parseGlogDayMs(line) {
@@ -124,8 +125,12 @@ const SUCCESS = new RegExp(
 );
 // The agent loop's terminal failure of a backend step: status and code.
 const STEP_FAILURE = new RegExp(
-  `${PREFIX}errorreport\\.go:\\d+\\] (?:agent executor error: )?generating and executing: (.+)$`,
+  `${PREFIX}errorreport\\.go:\\d+\\] (agent executor error: )?generating and executing: (.+)$`,
 );
+const STREAM_REQUEST = new RegExp(
+  `${PREFIX}http_helpers\\.go:\\d+\\] URL: https://[a-z0-9.-]+\\.googleapis\\.com/v1internal:streamGenerateContent(?:[?\\s]|$)`,
+);
+const TOOL_CONFIRMATION = new RegExp(`${PREFIX}server\\.go:\\d+\\] Tool confirmation\\b`);
 // A failed attempt the agent loop retries: status and code.
 const RETRY = new RegExp(`${PREFIX}run\\.go:\\d+\\] Run: attempt \\d+ failed \\((.+)$`);
 const TRANSIENT_CODES = new Set([500, 502, 503, 504]);
@@ -140,9 +145,9 @@ const UNKNOWN_MODEL_KEY_STEP = /^unknown model key ([A-Za-z0-9_.-]{1,128}): mode
 function parseStepFailureLine(line) {
   const match = STEP_FAILURE.exec(line);
   if (!match) return undefined;
-  const backend = parseBackendErrorHead(match[1]);
-  if (backend) return backend;
-  const catalogMiss = UNKNOWN_MODEL_KEY_STEP.exec(match[1]);
+  const backend = parseBackendErrorHead(match[2]);
+  if (backend) return { ...backend, executor: Boolean(match[1]) };
+  const catalogMiss = UNKNOWN_MODEL_KEY_STEP.exec(match[2]);
   if (catalogMiss) {
     return {
       status: "MODEL_NOT_FOUND",
@@ -332,8 +337,7 @@ export function parseStepTimings(text, sessionId, nonce) {
 }
 
 /**
- * Parse log text into backend records: `success`, `step_failure`,
- * `request_failure`, `prompt`, `dispatch`, and optional `barrier`.
+ * Parse backend records and step boundaries without retaining request content.
  */
 export function parseRecords(text, sessionId, nonce) {
   const lines = text.split("\n");
@@ -346,8 +350,19 @@ export function parseRecords(text, sessionId, nonce) {
   const records = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
+    const prefix = GOROUTINE.exec(line);
+    if (!prefix) continue;
+    const goroutine = Number(prefix[1]);
     if (SUCCESS.test(line)) {
-      records.push({ kind: "success" });
+      records.push({ kind: "success", goroutine });
+      continue;
+    }
+    if (STREAM_REQUEST.test(line)) {
+      records.push({ kind: "stream_request", goroutine });
+      continue;
+    }
+    if (TOOL_CONFIRMATION.test(line)) {
+      records.push({ kind: "tool_confirmation", goroutine });
       continue;
     }
     if (barrier?.test(line)) {
@@ -364,13 +379,16 @@ export function parseRecords(text, sessionId, nonce) {
     }
     const retry = parseRetryLine(line);
     if (retry) {
-      records.push({ kind: "retry", status: retry.status, code: retry.code });
+      records.push({ kind: "retry", goroutine, status: retry.status, code: retry.code });
       continue;
     }
     const step = parseStepFailureLine(line);
     if (step) {
       records.push({
         kind: "step_failure",
+        goroutine,
+        dayMs: parseGlogDayMs(line),
+        executor: step.executor === true,
         status: step.status,
         code: step.code,
         ...(step.localCatalogMiss ? { localCatalogMiss: true, modelKey: step.modelKey } : {}),
@@ -409,6 +427,7 @@ export function parseRecords(text, sessionId, nonce) {
           : structuredError(block);
       records.push({
         kind: "request_failure",
+        goroutine,
         ...parsed,
         ...(oversized || !closed || parsed.unreadable === true ? { unreadable: true } : {}),
       });
@@ -560,6 +579,51 @@ function classifyTerminalStepFailure(record) {
   };
 }
 
+function isInvalidArgument(failure) {
+  return (
+    failure?.recoverable === true &&
+    failure.unrecognizedStatus !== true &&
+    failure.localCatalogMiss !== true &&
+    ((failure.status === "INVALID_ARGUMENT" && (failure.code === null || failure.code === 400)) ||
+      (failure.code === 400 && failure.status === null))
+  );
+}
+
+// A ResponseID proves admission only until the next request or step boundary.
+// agy reports one interruption twice, first with the executor prefix and then
+// without it. Consume that proof once, allowing only the immediate paired line.
+function streamTracker() {
+  const open = new Set();
+  let pending;
+  return (record, failure) => {
+    const { goroutine, kind } = record;
+    const previous = pending;
+    pending = undefined;
+    if (kind === "prompt" || kind === "dispatch" || kind === "tool_confirmation") {
+      open.clear();
+    } else if (Number.isSafeInteger(goroutine)) {
+      if (kind === "success") {
+        open.add(goroutine);
+        return;
+      }
+      const admitted = open.delete(goroutine);
+      if (kind !== "step_failure" || !isInvalidArgument(failure)) return;
+      if (admitted) {
+        failure.midStream = true;
+        if (record.executor) pending = record;
+      } else if (
+        previous?.goroutine === goroutine &&
+        !record.executor &&
+        previous.status === record.status &&
+        previous.code === record.code &&
+        monotonicDeltaMs(previous.dayMs, record.dayMs) <= 10
+      ) {
+        failure.midStream = true;
+      }
+    }
+  };
+}
+
 /**
  * Classify a turn from the records of its window. Only explicit proven Google
  * backend refusals (`verification_required`, `location_unsupported`,
@@ -631,7 +695,11 @@ export function classify(records, { prior = [] } = {}) {
   let sawCancellation = false;
   const observedCatalogMisses = new Map();
   const observedStepFailures = [];
+  const trackStream = streamTracker();
   for (const record of turn) {
+    const classifiedFailure =
+      record.kind === "step_failure" ? classifyTerminalStepFailure(record) : undefined;
+    if (classes.size === 0) trackStream(record, classifiedFailure);
     if (record.kind === "step_failure") {
       if (
         (record.status !== undefined && CANCELLED_STEP_STATUSES.has(record.status)) ||
@@ -639,7 +707,6 @@ export function classify(records, { prior = [] } = {}) {
       ) {
         sawCancellation = true;
       }
-      const classifiedFailure = classifyTerminalStepFailure(record);
       terminalStepFailure = classifiedFailure;
       if (classifiedFailure !== undefined) {
         observedStepFailures.push(classifiedFailure);
@@ -849,7 +916,7 @@ const AUTO_CONTINUE_5XX_STATUSES = new Set(["INTERNAL", "UNAVAILABLE", "DEADLINE
  * does not recover on its own (`NOT_FOUND` / HTTP 404 on `daily-cloudcode-pa`,
  * or terminal 5xx / `INTERNAL` / `UNAVAILABLE` / `DEADLINE_EXCEEDED`).
  *
- * Explicitly excludes client/payload errors (`INVALID_ARGUMENT` / 400),
+ * Also allows proven in-stream interruptions while excluding upfront errors (`INVALID_ARGUMENT` / 400),
  * auth/permission failures (401 / 403), quota/refusal codes (429), and
  * cancellations (499 / `CANCELLED`), and rejects mismatched status/code pairs.
  */
@@ -863,6 +930,7 @@ export function isAutoContinuableStepFailure(failure) {
   ) {
     return false;
   }
+  if (isInvalidArgument(failure)) return failure.midStream === true;
   const status = typeof failure.status === "string" ? failure.status : null;
   const code = Number.isInteger(failure.code) ? failure.code : null;
   if (status === null && code === null) return false;
