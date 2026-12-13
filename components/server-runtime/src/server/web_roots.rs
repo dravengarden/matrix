@@ -16,6 +16,8 @@ const RETAINED_ROOTS: usize = 4;
 
 pub struct WebRoots {
     link: PathBuf,
+    refresh: tokio::sync::Mutex<Option<std::time::Instant>>,
+    pub(super) assets: Mutex<super::static_web::AssetCache>,
     /// Canonical targets, newest first.
     observed: Mutex<Vec<PathBuf>>,
 }
@@ -24,6 +26,8 @@ impl WebRoots {
     pub fn new(link: PathBuf) -> Self {
         let roots = Self {
             link,
+            refresh: Default::default(),
+            assets: Default::default(),
             observed: Mutex::new(Vec::new()),
         };
         roots.observe();
@@ -35,6 +39,28 @@ impl WebRoots {
     /// shell without ever entering the fallback history.
     pub fn observe(&self) -> Option<PathBuf> {
         let current = std::fs::canonicalize(&self.link).ok()?;
+        self.record(current)
+    }
+
+    // Only immutable requests can share a short observation. Documents
+    // and version probes always refresh, as do misses during a rollout.
+    pub async fn current(&self, asset: bool) -> Option<PathBuf> {
+        let mut last = self.refresh.lock().await;
+        if asset && last.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(250)) {
+            return self.observed.lock().first().cloned();
+        }
+        *last = None;
+        let current = tokio::fs::canonicalize(&self.link).await.ok()?;
+        let root = self.record(current);
+        *last = Some(std::time::Instant::now());
+        root
+    }
+
+    pub(super) fn targets(&self) -> Vec<PathBuf> {
+        self.observed.lock().clone()
+    }
+
+    fn record(&self, current: PathBuf) -> Option<PathBuf> {
         let mut observed = self.observed.lock();
         if observed.first() != Some(&current) {
             observed.retain(|root| root != &current);

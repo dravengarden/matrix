@@ -705,14 +705,31 @@ pub(super) async fn run(directory: std::path::PathBuf) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tick.tick().await;
+    // Keep the state in a single sequential job. The runtime owns the
+    // timer, while file locks, durable cap reservations and exports all
+    // run on the blocking pool, including the initial caps load.
+    let mut drain = tokio::task::spawn_blocking(move || drain_job(directory))
+        .await
+        .expect("initialize SQLite metrics");
+    loop {
+        tick.tick().await;
+        drain = tokio::task::spawn_blocking(move || {
+            drain();
+            drain
+        })
+        .await
+        .expect("drain SQLite metrics");
+    }
+}
+
+fn drain_job(directory: std::path::PathBuf) -> impl FnMut() + Send {
     let mut intervals: HashMap<String, Interval> = HashMap::new();
     let mut caps = Caps::load(directory.join("sqlite-observe-caps.json"));
     let mut start = now_ms() as u64 * 1_000_000;
     let mut minutes = 0u8;
     let mut errors = sqlite_observe::ProcessErrors::default();
     let mut drain_timing = [0_u64; 2];
-    loop {
-        tick.tick().await;
+    move || {
         let started = std::time::Instant::now();
         let at = now_ms();
         caps.advance(at);

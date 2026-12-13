@@ -26,7 +26,8 @@ pub async fn healthz(State(state): State<Arc<AppState>>) -> Response {
 pub async fn version(State(state): State<Arc<AppState>>) -> Response {
     let web_root = state
         .web_roots
-        .observe()
+        .current(false)
+        .await
         .unwrap_or_else(|| state.web_root.clone());
     match tokio::fs::read(web_root.join("index.html")).await {
         Ok(bytes) => Json(VersionResponse {

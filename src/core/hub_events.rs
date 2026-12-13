@@ -279,15 +279,64 @@ impl Hub {
             .send(FanoutFrame::new(outbound, native_wait_started, None, None));
     }
 
-    fn prepare_attention_event(&self, session_id: &str, event: Event) -> Event {
-        let mut event = event;
+    pub(crate) async fn prepare_worker_images(
+        &self,
+        session_id: &str,
+        update: &mut serde_json::Value,
+    ) -> anyhow::Result<()> {
+        if !crate::artifacts::ArtifactStore::contains_image(update) {
+            return Ok(());
+        }
+        let Some(artifacts) = self.inner.artifacts.lock().clone() else {
+            return Ok(());
+        };
+        let mut value = update.take();
+        let (prepared, result) = tokio::task::spawn_blocking(move || {
+            crate::persistence::compact_tool_update(&mut value);
+            let result = artifacts
+                .externalize_images_for(&mut value, crate::artifacts::ArtifactCaller::HubEvent);
+            (value, result)
+        })
+        .await?;
+        *update = prepared;
+        if let Err(error) = result {
+            tracing::warn!(%error,session_id,"live image externalize failed");
+        }
+        Ok(())
+    }
+
+    fn prepare_attention_event(
+        &self,
+        session_id: &str,
+        mut event: Event,
+        from_worker: bool,
+    ) -> Event {
         crate::persistence::compact_inbound_event(&mut event);
-        if let Some(artifacts) = self.inner.artifacts.lock().clone()
+        // Worker images were prepared before admission. Never retry an
+        // inline/missing image under the account transaction.
+        if !from_worker
             && let Event::Update { update } = &mut event
-            && let Err(error) =
-                artifacts.externalize_images_for(update, crate::artifacts::ArtifactCaller::HubEvent)
+            && crate::artifacts::ArtifactStore::contains_image(update)
+            && let Some(artifacts) = { self.inner.artifacts.lock().clone() }
         {
-            tracing::warn!(%error, session_id, "live image externalize failed");
+            let mut publish = move || {
+                artifacts.externalize_images_for(update, crate::artifacts::ArtifactCaller::HubEvent)
+            };
+            // Legacy synchronous producers must publish before returning.
+            let result = match tokio::runtime::Handle::try_current() {
+                Ok(handle)
+                    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
+                {
+                    tokio::task::block_in_place(publish)
+                }
+                Ok(_) => std::thread::scope(|scope| {
+                    scope.spawn(publish).join().expect("image publisher")
+                }),
+                Err(_) => publish(),
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error,session_id,"live image externalize failed");
+            }
         }
         event
     }
@@ -360,7 +409,7 @@ impl Hub {
         from_worker: bool,
         expected_turn_id: Option<&str>,
     ) -> Option<u64> {
-        let mut event = self.prepare_attention_event(session_id, event);
+        let mut event = self.prepare_attention_event(session_id, event, from_worker);
         // A subagent snapshot is fenced by its producer identity (I4) before
         // it receives a seq: an exact duplicate or an older revision of the
         // same worker incarnation never becomes a newer observation.

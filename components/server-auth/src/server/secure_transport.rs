@@ -300,6 +300,13 @@ pub async fn enforce(
     {
         return reject_proof();
     }
+    if key.is_none() && public_static(request.method(), &path) {
+        // No proof can bind these cookies. Strip them before the normal
+        // dispatch path without spending a control reader per chunk.
+        for cookie in COOKIES {
+            remove_cookie(request.headers_mut(), cookie);
+        }
+    }
     let mut registered = false;
     for cookie in COOKIES {
         let Some(token) = crate::product_auth::cookie_value(request.headers(), cookie) else {
@@ -844,4 +851,64 @@ mod tests {
         drop(store);
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+fn public_static(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+        && (path.starts_with("/assets/")
+            || path.starts_with("/icons/")
+            || path.starts_with("/favicon")
+            || matches!(path, "/manifest.webmanifest" | "/sw.js"))
+}
+
+#[test]
+fn secure_transport_public_assets_only() {
+    assert!(public_static(&Method::GET, "/assets/app-123.js"));
+    for path in ["/api/assets/file", "/ws", "/admin", "/api/auth/status"] {
+        assert!(!public_static(&Method::GET, path));
+    }
+    assert!(!public_static(&Method::POST, "/assets/app.js"));
+}
+
+#[tokio::test]
+async fn secure_transport_public_assets_need_no_control_pool() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let h = crate::server::product_continuation::test_fixtures::Harness::file_backed().await;
+    let transport = Arc::new(
+        SecureTransport::new(h.store.clone(), vec!["https://cowboy.example".into()]).unwrap(),
+    );
+    h.store.close_control_reads_for_test().await;
+    let app = Router::new()
+        .fallback(|headers: HeaderMap| async move {
+            assert!(crate::product_auth::user_cookie_token(&headers).is_none());
+            StatusCode::OK
+        })
+        .layer(middleware::from_fn_with_state(transport, enforce));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let client = reqwest::Client::new();
+    for (path, status) in [
+        ("/assets/test-abcdef.js", StatusCode::OK),
+        ("/api/private", StatusCode::SERVICE_UNAVAILABLE),
+        ("/ws", StatusCode::SERVICE_UNAVAILABLE),
+    ] {
+        let response = client
+            .get(format!("http://{addr}{path}"))
+            .header("x-forwarded-proto", "https")
+            .header("cookie", "cowboy_user=reserved-user")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    server.abort();
+    let _ = server.await;
 }

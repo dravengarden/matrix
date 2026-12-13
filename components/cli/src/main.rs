@@ -9,7 +9,11 @@ fn tokio_worker_threads() -> usize {
     std::env::var("COWBOY_TOKIO_WORKERS")
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(4)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get().clamp(4, 8))
+                .unwrap_or(4)
+        })
         .clamp(1, 16)
 }
 

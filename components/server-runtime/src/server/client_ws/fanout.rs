@@ -150,10 +150,156 @@ pub struct ClientFanout {
     pub capacity_store: Option<Store>,
     pub capacity_runtime: Arc<ActiveCapacityRuntime>,
     pub capacity_client_id: String,
-    pub capacity_fencing_token: Option<i64>,
+    pub capacity_fencing_token: Option<(i64, i64)>,
     pub capacity_lease_ms: i64,
     pub capacity_heartbeat_ms: i64,
     pub capacity_channel_limit: u32,
+}
+
+pub(super) fn auth_close(unavailable: bool) -> Message {
+    if unavailable {
+        retry_close("auth_unavailable")
+    } else {
+        ws_close_auth_required()
+    }
+}
+
+fn retry_close(reason: &'static str) -> Message {
+    Message::Close(Some(CloseFrame {
+        code: 1013,
+        reason: reason.into(),
+    }))
+}
+
+pub(super) async fn auth_snapshot(
+    state: &AppState,
+    token: &str,
+) -> anyhow::Result<Option<ProductAuthSessionSnapshot>> {
+    cowboy_server_auth::server::try_product_auth_session_message_for(
+        state.store.as_ref(),
+        &state.hub,
+        &state.product_authentication,
+        token,
+    )
+    .await
+}
+
+fn renewal_delay(result: anyhow::Result<bool>, heartbeat: i64) -> Option<i64> {
+    match result {
+        Ok(true) => Some(heartbeat),
+        Ok(false) => None,
+        Err(error) => {
+            tracing::warn!(%error,"retrying active-client heartbeat");
+            Some(heartbeat.min(5000))
+        }
+    }
+}
+
+// This future stays pinned across socket traffic. Dropping the socket
+// cancels renewal, including any pending pool checkout.
+async fn maintain_capacity(
+    store: Option<&Store>,
+    runtime: &ActiveCapacityRuntime,
+    client: &str,
+    lease: Option<(i64, i64)>,
+    lease_ms: i64,
+    heartbeat: i64,
+) {
+    let Some((token, mut expires)) = lease else {
+        return std::future::pending().await;
+    };
+    let Some(store) = store else { return };
+    let heartbeat = heartbeat.max(1000);
+    let mut delay = heartbeat;
+    let margin = (lease_ms / 10).clamp(1, 5000);
+    use std::time::Duration;
+    loop {
+        let until = product_auth_deadline_instant(expires.saturating_sub(margin));
+        let tick = tokio::time::sleep(Duration::from_millis(delay as u64));
+        tokio::pin!(tick);
+        let renew = async {
+            tokio::select! {
+                ()=&mut tick=>{}
+                ()=runtime.changed.notified()=>{
+                    // Coalesce notifications and stagger independent sockets.
+                    let jitter=100+rand::random::<u64>()%900;
+                    tokio::select! {
+                        ()=&mut tick=>{}
+                        ()=tokio::time::sleep(Duration::from_millis(jitter))=>{}
+                    }
+                }
+            }
+            let now = auth_now_ms();
+            let result = store
+                .heartbeat_active_client(client, token, now, lease_ms)
+                .await;
+            if matches!(result, Ok(true)) {
+                expires = now.saturating_add(lease_ms);
+            }
+            renewal_delay(result, heartbeat)
+        };
+        let Ok(Some(next)) = tokio::time::timeout_at(until, renew).await else {
+            return;
+        };
+        delay = next;
+    }
+}
+
+async fn close_lagged(sink: &mut (impl futures::Sink<Message> + Unpin), dropped: u64) {
+    tracing::warn!(dropped, "WS client lagged; closing to force a resync");
+    let _ = sink.send(retry_close("resync")).await;
+}
+
+async fn validate_connection(
+    fanout: &ClientFanout,
+) -> anyhow::Result<(bool, Option<ProductAuthSessionSnapshot>)> {
+    if fanout.via_cookie {
+        let Some(token) = fanout.cookie.as_deref() else {
+            return Ok((false, None));
+        };
+        let snapshot = auth_snapshot(&fanout.state, token).await?;
+        let valid = snapshot
+            .as_ref()
+            .is_some_and(|s| s.valid && s.user_id == fanout.principal.user_id);
+        Ok((valid, snapshot))
+    } else {
+        let valid = principal_still_valid(
+            &fanout.state,
+            false,
+            None,
+            fanout.bearer.as_deref(),
+            fanout.device.as_ref(),
+            &fanout.principal,
+        )
+        .await?;
+        Ok((valid, None))
+    }
+}
+
+async fn revalidate(
+    fanout: &ClientFanout,
+) -> anyhow::Result<(bool, Option<ProductAuthSessionSnapshot>)> {
+    match validate_connection(fanout).await {
+        Err(error) => {
+            tracing::warn!(%error,"retrying WebSocket authentication read");
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            validate_connection(fanout).await
+        }
+        valid => valid,
+    }
+}
+
+#[tokio::test]
+async fn client_ws_lease_errors_retry_and_lag_requires_clean_resync() {
+    assert_eq!(
+        renewal_delay(Err(anyhow::anyhow!("busy")), 30_000),
+        Some(5000)
+    );
+    assert_eq!(renewal_delay(Ok(false), 30_000), None);
+    let (mut sink, mut messages) = futures::channel::mpsc::channel(1);
+    close_lagged(&mut sink, 3).await;
+    assert!(matches!(messages.next().await, Some(Message::Close(Some(frame))) if frame.code==1013));
+    assert!(matches!(auth_close(true),Message::Close(Some(frame)) if frame.code==1013));
 }
 
 // Fan-out task: broadcast events -> this socket, plus a periodic app-level
@@ -165,40 +311,37 @@ pub async fn run_client_fanout(
     mut sink: futures::stream::SplitSink<WebSocket, Message>,
     mut rx: tokio::sync::broadcast::Receiver<Arc<FanoutFrame>>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
-    mut direct_rx: tokio::sync::mpsc::UnboundedReceiver<Option<ProductAuthSessionSnapshot>>,
+    mut direct_rx: tokio::sync::mpsc::UnboundedReceiver<
+        anyhow::Result<Option<ProductAuthSessionSnapshot>>,
+    >,
     mut probe_rx: tokio::sync::mpsc::Receiver<u64>,
 ) {
-    let ClientFanout {
-        state: fanout_state,
-        principal: fanout_principal,
-        supports_session_deltas,
-        bootstrap_sessions_seq,
-        mut legacy_sessions,
-        via_cookie,
-        cookie: fanout_cookie,
-        bearer: fanout_bearer,
-        device: fanout_device,
-        initial_auth_deadline_ms,
-        capacity_store: fanout_capacity_store,
-        capacity_runtime: fanout_capacity_runtime,
-        capacity_client_id: fanout_capacity_client_id,
-        capacity_fencing_token: fanout_capacity_fencing_token,
-        capacity_lease_ms,
-        capacity_heartbeat_ms,
-        capacity_channel_limit,
-    } = fanout;
+    let mut fanout = fanout;
+    let mut legacy_sessions = fanout.legacy_sessions.take();
+    // While authorization is uncertain pause outbound product data. Keep
+    // servicing validated probes, lease deadlines and shutdown independently.
+    let mut checking = false;
+    let mut ping = false;
+    let validation = revalidate(&fanout);
+    tokio::pin!(validation);
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
-    let mut capacity_heartbeat = tokio::time::interval(std::time::Duration::from_millis(
-        u64::try_from(capacity_heartbeat_ms.max(1_000)).unwrap_or(1_000),
-    ));
+    let capacity = maintain_capacity(
+        fanout.capacity_store.as_ref(),
+        &fanout.capacity_runtime,
+        &fanout.capacity_client_id,
+        fanout.capacity_fencing_token,
+        fanout.capacity_lease_ms,
+        fanout.capacity_heartbeat_ms,
+    );
+    tokio::pin!(capacity);
     let auth_deadline = tokio::time::sleep_until(product_auth_deadline_instant(
-        initial_auth_deadline_ms.unwrap_or(i64::MAX),
+        fanout.initial_auth_deadline_ms.unwrap_or(i64::MAX),
     ));
     tokio::pin!(auth_deadline);
     // The first tick fires immediately; consume it so the first ping waits a
     // full interval (the connect snapshot is fresh traffic already).
     heartbeat.tick().await;
-    capacity_heartbeat.tick().await;
+
     loop {
         tokio::select! {
             Some(nonce) = probe_rx.recv() => {
@@ -207,14 +350,14 @@ pub async fn run_client_fanout(
                 }
             }
             Some(update) = direct_rx.recv() => {
-                let Some(snapshot) = update else {
-                    let _ = sink.send(ws_close_auth_required()).await;
+                let Ok(Some(snapshot)) = update else {
+                    let _ = sink.send(auth_close(update.is_err())).await;
                     break;
                 };
                 if send_json(&mut sink, &snapshot.message).await.is_err() {
                         break;
                 }
-                if !snapshot.valid || snapshot.user_id != fanout_principal.user_id {
+                if !snapshot.valid || snapshot.user_id != fanout.principal.user_id {
                     let _ = sink.send(ws_close_auth_required()).await;
                     break;
                 }
@@ -227,59 +370,23 @@ pub async fn run_client_fanout(
                     break;
                 }
             }
-            _ = async {
-                tokio::select! {
-                    _ = capacity_heartbeat.tick() => {}
-                    () = fanout_capacity_runtime.changed.notified() => {}
-                }
-            }, if fanout_capacity_fencing_token.is_some() => {
-                let Some(store) = fanout_capacity_store.as_ref() else {
-                    let _ = sink.send(ws_close_capacity_required()).await;
-                    break;
-                };
-                let fencing_token = fanout_capacity_fencing_token.unwrap_or_default();
-                match store
-                    .heartbeat_active_client(
-                        &fanout_capacity_client_id,
-                        fencing_token,
-                        auth_now_ms(),
-                        capacity_lease_ms,
-                    )
-                    .await
-                {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        let message = active_capacity_message(
-                            "lost",
-                            None,
-                            None,
-                            Some(capacity_heartbeat_ms),
-                            None,
-                            capacity_channel_limit,
-                        );
-                        let _ = send_json(&mut sink, &message).await;
-                        let _ = sink.send(ws_close_capacity_required()).await;
-                        fanout_capacity_runtime.notify_changed();
-                        break;
-                    }
-                    Err(error) => {
-                        // A transient database outage must not silently let
-                        // a client mutate beyond its fenced lease. Close and
-                        // let the normal reconnect path re-admit it.
-                        tracing::warn!(%error, client_id = fanout_capacity_client_id, "heartbeating active-client lease");
-                        let _ = sink.send(ws_close_capacity_required()).await;
-                        break;
-                    }
-                }
+            () = &mut capacity => {
+                let message = active_capacity_message(
+                    "lost", None, None, Some(fanout.capacity_heartbeat_ms), None, fanout.capacity_channel_limit,
+                );
+                let _ = send_json(&mut sink, &message).await;
+                let _ = sink.send(ws_close_capacity_required()).await;
+                fanout.capacity_runtime.notify_changed();
+                break;
             }
-            msg = rx.recv() => match msg {
+            msg = rx.recv(), if !checking => match msg {
                 Ok(msg) => {
                     if forward_fanout_frame(
                         &mut sink,
-                        &fanout_state.hub,
-                        &fanout_principal,
-                        supports_session_deltas,
-                        bootstrap_sessions_seq,
+                        &fanout.state.hub,
+                        &fanout.principal,
+                        fanout.supports_session_deltas,
+                        fanout.bootstrap_sessions_seq,
                         &mut legacy_sessions,
                         msg.as_ref(),
                     )
@@ -299,65 +406,38 @@ pub async fn run_client_fanout(
                 // reconnects and rebuilds a consistent state from a fresh
                 // snapshot (the connect path re-sends sessions + snapshots).
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                    tracing::warn!(dropped = n, "WS client lagged; closing to force a resync");
+                    close_lagged(&mut sink,n).await;
                     break;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
-            _ = &mut auth_deadline, if via_cookie => {
-                let Some(token) = fanout_cookie.as_deref() else {
-                    let _ = sink.send(ws_close_auth_required()).await;
-                    break;
-                };
-                let Some(snapshot) = product_auth_session_message(&fanout_state, token).await else {
-                    let _ = sink.send(ws_close_auth_required()).await;
-                    break;
-                };
-                if send_json(&mut sink, &snapshot.message).await.is_err() {
-                    break;
+            due = async {
+                tokio::select! {
+                    _ = &mut auth_deadline, if fanout.via_cookie => true,
+                    _ = heartbeat.tick() => false,
                 }
-                if !snapshot.valid || snapshot.user_id != fanout_principal.user_id {
-                    let _ = sink.send(ws_close_auth_required()).await;
-                    break;
-                }
-                auth_deadline
-                    .as_mut()
-                    .reset(product_auth_deadline_instant(snapshot.next_due_at_ms));
+            }, if !checking => {
+                checking = true;
+                ping = !due;
+                validation.set(revalidate(&fanout));
             }
-            _ = heartbeat.tick() => {
-                let valid = if via_cookie {
-                    match fanout_cookie.as_deref() {
-                        Some(token) => match product_auth_session_message(&fanout_state, token).await {
-                            Some(snapshot) => {
-                                if send_json(&mut sink, &snapshot.message).await.is_err() {
-                                    break;
-                                }
-                                auth_deadline
-                                    .as_mut()
-                                    .reset(product_auth_deadline_instant(snapshot.next_due_at_ms));
-                                snapshot.valid && snapshot.user_id == fanout_principal.user_id
-                            }
-                            None => false,
-                        },
-                        None => false,
-                    }
-                } else {
-                    principal_still_valid(
-                        &fanout_state,
-                        false,
-                        None,
-                        fanout_bearer.as_deref(),
-                        fanout_device.as_ref(),
-                        &fanout_principal,
-                    )
-                    .await
+            result = &mut validation, if checking => {
+                checking = false;
+                let Ok((valid,snapshot)) = result else {
+                    let _ = sink.send(auth_close(true)).await;
+                    break;
                 };
+                if let Some(snapshot) = snapshot {
+                    if send_json(&mut sink, &snapshot.message).await.is_err() {
+                        break;
+                    }
+                    auth_deadline.as_mut().reset(product_auth_deadline_instant(snapshot.next_due_at_ms));
+                }
                 if !valid {
-                    tracing::info!(reason = "disabled", "ws_rejected");
                     let _ = sink.send(ws_close_auth_required()).await;
                     break;
                 }
-                if send_json(&mut sink, &Outbound::Ping).await.is_err() {
+                if ping && send_json(&mut sink, &Outbound::Ping).await.is_err() {
                     break;
                 }
             }

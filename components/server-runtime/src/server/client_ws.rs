@@ -343,15 +343,15 @@ pub fn ws_close_capacity_required() -> Message {
     }))
 }
 
-pub async fn principal_still_valid(
+async fn principal_still_valid(
     state: &AppState,
     via_cookie: bool,
     cookie_token: Option<&str>,
     bearer: Option<&str>,
     device_identity: Option<&crate::client_auth::DeviceAccessIdentity>,
     expected: &ProductPrincipal,
-) -> bool {
-    cowboy_server_auth::server::principal_still_valid_for(
+) -> anyhow::Result<bool> {
+    cowboy_server_auth::server::try_principal_still_valid_for(
         ProductRequestAuth::from(state),
         via_cookie,
         cookie_token,
@@ -474,14 +474,13 @@ pub async fn handle_ws(
         per_user_limit: capacity_policy.active_clients_per_user,
     };
 
-    // A cookie session must pass its current idle, Passkey, and primary-login
-    // deadlines before any transcript or Machine snapshot is disclosed. Push
-    // the required proof to the client first, then close without bootstrapping
-    // when the session is no longer fresh.
     let initial_auth_deadline_ms = if let Some(token) = authentication.cookie_token.as_deref() {
-        let Some(snapshot) = product_auth_session_message(&state, token).await else {
-            let _ = sink.send(ws_close_auth_required()).await;
-            return;
+        let snapshot = match auth_snapshot(&state, token).await {
+            Ok(Some(snapshot)) => snapshot,
+            result => {
+                let _ = sink.send(auth_close(result.is_err())).await;
+                return;
+            }
         };
         if send_json(&mut sink, &snapshot.message).await.is_err() {
             return;
@@ -541,10 +540,6 @@ pub async fn handle_ws(
     {
         return;
     }
-    // Fan-out task: broadcast events → this socket, plus a periodic app-level
-    // heartbeat (Outbound::Ping) so a client can detect a HALF-OPEN socket that
-    // never fires `onclose` (see Outbound::Ping). Per-client interval — a failed
-    // heartbeat send reaps a dead client here too.
     let fanout_identity = ClientFanout {
         state: Arc::clone(&state),
         principal: principal.clone(),
@@ -564,8 +559,7 @@ pub async fn handle_ws(
         capacity_heartbeat_ms: capacity_policy.heartbeat_ms,
         capacity_channel_limit: capacity_policy.websocket_channels_per_client,
     };
-    let (direct_tx, direct_rx) =
-        tokio::sync::mpsc::unbounded_channel::<Option<ProductAuthSessionSnapshot>>();
+    let (direct_tx, direct_rx) = tokio::sync::mpsc::unbounded_channel();
     let (probe_tx, probe_rx) = tokio::sync::mpsc::channel::<u64>(1);
     let mut fanout = tokio::spawn(run_client_fanout(
         fanout_identity,
@@ -576,10 +570,6 @@ pub async fn handle_ws(
         probe_rx,
     ));
 
-    // Edit-holds this connection set (session_id → message id + lease epoch). The
-    // editing hold is GLOBAL server state, so a client that disconnects mid-edit
-    // would otherwise leave the head pinned and stall the queue forever. We
-    // track what this socket held and release it after a short reload grace.
     let mut held: HashMap<String, (String, u64)> = HashMap::new();
     let mut wait_for_auth_close = false;
 
@@ -590,7 +580,7 @@ pub async fn handle_ws(
             msg = stream.next() => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if !principal_still_valid(
+                        if let result @ (Ok(false) | Err(_)) = principal_still_valid(
                             &state,
                             via_cookie,
                             cookie_token.as_deref(),
@@ -601,7 +591,7 @@ pub async fn handle_ws(
                         .await
                         {
                             tracing::info!(reason = "expired_or_step_up_required", "ws_rejected");
-                            let _ = direct_tx.send(None);
+                            let _ = direct_tx.send(result.map(|_|None));
                             wait_for_auth_close = true;
                             break;
                         }
@@ -623,8 +613,7 @@ pub async fn handle_ws(
                                 {
                                     tracing::warn!(%error, "touching user session activity");
                                 }
-                                let direct = product_auth_session_message(&state, token).await;
-                                let _ = direct_tx.send(direct);
+                                if let Ok(direct) = auth_snapshot(&state, token).await {let _ = direct_tx.send(Ok(direct));}
                             }
                             continue;
                         }
@@ -666,7 +655,7 @@ async fn admit_active_client(
     authentication: &WebSocketAuthentication,
     channel_count: u32,
     enforce_capacity: bool,
-) -> Option<Option<i64>> {
+) -> Option<Option<(i64, i64)>> {
     let WebSocketAuthentication {
         principal,
         caller: _,
@@ -695,7 +684,7 @@ async fn admit_active_client(
     };
     let mut capacity_shutdown = state.shutdown.clone();
     loop {
-        if !principal_still_valid(
+        if let result @ (Ok(false) | Err(_)) = principal_still_valid(
             state,
             *via_cookie,
             cookie_token.as_deref(),
@@ -705,7 +694,7 @@ async fn admit_active_client(
         )
         .await
         {
-            let _ = sink.send(ws_close_auth_required()).await;
+            let _ = sink.send(auth_close(result.is_err())).await;
             return None;
         }
         let claim = crate::store::ActiveClientClaim {
@@ -749,7 +738,7 @@ async fn admit_active_client(
                 if send_json(sink, &message).await.is_err() {
                     return None;
                 }
-                break Some(Some(lease.fencing_token));
+                break Some(Some((lease.fencing_token, lease.expires_at_ms)));
             }
             Ok(crate::store::ActiveClientAdmission::Waiting {
                 position,

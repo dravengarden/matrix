@@ -41,6 +41,91 @@ type BoxedUnitFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
 type BoxedAsyncAction<'a> = Box<dyn FnOnce(Option<u64>) -> BoxedUnitFuture<'a> + Send + 'a>;
 
+fn checked_receipt(value: &str, completion: &NativeCompletion) -> Result<(Receipt, i64)> {
+    let profile = &completion.profile;
+    let receipt: Receipt = serde_json::from_str(value)?;
+    anyhow::ensure!(
+        !receipt.cancel_requested
+            && receipt.dispatch_rejection.is_none()
+            && receipt.native_logout.is_none(),
+        "login_not_admitted"
+    );
+    anyhow::ensure!(
+        receipt.native_completion.as_ref() == Some(completion)
+            && receipt.native_generation == Some(profile.generation),
+        "native_completion_scope_mismatch"
+    );
+    let revision = receipt
+        .native_binding_revision
+        .ok_or_else(|| anyhow::anyhow!("native_identity_not_bound"))?;
+    Ok((receipt, revision))
+}
+
+fn check_generation(
+    usage: &BindingUse<'_>,
+    receipts: &[Receipt],
+    completion: &NativeCompletion,
+    latest: u64,
+) -> Result<()> {
+    let profile = &completion.profile;
+    let existing = matches!(
+        usage,
+        BindingUse::Existing(..)
+            | BindingUse::ExistingWithDonor(..)
+            | BindingUse::ExistingLaunch(..)
+            | BindingUse::TransitionFinish(..)
+    );
+    anyhow::ensure!(
+        profile.generation > 0
+            && if existing {
+                profile.generation <= latest
+            } else {
+                profile.generation
+                    == super::native_selection::effective_generation(
+                        receipts,
+                        &profile.account_id,
+                        &completion.machine_id,
+                        latest,
+                    )
+            },
+        "native_generation_superseded"
+    );
+    Ok(())
+}
+
+// An existing login never needs replacement selection. A reported donor
+// still needs all matches at that exact generation to detect ambiguity.
+macro_rules! admission_receipts {
+    ($tx:ident,$owner:ident,$usage:ident,$generation:literal) => {{
+        let values: Vec<String> = match $usage {
+            BindingUse::Existing(..) | BindingUse::TransitionFinish(..) => Vec::new(),
+            BindingUse::ExistingWithDonor(_, _, _, donor) => {
+                sql::query_scalar(concat!(
+                    "SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND ",
+                    $generation,
+                    "=$2"
+                ))
+                .bind($owner)
+                .bind(donor.to_string())
+                .fetch_all(&mut *$tx)
+                .await?
+            }
+            _ => {
+                sql::query_scalar(
+                    "SELECT value FROM provider_login_operations WHERE owner_user_id=$1",
+                )
+                .bind($owner)
+                .fetch_all(&mut *$tx)
+                .await?
+            }
+        };
+        values
+            .iter()
+            .filter_map(|value| serde_json::from_str::<Receipt>(value).ok())
+            .collect::<Vec<_>>()
+    }};
+}
+
 fn existing_binding_target<'a>(
     usage: &'a BindingUse<'a>,
     profile: &'a crate::provider_account::NativeProfileReceipt,
@@ -90,7 +175,6 @@ fn resolve_donor_for_usage(
     receipt: &Receipt,
     completion: &NativeCompletion,
     latest: u64,
-    _effective: u64,
 ) -> Result<Option<u64>> {
     let profile = &completion.profile;
     match *usage {
@@ -704,7 +788,15 @@ impl Store {
             .identity
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
-        macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path, $enroll_fn:path, $created_column:literal, $created_expr:literal, $mirror:path) => {{
+        if let StorageBackend::Sqlite(db) = &self.backend
+            && matches!(
+                usage,
+                BindingUse::Existing(..) | BindingUse::ExistingWithDonor(..)
+            )
+        {
+            return sqlite_existing(&db.pool, owner, operation, completion, usage, action).await;
+        }
+        macro_rules! admit { ($db:expr, $generation_expr:literal, $revoked:literal, $track_root_release:path, $enroll_fn:path, $created_column:literal, $created_expr:literal, $mirror:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
             let locked = sqlite_observe::query_origin("provider_accounts::native_admission", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx)).await?;
@@ -731,24 +823,15 @@ impl Store {
             }
             let value: String = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_one(&mut *tx).await?;
-            let receipt: Receipt = serde_json::from_str(&value)?;
-            anyhow::ensure!(!receipt.cancel_requested && receipt.dispatch_rejection.is_none() && receipt.native_logout.is_none(), "login_not_admitted");
-            anyhow::ensure!(receipt.native_completion.as_ref() == Some(completion)
-                && receipt.native_generation == Some(profile.generation), "native_completion_scope_mismatch");
-            let revision = receipt.native_binding_revision.ok_or_else(|| anyhow::anyhow!("native_identity_not_bound"))?;
+            let (receipt,revision)=checked_receipt(&value,completion)?;
             let generation: i64 = sql::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
                 .bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id).fetch_one(&mut *tx).await?;
             let latest = u64::try_from(generation)?;
             // New sessions use the effective generation: abandoned newer
             // replacements (cancelled or refused, never completed) do not
             // supersede the previous working login; pending ones still do.
-            let values: Vec<String> = sql::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1")
-                .bind(owner).fetch_all(&mut *tx).await?;
-            let receipts: Vec<Receipt> = values.iter().filter_map(|value| serde_json::from_str(value).ok()).collect();
-            let effective = super::native_selection::effective_generation(&receipts, &profile.account_id, &completion.machine_id, latest);
-            anyhow::ensure!(profile.generation > 0 && if matches!(usage, BindingUse::Existing(..) | BindingUse::ExistingWithDonor(..) | BindingUse::ExistingLaunch(..) | BindingUse::TransitionFinish(..)) {
-                profile.generation <= latest
-            } else { profile.generation == effective }, "native_generation_superseded");
+            let receipts=admission_receipts!(tx,owner,usage,$generation_expr);
+            check_generation(&usage,&receipts,completion,latest)?;
             let machine = sql::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
                 .bind(&completion.machine_id).execute(&mut *tx).await?;
             anyhow::ensure!(machine.rows_affected() == 1, "machine_unavailable");
@@ -763,7 +846,7 @@ impl Store {
                 account.id == profile.account_id && account.provider_id == profile.provider_id && account.available()
                 && account.identity_fingerprint.as_ref() == Some(&fingerprint)), "native_binding_changed");
             let resolved_donor = resolve_donor_for_usage(
-                &usage, &receipts, &registry, &receipt, completion, latest, effective,
+                &usage, &receipts, &registry, &receipt, completion, latest,
             )?;
             if let Some((id, version, digest)) = existing_binding_target(&usage, profile) {
                 // Lock the exact persisted binding, including against concurrent
@@ -811,6 +894,7 @@ impl Store {
             StorageBackend::Postgres(db) => {
                 admit!(
                     db,
+                    "value::jsonb ->> 'native_generation'",
                     "revoked_at",
                     track_pg,
                     crate::store::experiments::enroll_session_in_tx_pg,
@@ -822,6 +906,7 @@ impl Store {
             StorageBackend::Sqlite(db) => {
                 admit!(
                     db,
+                    "CAST(json_extract(value, '$.native_generation') AS TEXT)",
                     "revoked_at_ms",
                     track_sq,
                     crate::store::experiments::enroll_session_in_tx_sqlite,
@@ -832,5 +917,78 @@ impl Store {
             }
         }
         Ok(())
+    }
+}
+
+async fn sqlite_existing(
+    pool: &sqlx::SqlitePool,
+    owner: &str,
+    operation: &str,
+    completion: &NativeCompletion,
+    usage: BindingUse<'_>,
+    action: BoxedAsyncAction<'_>,
+) -> Result<()> {
+    const ORIGIN: &str = "provider_accounts::native_admission";
+    let profile = &completion.profile;
+    let fingerprint = profile
+        .identity
+        .fingerprint(&profile.provider_id)
+        .map_err(anyhow::Error::msg)?;
+    let (id, version, digest) = existing_binding_target(&usage, profile).expect("existing binding");
+    let mut retry = false;
+    loop {
+        let mut tx = if retry {
+            sql::immediate(pool, ORIGIN).await?
+        } else {
+            sql::begin(pool).await?
+        };
+        let row:Option<(String,i64,Option<String>,String,bool)>=sql::query_as(
+            "SELECT l.value,g.generation,m.encryption_public_key,r.value,
+                EXISTS(SELECT 1 FROM sessions WHERE id=$5 AND owner_user_id=$1 AND provider_account_id=$3 AND machine_id=$4 AND provider=$6 AND provider_version=$7 AND provider_generation_digest=$8 AND provider_auth_generation=$9)
+             FROM provider_login_operations l
+             JOIN provider_native_generations g ON g.owner_user_id=l.owner_user_id AND g.account_id=$3 AND g.machine_id=$4
+             JOIN provider_account_registries r ON r.owner_user_id=l.owner_user_id
+             LEFT JOIN machines m ON m.id=$4 AND m.revoked_at_ms IS NULL
+             WHERE l.owner_user_id=$1 AND l.operation_id=$2"
+        ).bind(owner).bind(operation).bind(profile.account_id.as_str()).bind(&completion.machine_id)
+        .bind(id).bind(&profile.provider_id).bind(version).bind(digest).bind(i64::try_from(profile.generation)?)
+        .fetch_optional(&mut *tx).await?;
+        let (value, generation, key, registry, bound) =
+            row.ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
+        let (receipt, revision) = checked_receipt(&value, completion)?;
+        let latest = u64::try_from(generation)?;
+        let receipts = admission_receipts!(
+            tx,
+            owner,
+            usage,
+            "CAST(json_extract(value, '$.native_generation') AS TEXT)"
+        );
+        check_generation(&usage, &receipts, completion, latest)?;
+        let key = key.ok_or_else(|| anyhow::anyhow!("machine_unavailable"))?;
+        anyhow::ensure!(
+            crate::digest::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint,
+            "machine_enrollment_changed"
+        );
+        let registry: Registry = serde_json::from_str(&registry)?;
+        anyhow::ensure!(
+            registry.accounts.iter().any(|account| account
+                .admits_binding(revision, registry.revision)
+                && account.id == profile.account_id
+                && account.provider_id == profile.provider_id
+                && account.available()
+                && account.identity_fingerprint.as_ref() == Some(&fingerprint)),
+            "native_binding_changed"
+        );
+        let donor =
+            resolve_donor_for_usage(&usage, &receipts, &registry, &receipt, completion, latest)?;
+        anyhow::ensure!(bound, "native_session_binding_changed");
+        if !retry && !super::super::portable::promote_snapshot(&mut tx, ORIGIN).await? {
+            sql::rollback(tx).await?;
+            retry = true;
+            continue;
+        }
+        action(donor).await?;
+        sql::commit(tx).await?;
+        return Ok(());
     }
 }

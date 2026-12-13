@@ -490,7 +490,7 @@ async fn serve_axum(
             secure_transport,
             secure_transport::enforce,
         ))
-        .layer(CompressionLayer::new())
+        .layer(web_compression())
         .layer(TraceLayer::new_for_http());
 
     lifetime.check_writer_ready()?;
@@ -619,4 +619,46 @@ fn automation_store(
             policy.allows_vendor_request(provider, machine)
         })
     })
+}
+
+fn web_compression() -> CompressionLayer {
+    CompressionLayer::new().quality(tower_http::CompressionLevel::Fastest)
+}
+
+#[tokio::test]
+async fn static_web_compression_uses_fast_brotli_and_gzip() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let asset = || async { "export const x = 'some repeated javascript text';\n".repeat(4096) };
+    let app = Router::new()
+        .route("/assets/app-abcd1234.js", axum::routing::get(asset))
+        .layer(web_compression())
+        .merge(
+            Router::new()
+                .route("/reference", axum::routing::get(asset))
+                .layer(CompressionLayer::new().quality(tower_http::CompressionLevel::Fastest)),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let client = reqwest::Client::new();
+    for coding in ["br", "gzip"] {
+        let fetch = async |path: &str| {
+            let response = client
+                .get(format!("http://{addr}/{path}"))
+                .header("accept-encoding", coding)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.headers()["content-encoding"], coding);
+            response.bytes().await.unwrap()
+        };
+        assert_eq!(
+            fetch("assets/app-abcd1234.js").await,
+            fetch("reference").await
+        );
+    }
+    server.abort();
+    let _ = server.await;
 }

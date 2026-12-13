@@ -8,6 +8,39 @@ use crate::store::{StorageBackend, Store};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+const LOCK_OWNER: &str =
+    "UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1";
+
+/// Promote a WAL snapshot only at the action boundary. A zero-row
+/// statement obtains the writer reservation without changing a row or
+/// firing update triggers. SQLite refuses stale snapshots. On contention
+/// retry once with BEGIN IMMEDIATE, before invoking any user action.
+pub(super) async fn promote_snapshot(
+    tx: &mut sqlx::SqliteConnection,
+    origin: &'static str,
+) -> Result<bool> {
+    match sqlite_observe::query_origin(
+        origin,
+        sql::query("UPDATE provider_account_registries SET revision=revision WHERE 0").execute(tx),
+    )
+    .await
+    {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error
+                    .as_database_error()
+                    .and_then(sqlx::error::DatabaseError::code)
+                    .as_deref(),
+                Some("5" | "517")
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 // Measure the non-SQL action only on the observed backend.
 macro_rules! run_observed_action {
     (sqlite, $tx:ident, $action:ident) => {{
@@ -19,9 +52,50 @@ macro_rules! run_observed_action {
     };
 }
 
+async fn sqlite_existing(
+    pool: &sqlx::SqlitePool,
+    meta: &crate::model::SessionMeta,
+    owner: &str,
+    origin: &'static str,
+    serves: &(dyn Fn(&Account) -> bool + Sync),
+    action: BoxedAsyncAction<'_>,
+) -> Result<()> {
+    let mut retry = false;
+    loop {
+        let mut tx = if retry {
+            sql::immediate(pool, origin).await?
+        } else {
+            sql::begin(pool).await?
+        };
+        let row:Option<(String,bool)>=sql::query_as(
+            "SELECT value, EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8) FROM provider_account_registries WHERE owner_user_id=$2"
+        ).bind(&meta.id).bind(owner).bind(meta.provider_account_id.as_str()).bind(&meta.machine_id)
+        .bind(&meta.provider).bind(&meta.provider_version).bind(&meta.provider_generation_digest)
+        .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?).fetch_optional(&mut *tx).await?;
+        let (value, bound) = row.ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
+        let registry: Registry = serde_json::from_str(&value)?;
+        ensure!(
+            registry
+                .accounts
+                .iter()
+                .any(|a| a.id == meta.provider_account_id && a.available() && serves(a)),
+            "account_unavailable"
+        );
+        ensure!(bound, "portable_session_binding_changed");
+        if !retry && !promote_snapshot(&mut tx, origin).await? {
+            sql::rollback(tx).await?;
+            retry = true;
+            continue;
+        }
+        run_observed_action!(sqlite, tx, action)?;
+        sql::commit(tx).await?;
+        return Ok(());
+    }
+}
+
 /// Lock the owner and load a portable revocation still in progress.
 macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
-    let locked = sqlite_observe::query_origin("provider_accounts::portable::revocation", sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+    let locked = sqlite_observe::query_origin("provider_accounts::portable::revocation", sql::query(LOCK_OWNER)
         .bind($owner).execute(&mut *$tx)).await?;
     ensure!(locked.rows_affected() == 1, "account_unavailable");
     let value: String = sql::query_scalar("SELECT result FROM provider_account_operations WHERE owner_user_id=$1 AND operation_id=$2")
@@ -268,6 +342,9 @@ impl Store {
                 "portable_session_scope_mismatch"
             );
         }
+        if let (StorageBackend::Sqlite(db), Use::Existing(meta)) = (&self.backend, &usage) {
+            return sqlite_existing(&db.pool, meta, owner, origin, serves, action).await;
+        }
         match &usage {
             Use::Commit => self
                 .mark_portable(owner, account, None, serves, (None, None), &mut || Ok(()))
@@ -292,7 +369,7 @@ impl Store {
         }
         macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal, $backend:ident, $mirror:path) => {{
             let mut tx = sql::begin(&$db.pool).await?;
-            let locked = sqlite_observe::query_origin(origin, sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
+            let locked = sqlite_observe::query_origin(origin, sql::query(LOCK_OWNER)
                 .bind(owner).execute(&mut *tx)).await?;
             ensure!(locked.rows_affected() == 1, "account_unavailable");
             let value: String = sql::query_scalar("SELECT value FROM provider_account_registries WHERE owner_user_id=$1")
@@ -539,6 +616,41 @@ mod tests {
             MutationResult::Applied(receipt) => receipt,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn event_projection_must_recheck_if_revocation_commits_during_read() {
+        let root = tempfile::tempdir().unwrap();
+        let (store, _) = fixture(root.path()).await;
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            unreachable!()
+        };
+        let mut tx = sql::begin(&db.pool).await.unwrap();
+        let _: i64 = sql::query_scalar("SELECT count(*) FROM provider_account_registries")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let id = mutate(
+            &store,
+            "create",
+            0,
+            Change::Create {
+                provider_id: "claude-deepseek".into(),
+                label: "fixture".into(),
+            },
+        )
+        .await
+        .account_id;
+        mutate(&store, "revoke", 1, Change::BeginRevocation { id }).await;
+        assert!(!promote_snapshot(&mut tx, "test").await.unwrap());
+        sql::rollback(tx).await.unwrap();
+        let mut tx = sql::begin(&db.pool).await.unwrap();
+        assert!(promote_snapshot(&mut tx, "test").await.unwrap());
+        let changed: i64 = sql::query_scalar("SELECT changes()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(changed, 0);
     }
 
     #[test]
