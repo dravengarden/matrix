@@ -1,5 +1,6 @@
 import { spyOn, test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
+import { clearTranscriptViewport, getTranscriptViewport } from "../transcriptViewportStore";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { createScrollCoreHelpers, type ScrollMutableState } from "./transcriptScrollCore";
 import { bindScrollInteractionReset, createInputScrollHandlers, createOnScrollHandler } from "./transcriptScrollListeners";
@@ -77,7 +78,7 @@ function scrollFixture() {
     scrollTo: (options: ScrollToOptions) => writes.push(options),
   } as unknown as HTMLDivElement;
   const refs = {
-    stick: ref(false), freezeRef: ref({ key: null, self: false }),
+    parentRef: ref(el), stick: ref(false), freezeRef: ref({ key: null, self: false }),
     prependJumpGuardRef: ref(null), lastLayoutGeometryRef: ref(null),
     nativeScrollActiveRef: ref(false), viewportRestoreActiveRef: ref(false),
     cancelViewportRestoreRef: ref(() => { restoreCancels += 1; }),
@@ -88,7 +89,7 @@ function scrollFixture() {
     cancelHistoryRelease: noop, scheduleHistoryRelease: noop,
     expandRecycledRowsRef: ref(noop), reportScrollableRef: ref(noop),
     magneticHapticsRef: ref(false), historyPrefetchArmedRef: ref(true),
-    drawerCatchupActiveRef: ref(false), pagingRef: ref({ reachedStart: false, beforeSeq: 20 }),
+    startDrawerCatchupRef: ref(noop), drawerCatchupActiveRef: ref(false), pagingRef: ref({ reachedStart: false, beforeSeq: 20 }),
     requestOlderPageRef: ref(() => { requests += 1; }),
     scrollbackRetryCountRef: ref(0),
   } as unknown as TranscriptSharedRefs;
@@ -189,6 +190,70 @@ test("reader wheel input cancels the viewport watchdog before unmasking", () => 
     assertEquals(f.refs.viewportRestoreActiveRef.current, false);
     assertEquals(f.masked(), false);
   } finally {
+    f.core.resetStuckInteraction();
+  }
+});
+
+test("pager and drawer use cached geometry throughout nested horizontal gestures", () => {
+  for (const following of [true, false]) {
+    const f = scrollFixture();
+    f.refs.stick.current = following;
+    f.refs.lastLayoutGeometryRef.current = f.core.sGeom();
+    if (!following) f.refs.freezeRef.current.key = "reading-row";
+    let reads = 0;
+    for (const key of ["scrollTop", "clientHeight", "scrollHeight"] as const) {
+      const value = f.el[key];
+      Object.defineProperty(f.el, key, { get: () => { reads++; return value; } });
+    }
+    const bounds = spyOn(f.el, "getBoundingClientRect");
+    try {
+      for (let i = 0; i < 4; i++) {
+        f.input.onDirectManipulationStart();
+        f.input.onDirectManipulationStart();
+        f.onScroll();
+        f.input.onDirectManipulationEnd();
+        assertEquals(f.refs.nativeScrollActiveRef.current, true);
+        f.input.onDirectManipulationEnd();
+      }
+      assertEquals(f.refs.nativeScrollActiveRef.current, false);
+      assertEquals(f.refs.stick.current, following);
+      const saved = getTranscriptViewport(f.refs.sessionIdRef.current, "history");
+      assertEquals(saved?.scrollOffset, following ? 0 : -30);
+      assertEquals(saved?.anchorKey, following ? null : "reading-row");
+      assertEquals(reads, 0);
+      assertEquals(bounds.mock.calls.length, 0);
+    } finally {
+      clearTranscriptViewport(f.refs.sessionIdRef.current);
+      bounds.mockRestore();
+      f.core.resetStuckInteraction();
+    }
+  }
+});
+
+test("interrupted momentum saves the offset and skips stale anchor work after navigation", () => {
+  const f = scrollFixture();
+  const originalFrame = globalThis.requestAnimationFrame;
+  const frames: FrameRequestCallback[] = [];
+  globalThis.requestAnimationFrame = (callback) => frames.push(callback);
+  const capture = spyOn(f.core, "captureAnchor");
+  const session = f.refs.sessionIdRef.current;
+  try {
+    f.refs.freezeRef.current.key = "old-row";
+    f.core.checkpoint.remember(-47, true);
+    f.input.onDirectManipulationStart();
+    f.input.onDirectManipulationEnd();
+    const saved = getTranscriptViewport(session, "history");
+    assertEquals(saved?.scrollOffset, -47);
+    assertEquals(saved?.anchorKey, null);
+    assertEquals(capture.mock.calls.length, 0);
+    f.refs.sessionIdRef.current = "another-session";
+    assertEquals(frames.length, 1);
+    frames[0]!(0);
+    assertEquals(capture.mock.calls.length, 0);
+  } finally {
+    globalThis.requestAnimationFrame = originalFrame;
+    capture.mockRestore();
+    clearTranscriptViewport(session);
     f.core.resetStuckInteraction();
   }
 });

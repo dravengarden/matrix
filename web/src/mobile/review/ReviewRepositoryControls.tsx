@@ -1,9 +1,12 @@
+import { memo } from "react";
 import { Box, Stack, Tab, Tabs } from "@mui/material";
 import { useSurfaceProfile } from "../../surface/SurfaceProfile";
 
 export type RepositorySection = "changes" | "history" | "worktrees";
 
-export function ReviewRepositoryControls({
+// MUI Tabs measures its list on commit, even with a hidden indicator. Both
+// callbacks are state setters, so opening the rail can reuse the same tabs.
+export const ReviewRepositoryControls = memo(function ReviewRepositoryControls({
   section,
   onSection,
   onControls,
@@ -63,4 +66,4 @@ export function ReviewRepositoryControls({
       {section === "changes" && <Box ref={onControls} sx={{ display: "contents" }} />}
     </Stack>
   );
-}
+});

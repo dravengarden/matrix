@@ -1,3 +1,4 @@
+import { createDraftText, draftTextState } from "./draftText";
 import { deliveryDiagnostic, sendBlocked, settlementReporter } from "../deliveryUiTelemetry";
 import { type QueuedMessage, useStoreSelector } from "../store";
 import {
@@ -85,6 +86,7 @@ export interface ComposerDraftController {
   removeAttachment: (id: string) => void;
   clear: () => void;
   readAttachments: () => Attachment[];
+  readText: () => string;
   watchText: (listener: (text: string) => void) => () => void;
   consumeSentPrefix: (length: number, sent: readonly Attachment[]) => boolean;
   submit: () => boolean;
@@ -101,12 +103,8 @@ export interface ComposerDraftController {
 }
 
 export interface ComposerDraftControllerOptions {
-  /**
-   * Native text controls need React to mirror every input value. Desktop CM6
-   * owns its document, so mirroring each composition update would only rerender
-   * the whole Prompt workspace and delay the editor's next paint.
-   */
-  mirrorTextInReact?: boolean;
+  /** Compact touch editors subscribe directly while fullscreen mirrors every edit. */
+  mirrorTextInReact?: boolean | "compact";
 }
 
 // Owns the local, not-yet-sent prompt. This is product behaviour shared by the
@@ -202,11 +200,10 @@ export function useComposerDraftController(
   const seededText = useRef(
     promoteUnplacedImageTokens(seed.text, seed.attachments),
   ).current;
-  const [textState, setTextState] = useState(seededText);
-  const textRef = useRef(seededText);
-  const textListeners = useRef(new Set<(text: string) => void>());
+  const [draftText] = useState(() => createDraftText(seededText));
   const initialText = useRef(seededText);
-  const [hasText, setHasText] = useState(seededText.trim().length > 0);
+  const [, refreshText] = useState(0);
+  const [content, setContent] = useState(() => draftTextState(seededText));
   const attachmentsRef = useRef(seed.attachments);
   // A durability barrier is asynchronous. Track any edit made while it is
   // committing so its eventual acknowledgement cannot clear newer user input.
@@ -233,12 +230,12 @@ export function useComposerDraftController(
   const persistDraft = useCallback((): void => {
     const current = attachmentsRef.current;
     setDraft(sessionId, {
-      text: textRef.current,
+      text: draftText.read(),
       attachments: current.some((attachment) => attachment.pending)
         ? current.filter((attachment) => !attachment.pending)
         : current,
     });
-  }, [sessionId]);
+  }, [draftText, sessionId]);
 
   const setAttachments = useCallback<React.Dispatch<React.SetStateAction<Attachment[]>>>(
     (update): void => {
@@ -267,7 +264,7 @@ export function useComposerDraftController(
       subscribeDraftRestore(sessionId, (restored) => {
         const restoredIds = new Set(restored.attachments.map((attachment) => attachment.id));
         const held = new Set(attachmentsRef.current.map((attachment) => attachment.id));
-        for (const token of imageTokensInText(textRef.current)) {
+        for (const token of imageTokensInText(draftText.read())) {
           if (!restoredIds.has(token.id) && !held.has(token.id)) {
             editorRef.current?.deleteImage(token.id);
           }
@@ -283,10 +280,9 @@ export function useComposerDraftController(
   );
 
   const setText = useCallback((next: string): void => {
-    const previous = textRef.current;
+    const previous = draftText.read();
     if (next !== previous) draftRevisionRef.current += 1;
-    textRef.current = next;
-    for (const listener of textListeners.current) listener(next);
+    draftText.publish(next);
     const currentAttachments = attachmentsRef.current;
     if (currentAttachments.length > 0 || previous.includes("cowboy-att:") || next.includes("cowboy-att:")) {
       const reconciled = reconcileDeletedInlineImages(
@@ -307,30 +303,28 @@ export function useComposerDraftController(
         // reseeding CM6 with the pre-image draft. That stale seed is what
         // flashes a second pasted thumbnail and then deletes it.
         initialText.current = next;
+        if (mirrorTextInReact === "compact") refreshText((revision) => revision + 1);
       }
     }
-    const nextHasText = next.trim().length > 0;
-    setHasText((current) => current === nextHasText ? current : nextHasText);
+    setContent(draftTextState(next));
     // Store before anything else can happen to this composer. The store
     // already debounces disk I/O, and a React effect would run only after the
     // next render: on Desktop that render does not come per keystroke, and on
     // every surface a session switch can unmount the composer first.
     persistDraft();
-    if (mirrorTextInReact) setTextState(next);
-  }, [editorRef, mirrorTextInReact, persistDraft]);
+    if (mirrorTextInReact === true) refreshText((revision) => revision + 1);
+  }, [draftText, editorRef, mirrorTextInReact, persistDraft]);
 
   useEffect(() => {
     persistDraft();
   }, [persistDraft, attachments]);
 
   useEffect(
-    () => subscribeDraftAppend(sessionId, (added, options) => applyDraftAppend(editorRef.current, textRef.current, added, setText, options)),
+    () => subscribeDraftAppend(sessionId, (added, options) => applyDraftAppend(editorRef.current, draftText.read(), added, setText, options)),
     [editorRef, sessionId, setText],
   );
 
-  // Desktop reads the live ref whenever another meaningful state transition
-  // renders the shell. Mobile/native controls consume the reactive mirror.
-  const text = mirrorTextInReact ? textState : textRef.current;
+  const text = draftText.read();
 
   const pasteClipboardImages = (
     request: NativeClipboardImagePasteRequest,
@@ -369,11 +363,9 @@ export function useComposerDraftController(
     // would leave its document visible and feeding `value` back would break IME.
     editorRef.current?.clear();
     draftRevisionRef.current += 1;
-    textRef.current = "";
     initialText.current = "";
-    for (const listener of textListeners.current) listener("");
-    setTextState("");
-    setHasText(false);
+    draftText.publish("");
+    setContent("empty");
     attachmentsRef.current = [];
     setAttachmentsState([]);
     // Page View can intentionally unmount the composer immediately after send.
@@ -383,7 +375,7 @@ export function useComposerDraftController(
     setDraft(sessionId, { text: "", attachments: [] });
   };
 
-  const sendable = (hasText || attachments.length > 0) &&
+  const sendable = (content === "content" || attachments.length > 0) &&
     !attachments.some((attachment) => attachment.pending);
   const commitTracked = (
     action: (cmid?: string) => Promise<void>,
@@ -392,7 +384,7 @@ export function useComposerDraftController(
     deliveryDiagnostic("delivery", sessionId, "send.attempt", { mode }, "breadcrumb"); if (!sendable || committingRef.current) { sendBlocked(sessionId, committingRef.current ? "committing" : attachments.some(attachment => attachment.pending) ? "pending_attachments" : "empty"); return null; }
     committingRef.current = true;
     const submittedRevision = draftRevisionRef.current;
-    const submittedText = textRef.current; const cmid = newSubmissionCmid(); const settle = settlementReporter(sessionId, { text: submittedText, attachments: attachmentsRef.current, ...(cmid ? { cmid } : {}), draftRevision: submittedRevision }, mode);
+    const submittedText = draftText.read(); const cmid = newSubmissionCmid(); const settle = settlementReporter(sessionId, { text: submittedText, attachments: attachmentsRef.current, ...(cmid ? { cmid } : {}), draftRevision: submittedRevision }, mode);
     try {
       if (feedback) haptic();
       const confirmation = action(cmid);
@@ -402,7 +394,7 @@ export function useComposerDraftController(
         // an optimistic render. Keep the source editor intact until it resolves.
         // If the user changed the buffer during that short transaction, preserve
         // the newer buffer rather than clearing it underneath their caret.
-        if (draftRevisionRef.current !== submittedRevision) { settle("skipped_edited", textRef.current.length, attachmentsRef.current.length); return; }
+        if (draftRevisionRef.current !== submittedRevision) { settle("skipped_edited", draftText.read().length, attachmentsRef.current.length); return; }
         if (mountedRef.current) {
           clear(); settle("cleared", 0, 0, submittedText.length);
           return;
@@ -432,7 +424,7 @@ export function useComposerDraftController(
   };
   const preparedText = (): string =>
     prepareUserPrompt(
-      textRef.current.trimEnd(),
+      draftText.read().trimEnd(),
       editorRef.current?.consumeSelectedSlashCommand() ?? null,
     );
 
@@ -448,10 +440,8 @@ export function useComposerDraftController(
     removeAttachment,
     clear,
     readAttachments: () => attachmentsRef.current,
-    watchText: (listener) => {
-      textListeners.current.add(listener);
-      return () => { textListeners.current.delete(listener); };
-    },
+    readText: draftText.read,
+    watchText: draftText.subscribe,
     consumeSentPrefix: (length, sent) => {
       const editor = editorRef.current;
       if (!editor?.removeLeadingText?.(length)) return false;
