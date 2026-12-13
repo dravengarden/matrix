@@ -128,12 +128,20 @@ impl MachinePluginStore {
             envelope.auth_generation > 0,
             "invalid Provider auth generation"
         );
-        if envelope.action == ProviderAuthAction::Wipe {
+        let provider = &envelope.provider_id;
+        if let Err(reason) =
+            crate::provider_account::portable_credentials_allowed(&self.account_id, provider)
+        {
+            // A retired portable wipe has no authority to roll an unrelated
+            // native profile. Require portable evidence on native accounts.
+            ensure!(
+                envelope.action == ProviderAuthAction::Wipe
+                    && (self.account_id.is_default()
+                        || self.latest_auth_envelope(provider)?.is_some()),
+                "{reason}"
+            );
             return Ok(PreparedProviderAuth::Wipe);
         }
-        let provider = &envelope.provider_id;
-        crate::provider_account::portable_credentials_allowed(&self.account_id, provider)
-            .map_err(anyhow::Error::msg)?;
         let offline;
         let package = if let Some(active) = active {
             active

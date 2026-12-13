@@ -972,6 +972,8 @@ mod protocol_tests {
             assert!(named_auth_refusal(&envelope, 68).is_none());
         }
         envelope.provider_id = "claude-code".into();
+        assert!(named_auth_refusal(&envelope, 68).is_none());
+        envelope.action = crate::machine_protocol::ProviderAuthAction::Apply;
         assert!(named_auth_refusal(&envelope, 68).is_some());
         envelope.provider_id = "codex".into();
         assert!(named_auth_refusal(&envelope, 67).is_none());
