@@ -932,7 +932,19 @@ mod tests {
                 let mut main = pool.acquire().await.unwrap();
                 require_tables(
                     &sqlite_tables(&mut main).await.unwrap(),
-                    TABLES.iter().copied(),
+                    // Store::migrate adds these SQLite-only tables after the
+                    // raw SqliteStorage migration used by postgres_to_sqlite.
+                    // They have no source rows in the PostgreSQL snapshot.
+                    TABLES.iter().copied().chain([
+                        "registry_changes",
+                        "registry_revisions",
+                        "registry_bundles",
+                        "registry_candidates",
+                        "registry_releases",
+                        "ci_hosts",
+                        "ci_workers",
+                        "ci_jobs",
+                    ]),
                     "SQLite",
                 )
                 .unwrap();

@@ -10,12 +10,14 @@ import {
   type SxProps,
   type Theme,
 } from "@mui/material";
-import { useEffect, type RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { AgentToolsSettings } from "../AgentToolsPanel";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { InfoContent } from "../InfoSheet";
 import { ExperimentsPanel } from "../ExperimentsPanel";
+import { FleetOpsDashboard } from "../fleet-ops/FleetOpsDashboard";
 import { UpgradesDashboard } from "../upgrades/UpgradesDashboard";
+import { Action } from "../ui/primitives";
 import { ObservabilityDashboard } from "../observability/ObservabilityDashboard";
 import { MobileEvalsRoute } from "../evals/EvalsLazy";
 import { evalsEntryHidden, probeEvalsAvailability, useEvalsAvailability } from "../evals/route";
@@ -300,6 +302,38 @@ function MobileReadingRouteContent({
   );
 }
 
+function MobileUpgradesFleetRoute(): React.JSX.Element {
+  const [surface, setSurface] = useState<"upgrades" | "fleet-ops">("upgrades");
+  return (
+    <Stack spacing={1.5}>
+      <Box
+        role="group"
+        aria-label="Operational fleet surface"
+        data-mobile-fleet-switcher
+        sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}
+      >
+        <Action
+          variant="subtle"
+          density="touch"
+          active={surface === "upgrades"}
+          onClick={() => setSurface("upgrades")}
+        >
+          Upgrades &amp; Rollouts
+        </Action>
+        <Action
+          variant="subtle"
+          density="touch"
+          active={surface === "fleet-ops"}
+          onClick={() => setSurface("fleet-ops")}
+        >
+          Fleet CI/CD Ops
+        </Action>
+      </Box>
+      {surface === "fleet-ops" ? <FleetOpsDashboard compact /> : <UpgradesDashboard compact />}
+    </Stack>
+  );
+}
+
 function MobileSettingsSecondaryRoutes({
   mobileSettingsSection,
   changeMobileSettingsSection,
@@ -397,11 +431,11 @@ function MobileSettingsSecondaryRoutes({
       <MobileSettingsRoute
         id="upgrades"
         title="Upgrades & Rollouts"
-        description="Read-only fleet drift, Plugins, runtimes and receipts"
+        description="Read-only fleet drift, Plugins, runtimes, receipts, and CI/CD Ops"
         activeSection={mobileSettingsSection}
         onChange={changeMobileSettingsSection}
       >
-        <UpgradesDashboard compact />
+        <MobileUpgradesFleetRoute />
       </MobileSettingsRoute>
 
       {/* Keep legacy deep links without a second Logs entry in the index. */}

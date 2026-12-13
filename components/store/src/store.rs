@@ -51,6 +51,7 @@ pub mod background_commands;
 mod browser_devices;
 mod cardea_operations;
 pub mod child_capacity;
+pub mod ci;
 mod context_start;
 mod copy;
 mod core_security;
@@ -495,6 +496,7 @@ pub struct LoadedSession {
 
 #[derive(Clone)]
 pub struct Store {
+    ci: std::sync::Arc<tokio::sync::OnceCell<ci::Stores>>,
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
     observed_storage_metrics: std::sync::Arc<eval_facts::StoreObservation>,
@@ -1334,11 +1336,6 @@ impl Store {
         Self::with_eval_ledger(backend).await
     }
 
-    /// Serving persistence isolation applies only to the writable file Store.
-    pub fn has_writable_sqlite_file(&self) -> bool {
-        matches!(&self.backend, StorageBackend::Sqlite(db) if db.reservations.is_some())
-    }
-
     /// Stable backend label for health and diagnostics responses.
     #[must_use]
     pub fn backend_name(&self) -> &'static str {
@@ -1364,6 +1361,7 @@ impl Store {
 
     pub async fn migrate(&self) -> Result<()> {
         dispatch_storage!(self, migrate())?;
+        self.init_ci().await?;
         self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
         memory_settings_migration::run(self).await
