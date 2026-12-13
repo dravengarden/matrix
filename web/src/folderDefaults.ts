@@ -5,6 +5,7 @@ export const FOLDER_DEFAULT_FIELDS = {
   project: "Project",
   machine: "Files and commands on",
   runtime_machine: "Run agent on",
+  default_agent_id: "Agent",
   provider: "Agent",
   preset: "Model and reasoning preset",
   review_directory: "Review directory",

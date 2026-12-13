@@ -1,3 +1,4 @@
+import { runAgentBrowserChecks } from "./agents/agentBrowserChecks";
 /** Product components with isolated HTTP/socket fixtures; no Provider calls. */
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
@@ -40,6 +41,7 @@ export async function runSessionContextBrowserConformance(
   observe?: (stage: string) => Promise<void>,
   { createOnly = false }: { createOnly?: boolean } = {},
 ): Promise<string[]> {
+  await runAgentBrowserChecks();
   const realFetch = globalThis.fetch;
   const realSocket = globalThis.WebSocket;
   const checks: string[] = [];

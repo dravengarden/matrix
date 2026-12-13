@@ -214,7 +214,7 @@ pub(super) async fn read(
             Ok(json!({
                 "enabled": policy.enabled,
                 "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
-                "automations": automations,
+                "automations": api::agent_binding::list_rows(store,&owner,automations).await,
             }))
         }
         "automations.get" => {
@@ -263,13 +263,32 @@ pub(super) async fn read(
                 None
             };
 
-            Ok(json!({
+            let mut result = json!({
                 "automation": auto,
                 "active_revision_summary": active.as_ref().map(revision_summary),
                 "pending_revision_summary": pending.as_ref().map(revision_summary),
                 "recent_runs": runs,
                 "file_window": file_window,
-            }))
+            });
+            for (key, revision) in [
+                (
+                    "automation",
+                    auto.active_revision_id
+                        .as_deref()
+                        .or(auto.pending_revision_id.as_deref()),
+                ),
+                (
+                    "active_revision_summary",
+                    auto.active_revision_id.as_deref(),
+                ),
+                (
+                    "pending_revision_summary",
+                    auto.pending_revision_id.as_deref(),
+                ),
+            ] {
+                api::agent_binding::annotate(store, &owner, revision, &mut result[key]).await;
+            }
+            Ok(result)
         }
         "automations.runs" => {
             let id_or_slug = args
@@ -502,6 +521,8 @@ async fn execute_stage(
     #[serde(deny_unknown_fields)]
     struct McpStageInput {
         #[serde(default)]
+        agent_id: Option<String>,
+        #[serde(default)]
         automation: Option<String>,
         /// Relative directory under caller's workspace root (preferred for large bundles > 32 KiB).
         #[serde(default)]
@@ -534,6 +555,7 @@ async fn execute_stage(
         .or_else(|| input.spec.as_ref().map(|s| s.slug.clone()))
         .unwrap_or_default();
     let req = api::StageRequest {
+        agent_id: input.agent_id,
         operation_id: scoped_op,
         slug: None,
         files,

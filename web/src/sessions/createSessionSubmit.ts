@@ -1,3 +1,4 @@
+import type { AgentSelection, AgentBinding } from "../api/agents";
 import { apiFetch, apiFetchJson, apiFetchText } from "../api/httpClient";
 export type WorkspaceWorkItem = {
   id: string;
@@ -15,19 +16,20 @@ export type WorkspaceChoice = {
   active_work_items: readonly WorkspaceWorkItem[];
 };
 
-export interface CreateSessionRequestPayload {
-  provider: string;
-  provider_account_id: string | undefined;
+export type CreateSessionRequestPayload = (
+  | AgentSelection
+  | { provider: string; provider_account_id: string | undefined; preset: string | undefined }
+) & {
   context_sources: unknown;
   machine_id: string;
   runtime_machine_id: string | undefined;
   cwd: string;
   folder_id: string;
-  preset: string | undefined;
-  initial_prompt: string | undefined;
-}
 
-export interface CreateSessionResponse {
+  initial_prompt: string | undefined;
+};
+
+export interface CreateSessionResponse extends AgentBinding {
   session_id: string;
   provider_version?: string;
   provider_generation_digest?: string;
@@ -48,17 +50,20 @@ export async function postCreateSession({
   idempotencyKey: string;
   payload: CreateSessionRequestPayload;
 }): Promise<CreateSessionResponse> {
-  const response = await apiFetch(separate ? "/api/execution-sessions" : "/api/sessions", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "idempotency-key": idempotencyKey,
+  const response = await apiFetch(
+    separate && !("agent_id" in payload) ? "/api/execution-sessions" : "/api/sessions",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": idempotencyKey,
+      },
+      body: JSON.stringify({
+        ...payload,
+        origin: "web",
+      }),
     },
-    body: JSON.stringify({
-      ...payload,
-      origin: "web",
-    }),
-  });
+  );
   if (!response.ok) {
     const detail = (await apiFetchText(response)).trim();
     throw new Error(detail || `Session creation failed (${response.status})`);

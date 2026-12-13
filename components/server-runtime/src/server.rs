@@ -11,6 +11,7 @@
 //! challenge before WebSocket protocol negotiation.
 
 pub mod agent_tools;
+pub mod agents;
 pub mod artifact_browser;
 pub mod automations;
 pub mod background_commands;
@@ -1018,6 +1019,14 @@ pub struct SessionPromptRequest {
 /// observe the authoritative preparation lifecycle on the destination page.
 #[derive(Debug, Deserialize)]
 pub struct NewSessionRequest {
+    #[serde(default, alias = "agent")]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub agent_revision: Option<i64>,
+    #[serde(default)]
+    pub overrides: serde_json::Value,
+    #[serde(skip)]
+    pub binding: Option<agents::Binding>,
     #[serde(default)]
     pub context_sources: Vec<String>,
     /// Only the durable context transition may reserve a creation identity.
@@ -1069,6 +1078,10 @@ pub struct NewSessionRequest {
 #[derive(Debug, Serialize)]
 pub struct NewSessionResponse {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_revision: Option<i64>,
     /// Client message id the creation transaction gave `initial_prompt`, so a
     /// caller can follow that first turn (`initial:<id>` on these paths).
     #[serde(skip_serializing_if = "Option::is_none")]

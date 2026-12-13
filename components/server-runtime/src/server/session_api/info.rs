@@ -26,6 +26,23 @@ pub async fn api_session_info(
     match state.hub.session_info(&session_id) {
         Some(mut info) => {
             info.meta = info.meta.for_client();
+            if let (Some(db), Some(owner)) = (&state.store, info.meta.owner_user_id.as_deref())
+                && let Ok(number) = i32::try_from(info.meta.active_agent_no)
+                && let Ok(Some(scope)) = db.session_agent_scope(&session_id, number).await
+                && let (Some(id), Some(revision)) = (scope.agent_id, scope.agent_revision)
+            {
+                let changed = db
+                    .agent(owner, &id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_none_or(|a| a.current_revision != revision);
+                let mut v = serde_json::json!(info);
+                v["agent_id"] = id.into();
+                v["agent_revision"] = revision.into();
+                v["agent_changed"] = changed.into();
+                return Json(v).into_response();
+            }
             Json(info).into_response()
         }
         None => (StatusCode::NOT_FOUND, "unknown session").into_response(),

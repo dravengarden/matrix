@@ -167,6 +167,9 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     {
         return RouteAuth::Product;
     }
+    if path == "/api/agents" || path.starts_with("/api/agents/") {
+        return RouteAuth::ProductOperator;
+    }
     if path == "/api/provider-accounts" || path.starts_with("/api/provider-accounts/") {
         return RouteAuth::ProductOperator;
     }

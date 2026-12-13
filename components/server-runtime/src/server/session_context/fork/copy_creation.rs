@@ -42,6 +42,10 @@ pub(super) async fn create_duplicate_destination(
         return Err(error);
     }
     let create = NewSessionRequest {
+        agent_id: request.agent_id.clone(),
+        agent_revision: request.agent_revision,
+        overrides: request.overrides.clone(),
+        binding: None,
         provider: request.provider.clone(),
         provider_account_id: Some(request.provider_account_id.clone()),
         machine_id,

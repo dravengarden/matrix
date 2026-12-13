@@ -1,3 +1,4 @@
+import { AgentChangeNotice } from "../../agents/AgentsNavigation";
 import { Box, Stack } from "@mui/material";
 import { KeyboardDoubleArrowLeft, Refresh } from "@mui/icons-material";
 import { ChromeAction, Notice, uiSize, useUiTokens } from "../../ui";
@@ -101,6 +102,7 @@ export function DesktopStagePrompt() {
             onClick={stage.togglePrompt}
           />
         </Stack>
+        {target && <AgentChangeNotice key={target.id} session={target} />}
         {target && <DesktopPromptRunConfigStrip session={target} />}
         {target ? (
           <Box

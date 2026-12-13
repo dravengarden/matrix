@@ -1,3 +1,4 @@
+import { useAgents } from "./agents/useAgents";
 import { useId, useRef } from "react";
 import { Box, ListItemButton, ListItemText, Stack, Typography } from "@mui/material";
 import { ExpandLess, ExpandMore, Tune } from "@mui/icons-material";
@@ -80,14 +81,13 @@ export function FolderCreationDefaults({
   const project = projects.find((p) => p.value === effective.project);
   const machineName = (value: string | null | undefined) =>
     value && (machines.find((m) => m.id === value)?.display_name ?? value);
-  const preset = entry?.manifest.configuration.presets.find(
-    (p) => `${provider}/${p.id}` === effective.preset,
-  );
+  const { agents } = useAgents();
+  const preset = entry?.manifest.configuration.presets.find((p) => `${provider}/${p.id}` === effective.preset);
   const summary = [
     project?.label ?? effective.project ?? "Choose project when creating",
     machineName(effective.machine),
-    entry?.manifest.display.name ?? (provider === "claude-code" ? "Claude" : provider),
-    preset?.name ?? effective.preset,
+    agents?.length ? agents.find((a) => a.id === effective.default_agent_id)?.name ?? effective.default_agent_id ?? "Choose Agent when creating" : entry?.manifest.display.name ?? (provider === "claude-code" ? "Claude" : provider),
+    agents?.length ? null : preset?.name ?? effective.preset,
     effective.runtime_machine ? `Agent on ${machineName(effective.runtime_machine)}` : null,
     effective.review_directory !== undefined
       ? `Review: ${reviewDirectoryLabel(effective.review_directory, machines, sessions)}`

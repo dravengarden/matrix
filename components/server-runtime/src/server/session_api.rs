@@ -757,8 +757,15 @@ pub async fn api_new_session_with_inheritance(
     inheritance: Option<Extension<SessionCreationInheritance>>,
     delegation_goal: Option<Extension<crate::runtime_wire::delegation_goal::DelegationGoal>>,
     delegation_task: Option<Extension<SessionDelegationTask>>,
-    Json(req): Json<NewSessionRequest>,
+    Json(mut req): Json<NewSessionRequest>,
 ) -> Response {
+    if let Err(code) = agents::prepare_session(&state, &authenticated, &mut req).await {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error":{"code":code}})),
+        )
+            .into_response();
+    }
     // Ordinary Agent API creation does not inherit the planner's Tools or
     // MCP policy. Carry its verified creator identity through the same
     // preparation hold so its Codex preferences are initialized first too.
@@ -836,6 +843,7 @@ async fn create_new_session(
             "provider_account_id": provider_account_id,
             "context_sources": req.context_sources,
         })).expect("typed creation request");
+        request.binding = req.binding;
         request.reserved_id = req.reserved_id;
         request.retained_auth_generation = req.retained_auth_generation;
         return execution::sessions::create(
@@ -1013,84 +1021,8 @@ impl Drop for InheritancePreparation<'_> {
     }
 }
 
-/// Applies the request's directory defaults and resolves its Provider
-/// account and the runtime Machine a directory session should execute on.
-#[expect(
-    clippy::result_large_err,
-    reason = "HTTP rejection is an owned Axum response returned directly by its handler"
-)]
-async fn resolve_new_session_defaults(
-    state: &Arc<AppState>,
-    principal: &ProductPrincipal,
-    req: &mut NewSessionRequest,
-    parent_runtime: Option<&str>,
-) -> Result<(crate::provider_account::ProviderAccountId, Option<String>), Response> {
-    if let Err(error) = session_context::validate_sources(state, principal, &req.context_sources) {
-        return Err((StatusCode::BAD_REQUEST, error).into_response());
-    }
-    use crate::session_folders::defaults::DefaultKey;
-    let defaults = match folder_defaults::resolve(state, principal, req.folder_id.as_deref()) {
-        Ok(value) => value,
-        Err(error) => return Err((StatusCode::BAD_REQUEST, error).into_response()),
-    };
-    let provider_overridden = !req.provider.is_empty();
-    if req.provider.is_empty() {
-        req.provider = folder_defaults::value(&defaults, DefaultKey::Provider)
-            .unwrap_or_else(|| "claude-code".into());
-    }
-    let provider_account_id = match provider_accounts::resolve_for_create(
-        &state.accounts,
-        &principal.user_id,
-        &req.provider,
-        req.provider_account_id.as_ref(),
-    )
-    .await
-    {
-        Ok(id) => id,
-        Err(code) => {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({"error":{"code":code}})),
-            )
-                .into_response());
-        }
-    };
-    if req.machine_id == "local" {
-        req.machine_id = folder_defaults::value(&defaults, DefaultKey::Machine)
-            .unwrap_or(std::mem::take(&mut req.machine_id));
-    }
-    if req.cwd.is_none() {
-        req.cwd = folder_defaults::value(&defaults, DefaultKey::Project);
-    }
-    if req.folder_id.is_some() && (req.machine_id == "local" || req.cwd.is_none()) {
-        if req.cwd.is_none() && defaults.values.get(&DefaultKey::Project) == Some(&None) {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "This directory has no project binding; select a project explicitly",
-            )
-                .into_response());
-        }
-        match folder_defaults::default_workspace(
-            state,
-            (req.machine_id != "local").then_some(req.machine_id.as_str()),
-            req.cwd.as_deref(),
-        )
-        .await
-        {
-            Ok((machine, project)) => {
-                req.machine_id = machine;
-                req.cwd = Some(project);
-            }
-            Err(error) => return Err((StatusCode::BAD_REQUEST, error).into_response()),
-        }
-    }
-    if req.preset.is_none() {
-        req.preset =
-            folder_defaults::inherited_preset(&req.provider, &defaults, provider_overridden);
-    }
-    let runtime = creation_defaults::runtime(state, req, &defaults, parent_runtime).await;
-    Ok((provider_account_id, runtime))
-}
+mod resolve_creation;
+use resolve_creation::resolve_new_session_defaults;
 
 fn creation_prompt_id(session: &str, prompt: Option<&str>) -> Option<String> {
     prompt
@@ -1215,6 +1147,11 @@ pub(super) async fn create_machine_session(
         return (StatusCode::CONFLICT, error).into_response();
     }
 
+    if let Err(error) =
+        agents::persist(state, &principal.user_id, &session_id, req.binding.as_ref()).await
+    {
+        return (StatusCode::CONFLICT, error).into_response();
+    }
     if let Err(error) = apply_creation_settings(
         state,
         principal,
@@ -1252,6 +1189,8 @@ pub(super) async fn create_machine_session(
     (
         StatusCode::CREATED,
         Json(NewSessionResponse {
+            agent_id: req.binding.as_ref().map(|b| b.id.clone()),
+            agent_revision: req.binding.as_ref().map(|b| b.revision),
             session_id,
             initial_prompt_id,
             provider_account_id: provider_account_id.clone(),
@@ -1308,6 +1247,11 @@ async fn create_local_session(
         product_session_owner(state.product_auth_enabled, principal),
     ) {
         Ok(session_id) => {
+            if let Err(error) =
+                agents::persist(state, &principal.user_id, &session_id, req.binding.as_ref()).await
+            {
+                return (StatusCode::CONFLICT, error).into_response();
+            }
             if inheritance.is_some()
                 && let Err(error) = apply_creation_settings(
                     state,
@@ -1374,6 +1318,8 @@ async fn create_local_session(
             (
                 StatusCode::CREATED,
                 Json(NewSessionResponse {
+                    agent_id: req.binding.as_ref().map(|b| b.id.clone()),
+                    agent_revision: req.binding.as_ref().map(|b| b.revision),
                     session_id,
                     initial_prompt_id,
                     provider_version: String::new(),

@@ -404,11 +404,11 @@ fn exact_operation_help(op: &str) -> Option<&'static str> {
              // Use chars:12000 for long results; continue from result.range.next when non-null.\n",
         ),
         "calls.start" => Some(
-            "// matrix_execute({action:'calls.start',operation,arguments:{provider?, preset?, purpose?:'analysis'|'review'|'design_review', \
+            "// matrix_execute({action:'calls.start',operation,arguments:{agent?, overrides?, provider?, preset?, purpose?:'analysis'|'review'|'design_review', \
              instruction?, focus?, task?, base?, fresh?, child_session_id?, files?, root?, sessions?, risk?, reason?, role?, category?, paths?, traits?, escalated_from?, escalation_trigger?, \
              capability?:'image.generate'|'image.edit', notify?:bool, ask?:bool, title?}})\n\
              // Ask: scoped reviews use focus (+ task/base/root), continued reviews and other asks use instruction.\n\
-             // provider, not agent; omit preset to route. critical needs category and reason; risk:'high' needs reason. notify:true for long asks.\n\
+             // Use an id from agents.list or omit selectors to route. Legacy provider and preset require one matching Agent. critical needs category and reason; risk:'high' needs reason. notify:true for long asks.\n\
              // sessions is standalone history analysis. Delegate edits with control.apply sessions.delegate.\n",
         ),
         "session.event" => Some(

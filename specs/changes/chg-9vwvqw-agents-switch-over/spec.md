@@ -70,6 +70,8 @@ records (step 6), cleanup (step 7).
    Agent edits stage binding-only revisions; the Agent edit dialog, when
    stepped up, offers to approve them in the same confirmation.
 
+Implementation note for Decision 9 (R2 req-rf4at2). Automations use the runtime default model. Their immutable placement-specific Agent projection keeps the source identity and revision, runtime, Backend, Account and R2-enforceable tools, MCP bindings and skills (currently empty), with model, effort and preset null. Only changes to those binding fields stage pending revisions for approval. Model and effort edits leave automation revisions unchanged.
+
 ### Agent surfaces (MCP)
 
 10. Reads: `agents.list`, `agents.get` (no credentials). Execution:
@@ -89,6 +91,14 @@ records (step 6), cleanup (step 7).
     runtime, Machine placement, model, effort, gates). It runs in the gate and
     once against a copy of the Hawk production store before the switch
     release is activated; any mismatch blocks activation.
+
+Implementation note for Decision 11. The store check covers live legacy sessions,
+untrashed folder defaults, active revisions of enabled automations and cron,
+Skill Config, Tools targets and new MCP requests using distinct current selectors.
+Deleted accounts, retired card defaults, closed or trashed sessions and completed
+call receipts do not supply launch targets. The gate exercises image and
+continuation inputs synthetically. Retired folder presets remain visible in the
+migration report and must be refused by both paths.
 
 ## Delta
 

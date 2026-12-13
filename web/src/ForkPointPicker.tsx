@@ -25,11 +25,12 @@ import { newUuid } from "./uuid";
 export const LATEST_FORK_POINT_KEY = "latest";
 
 export type PendingSettingsFork =
-  | { mode: "fork"; operation: string; messageId?: string | undefined; config: ForkConfig }
+  | { mode: "fork"; agent_id?: string; operation: string; messageId?: string | undefined; config: ForkConfig }
   | {
       mode: "linked";
       operation: string;
       body: {
+        agent_id?: string;
         provider: string;
         provider_account_id: string;
         preset: string | null;
@@ -41,6 +42,7 @@ export type PendingSettingsFork =
     };
 
 export function buildSettingsForkAttempt(input: {
+  agentId?: string | undefined;
   forkMode: "fork" | "linked";
   provider: string;
   account: string;
@@ -53,6 +55,7 @@ export function buildSettingsForkAttempt(input: {
   if (input.forkMode === "fork") {
     return {
       mode: "fork",
+      ...(input.agentId ? { agent_id: input.agentId } : {}),
       operation: `duplicate-${newUuid()}`,
       ...(input.forkPoint?.messageId ? { messageId: input.forkPoint.messageId } : {}),
       config: input.overrides,
@@ -62,6 +65,7 @@ export function buildSettingsForkAttempt(input: {
     mode: "linked",
     operation: `duplicate-${newUuid()}`,
     body: {
+      ...(input.agentId ? { agent_id: input.agentId } : {}),
       provider: input.provider,
       provider_account_id: input.account,
       preset: input.preset || null,
@@ -78,6 +82,7 @@ export function buildSettingsForkAttempt(input: {
 export function submitSettingsFork(sessionId: string, attempt: PendingSettingsFork) {
   return attempt.mode === "fork"
     ? forkSession(sessionId, {
+        agent_id: attempt.agent_id,
         operation: attempt.operation,
         ...(attempt.messageId ? { messageId: attempt.messageId } : {}),
         config: attempt.config,
@@ -226,6 +231,7 @@ export function useSettingsForkPlan(input: {
   machines: readonly MachineSummary[];
   supportsWorkspaceMode: boolean;
   sourceAccount: string;
+  agentId?: string | undefined;
   provider: string;
   account: string;
   preset: string | undefined;
@@ -258,6 +264,7 @@ export function useSettingsForkPlan(input: {
       : input.copyUncommitted
     : undefined;
   const choiceSignature = JSON.stringify([
+    input.agentId,
     input.provider,
     input.account,
     input.preset,
@@ -274,6 +281,7 @@ export function useSettingsForkPlan(input: {
         signature: choiceSignature,
         attempt: buildSettingsForkAttempt({
           forkMode,
+          agentId: input.agentId,
           provider: input.provider,
           account: input.account,
           preset: input.preset,

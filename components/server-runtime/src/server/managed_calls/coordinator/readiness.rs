@@ -448,13 +448,14 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
     // A child runs on its owner's default subscription of the Provider, as a
     // session created without an explicit account would. A named default
     // needs its native login on this Machine; it never falls back.
+    let explicit = crate::server::agents::calls::account(provider);
     let account = match owner {
         Some(owner) => {
             match super::super::super::provider_accounts::resolve_for_create(
                 &state.accounts,
                 owner,
                 provider,
-                None,
+                explicit.as_ref(),
             )
             .await
             {

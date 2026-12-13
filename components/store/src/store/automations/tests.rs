@@ -1547,10 +1547,10 @@ async fn run_binding_contract(store: &Store) {
         .digests(&legacy)
         .unwrap();
     let insert = format!(
-        "INSERT INTO automation_revision_bindings VALUES ('{id}','binding-owner','snap',2,'{snapshot}')"
+        "INSERT INTO automation_revision_bindings(revision_id,owner_user_id,snapshot_id,digest_version,snapshot_digest) VALUES ('{id}','binding-owner','snap',2,'{snapshot}')"
     );
     for sql in [
-        "INSERT INTO agents VALUES ('binding-owner','g','Agent',FALSE,1)".to_owned(),
+        "INSERT INTO agents VALUES ('binding-owner','g','Agent',FALSE,1,NULL)".to_owned(),
         format!("INSERT INTO agent_revisions VALUES ('binding-owner','g',1,1,'{agent}')"),
         format!(
             "INSERT INTO binding_snapshots VALUES ('binding-owner','snap','g',1,1,'{payload}','{snapshot}')"
@@ -1686,4 +1686,174 @@ async fn run_binding_contract(store: &Store) {
             .unwrap()
             .is_some()
     );
+
+    // Exercise the actual transactional writer against the same R2 evidence.
+    store
+        .execute_for_test(
+            "UPDATE agents SET current_revision=1 WHERE owner_user_id='binding-owner'",
+        )
+        .await
+        .unwrap();
+    input.existing_automation_id = Some(aid);
+    input.operation_id = "bound-stage-new".into();
+    input.request_hash = "bound-stage-hash".into();
+    input.definition_digest = legacy;
+    assert!(store.stage_bound_automation(&input, "g", 2).await.is_err());
+    let written = store.stage_bound_automation(&input, "g", 1).await.unwrap();
+    assert!(written.revision.definition_digest.starts_with("v2:sha256:"));
+    let binding = store
+        .automation_binding(owner, &written.revision.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.agent_id, "g");
+    assert_eq!(binding.agent_revision, 1);
+    assert!(
+        store
+            .executable_automation_revision(&written.revision.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let replay = store.stage_bound_automation(&input, "g", 1).await.unwrap();
+    assert!(replay.replayed);
+    assert_eq!(written.revision.id, replay.revision.id);
+
+    // A reusable interactive Agent can carry a preset, but its R2 revision
+    // must still verify with exactly the approved placement and no preset.
+    let mut interactive = store.agent(owner, "g").await.unwrap().unwrap().definition;
+    interactive.placement.clear();
+    interactive.model = json!("interactive-model");
+    interactive.effort = json!("high");
+    interactive
+        .override_policy
+        .insert("preset".into(), json!("codex/example"));
+    let agent_id = store
+        .create_agent(owner, "Interactive", &interactive, None)
+        .await
+        .unwrap();
+    input.operation_id = "interactive-stage".into();
+    input.request_hash = "interactive-hash".into();
+    let staged = store
+        .stage_bound_automation(&input, &agent_id, 1)
+        .await
+        .unwrap();
+    let head = staged.revision.id;
+    let evidence = store
+        .automation_binding(owner, &head)
+        .await
+        .unwrap()
+        .unwrap();
+    let projected = store
+        .agent_revision(owner, &agent_id, evidence.agent_revision)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        projected.model.is_null()
+            && projected.effort.is_null()
+            && projected.override_policy.is_empty()
+    );
+    assert_eq!(projected.placement["workspace_id"], "ws-main");
+    assert_eq!(
+        store.automation_agent_source(owner, &head).await.unwrap(),
+        Some((agent_id.clone(), 1))
+    );
+    assert_eq!(
+        store
+            .agent(owner, &agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .definition,
+        interactive
+    );
+    interactive.effort = json!("low");
+    store
+        .revise_agent(owner, &agent_id, 1, "Interactive", &interactive, false)
+        .await
+        .unwrap();
+    let targets = store
+        .automation_agent_targets(owner, &agent_id)
+        .await
+        .unwrap();
+    assert_eq!(targets, vec![(staged.automation.id, head.clone())]);
+    assert!(
+        store
+            .revise_agent_with_automations(owner, &agent_id, 2, "Interactive", &interactive, &[])
+            .await
+            .is_err()
+    );
+
+    interactive.account_id = "acct-2".into();
+    input.operation_id = "agent-binding-only".into();
+    input.request_hash = "agent-binding-only-hash".into();
+    input.provider_account_id = Some("acct-2".into());
+    let mut files: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&input.context_files_json).unwrap();
+    let cfg = files.get_mut("automation.jsonc").unwrap();
+    *cfg = cfg.replace("acct-1", "acct-2");
+    let bundle = build_canonical_bundle(
+        files,
+        cowboy_wire::automations::spec::ValidationPolicy::default(),
+    )
+    .unwrap();
+    input.bundle_definition_digest = bundle.definition_digest;
+    input.context_tree_digest = bundle.context_tree_digest;
+    input.context_files_json = serde_json::to_string(&bundle.files).unwrap();
+    input.canonical_config_json = bundle.canonical_config_json;
+    input.pinned_files_json = serde_json::to_string(&bundle.pinned_files).unwrap();
+    let mut placement = projected.placement;
+    placement.insert("provider_account_id".into(), json!("acct-2"));
+    input.definition_digest = compute_placement_bound_definition_digest(
+        &input.bundle_definition_digest,
+        &input.context_tree_digest,
+        &serde_json::from_value(json!(placement)).unwrap(),
+    );
+    let mut plan = super::Restage {
+        head: head.clone(),
+        input,
+    };
+    plan.input.max_owner_bytes = 0;
+    assert!(
+        store
+            .revise_agent_with_automations(
+                owner,
+                &agent_id,
+                2,
+                "Interactive",
+                &interactive,
+                std::slice::from_ref(&plan)
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .agent(owner, &agent_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .current_revision,
+        2
+    );
+    plan.input.max_owner_bytes = 32 * 1024 * 1024;
+    let ids = store
+        .revise_agent_with_automations(owner, &agent_id, 2, "Interactive", &interactive, &[plan])
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(
+        store.automation_agent_source(owner, &ids[0]).await.unwrap(),
+        Some((agent_id, 3))
+    );
+    for (id, account) in [(&head, "acct-1"), (&ids[0], "acct-2")] {
+        let rev = store
+            .executable_automation_revision(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(rev.provider_account_id.as_deref(), Some(account));
+        assert_eq!(rev.prompt_text, "Do work");
+    }
 }

@@ -271,13 +271,33 @@ async fn drive(state: &Arc<AppState>, parent: &str, call: &str) {
             }
             continue;
         }
-        let step = match record.state {
-            State::Queued => claim(state, &store, &record).await,
-            State::Starting => launch(state, &store, &record).await,
-            State::Running | State::WaitingInput | State::Stopping => {
-                observe(state, &store, &record).await
+        let step = async {
+            match record.state {
+                State::Queued => claim(state, &store, &record).await,
+                State::Starting => launch(state, &store, &record).await,
+                State::Running | State::WaitingInput | State::Stopping => {
+                    observe(state, &store, &record).await
+                }
+                State::Completed | State::Failed | State::Cancelled => Step::Done,
             }
-            State::Completed | State::Failed | State::Cancelled => Step::Done,
+        };
+        let step = if matches!(record.state, State::Queued | State::Starting) {
+            match crate::server::agents::calls::restore(state, &record).await {
+                Ok(Some(b)) => crate::server::agents::calls::TARGET.scope(b, step).await,
+                Ok(None) => step.await,
+                Err(_) => {
+                    advance(
+                        state,
+                        &store,
+                        &record,
+                        fail("authentication_required", None),
+                    )
+                    .await;
+                    Step::Again
+                }
+            }
+        } else {
+            step.await
         };
         match step {
             Step::Again => {}
@@ -1121,7 +1141,25 @@ async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<
         } else {
             "authentication_required"
         }
-    })
+    })?;
+    if let Some(b) = crate::server::agents::calls::active() {
+        crate::server::agents::persist(
+            state,
+            parent
+                .meta
+                .owner_user_id
+                .as_deref()
+                .ok_or("parent_unavailable")?,
+            &record.child_session_id,
+            Some(&b),
+        )
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error,"could not bind managed child");
+            "capacity"
+        })?;
+    }
+    Ok(())
 }
 
 fn result_value(text: &str, stop_reason: &str, structured: Option<&Value>) -> Value {

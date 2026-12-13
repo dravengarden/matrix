@@ -161,6 +161,8 @@ pub async fn availability(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateRequest {
+    #[serde(skip)]
+    pub binding: Option<crate::server::agents::Binding>,
     #[serde(default)]
     context_sources: Vec<String>,
     #[serde(skip)]
@@ -249,9 +251,11 @@ pub async fn create(
         )
         .await;
     }
+    let binding = request.binding.clone();
     match create_checked(&state, &authenticated, request, provider_account_id, inheritance.as_deref()).await {
         Ok(meta) => (StatusCode::CREATED, Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
+            "agent_id":binding.as_ref().map(|b|&b.id),"agent_revision":binding.as_ref().map(|b|b.revision),
             "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
             "provider_generation_digest":meta.provider_generation_digest,
             "provider_auth_generation":meta.provider_auth_generation,
@@ -303,8 +307,13 @@ async fn create_colocated(
         .as_ref()
         .filter(|text| !text.trim().is_empty())
         .map(|_| format!("initial:{session_id}"));
+    let binding = request.binding.clone();
     let cwd = Some(request.cwd);
     let req = NewSessionRequest {
+        agent_id: None,
+        agent_revision: None,
+        overrides: serde_json::Value::Null,
+        binding: request.binding,
         provider: request.provider,
         provider_account_id: Some(account.clone()),
         machine_id: request.machine_id,
@@ -346,6 +355,7 @@ async fn create_colocated(
         StatusCode::CREATED,
         Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
+            "agent_id":binding.as_ref().map(|b|&b.id),"agent_revision":binding.as_ref().map(|b|b.revision),
             "initial_prompt_id":initial_prompt_id,
             "provider_generation_digest":meta.provider_generation_digest,
             "provider_auth_generation":meta.provider_auth_generation,
@@ -503,6 +513,13 @@ async fn create_checked(
     )?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
+    crate::server::agents::persist(
+        state,
+        &authenticated.principal.user_id,
+        &session_id,
+        request.binding.as_ref(),
+    )
+    .await?;
     apply_creation_settings(
         state,
         &authenticated.principal,

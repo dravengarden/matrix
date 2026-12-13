@@ -249,8 +249,18 @@ pub struct Returned {
     pub content: Vec<serde_json::Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedAgent {
+    pub id: String,
+    pub revision: i64,
+    pub overrides: serde_json::Value,
+    pub preset: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Context {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged_agent: Option<StagedAgent>,
     pub revision: u64,
     #[serde(default)]
     pub sources: Vec<String>,

@@ -7,6 +7,20 @@ struct Apply {
     input: Value,
 }
 
+fn parse_write(args: &Value) -> Result<Apply, ActionError> {
+    let input: Apply = serde_json::from_value(args.clone()).map_err(ActionError::from)?;
+    if matches!(
+        input.name.as_str(),
+        "agents.create" | "agents.update" | "agents.patch" | "agents.duplicate" | "agents.archive"
+    ) {
+        return Err("owner_only_preference".into());
+    }
+    if !catalog::find(&input.name).ok_or("unknown_operation")?.write {
+        return Err("read_only".into());
+    }
+    Ok(input)
+}
+
 pub(in crate::server::agent_api) async fn apply(
     state: &Arc<AppState>,
     parent: &SessionMeta,
@@ -18,28 +32,15 @@ pub(in crate::server::agent_api) async fn apply(
     if !control_supported(state, parent) {
         return Err("unsupported_capability".into());
     }
-    let mut input: Apply = serde_json::from_value(args.clone()).map_err(ActionError::from)?;
-    if !catalog::find(&input.name).ok_or("unknown_operation")?.write {
-        return Err("read_only".into());
-    }
+    let mut input = parse_write(&args)?;
     let auth = identity(state, parent, true).await?;
-    let mut delegation = if input.name == "sessions.delegate" {
-        let omitted = input.input.get("preset").is_none();
-        if omitted {
-            if let Some(receipt) =
-                replay_default_delegation(state, parent, &auth, &args, operation).await?
-            {
-                return Ok(receipt);
-            }
-            input.input["preset"] =
-                json!(delegate::default_preset(state, &auth, parent, &input.input).await?);
-        }
-        Some(prepare_delegation(
-            state, parent, &auth, &mut input, omitted,
-        )?)
-    } else {
-        None
-    };
+    if matches!(input.name.as_str(), "sessions.delegate" | "sessions.create")
+        && let Some(receipt) =
+            replay_default_delegation(state, parent, &auth, &args, operation).await?
+    {
+        return Ok(receipt);
+    }
+    let (mut delegation, deprecated) = prepare_target(state, parent, &auth, &mut input).await?;
     scoped_targets(&state.hub, parent, &input.name, &input.input)?;
     write_gate(
         state,
@@ -97,7 +98,16 @@ pub(in crate::server::agent_api) async fn apply(
     let task = tokio::spawn(async move {
         let _slot = slot;
         let refusal = if let Some(delegation) = &mut delegation {
-            match delegate::admit(&state, &auth, &parent, &mut input.input, delegation).await {
+            match delegate::admit_target(
+                &state,
+                &auth,
+                &parent,
+                &mut input.input,
+                delegation,
+                deprecated,
+            )
+            .await
+            {
                 Ok(reservation) => {
                     wait.set_delegation_reservation(reservation);
                     None
@@ -133,6 +143,10 @@ pub(in crate::server::agent_api) async fn apply(
         // dispatch; every other result frees the untransferred slot here.
         wait.set_delegation_reservation(None);
         spawn::commit_turn_grant(&state, grant, &result).await;
+        if deprecated {
+            result["deprecation"] =
+                json!("Pass agent instead of provider, provider_account_id or preset");
+        }
         result["domain_operation"] = json!(domain_operation);
         let asynchronous = wait.active().then(|| result.clone());
         wait.finish(&mut result).await;
@@ -154,6 +168,54 @@ pub(in crate::server::agent_api) async fn apply(
     submission_reply_at(task, pending, reply_deadline)
         .await
         .map_err(Into::into)
+}
+
+async fn prepare_target(
+    state: &Arc<AppState>,
+    parent: &SessionMeta,
+    auth: &web::AuthenticatedProductRequest,
+    input: &mut Apply,
+) -> Result<(Option<Value>, bool), ActionError> {
+    if input.name == "sessions.delegate"
+        && input.input.get("preset").is_some()
+        && input.input.get("agent").is_none()
+        && input.input.get("agent_id").is_none()
+    {
+        let account = input
+            .input
+            .as_object_mut()
+            .and_then(|m| m.remove("provider_account_id"));
+        let delegation = prepare_delegation(state, parent, auth, input, false)?;
+        if let Some(account) = account {
+            input.input["body"]["provider_account_id"] = account;
+        }
+        return Ok((Some(delegation), true));
+    }
+    let selected = agent_target::select(
+        state,
+        &auth.principal.user_id,
+        &input.name,
+        &mut input.input,
+    )
+    .await?;
+    let delegation = if input.name == "sessions.delegate" {
+        let omitted = input.input.get("preset").is_none();
+        if omitted {
+            input.input["preset"] =
+                json!(delegate::default_preset(state, auth, parent, &input.input).await?);
+        }
+        Some(prepare_delegation(state, parent, auth, input, omitted)?)
+    } else {
+        None
+    };
+    if let Some((b, _, overrides)) = &selected {
+        if delegation.is_some() && b.pin.is_some() {
+            // Delegation initially uses the project Machine as a placeholder.
+            input.input["body"]["runtime_machine_id"] = Value::Null;
+        }
+        agent_target::project(&mut input.input["body"], b, overrides, true)?;
+    }
+    Ok((delegation, selected.is_some_and(|(_, legacy, _)| legacy)))
 }
 
 fn domain_operation(

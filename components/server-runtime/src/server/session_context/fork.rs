@@ -51,6 +51,12 @@ impl From<&str> for ForkFailure {
 
 #[derive(Debug, Deserialize)]
 pub struct ForkRequest {
+    #[serde(default)]
+    pub agent_revision: Option<i64>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub overrides: serde_json::Value,
     pub operation: String,
     /// Provider ID of a turn-final assistant message; omitted forks it all.
     #[serde(default)]
@@ -341,12 +347,13 @@ async fn resume_native_fork(
     let _pin_guard = verify_staging_source_intact(state, id, destination, &current).await?;
     let source = info.meta.clone();
     let (machine_id, runtime_machine_id, project) = placement(&source)?;
-    let selection = native_selection(
+    let mut selection = native_selection(
         &source,
         &machine_id,
         runtime_machine_id.as_deref(),
         &project,
     );
+    selection.preset = current.staged_agent.as_ref().and_then(|a| a.preset.clone());
     let actor = folder_actor(state, &auth.principal);
     if state.hub.session_info(destination).is_none() {
         if state.hub.session_is_trashed(id) {
@@ -359,6 +366,14 @@ async fn resume_native_fork(
             );
         }
         let create = NewSessionRequest {
+            agent_id: current.staged_agent.as_ref().map(|a| a.id.clone()),
+            agent_revision: current.staged_agent.as_ref().map(|a| a.revision),
+            overrides: current
+                .staged_agent
+                .as_ref()
+                .map(|a| a.overrides.clone())
+                .unwrap_or_default(),
+            binding: None,
             provider: source.provider.clone(),
             provider_account_id: Some(source.provider_account_id.clone()),
             machine_id,
@@ -407,6 +422,42 @@ async fn resume_native_fork(
     Ok((destination.to_owned(), false))
 }
 
+async fn fork_agent(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    source: &SessionMeta,
+    request: &ForkRequest,
+) -> Result<Option<crate::session_context::StagedAgent>, ForkFailure> {
+    Ok(if let Some(agent) = &request.agent_id {
+        if !request.config.is_empty() || request.reuse.is_some() {
+            return Err("invalid_override".into());
+        }
+        let b = agents::resolve(
+            state,
+            &auth.principal.user_id,
+            agent,
+            &request.overrides,
+            auth.is_person(),
+        )
+        .await
+        .map_err(str::to_owned)?;
+        if request.agent_revision.is_some_and(|rev| rev != b.revision) {
+            return Err("agent_conflict".into());
+        }
+        if b.provider != source.provider
+            || b.account != source.provider_account_id
+            || b.pin.as_ref().is_some_and(|pin| pin != &source.machine_id)
+        {
+            return Err(ForkFailure::unsupported(
+                "Use a linked copy for a different Agent account or Machine",
+            ));
+        }
+        Some(b.staged(request.overrides.clone()))
+    } else {
+        None
+    })
+}
+
 async fn fork_session(
     state: Arc<AppState>,
     auth: AuthenticatedProductRequest,
@@ -425,6 +476,11 @@ async fn fork_session(
         matches!(auth.caller, crate::prompt_origin::RequestCaller::Person),
     )?;
     if let Some((destination, record)) = state.hub.fork_by_operation(&id, &request.operation) {
+        if record.staged_agent.as_ref().map(|a| (&a.id, &a.overrides))
+            != request.agent_id.as_ref().map(|id| (id, &request.overrides))
+        {
+            return Err("agent_conflict".into());
+        }
         return resume_native_fork(&state, &auth, &id, &info, &request, &destination, &record)
             .await;
     }
@@ -432,6 +488,7 @@ async fn fork_session(
         return Err("Restore this session from Trash before forking it".into());
     }
     let source = info.meta.clone();
+    let staged_agent = fork_agent(&state, &auth, &source, &request).await?;
     forkable(&state, &source).map_err(ForkFailure::unsupported)?;
     let (source_thread, source_generation) = state
         .hub
@@ -456,12 +513,13 @@ async fn fork_session(
     let (machine_id, runtime_machine_id, project) = placement(&source)?;
     check_fork_machines(&state, &machine_id, runtime_machine_id.as_deref())
         .map_err(ForkFailure::unsupported)?;
-    let selection = native_selection(
+    let mut selection = native_selection(
         &source,
         &machine_id,
         runtime_machine_id.as_deref(),
         &project,
     );
+    selection.preset = staged_agent.as_ref().and_then(|a| a.preset.clone());
     let mut generation = inheritance::target_generation(&state, &auth, &selection).await?;
     if let Some(retained) = source.provider_auth_generation {
         provider_accounts::registration::retain_auth_generation(
@@ -514,6 +572,7 @@ async fn fork_session(
         .then(|| state.hub.last_answer_id(&id))
         .flatten();
     let record = ForkRecord {
+        staged_agent,
         source_agent_no: (fresh_info.meta.active_agent_no != 1)
             .then_some(fresh_info.meta.active_agent_no),
         source_session_id: id.clone(),
@@ -586,6 +645,14 @@ async fn create_and_finish_native_fork(
     }
     state.hub.stage_fork(&destination, record);
     let create = NewSessionRequest {
+        agent_id: record.staged_agent.as_ref().map(|a| a.id.clone()),
+        agent_revision: record.staged_agent.as_ref().map(|a| a.revision),
+        overrides: record
+            .staged_agent
+            .as_ref()
+            .map(|a| a.overrides.clone())
+            .unwrap_or_default(),
+        binding: None,
         provider: source.provider.clone(),
         provider_account_id: Some(source.provider_account_id.clone()),
         machine_id: selection.machine_id.clone(),
@@ -703,9 +770,17 @@ async fn ensure_lineage_edge(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DuplicateRequest {
+    #[serde(default)]
+    pub agent_revision: Option<i64>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub overrides: serde_json::Value,
     /// Stable per distinct request; a retry with it returns the same copy.
     pub operation: String,
+    #[serde(default)]
     pub provider: String,
+    #[serde(default)]
     pub provider_account_id: crate::provider_account::ProviderAccountId,
     /// A signed preset of the target installation (`provider/preset`).
     #[serde(default)]
@@ -998,6 +1073,9 @@ async fn verify_duplicate_destination_binding(
 }
 
 fn duplicate_fingerprint(request: &DuplicateRequest) -> String {
+    if let Some(id) = &request.agent_id {
+        return serde_json::json!({"agent_id":id,"overrides":request.overrides,"config":request.config,"inherit":request.inherit_settings,"before_seq":request.before_seq,"copy_workspace":request.copy_workspace,"include_uncommitted":request.include_uncommitted}).to_string();
+    }
     serde_json::json!({
         "provider": request.provider,
         "account": request.provider_account_id,
@@ -1019,7 +1097,7 @@ async fn duplicate_session(
     state: Arc<AppState>,
     auth: AuthenticatedProductRequest,
     id: String,
-    request: DuplicateRequest,
+    mut request: DuplicateRequest,
 ) -> Result<String, String> {
     if !crate::managed_calls::valid_id(&request.operation) {
         return Err("A stable operation id is required".into());
@@ -1036,7 +1114,29 @@ async fn duplicate_session(
     let existing =
         lookup_existing_duplicate(&state, &auth, &id, &request.operation, &fingerprint).await?;
     let source = info.meta.clone();
-    let (machine_id, runtime_machine_id, project) = placement(&source)?;
+    let (machine_id, mut runtime_machine_id, project) = placement(&source)?;
+    if let Some(id) = &request.agent_id {
+        if !request.config.is_empty() {
+            return Err("invalid_override".into());
+        }
+        let b = agents::resolve(
+            &state,
+            &auth.principal.user_id,
+            id,
+            &request.overrides,
+            auth.is_person(),
+        )
+        .await
+        .map_err(str::to_owned)?;
+        if request.agent_revision.is_some_and(|rev| rev != b.revision) {
+            return Err("agent_conflict".into());
+        }
+        request.agent_revision = Some(b.revision);
+        request.provider = b.provider;
+        request.provider_account_id = b.account;
+        request.preset = b.preset;
+        runtime_machine_id = b.pin.or(runtime_machine_id);
+    }
     let selection = NextAgent {
         provider: request.provider.clone(),
         provider_account_id: request.provider_account_id.clone(),
@@ -1284,120 +1384,10 @@ fn finish_duplicate_session(
     state.hub.place_copy(id, destination, actor)
 }
 
-/// The target a duplicate would create, without creating it.
-#[derive(Debug, Deserialize)]
-pub struct DuplicateOptionsRequest {
-    pub provider: String,
-    pub provider_account_id: crate::provider_account::ProviderAccountId,
-    #[serde(default)]
-    pub machine_id: Option<String>,
-    #[serde(default)]
-    pub runtime_machine_id: Option<String>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub preset: Option<String>,
-    #[serde(default = "inherit_by_default")]
-    pub inherit_settings: bool,
-}
-
-fn non_empty(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-}
-
-fn source_execution_machine(source: &SessionMeta) -> Result<String, String> {
-    let Some(binding) = &source.execution_binding else {
-        return Ok(source.machine_id.clone());
-    };
-    if let Some(colocated) = binding.colocated() {
-        return Ok(colocated.pending.machine_id);
-    }
-    let binding = binding
-        .decode()
-        .map_err(|_| "Wait until this session's workspace is ready before forking it")?;
-    if binding.managed.is_some() {
-        return Err("A managed call cannot be forked".into());
-    }
-    Ok(binding.environment.machine_id)
-}
-
-fn duplicate_options_placement(
-    source: &SessionMeta,
-    machine_id: Option<&str>,
-    runtime_machine_id: Option<&str>,
-    cwd: Option<&str>,
-) -> Result<(String, Option<String>, String), String> {
-    if source
-        .execution_binding
-        .as_ref()
-        .and_then(|binding| binding.decode().ok())
-        .is_some_and(|binding| binding.managed.is_some())
-    {
-        return Err("A managed call cannot be forked".into());
-    }
-    let req_machine = non_empty(machine_id);
-    let req_runtime = non_empty(runtime_machine_id);
-    let req_cwd = non_empty(cwd);
-    if req_machine.is_none() && req_runtime.is_none() && req_cwd.is_none() {
-        return placement(source);
-    }
-    let project = req_cwd
-        .or_else(|| non_empty(source.workspace_id.as_deref()))
-        .ok_or("This session has no project to fork")?;
-    let (machine_id, runtime_machine_id) = match (req_machine, req_runtime) {
-        (Some(machine), runtime) => (machine, runtime),
-        (None, Some(runtime)) => (source_execution_machine(source)?, Some(runtime)),
-        (None, None) => {
-            let machine = source_execution_machine(source)?;
-            let runtime = source
-                .execution_binding
-                .as_ref()
-                .filter(|binding| binding.colocated().is_none())
-                .map(|_| source.machine_id.clone());
-            (machine, runtime)
-        }
-    };
-    Ok((machine_id, runtime_machine_id, project))
-}
-
-/// The options a copy on another Provider or subscription would offer, so
-/// the fork form can configure every option before the copy exists.
-pub async fn duplicate_options(
-    State(state): State<Arc<AppState>>,
-    Extension(auth): Extension<AuthenticatedProductRequest>,
-    Path(id): Path<String>,
-    Json(request): Json<DuplicateOptionsRequest>,
-) -> Response {
-    let result = async {
-        current_authority(&state, &auth)?;
-        let source = owned(&state, &auth.principal, &id)?.meta;
-        let (machine_id, runtime_machine_id, project) = duplicate_options_placement(
-            &source,
-            request.machine_id.as_deref(),
-            request.runtime_machine_id.as_deref(),
-            request.cwd.as_deref(),
-        )?;
-        let selection = NextAgent {
-            provider: request.provider,
-            provider_account_id: request.provider_account_id,
-            machine_id,
-            cwd: project,
-            runtime_machine_id,
-            preset: request.preset,
-            inherit_settings: request.inherit_settings,
-            config: serde_json::Map::new(),
-        };
-        inheritance::target_options(&state, &auth, &source, &selection).await
-    }
-    .await;
-    match result {
-        Ok(options) => Json(serde_json::json!({ "options": options })).into_response(),
-        Err(error) => failure(error),
-    }
-}
+mod duplicate_options;
+pub use duplicate_options::duplicate_options;
+#[cfg(test)]
+use duplicate_options::{duplicate_options_placement, source_execution_machine};
 
 pub async fn duplicate(
     State(state): State<Arc<AppState>>,
@@ -1833,6 +1823,7 @@ mod tests {
             hub.stage_fork(
                 id,
                 &ForkRecord {
+                    staged_agent: None,
                     source_agent_no: None,
                     source_session_id: source.to_owned(),
                     source_agent_session_id: "thread".to_owned(),

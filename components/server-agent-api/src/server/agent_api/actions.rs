@@ -904,6 +904,9 @@ async fn replayed_review_input(
 
 /// Start a call from MCP arguments: build the request, pin a context ask's
 /// history bounds, then admit it like any other call.
+mod agent_target;
+use agent_target::select_agent;
+
 async fn start_call(
     state: &Arc<AppState>,
     meta: &SessionMeta,
@@ -915,6 +918,15 @@ async fn start_call(
     let origin = super::super::background_tasks::CallOrigin::Mcp {
         action: action.to_owned(),
         operation: operation.to_owned(),
+    };
+    let mut args = args;
+    let selected = match select_agent(state, meta, action, &mut args).await {
+        Ok(v) => v,
+        Err(code) => {
+            return call_result(
+                json!({"state":"error","error":{"code":code,"admission":"not_submitted"}}),
+            );
+        }
     };
     let input = match parse_call_input(args) {
         Ok(input) => input,
@@ -937,12 +949,28 @@ async fn start_call(
     if let Action::Start { request, .. } = &mut action {
         super::super::managed_calls::pin_bounds(state, &meta.id, ledger, request).await;
     }
-    call_result(
-        super::super::managed_calls::dispatch_calls_with_options(
-            state, meta, ledger, action, &origin, ask,
-        )
-        .await,
-    )
+    use crate::server::agents::calls;
+    if let Some((binding, _)) = &selected
+        && let Action::Start { request, .. } = &mut action
+    {
+        request.labels.insert(
+            calls::LABEL.into(),
+            format!("{}/{}", binding.id, binding.revision),
+        );
+    }
+    let dispatch = super::super::managed_calls::dispatch_calls_with_options(
+        state, meta, ledger, action, &origin, ask,
+    );
+    if let Some((binding, legacy)) = selected {
+        let mut outcome = call_result(calls::TARGET.scope(binding, dispatch).await);
+        if legacy {
+            outcome["deprecation"] =
+                json!("Pass agent instead of provider, provider_account_id or preset");
+        }
+        outcome
+    } else {
+        call_result(dispatch.await)
+    }
 }
 
 fn check_orchestrated_child_action(

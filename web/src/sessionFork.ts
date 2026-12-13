@@ -54,6 +54,7 @@ function operationId(): string {
 export async function forkSession(
   sessionId: string,
   options: {
+    agent_id?: string | undefined;
     messageId?: string;
     /** The newest finished turn; needs no idle source. */
     latestCompleted?: boolean;
@@ -71,6 +72,7 @@ export async function forkSession(
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
+        agent_id: options.agent_id,
         operation: options.operation ?? operationId(),
         ...(options.messageId ? { message_id: options.messageId } : {}),
         ...(options.latestCompleted ? { latest_completed: true } : {}),
@@ -126,6 +128,7 @@ export function duplicateMode(input: {
 export async function duplicateSession(
   sessionId: string,
   body: {
+    agent_id?: string | undefined;
     provider: string;
     provider_account_id: string;
     preset?: string | null;
@@ -145,9 +148,11 @@ export async function duplicateSession(
       headers: { "content-type": "application/json", "idempotency-key": key },
       body: JSON.stringify({
         operation: key,
-        provider: body.provider,
-        provider_account_id: body.provider_account_id,
-        ...(body.preset ? { preset: body.preset } : {}),
+        ...(body.agent_id ? { agent_id: body.agent_id } : {
+          provider: body.provider,
+          provider_account_id: body.provider_account_id,
+          ...(body.preset ? { preset: body.preset } : {}),
+        }),
         ...(body.config && Object.keys(body.config).length > 0
           ? { config: body.config }
           : {}),

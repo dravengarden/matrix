@@ -1,6 +1,7 @@
 //! Authenticated HTTP routes and shared service operations for Cowboy Automations
 //! (`docs/automations.md` §4-6).
 
+pub mod agent_binding;
 mod approval;
 
 use std::collections::BTreeMap;
@@ -60,6 +61,8 @@ fn default_true() -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StageRequest {
+    #[serde(default)]
+    pub agent_id: Option<String>,
     pub operation_id: String,
     #[serde(default)]
     pub slug: Option<String>,
@@ -124,12 +127,16 @@ pub async fn list(
         .list_automations(&auth_req.principal.user_id, query.include_archived)
         .await
     {
-        Ok(automations) => Json(json!({
-            "enabled": policy.enabled,
-            "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
-            "automations": automations,
-        }))
-        .into_response(),
+        Ok(automations) => {
+            let rows =
+                agent_binding::list_rows(store, &auth_req.principal.user_id, automations).await;
+            Json(json!({
+                "enabled": policy.enabled,
+                "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
+                "automations": rows,
+            }))
+            .into_response()
+        }
         Err(err) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "store_error",
@@ -203,7 +210,7 @@ pub async fn get(
             r.execution_profile == ExecutionProfile::TrustedUnattended.as_str()
                 && is_colocated_placement(&state, &r.execution_machine_id, &r.runtime_machine_id)
         });
-    Json(json!({
+    let mut response = json!({
         "automation": auto,
         "active_revision": active_revision,
         "pending_revision": pending_revision,
@@ -211,8 +218,20 @@ pub async fn get(
         "colocated_trusted_unattended_enabled": state.allow_colocated_trusted_unattended,
         "colocated_trusted_unattended": colocated,
         "step_up_fresh": auth::browser_has_recent_step_up(&auth_req, now_ms()),
-    }))
-    .into_response()
+    });
+    for (key, id) in [
+        ("active_revision", auto.active_revision_id.as_deref()),
+        ("pending_revision", auto.pending_revision_id.as_deref()),
+        (
+            "automation",
+            auto.active_revision_id
+                .as_deref()
+                .or(auto.pending_revision_id.as_deref()),
+        ),
+    ] {
+        agent_binding::annotate(store, &auth_req.principal.user_id, id, &mut response[key]).await;
+    }
+    Json(response).into_response()
 }
 
 pub async fn stage(
@@ -262,7 +281,7 @@ pub async fn stage_inner(
     state: &AppState,
     owner_user_id: &str,
     id_or_slug: &str,
-    req: StageRequest,
+    mut req: StageRequest,
     staged_by_session_id: Option<String>,
     caller_placement: Option<CallerMachinePlacement>,
 ) -> Result<StageRevisionResult, (StatusCode, &'static str, String)> {
@@ -284,50 +303,91 @@ pub async fn stage_inner(
         ));
     }
     let policy = ServicePolicy::from_state(state);
-    let bundle = build_canonical_bundle(req.files, policy.validation_policy()).map_err(|err| {
-        (
-            StatusCode::BAD_REQUEST,
-            "invalid_automation_bundle",
-            err.to_string(),
-        )
-    })?;
-    if let Some(ref supplied_prompt) = req.prompt_text
-        && supplied_prompt != &bundle.prompt_text
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "prompt_mismatch",
-            "Supplied prompt_text does not match the declared prompt file in bundle".into(),
-        ));
-    }
-    if let Some(ref supplied_spec) = req.spec
-        && supplied_spec != &bundle.spec
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "spec_mismatch",
-            "Supplied spec does not match files[\"automation.jsonc\"]".into(),
-        ));
-    }
-    if let Some(ref slug) = req.slug
-        && slug != &bundle.spec.slug
-    {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "slug_mismatch",
-            "Request slug must match automation.jsonc slug".into(),
-        ));
-    }
-
-    let placement = resolve_authoritative_placement(
+    let bundle = build_canonical_bundle(std::mem::take(&mut req.files), policy.validation_policy())
+        .map_err(|err| {
+            (
+                StatusCode::BAD_REQUEST,
+                "invalid_automation_bundle",
+                err.to_string(),
+            )
+        })?;
+    check_redundant_fields(&req, &bundle)?;
+    let (bundle, binding, runtime) = agent_binding::project(
         state,
         owner_user_id,
-        &bundle.spec,
-        req.runtime_machine_id.as_deref(),
+        req.agent_id.as_deref(),
+        bundle,
+        req.runtime_machine_id,
     )
-    .await
-    .map_err(|(code, msg)| (placement_error_status(code), code, msg))?;
+    .await?;
+    let input = prepare_stage(
+        state,
+        owner_user_id,
+        id_or_slug,
+        PreparedBundle {
+            bundle,
+            binding: binding.as_ref(),
+            runtime,
+            operation_id: req.operation_id,
+            staged_by_session_id,
+            caller_placement,
+        },
+    )
+    .await?;
+    match binding {
+        Some(b) => {
+            store
+                .stage_bound_automation(&input, &b.id, b.revision)
+                .await
+        }
+        None => store.stage_automation_revision(&input).await,
+    }
+    .map_err(map_store_err)
+}
 
+struct PreparedBundle<'a> {
+    bundle: crate::automations::capture::CapturedContextBundle,
+    binding: Option<&'a crate::server::agents::Binding>,
+    runtime: Option<String>,
+    operation_id: String,
+    staged_by_session_id: Option<String>,
+    caller_placement: Option<CallerMachinePlacement>,
+}
+
+async fn prepare_stage(
+    state: &AppState,
+    owner_user_id: &str,
+    id_or_slug: &str,
+    prepared: PreparedBundle<'_>,
+) -> Result<StageRevisionInput, (StatusCode, &'static str, String)> {
+    let PreparedBundle {
+        bundle,
+        binding,
+        runtime,
+        operation_id,
+        staged_by_session_id,
+        caller_placement,
+    } = prepared;
+    let policy = ServicePolicy::from_state(state);
+    let store = state.store.as_ref().ok_or((
+        StatusCode::SERVICE_UNAVAILABLE,
+        "store_unavailable",
+        "Store unavailable".into(),
+    ))?;
+    let placement =
+        resolve_authoritative_placement(state, owner_user_id, &bundle.spec, runtime.as_deref())
+            .await
+            .map_err(|(code, msg)| (placement_error_status(code), code, msg))?;
+
+    if binding.is_some()
+        && (placement.workspace_id.is_empty() || placement.workspace_canonical_path.is_empty())
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "automation_binding_refused",
+            "R2 Agent bindings require an enrolled project workspace".into(),
+        ));
+    }
     let existing_id = store
         .get_automation(owner_user_id, id_or_slug)
         .await
@@ -352,6 +412,11 @@ pub async fn stage_inner(
         &bundle.context_tree_digest,
         &placement,
     );
+    let request_hash = if let Some(b) = &binding {
+        sha256_prefixed(format!("{request_hash}/{}/{}", b.id, b.revision).as_bytes())
+    } else {
+        request_hash
+    };
     let context_files_json = serde_json::to_string(&bundle.files)
         .map_err(|e| (StatusCode::BAD_REQUEST, "invalid_files", e.to_string()))?;
     let pinned_files_json = serde_json::to_string(&bundle.pinned_files)
@@ -384,17 +449,14 @@ pub async fn stage_inner(
         provider_account_id: placement.provider_account_id,
         staged_by_session_id,
         caller_placement,
-        operation_id: req.operation_id,
+        operation_id,
         request_hash,
         max_automations_per_owner: policy.max_automations_per_owner,
         max_pending_revisions_per_automation: policy.max_pending_revisions_per_automation,
         max_owner_bytes: policy.max_revision_storage_bytes_per_owner,
         now_ms: now_ms(),
     };
-    store
-        .stage_automation_revision(&input)
-        .await
-        .map_err(map_store_err)
+    Ok(input)
 }
 
 pub async fn pause(
@@ -929,6 +991,10 @@ pub async fn continue_run(
     let cwd =
         (!rev.workspace_canonical_path.is_empty()).then(|| rev.workspace_canonical_path.clone());
     let new_req = super::super::NewSessionRequest {
+        agent_id: None,
+        agent_revision: None,
+        overrides: serde_json::Value::Null,
+        binding: None,
         context_sources: Vec::new(),
         reserved_id: Some(session_id.clone()),
         retained_auth_generation: None,
@@ -1051,7 +1117,17 @@ pub(super) fn placement_error_status(code: &str) -> StatusCode {
 
 pub(super) fn map_store_err(err: anyhow::Error) -> (StatusCode, &'static str, String) {
     let text = err.to_string();
-    if text.contains("cross_machine_denied") {
+    if text.contains("automation_binding_refused")
+        || text.contains("agent_conflict")
+        || text.contains("unsupported binding constraint")
+        || text.contains("unenforceable automation binding")
+    {
+        (
+            StatusCode::CONFLICT,
+            "automation_binding_refused",
+            "The Agent binding cannot be enforced for this automation".into(),
+        )
+    } else if text.contains("cross_machine_denied") {
         (StatusCode::FORBIDDEN, "cross_machine_denied", text)
     } else if text.contains("browser_approval_required") {
         (StatusCode::FORBIDDEN, "browser_approval_required", text)
@@ -1079,4 +1155,39 @@ pub(super) fn map_store_err(err: anyhow::Error) -> (StatusCode, &'static str, St
     } else {
         (StatusCode::INTERNAL_SERVER_ERROR, "store_error", text)
     }
+}
+
+fn check_redundant_fields(
+    req: &StageRequest,
+    bundle: &crate::automations::capture::CapturedContextBundle,
+) -> Result<(), (StatusCode, &'static str, String)> {
+    if let Some(ref supplied_prompt) = req.prompt_text
+        && supplied_prompt != &bundle.prompt_text
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "prompt_mismatch",
+            "Supplied prompt_text does not match the declared prompt file in bundle".into(),
+        ));
+    }
+    if let Some(ref supplied_spec) = req.spec
+        && supplied_spec != &bundle.spec
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "spec_mismatch",
+            "Supplied spec does not match files[\"automation.jsonc\"]".into(),
+        ));
+    }
+    if let Some(ref slug) = req.slug
+        && slug != &bundle.spec.slug
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "slug_mismatch",
+            "Request slug must match automation.jsonc slug".into(),
+        ));
+    }
+
+    Ok(())
 }

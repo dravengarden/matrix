@@ -925,6 +925,14 @@ async fn start(
 ) -> Value {
     // The caller's gateways time this exchange from its receipt; approval,
     // readiness and admission spend the same budget as the observation.
+    let selected = crate::server::agents::calls::active();
+    if request
+        .labels
+        .contains_key(crate::server::agents::calls::LABEL)
+        && selected.is_none()
+    {
+        return error("invalid_contract", "not_submitted");
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
     // A repeated request id observes the original call, even if the Provider
     // has since become unavailable or the policy changed; conflicting inputs
@@ -1028,6 +1036,16 @@ async fn start(
         Ok(ready) => ready,
         Err(refused) => return replay::or_refuse(state, ledger, retry, refused).await,
     };
+    if let Some(binding) = selected
+        && (target.agent != binding.provider
+            || target.recorded_preset().as_deref()
+                != binding
+                    .preset
+                    .as_deref()
+                    .and_then(|p| p.split_once('/').map(|v| v.1)))
+    {
+        return error("agent_conflict", "not_submitted");
+    }
     let call_id = &admission_ctx.call_id;
     let child_id = state.supervisor.reserve_session_id();
     let choice = crate::managed_calls::service::Choice {

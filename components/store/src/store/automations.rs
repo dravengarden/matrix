@@ -1,9 +1,12 @@
 //! Durable persistence for Cowboy Automations (`docs/automations.md` §5).
 
+mod agent_edit;
+pub use agent_edit::Restage;
 mod binding;
 pub use binding::refused as binding_refused;
 mod queries;
 mod runs;
+mod stage_validation;
 #[cfg(test)]
 mod tests;
 pub mod types;
@@ -34,6 +37,14 @@ macro_rules! dispatch {
 }
 
 impl Store {
+    pub async fn automation_agent_targets(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        dispatch!(self, automation_targets(owner, id))
+    }
+
     pub async fn list_automations(
         &self,
         owner_user_id: &str,
@@ -83,7 +94,20 @@ impl Store {
         &self,
         input: &StageRevisionInput,
     ) -> Result<StageRevisionResult> {
-        dispatch!(self, stage_automation_revision(input))
+        dispatch!(self, stage_automation_revision(input, None))
+    }
+
+    /// Stage the legacy projection and the approval evidence atomically.
+    pub async fn stage_bound_automation(
+        &self,
+        input: &StageRevisionInput,
+        agent: &str,
+        revision: i64,
+    ) -> Result<StageRevisionResult> {
+        dispatch!(
+            self,
+            stage_automation_revision(input, Some((agent, revision)))
+        )
     }
 
     pub async fn create_automation_approval_challenge(

@@ -1487,7 +1487,7 @@ pub(super) mod tests {
     use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
     use crate::store::LoadedSession;
 
-    struct UnusedAgentApi;
+    pub(in crate::server) struct UnusedAgentApi;
 
     impl crate::server::agent_api_bridge::AgentApiBridge for UnusedAgentApi {
         fn status(

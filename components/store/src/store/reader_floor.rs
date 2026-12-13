@@ -27,7 +27,7 @@ pub struct AccountMetadata {
     registry: String,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRevision {
     pub runtime: String,
@@ -93,6 +93,28 @@ fn valid_list(items: &[String]) -> bool {
         && items.iter().collect::<BTreeSet<_>>().len() == items.len()
 }
 
+impl AgentRevision {
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            valid_backend(&self.backend_id)
+                && self
+                    .backend_id
+                    .split_once('.')
+                    .is_some_and(|(runtime, _)| runtime == self.runtime)
+                && !self.account_id.is_empty()
+                && self.concurrency > 0
+                && [&self.model, &self.effort]
+                    .iter()
+                    .all(|v| v.is_null() || v.as_str().is_some_and(|s| !s.is_empty()))
+                && [&self.tools, &self.mcp_bindings, &self.skills, &self.roles]
+                    .iter()
+                    .all(|v| valid_list(v)),
+            "invalid agent revision"
+        );
+        Ok(())
+    }
+}
+
 impl Store {
     pub async fn account_metadata(
         &self,
@@ -149,21 +171,7 @@ impl Store {
         };
         ensure!(version == 1 && revision > 0, "unsupported agent revision");
         let r: AgentRevision = serde_json::from_str(&payload)?;
-        ensure!(
-            valid_backend(&r.backend_id)
-                && r.backend_id
-                    .split_once('.')
-                    .is_some_and(|(runtime, _)| runtime == r.runtime)
-                && !r.account_id.is_empty()
-                && r.concurrency > 0
-                && [&r.model, &r.effort]
-                    .iter()
-                    .all(|v| v.is_null() || v.as_str().is_some_and(|s| !s.is_empty()))
-                && [&r.tools, &r.mcp_bindings, &r.skills, &r.roles]
-                    .iter()
-                    .all(|v| valid_list(v)),
-            "invalid agent revision"
-        );
+        r.validate()?;
         Ok(Some(r))
     }
 
@@ -252,6 +260,24 @@ impl Store {
             .await?
             .context("dangling snapshot revision")?;
         Ok(Some(row))
+    }
+
+    /// The source revision is presentation metadata only. Approval and launch
+    /// always use the digest-bound R2 revision returned by `automation_binding`.
+    pub async fn automation_agent_source(
+        &self,
+        owner: &str,
+        revision: &str,
+    ) -> Result<Option<(String, i64)>> {
+        let Some(snapshot) = self.automation_binding(owner, revision).await? else {
+            return Ok(None);
+        };
+        let (source,)=one!(self,(Option<i64>,),"SELECT source_agent_revision FROM automation_revision_bindings WHERE owner_user_id=$1 AND revision_id=$2",owner,revision).context("missing binding")?;
+        let source = source.unwrap_or(snapshot.agent_revision);
+        self.agent_revision(owner, &snapshot.agent_id, source)
+            .await?
+            .context("missing Agent source")?;
+        Ok(Some((snapshot.agent_id, source)))
     }
 
     pub async fn automation_binding(

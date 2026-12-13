@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub(super) mod resolve;
 mod rounds;
 mod routing;
-pub(super) mod skills;
+pub(in crate::server) mod skills;
 
 /// On-demand review policy (`calls.capabilities().review_selection`); the
 /// resident call guidance only points here; actual admission limits and choices

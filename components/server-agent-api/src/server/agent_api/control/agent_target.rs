@@ -1,0 +1,119 @@
+//! Normalize before checking placement, delegation policy or Tools inheritance.
+use super::*;
+
+pub(super) async fn select(
+    state: &AppState,
+    owner: &str,
+    name: &str,
+    input: &mut Value,
+) -> Result<Option<(web::agents::Binding, bool, Value)>, ActionError> {
+    let delegate = name == "sessions.delegate";
+    if !delegate && name != "sessions.create" {
+        let target = match name {
+            "sessions.context_set" => input.pointer_mut("/body/next_agent"),
+            "sessions.duplicate" | "sessions.fork" => input.get_mut("body"),
+            _ => None,
+        };
+        if let Some(target) = target
+            && let Some(id) = target.get("agent_id").and_then(Value::as_str)
+        {
+            let binding =
+                web::agents::resolve(state, owner, id, &target["overrides"], false).await?;
+            let overrides = target["overrides"].clone();
+            project(target, &binding, &overrides, name != "sessions.duplicate")?;
+        }
+        return Ok(None);
+    }
+    if !delegate && input.get("body").is_none() && input.get("agent").is_some() {
+        *input = json!({"body":input.take()});
+    }
+    let body = if delegate { input } else { &mut input["body"] };
+    let fields = body.as_object_mut().ok_or("invalid_argument")?;
+    let selector = fields.remove("agent").or_else(|| fields.remove("agent_id"));
+    let overrides = fields.remove("overrides").unwrap_or_default();
+    let legacy = selector.is_none();
+    let binding = if let Some(id) = selector {
+        if fields.contains_key("provider")
+            || fields.contains_key("provider_account_id")
+            || fields.contains_key("preset")
+        {
+            return Err("invalid_argument".into());
+        }
+        web::agents::resolve(
+            state,
+            owner,
+            id.as_str().ok_or("invalid_argument")?,
+            &overrides,
+            false,
+        )
+        .await?
+    } else {
+        if !overrides.is_null() {
+            return Err("invalid_argument".into());
+        }
+        let preset = fields.get("preset").and_then(Value::as_str);
+        let provider = fields
+            .get("provider")
+            .and_then(Value::as_str)
+            .or_else(|| preset.and_then(|p| p.split_once('/').map(|v| v.0)));
+        let Some(provider) = provider else {
+            return Ok(None);
+        };
+        let account = fields.get("provider_account_id").and_then(Value::as_str);
+        web::agents::legacy(state, owner, provider, account, preset).await?
+    };
+    if delegate {
+        fields.remove("provider_account_id");
+        fields.remove("provider");
+        fields.insert(
+            "preset".into(),
+            json!(binding.preset.as_deref().ok_or("invalid_preset")?),
+        );
+    }
+    Ok(Some((binding, legacy, overrides)))
+}
+
+pub(super) fn project(
+    body: &mut Value,
+    b: &web::agents::Binding,
+    overrides: &Value,
+    runtime: bool,
+) -> Result<(), ActionError> {
+    body["provider"] = json!(b.provider);
+    body["provider_account_id"] = json!(b.account);
+    body["preset"] = json!(b.preset);
+    body["agent_id"] = json!(b.id);
+    body["agent_revision"] = json!(b.revision);
+    body["overrides"] = overrides.clone();
+    if runtime && let Some(pin) = &b.pin {
+        if !body["runtime_machine_id"].is_null() && body["runtime_machine_id"] != *pin {
+            return Err("runtime_policy".into());
+        }
+        body["runtime_machine_id"] = json!(pin);
+    }
+    Ok(())
+}
+
+// Keep legacy validation, workspace and quota refusals ahead of the lookup.
+// A successful admission still requires exactly one matching immutable target.
+pub(super) async fn legacy_delegation(
+    state: &AppState,
+    owner: &str,
+    input: &mut Value,
+) -> Result<(), Value> {
+    let body = &mut input["body"];
+    let refused = |code: &str| json!({"status":"rejected","error":code});
+    let provider = body["provider"]
+        .as_str()
+        .ok_or_else(|| refused("invalid_preset"))?;
+    let binding = web::agents::legacy(
+        state,
+        owner,
+        provider,
+        body["provider_account_id"].as_str(),
+        body["preset"].as_str(),
+    )
+    .await
+    .map_err(refused)?;
+    project(body, &binding, &Value::Null, true).map_err(|error| refused(error.code))
+}
