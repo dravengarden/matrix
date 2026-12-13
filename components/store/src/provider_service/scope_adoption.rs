@@ -22,6 +22,11 @@ impl ProviderAuthService {
         if self.recipient_key.is_some() || packages.len() < 2 {
             return Ok(Vec::new());
         }
+        // Do not fall back to an older member of a retired lineage.
+        if let Err(error) = self.require_portable_packages(packages) {
+            tracing::warn!(%error, "skipping shared credential adoption for retired scope");
+            return Ok(Vec::new());
+        }
         let mut providers = self.providers.write();
         if packages
             .iter()
@@ -68,7 +73,6 @@ impl ProviderAuthService {
             if auth.portable_schema != source.portable_schema {
                 continue;
             }
-            self.require_portable_packages(std::slice::from_ref(package))?;
             if let Err(error) = validate_bundle(&portable_contract::contract(package), &bundle) {
                 tracing::warn!(
                     %error,

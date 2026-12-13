@@ -135,6 +135,15 @@ impl ProviderAuthService {
             else {
                 continue;
             };
+            if self
+                .providers
+                .read()
+                .get(provider_id)
+                .is_some_and(StoredProviderAuthentication::retired)
+            {
+                tracing::warn!(provider_id, "skipping retired portable credential move");
+                continue;
+            }
             let Some(moved) = self.read_move(provider_id) else {
                 anyhow::bail!("legacy move journal of {provider_id} is unreadable");
             };

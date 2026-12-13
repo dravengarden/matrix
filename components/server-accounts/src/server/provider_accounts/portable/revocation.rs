@@ -10,7 +10,7 @@ fn wipe_vault(scope: Option<&ProviderAuthService>) -> anyhow::Result<u64> {
     let Some(scope) = scope else {
         return Ok(0);
     };
-    let statuses = scope.replica_statuses();
+    let statuses = scope.wipe_scope_statuses();
     let keyed: Vec<String> = statuses
         .iter()
         .filter(|status| {

@@ -137,33 +137,6 @@ struct TransientAuthenticationStatus {
     status: ProviderAuthenticationStatus,
 }
 
-impl StoredProviderAuthentication {
-    fn require_legacy_admission(&self) -> Result<()> {
-        ensure!(
-            self.promotion_commitment.is_none(),
-            "Provider grant requires current journal admission"
-        );
-        Ok(())
-    }
-
-    fn status(&self) -> ProviderAuthenticationStatus {
-        ProviderAuthenticationStatus {
-            provider_id: self.provider_id.clone(),
-            account_id: self.account_id.clone(),
-            recipient_key: self.recipient_key.clone(),
-            auth_generation: self.auth_generation,
-            authentication_state: self.authentication_state,
-            distribution_state: self.distribution_state,
-            auth_contract_fingerprint: self.auth_contract_fingerprint.clone(),
-            authentication_scope: self.portable_schema.clone(),
-            portable_schema: self.portable_schema.clone(),
-            projection_schema: self.projection_schema.clone(),
-            account_label: self.account_label.clone(),
-            updated_at_ms: self.updated_at_ms,
-        }
-    }
-}
-
 // Closing one descriptor does not release flock while a forked child still
 // holds the same open-file description before exec. Release the logical vault
 // owner's lock explicitly so immediate reopen does not depend on child timing.
@@ -266,6 +239,10 @@ impl ProviderAuthService {
             retired_root: std::sync::OnceLock::new(),
         };
         for stored in service.providers.read().values() {
+            if stored.retired() {
+                tracing::warn!(provider = %stored.provider_id, account = stored.account_id.as_str(), "retired portable credential retained for wipe only");
+                continue;
+            }
             validate_vault_plaintext(stored, &service.open_vault(stored)?)?;
         }
         service.reopen_scopes()?;
@@ -451,6 +428,7 @@ impl ProviderAuthService {
         self.providers
             .read()
             .values()
+            .filter(|stored| !stored.retired())
             .map(StoredProviderAuthentication::status)
             .collect()
     }
@@ -1082,6 +1060,9 @@ impl ProviderAuthService {
             stored.auth_generation == generation,
             "stale Provider distribution receipt"
         );
+        if stored.retired() {
+            return Ok(stored.status());
+        }
         stored.distribution_state = state;
         stored.updated_at_ms = now_ms();
         self.replace_locked(&mut providers, stored)
@@ -1099,7 +1080,7 @@ impl ProviderAuthService {
         let Some(mut stored) = providers.get(provider_id).cloned() else {
             return Ok(None);
         };
-        if stored.auth_generation != generation {
+        if stored.retired() || stored.auth_generation != generation {
             return Ok(None);
         }
         if stored.authentication_state == ServiceAuthenticationState::Expired {
@@ -1176,11 +1157,13 @@ impl ProviderAuthService {
     }
 
     fn open_vault(&self, stored: &StoredProviderAuthentication) -> Result<Vec<u8>> {
-        crate::provider_account::portable_credentials_allowed(
-            &self.account_id,
-            &stored.provider_id,
-        )
-        .map_err(anyhow::Error::msg)?;
+        if stored.action == ProviderAuthAction::Apply {
+            crate::provider_account::portable_credentials_allowed(
+                &self.account_id,
+                &stored.provider_id,
+            )
+            .map_err(anyhow::Error::msg)?;
+        }
         ensure!(
             stored.account_id == self.account_id,
             "Provider vault account mismatch"
@@ -1197,6 +1180,11 @@ impl ProviderAuthService {
         ensure!(
             ciphertext.len() <= MAX_BUNDLE_BYTES + 64,
             "vault entry is too large"
+        );
+        // The action is outside the legacy AAD. Only a tag can be an empty wipe.
+        ensure!(
+            stored.action != ProviderAuthAction::Wipe || ciphertext.len() == 16,
+            "invalid wipe ciphertext"
         );
         XChaCha20Poly1305::new(Key::from_slice(&self.vault_key))
             .decrypt(
@@ -1308,6 +1296,9 @@ fn validate_stored(stored: &StoredProviderAuthentication) -> Result<()> {
         );
     }
     ensure!(stored.updated_at_ms > 0, "invalid Provider auth timestamp");
+    if stored.retired() {
+        return Ok(());
+    }
     vault_encoding::nonce(&stored.nonce)?;
     let ciphertext = vault_encoding::ciphertext(&stored.ciphertext, "decoding vault ciphertext")?;
     ensure!(

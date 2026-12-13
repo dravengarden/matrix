@@ -272,12 +272,10 @@ pub fn delivery_allowed(
     provider: &str,
     account: &ProviderAccountId,
 ) -> bool {
-    if account.is_default() && crate::provider_account::no_default_account(provider) {
-        return false;
-    }
-    state
-        .supervisor
-        .credential_delivery_allowed(provider, machine)
+    (crate::provider_account::portable_credentials_allowed(account, provider).is_ok()
+        && state
+            .supervisor
+            .credential_delivery_allowed(provider, machine))
         || (if account.is_default() {
             Some(Arc::clone(&state.provider_auth))
         } else {

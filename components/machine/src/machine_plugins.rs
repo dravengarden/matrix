@@ -915,7 +915,7 @@ impl MachinePluginStore {
             "retained Provider runtime failed integrity verification"
         );
         let _launch_command = runtime_command(package_path, &payload.launch_command)?;
-        let auth_envelope = self.latest_auth_envelope(provider_id)?;
+        let auth_envelope = self.installation_replica(provider_id)?;
         let prepared_auth = auth_envelope
             .as_ref()
             .map(|envelope| self.prepare_auth_inner(envelope, Some(package)))
@@ -2172,43 +2172,6 @@ impl MachinePluginStore {
         })
     }
 
-    fn prepare_auth_inner(
-        &self,
-        envelope: &SealedProviderAuth,
-        package: Option<&ProviderPackage>,
-    ) -> Result<PreparedProviderAuth> {
-        if envelope.action == ProviderAuthAction::Wipe {
-            return Ok(PreparedProviderAuth::Wipe);
-        }
-        // Install and reactivation read retained replicas without live preflight.
-        self.check_custody(envelope)?;
-        crate::provider_account::portable_credentials_allowed(
-            &self.account_id,
-            &envelope.provider_id,
-        )
-        .map_err(anyhow::Error::msg)?;
-        let Some(package) = package else {
-            return Ok(PreparedProviderAuth::NotInstalled);
-        };
-        ensure!(
-            package.manifest.id == envelope.provider_id,
-            "Provider authentication envelope targets a different Provider"
-        );
-        ensure!(
-            portable_contract::fingerprint(package)? == envelope.auth_contract_fingerprint,
-            "installed Provider authentication contract does not match the Service generation"
-        );
-        ensure!(
-            package.manifest.authentication.projection_schema == envelope.projection_schema,
-            "installed Provider projection schema does not match the Service generation"
-        );
-        let plaintext = self.encryption.open(envelope)?;
-        let bundle: PortableCredentialBundle =
-            serde_json::from_slice(&plaintext).context("decoding portable credential bundle")?;
-        verify_replica(package, envelope, &bundle)?;
-        Ok(PreparedProviderAuth::Apply(bundle))
-    }
-
     fn commit_prepared_auth(
         &self,
         envelope: &SealedProviderAuth,
@@ -2705,7 +2668,10 @@ impl MachinePluginStore {
             .map(|name| format!("sha256:{name}"));
         let replica = self.latest_auth_envelope(provider_id)?;
         let auth_generation = replica.as_ref().map(|value| value.auth_generation);
-        let replica_state = if replica.is_some() {
+        let retired = replica.as_ref().is_some_and(Self::retired_replica);
+        let replica_state = if retired {
+            ProviderReplicaState::Failed
+        } else if replica.is_some() {
             ProviderReplicaState::Current
         } else {
             ProviderReplicaState::Absent
@@ -2733,7 +2699,9 @@ impl MachinePluginStore {
                 });
         let unavailable = Self::account_sandbox_unavailable(&package);
         let detail = (materialization_state == ProviderMaterializationState::Failed).then(|| {
-            if replica.as_ref().is_some_and(|envelope| envelope.action == ProviderAuthAction::Wipe) {
+            if retired {
+                "Retired portable credential. Only a wipe is available."
+            } else if replica.as_ref().is_some_and(|envelope| envelope.action == ProviderAuthAction::Wipe) {
                 "Provider credential wipe is incomplete; waiting for credential reconciliation to remove the rest."
             } else {
                 "Provider credential projection no longer matches its Service generation; waiting for credential reconciliation."
@@ -2811,9 +2779,10 @@ impl MachinePluginStore {
         package: &ProviderPackage,
         envelope: &SealedProviderAuth,
     ) -> Result<bool> {
-        if envelope.action != ProviderAuthAction::Apply {
+        if envelope.action != ProviderAuthAction::Apply || Self::retired_replica(envelope) {
             return Ok(false);
         }
+        self.check_custody(envelope)?;
         let materialized_root = self
             .auth_provider_root(&package.manifest.id)
             .join("materialized");
@@ -3372,9 +3341,20 @@ impl MachinePluginStore {
         provider_id: &str,
         failed: &mut BTreeSet<String>,
     ) -> Result<Vec<ProviderAuthRefreshCandidate>> {
-        if crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
-            .is_err()
+        if let Err(reason) =
+            crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
         {
+            if self
+                .latest_auth_envelope(provider_id)?
+                .as_ref()
+                .is_some_and(Self::retired_replica)
+            {
+                tracing::warn!(
+                    provider_id,
+                    reason,
+                    "skipping refresh of retired portable replica"
+                );
+            }
             return Ok(Vec::new());
         }
         let Some((package, generation_digest)) = self.active_auth_package(provider_id)? else {
@@ -9580,31 +9560,89 @@ exit 0\n";
         let replica = auth.join("replica-current.json");
         let bytes = serde_json::to_vec(&envelope).unwrap();
         fs::write(&replica, &bytes).unwrap();
+        assert!(
+            store
+                .prepare_auth_inner(&envelope, Some(&previous))
+                .is_err()
+        );
         let exercise = async {
-            let err = store.install(&desired).await.unwrap_err();
-            assert!(
-                format!("{err:#}").contains("native_owned_credentials_required"),
-                "{err:#}"
-            );
-            fs::remove_file(&replica).unwrap();
             let installed = store.install(&desired).await.unwrap();
-            fs::write(&replica, &bytes).unwrap();
-            let err = store
+            assert_eq!(installed.replica_state, ProviderReplicaState::Failed);
+            let active = store
                 .reactivate("claude-code", &installed.generation_digest)
                 .await
-                .unwrap_err();
-            assert!(
-                format!("{err:#}").contains("native_owned_credentials_required"),
-                "{err:#}"
+                .unwrap();
+            assert_eq!(
+                active.materialization_state,
+                ProviderMaterializationState::Failed
             );
         };
         tokio::select! {
             () = server => unreachable!(),
             () = exercise => {}
         }
-        assert_eq!(fs::read(replica).unwrap(), bytes);
+        assert_eq!(fs::read(&replica).unwrap(), bytes);
         assert!(!auth.join("runtime").exists());
         assert!(!auth.join("materialized").exists());
+        drop(store);
+        assert_retired_replica_after_restart(root.path(), &signer, &previous, envelope).await;
+    }
+
+    async fn assert_retired_replica_after_restart(
+        root: &Path,
+        signer: &crate::machine_auth::MachineIdentity,
+        package: &ProviderPackage,
+        mut envelope: SealedProviderAuth,
+    ) {
+        // A pre-upgrade projection can still look current. Any decryption
+        // attempt would fail on the deliberately unreadable replica.
+        let auth = root.join("provider-auth/providers/claude-code");
+        let materialized = auth.join("materialized");
+        let generation = materialized.join("generations/1");
+        fs::create_dir_all(&generation).unwrap();
+        fs::write(
+            generation.join("metadata.json"),
+            serde_json::to_vec(&MaterializationMetadata {
+                auth_generation: 1,
+                auth_contract_fingerprint: envelope.auth_contract_fingerprint.clone(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        activate_link(&materialized, "1").unwrap();
+        envelope.ciphertext = "unreadable".into();
+        let replica = auth.join("replica-current.json");
+        let bytes = serde_json::to_vec(&envelope).unwrap();
+        fs::write(&replica, &bytes).unwrap();
+        let reopened = MachinePluginStore::new(root, Platform::Linux, "x86_64".into()).unwrap();
+        assert!(
+            !reopened
+                .materialization_is_current(package, &envelope)
+                .unwrap()
+        );
+        let inventory = reopened.inventory().unwrap();
+        assert_eq!(inventory[0].replica_state, ProviderReplicaState::Failed);
+        assert!(inventory[0].detail.as_deref().unwrap().contains("Retired"));
+        let observations = reopened.auth_refresh_observations_async().await.unwrap();
+        assert!(observations.candidates.is_empty() && observations.failed_provider_ids.is_empty());
+        assert_eq!(fs::read(&replica).unwrap(), bytes);
+        assert!(!auth.join("runtime").exists());
+        assert!(generation.exists());
+        let mut wipe = envelope;
+        wipe.action = ProviderAuthAction::Wipe;
+        wipe.auth_generation += 1;
+        wipe.signature = signer
+            .sign_namespaced(
+                crate::machine_auth::PROVIDER_AUTH_SIGNATURE_NAMESPACE,
+                &wipe.proof(),
+            )
+            .unwrap();
+        reopened.apply_auth(&wipe).await.unwrap();
+        assert!(reopened.wipe_complete("claude-code"));
+        assert_eq!(
+            reopened.inventory().unwrap()[0].replica_state,
+            ProviderReplicaState::Current
+        );
     }
 
     fn grok_provider_release(

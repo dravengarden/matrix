@@ -2,6 +2,70 @@
 use super::*;
 
 impl MachinePluginStore {
+    pub(super) fn retired_replica(envelope: &SealedProviderAuth) -> bool {
+        envelope.action == ProviderAuthAction::Apply
+            && crate::provider_account::portable_credentials_allowed(
+                &envelope.account_id,
+                &envelope.provider_id,
+            )
+            .is_err()
+    }
+
+    /// A retained portable Apply can outlive its custody policy. Keep the
+    /// original bytes and generation for wipe ordering, never rematerialize it.
+    pub(super) fn installation_replica(
+        &self,
+        provider: &str,
+    ) -> Result<Option<SealedProviderAuth>> {
+        let replica = self.latest_auth_envelope(provider)?;
+        if replica.as_ref().is_some_and(Self::retired_replica) {
+            tracing::warn!(
+                provider,
+                account = self.account_id.as_str(),
+                "ignoring retired portable replica during Plugin activation"
+            );
+            return Ok(None);
+        }
+        Ok(replica)
+    }
+
+    pub(super) fn prepare_auth_inner(
+        &self,
+        envelope: &SealedProviderAuth,
+        package: Option<&ProviderPackage>,
+    ) -> Result<PreparedProviderAuth> {
+        if envelope.action == ProviderAuthAction::Wipe {
+            return Ok(PreparedProviderAuth::Wipe);
+        }
+        // Install and reactivation read retained replicas without live preflight.
+        self.check_custody(envelope)?;
+        crate::provider_account::portable_credentials_allowed(
+            &self.account_id,
+            &envelope.provider_id,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let Some(package) = package else {
+            return Ok(PreparedProviderAuth::NotInstalled);
+        };
+        ensure!(
+            package.manifest.id == envelope.provider_id,
+            "Provider authentication envelope targets a different Provider"
+        );
+        ensure!(
+            portable_contract::fingerprint(package)? == envelope.auth_contract_fingerprint,
+            "installed Provider authentication contract does not match the Service generation"
+        );
+        ensure!(
+            package.manifest.authentication.projection_schema == envelope.projection_schema,
+            "installed Provider projection schema does not match the Service generation"
+        );
+        let plaintext = self.encryption.open(envelope)?;
+        let bundle: PortableCredentialBundle =
+            serde_json::from_slice(&plaintext).context("decoding portable credential bundle")?;
+        verify_replica(package, envelope, &bundle)?;
+        Ok(PreparedProviderAuth::Apply(bundle))
+    }
+
     fn offline_contract(&self, envelope: &SealedProviderAuth) -> Result<ProviderPackage> {
         let id = &envelope.provider_id;
         let matches = |p: &ProviderPackage| -> Result<bool> {
@@ -60,13 +124,16 @@ impl MachinePluginStore {
                 "trusted signing key rotation requires re-enrollment"
             );
         }
+        ensure!(
+            envelope.auth_generation > 0,
+            "invalid Provider auth generation"
+        );
+        if envelope.action == ProviderAuthAction::Wipe {
+            return Ok(PreparedProviderAuth::Wipe);
+        }
         let provider = &envelope.provider_id;
         crate::provider_account::portable_credentials_allowed(&self.account_id, provider)
             .map_err(anyhow::Error::msg)?;
-        ensure!(
-            envelope.auth_generation > 0 && provider != "claude-code",
-            "native_owned_credentials_required"
-        );
         let offline;
         let package = if let Some(active) = active {
             active

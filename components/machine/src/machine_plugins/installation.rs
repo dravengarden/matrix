@@ -802,7 +802,7 @@ impl MachinePluginStore {
             "Provider generation pre-staging task failed",
             move || -> Result<_> {
                 lease_check.check()?;
-                let auth_envelope = store.latest_auth_envelope(&package.manifest.id)?;
+                let auth_envelope = store.installation_replica(&package.manifest.id)?;
                 let prepared_auth = auth_envelope
                     .as_ref()
                     .map(|envelope| store.prepare_auth_inner(envelope, Some(&package)))

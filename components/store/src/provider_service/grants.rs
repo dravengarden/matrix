@@ -174,7 +174,8 @@ impl ProviderAuthService {
         let Some(current) = providers.get(&intent.provider_id) else {
             return Ok(false);
         };
-        if current.promotion_commitment.as_ref() != Some(&hash)
+        if current.retired()
+            || current.promotion_commitment.as_ref() != Some(&hash)
             || intent.expected_generation.checked_add(1) != Some(current.auth_generation)
         {
             return Ok(false);
@@ -231,7 +232,8 @@ impl ProviderAuthService {
         let Some(stored) = providers.get(&intent.provider_id) else {
             return Ok(None);
         };
-        if stored.promotion_commitment.as_ref() != Some(&hash)
+        if stored.retired()
+            || stored.promotion_commitment.as_ref() != Some(&hash)
             || intent.expected_generation.checked_add(1) != Some(stored.auth_generation)
             || stored.action != ProviderAuthAction::Apply
         {

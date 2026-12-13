@@ -69,6 +69,11 @@ impl ProviderAuthService {
     /// The completed move of `provider_id`'s root credential, if any: the
     /// target of a rotation of its moved root generation.
     pub fn legacy_move(&self, provider_id: &str) -> Option<LegacyMove> {
+        if crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
+            .is_err()
+        {
+            return None;
+        }
         // A journal without the copy's account generation routes nothing.
         self.read_move(provider_id)
             .filter(|moved| moved.completed && moved.account_generation > 0)

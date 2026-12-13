@@ -716,11 +716,12 @@ fn named_auth_refusal(
     (protocol < crate::machine_protocol::PROVIDER_ACCOUNT_PROTOCOL_VERSION
         || (envelope.provider_id == "antigravity"
             && protocol < crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION)
-        || crate::provider_account::portable_credentials_allowed(
-            &envelope.account_id,
-            &envelope.provider_id,
-        )
-        .is_err())
+        || (envelope.action == crate::machine_protocol::ProviderAuthAction::Apply
+            && crate::provider_account::portable_credentials_allowed(
+                &envelope.account_id,
+                &envelope.provider_id,
+            )
+            .is_err()))
     .then_some("Named Provider account runtime admission is not available")
 }
 
@@ -934,6 +935,10 @@ mod tests {
             );
             assert!(named_auth_refusal(&envelope(provider, named.clone()), current - 1).is_some());
         }
+        let mut wipe = envelope("claude-code", named.clone());
+        wipe.action = crate::machine_protocol::ProviderAuthAction::Wipe;
+        assert!(named_auth_refusal(&wipe, current).is_none());
+        assert!(named_auth_refusal(&wipe, current - 1).is_some());
         // Claude named accounts stay native per Machine.
         assert!(named_auth_refusal(&envelope("claude-code", named.clone()), current).is_some());
         assert_eq!(

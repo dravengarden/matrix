@@ -126,6 +126,10 @@ impl ProviderAuthService {
         let current = providers
             .get(&receipt.provider_id)
             .context("Provider grant vault missing")?;
+        if current.retired() {
+            // No proof of this grant can be recovered from retired ciphertext.
+            return Ok(Revocation::Superseded);
+        }
         // Authenticate even a claimed tombstone before trusting its metadata.
         let plaintext = self.open_vault(current)?;
         validate_vault_plaintext(current, &plaintext)?;

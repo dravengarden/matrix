@@ -40,7 +40,7 @@ pub fn open_provider_auth(data_dir: &std::path::Path) -> anyhow::Result<Arc<Prov
 /// unfinished; it is finished here, before anything can propose a rotation.
 /// From then on no root write reaches a card-family Provider.
 pub fn admit_startup(auth: &ProviderAuthService) -> anyhow::Result<()> {
-    let live = live(&auth.statuses());
+    let live = live(&auth.replica_statuses());
     anyhow::ensure!(
         live.is_empty(),
         "legacy default cards still hold Service credentials ({}): adopt them into named accounts or sign them out with the previous Controller before installing this release",
@@ -63,7 +63,7 @@ fn unacknowledged_wipes(
     auth: &ProviderAuthService,
     recipients: &[crate::provider_service::Recipient],
 ) -> Vec<String> {
-    auth.statuses()
+    auth.replica_statuses()
         .into_iter()
         .filter(|status| {
             legacy_cards::retired_provider(&status.provider_id)
@@ -86,7 +86,7 @@ fn admission(
     crate::provider_service::AdmittedRetirement {
         dataset: dataset.to_owned(),
         wipes: auth
-            .statuses()
+            .replica_statuses()
             .into_iter()
             .filter(|status| legacy_cards::retired_provider(&status.provider_id))
             .map(|status| (status.provider_id, status.auth_generation))
@@ -471,6 +471,67 @@ mod tests {
             );
         }
         assert_eq!(super::super::creatable_default("portable-fixture"), Ok(()));
+    }
+
+    #[test]
+    fn controller_starts_with_retired_portable_vault_without_decrypting_or_delivering() {
+        use crate::machine_protocol::ProviderAuthAction;
+        use base64::Engine as _;
+        let root = tempfile::tempdir().unwrap();
+        let vault = root.path().join("provider-auth-service");
+        let providers = vault.join("providers");
+        std::fs::create_dir_all(&providers).unwrap();
+        let retired = ["claude-code", "matrix-pi-anthropic", "antigravity"];
+        for provider in retired {
+            // These bytes cannot be decoded or authenticated. Startup must
+            // only read the identity and generation for subsequent cleanup.
+            let entry = serde_json::json!({
+                "vault_schema":1,"provider_id":provider,"auth_generation":42,
+                "authentication_state":"ready","distribution_state":"current",
+                "auth_contract_fingerprint":format!("sha256:{}", "a".repeat(64)),
+                "portable_schema":"legacy","projection_schema":"legacy","action":"apply",
+                "nonce":"unreadable","ciphertext":"unreadable","account_label":"old","updated_at_ms":1
+            });
+            std::fs::write(
+                providers.join(format!("{provider}.json")),
+                serde_json::to_vec(&entry).unwrap(),
+            )
+            .unwrap();
+        }
+        let auth = open_provider_auth(root.path()).unwrap();
+        assert_eq!(auth.statuses().len(), retired.len());
+        assert!(auth.replica_statuses().is_empty());
+        assert!(admission(&auth, "dataset").wipes.is_empty());
+        assert!(unacknowledged_wipes(&auth, &recipients()).is_empty());
+        let key = base64::engine::general_purpose::STANDARD.encode([42; 32]);
+        for provider in retired {
+            let status = auth.status(provider).unwrap();
+            assert_eq!(
+                status.authentication_state,
+                ServiceAuthenticationState::Error
+            );
+            assert_eq!(status.auth_generation, 42);
+            assert!(status.account_label.is_none());
+            assert!(
+                auth.with_scheduling_generation(provider, true, Some(42), || ())
+                    .is_err()
+            );
+            assert!(auth.seal_for_delivery(provider, &key, true).is_err());
+            assert!(
+                auth.reconcile_distribution(provider, &recipients(), &Default::default())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        auth.logout("claude-code").unwrap();
+        drop(auth);
+        let reopened = open_provider_auth(root.path()).unwrap();
+        assert_eq!(reopened.replica_statuses().len(), 1);
+        let wipe = reopened
+            .seal_for_delivery("claude-code", &key, false)
+            .unwrap();
+        assert_eq!(wipe.action, ProviderAuthAction::Wipe);
+        assert_eq!(wipe.auth_generation, 43);
     }
 
     #[test]
