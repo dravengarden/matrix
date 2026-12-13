@@ -1,5 +1,5 @@
 import type { SessionMeta } from "../protocol";
-import { jsonValueEqual, sameAppChromeSessions } from "../sessionIdentity";
+import { jsonValueEqual, sameAppChromeSessions, sameDesktopRowSessionMeta } from "../sessionIdentity";
 import type { SessionTreeRow } from "../sessionTree";
 import type { SessionListRowsContext } from "./SessionListRows";
 import { sidebarSortableMemoKey } from "./sessionListRowStyles";
@@ -128,10 +128,16 @@ export function sameSessionRowFacts(
   if (previous.length !== next.length) return false;
   const oldSession = previous[0] as SessionMeta;
   const newSession = next[0] as SessionMeta;
+  const desktop = next[5] === true && previous[5] === true;
   const oldChildren = previous.at(-1) as readonly SessionMeta[] | undefined;
   const newChildren = next.at(-1) as readonly SessionMeta[] | undefined;
+  const sameSession =
+    oldSession === newSession ||
+    (desktop
+      ? sameDesktopRowSessionMeta(oldSession, newSession)
+      : sameAppChromeSessions([oldSession], [newSession]));
   return (
-    (oldSession === newSession || sameAppChromeSessions([oldSession], [newSession])) &&
+    sameSession &&
     (oldChildren === newChildren || sameAppChromeSessions(oldChildren ?? [], newChildren ?? [])) &&
     sameDependencyRange(previous, next, previous.length - 1)
   );

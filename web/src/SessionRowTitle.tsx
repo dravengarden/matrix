@@ -43,10 +43,10 @@ import type { SessionRowCommand } from "./sessions/useSessionListCommands";
 import type { MicroBadgeSpec } from "./ui/primitives/MicroBadge";
 import { useDesktopSessionRowFacts } from "./sessions/useDesktopSessionRowFacts";
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
-import { useSessionModelOption } from "./useSessionMetaStore";
+import { readLiveSessionById, useSessionModelOption, useSessionStatus } from "./useSessionMetaStore";
 import type { useSortable } from "./useSortable";
 import { useLiveAwaiting } from "./usePeerWatches";
-import type { SessionAwaiting, SessionMeta } from "./protocol";
+import type { ProviderUpdate, SessionAwaiting, SessionMeta } from "./protocol";
 import { STARTUP_FAILURE_LABEL, StatusDot, statusLabel } from "./SessionStatusDot";
 import { ProviderIcon } from "./ProviderIcon";
 import { SessionCallsBadge, SessionCallsBadgeView } from "./SessionCallsBadge";
@@ -273,6 +273,40 @@ export function SessionIdentityTooltip({
   );
 }
 
+function DesktopRowStatusGlyph({
+  sessionId,
+  fallbackStatus,
+  startupFailed,
+  awaiting,
+  backgroundTasks,
+  passiveBackgroundTasks,
+  providerUpdate,
+  resourceWait,
+}: {
+  sessionId: string;
+  fallbackStatus: SessionMeta["status"];
+  startupFailed?: boolean | undefined;
+  awaiting?: SessionAwaiting | undefined;
+  backgroundTasks?: number | undefined;
+  passiveBackgroundTasks?: number | undefined;
+  providerUpdate?: ProviderUpdate | undefined;
+  resourceWait?: string | undefined;
+}): React.JSX.Element {
+  const status = useSessionStatus(sessionId, fallbackStatus);
+  return (
+    <StatusDot
+      desktop
+      status={status}
+      startupFailed={startupFailed}
+      awaiting={awaiting}
+      backgroundTasks={backgroundTasks}
+      passiveBackgroundTasks={passiveBackgroundTasks}
+      providerUpdate={providerUpdate}
+      resourceWait={resourceWait}
+    />
+  );
+}
+
 /** Desktop consumes the row's already-known model option, not a per-row
  * network request. Line 1 stays dedicated to the session title + hover
  * identity; actions never consume title space. Compact metadata and the
@@ -327,9 +361,9 @@ export function DesktopSessionRowTitle({
       }}
     />
   ) : (
-    <StatusDot
-      desktop
-      status={s.status}
+    <DesktopRowStatusGlyph
+      sessionId={s.id}
+      fallbackStatus={s.status}
       startupFailed={s.startup_failed}
       awaiting={facts.awaiting}
       backgroundTasks={s.background_tasks}
@@ -340,17 +374,20 @@ export function DesktopSessionRowTitle({
   );
   const badges = desktopSessionFacts(s, facts, handedOff);
   const identity = { session: s, model: configuredModel, account: facts.account };
-  const info = (copyPaths = false) => (
-    <DesktopSessionPeekCard
-      session={s}
-      model={configuredModel}
-      account={facts.account}
-      badges={badges}
-      attention={facts.attention}
-      childSummary={childSummary}
-      copyPaths={copyPaths}
-    />
-  );
+  const info = (copyPaths = false) => {
+    const live = readLiveSessionById(s.id) ?? s;
+    return (
+      <DesktopSessionPeekCard
+        session={live}
+        model={configuredModel}
+        account={facts.account}
+        badges={badges}
+        attention={facts.attention}
+        childSummary={childSummary}
+        copyPaths={copyPaths}
+      />
+    );
+  };
   return (
     <Stack sx={{ flex: 1, minWidth: 0, justifyContent: "center", gap: uiSize(2) }}>
       <Box

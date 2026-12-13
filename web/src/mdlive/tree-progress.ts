@@ -37,7 +37,9 @@ const GROWTH_THRESHOLD = 8192;
 // responsive, long enough to make real progress. rIC/rAF fire at
 // 16ms+, so 30ms is "push a bit past one frame" rather than "steal a
 // whole frame."
-const TICK_BUDGET_MS = 30;
+// LOCAL: cap each idle parse slice to 12ms (<1 frame) so background parsing of
+// long drafts does not create main-thread long tasks ahead of keystrokes.
+const TICK_BUDGET_MS = 12;
 
 type IdleHandle = { kind: 'idle'; id: number } | { kind: 'raf'; id: number };
 

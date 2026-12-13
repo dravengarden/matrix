@@ -192,6 +192,37 @@ import {
   TaskCheckboxWidget,
 } from './inlinePreviewWidgets';
 
+// LOCAL: cap synchronous foreground parsing so interactive typing and IME
+// commits cannot block a keystroke for 200ms on large Markdown drafts;
+// `treeProgressPlugin` finishes incomplete trees incrementally in idle ticks.
+export const INLINE_PREVIEW_FOREGROUND_PARSE_BUDGET_MS = 8;
+
+const ACTIVE_LINE_DYNAMIC_MARK = /[*_~=[\]()]/;
+
+export function inlinePreviewStateKey(view: EditorView): string {
+  const focused = editorOwnsCursor(view);
+  if (!focused) return 'blur';
+  const { doc, selection } = view.state;
+  const parts: string[] = [];
+  for (const r of selection.ranges) {
+    const firstLine = doc.lineAt(r.from);
+    const lastLine = r.to === r.from ? firstLine : doc.lineAt(r.to);
+    let dynamic = false;
+    for (let n = firstLine.number; n <= lastLine.number; n++) {
+      if (ACTIVE_LINE_DYNAMIC_MARK.test(doc.line(n).text)) {
+        dynamic = true;
+        break;
+      }
+    }
+    parts.push(
+      dynamic
+        ? `${firstLine.number}-${lastLine.number}:${r.from}-${r.to}`
+        : `${firstLine.number}-${lastLine.number}`,
+    );
+  }
+  return `focus:${parts.join(',')}`;
+}
+
 function buildInlineDecorations(view: EditorView): DecorationSet {
   const { state } = view;
   const { doc } = state;
@@ -224,8 +255,7 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
   // decorations don't rebuild on scroll anymore. Subsequent calls
   // are near-free because ensureSyntaxTree short-circuits once the
   // tree reaches the target.
-  const tree =
-    ensureSyntaxTree(state, state.doc.length, 200) ?? syntaxTree(state);
+  const tree = ensureSyntaxTree(state, state.doc.length, INLINE_PREVIEW_FOREGROUND_PARSE_BUDGET_MS) ?? syntaxTree(state);
 
   // `from` positions of Link nodes whose range overlaps a selection.
   // Link children (LinkMark/URL/LinkTitle) hide unless their parent
@@ -561,9 +591,18 @@ const inlinePreviewPlugin = ViewPlugin.fromClass(
     decorations: DecorationSet;
     // LOCAL: set while native IME composition deferred a rebuild.
     composingRebuildPending = false;
+    // LOCAL: skip redundant whole-doc rebuilds when doc, parsed tree and
+    // active-line reveal key are unchanged (e.g. horizontal cursor moves on
+    // plain text or aborted compositions).
+    lastDoc: EditorView['state']['doc'];
+    lastTree: ReturnType<typeof syntaxTree>;
+    lastKey: string;
 
     constructor(view: EditorView) {
       this.decorations = buildInlineDecorations(view);
+      this.lastDoc = view.state.doc;
+      this.lastTree = syntaxTree(view.state);
+      this.lastKey = inlinePreviewStateKey(view);
     }
 
     update(update: ViewUpdate) {
@@ -629,7 +668,20 @@ const inlinePreviewPlugin = ViewPlugin.fromClass(
         update.focusChanged ||
         treeGrew
       ) {
+        const nextTree = syntaxTree(update.state);
+        const nextKey = inlinePreviewStateKey(update.view);
+        if (
+          !treeGrew &&
+          update.state.doc === this.lastDoc &&
+          nextTree === this.lastTree &&
+          nextKey === this.lastKey
+        ) {
+          return;
+        }
         this.decorations = buildInlineDecorations(update.view);
+        this.lastDoc = update.state.doc;
+        this.lastTree = syntaxTree(update.state);
+        this.lastKey = nextKey;
       }
     }
   },

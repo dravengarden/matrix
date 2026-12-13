@@ -1,5 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
-import { assertEquals } from "../../../tools/test-assert.ts";
+import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import { createDraftText, draftTextState } from "./draftText";
 import { sameShortLine } from "./nativeTextareaFit";
 
@@ -36,4 +37,21 @@ test("native fit keeps explicit lines, wraps, clears and uncertain glyphs on the
     assertEquals(sameShortLine(before, after, 2), false);
   }
   assertEquals(sameShortLine("a", "ab", 0), false);
+});
+
+test("[PERF-CI] ComposerMobileEditorAndExpand keeps expand chrome outside the live text subscription", async () => {
+  const src = await readFile(new URL("./ComposerMobileCard.tsx", import.meta.url), "utf8");
+  const editorAndExpand = src.slice(
+    src.indexOf("function ComposerMobileEditorAndExpand"),
+    src.indexOf("export function ComposerMobileCard"),
+  );
+  assert(editorAndExpand.length > 0, "ComposerMobileEditorAndExpand must exist");
+  assert(
+    !editorAndExpand.includes("useSyncExternalStore"),
+    "ComposerMobileEditorAndExpand must not subscribe directly to live text",
+  );
+  assert(
+    src.includes("function ComposerMobileNativeEditor"),
+    "native editor leaf must own the touch-only text subscription",
+  );
 });

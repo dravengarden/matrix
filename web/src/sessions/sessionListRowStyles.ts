@@ -81,11 +81,12 @@ export const SessionRowMemo = memo(
     render,
   }: {
     deps: readonly unknown[];
+    equals?: (previous: readonly unknown[], next: readonly unknown[]) => boolean;
     render: () => React.JSX.Element;
   }): React.JSX.Element {
     return render();
   },
-  (previous, next) => sameRowDependencies(previous.deps, next.deps),
+  (previous, next) => (next.equals ?? sameRowDependencies)(previous.deps, next.deps),
 );
 
 export interface SessionListRowStyles {

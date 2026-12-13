@@ -523,6 +523,7 @@ const SessionListSessionRow = React.memo(
       <SidebarActionsSuppressed.Provider value={rowActionsSuppressed(ctx)}>
         <SessionRowMemo
           deps={deps}
+          equals={sameSessionRowFacts}
           render={() => <SessionRowContent row={row} ctx={ctx} {...facts} />}
         />
       </SidebarActionsSuppressed.Provider>

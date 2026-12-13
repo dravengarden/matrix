@@ -220,7 +220,10 @@ test("[ci-count] 1000 Desktop rows: one status update invalidates one wrapper an
   assert.equal(before.size, 1003);
   const status = sessions.map((s) => (s.id === "s7" ? { ...s, status: "busy" as const } : s));
   const after = wrappers(status);
-  assert.deepEqual(changed(before, after), ["folder:b", "s7"]);
+  // Ordinary Desktop status transitions (running <-> busy <-> starting <-> exited)
+  // update only the row's live DesktopRowStatusGlyph leaf; the heavy session row
+  // shell stays memoized while the owning folder updates its working-count badge.
+  assert.deepEqual(changed(before, after), ["folder:b"]);
   const metadata = status.map((s) => ({
     ...s,
     updated_at_ms: 42,
@@ -228,4 +231,24 @@ test("[ci-count] 1000 Desktop rows: one status update invalidates one wrapper an
     context_size: 1000,
   }));
   assert.deepEqual(changed(after, wrappers(metadata)), []);
+  // Badge-bearing status transitions (crashed / interrupted) still invalidate the row shell.
+  const crashed = status.map((s) => (s.id === "s7" ? { ...s, status: "crashed" as const } : s));
+  assert.deepEqual(changed(after, wrappers(crashed)), ["folder:b", "s7"]);
+  // Four-session JANK status churn across 20 pushes invalidates 0 session row shells.
+  let current = before;
+  let sessionShellInvalidations = 0;
+  for (let push = 0; push < 20; push++) {
+    const nextStatus = push % 2 === 0 ? ("busy" as const) : ("running" as const);
+    const nextSessions = sessions.map((s) =>
+      s.id === "s7" || s.id === "s14" || s.id === "s21" || s.id === "s28"
+        ? { ...s, status: nextStatus }
+        : s,
+    );
+    const nextWrappers = wrappers(nextSessions);
+    sessionShellInvalidations += changed(current, nextWrappers).filter(
+      (key) => !key.startsWith("folder:"),
+    ).length;
+    current = nextWrappers;
+  }
+  assert.equal(sessionShellInvalidations, 0);
 });

@@ -216,44 +216,51 @@ export function prepareSpoolBatch(
   const first = state.items[0];
   if (!first) return null;
   const batchId = newUuid();
-  const payload: UiTelemetryBatchPayload = {
+  const emptyEnvelope = JSON.stringify({
     ...first.identity,
     batch_id: batchId,
     principal,
     events: [],
-  };
+  });
+  const suffix = "]}";
+  const prefix = emptyEnvelope.slice(0, -suffix.length);
+  let totalBytes = encoder.encode(emptyEnvelope).byteLength;
+  const encodedEvents: string[] = [];
+  let reportsOnly = true;
   const selected = new Set<string>();
-  let encoded = "";
   let born = now;
   for (const item of state.items) {
-    if (payload.events.length >= limits.maxBatch || !sameIdentity(first.identity, item.identity))
+    if (encodedEvents.length >= limits.maxBatch || !sameIdentity(first.identity, item.identity))
       continue;
-    payload.events.push(item.event);
-    const candidate = JSON.stringify(payload);
-    if (encoder.encode(candidate).byteLength > limits.maxBodyBytes) {
-      payload.events.pop();
-      if (!payload.events.length) {
+    const eventJson = JSON.stringify(item.event);
+    const eventBytes = encoder.encode(eventJson).byteLength;
+    const addedBytes = (encodedEvents.length > 0 ? 1 : 0) + eventBytes;
+    if (totalBytes + addedBytes > limits.maxBodyBytes) {
+      if (!encodedEvents.length) {
         selected.add(item.id);
         spoolDrop(state, "oversized", 1);
         continue;
       }
       break;
     }
-    encoded = candidate;
+    encodedEvents.push(eventJson);
+    totalBytes += addedBytes;
+    if (item.event.code !== SignalCodes.SignalsClientDropped) reportsOnly = false;
     selected.add(item.id);
     born = Math.min(born, item.event.ts_ms);
   }
   state.items = state.items.filter((item) => !selected.has(item.id));
-  if (!payload.events.length) return null;
+  if (!encodedEvents.length) return null;
+  const encoded = `${prefix}${encodedEvents.join(",")}${suffix}`;
   state.batch = {
     id: batchId,
     body: encoded,
-    count: payload.events.length,
+    count: encodedEvents.length,
     born,
-    bytes: encoder.encode(encoded).byteLength,
+    bytes: totalBytes,
     attempts: 0,
     next: 0,
-    reportsOnly: payload.events.every((event) => event.code === SignalCodes.SignalsClientDropped),
+    reportsOnly,
   };
   return state.batch;
 }

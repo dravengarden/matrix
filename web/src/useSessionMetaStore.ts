@@ -3,6 +3,7 @@ import type { MachineSummary, SessionMeta } from "./protocol";
 import { managedChildParent } from "./managedCalls";
 import { isReasoningOptionId } from "./runConfigPresets";
 import {
+  currentSessions,
   loadUsageSnapshot,
   requestUsageRefresh,
   submitPrompt,
@@ -51,6 +52,17 @@ export function useSessionByIdFromList(sessionId: string): SessionMeta | undefin
 
 export function useSessionById(sessionId: string): SessionMeta | undefined {
   return useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId));
+}
+
+export function useSessionStatus(
+  sessionId: string,
+  fallback: SessionMeta["status"],
+): SessionMeta["status"] {
+  return useStoreSelector((snapshot) => snapshot.sessionsById.get(sessionId)?.status ?? fallback);
+}
+
+export function readLiveSessionById(sessionId: string): SessionMeta | undefined {
+  return currentSessions().find((session) => session.id === sessionId);
 }
 
 export function useMachinesAndSessions(): {

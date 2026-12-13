@@ -320,17 +320,14 @@ function ComposerMobileExpandControl({
   );
 }
 
-function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JSX.Element {
-  const text = useSyncExternalStore(props.watchText, props.readText, props.readText);
+const noopTextWatch = (): (() => void) => () => {};
+const noopTextRead = (): string => "";
+
+function ComposerMobileNativeEditor(props: ComposerMobileCardProps): React.JSX.Element {
   const {
     sessionId,
-    column,
     touchInput,
-    mobileKeyboardDismissed,
-    setMobileKeyboardDismissed,
-    composeFs,
     inlineExpanded,
-    expanded,
     composerHeight,
     vim,
     preparing,
@@ -342,11 +339,63 @@ function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JS
     availableCommands,
     addFiles,
     editorRef,
-    editorAreaRef,
     queueBtnRef,
-    surfaces,
     submitAndNotify,
     openDeliveryPicker,
+    watchText,
+    readText,
+  } = props;
+  const text = useSyncExternalStore(
+    touchInput ? watchText : noopTextWatch,
+    touchInput ? readText : noopTextRead,
+    touchInput ? readText : noopTextRead,
+  );
+  return (
+    <PlatformComposerEditor
+      ref={editorRef}
+      autoFocus={autoFocus}
+      value={initialDraftText.current}
+      inlineAttachments={props.inlineAttachments}
+      {...(touchInput ? { nativeValue: text } : {})}
+      onChange={setText}
+      onSubmit={submitAndNotify}
+      borderless
+      expanded={inlineExpanded}
+      heightPx={inlineExpanded ? composerHeight : 0}
+      fill={false}
+      flushRightScrollbar={false}
+      endInset={36}
+      holdToForce={false}
+      onForceHold={(): void => {
+        if (!sendable || queueBtnRef.current === null) return;
+        haptic();
+        openDeliveryPicker();
+      }}
+      sessionId={sessionId}
+      commands={(): AvailableCommand[] => availableCommands}
+      placeholder={
+        preparing ? "You can start typing while this session prepares…" : messagePlaceholder
+      }
+      vim={touchInput ? false : vim}
+      onVimMode={setVimMode}
+      onPasteFiles={(files): void => addFiles(files, { preserveFocus: true })}
+      promptSuggestion={null}
+      onPromptSuggestionDismiss={(): void => dismissPromptSuggestion(sessionId)}
+    />
+  );
+}
+
+function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JSX.Element {
+  const {
+    column,
+    touchInput,
+    mobileKeyboardDismissed,
+    setMobileKeyboardDismissed,
+    composeFs,
+    expanded,
+    editorRef,
+    editorAreaRef,
+    surfaces,
   } = props;
   return (
     <>
@@ -381,37 +430,7 @@ function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JS
             }),
           }}
         >
-          <PlatformComposerEditor
-            ref={editorRef}
-            autoFocus={autoFocus}
-            value={initialDraftText.current}
-            inlineAttachments={props.inlineAttachments}
-            {...(touchInput ? { nativeValue: text } : {})}
-            onChange={setText}
-            onSubmit={submitAndNotify}
-            borderless
-            expanded={inlineExpanded}
-            heightPx={inlineExpanded ? composerHeight : 0}
-            fill={false}
-            flushRightScrollbar={false}
-            endInset={36}
-            holdToForce={false}
-            onForceHold={(): void => {
-              if (!sendable || queueBtnRef.current === null) return;
-              haptic();
-              openDeliveryPicker();
-            }}
-            sessionId={sessionId}
-            commands={(): AvailableCommand[] => availableCommands}
-            placeholder={
-              preparing ? "You can start typing while this session prepares…" : messagePlaceholder
-            }
-            vim={touchInput ? false : vim}
-            onVimMode={setVimMode}
-            onPasteFiles={(files): void => addFiles(files, { preserveFocus: true })}
-            promptSuggestion={null}
-            onPromptSuggestionDismiss={(): void => dismissPromptSuggestion(sessionId)}
-          />
+          <ComposerMobileNativeEditor {...props} />
         </Box>
       )}
       {/* Expand toggle, top-right INSIDE the card. DESKTOP: Zed-style inline

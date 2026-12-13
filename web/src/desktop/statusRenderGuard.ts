@@ -41,8 +41,17 @@ export function checkBackgroundStatus(sessions: SessionMeta[], publish: (message
       composer: renders.BoundDesktopComposer ?? 0,
       transcript: renders.Transcript ?? 0,
       rows: renders.SessionRowContent ?? 0,
+      rowTitles: renders.DesktopSessionRowTitle ?? 0,
+      statusGlyphs: renders.DesktopRowStatusGlyph ?? 0,
     };
-    if (counts.app || counts.composer || counts.transcript || counts.rows !== pushes) {
+    if (
+      counts.app ||
+      counts.composer ||
+      counts.transcript ||
+      counts.rows ||
+      counts.rowTitles ||
+      counts.statusGlyphs !== pushes
+    ) {
       throw new Error(`Unexpected background status renders ${JSON.stringify(counts)}`);
     }
     return counts;

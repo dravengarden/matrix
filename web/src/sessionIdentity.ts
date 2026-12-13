@@ -68,6 +68,25 @@ export function sameDesktopLayoutSessions(
   );
 }
 
+function desktopStatusHasBadge(status: SessionMeta["status"]): boolean {
+  return status === "interrupted" || status === "crashed";
+}
+
+/** Desktop sidebar rows mount a dedicated live status glyph for ordinary
+ * running/busy/starting/exited transitions. Only interrupted/crashed statuses
+ * add or remove fact badges and require re-rendering the row shell. */
+export function sameDesktopRowSessionMeta(
+  a: SessionMeta | undefined,
+  b: SessionMeta | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.status !== b.status && (desktopStatusHasBadge(a.status) || desktopStatusHasBadge(b.status))) {
+    return false;
+  }
+  return sameSessionChromeMeta(a, b, LAYOUT_IGNORED_KEYS);
+}
+
 /** Equality comparator for `App` chrome and `SessionList`. Ignores
  *  high-frequency `updated_at_ms`, `context_used`, and `context_size` ticks
  *  while reacting to every visual, status, badge, order, or membership change. */

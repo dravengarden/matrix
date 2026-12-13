@@ -123,6 +123,16 @@ re-syncable. As of the `eba2066` vendoring, the local edits are:
     Normal/Visual keeps browser focus there, so upstream's test hid the
     markers of the cursor line and the block cursor sat on hidden characters
     (PITFALLS #0b). Re-apply on sync.
+11. **Bounded foreground parse budget and redundant-rebuild skip**
+    (`inline-preview.ts`, `tree-progress.ts`): cap `ensureSyntaxTree` in
+    `buildInlineDecorations` to `8ms` (down from `200ms`) and `TICK_BUDGET_MS`
+    in `tree-progress.ts` to `12ms` (down from `30ms`) so interactive typing
+    and IME commits never stall a frame on long Markdown drafts while
+    `treeProgressPlugin` completes the tree incrementally. Also skip
+    `buildInlineDecorations` when `doc`, `syntaxTree`, and the active-line
+    reveal key (`inlinePreviewStateKey`) are unchanged (e.g., horizontal caret
+    moves on plain text or aborted compositions). Viewport-driven rebuilds
+    remain off. Re-apply on sync.
 
 `edit-helpers.ts` is kept verbatim but no longer wired: Cowboy uses
 `web/src/composer/obsidianAutoPair.ts` instead of `extendEmphasisPair` and
