@@ -486,8 +486,17 @@ async fn run_maintenance(dir: &Path, policy: &UiLogPolicy, health: &UiLogHealth,
         let mut ledger = journal.lock();
         ledger.recover_pending()?;
         let now = chrono::Utc::now().timestamp_millis();
+        // Seal only after pending inode/offset recovery. Include this generation
+        // in the eviction baseline even if retention immediately removes it.
+        let sealed = rotation::seal_active(&dir, &policy);
         let before = retained_segment_names(&dir);
-        let ok = maintain_store(&dir, &policy);
+        let ok = match sealed {
+            Ok(()) => rotation::maintain_sealed(&dir, &policy),
+            Err(error) => {
+                report_write("ui_rotation", &error);
+                false
+            }
+        };
         let after = retained_segment_names(&dir);
         if !ok {
             ledger.loss(now, now, "ui_maintenance_failed", 1)?;

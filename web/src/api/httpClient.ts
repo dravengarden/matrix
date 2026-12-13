@@ -32,11 +32,49 @@ type HttpEvidence = {
   exempt: boolean;
   signal?: AbortSignal | null;
   settled: boolean;
+  visibility?: ReturnType<typeof trackVisibility>;
   online: () => boolean;
   report: (fields: UiTelemetryFields, expected: boolean, completed: boolean) => void;
   clock: () => number;
 };
+type Page = {
+  document: EventTarget & { visibilityState: DocumentVisibilityState };
+  window: EventTarget;
+};
+
+// Keep observing through body decoding, including a hide followed by a resume
+// before the response settles. Durations still represent total elapsed time.
+function trackVisibility({ document, window }: Page, signal?: AbortSignal | null) {
+  const start = document.visibilityState === "hidden" ? "hidden" : "visible";
+  let hidden = false;
+  let stopped = signal?.aborted === true;
+  const hide = () => {
+    hidden = true;
+    stop();
+  };
+  const change = () => {
+    if (document.visibilityState === "hidden") hide();
+  };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    document.removeEventListener("visibilitychange", change);
+    window.removeEventListener("pagehide", hide);
+    signal?.removeEventListener("abort", stop);
+  };
+  if (!stopped) {
+    document.addEventListener("visibilitychange", change);
+    window.addEventListener("pagehide", hide);
+    signal?.addEventListener("abort", stop, { once: true });
+  }
+  return () => {
+    stop();
+    return { visibility_start: start, hidden_during_request: hidden };
+  };
+}
+
 interface Dependencies {
+  page?: Page;
   request?: typeof fetch;
   clock?: () => number;
   online?: () => boolean;
@@ -114,6 +152,7 @@ function emit(
       kind,
       duration_ms: Math.max(0, meta.clock() - meta.started),
       attempt: meta.attempt,
+      ...meta.visibility?.(),
     },
     expected,
     kind === "completed",
@@ -134,6 +173,9 @@ export function createHttpClient({
   clock = () => performance.now(),
   online = () => globalThis.navigator?.onLine !== false,
   report = reportHttp,
+  page = typeof document !== "undefined" && typeof window !== "undefined"
+    ? { document, window }
+    : undefined,
 }: Dependencies = {}) {
   return async (input: RequestInfo | URL, options: ApiFetchOptions = {}): Promise<Response> => {
     const { routeClass, attempt, expectedStatuses, ...init } = options;
@@ -152,6 +194,7 @@ export function createHttpClient({
       clock,
       ...(signal === undefined ? {} : { signal }),
     };
+    if (page && !meta.exempt) meta.visibility = trackVisibility(page, signal);
     let response: Response;
     try {
       response = await request(input, init);

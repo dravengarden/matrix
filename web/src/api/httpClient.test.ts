@@ -173,3 +173,56 @@ test("product_body_and_status_only_consumers_record_one_terminal_outcome", async
     wire.mockRestore();
   }
 });
+
+test("HTTP visibility follows requests through body settlement and abort", async () => {
+  const document = Object.assign(new EventTarget(), {
+    visibilityState: "visible" as DocumentVisibilityState,
+  });
+  const window = new EventTarget();
+  const records: UiTelemetryFields[] = [];
+  const added = [spyOn(document, "addEventListener"), spyOn(window, "addEventListener")];
+  const removed = [spyOn(document, "removeEventListener"), spyOn(window, "removeEventListener")];
+  const request = createHttpClient({
+    page: { document, window },
+    request: async (_, init) => {
+      if (init?.signal) {
+        window.dispatchEvent(new Event("pagehide"));
+        throw new DOMException("cancelled", "AbortError");
+      }
+      return new Response("{}");
+    },
+    report: (fields) => records.push(fields),
+  });
+  const check = (start: string, hidden: boolean, kind = "completed") => {
+    const fields = records.pop()!;
+    assert.equal(fields.visibility_start, start);
+    assert.equal(fields.hidden_during_request, hidden);
+    assert.equal(fields.kind, kind);
+    for (const [i, listener] of added.entries()) {
+      assert.deepEqual(removed[i]!.mock.calls, listener.mock.calls);
+    }
+  };
+  await apiFetchJson(await request("/version"));
+  check("visible", false);
+  document.visibilityState = "hidden";
+  const background = await request("/version");
+  document.visibilityState = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  await apiFetchJson(background);
+  check("hidden", false);
+  const resumed = await request("/version");
+  document.visibilityState = "hidden";
+  document.dispatchEvent(new Event("visibilitychange"));
+  document.visibilityState = "visible";
+  document.dispatchEvent(new Event("visibilitychange"));
+  await apiFetchJson(resumed);
+  check("visible", true);
+  const malformed = await request("/version");
+  assert.throws(() => apiParseJson(malformed, "{"));
+  check("visible", false, "parse");
+  const controller = new AbortController();
+  const cancelled = request("/version", { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(cancelled);
+  check("visible", true, "abort");
+});

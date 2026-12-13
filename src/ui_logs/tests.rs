@@ -638,28 +638,88 @@ async fn ui_batch_receipt_survives_writer_restart() {
 }
 
 #[test]
-fn legacy_rotation_keeps_one_backup_and_prunes_expired_data() {
+fn numbered_rotation_keeps_legacy_read_only_and_prunes_by_age_and_bytes() {
     let dir = tempfile::tempdir().unwrap();
+    ensure_dir(dir.path()).unwrap();
     let active = dir.path().join("active.jsonl");
     let backup = dir.path().join("active.prev.jsonl");
-    let policy = UiLogPolicy {
+    let mut policy = UiLogPolicy {
         segment_bytes: 4,
-        ..UiLogPolicy::default()
+        ..Default::default()
     };
-    fs::write(&backup, b"older").unwrap();
-    fs::write(&active, b"newer").unwrap();
-    assert!(maintain_store(dir.path(), &policy));
-    assert!(!active.exists());
-    assert_eq!(fs::read(&backup).unwrap(), b"newer");
-
-    File::options()
-        .write(true)
-        .open(&backup)
+    let row = fixture_record(Some("mine"), 40, "network.anomaly.offline", "error");
+    fs::write(&backup, &row).unwrap();
+    for i in 1..=2 {
+        fs::write(
+            &active,
+            fixture_record(Some("mine"), 40 + i, "network.anomaly.offline", "error"),
+        )
+        .unwrap();
+        rotation::seal_active(dir.path(), &policy).unwrap();
+    }
+    let first = dir.path().join("active-00000000000000000001.jsonl");
+    let second = dir.path().join("active-00000000000000000002.jsonl");
+    let report = read_anomalies(
+        dir.path(),
+        30,
+        50,
+        Some("mine"),
+        &UiAnomalyFilter::default(),
+    )
+    .unwrap();
+    assert_eq!(report.items.len(), 3);
+    assert!(report.degraded_layout);
+    policy.max_bytes = second.metadata().unwrap().len();
+    rotation::prune_numbered(dir.path(), &policy).unwrap();
+    assert!(!first.exists());
+    File::open(&second)
         .unwrap()
         .set_modified(std::time::SystemTime::UNIX_EPOCH)
         .unwrap();
+    rotation::prune_numbered(dir.path(), &policy).unwrap();
+    assert!(!second.exists());
+    assert_eq!(fs::read_to_string(backup).unwrap(), row);
+}
+
+#[test]
+fn rotation_preserves_clio_coverage_and_daily_arrivals() {
+    let dir = tempfile::tempdir().unwrap();
+    ensure_dir(dir.path()).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let row = json!({
+        "service": SERVICE_NAME, "ts_ms": now-86_400_000, "level":"warning",
+        "code":"network.http_failed", "id":"fixture-one", "msg":"failure",
+        "fields":{"owner":signal_owner_key("owner-one"), "observed_ms":now,
+            "build":"main-new.js","route_class":"session"}
+    });
+    let active = dir.path().join("active.jsonl");
+    fs::write(&active, format!("{row}\n")).unwrap();
+    let policy = UiLogPolicy::default();
+    File::open(&active)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(policy.rotate_seconds + 1))
+        .unwrap();
     assert!(maintain_store(dir.path(), &policy));
-    assert!(!backup.exists());
+    assert!(!active.exists());
+    assert!(!dir.path().join("active.prev.jsonl").exists());
+    assert_eq!(
+        retained_segment_names(dir.path()).unwrap(),
+        BTreeSet::from(["seg-00000000000000000001.jsonl".into()])
+    );
+    let daily = read_daily_signals(dir.path(), now - 1, now + 1).unwrap();
+    assert_eq!(daily.counts.len(), 1);
+    assert_eq!(daily.counts[0].1.count, 1);
+    fs::write(&active, format!("{row}\n")).unwrap();
+    if let Ok(output) = Command::new("clio")
+        .args(["schema", "--json", "--dir"])
+        .arg(dir.path())
+        .output()
+    {
+        assert!(output.status.success());
+        let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(schema["coverage"], "complete");
+        assert_eq!(schema["records"], 2);
+    }
 }
 
 #[tokio::test]
