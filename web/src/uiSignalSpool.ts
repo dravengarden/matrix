@@ -297,6 +297,10 @@ export class SignalSpool {
   ) {}
   private lastPersistentPending = 0;
   private cleanupCache: SpoolCache | undefined;
+  private persistentDrops = false;
+  get hasWork(): boolean {
+    return this.pending > 0 || this.persistentDrops || Object.keys(this.memory.drops).length > 0;
+  }
   get pending(): number {
     return this.memory.items.length + (this.memory.batch?.count ?? 0) + this.lastPersistentPending;
   }
@@ -347,6 +351,7 @@ export class SignalSpool {
         for (const [cause, count] of Object.entries(drops))
           spoolDrop(state, cause as DropCause, count);
         appendSpool(state, pending, this.limits, this.now());
+        this.persistentDrops = Object.keys(state.drops).length > 0;
         this.lastPersistentPending = state.items.length + (state.batch?.count ?? 0);
         return state;
       });
@@ -373,6 +378,7 @@ export class SignalSpool {
       });
       this.assertCurrent();
       if (!next) throw new Error("signal spool update was not committed");
+      this.persistentDrops = Object.keys(next.drops).length > 0;
       this.lastPersistentPending = next.items.length + (next.batch?.count ?? 0);
       return next;
     }
@@ -384,6 +390,7 @@ export class SignalSpool {
     const cache = this.cleanupCache;
     this.bound = undefined;
     this.cleanupCache = undefined;
+    this.persistentDrops = false;
     this.lastPersistentPending = 0;
     if (cache) {
       const epoch = this.fence?.epoch;

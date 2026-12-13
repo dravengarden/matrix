@@ -1,3 +1,4 @@
+import { isUiTelemetryBusy } from "../uiTelemetry";
 import { recordActionFailure } from "../clientFailure";
 import type { OtlpSignalCode } from "../signalCodes.generated";
 import { deferredReceipt, type DeferredReceipt } from "../deferredReceipt";
@@ -25,7 +26,7 @@ import { type ArgsOf, type ClientSnapshot, type LocalPersistence, type Mutators,
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
 import { useSyncExternalStore } from "react";
 import { type HeldDeliverySummary, NO_OBLIGATIONS, type QValue, type QueuedMessage, type SessionObligations, type State, type TranscriptSource, newCmid, orderMutators, titleMutators } from "./types";
-import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qNativeReceipts, qStatus, reconnect, replica, replicaTails, rt, sessionHydrations, setState, syncBase, syncClients, syncStatusListeners, touchTranscriptSession, transcriptEpoch, transcriptIsCached } from "./state";
+import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qNativeReceipts, qStatus, reconnect, replica, replicaTails, rt, sessionHydrations, setInteractiveState, setState, syncBase, syncClients, syncStatusListeners, touchTranscriptSession, transcriptEpoch, transcriptIsCached } from "./state";
 
 export function withoutReplicaSyncedAt(current: State): Omit<State, "replicaSyncedAt"> {
   const { replicaSyncedAt: _replicaSyncedAt, ...rest } = current;
@@ -116,7 +117,8 @@ export async function restoreReplicaTail(sessionId: string): Promise<void> {
     syncedAt: tail.receivedAt,
   });
   replicaTails.set(sessionId, [...tailEvents]);
-  setState({ ...rt.state, timelines, hydrated, pagination, configOptions, transcriptSources });
+  const publish = rt.openedSessionId === sessionId ? setInteractiveState : setState;
+  publish({ ...rt.state, timelines, hydrated, pagination, configOptions, transcriptSources });
 }
 
 export function discardReplicaTimeline(sessionId: string): void {
@@ -170,7 +172,7 @@ function buildReplicaTail(sessionId: string): ReplicaTail | null {
 
 export function scheduleReplicaTail(sessionId: string, immediate: boolean): void {
   if (rt.productSessionAbandoned || !transcriptIsCached(sessionId)) return;
-  replica.session(sessionId).scheduleTail(() => buildReplicaTail(sessionId), { immediate });
+  replica.session(sessionId).scheduleTail(() => buildReplicaTail(sessionId), { immediate: immediate && sessionId === rt.openedSessionId });
   if (
     rt.state.hydrated.has(sessionId) &&
     rt.state.transcriptSources.get(sessionId)?.source === "live"
@@ -262,7 +264,7 @@ export function useCachedTailSessions(): ReadonlySet<string> {
 export const prefetch = createPrefetchRunner({
   concurrency: 2,
   start: (sessionId): Promise<void> => {
-    if (!rt.state.sessions.some((session) => session.id === sessionId)) return Promise.resolve();
+    if (deferPrefetch() || !rt.state.sessions.some((session) => session.id === sessionId)) return Promise.resolve();
     touchTranscriptSession(sessionId);
     return rt.ops.hydrateSession(sessionId);
   },
@@ -271,10 +273,20 @@ export const prefetch = createPrefetchRunner({
   },
 });
 
+let quietPrefetch: ReturnType<typeof setTimeout> | undefined;
+function deferPrefetch(): boolean {
+  if (!isUiTelemetryBusy()) return false;
+  quietPrefetch ??= setTimeout(() => {
+    quietPrefetch = undefined;
+    schedulePrefetchAfterActive();
+  }, 500);
+  return true;
+}
+
 export function schedulePrefetch(): void {
   if (
     !rt.liveBootstrapped || !rt.state.connected || rt.productSessionAbandoned ||
-    !rt.state.sessionsLoaded || globalThis.document?.visibilityState === "hidden"
+    !rt.state.sessionsLoaded || globalThis.document?.visibilityState === "hidden" || deferPrefetch()
   ) return;
   prefetch.schedule(prefetchCandidates({
     sessions: rt.state.sessions,

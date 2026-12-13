@@ -16,7 +16,7 @@ import { cleanTelemetryAttributes, cleanTelemetryMessage, retryTelemetryStatus, 
 import { type ClientSpan, createClientOtel } from "./otel.ts";
 import { OtlpTransport } from "./otelTransport.ts";
 import { type OtlpSignalCode, SignalCodes } from "./signalCodes.generated";
-import { installUiTelemetry } from "./uiTelemetry.ts";
+import { installUiTelemetry, isUiTelemetryBusy } from "./uiTelemetry.ts";
 
 type LogLevel = "debug" | "info" | "warn" | "error";
 type Scalar = string | number | boolean | null;
@@ -418,6 +418,10 @@ export function installObservability(): void {
     const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
     if (navigation) reportClientMetric("navigation_duration_ms", navigation.duration);
   }, { once: true });
-  globalThis.setInterval(() => void flushObservability(), 30_000);
+  globalThis.setInterval(() => {
+    if (!isUiTelemetryBusy()) {
+      flushObservability().catch((error: unknown) => console.warn("Periodic observability flush failed", error));
+    }
+  }, 30_000);
   installPerformanceObservers();
 }

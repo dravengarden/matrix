@@ -15,7 +15,7 @@ export const DESKTOP_EXCLUSIVE_LAYER_SELECTOR = [
   "[data-ui-confirm-layer]",
   "[data-desktop-exclusive]",
   "[data-desktop-shortcut-scope='exclusive']",
-  ".MuiModal-root:not(.MuiModal-hidden)",
+  ".MuiModal-root",
   ".MuiPopover-root",
   ".MuiAutocomplete-popper",
   "[role='dialog']",
@@ -154,7 +154,16 @@ export function layerVisible(layer: Element): boolean {
   return true;
 }
 
+// The mounted provider tracks visibility outside key dispatch. Its reader
+// drains pending DOM mutations first, including a popup mounted this turn.
+let liveLayers: (() => Element[]) | undefined;
+export function trackExclusiveLayers(read: () => Element[]): () => void {
+  liveLayers = read;
+  return () => { if (liveLayers === read) liveLayers = undefined; };
+}
+
 export function exclusiveLayers(root?: ParentNode): Element[] {
+  if (!root && liveLayers) return liveLayers();
   const scope = root ?? (typeof document === "undefined" ? null : document);
   if (!scope) return [];
   return [...scope.querySelectorAll(DESKTOP_EXCLUSIVE_LAYER_SELECTOR)].filter(layerVisible);

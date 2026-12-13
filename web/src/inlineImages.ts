@@ -269,10 +269,16 @@ interface ImageDecorations {
   readonly attachments: ReadonlyMap<string, ImageAttachmentCell>;
 }
 
+// Identity means even the prefix is absent. A partial token must keep
+// rebuilding when subsequent edits complete the Markdown around it.
+const NO_IMAGES: ImageDecorations = { all: Decoration.none, atomic: Decoration.none, attachments: new Map() };
+const IMAGE_PREFIX = "cowboy-att:";
+
 function buildImageDecorations(
   state: EditorState,
   available?: ReadonlyMap<string, ImageAttachmentCell>,
 ): ImageDecorations {
+  if (!state.doc.toString().includes(IMAGE_PREFIX)) return NO_IMAGES;
   const all: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const attachments = new Map<string, ImageAttachmentCell>();
@@ -324,6 +330,15 @@ function buildImageDecorations(
 export const inlineImageField = StateField.define<ImageDecorations>({
   create: (state) => buildImageDecorations(state),
   update(value, tr) {
+    if (value === NO_IMAGES && !value.attachments.size) {
+      // A deletion can join two halves. Check both seams in the new text.
+      let found = false;
+      tr.changes.iterChangedRanges((_a, _b, from, to) => {
+        const overlap = IMAGE_PREFIX.length - 1;
+        found ||= tr.newDoc.sliceString(Math.max(0, from - overlap), Math.min(tr.newDoc.length, to + overlap)).includes(IMAGE_PREFIX);
+      });
+      if (!found) return value;
+    }
     let available: Map<string, ImageAttachmentCell> | undefined;
     let refresh = Boolean(tr.docChanged || tr.selection);
     for (const effect of tr.effects) {
@@ -509,4 +524,24 @@ export function deleteImageTokenBackward(view: EditorView): boolean {
   const from = head - m[0].length;
   view.dispatch({ selection: { anchor: from, head } });
   return true;
+}
+
+const meta = import.meta;
+if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.require === "function") {
+  const { test } = meta.require("bun:test");
+  const { assertEquals } = meta.require("../../tools/test-assert.ts");
+  test("[ci-count] plain document edits skip image line reads and detect a joined token", () => {
+    const state = EditorState.create({ doc: "text\n![x](cowboy- att:a)", extensions: [inlineImageField] });
+    const edit = state.update({ changes: { from: 1, insert: "x" } });
+    let lines = 0;
+    const doc = edit.newDoc;
+    const line = doc.line.bind(doc);
+    doc.line = (index) => { lines++; return line(index); };
+    const next = edit.state;
+    assertEquals(next.field(inlineImageField) === NO_IMAGES, true);
+    assertEquals(lines, 0);
+    const from = doc.toString().indexOf(" att:");
+    const joined = next.update({ changes: { from, to: from + 1 } }).state;
+    assertEquals(joined.field(inlineImageField).atomic.size, 1);
+  });
 }

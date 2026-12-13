@@ -206,6 +206,7 @@ export class UiTelemetryClient {
   private readonly queue: SignalRing;
   private breadcrumbs = domainMap<UiTelemetryRecord[]>(() => []);
   private rate = domainMap<RateState>(() => ({ windowStart: 0, count: 0, dropped: 0 }));
+  private typingUntil = 0;
   private busy = { scroll: false, ime: false };
   private signedOut = false;
   private inFlight: Promise<void> | undefined;
@@ -213,6 +214,7 @@ export class UiTelemetryClient {
   private owner: string | undefined;
   private authPaused = false;
   private wakeRetry = false;
+  private recover = false;
   private sealPromise: Promise<void> | undefined;
   private pendingLoss: Partial<Record<DropCause, number>> = {};
   private storageReported = false;
@@ -267,8 +269,12 @@ export class UiTelemetryClient {
     );
   }
 
+  noteTyping(): void {
+    this.typingUntil = this.now() + 750;
+  }
+
   get interactionBusy(): boolean {
-    return this.busy.scroll || this.busy.ime;
+    return this.busy.scroll || this.busy.ime || this.now() < this.typingUntil;
   }
 
   setBusy(channel: "scroll" | "ime", active: boolean): void {
@@ -373,10 +379,20 @@ export class UiTelemetryClient {
     }
   }
 
+  recoverSpool(): void {
+    this.recover = true;
+    this.requestIdleFlush();
+  }
+
+  private hasWork(): boolean {
+    return this.queue.length > 0 || this.spool.hasWork || Object.keys(this.pendingLoss).length > 0;
+  }
+
   start(): void {
     if (this.intervalId !== null) return;
     this.intervalId = globalThis.setInterval(() => {
-      this.requestIdleFlush();
+      this.restorePagehideLoss();
+      if (this.hasWork() || this.wakeRetry || this.recover) this.requestIdleFlush();
     }, this.flushIntervalMs);
   }
 
@@ -525,14 +541,13 @@ export class UiTelemetryClient {
       this.signedOut ||
       this.inFlight ||
       this.cancelIdleFlush !== null ||
-      this.busy.scroll ||
-      this.busy.ime
+      this.interactionBusy
     ) {
       return;
     }
     this.cancelIdleFlush = this.scheduleIdle(() => {
       this.cancelIdleFlush = null;
-      if (this.busy.scroll || this.busy.ime) return;
+      if (this.interactionBusy) return;
       this.flush(false).catch((error) => this.storageFailure(error));
     });
   }
@@ -576,23 +591,35 @@ export class UiTelemetryClient {
   }
 
   private async persistAndDrain(keepalive: boolean, signal: AbortSignal): Promise<void> {
-    if (!(await this.bindDataset()) || signal.aborted) return;
+    this.restorePagehideLoss();
+    // An explicit first flush may recover a previous page's durable queue.
+    if (!this.hasWork() && !this.wakeRetry && this.spool.key) {
+      this.recover = false;
+      return;
+    }
+    if (!(await this.bindDataset()) || signal.aborted || (!keepalive && this.interactionBusy)) return;
     if (!this.authorityCurrent()) {
       this.endAuthority();
       return;
     }
-    this.restorePagehideLoss();
+    this.recover = false;
     const identity = this.identity();
     const records = this.queue.drain();
     for (const [cause, count] of Object.entries(this.pendingLoss))
       records.push(dropEvent(cause as DropCause, count, this.now()));
     this.pendingLoss = {};
-    const outcome = await this.spool.append(records.map((record) => spoolItem(record, identity)));
+    const outcome = records.length || !this.spool.key
+      ? await this.spool.append(records.map((record) => spoolItem(record, identity)))
+      : "persistent";
     // Retract the provisional marker as soon as storage commits, before
     // a keepalive upload can hold the pagehide continuation open.
     if (this.pagehidePending) this.accountPagehide();
     if (outcome === "unavailable") this.storageFailure(this.spool.lastFailure);
     else this.storageReported = false;
+    if (!this.spool.hasWork) {
+      this.wakeRetry = false;
+      return;
+    }
     if (signal.aborted || !this.authorityCurrent() || !this.online() || this.authPaused) return;
     const run = () => this.drainOne(identity, keepalive, signal);
     const key = this.spool.key;
@@ -606,7 +633,7 @@ export class UiTelemetryClient {
     signal: AbortSignal,
   ): Promise<void> {
     const owner = this.owner;
-    if (!owner || signal.aborted || !this.authorityCurrent()) return;
+    if (!owner || signal.aborted || !this.authorityCurrent() || (!keepalive && this.interactionBusy)) return;
     const state = await this.spool.update((stored) => {
       prepareSpoolBatch(stored, this.limits, this.now(), identity, owner);
       if (this.wakeRetry && stored.batch) stored.batch.next = 0;
@@ -697,6 +724,11 @@ export function installUiTelemetry(): void {
   if (installed || typeof globalThis.window === "undefined") return;
   installed = true;
   installSignalLifecycle(singleton, browserFence);
+  const typing = (event: Event) => {
+    if (event.isTrusted) singleton.noteTyping();
+  };
+  document.addEventListener("keydown", typing, { capture: true, passive: true });
+  document.addEventListener("beforeinput", typing, { capture: true, passive: true });
 }
 
 export function recordClientSignalDrop(
@@ -710,6 +742,10 @@ export function recordClientSignalDrop(
       cause,
       channel,
     });
+}
+
+export function recoverUiSpool(): void {
+  if (installed) singleton.recoverSpool();
 }
 
 export function isUiTelemetryBusy(): boolean {

@@ -75,3 +75,51 @@ export async function defaultSend(
   const response = await globalThis.fetch(url, init);
   return response.status;
 }
+
+const meta = import.meta;
+if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.require === "function") {
+  const { test } = meta.require("bun:test");
+  const { assertEquals } = meta.require("../../tools/test-assert.ts");
+  test("[ci-count] empty 15s signal tick schedules no idle work or IDB transactions", async () => {
+    const { UiTelemetryClient } = await import("./uiTelemetry");
+    const interval = globalThis.setInterval;
+    let tick = () => {};
+    let idle = () => {};
+    let scheduled = 0, opens = 0, transactions = 0, now = 0;
+    const client = new UiTelemetryClient({
+      now: () => now,
+      scheduleIdle: (run) => { scheduled++; idle = run; return () => {}; },
+      online: () => false,
+      openSpool: async () => {
+        opens++;
+        return { key: "fixture", cache: {
+          load: async () => null, discard: async () => {},
+          update: async (merge) => { transactions++; merge(null); },
+        } };
+      },
+    });
+    try {
+      globalThis.setInterval = ((run: () => void, delay: number) => {
+        assertEquals(delay, 15_000);
+        tick = run;
+        return 0;
+      }) as typeof setInterval;
+      client.start();
+      tick();
+      assertEquals([scheduled, opens, transactions], [0, 0, 0]);
+      client.noteTyping();
+      client.record("network", "warn", "network.anomaly.ws_error", "failure");
+      tick();
+      assertEquals(scheduled, 0);
+      now += 15_000;
+      tick();
+      assertEquals(scheduled, 1);
+      idle();
+      await client.flush();
+      assertEquals([opens, transactions], [1, 1]);
+    } finally {
+      globalThis.setInterval = interval;
+      client.stop();
+    }
+  });
+}

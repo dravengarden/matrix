@@ -2,6 +2,7 @@
 // reconciliation authority), Calls (the polled ledger) and pending call
 // admissions. Shared by the transcript rows, the bar and the inspector.
 
+import { jsonValueEqual } from "./sessionIdentity";
 import { stopSessionTask } from "./api/sessionTasks";
 import { mergeUnifiedTasks, refreshUnifiedTasks, useUnifiedTasks } from "./tasks/unifiedTasks";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -25,6 +26,7 @@ import {
   callActive,
   cancelCall,
   fetchAnchoredCall,
+  onUnchangedCalls,
   type ManagedCallSummary,
   refreshCalls,
   useManagedCalls,
@@ -237,6 +239,7 @@ function useAnchoredCalls(
   const [known, setKnown] = useState<ReadonlyMap<string, ManagedCallSummary | null>>(new Map());
   const reading = useRef(new Set<string>());
   const attempted = useRef(new CallReadEpoch());
+  const lastPoll = useRef(0);
   const session = useRef(sessionId);
   session.current = sessionId;
   const missing = useMemo(() => {
@@ -245,23 +248,33 @@ function useAnchoredCalls(
     return [...callAnchorsOf(items).keys()].filter((id) => !ids.has(id));
   }, [items, listed, observedAt]);
   useEffect(() => {
-    for (const id of missing) {
-      const call = known.get(id);
-      const settled = call === null || (call !== undefined && !callActive(call.state));
-      if (settled || reading.current.has(id)) continue;
-      // Updating `known` reruns this effect. Only a new ledger observation
-      // should retry an active call, never its own fetch completion.
-      if (!attempted.current.claim(sessionId, observedAt, id)) continue;
-      reading.current.add(id);
-      void fetchAnchoredCall(sessionId, id).then((next) => {
-        if (session.current === sessionId) setKnown((previous) => new Map(previous).set(id, next));
-      }).catch((error: unknown) => {
-        console.warn("reading an anchored call failed", error);
-      }).finally(() => reading.current.delete(id));
-    }
-    // `observedAt` paces re-reads of an older Call that is still active.
+    const readMissing = (at: number | null) => {
+      for (const id of missing) {
+        const call = known.get(id);
+        const settled = call === null || (call !== undefined && !callActive(call.state));
+        if (settled || reading.current.has(id)) continue;
+        // Updating `known` reruns this effect. Only a new ledger observation
+        // should retry an active call, never its own fetch completion.
+        if (!attempted.current.claim(sessionId, at, id)) continue;
+        reading.current.add(id);
+        void fetchAnchoredCall(sessionId, id).then((next) => {
+          if (session.current === sessionId) setKnown((previous) =>
+            jsonValueEqual(previous.get(id), next) ? previous : new Map(previous).set(id, next));
+        }).catch((error: unknown) => {
+          console.warn("reading an anchored call failed", error);
+        }).finally(() => reading.current.delete(id));
+      }
+    };
+    if (observedAt !== null) readMissing(Math.max(observedAt, lastPoll.current));
+    if (missing.length) return onUnchangedCalls((parent, at) => {
+      if (sessionId !== parent) return;
+      lastPoll.current = at;
+      readMissing(at);
+    });
+    return undefined;
   }, [sessionId, missing, known, observedAt]);
   useEffect(() => {
+    lastPoll.current = 0;
     setKnown(new Map());
   }, [sessionId]);
   useEffect(() => {

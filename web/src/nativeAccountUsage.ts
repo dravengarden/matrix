@@ -1,3 +1,4 @@
+import { jsonValueEqual } from "./sessionIdentity";
 import { apiFetchStatus } from "./api/httpClient";
 import { useEffect, useSyncExternalStore } from "react";
 import {
@@ -43,7 +44,23 @@ const listeners = new Set<() => void>();
 function current() {
   return snapshotOwner === productSyncPrincipal() && !productSessionSignal().aborted ? snapshot : empty;
 }
-function publish() { for (const listener of listeners) listener(); }
+function publish() {
+  for (const listener of listeners) listener();
+}
+
+// Recovering reads call accept and then onFailure(undefined) on success.
+// Publish the result and the cleared error together, at most once.
+let accepted: NativeAccountUsage[] | undefined;
+function settleUsage(issue: ClientFailure | undefined) {
+  const previous = current();
+  const accounts = accepted ?? previous.accounts;
+  accepted = undefined;
+  if (snapshotOwner === productSyncPrincipal() && jsonValueEqual(previous.accounts, accounts) &&
+    jsonValueEqual(previous.issue, issue)) return;
+  snapshot = { accounts, error: issue?.message ?? "", issue };
+  snapshotOwner = productSyncPrincipal();
+  publish();
+}
 
 /** Every mounted surface shares one owner-scoped read and refresh state.
  * Failed reads retain the last observations (including their original times). */
@@ -56,15 +73,8 @@ const reader = createRecoveringRead({
     if (!Array.isArray(value.accounts)) throw new Error("Account usage is not available from this Service.");
     return value.accounts;
   },
-  accept(accounts) {
-    snapshot = { ...current(), accounts };
-    snapshotOwner = productSyncPrincipal();
-  },
-  onFailure(issue) {
-    snapshot = { ...current(), error: issue?.message ?? "", issue };
-    snapshotOwner = productSyncPrincipal();
-    publish();
-  },
+  accept(accounts) { accepted = accounts; },
+  onFailure: settleUsage,
 });
 
 function changed(event: Event) {
@@ -127,4 +137,32 @@ export function useNativeAccountUsage(revision?: number) {
     }
   }, [revision]);
   return { ...value, read: reader.load, load: reader.invalidate, refresh };
+}
+
+const meta = import.meta;
+if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.require === "function") {
+  const { test } = meta.require("bun:test");
+  const { assertEquals } = meta.require("../../tools/test-assert.ts");
+  test("[ci-count] unchanged native usage polls emit no additional snapshots", () => {
+    let emissions = 0;
+    const observe = () => { emissions++; };
+    const saved = snapshot, owner = snapshotOwner;
+    listeners.add(observe);
+    try {
+      const account = { account_id: "test", provider_id: "fixture", refreshing: true };
+      accepted = [account];
+      settleUsage(undefined);
+      const first = snapshot;
+      accepted = [{ ...account }];
+      settleUsage(undefined);
+      assertEquals([emissions, snapshot === first], [1, true]);
+      accepted = [{ ...account, refreshing: false }];
+      settleUsage(undefined);
+      assertEquals(emissions, 2);
+    } finally {
+      listeners.delete(observe);
+      snapshot = saved;
+      snapshotOwner = owner;
+    }
+  });
 }

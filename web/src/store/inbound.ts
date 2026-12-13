@@ -258,6 +258,16 @@ function applyCommandResult(
   else if (msg.outcome === "rejected" && (isQueuedSend(pending.name) || (pending.name === "activateDraft" && (pending.args as { wrapUp?: boolean }).wrapUp === true))) void restoreRefusedQueuedSend(msg.session_id, pending.id, reason);
 }
 
+// Include expired just-created IDs and replacements with unchanged list length.
+let lastDraftSessions: ReadonlySet<string> | undefined;
+function scanDraftKeys(valid: ReadonlySet<string>): boolean {
+  const previous = lastDraftSessions;
+  lastDraftSessions = valid;
+  if (!previous) return true;
+  for (const id of previous) if (!valid.has(id)) return true;
+  return false;
+}
+
 function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): void {
 
       // No alert here: a status flip (busy → running) fired on mid-turn churn and
@@ -288,7 +298,7 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       );
       for (const s of prev) if (!validSessions.has(s.id)) clearBoundaries.delete(s.id);
       for (const s of msg.sessions) clearSessionRemoved(s.id);
-      pruneDrafts(validSessions);
+      pruneDrafts(validSessions, scanDraftKeys(validSessions));
       prunePendingEdits(validSessions);
       retainTranscriptSessions(validSessions);
       retainReplicaSessions(validSessions);
@@ -451,8 +461,9 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       ) {
         releaseHistoryTail(env.session_id, INACTIVE_HISTORY_TAIL);
       }
-      // Checkpoint the replica on turn boundaries and lifecycle changes at
-      // once; streaming chunks coalesce into the debounced write.
+      // Only the opened transcript checkpoints turn boundaries immediately.
+      // A clear without a live timeline is a deletion fence. It must survive
+      // eviction even if no subsequent background tail is produced.
       if (clearsContext && (!cached || rt.state.transcriptSources.get(env.session_id)?.source !== "live")) {
         if (cached || rt.cachedTailSessions.has(env.session_id)) {
           replica.session(env.session_id).scheduleTail(
@@ -654,4 +665,36 @@ export function applyBootstrapMessage(message: Outbound, bootstrapGen: number, a
     return;
   }
   handle(message);
+}
+
+const meta = import.meta;
+if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.require === "function") {
+  const { test } = meta.require("bun:test");
+  const { assertEquals } = meta.require("../../../tools/test-assert.ts");
+  test("[ci-count] unchanged sessions and additions perform zero localStorage.key scans", () => {
+    const saved = lastDraftSessions;
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    let keys = 0;
+    try {
+      lastDraftSessions = undefined;
+      Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+        length: 1, key: () => { keys++; return "other"; },
+      } });
+      const frame = (...ids: string[]) => {
+        const valid = new Set(ids);
+        pruneDrafts(valid, scanDraftKeys(valid));
+      };
+      frame("a");
+      assertEquals(keys, 1);
+      frame("a");
+      frame("b", "a");
+      assertEquals(keys, 1);
+      frame("a", "c");
+      assertEquals(keys, 2);
+    } finally {
+      lastDraftSessions = saved;
+      if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+      else Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
 }

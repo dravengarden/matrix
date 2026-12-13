@@ -3,6 +3,7 @@
 // (docs/offline-first-sync.md §Architecture 1). Every value here is a paint
 // cache. The Hub's next broadcast replaces it; nothing in it is an obligation
 // and nothing in it is ever sent.
+import { isUiTelemetryBusy } from "./uiTelemetry";
 import { lastContextClearSeq } from "./canonicalTimeline.ts";
 import { projectConfigOptions } from "./configOptionProjection";
 import type { NativeDeliveryReceipt } from "./nativeDeliveryState";
@@ -191,6 +192,13 @@ function createWriter<T>(
       .catch(onError);
     return tail;
   };
+  const landWhenQuiet = (): void => {
+    if (active() && isUiTelemetryBusy()) {
+      timer = setTimeout(landWhenQuiet, 500);
+      return;
+    }
+    land().catch(onError);
+  };
   return {
     schedule: (produce, opts = {}): void => {
       if (!active()) return;
@@ -203,7 +211,7 @@ function createWriter<T>(
       firstScheduledAt ??= now;
       if (timer !== undefined) clearTimeout(timer);
       const remaining = Math.max(0, firstScheduledAt + timing.maxWaitMs - now);
-      timer = setTimeout(() => void land(), Math.min(timing.debounceMs, remaining));
+      timer = setTimeout(landWhenQuiet, isUiTelemetryBusy() ? 500 : Math.min(timing.debounceMs, remaining));
     },
     flush: (): Promise<void> => producer === undefined ? tail : land(),
     cancel: (): Promise<void> => {
