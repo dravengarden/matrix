@@ -393,9 +393,9 @@ pub fn order(
         .iter()
         .find_map(|row| pool.iter().find(|preset| row.matches(preset)))
         // Never for the high tier: its explicit-only reviewers (Fable) need
-        // the caller to name them.
+        // the caller to name them. Codex Low is also explicit-only.
         .or_else(|| {
-            (level != Level::High)
+            (level != Level::High && provider != "codex")
                 .then(|| pool.iter().find(|preset| admitted(preset)))
                 .flatten()
         });

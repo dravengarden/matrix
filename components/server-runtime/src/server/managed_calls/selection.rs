@@ -1,6 +1,6 @@
 //! Evidence-driven routing for managed reviews and analyses.
-//! Codex runs only GPT-6.3-Astra for new work: routine reviews default to
-//! Medium (`astra-6-3-medium`) and declared high-risk reviews to High; Claude
+//! Codex runs only GPT-6.3-Astra for new work: Medium by default,
+//! including declared high risk, and High only for the critical class. Claude
 //! reviews default to Opus High (routine) / Opus Max (high). Fable and Astra
 //! efforts above high are restricted and gated by the Controller.
 use crate::core::SessionMeta;
@@ -20,7 +20,7 @@ pub(super) mod skills;
 /// On-demand review policy (`calls.capabilities().review_selection`); the
 /// resident call guidance only points here; actual admission limits and choices
 /// are projected alongside it.
-pub const GUIDANCE: &str = "When a review is requested or project guidance opts in, use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only, exploratory edits unless requested; design_review and implementation review are separate. Routine: 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; at most 3 rounds per task (config may lower), 6 per turn, only while concrete critical/high findings remain. Omit preset for automatic routing (Codex: Astra 6.3 Medium; High for declared high risk; no 6.2). Never Astra above high without explicit request/approval (astra_max_approval_required), never Fable unless user-requested; own model is refused (same_model). GPT models often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns briefly, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes. For long calls use notify:true and read calls.result on notice.";
+pub const GUIDANCE: &str = "When a review is requested or project guidance opts in, use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only, exploratory edits unless requested; design_review and implementation review are separate. Routine: 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; at most 3 rounds per task (config may lower), 6 per turn, only while concrete critical/high findings remain. Omit preset for auto routing (Codex: Astra 6.3 Medium, High only for critical, no 6.2). Never Astra above high without explicit request/approval (astra_max_approval_required), never Fable unless user-requested; own model is refused (same_model). GPT models often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns briefly, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes. For long calls use notify:true and read calls.result on notice.";
 
 /// The round budgets the checks in `rounds` enforce, for `calls.capabilities()`.
 pub fn round_budgets(config: Option<&ReviewSkillConfig>) -> Value {
@@ -946,6 +946,7 @@ mod tests {
             "risk:'high' needs a concrete reason",
             "3 rounds per task",
             "effective routing",
+            "High only for critical",
             "verify independently",
             "astra_max_approval_required",
             "never Fable",
@@ -1087,19 +1088,27 @@ mod tests {
             review_preset(&routine, &all, Some("astra-6-3-low")).unwrap(),
             "astra-6-3-low"
         );
-        // Declared high risk: High automatically; stronger efforts only by
+        // A generation with only Low still permits explicit selection.
+        let low = json!([gpt[1]]);
+        let choices = candidates_for(&low, "codex", &preference, false, (false, None), None);
+        assert!(!choices.automatic);
+        assert_eq!(preset_ids(choices.list), ["astra-6-3-low"]);
+        // Declared high risk: Medium automatically; stronger efforts only by
         // name (and then the Controller's approval gate).
         let high = candidates(&gpt, "codex", &preference, true);
-        assert_eq!(review_preset(&high, &all, None).unwrap(), "astra-6-3-high");
+        assert_eq!(
+            review_preset(&high, &all, None).unwrap(),
+            "astra-6-3-medium"
+        );
         assert_eq!(
             review_preset(&high, &all, Some("astra-6-3-max")).unwrap(),
             "astra-6-3-max"
         );
-        // Economy starts at low.
+        // Economy also uses Medium.
         preference.gpt_effort = ReviewEffort::Standard;
         assert_eq!(
             preset_ids(candidates(&gpt, "codex", &preference, false))[0],
-            "astra-6-3-low"
+            "astra-6-3-medium"
         );
         // A stored `sol` entry is ignored, never invalid.
         preference.gpt = vec!["sol".into()];
@@ -1111,16 +1120,16 @@ mod tests {
         );
         let view = routing_view(&gpt, "codex", &preference, (false, Some(None)), None);
         assert_eq!(view["routine"]["preset"], "astra-6-3-medium");
-        assert_eq!(view["high"]["preset"], "astra-6-3-high");
+        assert_eq!(view["high"]["preset"], "astra-6-3-medium");
         assert_eq!(view["routine"]["cost"]["public"]["input_usd_per_mtok"], 8.0);
-        // Analysis and context asks run low.
+        // Analysis and context asks use Medium.
         assert_eq!(
             analysis_preset(&gpt, "codex", false).as_deref(),
-            Some("astra-6-3-low")
+            Some("astra-6-3-medium")
         );
         assert_eq!(
             analysis_preset(&gpt, "codex", true).as_deref(),
-            Some("astra-6-3-low")
+            Some("astra-6-3-medium")
         );
         // No routing row names a GPT 6.2 model.
         let table = std::fs::read_to_string(concat!(
@@ -1622,11 +1631,11 @@ mod tests {
         let codex = astra_6_3();
         assert_eq!(
             analysis_preset(&codex, "codex", false).as_deref(),
-            Some("astra-6-3-low")
+            Some("astra-6-3-medium")
         );
         assert_eq!(
             analysis_preset(&codex, "codex", true).as_deref(),
-            Some("astra-6-3-low")
+            Some("astra-6-3-medium")
         );
         // A generation without GPT-6.3-Astra gets no routed analysis preset:
         // nothing falls back to GPT 6.2 or Luna.
@@ -1700,7 +1709,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_high_risk_routes_to_astra_6_3_high_even_with_ample_quota() {
+    fn codex_high_risk_routes_to_astra_6_3_medium_even_with_ample_quota() {
         use super::super::super::agent_tools::ReviewPreferences;
         let gpt = astra_6_3();
         let preference = ReviewPreferences::default();
@@ -1725,7 +1734,7 @@ mod tests {
         };
 
         // 1. Even with ample fresh quota (10% used, 90% left), Codex high risk
-        // routes to Astra 6.3 High, never a stronger effort.
+        // routes to Astra 6.3 Medium, never a stronger effort.
         let ample = mk_quota(10.0, 165.0, false);
         let view = routing_view(
             &gpt,
@@ -1734,12 +1743,12 @@ mod tests {
             (false, Some(None)),
             Some((&ample, now_ms)),
         );
-        assert_eq!(view["high"]["preset"], "astra-6-3-high");
+        assert_eq!(view["high"]["preset"], "astra-6-3-medium");
         assert_eq!(view["routine"]["preset"], "astra-6-3-medium");
         assert!(view.get("quota_mode").is_none());
 
         // 2. Same-model exclusion: an Astra caller gets no Codex reviewer; a
-        // caller on a running 6.2 Sol session gets Astra 6.3 High.
+        // caller on a running 6.2 Sol session gets Astra 6.3 Medium.
         let high_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-high","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
@@ -1767,7 +1776,7 @@ mod tests {
                 Some((&ample, now_ms))
             )
             .unwrap(),
-            "astra-6-3-high"
+            "astra-6-3-medium"
         );
         // An explicit effort above high passes tier admission only with
         // risk:high + reason (and is then checked by the approval gate).
