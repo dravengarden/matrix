@@ -421,7 +421,17 @@ async fn try_handle_new_worker_event(
 ) -> Result<EventAttempt> {
     let observes_task = super::worker_tasks::records_observation(event);
     let records_delivery = super::subagent_delivery::records_delivery(shared, &key.0, event);
-    if observes_task || records_delivery {
+    // A task report has no transcript or delivery effect. Project its
+    // idempotent worker metadata under one admission, then persist the
+    // report before advancing the highwater. Replaying a failed write is
+    // safe because the task store fences on epoch and sequence.
+    let task_report = matches!(event,RuntimeEvent::Update{update,..}
+        if update["sessionUpdate"]==crate::runtime_wire::worker_task::WORKER_TASK_REPORT_UPDATE);
+    // Only events with a separate durable write and a visible projection
+    // need an earlier check.
+    // That write awaits outside the account lock and can race revocation,
+    // so its admission cannot authorize the subsequent live projection.
+    if !task_report && (observes_task || records_delivery) && shared.native_store.lock().is_some() {
         let _stage = shared
             .pump_observation
             .enter_worker(WorkerStage::TaskDelivery);
@@ -473,7 +483,7 @@ async fn try_handle_new_worker_event(
                 diagnostics,
                 agent_no,
             );
-            if undelivered_ack.is_none() {
+            if !task_report && undelivered_ack.is_none() {
                 // Record atomically while still holding `projection_fence` so
                 // `disconnect()` cannot unblock a replacement runtime before the
                 // shared highwater reflects this projection.
@@ -492,6 +502,13 @@ async fn try_handle_new_worker_event(
         | native_admission::EventAdmission::DefinitiveDiscard => {
             let admitted = admission == native_admission::EventAdmission::Admitted;
             if !already_seen {
+                if admitted && task_report {
+                    let _delivery = shared
+                        .pump_observation
+                        .enter_worker(WorkerStage::TaskDelivery);
+                    super::worker_tasks::record_event(shared, &key.0, &key.1, runtime_seq, event)
+                        .await?;
+                }
                 notice_recovery::settle_event_undelivered(
                     shared,
                     key,
@@ -559,6 +576,22 @@ pub(super) async fn handle_worker_event<W: AsyncWrite + Unpin + Send>(
     .await
 }
 
+async fn prepare_worker_event(
+    shared: &Shared,
+    session_id: &str,
+    event: &mut RuntimeEvent,
+) -> Result<()> {
+    let _stage = shared.pump_observation.enter_worker(WorkerStage::Hydration);
+    shared
+        .hub
+        .ensure_resident(session_id, "worker_event")
+        .await?;
+    if let RuntimeEvent::Update { update, .. } = event {
+        shared.hub.prepare_worker_images(session_id, update).await?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     shared: &Shared,
@@ -566,7 +599,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
     agent_no: Option<u32>,
     worker_epoch: String,
     runtime_seq: u64,
-    event: RuntimeEvent,
+    mut event: RuntimeEvent,
     diagnostics: Vec<SpanRecord>,
     writer: &mut W,
 ) -> Result<()> {
@@ -590,13 +623,7 @@ async fn handle_worker_event_in_gate<W: AsyncWrite + Unpin + Send>(
         );
     }
     if previous.is_none_or(|previous| runtime_seq > previous) {
-        {
-            let _stage = shared.pump_observation.enter_worker(WorkerStage::Hydration);
-            shared
-                .hub
-                .ensure_resident(&session_id, "worker_event")
-                .await?;
-        }
+        prepare_worker_event(shared, &session_id, &mut event).await?;
         for attempt in 0..=RETRYABLE_EVENT_BACKOFF_MS.len() {
             if shared.shutdown.load(Ordering::Acquire)
                 || !shared.hub.matches_runtime_agent(&session_id, agent_no)

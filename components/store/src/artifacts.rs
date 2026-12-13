@@ -86,6 +86,19 @@ impl ArtifactStore {
             .with_context(|| format!("syncing artifact directory {}", self.root.display()))
     }
 
+    /// Cheap preflight for moving image work off the event pump. Include
+    /// echoed references, nested source blocks and generated image results.
+    pub fn contains_image(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.get("type").is_some_and(|kind| kind == "image")
+                    || map.values().any(Self::contains_image)
+            }
+            serde_json::Value::Array(items) => items.iter().any(Self::contains_image),
+            _ => false,
+        }
+    }
+
     /// Replace embedded ACP image data with a stable HTTP reference. Live ACP
     /// traffic remains inline; this runs only on the copy written to history.
     pub fn externalize_images(&self, value: &mut serde_json::Value) -> Result<()> {

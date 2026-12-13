@@ -117,24 +117,99 @@ pub async fn resolve_web_document(
     roots: &web_roots::WebRoots,
     requested: &str,
 ) -> Result<(String, Vec<u8>), StatusCode> {
-    // Pin this request to the observed target. A Web activation may retarget
-    // the link while the asynchronous read is in flight.
-    let document = match roots.observe() {
-        Some(root) => resolve_static_document(&root, requested).await,
-        None => Err(StatusCode::NOT_FOUND),
-    };
-    match document {
-        Err(status) if requested.starts_with("assets/") => {
-            match web_roots::previous_release_asset(roots, requested).await {
-                Some(content) => {
-                    tracing::info!(requested, "served a web asset from the previous release");
-                    Ok((requested.to_owned(), content))
-                }
-                None => Err(status),
-            }
+    let (name, bytes, _) = document(roots, requested).await?;
+    Ok((name, bytes.to_vec()))
+}
+
+use axum::body::Bytes;
+use std::path::PathBuf;
+
+#[derive(Default)]
+pub(super) struct AssetCache {
+    entries: std::collections::VecDeque<(PathBuf, Bytes, String)>,
+    size: usize,
+}
+
+impl AssetCache {
+    fn insert(&mut self, path: PathBuf, content: Bytes, tag: String) {
+        const LIMIT: usize = 32 * 1024 * 1024;
+        if content.len() > LIMIT || self.entries.iter().any(|e| e.0 == path) {
+            return;
         }
-        document => document,
+        while self.size + content.len() > LIMIT || self.entries.len() >= 512 {
+            let Some((_, old, _)) = self.entries.pop_front() else {
+                break;
+            };
+            self.size -= old.len();
+        }
+        self.size += content.len();
+        self.entries.push_back((path, content, tag));
     }
+}
+
+async fn asset(roots: &web_roots::WebRoots, path: PathBuf) -> Option<(Bytes, String)> {
+    if let Some((_, bytes, tag)) = roots.assets.lock().entries.iter().find(|e| e.0 == path) {
+        return Some((bytes.clone(), tag.clone()));
+    }
+    let (path, content, tag) = tokio::task::spawn_blocking(move || {
+        let bytes = Bytes::from(std::fs::read(&path).ok()?);
+        let tag = format!("\"{}\"", content_hash(&bytes));
+        Some((path, bytes, tag))
+    })
+    .await
+    .ok()??;
+    roots
+        .assets
+        .lock()
+        .insert(path, content.clone(), tag.clone());
+    Some((content, tag))
+}
+
+async fn document(
+    roots: &web_roots::WebRoots,
+    requested: &str,
+) -> Result<(String, Bytes, String), StatusCode> {
+    if !requested.starts_with("assets/") {
+        let root = roots.current(false).await.ok_or(StatusCode::NOT_FOUND)?;
+        let (name, content) = resolve_static_document(&root, requested).await?;
+        let tag = format!("\"{}\"", content_hash(&content));
+        return Ok((name, content.into(), tag));
+    }
+    if !FsPath::new(requested)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let current = roots.current(true).await;
+    if let Some(root) = &current
+        && let Some((bytes, tag)) = asset(roots, root.join(requested)).await
+    {
+        return Ok((requested.to_owned(), bytes, tag));
+    }
+    roots.current(false).await;
+    for root in roots.targets() {
+        if Some(&root) != current.as_ref()
+            && let Some((bytes, tag)) = asset(roots, root.join(requested)).await
+        {
+            return Ok((requested.to_owned(), bytes, tag));
+        }
+    }
+    Err(StatusCode::NOT_FOUND)
+}
+
+#[tokio::test]
+async fn static_web_reuses_immutable_bytes_and_etag() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "assets/app-12345678.js";
+    std::fs::create_dir(dir.path().join("assets")).unwrap();
+    std::fs::write(dir.path().join(name), b"abc").unwrap();
+    let roots = web_roots::WebRoots::new(dir.path().to_owned());
+    let first = document(&roots, name).await.unwrap();
+    std::fs::remove_file(dir.path().join(name)).unwrap();
+    let second = document(&roots, name).await.unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.1.as_ptr(), second.1.as_ptr());
 }
 
 pub async fn resolve_static_document(
@@ -218,7 +293,7 @@ pub async fn static_handler(
     // opaque "Importing a module script failed" error because a JS import
     // received text/html.
     let requested_path = state.web_root.join(requested);
-    let (name, content) = match resolve_web_document(&state.web_roots, requested).await {
+    let (name, content, etag) = match document(&state.web_roots, requested).await {
         Ok(document) => document,
         Err(status) if is_admin_console_path(requested) => {
             tracing::info!(
@@ -242,9 +317,6 @@ pub async fn static_handler(
             return (status, "UI not built").into_response();
         }
     };
-
-    // Content ETag uses the same hash function as `/version`.
-    let etag = format!("\"{}\"", content_hash(&content));
 
     // Conditional request: the browser echoes our ETag in If-None-Match; if it
     // still matches, skip the body. `contains` (not strict equality) tolerates a

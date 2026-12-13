@@ -18,8 +18,7 @@ pub use credentials::*;
 mod read_credentials;
 pub use read_credentials::*;
 use read_credentials::{
-    bearer_with_reads, me_with_reads, resolve_request_with_reserved_reads,
-    session_and_user_with_reads,
+    bearer_with_reads, me_with_reads, resolve_request_with_reserved_reads, session_for_token,
 };
 
 pub fn product_auth_router(state: ProductAuthState) -> Router {
@@ -374,13 +373,12 @@ pub async fn resolve_product_principal(
         .map(|(principal, _)| principal)
 }
 
-#[allow(clippy::result_unit_err)]
 pub async fn resolve_product_api_request_principal(
     state: ProductRequestAuth<'_>,
     method: &Method,
     uri: &Uri,
     headers: &HeaderMap,
-) -> Result<Option<AuthenticatedProductRequest>, ()> {
+) -> Result<Option<AuthenticatedProductRequest>, StatusCode> {
     if !state.product_auth_enabled {
         return Ok(Some(AuthenticatedProductRequest {
             principal: crate::product_auth::local_product_principal(),
@@ -403,8 +401,9 @@ pub async fn resolve_product_api_request_principal(
             .authenticate(headers, method, path_and_query, auth_now_ms())
             .map_err(|error| {
                 tracing::info!(%error, "device_access_rejected");
+                StatusCode::UNAUTHORIZED
             })?
-            .ok_or(())?;
+            .ok_or(StatusCode::UNAUTHORIZED)?;
         if identity.is_automation()
             && (!state.product_authentication.automation.enabled
                 || !automation_route_allowed(&identity, method, uri.path()))
@@ -415,7 +414,7 @@ pub async fn resolve_product_api_request_principal(
                 path = uri.path(),
                 "automation_access_scope_rejected"
             );
-            return Err(());
+            return Err(StatusCode::UNAUTHORIZED);
         }
         let Some(store) = state.store else {
             return Ok(None);
@@ -426,6 +425,7 @@ pub async fn resolve_product_api_request_principal(
             .await
             .map_err(|error| {
                 tracing::error!(%error, "device_access_user_lookup");
+                StatusCode::SERVICE_UNAVAILABLE
             })?
             .filter(|user| user.disabled_at_ms.is_none());
         let Some(user) = user else {
@@ -436,7 +436,7 @@ pub async fn resolve_product_api_request_principal(
             let active = reads
                 .list_user_devices_for_user(&identity.user_id)
                 .await
-                .map_err(|_| ())?
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
                 .into_iter()
                 .any(|device| device.id == identity.device_id && device.revoked_at_ms.is_none());
             if !active {
@@ -464,10 +464,12 @@ pub async fn resolve_product_api_request_principal(
             permissions: None,
         }
         .observe_permissions(state.hub)
-        .map(Some);
+        .map(Some)
+        .map_err(|_| StatusCode::UNAUTHORIZED);
     }
     resolve_request_with_reserved_reads(state.product_auth_enabled, state.store, state.hub, headers)
         .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .map(|(principal, cookie_session)| {
             let caller = match cookie_session.as_ref() {
                 Some(session) if session.principal_class == "human" => {
@@ -485,6 +487,7 @@ pub async fn resolve_product_api_request_principal(
             .observe_permissions(state.hub)
         })
         .transpose()
+        .map_err(|_| StatusCode::UNAUTHORIZED)
 }
 
 pub async fn product_user_from_store_cookie(
@@ -585,7 +588,7 @@ pub async fn enforce_product_api_with_state(
     .await
     {
         Ok(resolved) => resolved,
-        Err(()) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(status) => return status.into_response(),
     };
     let Some(authenticated) = resolved else {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -1106,13 +1109,17 @@ pub async fn api_auth_me(
         .await
         {
             Ok(Some(authenticated)) => authenticated,
-            Ok(None) | Err(()) => return StatusCode::UNAUTHORIZED.into_response(),
+            Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
+            Err(status) => return status.into_response(),
         },
     };
     let principal = authenticated.principal;
     let cookie_session = authenticated.cookie_session;
     let user = match state.store.as_ref() {
-        Some(store) => store.user_by_id(&principal.user_id).await.ok().flatten(),
+        Some(store) => match store.user_by_id(&principal.user_id).await {
+            Ok(user) => user,
+            Err(error) => return product_session_policy_unavailable(error),
+        },
         None => None,
     };
     match user {
@@ -1295,19 +1302,23 @@ pub async fn product_auth_session_message_for(
     product_authentication: &crate::auth_plugins::ProductAuthentication,
     cookie_token: &str,
 ) -> Option<ProductAuthSessionSnapshot> {
-    let store = store?;
-    let reads = store.control_reads();
-    let session = reads
-        .user_session_by_token_hash(&crate::admin::hex_sha256(cookie_token.as_bytes()))
+    try_product_auth_session_message_for(store, hub, product_authentication, cookie_token)
         .await
-        .ok()??;
-    if session.expires_at_ms <= auth_now_ms() {
-        return None;
-    }
-    let user = reads.user_by_id(&session.user_id).await.ok()??;
-    if user.disabled_at_ms.is_some() {
-        return None;
-    }
+        .ok()
+        .flatten()
+}
+
+pub async fn try_product_auth_session_message_for(
+    store: Option<&Store>,
+    hub: &Hub,
+    product_authentication: &crate::auth_plugins::ProductAuthentication,
+    cookie_token: &str,
+) -> anyhow::Result<Option<ProductAuthSessionSnapshot>> {
+    let Some(store) = store else { return Ok(None) };
+    let reads = store.control_reads();
+    let Some((session, user)) = session_for_token(&reads, cookie_token).await? else {
+        return Ok(None);
+    };
     let user_id = user.id.clone();
     let me = me_with_reads(
         Some(&reads),
@@ -1316,8 +1327,7 @@ pub async fn product_auth_session_message_for(
         &user,
         Some(&session),
     )
-    .await
-    .ok()?;
+    .await?;
     let valid = me.session_reauth_kind.is_none();
     let next_due_at_ms = [
         me.primary_reauth_due_at_ms,
@@ -1326,14 +1336,15 @@ pub async fn product_auth_session_message_for(
     ]
     .into_iter()
     .flatten()
-    .min()?;
-    let session = serde_json::to_value(me).ok()?;
-    Some(ProductAuthSessionSnapshot {
+    .min()
+    .context("missing authentication deadline")?;
+    let session = serde_json::to_value(me)?;
+    Ok(Some(ProductAuthSessionSnapshot {
         message: Outbound::AuthSession { session },
         valid,
         user_id,
         next_due_at_ms,
-    })
+    }))
 }
 
 pub async fn principal_still_valid_for(
@@ -1344,73 +1355,100 @@ pub async fn principal_still_valid_for(
     device_identity: Option<&crate::client_auth::DeviceAccessIdentity>,
     expected: &ProductPrincipal,
 ) -> bool {
+    try_principal_still_valid_for(
+        state,
+        via_cookie,
+        cookie_token,
+        bearer,
+        device_identity,
+        expected,
+    )
+    .await
+    .unwrap_or(false)
+}
+
+pub async fn try_principal_still_valid_for(
+    state: ProductRequestAuth<'_>,
+    via_cookie: bool,
+    cookie_token: Option<&str>,
+    bearer: Option<&str>,
+    device_identity: Option<&crate::client_auth::DeviceAccessIdentity>,
+    expected: &ProductPrincipal,
+) -> anyhow::Result<bool> {
     if !state.product_auth_enabled {
-        return true;
+        return Ok(true);
     }
     let Some(store) = state.store else {
-        return false;
+        return Ok(false);
     };
     let reads = store.control_reads();
     let current = if let Some(identity) = device_identity {
         let Some(token) = bearer else {
-            return false;
+            return Ok(false);
         };
         if !state
             .device_access
             .token_still_valid(token, identity, auth_now_ms())
         {
-            return false;
+            return Ok(false);
         }
         if !identity.is_automation()
             && !reads
                 .list_user_devices_for_user(&identity.user_id)
-                .await
-                .is_ok_and(|devices| {
-                    devices.iter().any(|device| {
-                        device.id == identity.device_id && device.revoked_at_ms.is_none()
-                    })
-                })
+                .await?
+                .iter()
+                .any(|device| device.id == identity.device_id && device.revoked_at_ms.is_none())
         {
             state.device_access.revoke_device(&identity.device_id);
-            return false;
+            return Ok(false);
         }
-        match reads.user_by_id(&identity.user_id).await {
-            Ok(Some(user)) if user.disabled_at_ms.is_none() => {
+        match reads.user_by_id(&identity.user_id).await? {
+            Some(user) if user.disabled_at_ms.is_none() => {
                 Some(product_principal(state.hub, &user))
             }
             _ => None,
         }
     } else if via_cookie {
         let Some(token) = cookie_token else {
-            return false;
+            return Ok(false);
         };
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            header::COOKIE,
-            format!("{}={token}", crate::product_auth::USER_SESSION_COOKIE)
-                .parse()
-                .unwrap_or_else(|_| header::HeaderValue::from_static("")),
-        );
-        match session_and_user_with_reads(&reads, &headers).await {
-            Some((session, user))
-                if ensure_request_product_session_fresh(
-                    store,
-                    &session,
-                    state.product_authentication,
-                )
-                .await
-                .is_ok() =>
-            {
-                Some(product_principal(state.hub, &user))
-            }
-            _ => None,
+        // The socket already pins the expected identity. Fetch independent
+        // facts concurrently and require the session to match that identity.
+        let hash = crate::admin::hex_sha256(token.as_bytes());
+        let user_reads = store.control_reads();
+        let policy_reads = store.control_reads();
+        let (session, user, policy) = tokio::try_join!(
+            reads.user_session_by_token_hash(&hash),
+            user_reads.user_by_id(&expected.user_id),
+            policy_reads.user_passkey_policy(&expected.user_id)
+        )?;
+        let (Some(session), Some(user), Some(policy)) = (session, user, policy) else {
+            return Ok(false);
+        };
+        let auth = state.product_authentication;
+        let now = auth_now_ms();
+        if session.user_id != expected.user_id
+            || session.expires_at_ms <= now
+            || user.disabled_at_ms.is_some()
+            || product_session_deadlines(
+                auth.session,
+                &policy,
+                auth.passkeys.enabled && auth.passkeys.session_refresh_enabled,
+                &session,
+                now,
+            )
+            .required_kind
+            .is_some()
+        {
+            return Ok(false);
         }
+        Some(product_principal(state.hub, &user))
     } else if let Some(token) = bearer {
-        bearer_with_reads(store, &reads, state.hub, token).await
+        bearer_with_reads(store, &reads, state.hub, token).await?
     } else {
         None
     };
-    current.is_some_and(|principal| {
+    Ok(current.is_some_and(|principal| {
         principal.user_id == expected.user_id && !principal.username.is_empty()
-    })
+    }))
 }
