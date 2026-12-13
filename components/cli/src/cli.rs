@@ -82,6 +82,9 @@ pub enum Command {
     /// Submit and follow CI changes and atomic bundles.
     #[cfg(feature = "full")]
     Change(crate::product_cli::changes::ChangeArgs),
+    /// Pull CI jobs and verify exact candidates in disposable checkouts.
+    #[cfg(feature = "full")]
+    CiWorker(Box<crate::product_cli::ci_worker::WorkerArgs>),
     /// Inspect CI workers and integration trains.
     #[cfg(feature = "full")]
     Fleet(crate::product_cli::fleet::FleetArgs),
@@ -389,6 +392,8 @@ impl Cli {
             Command::Automation(args) => Box::pin(crate::product_cli::automations::run(args)).await,
             #[cfg(feature = "full")]
             Command::Change(args) => Box::pin(crate::product_cli::changes::run(args)).await,
+            #[cfg(feature = "full")]
+            Command::CiWorker(args) => Box::pin(crate::product_cli::ci_worker::run(*args)).await,
             #[cfg(feature = "full")]
             Command::Fleet(args) => Box::pin(crate::product_cli::fleet::run(args)).await,
             #[cfg(feature = "full")]
