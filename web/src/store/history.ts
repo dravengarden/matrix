@@ -3,7 +3,6 @@ import { isFreshHydration } from "../hydrationScheduler";
 import { networkDiagnostic, networkLoad } from "../networkUiTelemetry";
 import { receiveTaskAcknowledgements, reconcileSubagents, timelineHighWater } from "../backgroundTasks";
 import { dropEventsBefore } from "../canonicalTimeline";
-import { conn } from "../clientConnection";
 import { shouldApplyHydratedConfigOptions } from "../configOptionsHydration";
 import { linkTimeline } from "../derive";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
@@ -14,15 +13,18 @@ import { mergeEvents } from "../storeTimeline";
 import { retainTimelineState, retainedEventCountForRows } from "../timelineRetention";
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
-import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, recentHydrations, rt, sessionHydrationRetryTimers, sessionHydrations, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
+import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, recentHydrations, rt, sessionHydrationRetryTimers, sessionHydrations, setInteractiveState, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
 import { persistHeld, setTranscriptSyncState } from "./replica";
+
+// Immutable pages survive Web deploys. Bump only for incompatible history payloads.
+const HISTORY_SCHEMA_VERSION = "history-v1";
 
 function fetchHistoryPage(
   sessionId: string,
   beforeSeq: number,
   signal?: AbortSignal,
 ) {
-  return fetchHistoryPageVersioned(sessionId, beforeSeq, conn.version() ?? "0", signal);
+  return fetchHistoryPageVersioned(sessionId, beforeSeq, HISTORY_SCHEMA_VERSION, signal);
 }
 
 /** Backfill the middle of a reconnect join: cached prefix + snapshot tail
@@ -130,11 +132,11 @@ export function dropClearedPrefix(sessionId: string, boundarySeq: number): void 
   setState({ ...rt.state, timelines, pagination });
 }
 
-function commitOlderPage(sessionId: string, data: NonNullable<Awaited<ReturnType<typeof fetchHistoryPage>>>): void {
+export function commitOlderPage(sessionId: string, data: NonNullable<Awaited<ReturnType<typeof fetchHistoryPage>>>): void {
   const timelines = mergeEvents(rt.state.timelines, sessionId, data.events);
   const pagination = new Map(rt.state.pagination);
   pagination.set(sessionId, { reachedStart: data.reached_start, loadingOlder: false, beforeSeq: data.next_before_seq });
-  setState({ ...rt.state, timelines, pagination });
+  setInteractiveState({ ...rt.state, timelines, pagination });
 }
 
 export function loadOlder(sessionId: string): Promise<boolean> {
@@ -173,7 +175,7 @@ export async function loadPreviousQuestionPage(sessionId: string): Promise<boole
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
   const beforeSeq = pg.beforeSeq;
   setPagination(sessionId, { ...pg, loadingOlder: true });
-  const data = await fetchPreviousQuestionPageVersioned(sessionId, beforeSeq, conn.version() ?? "0");
+  const data = await fetchPreviousQuestionPageVersioned(sessionId, beforeSeq, HISTORY_SCHEMA_VERSION);
   if ((transcriptEpoch.get(sessionId) ?? 0) !== epoch) return false;
   if (!data) {
     setPagination(sessionId, { ...pg, loadingOlder: false });
@@ -192,7 +194,7 @@ export async function loadQuestionPage(
   const rootSeq = Number(pageId);
   if (!Number.isSafeInteger(rootSeq) || rootSeq < 0) return false;
   if (completeQuestionPages.get(sessionId)?.has(pageId)) return true;
-  const data = await fetchQuestionPageVersioned(sessionId, pageId, conn.version() ?? "0");
+  const data = await fetchQuestionPageVersioned(sessionId, pageId, HISTORY_SCHEMA_VERSION);
   if (!data || (transcriptEpoch.get(sessionId) ?? 0) !== epoch) return false;
   const complete = data.events.some((event) => event.seq === rootSeq);
   if (complete) {

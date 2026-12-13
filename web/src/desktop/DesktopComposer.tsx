@@ -1,4 +1,11 @@
-import { memo } from "react";
+import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { closeCompletion } from "@codemirror/autocomplete";
+import { historyField } from "@codemirror/commands";
+import { Compartment, EditorState, StateEffect, Transaction } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { ensureTrailingImageLine } from "../inlineImages";
+import { createStageStore, type StageStore } from "./stage/deviceLocalStore";
+import { promptDraft, type PromptCaret } from "./stage/promptTargetStore";
 import { Box } from "@mui/material";
 import type { ComposerWorkspaceProps } from "../composer/contracts";
 import { ManagedChildNotice } from "../managedCalls/ManagedChildNotice";
@@ -24,12 +31,85 @@ export interface DesktopComposerProps extends ComposerWorkspaceProps {
 export function DesktopComposer(props: DesktopComposerProps): React.JSX.Element {
   const parent = useDesktopManagedChildParent(props.sessionId);
   if (parent !== null) return <ManagedChildNotice parent={parent} child={props.sessionId} />;
-  return <DesktopPromptSelection key={props.sessionId} {...props} />;
+  return <DesktopPromptSelection {...props} />;
 }
 
+type PromptController = ReturnType<typeof useDesktopPromptController>;
+type Binding = DesktopComposerProps & { ctrl: PromptController };
+type BindingStore = StageStore<Binding | null>;
+
 function DesktopPromptSelection(props: DesktopComposerProps) {
+  const [binding] = useState(() => createStageStore<Binding | null>(null));
   const selection = useDesktopPromptSelection(props.sessionId);
-  return <BoundDesktopComposer {...props} selection={selection} />;
+  return (
+    <>
+      <SessionController key={props.sessionId} {...props} selection={selection} binding={binding} />
+      <BoundDesktopComposer binding={binding} />
+    </>
+  );
+}
+
+// Draft persistence, encoders and send acknowledgements have session lifetimes.
+// Publish only committed controllers and detach the outgoing imperative ref so
+// late async work cannot edit the next document. Only the workbench subscribes.
+const SessionController = memo(function SessionController({
+  selection, binding, ...props
+}: DesktopComposerProps & { selection: ReturnType<typeof useDesktopPromptSelection>; binding: BindingStore }) {
+  const ctrl = useDesktopPromptController(props.sessionId, props.status, selection, props.targetStore);
+  useLayoutEffect(() => {
+    binding.update(() => ({ ...props, ctrl }));
+  });
+  useLayoutEffect(() => () => { ctrl.editorRef.current = null; }, [ctrl.editorRef]);
+  return null;
+});
+
+const sessionHistory = new Compartment();
+const emptyHistory = EditorState.create({ extensions: historyField }).field(historyField);
+
+export function rebindPromptDocument(view: EditorView, text: string, caret: PromptCaret) {
+  closeCompletion(view);
+  const doc = ensureTrailingImageLine(text);
+  // Reinitialize history even for identical drafts. Reconfiguring extensions
+  // alone retains existing fields, including the outgoing undo/redo stacks.
+  const reset = historyField.init(() => emptyHistory);
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert: doc },
+    selection: { anchor: Math.min(caret.anchor, doc.length), head: Math.min(caret.head, doc.length) },
+    effects: sessionHistory.get(view.state)
+      ? sessionHistory.reconfigure(reset)
+      : StateEffect.appendConfig.of(sessionHistory.of(reset)),
+    annotations: Transaction.addToHistory.of(false),
+    filter: false,
+  });
+}
+
+function PersistentCanvas({ sessionId, ctrl, autoFocus = false }: Binding) {
+  const editorRef = useRef<PromptController["editorRef"]["current"]>(null);
+  const owner = useRef(ctrl.editorRef);
+  const switching = useRef(false);
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    ctrl.editorRef.current = editor;
+    if (owner.current === ctrl.editorRef || !editor) return;
+    owner.current = ctrl.editorRef;
+    const view = editor.editorIdentity?.();
+    if (!(view instanceof EditorView)) return;
+    const caret = promptDraft(ctrl.binding.store.get(), sessionId).caret;
+    editor.consumeSelectedSlashCommand();
+    switching.current = true;
+    try {
+      rebindPromptDocument(view, ctrl.draft.readText(), caret);
+    } finally {
+      switching.current = false;
+    }
+    if (editor.hasFocus()) ctrl.binding.onFocus();
+  }, [ctrl.editorRef, sessionId]);
+  // Let the platform gateway refresh its remount seed without treating the
+  // incoming document as user input or reconciling the previous images.
+  const draft = { ...ctrl.draft, setText: (text: string) => {
+    if (!switching.current) ctrl.draft.setText(text);
+  } };
+  return <NewPromptCanvas sessionId={sessionId} ctrl={{ ...ctrl, draft, editorRef }} autoFocus={autoFocus} />;
 }
 
 const APPROVAL_SLOTS = {
@@ -84,14 +164,11 @@ function PromptLeadingSlots({
   );
 }
 
-const BoundDesktopComposer = memo(function BoundDesktopComposer({
-  selection,
-  sessionId,
-  status,
-  targetStore,
-  autoFocus = false,
-}: DesktopComposerProps & { selection: ReturnType<typeof useDesktopPromptSelection> }) {
-  const ctrl = useDesktopPromptController(sessionId, status, selection, targetStore);
+const BoundDesktopComposer = memo(function BoundDesktopComposer({ binding }: { binding: BindingStore }) {
+  const current = useSyncExternalStore(binding.subscribe, binding.get, binding.get);
+  if (!current) return null;
+  const { sessionId, status, ctrl } = current;
+  const { selection } = ctrl;
   const plan = selection.showPlan ? selection.plan : null;
   return (
     <Box
@@ -131,9 +208,9 @@ const BoundDesktopComposer = memo(function BoundDesktopComposer({
         planSlot={
           plan ? <PromptPlan entries={plan.entries} dismiss={selection.dismissPlan} /> : undefined
         }
-        beforeCanvas={<PromptLeadingSlots sessionId={sessionId} status={status} ctrl={ctrl} />}
+        beforeCanvas={<PromptLeadingSlots key={sessionId} sessionId={sessionId} status={status} ctrl={ctrl} />}
         newPromptCanvas={
-          <NewPromptCanvas sessionId={sessionId} ctrl={ctrl} autoFocus={autoFocus} />
+          <PersistentCanvas {...current} />
         }
         onOpenStop={ctrl.onStop}
       />

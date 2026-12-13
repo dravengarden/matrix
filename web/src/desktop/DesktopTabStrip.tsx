@@ -63,10 +63,10 @@ function useVisibleTabLimit(count: number) {
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
-    const measure = () => setWidth(element.clientWidth);
-    measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setWidth(entry.contentRect.width);
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -236,17 +236,21 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
     };
   }, [actions]);
 
-  useLayoutEffect(() => {
-    strip.current
-      ?.querySelector<HTMLElement>("[aria-selected='true']")
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    updateOverflow();
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      const el = strip.current;
+      if (!el) return;
+      if (el.scrollWidth > el.clientWidth)
+        el.querySelector<HTMLElement>("[aria-selected='true']")
+          ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      updateOverflow();
+    });
+    return () => cancelAnimationFrame(frame);
   }, [currentKey, workingSet.visible.length, limit, updateOverflow]);
 
   useEffect(() => {
     const el = strip.current;
     if (!el) return undefined;
-    updateOverflow();
     if (typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(updateOverflow);
     observer.observe(el);

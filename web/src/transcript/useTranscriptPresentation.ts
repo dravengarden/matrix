@@ -35,7 +35,7 @@ import {
   shouldWindowLiveTranscript,
   typicalTranscriptRowHeight,
 } from "../transcriptLiveWindow";
-import { columnReverseDistanceFromLatest } from "../transcriptScrollAnchor";
+import { columnReverseDistanceFromLatest, restoreFreezeAnchor } from "../transcriptScrollAnchor";
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
 import { deferHistoryPrepend, shouldShowClearedConversationEmptyState } from "../transcriptViewport";
 import { completedTurnForkPointMap } from "../turnForkPoints";
@@ -207,8 +207,8 @@ function useLiveRowMeasurements(
     let measurementFrame = 0;
     const publishMountedRows = (): void => {
       measurementFrame = 0;
-      const { items, mountedItems, seeded, windowLive, mountedRows, liveMountedRows, followingLive, expandingRows } = measurementState.current;
-      if (nativeScrollActiveRef.current || (!followingLive && expandingRows === null)) return;
+      const { items, mountedItems, seeded, windowLive, mountedRows, liveMountedRows, followingLive } = measurementState.current;
+      if (nativeScrollActiveRef.current || !followingLive) return;
       const keys = mountedItems.map((item) => item.key);
       const growTo = seeded && windowLive
         ? Math.min(items.length, mountedRows + DETACH_ROWS_PER_FRAME)
@@ -221,7 +221,7 @@ function useLiveRowMeasurements(
       }
     };
     const scheduleMeasurement = (): void => {
-      if (measurementFrame === 0 && (measurementState.current.followingLive || measurementState.current.expandingRows !== null)) {
+      if (measurementFrame === 0 && measurementState.current.followingLive) {
         measurementFrame = requestAnimationFrame(publishMountedRows);
       }
     };
@@ -272,12 +272,22 @@ function useLiveRowMeasurements(
   }, [state.followingLive, state.expandingRows, mountedRowKeys, sessionId]);
 }
 
+// Keep the saved row in the seed. Extend toward newer rows first, then
+// replace the ordinary older spacer using the same detached expansion budget.
+export function historyWindowStart(items: readonly { key: string }[], count: number, anchor?: string | null) {
+  const tail = Math.max(0, items.length - count);
+  if (!anchor) return tail;
+  const index = items.findIndex((item) => item.key === anchor);
+  return index < 0 ? tail : Math.min(tail, Math.max(0, index - TRANSCRIPT_LIVE_MOUNTED_ROWS / 2));
+}
+
 function useLiveTranscriptWindow(
   sessionId: string,
   items: RenderItem[],
   selectedToolKey: string | null,
   locatedToolKey: string | null,
   refs: TranscriptSharedRefs,
+  oldest: number | undefined,
 ) {
   const {
     parentRef,
@@ -292,9 +302,23 @@ function useLiveTranscriptWindow(
   const [liveMountedRows, setLiveMountedRows] = useState<number | null>(() =>
     seeded ? TRANSCRIPT_LIVE_MOUNTED_ROWS : null
   );
-  const [expandingRows, setExpandingRows] = useDetachedExpansion(nativeScrollActiveRef);
+  const [requested, requestExpansion] = useDetachedExpansion(nativeScrollActiveRef);
+  const saved = refs.initialHistory?.viewport;
+  const restoring = useRef(seeded && saved?.following === false);
+  const expandingRows = requested ?? (restoring.current && !followingLive ? TRANSCRIPT_LIVE_MOUNTED_ROWS : null);
   const mountedRows = (followingLive ? liveMountedRows : expandingRows) ?? items.length;
-  const windowLive =
+  // A real scrollback prepend must be visible in the commit that acknowledges
+  // its cursor. Keep it open until the user returns to the live edge.
+  const opened = useRef(false);
+  const previous = refs.committedOldestRef.current;
+  const prepend = previous !== undefined && oldest !== undefined && oldest < previous &&
+    refs.requestingPrefixRef.current;
+  const open = prepend || (opened.current && !followingLive);
+  useLayoutEffect(() => {
+    refs.committedOldestRef.current = oldest;
+    opened.current = open;
+  }, [oldest, open]);
+  const windowLive = !open &&
     shouldWindowLiveTranscript({
       following: followingLive || expandingRows !== null,
       rowCount: items.length,
@@ -304,17 +328,34 @@ function useLiveTranscriptWindow(
     selectedToolKey === null &&
     locatedToolKey === null;
   const liveWindow = liveTranscriptWindow(items.length, mountedRows);
-  const mountedItems = useMemo(() => windowLive ? items.slice(-liveWindow.mounted) : items, [windowLive, items, liveWindow.mounted]);
+  const anchor = restoring.current && !followingLive ? saved?.anchorKey : null;
+  const start = useMemo(() => windowLive ? historyWindowStart(items, liveWindow.mounted, anchor) : 0,
+    [windowLive, items, liveWindow.mounted, anchor]);
+  const mountedItems = useMemo(() => windowLive ? items.slice(start, start + liveWindow.mounted) : items,
+    [windowLive, items, start, liveWindow.mounted]);
+  const missingNewer = items.length - start - mountedItems.length;
+  const previousMissing = useRef(missingNewer);
+  useLayoutEffect(() => {
+    const prior = previousMissing.current;
+    previousMissing.current = missingNewer;
+    if (prior > 0 && !followingLive && parentRef.current && !nativeScrollActiveRef.current)
+      restoreFreezeAnchor(parentRef.current, refs.freezeRef.current);
+  }, [missingNewer, followingLive]);
   const recycledHeight = windowLive
     ? recycledTranscriptHeight(
-        items.slice(0, liveWindow.recycled).map((item) => item.key),
+        items.slice(0, start).map((item) => item.key),
         rowHeightsRef.current,
         typicalTranscriptRowHeight(rowHeightsRef.current),
       )
     : 0;
   const mountedRowKeys = useMemo(() => mountedItems.map((item) => item.key).join("\u001f"), [mountedItems]);
+  // null normally means fully expanded. During restore the initial null
+  // instead supplies the seed, so publish the final count before clearing it.
+  const setExpandingRows = (rows: number | null, automatic = false) =>
+    requestExpansion(rows === null && restoring.current && windowLive ? items.length : rows, automatic);
   const expanding = !followingLive && windowLive && expandingRows !== null;
   useLayoutEffect(() => {
+    if (followingLive || (!windowLive && items.length)) restoring.current = false;
     expandRecycledRowsRef.current = (immediate): void => {
       if (immediate) {
         setExpandingRows(null);
@@ -557,6 +598,7 @@ export function useTranscriptPresentation(input: UseTranscriptPresentationInput)
     selectedToolKey,
     locatedToolKey,
     refs,
+    presentedTimeline[0]?.seq,
   );
   return {
     presentedTimeline,

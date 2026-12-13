@@ -72,6 +72,7 @@ function stageScroller(location: JumpLocation): HTMLElement | null {
   const candidates = scope?.querySelectorAll<HTMLElement>(
     "[data-desktop-transcript-scroller], [data-cockpit-reader-scroll], [data-task-reader-scroll], .cm-scroller",
   );
+  if (candidates?.length === 1) return candidates[0] ?? null;
   return [...(candidates ?? [])].find(isDesktopRegionVisible) ?? null;
 }
 
@@ -139,13 +140,13 @@ export function useStageNavigation(options: StageNavigationOptions) {
   }
   function pick(key: string, forceRoute = false, mode?: ReadingMode) {
     const current = live.current;
-    const origin = capture(current);
     cancelPending();
     if (key === current.rootKey) return;
     if (!current.snapshotPrompt()) {
       documentNotice("Finish composing before changing sessions.");
       return;
     }
+    const origin = capture(current);
     if (origin && current.rootKey) recordDesktopVisitPosition(current.rootKey, origin);
     pickStageRoute(current, key, forceRoute, manualUpdate, mode);
   }

@@ -1,6 +1,6 @@
 import type React from "react";
 import type { PerformanceMonitor, PerformanceSurface } from "../services/performanceMonitor";
-import { loadOlder, loadPreviousQuestionPage } from "../store";
+import { canonicalTimeline, loadOlder, loadPreviousQuestionPage } from "../store";
 import {
   applyScrollbackReplacement,
   columnReverseDistanceFromLatest,
@@ -76,26 +76,37 @@ async function loadScrollbackPage(
   stillCurrent: () => boolean,
 ): Promise<ScrollbackPageOutcome> {
   const { el, refs, performance, scrollbackRetryCountRef } = args;
-  const band = el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]");
-  const previousContentHeight = Math.max(0, el.scrollHeight - (band?.getBoundingClientRect().height ?? 0));
-  const previousRowCount = el.querySelectorAll<HTMLElement>("[data-key]").length;
+  const started = globalThis.performance.now();
+  let held = 0;
+  let pausedAt: number | undefined;
+  const deferred = () => {
+    const paused = refs.nativeScrollActiveRef.current && refs.historyPrependDeferredRef.current;
+    if (paused) pausedAt ??= globalThis.performance.now();
+    else if (pausedAt !== undefined) {
+      held += globalThis.performance.now() - pausedAt;
+      pausedAt = undefined;
+    }
+    return paused;
+  };
   const handle = performance?.monitor.begin("transcript.scrollback", performance.surface);
   let outcome: ScrollbackPageOutcome = "failed";
   try {
+    refs.requestingPrefixRef.current = true;
     const progressed = await loadOlder(refs.sessionIdRef.current);
     if (stillCurrent() && progressed) {
       scrollbackRetryCountRef.current = 0;
       if (handle) performance?.monitor.mark(handle, "scrollback_page_applied");
-      // The store publishes before the corresponding DOM rows. Reuse the
-      // existing wait's observation, including its last check at the deadline.
-      const mounted = await waitForScrollbackMount(el, previousRowCount, previousContentHeight, stillCurrent,
-        () => refs.nativeScrollActiveRef.current && refs.historyPrependDeferredRef.current);
+      const oldest = canonicalTimeline(refs.sessionIdRef.current)?.[0]?.seq;
+      const mounted = await waitForScrollbackMount(el, 0, 0, stillCurrent, deferred, () =>
+        oldest === undefined || (refs.committedOldestRef.current ?? Infinity) <= oldest);
       outcome = mounted ? "completed" : "timeout";
     }
     if (!stillCurrent()) outcome = "cancelled";
     return outcome;
   } finally {
-    if (handle) performance?.monitor.end(handle, outcome);
+    refs.requestingPrefixRef.current = false;
+    if (handle) performance?.monitor.end(handle, outcome,
+      held ? globalThis.performance.now() - started - held : undefined);
   }
 }
 
