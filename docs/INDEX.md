@@ -439,6 +439,7 @@ part of the primary phone/desktop product path.
 
 ### Experiments and measurements
 
+- [`swipe-and-composer-performance-evidence.md`](swipe-and-composer-performance-evidence.md) — Mobile swipe and typing measurements before and after the fixes
 - [`experiments/claude-execution-integration-2026-10-02.md`](experiments/claude-execution-integration-2026-10-02.md) — Claude execution integration
 - [`experiments/claude-mods-execution-2026-10-02.md`](experiments/claude-mods-execution-2026-10-02.md) — Claude native tools through Mods
 - [Antigravity 1.5.22 native preflight](experiments/antigravity-1.5.22-native-preflight.md) — Offline hook, permission and lifecycle observations
