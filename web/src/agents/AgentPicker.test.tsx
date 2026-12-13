@@ -400,3 +400,18 @@ test("Hawk project resolves native first and limits Runs on to allowed installat
     }
   }
 });
+
+test("agents on owner-started-only accounts say so; allowed and unreported ones do not", () => {
+  const page = (agent_initiated: boolean | undefined) =>
+    renderToStaticMarkup(
+      <AgentsView
+        agents={[{ ...agent, ...(agent_initiated === undefined ? {} : { agent_initiated }) }]}
+        canConfigure
+        onTask={() => {}}
+        unresolved={0}
+      />,
+    );
+  assertStringIncludes(page(false), "Owner-started only");
+  assert(!page(true).includes("Owner-started only"));
+  assert(!page(undefined).includes("Owner-started only"));
+});

@@ -26,6 +26,8 @@ export interface Agent extends AgentDraft {
   archived: boolean;
   usable: boolean;
   unusable_reason?: string;
+  /** False when the Agent's Account is owner-started only (`agent_initiated_use = deny`). */
+  agent_initiated?: boolean;
   automation_model_note?: string;
   staged_automation_revisions?: string[];
 }

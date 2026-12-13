@@ -258,6 +258,9 @@ export function AgentsView({
                 <Chip size="small" label={agent.runtime} />
                 <Chip size="small" label={agent.model || "Default model"} />
                 <Chip size="small" label={agent.account_label || "Missing account"} />
+                {agent.agent_initiated === false && (
+                  <Chip size="small" variant="outlined" label="Owner-started only" />
+                )}
               </Stack>
               {!agent.archived && agent.unusable_reason && (
                 <Typography color="error" variant="body2">

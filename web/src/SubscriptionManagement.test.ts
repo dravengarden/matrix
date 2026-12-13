@@ -293,3 +293,38 @@ test("native login renewal_required metadata is validated on discovery rows and 
     ),
   );
 });
+
+test("the agent-initiated-use switch is a journaled change that only accepts allow or deny", () => {
+  const pending = (change: Record<string, unknown>) => ({
+    operation: "operation",
+    dataset: "dataset",
+    expected_revision: 3,
+    change,
+  });
+  assertEquals(
+    validPendingSubscription(
+      pending({ type: "set_agent_initiated_use", id: "account", value: "allow" }),
+    ),
+    true,
+  );
+  for (const change of [
+    { type: "set_agent_initiated_use", id: "account", value: "maybe" },
+    { type: "set_agent_initiated_use", id: "account" },
+    { type: "set_agent_initiated_use", id: "", value: "deny" },
+    { type: "set_agent_initiated_use", id: "account", value: "deny", extra: true },
+  ]) {
+    assertEquals(validPendingSubscription(pending(change)), false);
+  }
+});
+
+test("the snapshot carries a closed agent-initiated-use map", () => {
+  const snapshot = (agent_initiated_use: unknown) => ({
+    dataset: { dataset_id: "dataset", user_id: "owner" },
+    registry: { revision: 1, accounts: [], defaults: {} },
+    session_admission: "enabled",
+    agent_initiated_use,
+  });
+  assertEquals(validSubscriptionSnapshot(snapshot({ account: "deny" }), "owner"), true);
+  assertEquals(validSubscriptionSnapshot(snapshot(undefined), "owner"), true);
+  assertEquals(validSubscriptionSnapshot(snapshot({ account: "sometimes" }), "owner"), false);
+});

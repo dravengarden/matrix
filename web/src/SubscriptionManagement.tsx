@@ -1,3 +1,4 @@
+import { AgentInitiatedUseToggle } from "./AgentInitiatedUseToggle";
 import { Alert, Button, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import { AccountControlsPanel } from "./AccountControlsPanel";
@@ -239,6 +240,16 @@ function buildNamedSubscriptionCards(
                     />
                   )}
                 </ProviderAccountIdentity>
+                {snapshot.agent_initiated_use?.[account.id] && (
+                  <AgentInitiatedUseToggle
+                    accountLabel={account.label}
+                    value={snapshot.agent_initiated_use[account.id] ?? "deny"}
+                    disabled={disabled || Boolean(account.revoking)}
+                    onChange={(value) =>
+                      void c.save({ type: "set_agent_initiated_use", id: account.id, value })
+                    }
+                  />
+                )}
                 <Stack direction="row" alignItems="center" flexWrap="wrap" gap={0.5}>
                   {owner && (snapshot.machine_browser !== undefined || editing.includes(account.id)) && (
                     <SubscriptionBrowserActions

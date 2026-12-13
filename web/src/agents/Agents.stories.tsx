@@ -146,3 +146,22 @@ export function SessionPicker() {
     </div>
   );
 }
+
+/** An Agent on a paid API-key Account: owner-started only until allowed. */
+export function OwnerStartedOnly() {
+  return (
+    <AgentsView
+      agents={[
+        {
+          ...example,
+          id: "agt_paid",
+          account_label: "OpenAI API · Personal",
+          agent_initiated: false,
+        },
+      ]}
+      unresolved={0}
+      canConfigure
+      onTask={() => {}}
+    />
+  );
+}

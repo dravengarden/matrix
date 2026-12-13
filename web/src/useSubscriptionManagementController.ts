@@ -23,6 +23,7 @@ type Change =
   | { type: "set_enabled"; id: string; enabled: boolean }
   | { type: "set_default"; provider_id: string; id: string }
   | { type: "set_browser_enabled"; id: string; enabled: boolean }
+  | { type: "set_agent_initiated_use"; id: string; value: "allow" | "deny" }
   | BrowserShareChange;
 interface Pending {
   operation: string;
@@ -66,7 +67,9 @@ export function validPendingSubscription(value: unknown): value is Pending {
           ? ["type", "id", "enabled"]
           : change.type === "set_browser_enabled"
             ? ["type", "id", "enabled"]
-            : change.type === "set_default"
+            : change.type === "set_agent_initiated_use"
+              ? ["type", "id", "value"]
+              : change.type === "set_default"
               ? ["type", "provider_id", "id"]
               : change.type === "create_browser_share"
                 ? ["type", "label"]
@@ -92,6 +95,8 @@ export function validPendingSubscription(value: unknown): value is Pending {
     case "set_enabled":
     case "set_browser_enabled":
       return text(change.id) && typeof change.enabled === "boolean";
+    case "set_agent_initiated_use":
+      return text(change.id) && (change.value === "allow" || change.value === "deny");
     case "set_default":
       return text(change.provider_id) && text(change.id);
     case "create_browser_share":
