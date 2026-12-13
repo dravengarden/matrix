@@ -2,7 +2,7 @@ import { type ComponentProps, memo } from "react";
 import type { SessionMeta } from "./protocol";
 import { sameAppChromeSessions } from "./sessionIdentity";
 import { CreateDialog, SessionList } from "./SessionList";
-import { useAppChromeSessions } from "./app/useAppChromeStore";
+import { useDesktopFleet } from "./app/useAppChromeStore";
 
 export { sameAppChromeSessions };
 
@@ -17,11 +17,7 @@ export const StoreSessionList = memo(function StoreSessionList({
 }: Omit<ComponentProps<typeof SessionList>, "sessions"> & {
   pendingCreatedSession: SessionMeta | null;
 }): React.JSX.Element {
-  const sessions = useAppChromeSessions();
-  const sessionsForView =
-    pendingCreatedSession && !sessions.some((session) => session.id === pendingCreatedSession.id)
-      ? [pendingCreatedSession, ...sessions]
-      : sessions;
+  const sessionsForView = useDesktopFleet(pendingCreatedSession);
   return <SessionList {...props} sessions={sessionsForView} />;
 });
 
@@ -30,6 +26,13 @@ export const StoreSessionList = memo(function StoreSessionList({
  * preventing re-renders from parent shell updates whenever it is closed.
  */
 export const StableCreateDialog = memo(
-  CreateDialog,
+  function StableCreateDialog({ onCreated, previewPlacement, ...props }: ComponentProps<typeof CreateDialog> & {
+    previewPlacement: (id: string, folder: string | null) => void;
+  }) {
+    return <CreateDialog {...props} onCreated={(session, folder) => {
+      previewPlacement(session.id, folder);
+      onCreated(session, folder);
+    }} />;
+  },
   (previous, next) => !previous.open && !next.open,
 );

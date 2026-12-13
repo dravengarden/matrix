@@ -57,7 +57,7 @@ import { UNDO_NOTICE_MS } from "../undoHistory";
 import { ToastStack, ToastSurface } from "../ui/toast";
 import type { Mode as ThemeMode } from "../theme";
 import type { SettingsControllerHandle } from "./AppWorkspacePrimitives";
-import { useSyncStatus } from "./useAppChromeStore";
+import { previewCreatedPlacement, useSyncStatus } from "./useAppChromeStore";
 import { isDesktopConnectionOutage } from "../desktop/shell/resilienceModel";
 import type { SyncPhase } from "../syncStatus";
 import { isFetchFailure, NETWORK_FAILURE_MESSAGE } from "../actionErrorMessage";
@@ -462,6 +462,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
           newSessionFolderRef.current = null;
           setDialogOpen(false);
         }}
+        previewPlacement={previewCreatedPlacement}
         onCreated={(session): void => {
           // The daemon returns a durable Starting session before its
           // Machine workspace and worker are ready. Select it now so

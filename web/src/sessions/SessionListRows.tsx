@@ -25,7 +25,7 @@ import {
 } from "./sessionListRowStyles";
 import { ChevronRight, ExpandMore, ExpandMoreOutlined, MoreVert } from "@mui/icons-material";
 import { Box, IconButton, ListItemText, type SxProps, type Theme, Typography } from "@mui/material";
-import React, { useMemo, useRef } from "react";
+import React, { useRef } from "react";
 import { SidebarActionsSuppressed } from "./DesktopSidebarRowChrome";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { DRAFT_DRAG_TYPE } from "../documents/model";
@@ -173,14 +173,6 @@ const SessionListFolderRow = React.memo(
     const localLive = useRef(ctx);
     localLive.current = ctx;
     const live = sharedLive ?? localLive;
-    const attention = useMemo(
-      () => ({
-        sessions: ctx.sessions,
-        folders: ctx.sessionFolders,
-        onPick: (id: string) => live.current.onPick(id),
-      }),
-      [ctx.sessions, ctx.sessionFolders],
-    );
     const content = (
       <SessionRowMemo
         deps={deps}
@@ -189,13 +181,7 @@ const SessionListFolderRow = React.memo(
     );
     return (
       <SidebarActionsSuppressed.Provider value={rowActionsSuppressed(ctx)}>
-        {sharedLive ? (
-          content
-        ) : (
-          <FolderAttentionContext.Provider value={attention}>
-            {content}
-          </FolderAttentionContext.Provider>
-        )}
+        {content}
       </SidebarActionsSuppressed.Provider>
     );
   },
@@ -639,7 +625,7 @@ export function renderSessionTreeRow(
   ctx: SessionListRowsContext,
   desktopRows?: {
     live: React.RefObject<SessionListRowsContext>;
-    attention: NonNullable<React.ContextType<typeof FolderAttentionContext>>;
+    attention: ((folder: string) => React.ContextType<typeof FolderAttentionContext>) | NonNullable<React.ContextType<typeof FolderAttentionContext>>;
   },
 ): React.JSX.Element | null {
   const sharedLive = desktopRows?.live;
@@ -695,12 +681,18 @@ export function renderSessionTreeRow(
     );
     // Attention is independently live, but its context propagation is bounded
     // to the folder rather than traversing every mounted session row.
-    return desktopRows ? (
-      <FolderAttentionContext.Provider key={rowKey} value={desktopRows.attention}>
+    const attention = desktopRows?.attention ?? {
+      sessions: ctx.sessions,
+      folders: ctx.sessionFolders,
+      onPick: ctx.onPick,
+    };
+    return (
+      <FolderAttentionContext.Provider
+        key={rowKey}
+        value={typeof attention === "function" ? attention(row.folder.id) : attention}
+      >
         {folder}
       </FolderAttentionContext.Provider>
-    ) : (
-      folder
     );
   }
   if (row.kind === "draft") {
@@ -736,4 +728,69 @@ export function renderSessionTreeRow(
       deps={sessionRowDependencies(row, ctx, facts)}
     />
   );
+}
+
+// In-source Bun checks run with the row mapper suite. Vite drops this branch.
+if (import.meta.env.NODE_ENV === "test" && "require" in import.meta) {
+  const { test, expect } = (import.meta as ImportMeta & { require(id: string): {
+    test(name: string, run: () => Promise<void>): void;
+    expect(value: unknown): { toBe(value: unknown): void; toEqual(value: unknown): void };
+  } }).require("bun:test");
+  const session = (id: string): SessionMeta => ({ id, provider: "codex", cwd: "/", title: id, status: "starting" });
+  const folders = {
+    folders: ["a", "b"].map((id, position) => ({ id, name: id, position, parent: null, project: id })),
+    placement: { root: "a", child: "a", planner: "b" },
+  };
+  test("[ci-count] pending creation stays first across the authoritative delta", async () => {
+    const { displayedSessionOrder } = await import("../sessionTree");
+    const { withPendingSession } = await import("../app/useAppChromeStore");
+    const pending = session("new");
+    const rows = [session("root")];
+    const confirmed = [...rows, session("new")];
+    for (const list of [rows, confirmed]) {
+      expect(displayedSessionOrder(withPendingSession(list, pending)).map(s => s.id)).toEqual(["new", "root"]);
+    }
+    expect(withPendingSession(confirmed, pending)).toBe(confirmed);
+  });
+  test("[ci-count] creation previews folder and Global without overriding a patch", async () => {
+    const { createdPlacement } = await import("../app/useAppChromeStore");
+    const { effectiveSessionFolder } = await import("../sessionFolders");
+    const row = { ...session("new"), workspace_name: "a" };
+    const preview = createdPlacement(folders, row.id, "b");
+    expect(effectiveSessionFolder(row, preview)).toBe("b");
+    expect(effectiveSessionFolder(row, createdPlacement(folders, row.id, null))).toBe(null);
+    expect(createdPlacement(preview, row.id, null)).toBe(preview);
+  });
+  test("[ci-count] spawn invalidates zero unrelated child and folder wrappers or attention providers", async () => {
+    const { folderAttentionValues } = await import("../desktop/sidebar/useNavigatorState");
+    const { buildSessionTree, sessionTreeRowKey } = await import("../sessionTree");
+    const base = [session("planner"), session("root"), { ...session("child"), parent_session_id: "root" }];
+    const ctx = { desktop: true, sessionFolders: folders, sessions: base, moveLabelOf: () => undefined,
+      dropHighlight: () => null, sortable: { itemStyle: () => ({}) }, fold: { pulseSx: () => undefined },
+      deletingSessionIds: new Set(), handedOff: new Set() } as unknown as SessionListRowsContext;
+    const live = { current: ctx };
+    let previous: ReturnType<typeof folderAttentionValues> = new Map();
+    function wrappers(sessions: SessionMeta[], sessionFolders: SessionFoldersValue) {
+      const tree = buildSessionTree(sessions, sessionFolders, new Set(), [], [], { expandedParents: new Set(["root"]) });
+      live.current = { ...ctx, sessions, sessionFolders };
+      const values = folderAttentionValues(live, tree.folderOf, previous);
+      previous = values;
+      const attention = (id: string) => values.get(id)?.value ?? null;
+      return tree.rows.filter(row => row.kind === "session-child" || (row.kind === "folder" && row.folder.id === "a"))
+        .map(row => renderSessionTreeRow(row, sessionTreeRowKey(row), live.current, { live, attention })!);
+    }
+    const first = wrappers(base, folders);
+    const next = wrappers([...base, { ...session("new"), parent_session_id: "planner" }], {
+      ...folders, placement: { ...folders.placement, new: "b" },
+    });
+    expect(first.length).toBe(2);
+    type Props = { value?: unknown; children?: React.ReactElement };
+    for (const [index, before] of first.entries()) {
+      const after = next[index]!;
+      expect((before.props as Props).value).toBe((after.props as Props).value);
+      const a = (before.props as Props).children ?? before;
+      const b = (after.props as Props).children ?? after;
+      expect((a.type as unknown as { compare(a: unknown, b: unknown): boolean }).compare(a.props, b.props)).toBe(true);
+    }
+  });
 }

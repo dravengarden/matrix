@@ -32,7 +32,7 @@ import { NO_COLLAPSED_FOLDERS } from "../SessionList";
 import { resolveActiveSession } from "../sessionSelection";
 import { SessionRailStatus } from "../SessionRowTitle";
 import { buildSessionTree, desktopSessionParents, displayedSessionOrder } from "../sessionTree";
-import { currentTabWork, useAppRailFolderSlice, useSessionChrome } from "./useAppChromeStore";
+import { withPendingSession, currentTabWork, useAppRailFolderSlice, useSessionChrome } from "./useAppChromeStore";
 import { liveDrafts } from "../trashModel";
 import { EVALS_TAB_KEY, isEvalsTabKey, openEvalsWorkspace, takeEvalsOpenRequest, useEvalsRoute } from "../evals/route";
 import { browserIdOf, browserKey } from "../standaloneBrowser/route";
@@ -179,10 +179,10 @@ export function useAppDesktopTabsAndVisits(args: {
     draftRoute,
     draftLibrary,
   } = args;
-  const sessionsForView =
-    pendingCreatedSession && !sessions.some((session) => session.id === pendingCreatedSession.id)
-      ? [pendingCreatedSession, ...sessions]
-      : sessions;
+  const sessionsForView = useMemo(
+    () => withPendingSession(sessions, pendingCreatedSession),
+    [sessions, pendingCreatedSession],
+  );
   // The collapsed Sessions rail shows the folder structure (fully expanded,
   // independent of this device's folds).
   const rail = useAppRailFolderSlice();
@@ -236,11 +236,17 @@ export function useAppDesktopTabsAndVisits(args: {
   const tabOpenedFrom = useRef<string | null>(null);
   // Also normalize state written by other tab entry points (e.g. Move).
   useLayoutEffect(() => {
-    if (surface === "desktop") updateDesktopTabs((state) => normalizeDesktopTabs(state, parents));
+    if (surface === "desktop" && normalizeDesktopTabs(desktopTabState, parents) !== desktopTabState) {
+      updateDesktopTabs((state) => normalizeDesktopTabs(state, parents));
+    }
   }, [surface, parents, desktopTabState]);
   useLayoutEffect(() => {
     if (surface !== "desktop" || !workspaceItemKey) return;
     const from = tabOpenedFrom.current ? desktopRootKey(tabOpenedFrom.current, parents) : null;
+    if (from === workspaceItemKey && desktopTabState.tabs.some((tab) => tab.key === workspaceItemKey)) {
+      tabOpenedFrom.current = workspaceItemKey;
+      return;
+    }
     tabOpenedFrom.current = workspaceItemKey;
     updateDesktopTabs((state) => withDesktopTab(normalizeDesktopTabs(state, parents), workspaceItemKey, from, { activeWorkKeys: currentTabWork(parents, pendingCreatedSession) }));
   }, [surface, workspaceItemKey, parents, pendingCreatedSession]);

@@ -20,6 +20,41 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
+use super::super::{
+    folder_defaults,
+    session_api::{apply_creation_settings, finalize_creation},
+};
+
+/// Recovery scans the same preparation set as the explicit scheduler. Hold
+/// its slot while creating an inherited session so no recovery task can
+/// begin between registration and settings initialization.
+pub(in crate::server) struct InheritancePreparation<'a> {
+    slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
+    session_id: &'a str,
+}
+
+impl<'a> InheritancePreparation<'a> {
+    pub(in crate::server) fn hold_required(
+        slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
+        session_id: &'a str,
+        required: bool,
+    ) -> Result<Option<Self>, &'static str> {
+        if !required {
+            return Ok(None);
+        }
+        if !slot.lock().insert(session_id.to_owned()) {
+            return Err("Session preparation is already running");
+        }
+        Ok(Some(Self { slot, session_id }))
+    }
+}
+
+impl Drop for InheritancePreparation<'_> {
+    fn drop(&mut self) {
+        self.slot.lock().remove(self.session_id);
+    }
+}
+
 async fn call(state: &AppState, machine_id: &str, action: Action) -> Result<Response, String> {
     state
         .machine_control
@@ -373,7 +408,6 @@ async fn create_checked(
     provider_account_id: crate::provider_account::ProviderAccountId,
     inheritance: Option<&SessionCreationInheritance>,
 ) -> Result<crate::core::SessionMeta, String> {
-    use super::super::folder_defaults;
     if !state
         .supervisor
         .runtime_allowed(&request.provider, &request.runtime_machine_id)
@@ -505,12 +539,12 @@ async fn create_checked(
         request.initial_prompt.as_deref(),
     )
     .await?;
-    use super::super::session_api::{InheritancePreparation, apply_creation_settings};
     let preparing = InheritancePreparation::hold_required(
         &state.execution_preparations,
         &session_id,
         inheritance.is_some() || authenticated.caller.is_person(),
     )?;
+    let _publication = state.hub.defer_session_publication(&session_id);
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
     crate::server::agents::persist(
@@ -536,7 +570,7 @@ async fn create_checked(
         format!("execution-initial:{session_id}"),
         &authenticated.caller,
     );
-    super::super::session_context::initialized(state, &session_id).await?;
+    finalize_creation(state, &authenticated.principal, &session_id).await?;
     drop(preparing);
     schedule(state, &session_id);
     state

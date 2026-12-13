@@ -7,6 +7,39 @@ use crate::model::SessionParentRelation;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+/// Re-derive the first visible row on every exit, including cancellation
+/// after a durable insert. A failed registration has no row to publish.
+#[must_use]
+pub struct SessionPublication {
+    hub: Hub,
+    id: String,
+}
+
+impl Hub {
+    fn sidebar_sessions(&self) -> parking_lot::MutexGuard<'_, HashMap<String, Session>> {
+        self.inner.sessions.lock()
+    }
+
+    pub fn defer_session_publication(&self, id: &str) -> Option<SessionPublication> {
+        let sessions = self.sidebar_sessions();
+        if sessions.contains_key(id) || !self.inner.tx.creating.lock().insert(id.to_owned()) {
+            return None;
+        }
+        Some(SessionPublication {
+            hub: self.clone(),
+            id: id.to_owned(),
+        })
+    }
+}
+
+impl Drop for SessionPublication {
+    fn drop(&mut self) {
+        let sessions = self.hub.sidebar_sessions();
+        self.hub.inner.tx.creating.lock().remove(&self.id);
+        self.hub.broadcast_session_locked(&sessions, &self.id);
+    }
+}
+
 #[derive(PartialEq, Eq)]
 struct ParentProjection {
     parent: Option<String>,
@@ -319,7 +352,7 @@ impl Hub {
     /// Once an Agent API creation records its creator/delegation, project that
     /// relationship onto the live row and wake the relevant input readers.
     pub fn refresh_session_sidebar_meta(&self, id: &str) {
-        let mut sessions = self.inner.sessions.lock();
+        let mut sessions = self.sidebar_sessions();
         let Some(session) = sessions.get(id) else {
             return;
         };
@@ -337,7 +370,7 @@ impl Hub {
     /// Adopt a detach value after the HTTP writer has persisted it. Do not
     /// enqueue a duplicate setting write: the ordered HTTP writer owns this key.
     pub fn project_sidebar_detached(&self, id: &str, detached: bool) -> bool {
-        let mut sessions = self.inner.sessions.lock();
+        let mut sessions = self.sidebar_sessions();
         let Some(session) = sessions.get(id) else {
             return false;
         };
@@ -373,7 +406,7 @@ impl Hub {
     }
 
     pub fn restore_sidebar_parents(&self, lineage: &[crate::store::LineageEdge]) {
-        let mut sessions = self.inner.sessions.lock();
+        let mut sessions = self.sidebar_sessions();
         {
             let mut purged = self.inner.purged_sidebar_continuations.lock();
             for edge in lineage {
@@ -452,7 +485,7 @@ impl Hub {
     /// Mark or restore a continuation. Only this presentation edge is
     /// re-projected; the durable lineage and creator grants are separate.
     pub fn set_continued_from(&self, session_id: &str, source: Option<String>) {
-        let mut sessions = self.inner.sessions.lock();
+        let mut sessions = self.sidebar_sessions();
         if sessions
             .get(session_id)
             .is_none_or(|s| s.meta.continued_from == source)
@@ -471,7 +504,7 @@ impl Hub {
     /// The original native/linked fork lineage remains intact even when its
     /// sidebar parent follows a Replace.
     pub fn set_forked_from(&self, session_id: &str, source: Option<String>) {
-        let mut sessions = self.inner.sessions.lock();
+        let mut sessions = self.sidebar_sessions();
         if sessions
             .get(session_id)
             .is_none_or(|s| s.meta.forked_from == source)
@@ -490,7 +523,7 @@ impl Hub {
     /// Publish whether deletion is waiting for its execution environment. A
     /// closing parent is hidden just like a trashed one.
     pub fn set_closing(&self, session_id: &str, closing: bool) {
-        let mut sessions = self.inner.sessions.lock();
+        let mut sessions = self.sidebar_sessions();
         if sessions
             .get(session_id)
             .is_none_or(|s| s.meta.closing == closing)
@@ -514,7 +547,7 @@ impl Hub {
         root: &str,
         visible: impl Fn(&SessionMeta) -> bool,
     ) -> Vec<SessionMeta> {
-        let sessions = self.inner.sessions.lock();
+        let sessions = self.sidebar_sessions();
         let Some(parent) = sessions.get(root).map(|session| &session.meta) else {
             return Vec::new();
         };
@@ -544,7 +577,7 @@ impl Hub {
     /// An input projection changed. This only invalidates the root's UI read;
     /// it never submits a prompt, grants approval or wakes an agent process.
     pub(super) fn broadcast_sidebar_parent_inputs(&self, child: &str) {
-        let sessions = self.inner.sessions.lock();
+        let sessions = self.sidebar_sessions();
         if let Some(parent) = sessions
             .get(child)
             .and_then(|session| root_parent(&sessions, &session.meta, &|_| true))
@@ -591,6 +624,23 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn session_parent_publication_survives_failed_creation_settings() {
+        let hub = Hub::new();
+        let mut frames = hub.subscribe();
+        let mut create = || -> Result<(), &'static str> {
+            let _publication = hub.defer_session_publication("created").unwrap();
+            add(&hub, "created", "owner", None);
+            hub.rename_session("created", "latest".into());
+            assert!(frames.try_recv().is_err());
+            Err("settings unavailable")
+        };
+        assert_eq!(create(), Err("settings unavailable"));
+        assert!(matches!(frames.try_recv().unwrap().outbound(),
+            Outbound::SessionUpdated {session} if session.id == "created" && session.title == "latest"));
+        assert!(frames.try_recv().is_err());
     }
 
     #[test]
