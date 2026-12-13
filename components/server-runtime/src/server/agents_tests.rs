@@ -757,7 +757,7 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
 
     // (c)(f) Managed calls and Route/auto selection never see the Provider.
     assert_eq!(
-        initiated::call_candidate_refusal(state, OWNER_ID, "matrix-pi-anthropic").await,
+        initiated::call_candidate_refusal(state, Some(OWNER_ID), "matrix-pi-anthropic").await,
         Some("agent_initiated_use_denied")
     );
 
@@ -809,7 +809,7 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
     // The owner allows it; every path admits again.
     set_use(state, &account, Allow, "allow-anthropic").await;
     assert_eq!(
-        initiated::call_candidate_refusal(state, OWNER_ID, "matrix-pi-anthropic").await,
+        initiated::call_candidate_refusal(state, Some(OWNER_ID), "matrix-pi-anthropic").await,
         None
     );
     assert!(initiated::child_allowed(state, &parent).await.is_ok());

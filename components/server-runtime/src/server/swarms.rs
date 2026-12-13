@@ -54,6 +54,12 @@ impl SwarmError {
         }
     }
 
+    /// Workers run on the caller's Account: owner-started only unless allowed.
+    async fn check_account(state: &AppState, meta: &SessionMeta) -> Result<(), Self> {
+        let denied = crate::server::agents::initiated::child_allowed(state, meta).await;
+        denied.map_err(|refusal| Self::new(refusal.code, refusal.message()))
+    }
+
     fn check_creation(state: &AppState, meta: &SessionMeta) -> Result<(), Self> {
         if !capability_exposure::policy(state, meta).swarm {
             let (code, message) = capability_exposure::refusal(Capability::Swarm, meta);

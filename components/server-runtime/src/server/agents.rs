@@ -13,7 +13,7 @@ pub mod calls;
 mod catalog;
 pub mod initiated;
 mod resolve;
-pub use initiated::{CallerKind, Refusal, agent_initiated_allowed};
+pub use initiated::{CallerKind, Refusal, agent_initiated_allowed, creation_refusal};
 pub use resolve::{Binding, legacy, resolve};
 pub(super) use resolve::{persist, prepare_session, stage_target};
 mod defaults;

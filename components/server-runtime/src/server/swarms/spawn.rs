@@ -576,10 +576,7 @@ pub async fn swarm_add(
     req: AddWorkerRequest,
 ) -> Result<(Vec<SwarmMemberRecord>, bool), SwarmError> {
     if let Some(info) = state.hub.session_info(caller_session_id) {
-        // Workers run on the caller's Account: owner-started only unless allowed.
-        crate::server::agents::initiated::child_allowed(state, &info.meta)
-            .await
-            .map_err(|refusal| SwarmError::new(refusal.code, refusal.message()))?;
+        SwarmError::check_account(state, &info.meta).await?;
         SwarmError::check_creation(state, &info.meta)?;
     }
     let brief = req.brief.trim();

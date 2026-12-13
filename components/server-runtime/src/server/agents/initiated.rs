@@ -112,9 +112,10 @@ pub async fn child_allowed(
 /// keep their own refusals downstream.
 pub async fn call_candidate_refusal(
     state: &AppState,
-    owner: &str,
+    owner: Option<&str>,
     provider: &str,
 ) -> Option<&'static str> {
+    let owner = owner?;
     let account = provider_accounts::resolve_for_create(
         &state.accounts,
         owner,
@@ -133,4 +134,28 @@ pub async fn call_candidate_refusal(
     .await
     .err()
     .map(|refusal| refusal.code)
+}
+
+/// Session creation: the typed HTTP refusal of a `deny` Account for a caller
+/// that is not a person, before any session row or worker exists.
+pub async fn creation_refusal(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> Option<Response> {
+    let owner = &auth.principal.user_id;
+    let caller = CallerKind::of(auth);
+    let refusal = agent_initiated_allowed(&state.accounts, owner, provider, account, caller)
+        .await
+        .err()?;
+    Some((StatusCode::FORBIDDEN, Json(refusal.body())).into_response())
+}
+
+/// A child of `parent_session_id` runs on the parent's Account.
+pub async fn child_of_allowed(state: &AppState, parent_session_id: &str) -> Result<(), Refusal> {
+    match state.hub.session_info(parent_session_id) {
+        Some(info) => child_allowed(state, &info.meta).await,
+        None => Ok(()),
+    }
 }

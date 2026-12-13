@@ -419,13 +419,10 @@ pub(in crate::server::managed_calls) async fn provider_readiness(
     profile: cowboy_provider_sdk::ManagedRuntimeProfile,
 ) -> ProviderReadiness {
     let unavailable = ProviderReadiness::unavailable;
-    // Every managed call is started by an agent: an Account the owner kept
-    // for their own sessions is never a candidate, so Route and auto
-    // selection skip it and no child, worker or vendor request exists. This
-    // runs first so the refusal never depends on Machine state.
-    if let Some(owner) = owner
-        && let Some(code) =
-            crate::server::agents::initiated::call_candidate_refusal(state, owner, provider).await
+    // Managed calls are agent-initiated: owner-started-only Accounts are never
+    // candidates (checked first, independent of Machine state).
+    if let Some(code) =
+        crate::server::agents::initiated::call_candidate_refusal(state, owner, provider).await
     {
         return unavailable(code);
     }

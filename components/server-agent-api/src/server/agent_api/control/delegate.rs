@@ -497,6 +497,30 @@ async fn resolve_runtime(
         .map(|(runtime, _)| runtime)
 }
 
+/// Delegation is always agent-initiated; refuse a `deny` Account before any
+/// placement, session row or worker exists. Unresolvable accounts keep their
+/// existing refusals.
+async fn refuse_denied_account(
+    state: &AppState,
+    auth: &web::AuthenticatedProductRequest,
+    provider: &str,
+    account: Option<&ProviderAccountId>,
+) -> Result<(), Value> {
+    use super::super::super::provider_accounts;
+    let owner = &auth.principal.user_id;
+    let named = match account {
+        Some(account) => Some(account.clone()),
+        None => provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
+            .await
+            .ok(),
+    };
+    let Some(named) = named else { return Ok(()) };
+    let caller = web::agents::CallerKind::AgentInitiated;
+    web::agents::agent_initiated_allowed(&state.accounts, owner, provider, &named, caller)
+        .await
+        .map_err(|refusal| refuse(refusal.code))
+}
+
 async fn resolve_runtime_match(
     state: &AppState,
     auth: &web::AuthenticatedProductRequest,
@@ -510,29 +534,7 @@ async fn resolve_runtime_match(
     let provider = body["provider"]
         .as_str()
         .ok_or_else(|| refuse("invalid_preset"))?;
-    // Delegation is always agent-initiated; refuse a `deny` Account before any
-    // placement, session row or worker exists. Unresolvable accounts keep
-    // their existing refusals below.
-    {
-        let owner = &auth.principal.user_id;
-        let named = match account {
-            Some(account) => Some(account.clone()),
-            None => provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
-                .await
-                .ok(),
-        };
-        if let Some(named) = named {
-            web::agents::agent_initiated_allowed(
-                &state.accounts,
-                owner,
-                provider,
-                &named,
-                web::agents::CallerKind::AgentInitiated,
-            )
-            .await
-            .map_err(|refusal| refuse(refusal.code))?;
-        }
-    }
+    refuse_denied_account(state, auth, provider, account).await?;
     let target = body["machine_id"]
         .as_str()
         .ok_or_else(|| refuse("unknown_machine"))?;
