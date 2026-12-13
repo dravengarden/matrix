@@ -882,6 +882,10 @@ impl Hub {
         }
     }
 
+    pub(crate) fn has_provider_reload_rollback(&self, session_id: &str) -> bool {
+        self.load_provider_reload_rollback(session_id).is_some()
+    }
+
     fn load_provider_reload_rollback(
         &self,
         session_id: &str,

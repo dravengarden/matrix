@@ -1,5 +1,7 @@
-use super::Shared;
-use std::sync::Arc;
+use super::{
+    Arc, AtomicBool, EventAdmission, Ordering, PortableCall, Shared, StartSession, WorkerSnapshot,
+    is_retryable_native_store_error, matches, survivor, with_portable,
+};
 
 /// A Service-held lineage advances on every key change and the Machine
 /// re-projects the newest key into older generation homes, so an older
@@ -28,4 +30,48 @@ pub(super) fn portable_vault(
     meta.provider_auth_generation
         .is_some_and(|generation| vault_admits(&status, generation))
         .then_some((scope, status.authentication_scope))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn admit_portable_snapshot(
+    shared: &Shared,
+    store: &crate::store::Store,
+    (owner, machine): (&str, &str),
+    meta: &crate::model::SessionMeta,
+    survivor: Option<&WorkerSnapshot>,
+    launch: &StartSession,
+    call: PortableCall,
+    project: impl FnOnce() + Send,
+) -> EventAdmission {
+    let disconnected = AtomicBool::new(false);
+    match with_portable(shared, store, owner, meta, call, || async {
+        let fenced = shared.projection_fence.lock();
+        if *fenced || shared.shutdown.load(Ordering::Acquire) {
+            disconnected.store(true, Ordering::Release);
+            anyhow::bail!("runtime_disconnected");
+        }
+        if let Some(worker) = survivor {
+            survivor::reconcile(shared, meta, worker, launch, None)?;
+        }
+        anyhow::ensure!(
+            shared.hub.session_info(&meta.id).is_some_and(|info| {
+                !info.meta.closing
+                    && info.meta.owner_user_id == meta.owner_user_id
+                    && info.meta.machine_id == machine
+                    && matches(&info.meta, launch)
+            }),
+            "portable_session_binding_changed"
+        );
+        project();
+        Ok(())
+    })
+    .await
+    {
+        Ok(()) => EventAdmission::Admitted,
+        Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
+        Err(error) if is_retryable_native_store_error(&error) => EventAdmission::Retryable {
+            transient_store: true,
+        },
+        Err(_) => EventAdmission::DefinitiveDiscard,
+    }
 }
