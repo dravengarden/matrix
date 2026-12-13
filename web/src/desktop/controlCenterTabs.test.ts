@@ -212,6 +212,7 @@ test("desktop v4 settings center routes Providers & Account sections and connect
   assertEquals(section5Source.includes("<ProviderAuthenticationManagement"), true);
   assertEquals(section5Source.includes("Inspect in Upgrades &amp; Rollouts"), true);
   assertEquals(operationalSectionsSource.includes("<UpgradesDashboard"), true);
+  assertEquals(operationalSectionsSource.includes("<FleetOpsDashboard"), true);
 
   assertEquals(section8Source.includes("<SettingsCard"), true);
   assertEquals(section8Source.includes("<ProductAccountSecurity />"), true);
