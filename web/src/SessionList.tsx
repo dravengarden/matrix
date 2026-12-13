@@ -29,6 +29,7 @@ import {
   SessionsSpotlight,
 } from "./sessions/SessionListChrome";
 import { SessionListOverlays } from "./sessions/SessionListOverlays";
+import { useSidebarRows } from "./desktop/sidebar/useNavigatorState";
 import { renderSessionTreeRow, type SessionListRowsContext } from "./sessions/SessionListRows";
 import { desktopSidebarListSx } from "./sessions/desktopSidebarListSx";
 import {
@@ -393,6 +394,7 @@ export function SessionList({
     onNewInFolder,
   });
 
+  const sharedRows = useSidebarRows(rowsCtx, state.tree.folderOf);
   const listSx = useMemo(
     () =>
       buildSessionListSx({
@@ -459,7 +461,7 @@ export function SessionList({
         )}
         {ordering.sortable.order.map((rowKey) => {
           const row = state.rowByKey.get(rowKey);
-          return row ? renderSessionTreeRow(row, rowKey, rowsCtx) : null;
+          return row ? renderSessionTreeRow(row, rowKey, rowsCtx, sharedRows) : null;
         })}
         {loaded && !state.movePicking && (
           <>

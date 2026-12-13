@@ -2,6 +2,7 @@ import type React from "react";
 import { useMemo, useRef } from "react";
 import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
 import type { SessionMeta } from "../../protocol";
+import { effectiveSessionFolder, folderAncestors, projectFolderIndex } from "../../sessionFolders";
 import { sameAppChromeSessions } from "../../sessionIdentity";
 import { useSessionFoldControl } from "../../SessionFoldControl";
 import type { SessionListRowsContext } from "../../sessions/SessionListRows";
@@ -172,21 +173,7 @@ export function useNavigatorState({
   // Row chrome may bail out for many frames; event handlers must still use
   // the latest navigation tree and actions. Attention has its own provider
   // below the list so that it cannot invalidate the row wrappers.
-  const rowsLive = useRef(rowsCtx);
-  rowsLive.current = rowsCtx;
-  const attentionSessions = useRef(sessions);
-  if (!sameAppChromeSessions(attentionSessions.current, sessions)) {
-    attentionSessions.current = sessions;
-  }
-  const attentionSnapshot = attentionSessions.current;
-  const attention = useMemo(
-    () => ({
-      sessions: attentionSnapshot,
-      folders: rowsCtx.sessionFolders,
-      onPick: (id: string) => rowsLive.current.onPick(id),
-    }),
-    [attentionSnapshot, rowsCtx.sessionFolders],
-  );
+  const { live: rowsLive, attention } = useSidebarRows(rowsCtx, state.tree.folderOf);
   return {
     state,
     listRef,
@@ -329,4 +316,67 @@ function useNavigatorCommands({
   });
 
   return { runRowCommand, runFoldersAction };
+}
+
+// Keep the shared attention index (including cross-folder parent links), but
+// change a provider's identity only when its own inputs change. Live getters
+// also give independently subscribed approval menus the current snapshot.
+function attentionValue(live: React.RefObject<SessionListRowsContext>) {
+  return {
+    get sessions() { return live.current.sessions; },
+    get folders() { return live.current.sessionFolders; },
+    onPick: (id: string) => live.current.onPick(id),
+  };
+}
+
+type AttentionEntry = {
+  members: SessionMeta[];
+  placement: (string | undefined)[];
+  value: ReturnType<typeof attentionValue>;
+};
+
+export function folderAttentionValues(
+  live: React.RefObject<SessionListRowsContext>,
+  folderOf: ReadonlyMap<string, string | null>,
+  previous: ReadonlyMap<string, AttentionEntry>,
+) {
+  const { sessions, sessionFolders: folders } = live.current;
+  const projects = projectFolderIndex(folders);
+  const next = new Map<string, AttentionEntry>();
+  const ancestors = new Map<string, string[]>();
+  for (const { id } of folders.folders) {
+    ancestors.set(id, [id, ...folderAncestors(folders, id)]);
+    next.set(id, { members: [], placement: [], value: attentionValue(live) });
+  }
+  for (const session of sessions) {
+    // Unplaced children may follow a parent outside their project folder.
+    const own = effectiveSessionFolder(session, folders, projects);
+    const parent = folderOf.get(session.id);
+    const ids = new Set(ancestors.get(own ?? ""));
+    if (parent && parent !== own) for (const id of ancestors.get(parent) ?? []) ids.add(id);
+    for (const id of ids) {
+      const entry = next.get(id);
+      if (!entry) continue;
+      entry.members.push(session);
+      entry.placement.push(folders.placement[session.id], parent ?? undefined, own ?? undefined);
+    }
+  }
+  for (const [id, entry] of next) {
+    const old = previous.get(id);
+    if (old && sameAppChromeSessions(old.members, entry.members) &&
+      entry.placement.every((item, index) => old.placement[index] === item)) next.set(id, old);
+  }
+  return next;
+}
+
+export function useSidebarRows(rows: SessionListRowsContext, folderOf: ReadonlyMap<string, string | null>) {
+  const live = useRef(rows);
+  live.current = rows;
+  const previous = useRef(new Map<string, AttentionEntry>());
+  const attention = useMemo(() => {
+    const values = folderAttentionValues(live, folderOf, previous.current);
+    previous.current = values;
+    return (folder: string) => values.get(folder)?.value ?? null;
+  }, [rows.sessions, rows.sessionFolders, folderOf]);
+  return { live, attention };
 }

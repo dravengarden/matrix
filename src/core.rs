@@ -37,6 +37,7 @@ mod session_lineage;
 mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
+pub use session_parent::SessionPublication;
 mod hub_config;
 pub use hub_config::config_option_accepts;
 use hub_config::reconcile_config_preferences;
@@ -1647,6 +1648,28 @@ impl Drop for ContextEditGuard {
 /// Unanswered client-set config values of one session, with when each was set.
 type InFlightConfig = HashMap<String, (serde_json::Value, std::time::Instant)>;
 
+// Registration, defaults and parent projection all publish through this
+// channel. Only delay metadata for the reserved creation ID. In particular,
+// folder and order patches must reach subscribers before the first row.
+struct SessionFanout {
+    sender: broadcast::Sender<Arc<FanoutFrame>>,
+    creating: Mutex<HashSet<String>>,
+}
+
+impl SessionFanout {
+    fn send(
+        &self,
+        frame: Arc<FanoutFrame>,
+    ) -> Result<usize, broadcast::error::SendError<Arc<FanoutFrame>>> {
+        if let Outbound::SessionUpdated { session } = frame.outbound()
+            && self.creating.lock().contains(&session.id)
+        {
+            return Ok(0);
+        }
+        self.sender.send(frame)
+    }
+}
+
 struct HubInner {
     runtime_restrictions: Mutex<Arc<crate::project_placement::RuntimeRestrictions>>,
     mcp_launch: Mutex<Option<std::sync::Arc<mcp_launch::Resolver>>>,
@@ -1746,7 +1769,7 @@ struct HubInner {
     /// One immutable frame is shared by the Web Push observer and every socket:
     /// cloning an `Outbound` per receiver would otherwise duplicate a
     /// multi-megabyte tool result once per connected device.
-    tx: broadcast::Sender<Arc<FanoutFrame>>,
+    tx: SessionFanout,
     session_fanout_seq: AtomicU64,
     broadcast_last_bytes: AtomicUsize,
     #[cfg(any(test, feature = "test-support"))]
@@ -1893,7 +1916,10 @@ impl Hub {
                 folder_tx_lock: Arc::new(tokio::sync::Mutex::new(())),
                 draft_transfer_locks: Mutex::new(HashMap::new()),
                 preference_announcements: Mutex::new(HashMap::new()),
-                tx,
+                tx: SessionFanout {
+                    sender: tx,
+                    creating: Mutex::default(),
+                },
                 session_fanout_seq: AtomicU64::new(0),
                 broadcast_last_bytes: AtomicUsize::new(0),
                 #[cfg(any(test, feature = "test-support"))]
@@ -2603,7 +2629,7 @@ impl Hub {
     /// Subscribe to the live event stream.
     #[must_use]
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<FanoutFrame>> {
-        self.inner.tx.subscribe()
+        self.inner.tx.sender.subscribe()
     }
 
     /// Product user id stamped on this session. `None` if the session is
@@ -3095,9 +3121,11 @@ impl Hub {
                     });
                 }
             }
-            // Publish inside the insertion critical section so concurrent
-            // creations always fan out in exact Hub insertion order.
-            self.broadcast_session_locked(&sessions, &id);
+            // Ordinary inserts publish under the insertion lock. A staged
+            // creation publishes under the same lock after sidebar placement.
+            if !self.inner.tx.creating.lock().contains(&id) {
+                self.broadcast_session_locked(&sessions, &id);
+            }
         }
         true
     }

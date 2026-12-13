@@ -517,9 +517,10 @@ function useSessionListScrollEffects({
     return () => globalThis.removeEventListener(SESSION_FOLDER_CREATED_EVENT, onCreated);
   }, []);
 
+  const activeFolder = activeId ? tree.folderOf.get(activeId) : undefined;
   useEffect(() => {
     if (activeId) revealSession(activeId);
-  }, [activeId, foldersHydrated]);
+  }, [activeId, foldersHydrated, activeFolder]);
 
   const listShown = !mobileDrawer || mobileDrawerOpen;
   const positionedShownRef = useRef(false);

@@ -746,9 +746,39 @@ pub async fn api_new_session(
         None,
         None,
         None,
-        Json(req),
+        Json(AgentCreationBody {
+            request: req,
+            title: None,
+        }),
     )
     .await
+}
+
+/// Only the internal Agent API router accepts the validated spawn title.
+/// Public HTTP creation continues to extract NewSessionRequest directly.
+#[derive(serde::Deserialize)]
+pub struct AgentCreationBody {
+    #[serde(flatten)]
+    request: NewSessionRequest,
+    title: Option<String>,
+}
+
+pub fn place_agent_session(
+    hub: &crate::core::Hub,
+    creator: &str,
+    actor: &crate::session_folders::FolderActor,
+    session: &str,
+    title: Option<String>,
+    beside_creator: bool,
+) {
+    managed_calls::creator_grants::record_creator(hub, creator, session);
+    if let Some(title) = title {
+        hub.rename_session(session, title);
+    }
+    if beside_creator && let Err(error) = hub.place_spawned(creator, session, actor) {
+        tracing::warn!(%session, %creator, %error, "spawned session stays where it was created");
+    }
+    hub.refresh_session_sidebar_meta(session);
 }
 
 pub async fn api_new_session_with_inheritance(
@@ -757,7 +787,10 @@ pub async fn api_new_session_with_inheritance(
     inheritance: Option<Extension<SessionCreationInheritance>>,
     delegation_goal: Option<Extension<crate::runtime_wire::delegation_goal::DelegationGoal>>,
     delegation_task: Option<Extension<SessionDelegationTask>>,
-    Json(mut req): Json<NewSessionRequest>,
+    Json(AgentCreationBody {
+        request: mut req,
+        title,
+    }): Json<AgentCreationBody>,
 ) -> Response {
     if let Err(code) = agents::prepare_session(&state, &authenticated, &mut req).await {
         return (
@@ -788,6 +821,11 @@ pub async fn api_new_session_with_inheritance(
         },
         None => None,
     };
+    let placement = inheritance.as_ref().map(|source| SpawnPlacement {
+        creator: source.source_session_id.clone(),
+        title,
+        beside: req.folder_id.is_none(),
+    });
     let create = async {
         let create = create_new_session(state, authenticated, inheritance, req);
         match scoped {
@@ -795,10 +833,47 @@ pub async fn api_new_session_with_inheritance(
             None => create.await,
         }
     };
-    match delegation_task {
-        Some(Extension(task)) => task.scope(create).await,
-        None => create.await,
+    let delegated = async {
+        match delegation_task {
+            Some(Extension(task)) => task.scope(create).await,
+            None => create.await,
+        }
+    };
+    match placement {
+        Some(placement) => SPAWN_PLACEMENT.scope(placement, delegated).await,
+        None => delegated.await,
     }
+}
+
+struct SpawnPlacement {
+    creator: String,
+    title: Option<String>,
+    beside: bool,
+}
+
+// Like the pinned delegation setting, carry placement across the local and
+// split-runtime request types without accepting a parent ID from the body.
+tokio::task_local! {
+    static SPAWN_PLACEMENT: SpawnPlacement;
+}
+
+pub(super) async fn finalize_creation(
+    state: &AppState,
+    principal: &ProductPrincipal,
+    id: &str,
+) -> Result<(), String> {
+    session_context::initialized(state, id).await?;
+    let _ = SPAWN_PLACEMENT.try_with(|spawn| {
+        place_agent_session(
+            &state.hub,
+            &spawn.creator,
+            &folder_actor(state, principal),
+            id,
+            spawn.title.clone(),
+            spawn.beside,
+        );
+    });
+    Ok(())
 }
 
 async fn create_new_session(
@@ -836,7 +911,7 @@ async fn create_new_session(
             )
                 .into_response();
         }
-        let mut request: execution::sessions::CreateRequest = serde_json::from_value(serde_json::json!({
+        let mut request: ExecutionCreateRequest = serde_json::from_value(serde_json::json!({
             "provider": req.provider, "machine_id": req.machine_id, "runtime_machine_id": runtime,
             "cwd": req.cwd.unwrap_or_default(), "origin": req.origin, "initial_prompt": req.initial_prompt,
             "folder_id": req.folder_id, "preset": req.preset,
@@ -991,36 +1066,8 @@ pub async fn apply_creation_settings(
     Ok(())
 }
 
-/// Recovery scans the same preparation set as the explicit scheduler. Hold
-/// its slot while creating an inherited session so no recovery task can
-/// begin between registration and settings initialization.
-pub(super) struct InheritancePreparation<'a> {
-    slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
-    session_id: &'a str,
-}
-
-impl<'a> InheritancePreparation<'a> {
-    pub(super) fn hold_required(
-        slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
-        session_id: &'a str,
-        required: bool,
-    ) -> Result<Option<Self>, &'static str> {
-        if !required {
-            return Ok(None);
-        }
-        if !slot.lock().insert(session_id.to_owned()) {
-            return Err("Session preparation is already running");
-        }
-        Ok(Some(Self { slot, session_id }))
-    }
-}
-
-impl Drop for InheritancePreparation<'_> {
-    fn drop(&mut self) {
-        self.slot.lock().remove(self.session_id);
-    }
-}
-
+use execution::sessions::{CreateRequest as ExecutionCreateRequest, InheritancePreparation};
+use provider_accounts::registration::register;
 mod resolve_creation;
 use resolve_creation::resolve_new_session_defaults;
 
@@ -1142,7 +1189,7 @@ pub(super) async fn create_machine_session(
         Ok(preparing) => preparing,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
     };
-    use provider_accounts::registration::register;
+    let _publication = state.hub.defer_session_publication(&session_id);
     if let Err(error) = register(&state.accounts, registration, scheduling_generation).await {
         return (StatusCode::CONFLICT, error).into_response();
     }
@@ -1171,7 +1218,7 @@ pub(super) async fn create_machine_session(
         &authenticated.caller,
         inheritance,
     );
-    if let Err(error) = session_context::initialized(state, &session_id).await {
+    if let Err(error) = finalize_creation(state, principal, &session_id).await {
         return (StatusCode::CONFLICT, error).into_response();
     }
     drop(preparing);

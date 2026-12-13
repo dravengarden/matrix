@@ -3,7 +3,8 @@ import { sameAppChromeSessions, sameSessionChromeMeta } from "../sessionIdentity
 import { desktopActiveWorkRoots } from "../desktop/desktopTabWorkingSet";
 import type { DesktopTabItem } from "../desktop/DesktopTabStrip";
 import type { ClientCapacity, ConfigOption, Envelope, MachineSummary, SessionMeta } from "../protocol";
-import type { SessionFoldersValue } from "../sessionFolders";
+import { TOP_LEVEL_PLACEMENT, type SessionFoldersValue } from "../sessionFolders";
+import { rt, setState } from "../store/state";
 import { currentSessions, retrySyncNow, useStoreSelector, useSyncStatus } from "../store";
 
 export { retrySyncNow, useSyncStatus };
@@ -14,14 +15,31 @@ export function useAppChromeSessions(): SessionMeta[] {
   return useStoreSelector((snapshot) => snapshot.sessions, sameAppChromeSessions);
 }
 
+// Session deltas append to the oldest-first wire list. Preserve that
+// position and the authoritative array identity once the delta arrives.
+export function withPendingSession(sessions: SessionMeta[], pending: SessionMeta | null): SessionMeta[] {
+  return pending && !sessions.some((row) => row.id === pending.id) ? [...sessions, pending] : sessions;
+}
+
 export function useDesktopFleet(pending: SessionMeta | null) {
   const sessions = useAppChromeSessions();
-  return useMemo(
-    () => pending && !sessions.some((row) => row.id === pending.id)
-      ? [pending, ...sessions]
-      : sessions,
-    [pending, sessions],
-  );
+  return useMemo(() => withPendingSession(sessions, pending), [sessions, pending]);
+}
+
+export function createdPlacement(folders: SessionFoldersValue, id: string, folder: string | null) {
+  if (Object.hasOwn(folders.placement, id)) return folders;
+  return { ...folders, placement: { ...folders.placement, [id]: folder ?? TOP_LEVEL_PLACEMENT } };
+}
+
+// Overlay only the current live view. Session/title deltas reuse that view,
+// and the next folders patch replaces it from the untouched replica.
+export function previewCreatedPlacement(id: string, folder: string | null): void {
+  const { sessionFolders, sessionsById, trashFolders } = rt.state;
+  if (sessionsById.has(id)) return;
+  const live = createdPlacement(sessionFolders, id, folder);
+  if (live === sessionFolders) return;
+  rt.liveFoldersCache = { raw: trashFolders, live };
+  setState({ ...rt.state, sessionFolders: live });
 }
 
 export function useSessionChrome(id: string | undefined) {
@@ -43,7 +61,7 @@ function tabWork(
   pending: SessionMeta | null,
 ) {
   return desktopActiveWorkRoots(
-    pending && !sessions.some((row) => row.id === pending.id) ? [pending, ...sessions] : sessions,
+    pending && !sessions.some((row) => row.id === pending.id) ? [...sessions, pending] : sessions,
     parents,
   );
 }

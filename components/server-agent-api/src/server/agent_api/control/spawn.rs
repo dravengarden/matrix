@@ -16,9 +16,12 @@ pub(super) struct Spawn {
 impl Spawn {
     /// [`Self::prepare`] for a `sessions.create`; nothing for another call.
     pub(super) fn prepare_for(name: &str, input: &mut Value) -> Result<Option<Self>, &'static str> {
-        (name == "sessions.create")
-            .then(|| Self::prepare(input))
-            .transpose()
+        if name != "sessions.create" {
+            return Ok(None);
+        }
+        let spawn = Self::prepare(input)?;
+        input["body"]["title"] = json!(spawn.title);
+        Ok(Some(spawn))
     }
 
     /// Refuse a malformed body before the call is admitted, so the caller gets a
@@ -122,15 +125,20 @@ impl Spawn {
             .then(|| result["result"]["session_id"].as_str())
             .flatten();
         let session = created?;
-        creator_grants::record_creator(hub, creator, session);
-        if let Some(title) = self.title {
-            // As `sessions.rename`, fork and copy set a title.
-            hub.rename_session(session, title);
-        }
-        if self.beside_creator
-            && let Err(error) = hub.place_spawned(creator, session, actor)
+        // The internal creation handler normally applied this before it
+        // released the first row. Keep the fallback for older handlers.
+        if hub
+            .session_info(session)
+            .is_some_and(|info| info.meta.parent_session_id.is_none())
         {
-            tracing::warn!(%session, %creator, %error, "spawned session stays where it was created");
+            web::place_agent_session(
+                hub,
+                creator,
+                actor,
+                session,
+                self.title,
+                self.beside_creator,
+            );
         }
         Some(session.to_owned())
     }
@@ -209,6 +217,26 @@ mod sidebar_parent_tests {
             sees_all: false,
         };
         fixture.add("planner", "codex", false).await;
+        state
+            .hub
+            .sync_apply_as(
+                &actor,
+                "folders",
+                "create-work".into(),
+                "create",
+                &json!({"id":"work","name":"Work"}),
+            )
+            .unwrap();
+        state
+            .hub
+            .sync_apply_as(
+                &actor,
+                "folders",
+                "place-planner".into(),
+                "place",
+                &json!({"session_ids":["planner"],"folder":"work"}),
+            )
+            .unwrap();
         for (id, delegation, relation) in [
             (
                 "delegated",
@@ -217,10 +245,29 @@ mod sidebar_parent_tests {
             ),
             ("spawned", None, SessionParentRelation::Spawned),
         ] {
-            fixture.add(id, "codex", false).await;
-            let spawn = Spawn::prepare(&mut json!({"body":{"folder_id":""}})).unwrap();
-            let mut result = json!({"http_status":201, "result":{"session_id":id}});
             let mut frames = state.hub.subscribe();
+            let publication = state.hub.defer_session_publication(id).unwrap();
+            fixture.add(id, "codex", false).await;
+            let mut input = json!({"body":{"title":"Review sidebar"}});
+            let spawn = Spawn::prepare_for("sessions.create", &mut input)
+                .unwrap()
+                .unwrap();
+            if let Some(setting) = &delegation {
+                state.hub.set_setting(
+                    format!("{}{id}", crate::core::settings_keys::DELEGATION_TASK_PREFIX),
+                    setting.clone(),
+                );
+            }
+            web::place_agent_session(
+                &state.hub,
+                "planner",
+                &actor,
+                id,
+                input["body"]["title"].as_str().map(str::to_owned),
+                true,
+            );
+            drop(publication);
+            let mut result = json!({"http_status":201, "result":{"session_id":id}});
             spawn
                 .finish(state, "planner", &actor, &mut result, delegation)
                 .await;
@@ -231,10 +278,28 @@ mod sidebar_parent_tests {
                 meta.delegation_task_id.as_deref(),
                 (id == "delegated").then_some("t1")
             );
-            assert!(std::iter::from_fn(|| frames.try_recv().ok()).any(
-                |frame| matches!(frame.outbound(), crate::core::Outbound::SessionUpdated {session}
-                    if session.id == id && session.parent_relation == Some(relation))
-            ));
+            let mut patches = Vec::new();
+            let mut updates = 0;
+            while let Ok(frame) = frames.try_recv() {
+                match frame.outbound() {
+                    crate::core::Outbound::SyncPatch { state, value, .. } => {
+                        if state == "folders" {
+                            assert_eq!(value["placement"][id], "work");
+                        }
+                        patches.push(state.clone());
+                    }
+                    crate::core::Outbound::SessionUpdated { session } if session.id == id => {
+                        assert_eq!(patches, ["folders", "order", "workspace-order"]);
+                        assert_eq!(session.title, "Review sidebar");
+                        assert_eq!(session.parent_session_id.as_deref(), Some("planner"));
+                        assert_eq!(session.parent_relation, Some(relation));
+                        assert_eq!(session.delegation_task_id, meta.delegation_task_id);
+                        updates += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(updates, 1);
         }
     }
 
