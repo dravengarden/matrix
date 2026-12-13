@@ -826,23 +826,18 @@ pub async fn api_new_session_with_inheritance(
         title,
         beside: req.folder_id.is_none(),
     });
-    let create = async {
-        let create = create_new_session(state, authenticated, inheritance, req);
-        match scoped {
-            Some(scoped) => scoped.scope(create).await,
-            None => create.await,
-        }
-    };
-    let delegated = async {
-        match delegation_task {
-            Some(Extension(task)) => task.scope(create).await,
-            None => create.await,
-        }
-    };
-    match placement {
-        Some(placement) => SPAWN_PLACEMENT.scope(placement, delegated).await,
-        None => delegated.await,
+    let mut create: std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>> =
+        Box::pin(create_new_session(state, authenticated, inheritance, req));
+    if let Some(scoped) = scoped {
+        create = Box::pin(scoped.scope(create));
     }
+    if let Some(Extension(task)) = delegation_task {
+        create = Box::pin(task.scope(create));
+    }
+    if let Some(placement) = placement {
+        create = Box::pin(SPAWN_PLACEMENT.scope(placement, create));
+    }
+    create.await
 }
 
 struct SpawnPlacement {

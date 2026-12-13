@@ -1,5 +1,22 @@
 use super::*;
+use std::cell::Cell;
+use std::marker::PhantomData;
 use std::sync::OnceLock;
+
+thread_local! {
+    static WORKER_IMAGES_PREPARED: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) struct PreparedWorkerImagesGuard {
+    previous: bool,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for PreparedWorkerImagesGuard {
+    fn drop(&mut self) {
+        WORKER_IMAGES_PREPARED.with(|flag| flag.set(self.previous));
+    }
+}
 
 /// One immutable live frame shared by every WebSocket and the Web Push observer.
 /// Structured `Outbound` stays available for observers; JSON is serialized at
@@ -305,6 +322,14 @@ impl Hub {
         Ok(())
     }
 
+    pub(crate) fn enter_prepared_worker_images() -> PreparedWorkerImagesGuard {
+        let previous = WORKER_IMAGES_PREPARED.with(|flag| flag.replace(true));
+        PreparedWorkerImagesGuard {
+            previous,
+            _not_send: PhantomData,
+        }
+    }
+
     fn prepare_attention_event(
         &self,
         session_id: &str,
@@ -312,9 +337,10 @@ impl Hub {
         from_worker: bool,
     ) -> Event {
         crate::persistence::compact_inbound_event(&mut event);
-        // Worker images were prepared before admission. Never retry an
-        // inline/missing image under the account transaction.
-        if !from_worker
+        // Remote worker events already prepared images outside the account
+        // transaction; never retry disk I/O under it.
+        let images_prepared = from_worker && WORKER_IMAGES_PREPARED.with(std::cell::Cell::get);
+        if !images_prepared
             && let Event::Update { update } = &mut event
             && crate::artifacts::ArtifactStore::contains_image(update)
             && let Some(artifacts) = { self.inner.artifacts.lock().clone() }

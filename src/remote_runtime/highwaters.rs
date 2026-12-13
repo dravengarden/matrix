@@ -244,6 +244,7 @@ fn project_admitted_worker_event(
 ) -> Option<notice_recovery::PendingUndelivered> {
     let (session_id, worker_epoch) = (&key.0, &key.1);
     let _projection = shared.hub.runtime_projection_guard();
+    let _prepared_images = crate::core::Hub::enter_prepared_worker_images();
     if !shared.hub.matches_runtime_agent(session_id, agent_no) {
         return None;
     }
