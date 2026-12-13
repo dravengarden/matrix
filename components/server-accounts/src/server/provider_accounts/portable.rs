@@ -95,7 +95,11 @@ fn secret_bundle(
 ) -> Result<crate::machine_protocol::PortableCredentialBundle, &'static str> {
     let secret = secret.trim();
     if package.manifest.authentication.portable_schema == "anthropic-api-key-v1" {
-        if secret.contains("sk-ant-oat") {
+        if secret
+            .as_bytes()
+            .windows(b"sk-ant-oat".len())
+            .any(|window| window.eq_ignore_ascii_case(b"sk-ant-oat"))
+        {
             return Err("anthropic_subscription_token_refused");
         }
         let valid = secret
@@ -364,7 +368,12 @@ mod tests {
         ));
         let check = |s| secret_bundle(&package, "api-key", s);
         assert!(check("sk-ant-api03-example_1-2").is_ok());
-        for input in ["sk-ant-oat01-secret", "sk-ant-api03-a-sk-ant-oat01-secret"] {
+        for input in [
+            "sk-ant-oat01-secret",
+            "SK-ANT-OAT01-secret",
+            "sk-ant-api03-a-sk-ant-oat01-secret",
+            "sk-ant-api03-a-Sk-AnT-OaT01-secret",
+        ] {
             assert_eq!(
                 check(input).unwrap_err(),
                 "anthropic_subscription_token_refused"

@@ -632,20 +632,32 @@ async fn resolve_runtime_match(
                 .provider_catalog
                 .package(provider, &generation.version, &generation.digest)
                 .ok_or("provider_unavailable")?;
-            Ok(package
-                .manifest
-                .configuration
-                .presets
-                .iter()
-                .filter(|preset| {
-                    candidate.is_none_or(|row| candidate_matches(row, provider, preset))
-                })
-                .map(|preset| format!("{provider}/{}", preset.id))
-                .collect())
+            runtime_presets(&package, provider, runtime, target, candidate)
         },
         |runtime| runtime_full(state, machines, runtime),
     )
     .await
+}
+
+fn runtime_presets(
+    package: &cowboy_provider_sdk::ProviderPackage,
+    provider: &str,
+    runtime: &str,
+    target: &str,
+    candidate: Option<&crate::store::preferences::skills::Candidate>,
+) -> Result<Vec<String>, &'static str> {
+    package
+        .manifest
+        .runtime
+        .check_execution_target(runtime, Some(target))?;
+    Ok(package
+        .manifest
+        .configuration
+        .presets
+        .iter()
+        .filter(|preset| candidate.is_none_or(|row| candidate_matches(row, provider, preset)))
+        .map(|preset| format!("{provider}/{}", preset.id))
+        .collect())
 }
 
 fn candidate_matches(
@@ -859,6 +871,9 @@ where
     if let Some((runtime, id)) = full_fallback {
         return Ok((runtime.to_owned(), id));
     }
+    if reasons.contains("execution_target_required") && valid_ids.is_empty() {
+        return Err(refuse("execution_target_required"));
+    }
     Err(json!({"status":"rejected","error":"preset_unavailable",
         "message":"No eligible runtime offers this preset for the execution Machine.",
         "valid_ids":valid_ids,"reasons":reasons}))
@@ -878,6 +893,37 @@ fn validate_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn split_only_provider_skips_colocated_runtime_and_requires_an_alternative() {
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../../../plugins/matrix-pi-anthropic/provider.json"),
+        )
+        .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let probe = |runtime| {
+            std::future::ready(runtime_presets(
+                &package,
+                "matrix-pi-anthropic",
+                runtime,
+                "hawk",
+                None,
+            ))
+        };
+        let preset = Some("matrix-pi-anthropic/opus-medium");
+        assert_eq!(
+            select_runtime(["hawk", "ovh"].into_iter(), preset, probe, |_| false)
+                .await
+                .unwrap(),
+            "ovh"
+        );
+        assert_eq!(
+            select_runtime(["hawk"].into_iter(), preset, probe, |_| false)
+                .await
+                .unwrap_err(),
+            refuse("execution_target_required")
+        );
+    }
 
     #[tokio::test]
     async fn delegate_prefers_local_codex_and_can_reuse_split_claude_runtime() {
