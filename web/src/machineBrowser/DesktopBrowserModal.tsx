@@ -22,7 +22,8 @@ import {
   writeMaximized,
 } from "./desktopBrowserLayout";
 import { Identity } from "./MachineBrowserAddressBar";
-import { BrowserNavigationButtons } from "./MachineBrowserToolbar";
+import { DesktopBrowserActions } from "./DesktopBrowserActions";
+import type { BrowserMenuItem } from "./MachineBrowserToolbar";
 
 function storage(): Storage | undefined {
   try {
@@ -61,7 +62,8 @@ export interface DesktopBrowserModalProps {
   };
   chrome: BrowserChromeState;
   onChord: (chord: BrowserChord) => void;
-  menu: ReactNode;
+  menu?: ReactNode;
+  items?: readonly BrowserMenuItem[];
   children: ReactNode;
 }
 
@@ -73,6 +75,7 @@ export function DesktopBrowserHeader({
   chrome,
   onChord,
   menu,
+  items,
   maximized,
   onToggleMaximized,
   onClose,
@@ -90,11 +93,15 @@ export function DesktopBrowserHeader({
       data-machine-browser-header
       sx={{ flexShrink: 0, height: HEADER_HEIGHT, px: 1, borderBottom: 1, borderColor: "divider" }}
     >
-      <Box id={labelId} sx={{ flex: 1, minWidth: 0, px: 0.5 }}>
+      <Box id={labelId} sx={{ minWidth: 0, px: 0.5 }}>
         <Identity {...identity} align="left" />
       </Box>
-      <BrowserNavigationButtons chrome={chrome} touch={false} onChord={onChord} />
-      {menu}
+      <DesktopBrowserActions
+        chrome={chrome}
+        onChord={onChord}
+        menu={menu}
+        items={items?.filter((item) => item.key !== "close")}
+      />
       <Tooltip title={maximized ? "Restore the window size" : "Fill the whole window"}>
         <IconButton
           aria-label={maximizeLabel}
@@ -149,11 +156,15 @@ export function DesktopBrowserModal(props: DesktopBrowserModalProps): React.JSX.
           spacing={0.5}
           sx={{ height: HEADER_HEIGHT, flexShrink: 0, px: 1 }}
         >
-          <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Box sx={{ minWidth: 0 }}>
             <Identity {...props.identity} align="left" />
           </Box>
-          <BrowserNavigationButtons chrome={props.chrome} touch={false} onChord={props.onChord} />
-          {props.menu}
+          <DesktopBrowserActions
+            chrome={props.chrome}
+            onChord={props.onChord}
+            menu={props.menu}
+            items={props.items}
+          />
         </Stack>
         {children}
       </Box>
