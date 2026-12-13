@@ -881,6 +881,7 @@ impl AccountTestClient {
                 .header("connection", "upgrade")
                 .header("upgrade", "websocket")
                 .header("sec-websocket-version", "13")
+                .header("sec-websocket-protocol", "cowboy-browser-v1")
                 .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
         }
         let response = request.json(&body).send().await.unwrap();

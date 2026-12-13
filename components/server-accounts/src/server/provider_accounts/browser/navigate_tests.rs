@@ -5,7 +5,7 @@ use crate::store::provider_accounts::{Change, Mutation, MutationResult};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 
-mod network_tests;
+pub(crate) mod network_tests;
 
 const OWNER: &str = "owner";
 

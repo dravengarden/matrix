@@ -195,29 +195,18 @@ mod tests {
     const STREAM: &str =
         "stream?machine_id=hawk&instance_id=b-1&incarnation=1&width=800&height=600&scale=1";
 
-    async fn protected(
-        client: &AccountTestClient,
-        person: bool,
-        method: &str,
-        path: &str,
-        body: Value,
-    ) {
+    mod allowed;
+    mod usage;
+
+    async fn protected(client: &AccountTestClient, method: &str, path: &str, body: Value) {
         let (status, value) = client.send(method, path, body).await;
-        if person {
-            assert_ne!(
-                value["error"]["code"], "owner_only_preference",
-                "{method} {path}"
-            );
-        } else {
-            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
-            assert_eq!(value["error"]["code"], "owner_only_preference", "{path}");
-        }
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {value}");
+        assert_eq!(value["error"]["code"], "owner_only_preference", "{path}");
     }
 
     async fn protected_writes(
         state: &Arc<AccountsState>,
         id: &str,
-        person: bool,
         auth: AuthenticatedProductRequest,
     ) {
         let dataset =
@@ -227,6 +216,18 @@ mod tests {
         let client =
             AccountTestClient::new(accounts_routes().with_state(state.clone()), auth).await;
         let store = state.store.as_ref().unwrap();
+        let share = provider_accounts::browser::navigate_tests::network_tests::change(
+            store,
+            &format!(
+                "share-{}",
+                store.provider_accounts("owner").await.unwrap().revision
+            ),
+            crate::store::provider_accounts::Change::CreateBrowserShare {
+                label: "Fixture".into(),
+            },
+        )
+        .await
+        .unwrap();
         let revision = store.provider_accounts("owner").await.unwrap().revision;
         for rev in [revision - 1, revision] {
             for change in [
@@ -235,25 +236,19 @@ mod tests {
                 json!({"type":"set_enabled","id":id,"enabled":true}),
                 json!({"type":"set_browser_enabled","id":id,"enabled":true}),
                 json!({"type":"create_browser_share","label":"share"}),
-                json!({"type":"rename_browser_share","share_id":"s","label":"new"}),
-                json!({"type":"delete_browser_share","share_id":"s"}),
-                json!({"type":"set_browser_share","member":{"account_id":id},"share_id":"s"}),
+                json!({"type":"rename_browser_share","share_id":share,"label":"new"}),
+                json!({"type":"delete_browser_share","share_id":share}),
+                json!({"type":"set_browser_share","member":{"account_id":id},"share_id":share}),
                 json!({"type":"set_browser_share","member":{"account_id":id},"share_id":null}),
             ] {
-                let operation = if person {
-                    format!("edit-{rev}-{}", change["type"].as_str().unwrap())
-                } else {
-                    "edit".to_owned()
-                };
                 protected(
-                    &client, person, "PUT", ROOT,
-                    json!({"dataset":dataset,"operation":operation,"expected_revision":rev,"change":change}),
+                    &client, "PUT", ROOT,
+                    json!({"dataset":dataset,"operation":"edit","expected_revision":rev,"change":change}),
                 ).await;
             }
             for action in ["admit", "clear", "unblock", "logout"] {
                 protected(
                     &client,
-                    person,
                     "POST",
                     &format!("{ROOT}/{id}/controls"),
                     json!({"action":action,"expected_revision":rev,"confirm":true}),
@@ -262,7 +257,6 @@ mod tests {
             }
             protected(
                 &client,
-                person,
                 "POST",
                 &format!("{ROOT}/{id}/revocation"),
                 json!({"dataset":dataset,"operation":"revoke","expected_revision":rev}),
@@ -291,42 +285,34 @@ mod tests {
                 json!({"machine_id":"hawk","expected_profile_revision":1,"expected_browser":"own","retire_placement":true}),
             ),
         ] {
-            protected(
-                &client,
-                person,
-                "POST",
-                &format!("{ROOT}/{id}/{path}"),
-                body,
-            )
-            .await;
+            protected(&client, "POST", &format!("{ROOT}/{id}/{path}"), body).await;
         }
-        if !person {
-            assert_eq!(
-                store.provider_accounts("owner").await.unwrap().revision,
-                revision
+
+        assert_eq!(
+            store.provider_accounts("owner").await.unwrap().revision,
+            revision
+        );
+        assert!(
+            store
+                .provider_account_receipt("owner", "edit")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        for (prefix, operation) in [("http-login", "login"), ("promote-native", "promote")] {
+            let key = format!(
+                "{prefix}-{}",
+                crate::admin::hex_sha256(operation.as_bytes())
             );
             assert!(
                 store
-                    .provider_account_receipt("owner", "edit")
+                    .provider_login_receipt("owner", &key)
                     .await
                     .unwrap()
                     .is_none()
             );
-            for (prefix, operation) in [("http-login", "login"), ("promote-native", "promote")] {
-                let key = format!(
-                    "{prefix}-{}",
-                    crate::admin::hex_sha256(operation.as_bytes())
-                );
-                assert!(
-                    store
-                        .provider_login_receipt("owner", &key)
-                        .await
-                        .unwrap()
-                        .is_none()
-                );
-            }
-            assert!(state.provider_auth_executors.lock().is_empty());
         }
+        assert!(state.provider_auth_executors.lock().is_empty());
     }
 
     #[tokio::test]
@@ -347,7 +333,7 @@ mod tests {
                 if person {
                     continue;
                 }
-                protected_writes(&state, id.as_str(), person, auth).await;
+                protected_writes(&state, id.as_str(), auth).await;
                 assert!(rx.try_recv().is_err());
                 assert!(
                     store
@@ -365,7 +351,7 @@ mod tests {
         }
     }
 
-    async fn standalone(client: &AccountTestClient, person: bool) {
+    async fn standalone(client: &AccountTestClient) {
         let id = "brw-abc123";
         let instance = json!({"browser_id":id,"instance_id":"b-1","incarnation":1});
         for (method, path, body) in [
@@ -419,14 +405,8 @@ mod tests {
             let (status, value) = client
                 .send(method, &format!("/api/browsers{path}"), body)
                 .await;
-            assert_eq!(
-                value["error"]["code"] == "human_required",
-                !person,
-                "{path}: {status} {value}"
-            );
-            if !person {
-                assert_eq!(status, StatusCode::FORBIDDEN);
-            }
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {value}");
+            assert_eq!(value["error"]["code"], "human_required");
         }
     }
 
@@ -434,9 +414,14 @@ mod tests {
     async fn account_http_caller_matrix() {
         for (auth, person) in account_caller_cases() {
             let dir = tempfile::tempdir().unwrap();
-            let (state, store) =
-                crate::server::standalone_browsers::lifecycle_tests::fixture_state(dir.path())
-                    .await;
+            let (state, store) = restricted_state(dir.path(), &["claude-code=ovh".into()]).await;
+            let report = crate::config::install(
+                crate::config::Scope::Service,
+                &state.service_config_path,
+                "schema = 1\n[accounts]\nmachine_browser = true\n[browsers]\nstandalone = true\n",
+            )
+            .unwrap();
+            state.service_config.reload(&report);
             let id = add_account(&store, "create", "claude-code", "Claude").await;
             let dataset =
                 serde_json::to_value(sync_dataset::descriptor(&state.service_id, &auth.principal))
@@ -445,11 +430,16 @@ mod tests {
             let client =
                 AccountTestClient::new(accounts_routes().with_state(state.clone()), auth.clone())
                     .await;
-            standalone(&client, person).await;
-            // An admitted account can be removed through the narrow action,
-            // without granting a caller the general Service patch.
-            let agy = add_account(&store, "agy", "antigravity", "AGY").await;
-            let controls = format!("{ROOT}/{}/controls", agy.as_str());
+            usage::exercise(auth.clone(), false).await;
+            usage::exercise(auth.clone(), true).await;
+            let automation_device = auth
+                .device_identity
+                .as_ref()
+                .is_some_and(crate::client_auth::DeviceAccessIdentity::is_automation);
+            if !person {
+                standalone(&client).await;
+                protected_writes(&state, id.as_str(), auth).await;
+            }
             let human = account_caller_cases()
                 .into_iter()
                 .find(|(_, person)| *person)
@@ -457,113 +447,12 @@ mod tests {
                 .0;
             let owner =
                 AccountTestClient::new(accounts_routes().with_state(state.clone()), human).await;
-            let (status, body) = owner
-                .send("POST", &controls, json!({"action":"admit"}))
-                .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert!(provider_accounts::controls::admitted(&state, &agy));
-            let (status, body) = client
-                .send("POST", &controls, json!({"action":"unadmit"}))
-                .await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert!(!provider_accounts::controls::admitted(&state, &agy));
-            let base = format!("{ROOT}/{}", id.as_str());
-            let instance = json!({"account_id":id,"instance_id":"b-1","incarnation":1});
-            for path in [
-                ROOT,
-                "/api/browsers",
-                "/api/browsers/brw-abc123/state",
-                &format!("{ROOT}/usage"),
-                &format!("{ROOT}/login-operations/op"),
-            ] {
-                let (status, value) = client.send("GET", path, Value::Null).await;
-                assert_ne!(status, StatusCode::FORBIDDEN);
-                assert!(!value.to_string().contains("fixture-only"));
-            }
-            for suffix in [
-                "usage",
-                "revocation",
-                "logins",
-                "logins/request",
-                "login?machine_id=hawk",
-                "browser",
-                &format!("browser/{STREAM}"),
-            ] {
-                let (_, value) = client
-                    .send("GET", &format!("{base}/{suffix}"), Value::Null)
-                    .await;
-                assert_ne!(value["error"]["code"], "owner_only_preference");
-            }
-            for (method, path, body) in [
-                ("POST", "controls", json!({"action":"block","confirm":true})),
-                ("POST", "controls", json!({"action":"stop_units"})),
-                ("POST", "controls", json!({"action":"unadmit"})),
-                ("POST", "usage", Value::Null),
-                (
-                    "POST",
-                    "usage/reset",
-                    json!({"confirm":"confirm","expected_credit_id":"credit"}),
-                ),
-                (
-                    "PUT",
-                    "usage/reset/schedule",
-                    json!({"confirm":"confirm","fire_at_ms":1}),
-                ),
-                ("DELETE", "usage/reset/schedule", Value::Null),
-                ("POST", "revocation/reconcile", json!({"dataset":dataset})),
-                ("DELETE", "logins/request", Value::Null),
-                (
-                    "POST",
-                    "browser/open",
-                    json!({"width":800,"height":600,"scale":1}),
-                ),
-                (
-                    "POST",
-                    "browser/navigate",
-                    json!({"url":"https://example.com","machine_id":"hawk","instance":instance}),
-                ),
-                (
-                    "POST",
-                    "browser/resize",
-                    json!({"machine_id":"hawk","instance":instance,"width":800,"height":600,"attachment_id":"a"}),
-                ),
-                (
-                    "POST",
-                    "browser/snapshot",
-                    json!({"machine_id":"hawk","instance":instance}),
-                ),
-                (
-                    "POST",
-                    "browser/hibernate",
-                    json!({"machine_id":"hawk","instance":instance}),
-                ),
-            ] {
-                let (_, value) = client.send(method, &format!("{base}/{path}"), body).await;
-                assert_ne!(value["error"]["code"], "owner_only_preference", "{path}");
-            }
-            let (_, value) = client
-                .send(
-                    "DELETE",
-                    &format!("{ROOT}/login-operations/op"),
-                    Value::Null,
-                )
-                .await;
-            assert_ne!(value["error"]["code"], "owner_only_preference");
-            for change in [
-                json!({"type":"rename","id":id,"label":"Renamed"}),
-                json!({"type":"set_browser_enabled","id":id,"enabled":false}),
-                json!({"type":"set_enabled","id":id,"enabled":false}),
-            ] {
-                let revision = store.provider_accounts("owner").await.unwrap().revision;
-                let edit = json!({"dataset":dataset,"operation":change["type"],"expected_revision":revision,"change":change});
-                let (status, value) = client.send("PUT", ROOT, edit).await;
-                assert_eq!(status, StatusCode::OK, "{value}");
-                assert_eq!(
-                    store.provider_accounts("owner").await.unwrap().revision,
-                    revision + 1
-                );
-            }
-            protected_writes(&state, id.as_str(), person, auth).await;
+            let human = if person { &client } else { &owner };
+            allowed::credentials(&state, &client, human).await;
+            allowed::controls(&state, &client, human).await;
+            allowed::recovery(&state, &client, human, &dataset, &id).await;
+            allowed::browsers(&state, &client, human, &id, automation_device).await;
+            allowed::registry(&state, &client, human, &dataset, &id).await;
         }
     }
 }
