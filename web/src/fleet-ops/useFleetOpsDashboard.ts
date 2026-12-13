@@ -105,12 +105,18 @@ export function useFleetOpsDashboard(initialTab: FleetOpsTab = "changes") {
   const copyCommand = useCallback(
     (command: string) => {
       const generation = ++copyGeneration.current;
-      const reportCopy = (copied: boolean) => {
-        if (generation === copyGeneration.current) {
-          setCopyFeedback({ command, copied });
-        }
-      };
-      void clipboard.copyText(command).then(reportCopy, () => reportCopy(false));
+      clipboard.copyText(command).then(
+        (copied) => {
+          if (generation === copyGeneration.current) {
+            setCopyFeedback({ command, copied });
+          }
+        },
+        () => {
+          if (generation === copyGeneration.current) {
+            setCopyFeedback({ command, copied: false });
+          }
+        },
+      );
     },
     [clipboard],
   );

@@ -83,6 +83,12 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.248.0 records provider-runtime 1.3.107 and
+cowboy-antigravity-acp 1.0.79. Antigravity 0.2.121 automatically continues
+up to twice after an INVALID_ARGUMENT interruption on an accepted SSE stream.
+Upfront HTTP 400 responses still fail immediately. The ten other providers
+pinning provider-runtime advance one patch for the new component pin.
+
 Antigravity 0.2.115 keeps component release 3.240.0 and its unchanged closure.
 The Hawk plan-mode canary of 0.2.113 still refused `call_mcp_tool`: `agy-hook`
 is the native `cowboy-agy-relay`, whose split, managed and direct-native gates

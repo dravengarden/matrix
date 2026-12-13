@@ -339,7 +339,12 @@ an internal `<matrix_step_recovery>` prompt whose echo is suppressed by
 per-session persisted provenance and aggregating backend/timing/usage across
 attempts) before falling back to `antigravity_step_failed:<slug>`. Concurrent
 and subagent turns decline automatic retry and fail cleanly without silently
-succeeding. Local `agy` model-catalog
+succeeding. An `INVALID_ARGUMENT` / HTTP 400 qualifies only when the same
+goroutine logged an SSE `ResponseID` with no intervening request, retry,
+failure, prompt, dispatch or tool confirmation. The paired executor reports
+count as one interruption. Upfront 400 rejections fail immediately.
+
+Local `agy` model-catalog
 cache misses (`errorreport.go: generating and executing: unknown model key
 <key>: model not found`) are classified as non-recoverable `MODEL_NOT_FOUND`
 step failures (`antigravity_turn_error`, `errorKind: "provider_model_not_found"`,

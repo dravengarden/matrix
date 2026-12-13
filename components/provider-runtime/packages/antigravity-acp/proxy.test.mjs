@@ -4361,6 +4361,92 @@ test("terminal non-refusal step failure: 400 fails immediately while 404 exhaust
   });
 });
 
+for (const outcome of ["recovered", "exhausted", "upfront"]) {
+  test(`INVALID_ARGUMENT after an SSE ResponseID: ${outcome}`, async () => {
+    const url =
+      "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+    const success = `I1213 09:45:32.000000 33988 http_helpers.go:824] URL: ${url} Trace: 0x123 ResponseID: R480`;
+    const interruption = [
+      success,
+      ...(outcome === "upfront"
+        ? [
+            `E1213 09:45:59.000000 33988 http_helpers.go:876] Failed to make code assist backend request (${url}): {`,
+            '  "error": {"status":"INVALID_ARGUMENT","code":400}',
+            "}",
+          ]
+        : []),
+      "E1213 09:46:00.425228 33988 errorreport.go:282] agent executor error: generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.",
+      "E1213 09:46:00.425804 33988 errorreport.go:282] generating and executing: transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.",
+    ].join("\n");
+    const { proxy, agent, client } = harness({
+      backend: (call) =>
+        classify(parseRecords(call === 2 && outcome === "recovered" ? success : interruption)),
+      stepRetryDelaysMs: [0, 0, 0],
+    });
+    await proxy.fromClient(
+      request(1, "initialize", { clientCapabilities: { session: { notices: true } } }),
+    );
+    await proxy.fromClient(
+      request(9, "session/prompt", {
+        sessionId: "s",
+        prompt: [{ type: "text", text: "original" }],
+      }),
+    );
+    const retries = () => agent.filter((m) => String(m.id).startsWith("cowboy-step-retry-"));
+    const limit = outcome === "upfront" ? 0 : 2;
+    let id = 9;
+    for (let attempt = 0; attempt <= limit; attempt++) {
+      if (attempt !== 2 || outcome !== "recovered") {
+        await proxy.fromAgent({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "s",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n",
+              },
+            },
+          },
+        });
+      }
+      await proxy.fromAgent({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      if (attempt === limit) break;
+      const retry = retries()[attempt];
+      assert.ok(retry?.params.prompt[0].text.startsWith(STEP_RECOVERY_OPEN));
+      assert.ok(!retry.params.prompt[0].text.includes("original"));
+      id = retry.id;
+      await proxy.fromAgent({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "s",
+          update: { sessionUpdate: "user_message_chunk", content: retry.params.prompt[0] },
+        },
+      });
+    }
+    assert.equal(retries().length, limit);
+    assert.equal(
+      client.some((m) => m.params?.update?.sessionUpdate === "user_message_chunk"),
+      false,
+    );
+    const reply = client.at(-1);
+    assert.equal(reply.id, 9);
+    if (outcome === "recovered") {
+      assert.equal(reply.result.stopReason, "end_turn");
+      assert.equal(reply.result._meta.cowboy.antigravity_backend.attempts, 3);
+    } else {
+      assert.equal(reply.error.message, `${STEP_FAILED_PREFIX}invalid_argument_400`);
+      assert.deepEqual(reply.error.data.cowboy.antigravity_step_failure, {
+        status: "INVALID_ARGUMENT",
+        code: 400,
+      });
+    }
+  });
+}
+
 test("transient 404 and 503 auto-continue in-turn, suppress recovery echo, and aggregate backend evidence and usage", async () => {
   const log404 = [
     "I1202 05:17:42.381591 43281 http_helpers.go:787] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x1 ResponseID: R1",
