@@ -93,10 +93,18 @@ fn adopt_completes_live_worker(
 
 impl Broker {
     pub(super) async fn force_recycle_failed_start(&self, session_id: &str) -> bool {
+        self.stop_reserved_worker(session_id, false).await
+    }
+
+    pub(super) async fn stop_reserved_worker(&self, session_id: &str, hibernating: bool) -> bool {
         self.route_worker(
             session_id,
             WorkerCommand::Stop {
-                command_id: format!("failed-start-stop-{session_id}"),
+                command_id: if hibernating {
+                    format!("hibernate-stop-{session_id}")
+                } else {
+                    format!("failed-start-stop-{session_id}")
+                },
             },
         );
         if self.args.spawn_mode == SpawnMode::SystemdUser {
@@ -104,42 +112,8 @@ impl Broker {
                 "{}.service",
                 worker_unit_name(&self.args.socket, session_id)
             );
-            // Never stop a named unit whose incarnation has changed.
-            let stop_allowed = match systemd_exit::stop_allowed(
-                &self.args.provider_store,
-                session_id,
-                &unit,
-            )
-            .await
-            {
-                Ok(allowed) => allowed,
-                Err(error) => {
-                    tracing::warn!(session = session_id, %error, "systemd stop identity unconfirmed");
-                    return false;
-                }
-            };
-            let mut command = Command::new("systemctl");
-            command.kill_on_drop(true);
-            command.args([
-                "--user",
-                "stop",
-                &worker_unit_name(&self.args.socket, session_id),
-            ]);
-            let stopped = !stop_allowed
-                || matches!(tokio::time::timeout(Duration::from_secs(30), command.status()).await, Ok(Ok(status)) if status.success());
-            // Collected default workers have no account journal. Their exact
-            // unit's observed absence can recover a failed stop; named workers
-            // still require their durable, incarnation-scoped tree proof.
-            let confirmed =
-                systemd_exit::confirm_recycled(&self.args.provider_store, session_id, &unit)
-                    .await
-                    .is_ok();
-            if !stopped && !confirmed {
-                tracing::error!(
-                    session = session_id,
-                    "worker systemd stop was not confirmed"
-                );
-                self.cancelled_sessions.lock().insert(session_id.to_owned());
+            let exited = hibernating && self.await_hibernation_exit(session_id, &unit).await;
+            if !exited && !self.stop_systemd_worker(session_id, &unit).await {
                 return false;
             }
         } else {
