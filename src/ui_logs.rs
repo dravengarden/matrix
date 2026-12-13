@@ -20,6 +20,9 @@ use signal_codes::{FieldKind, SignalCode, UI_DOMAINS};
 use std::collections::{BTreeMap, BTreeSet};
 mod anomaly;
 mod dedup;
+mod rotation;
+pub use rotation::maintain_store;
+use rotation::{numbered_active, retained_segment_names};
 mod signal_rollup;
 mod writer;
 use anomaly::project_anomaly;
@@ -144,94 +147,6 @@ fn write_policy_if_missing(dir: &Path, policy: &UiLogPolicy) -> Result<()> {
     drop(file);
     fs::rename(&tmp, &path)?;
     Ok(())
-}
-
-// Count removal of retained closed segments (not rotation/compression).
-// The fallback's fixed-name backup must distinguish replaced inodes.
-fn retained_segment_names(dir: &Path) -> Result<BTreeSet<String>> {
-    use std::os::unix::fs::MetadataExt as _;
-    let mut names = BTreeSet::new();
-    for (index, entry) in fs::read_dir(dir)?.enumerate() {
-        anyhow::ensure!(index < READ_INVENTORY, "UI log inventory exceeds bounds");
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if name == "active.prev.jsonl" {
-            let meta = entry.metadata()?;
-            names.insert(format!("backup:{}:{}", meta.dev(), meta.ino()));
-        } else if name.starts_with("seg-") {
-            let plain = name.strip_suffix(".zst").unwrap_or(name);
-            if plain.ends_with(".jsonl") {
-                names.insert(plain.into());
-            }
-        }
-    }
-    Ok(names)
-}
-
-/// Run Clio `maintain` for native zstd rotation and age/byte pruning.
-/// Clio 0.3 reads the legacy layout but refuses to maintain it. Keep the
-/// legacy writer bounded when Clio is missing or rejects the directory.
-pub fn maintain_store(dir: &Path, policy: &UiLogPolicy) -> bool {
-    // Clio can exit successfully when only the fallback backup remains,
-    // since that filename is outside its layout and retention accounting.
-    if dir.join("active.prev.jsonl").exists() {
-        return fallback_rotate(dir, policy).is_ok();
-    }
-    let output = Command::new("clio")
-        .arg("maintain")
-        .arg("--dir")
-        .arg(dir)
-        .arg("--retain")
-        .arg(format!("{}s", policy.retain_seconds))
-        .arg("--rotate")
-        .arg(format!("{}s", policy.rotate_seconds))
-        .arg("--segment-bytes")
-        .arg(policy.segment_bytes.to_string())
-        .arg("--max-bytes")
-        .arg(policy.max_bytes.to_string())
-        .output();
-    match output {
-        Ok(out) if out.status.success() => true,
-        _ => fallback_rotate(dir, policy).is_ok(),
-    }
-}
-
-fn fallback_rotate(dir: &Path, policy: &UiLogPolicy) -> std::io::Result<()> {
-    let active = dir.join("active.jsonl");
-    let backup = dir.join("active.prev.jsonl");
-    let mut active_bytes = 0;
-    if let Some(meta) = metadata_if_present(&active)? {
-        if meta.len() >= policy.segment_bytes
-            || file_age(&meta)? >= Duration::from_secs(policy.rotate_seconds)
-        {
-            fs::rename(&active, &backup)?;
-        } else {
-            active_bytes = meta.len();
-        }
-    }
-    if let Some(meta) = metadata_if_present(&backup)?
-        && (file_age(&meta)? >= Duration::from_secs(policy.retain_seconds)
-            || active_bytes.saturating_add(meta.len()) > policy.max_bytes)
-    {
-        fs::remove_file(&backup)?;
-    }
-    Ok(())
-}
-
-fn metadata_if_present(path: &Path) -> std::io::Result<Option<fs::Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => Ok(Some(meta)),
-        Ok(_) => Err(std::io::Error::other("UI log path is not a regular file")),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
-fn file_age(meta: &fs::Metadata) -> std::io::Result<Duration> {
-    Ok(meta.modified()?.elapsed().unwrap_or_default())
 }
 
 fn owner_short_hash(principal: &str) -> String {
@@ -1127,6 +1042,7 @@ fn ui_inventory(dir: &Path, scan: &mut UiScan<'_>) -> Result<Vec<PathBuf>> {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         if !matches!(name, "active.jsonl" | "active.prev.jsonl")
+            && numbered_active(name).is_none()
             && !(name.starts_with("seg-")
                 && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")))
         {

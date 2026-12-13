@@ -2037,14 +2037,18 @@ export const SIGNAL_FIELDS = {
     "status": "integer",
     "kind": "string",
     "duration_ms": "number",
-    "attempt": "integer"
+    "attempt": "integer",
+    "visibility_start": "string",
+    "hidden_during_request": "boolean"
   },
   "network.http_failed": {
     "route_class": "string",
     "status": "integer",
     "kind": "string",
     "duration_ms": "number",
-    "attempt": "integer"
+    "attempt": "integer",
+    "visibility_start": "string",
+    "hidden_during_request": "boolean"
   },
   "network.load.bootstrap": {
     "action": "scalar",

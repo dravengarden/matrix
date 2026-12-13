@@ -2798,7 +2798,7 @@ disposition = "fix"
 description = "Product HTTP request or decoding failed"
 locked_by = ["web/src/api/httpClient.test.ts::records_typed_http_failures_by_kind", "web/src/api/httpClient.test.ts::json_body_cancellation_does_not_report_completion_or_parse_warning", "web/src/uiSignalLifecycle.test.ts::routine_authenticated_snapshots_cannot_release_paused_signal_uploads", "web/src/api/httpClient.test.ts::product_body_and_status_only_consumers_record_one_terminal_outcome"]
 fingerprint = ["route_class", "kind", "status"]
-fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer" }
+fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer", visibility_start = "string", hidden_during_request = "boolean" }
 
 [codes."network.http_completed"]
 level = "info"
@@ -2807,7 +2807,7 @@ owner = "web/src/api/httpClient.ts"
 disposition = "info"
 description = "Product HTTP path had successful traffic"
 fingerprint = ["route_class"]
-fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer" }
+fields = { route_class = "string", status = "integer", kind = "string", duration_ms = "number", attempt = "integer", visibility_start = "string", hidden_during_request = "boolean" }
 
 [codes."signals.action_failed"]
 level = "warning"
