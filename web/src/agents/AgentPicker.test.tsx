@@ -3,6 +3,7 @@ import { test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert";
 import { AgentFields, AgentPicker } from "./AgentPicker";
+import { AutomationStage } from "./AutomationStage";
 import { AgentsView } from "./AgentsPage";
 import { agentOptions, agentsApi, type Agent } from "../api/agents";
 import { agentProvider } from "./useAgents";
@@ -79,6 +80,11 @@ test("Agent cards show migration issues and archive state, missing defaults requ
     "Choose another Agent",
   );
 });
+test("automation picker explains runtime defaults and limits selection to R2 backends", () => {
+  const html = renderToStaticMarkup(<AutomationStage agents={[agent]} />);
+  assertStringIncludes(html, "Automations use the runtime default model");
+  assertStringIncludes(html, "enrolled project workspace");
+});
 test("backend compatibility and model effort pairs remain scoped", () => {
   const result = agentOptions({
     runtimes: [
@@ -134,6 +140,16 @@ test("inherited Agent default survives Replace and both fork modes", () => {
     runtime_machine_id: null,
     cwd: "p",
     inherit_settings: false,
+  });
+  const preserved = contextEditPayload({
+    revision: 2,
+    sources: ["source"],
+    next_agent: { ...target, agent_revision: 3, overrides: { effort: "low" } },
+  });
+  assertEquals(preserved.next_agent, {
+    ...edit.next_agent,
+    agent_revision: 3,
+    overrides: { effort: "low" },
   });
   for (const forkMode of ["fork", "linked"] as const) {
     const attempt = buildSettingsForkAttempt({

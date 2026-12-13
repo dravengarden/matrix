@@ -6,6 +6,9 @@ import { AgentPicker } from "./AgentPicker";
 import { agentsApi, selectable } from "./useAgents";
 
 export function AutomationStage({ agents }: { agents: Agent[] }) {
+  const available = agents.filter((agent) =>
+    ["claude-code.anthropic", "codex.openai"].includes(agent.backend),
+  );
   const [slug, setSlug] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [id, setId] = useState("");
@@ -58,7 +61,7 @@ export function AutomationStage({ agents }: { agents: Agent[] }) {
           }}
         />
         <AgentPicker
-          agents={agents}
+          agents={available}
           value={id}
           onChange={(next) => {
             changed();
@@ -66,6 +69,11 @@ export function AutomationStage({ agents }: { agents: Agent[] }) {
           }}
           disabled={busy}
         />
+        <Typography variant="body2">
+          {available.find((agent) => agent.id === id)?.automation_model_note ??
+            "Automations use the runtime default model"}
+          . Choose an enrolled project workspace.
+        </Typography>
         <Typography variant="body2">
           Choose a dedicated automation folder. Staging uploads every file in it for review.
         </Typography>
@@ -93,7 +101,7 @@ export function AutomationStage({ agents }: { agents: Agent[] }) {
             busy ||
             Boolean(message) ||
             !files.length ||
-            !agents.some((a) => a.id === id && selectable(a)) ||
+            !available.some((a) => a.id === id && selectable(a)) ||
             !/^[-a-zA-Z0-9_]+$/.test(slug.trim())
           }
           onClick={() => void stage()}

@@ -78,10 +78,13 @@ impl Store {
         Ok(both!(self, db, {
             sql::query("INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope,fingerprint)
                 SELECT owner_user_id,$2,$3,$4,$5,$6,$7,1,$8,$9 FROM provider_account_registries
-                WHERE owner_user_id=$1 AND revision=$10 ON CONFLICT(owner_user_id,account_id) DO NOTHING")
+                WHERE owner_user_id=$1 AND revision=$10 ON CONFLICT(owner_user_id,account_id)
+                DO UPDATE SET custody='machine_native'
+                WHERE $11 AND excluded.kind='subscription' AND excluded.custody='machine_native'
+                  AND account_metadata.kind='subscription' AND account_metadata.custody='portable'")
                 .bind(owner).bind(account.id.as_str()).bind(vendor).bind(kind.as_str()).bind(&method.credential_schema)
                 .bind(custody.as_str()).bind(lifecycle).bind(&account.provider_id).bind(&account.identity_fingerprint)
-                .bind(registry_revision).execute(&db.pool).await?.rows_affected() == 1
+                .bind(registry_revision).bind(method.requires_host_placement_pin).execute(&db.pool).await?.rows_affected() == 1
         }))
     }
 

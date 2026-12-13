@@ -251,9 +251,11 @@ pub async fn create(
         )
         .await;
     }
+    let binding = request.binding.clone();
     match create_checked(&state, &authenticated, request, provider_account_id, inheritance.as_deref()).await {
         Ok(meta) => (StatusCode::CREATED, Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
+            "agent_id":binding.as_ref().map(|b|&b.id),"agent_revision":binding.as_ref().map(|b|b.revision),
             "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
             "provider_generation_digest":meta.provider_generation_digest,
             "provider_auth_generation":meta.provider_auth_generation,
@@ -305,6 +307,7 @@ async fn create_colocated(
         .as_ref()
         .filter(|text| !text.trim().is_empty())
         .map(|_| format!("initial:{session_id}"));
+    let binding = request.binding.clone();
     let cwd = Some(request.cwd);
     let req = NewSessionRequest {
         agent_id: None,
@@ -352,6 +355,7 @@ async fn create_colocated(
         StatusCode::CREATED,
         Json(json!({
             "session_id":meta.id, "provider_version":meta.provider_version,
+            "agent_id":binding.as_ref().map(|b|&b.id),"agent_revision":binding.as_ref().map(|b|b.revision),
             "initial_prompt_id":initial_prompt_id,
             "provider_generation_digest":meta.provider_generation_digest,
             "provider_auth_generation":meta.provider_auth_generation,

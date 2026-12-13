@@ -337,3 +337,157 @@ async fn automation_uses_default_model_and_only_restages_binding_edits() -> Resu
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn claude_native_custody_backfills_repairs_and_never_enters_portable_delivery() -> Result<()>
+{
+    let fixture = capability_exposure::test_support::Fixture::with_pins(
+        Arc::new(peer_notices::tests::UnusedAgentApi),
+        Hub::new(),
+        "agents",
+        None,
+        None,
+        &["claude-code=ovh".into()],
+    )
+    .await;
+    let state = &fixture.state;
+    let (id, account) = seed(state, "claude-code").await?;
+    let db = store(state)?;
+    let (_, key) = seed(state, "matrix-pi-anthropic").await?;
+    let original = db.account_metadata(OWNER_ID, &account).await?.unwrap();
+    assert_eq!(original.kind, "subscription");
+    assert_eq!(original.custody, "machine_native");
+    let manifest = catalog::manifest(state, "claude-code")?;
+    assert!(crate::provider_catalog::account_vault_contract(
+        &manifest.authentication
+    ));
+    assert!(catalog::pinned_subscription(&catalog::method(&manifest)?));
+    db.execute_for_test(
+        "UPDATE account_metadata SET custody='portable' WHERE identity_scope='claude-code'",
+    )
+    .await?;
+    assert_eq!(
+        db.account_metadata(OWNER_ID, &account)
+            .await?
+            .unwrap()
+            .custody,
+        "portable"
+    );
+    for _ in 0..2 {
+        startup(state).await;
+        assert_eq!(
+            db.account_metadata(OWNER_ID, &account).await?.unwrap(),
+            original
+        );
+        let binding = resolve(state, OWNER_ID, &id, &Value::Null, false)
+            .await
+            .unwrap();
+        assert_eq!(binding.pin.as_deref(), Some("ovh"));
+        assert_eq!(binding.account.as_str(), account);
+        assert!(
+            state
+                .provider_catalog
+                .portable_account_scope(&binding.provider)
+                .is_empty()
+        );
+        assert!(
+            !state
+                .provider_catalog
+                .subscription_account_providers()
+                .contains(&binding.provider)
+        );
+        for provider in [&*binding.provider, "claude-code.anthropic"] {
+            assert_eq!(
+                crate::provider_account::portable_credentials_allowed(&binding.account, provider),
+                Err("native_owned_credentials_required")
+            );
+        }
+    }
+    let metadata = db.account_metadata(OWNER_ID, &key).await?.unwrap();
+    assert_eq!(metadata.kind, "api_key");
+    assert_eq!(metadata.custody, "portable");
+    assert_eq!(
+        db.account_metadata(OWNER_ID, &account).await?.unwrap(),
+        original
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn web_agent_contract_round_trips_the_owner_form() -> Result<()> {
+    use tower::ServiceExt as _;
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (_, account) = seed(state, "codex").await?;
+    let client = routes()
+        .with_state(state.clone())
+        .layer(Extension(AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        }));
+    let send = |verb: &str, path: &str, body: Value| {
+        let req = axum::http::Request::builder()
+            .method(verb)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        let client = client.clone();
+        async move {
+            let res = client.oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let data: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(status.is_success(), "{status} {data}");
+            data
+        }
+    };
+    let options = send("GET", "/api/agents/options", Value::Null).await;
+    let runtime = options["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "codex")
+        .unwrap();
+    let backend = runtime["backends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == "codex.openai")
+        .unwrap();
+    assert_eq!(backend["accounts"][0]["id"], account);
+    let choice = &backend["choices"][0];
+    let mut draft = json!({"name":"Web form","runtime":runtime["id"],"backend":backend["id"],"account_id":account,"model":choice["model"],"effort":choice["effort"],"allow_session_override":true});
+    let created = send("POST", "/api/agents", draft.clone()).await;
+    assert_eq!(created["automation_model_note"], AUTOMATION_MODEL_NOTE);
+    let path = format!("/api/agents/{}", created["id"].as_str().unwrap());
+    assert_eq!(created, send("GET", &path, Value::Null).await);
+    draft["expected_revision"] = created["revision"].clone();
+    draft["name"] = json!("Edited");
+    let edited = send("PATCH", &path, draft).await;
+    assert_eq!(edited["revision"], 2);
+    let copy = send("POST", &format!("{path}/duplicate"), json!({"name":"Copy"})).await;
+    assert_ne!(created["id"], copy["id"]);
+    let archived = send(
+        "POST",
+        &format!("{path}/archive"),
+        json!({"expected_revision":2}),
+    )
+    .await;
+    assert_eq!(archived["archived"], true);
+    let list = send("GET", "/api/agents", Value::Null).await;
+    assert!(list["agents"].as_array().unwrap().contains(&archived));
+    assert!(
+        send("GET", "/api/agents/migration-report", Value::Null).await["unresolved"].is_array()
+    );
+    Ok(())
+}

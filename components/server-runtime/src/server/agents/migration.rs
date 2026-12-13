@@ -301,12 +301,19 @@ async fn migrate(state: &AppState, owner: &str, write: bool) -> Result<Vec<Value
     let mut issues = vec![];
     for a in registry.accounts.iter().filter(|a| !a.id.is_default()) {
         let result: Result<()> = async {
-            if db.account_metadata(owner, a.id.as_str()).await?.is_some() {
+            let existing = db.account_metadata(owner, a.id.as_str()).await?;
+            if existing
+                .as_ref()
+                .is_some_and(|row| row.kind != "subscription" || row.custody != "portable")
+            {
+                return Ok(());
+            }
+            let m = catalog::manifest(state, &a.provider_id)?;
+            let method = catalog::method(&m)?;
+            if existing.is_some() && !catalog::pinned_subscription(&method) {
                 return Ok(());
             }
             ensure!(write, "missing_metadata");
-            let m = catalog::manifest(state, &a.provider_id)?;
-            let method = catalog::method(&m)?;
             let (_, vendor) = legacy_backend(&m.id)
                 .and_then(|b| b.split_once('.'))
                 .context("unknown_backend")?;

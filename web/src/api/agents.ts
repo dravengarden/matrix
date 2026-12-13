@@ -23,6 +23,8 @@ export interface Agent extends AgentDraft {
   archived: boolean;
   usable: boolean;
   unusable_reason?: string;
+  automation_model_note?: string;
+  staged_automation_revisions?: string[];
 }
 export interface AgentOptions {
   runtimes: string[];
@@ -32,7 +34,6 @@ export interface AgentOptions {
     accounts: { id: string; label: string }[];
     models: { model: string; efforts: string[] }[];
   }[];
-  step_up_fresh?: boolean;
 }
 interface OptionResponse {
   runtimes: {
@@ -43,7 +44,6 @@ interface OptionResponse {
       choices: { model: string | null; effort: string | null }[];
     }[];
   }[];
-  step_up_fresh?: boolean;
 }
 export function agentOptions(data: OptionResponse): AgentOptions {
   return {
@@ -65,7 +65,6 @@ export function agentOptions(data: OptionResponse): AgentOptions {
         };
       }),
     ),
-    step_up_fresh: data.step_up_fresh === true,
   };
 }
 export interface MigrationReport {
@@ -106,16 +105,15 @@ export const agentsApi = {
   options: () => request<OptionResponse>("/api/agents/options").then(agentOptions),
   report: () => request<MigrationReport>("/api/agents/migration-report"),
   create: (draft: AgentDraft) => request<Agent>("/api/agents", "POST", draft),
-  edit: (agent: Agent, draft: AgentDraft, approve: boolean) =>
+  edit: (agent: Agent, draft: AgentDraft) =>
     request<Agent>(path(agent.id), "PATCH", {
       ...draft,
       expected_revision: agent.revision,
-      ...(approve ? { approve_automation_revisions: true } : {}),
     }),
   duplicate: (id: string, name: string) =>
     request<Agent>(path(id) + "/duplicate", "POST", { name }),
   archive: (agent: Agent) =>
-    request<void>(path(agent.id) + "/archive", "POST", { expected_revision: agent.revision }),
+    request<Agent>(path(agent.id) + "/archive", "POST", { expected_revision: agent.revision }),
   switchNext: (id: string, agent_id: string) =>
     request<void>(`/api/sessions/${encodeURIComponent(id)}/switch-agent`, "POST", { agent_id }),
   stage: (

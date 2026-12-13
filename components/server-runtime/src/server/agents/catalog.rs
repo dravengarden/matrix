@@ -14,6 +14,12 @@ pub(super) fn manifest(state: &AppState, provider: &str) -> Result<ProviderManif
     Ok(manifest)
 }
 
+pub(super) fn pinned_subscription(method: &BackendMethod) -> bool {
+    method.kind == CredentialKind::Subscription
+        && method.custody == Custody::MachineNative
+        && method.requires_host_placement_pin
+}
+
 pub(super) fn method(m: &ProviderManifest) -> Result<BackendMethod> {
     let auth = &m.authentication;
     let key = crate::provider_catalog::portable_account_contract(auth);
@@ -28,13 +34,25 @@ pub(super) fn method(m: &ProviderManifest) -> Result<BackendMethod> {
     ensure!(methods.next().is_none(), "ambiguous_account_method");
     if m.backends.is_some() {
         let b = m.backend(legacy_backend(&m.id).context("unknown_backend")?)?;
-        return b
+        let mut method = b
             .methods
             .iter()
             .find(|a| a.id == v.id)
             .cloned()
-            .context("missing_account_method");
+            .context("missing_account_method")?;
+        if method.kind == CredentialKind::Subscription
+            && (method.requires_host_placement_pin || crate::provider_account::native_only(&m.id))
+        {
+            ensure!(v.native_identity.is_some(), "missing_native_identity");
+            method.custody = Custody::MachineNative;
+            method.requires_host_placement_pin = true;
+        }
+        return Ok(method);
     }
+    // A vendor request allowlist (e.g. Antigravity) is not a native
+    // credential pin. Legacy native-only subscriptions keep their Machine
+    // home even when the same manifest also advertises a vault twin.
+    let native_subscription = !key && crate::provider_account::native_only(&m.id);
     Ok(BackendMethod {
         id: v.id.clone(),
         kind: if key {
@@ -42,14 +60,14 @@ pub(super) fn method(m: &ProviderManifest) -> Result<BackendMethod> {
         } else {
             CredentialKind::Subscription
         },
-        custody: if crate::provider_catalog::account_vault_contract(auth) {
+        custody: if !native_subscription && crate::provider_catalog::account_vault_contract(auth) {
             Custody::Portable
         } else {
             Custody::MachineNative
         },
         credential_schema: auth.portable_schema.clone(),
-        requires_host_placement_pin: crate::project_placement::PINNED_VENDOR_PROVIDERS
-            .contains(&m.id.as_str()),
+        requires_host_placement_pin: native_subscription
+            || crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&m.id.as_str()),
         service_admission_required: crate::provider_account::named_only(&m.id),
         network_constraints: vec![],
         identity_extractor: String::new(),

@@ -1189,6 +1189,8 @@ pub(super) async fn create_machine_session(
     (
         StatusCode::CREATED,
         Json(NewSessionResponse {
+            agent_id: req.binding.as_ref().map(|b| b.id.clone()),
+            agent_revision: req.binding.as_ref().map(|b| b.revision),
             session_id,
             initial_prompt_id,
             provider_account_id: provider_account_id.clone(),
@@ -1316,6 +1318,8 @@ async fn create_local_session(
             (
                 StatusCode::CREATED,
                 Json(NewSessionResponse {
+                    agent_id: req.binding.as_ref().map(|b| b.id.clone()),
+                    agent_revision: req.binding.as_ref().map(|b| b.revision),
                     session_id,
                     initial_prompt_id,
                     provider_version: String::new(),

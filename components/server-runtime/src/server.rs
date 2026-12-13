@@ -1078,6 +1078,10 @@ pub struct NewSessionRequest {
 #[derive(Debug, Serialize)]
 pub struct NewSessionResponse {
     pub session_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_revision: Option<i64>,
     /// Client message id the creation transaction gave `initial_prompt`, so a
     /// caller can follow that first turn (`initial:<id>` on these paths).
     #[serde(skip_serializing_if = "Option::is_none")]

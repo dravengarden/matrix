@@ -47,14 +47,13 @@ function select(
   );
 }
 const choices = (values: string[]) => values.map((id) => ({ id, label: id || "Agent default" }));
-async function saveTask(task: Task, draft: AgentDraft, approve: boolean) {
+async function saveTask(task: Task, draft: AgentDraft) {
   switch (task.kind) {
     case "Create":
       await agentsApi.create(draft);
       break;
     case "Edit":
-      await agentsApi.edit(task.agent, draft, approve);
-      break;
+      return (await agentsApi.edit(task.agent, draft)).staged_automation_revisions?.length ?? 0;
     case "Duplicate":
       await agentsApi.duplicate(task.agent.id, draft.name);
       break;
@@ -62,6 +61,7 @@ async function saveTask(task: Task, draft: AgentDraft, approve: boolean) {
       await agentsApi.archive(task.agent);
       break;
   }
+  return 0;
 }
 function AgentEditor({
   task,
@@ -70,7 +70,7 @@ function AgentEditor({
 }: {
   task: Task;
   options: AgentOptions | undefined;
-  close: (saved: boolean) => void;
+  close: (saved: boolean, staged?: number) => void;
 }) {
   const source = task.kind === "Create" ? undefined : task.agent;
   const [runtime, setRuntime] = useState(source?.runtime ?? "");
@@ -82,7 +82,6 @@ function AgentEditor({
     task.kind === "Duplicate" ? task.agent.name + " copy" : (source?.name ?? ""),
   );
   const [allow, setAllow] = useState(source?.allow_session_override ?? false);
-  const [approve, setApprove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const backends = options?.backends.filter((b) => b.runtime === runtime) ?? [];
@@ -116,9 +115,9 @@ function AgentEditor({
       allow_session_override: allow,
     };
     try {
-      await saveTask(task, draft, approve);
+      const staged = await saveTask(task, draft);
       refreshAgents();
-      close(true);
+      close(true, staged);
     } catch (cause) {
       setError(String(cause));
       setBusy(false);
@@ -183,14 +182,6 @@ function AgentEditor({
             <Typography variant="body2">
               Running sessions keep their current revision until you switch.
             </Typography>
-          )}
-          {task.kind === "Edit" && options?.step_up_fresh && (
-            <FormControlLabel
-              control={
-                <Checkbox checked={approve} disabled={busy} onChange={(_, v) => setApprove(v)} />
-              }
-              label="Approve the resulting automation binding changes when saving"
-            />
           )}
           {error && <Alert severity="error">{error}</Alert>}
         </Stack>
@@ -283,6 +274,7 @@ export default function AgentsPage({ agents, onClose }: { agents: Agent[]; onClo
   const [task, setTask] = useState<Task>();
   const [options, setOptions] = useState<AgentOptions>();
   const [error, setError] = useState("");
+  const [pending, setPending] = useState(0);
   const [unresolved, setUnresolved] = useState(0);
   const [reload, setReload] = useState(0);
   useEffect(() => {
@@ -321,6 +313,12 @@ export default function AgentsPage({ agents, onClose }: { agents: Agent[]; onClo
               {error}
             </Alert>
           )}
+          {pending > 0 && (
+            <Alert severity="info">
+              {pending} automation {pending === 1 ? "revision needs" : "revisions need"} approval in
+              Automations.
+            </Alert>
+          )}
           <AgentsView
             agents={agents}
             unresolved={unresolved}
@@ -333,9 +331,12 @@ export default function AgentsPage({ agents, onClose }: { agents: Agent[]; onClo
           <AgentEditor
             task={task}
             options={options}
-            close={(saved) => {
+            close={(saved, staged) => {
               setTask(undefined);
-              if (saved) setReload((v) => v + 1);
+              if (saved) {
+                setPending(staged ?? 0);
+                setReload((v) => v + 1);
+              }
             }}
           />
         )}

@@ -252,7 +252,14 @@ const LinkedSessions = memo(function LinkedSessions({
         const saved = await saveSessionContext(session.id, {
           revision: revision.current,
           sources,
-          next_agent: context.next_agent,
+          next_agent: context.next_agent && context.staged_agent
+            ? {
+                ...context.next_agent,
+                agent_id: context.staged_agent.id,
+                agent_revision: context.staged_agent.revision,
+                overrides: context.staged_agent.overrides ?? null,
+              }
+            : context.next_agent,
         });
         revision.current = saved.revision;
         // Keep the selection on screen until the saved one replaces it.

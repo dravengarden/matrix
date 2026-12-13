@@ -374,6 +374,7 @@ fn view(
     Ok(serde_json::json!({
         "revision":context.revision,"applied_revision":context.applied_revision,
         "sources":context.sources,"source_sessions":sources,"links":links,"pending_links":crate::session_context::pending_links(&context),"next_agent":context.next_agent,
+        "staged_agent":context.staged_agent,
         "delivery":delivery,"injection_pending":context.injection.is_some(),"max_sources":crate::session_context::MAX_SOURCES,
         "handoff_resumed":resumed,
     }))
@@ -878,6 +879,7 @@ async fn preparation_failed(
         advance_applied(&mut target)?;
         target.sources.clear();
         target.next_agent = None;
+        target.staged_agent = None;
         target.injection = None;
         target.delivery = Some(delivery.clone());
         save(state, &delivery.session_id, &target).await?;
@@ -1000,6 +1002,7 @@ async fn deliver(
     };
     advance_applied(&mut target_context)?;
     target_context.next_agent = None;
+    target_context.staged_agent = None;
     let links = delivered_links(&state, &sources);
     target_context.injection = Some(Injection {
         cmid: cmid.clone(),
@@ -1101,6 +1104,7 @@ async fn finalize_delivery_contexts(
     }
     context.applied_revision = context.revision;
     context.next_agent = None;
+    context.staged_agent = None;
     if target_id != id {
         context.sources.clear();
         context.waiting.clear();

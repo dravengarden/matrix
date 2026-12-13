@@ -8,6 +8,8 @@ import type { ContentBlock, SessionMeta } from "./protocol";
 
 export interface NextAgent {
   agent_id?: string;
+  agent_revision?: number;
+  overrides?: { model?: string; effort?: string } | null;
   provider: string;
   provider_account_id: string;
   machine_id: string;
@@ -35,7 +37,7 @@ export interface SessionContext {
   applied_revision: number;
   sources: string[];
   next_agent: NextAgent | null;
-  staged_agent?: { id: string; revision: number } | null;
+  staged_agent?: { id: string; revision: number; overrides?: NextAgent["overrides"] } | null;
   source_sessions: {
     id: string;
     available: boolean;
@@ -410,8 +412,20 @@ export function trackLinkEdit(id: string, edit: Promise<void>): void {
 
 export function contextEditPayload(edit: Pick<SessionContext, "revision" | "sources" | "next_agent">) {
   if (!edit.next_agent?.agent_id) return edit;
-  const { agent_id, machine_id, runtime_machine_id, cwd, inherit_settings } = edit.next_agent;
-  return { ...edit, next_agent: { agent_id, machine_id, runtime_machine_id, cwd, inherit_settings } };
+  const { agent_id, agent_revision, overrides, machine_id, runtime_machine_id, cwd, inherit_settings } =
+    edit.next_agent;
+  return {
+    ...edit,
+    next_agent: {
+      agent_id,
+      ...(agent_revision !== undefined ? { agent_revision } : {}),
+      ...(overrides ? { overrides } : {}),
+      machine_id,
+      runtime_machine_id,
+      cwd,
+      inherit_settings,
+    },
+  };
 }
 
 export async function saveSessionContext(
