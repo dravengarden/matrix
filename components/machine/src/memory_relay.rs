@@ -288,6 +288,11 @@ async fn bind(port: u16) -> Result<tokio::net::TcpListener> {
 
 impl MemoryRelay {
     pub async fn start(state_dir: &Path) -> Result<Arc<Self>> {
+        let root = crate::machine_state::canonical_root(state_dir)?;
+        Self::start_at_root(&root).await
+    }
+
+    pub(crate) async fn start_at_root(state_dir: &Path) -> Result<Arc<Self>> {
         let directory = state_dir.join("extensions");
         std::fs::create_dir_all(&directory)?;
         let record = directory.join("memory-relay.json");
@@ -1067,6 +1072,29 @@ mod tests {
         assert!(home_binding(root.path(), "claude-code").is_err());
         assert!(home_binding(root.path(), "../claude").is_err());
         assert!(home_binding(root.path(), "grok").is_err());
+    }
+
+    #[tokio::test]
+    async fn symlinked_state_root_binds_memory_relay_to_real_outbox() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("cowboy-machine");
+        let alias = tmp.path().join("matrix-machine");
+        std::fs::create_dir(&state).unwrap();
+        std::os::unix::fs::symlink("cowboy-machine", &alias).unwrap();
+        let relay = MemoryRelay::start(&alias).await.unwrap();
+        std::fs::remove_file(&alias).unwrap();
+        let outbox = state
+            .canonicalize()
+            .unwrap()
+            .join("extensions/memory-outbox");
+        assert_eq!(
+            relay.session_access("fixture")["state_dir"],
+            json!(outbox.join("fixture"))
+        );
+        assert_eq!(
+            relay.agent_access(&SessionAgentKey::new("fixture", 2))["state_dir"],
+            json!(outbox.join("session-agents/fixture/2"))
+        );
     }
 
     #[tokio::test]
