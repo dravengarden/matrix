@@ -244,13 +244,33 @@ macro_rules! automation_run_reads_impl {
                 let sql = format!(
                     "SELECT {RUN_COLS} FROM automation_runs \
                      WHERE state = 'admitted' \
-                     ORDER BY created_at_ms ASC LIMIT $1"
+                     ORDER BY created_at_ms ASC,id ASC LIMIT 32 OFFSET $1"
                 );
-                let rows = sql::query_as::<_, RunRow>(&sql)
-                    .bind(limit.clamp(1, 200))
-                    .fetch_all(&self.pool)
-                    .await?;
-                rows.into_iter().map(RunRow::decode).collect()
+
+                let mut offset = 0_i64;
+                let mut accepted = Vec::new();
+                let wanted = usize::try_from(limit.clamp(1, 200))?;
+                loop {
+                    let rows = sql::query_as::<_, RunRow>(&sql)
+                        .bind(offset)
+                        .fetch_all(&self.pool)
+                        .await?;
+                    let count = rows.len();
+                    for row in rows {
+                        let item = row.decode()?;
+
+                        if self.grantable(&item.revision_id, Some(&item.id)).await? {
+                            accepted.push(item);
+                            if accepted.len() == wanted {
+                                return Ok(accepted);
+                            }
+                        }
+                    }
+                    if count < 32 {
+                        return Ok(accepted);
+                    }
+                    offset += 32;
+                }
             }
 
             pub(super) async fn list_stopping_automation_runs(
@@ -278,19 +298,37 @@ macro_rules! automation_run_reads_impl {
                     "SELECT {RUN_COLS} FROM automation_runs \
                      WHERE state IN ('deferred_quota', 'deferred_capacity') \
                        AND deferred_until_ms IS NOT NULL AND deferred_until_ms <= $1 \
-                     ORDER BY deferred_until_ms ASC LIMIT $2"
+                     ORDER BY deferred_until_ms ASC,id ASC LIMIT 32 OFFSET $2"
                 );
-                let rows = sql::query_as::<_, RunRow>(&sql)
-                    .bind(now_ms)
-                    .bind(limit.clamp(1, 200))
-                    .fetch_all(&self.pool)
-                    .await?;
-                rows.into_iter().map(RunRow::decode).collect()
+
+                let mut offset = 0_i64;
+                let mut accepted = Vec::new();
+                let wanted = usize::try_from(limit.clamp(1, 200))?;
+                loop {
+                    let rows = sql::query_as::<_, RunRow>(&sql)
+                        .bind(now_ms)
+                        .bind(offset)
+                        .fetch_all(&self.pool)
+                        .await?;
+                    let count = rows.len();
+                    for row in rows {
+                        let item = row.decode()?;
+
+                        if self.grantable(&item.revision_id, Some(&item.id)).await? {
+                            accepted.push(item);
+                            if accepted.len() == wanted {
+                                return Ok(accepted);
+                            }
+                        }
+                    }
+                    if count < 32 {
+                        return Ok(accepted);
+                    }
+                    offset += 32;
+                }
             }
 
-            pub(super) async fn active_automation_runs_for_recovery(
-                &self,
-            ) -> Result<Vec<AutomationRunRecord>> {
+            pub(super) async fn active_automation_runs_for_recovery(&self) -> Result<Vec<AutomationRunRecord>> {
                 let sql = format!(
                     "SELECT {RUN_COLS} FROM automation_runs \
                      WHERE state IN ('preflight_running', 'session_starting', 'running', \
@@ -300,7 +338,16 @@ macro_rules! automation_run_reads_impl {
                 let rows = sql::query_as::<_, RunRow>(&sql)
                     .fetch_all(&self.pool)
                     .await?;
-                rows.into_iter().map(RunRow::decode).collect()
+                let mut accepted = Vec::new();
+                for row in rows {
+                    let run = row.decode()?;
+                    if matches!(run.state, RunState::Stopping | RunState::Settling)
+                        || self.grantable(&run.revision_id, Some(&run.id)).await?
+                    {
+                        accepted.push(run);
+                    }
+                }
+                Ok(accepted)
             }
 
             pub(super) async fn list_pending_automation_fences(

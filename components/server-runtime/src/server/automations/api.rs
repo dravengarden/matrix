@@ -567,7 +567,7 @@ pub async fn run_now_inner(
         )
     })?;
     let rev = store
-        .get_automation_revision(rev_id)
+        .executable_automation_revision(rev_id)
         .await
         .map_err(|e| {
             (
@@ -583,6 +583,16 @@ pub async fn run_now_inner(
                 "Active revision not found".into(),
             )
         })?;
+    if !state
+        .supervisor
+        .runtime_allowed(&rev.provider_id, &rev.runtime_machine_id)
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "runtime_refused",
+            "Runtime placement refused".into(),
+        ));
+    }
     let spec: AutomationSpecV1 = serde_json::from_str(&rev.canonical_config_json).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -892,13 +902,23 @@ pub async fn continue_run(
     if run.automation_id != auto.id {
         return json_error(StatusCode::NOT_FOUND, "run_not_found", "Run not found");
     }
-    let Ok(Some(rev)) = store.get_automation_revision(&run.revision_id).await else {
+    let Ok(Some(rev)) = store.executable_automation_revision(&run.revision_id).await else {
         return json_error(
             StatusCode::NOT_FOUND,
             "revision_not_found",
             "Revision not found",
         );
     };
+    if !state
+        .supervisor
+        .runtime_allowed(&rev.provider_id, &rev.runtime_machine_id)
+    {
+        return json_error(
+            StatusCode::CONFLICT,
+            "runtime_refused",
+            "Runtime placement refused",
+        );
+    }
     let session_id = state.supervisor.reserve_session_id();
     let account_id = rev
         .provider_account_id

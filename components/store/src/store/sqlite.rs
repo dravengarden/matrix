@@ -17,6 +17,7 @@ const SQLITE_MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("../../migrati
 
 #[derive(Clone)]
 pub(super) struct SqliteStorage {
+    pub(super) runtime_policy: super::automations::RuntimePolicy,
     pub(super) pool: SqlitePool,
     pub(super) reservations: Option<std::sync::Arc<super::read_reservations::ReadReservations>>,
     pub(super) artifacts: crate::artifacts::ArtifactStore,
@@ -1631,6 +1632,7 @@ impl SqliteStorage {
             _observe_lifeline: Some(lifeline),
             reservations,
             pool,
+            runtime_policy: crate::store::automations::RuntimePolicy::default(),
             artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?
                 .with_timings(observer.artifact_timings()),
             database_path,

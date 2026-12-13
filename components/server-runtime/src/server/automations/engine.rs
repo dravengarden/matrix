@@ -902,6 +902,18 @@ async fn try_finalize_persisted_turn_end(
     Ok(true)
 }
 
+// Evidence can change after a scan. Refuse just that item, keeping SQL
+// errors visible to the scheduler.
+fn eligible<T>(result: anyhow::Result<Option<T>>) -> anyhow::Result<Option<T>> {
+    match result {
+        Err(error) if crate::store::automations::binding_refused(&error) => {
+            tracing::warn!(%error,"automation grant refused");
+            Ok(None)
+        }
+        other => other,
+    }
+}
+
 /// F15/F16: Due scheduled automation evaluation with full CAS snapshot fencing.
 async fn process_due_automations(
     state: &Arc<AppState>,
@@ -914,7 +926,7 @@ async fn process_due_automations(
         let Some(rev_id) = automation.active_revision_id.as_deref() else {
             continue;
         };
-        let Some(revision) = store.get_automation_revision(rev_id).await? else {
+        let Some(revision) = eligible(store.executable_automation_revision(rev_id).await)? else {
             continue;
         };
         let Ok(spec) = serde_json::from_str::<AutomationSpecV1>(&revision.canonical_config_json)
@@ -933,19 +945,25 @@ async fn process_due_automations(
                 next_slot,
                 ..
             } => {
-                let _ = store
-                    .advance_automation_schedule_neutral(&AdvanceScheduleNeutralInput {
-                        automation_id: automation.id.clone(),
-                        expected_revision_id: rev_id.to_owned(),
-                        expected_pause_epoch: automation.pause_epoch,
-                        expected_next_slot_at_ms: slot_ms,
-                        expected_next_due_at_ms: due_ms,
-                        last_scheduled_slot_ms: skipped_slot_ms,
-                        next_slot_at_ms: next_slot.map(|s| s.nominal_slot_ms),
-                        next_due_at_ms: next_slot.map(|s| s.due_at_ms),
-                        now_ms: now,
-                    })
-                    .await?;
+                let Some(_) = eligible(
+                    store
+                        .advance_automation_schedule_neutral(&AdvanceScheduleNeutralInput {
+                            automation_id: automation.id.clone(),
+                            expected_revision_id: rev_id.to_owned(),
+                            expected_pause_epoch: automation.pause_epoch,
+                            expected_next_slot_at_ms: slot_ms,
+                            expected_next_due_at_ms: due_ms,
+                            last_scheduled_slot_ms: skipped_slot_ms,
+                            next_slot_at_ms: next_slot.map(|s| s.nominal_slot_ms),
+                            next_due_at_ms: next_slot.map(|s| s.due_at_ms),
+                            now_ms: now,
+                        })
+                        .await
+                        .map(Some),
+                )?
+                else {
+                    continue;
+                };
             }
             MisfireDecision::RunNow {
                 nominal_slot_ms,
@@ -972,23 +990,29 @@ async fn process_due_automations(
                         None,
                     )
                 };
-                let outcome = store
-                    .claim_scheduled_automation_slot(&ClaimScheduledSlotInput {
-                        automation_id: automation.id.clone(),
-                        expected_revision_id: rev_id.to_owned(),
-                        expected_pause_epoch: automation.pause_epoch,
-                        expected_next_slot_at_ms: slot_ms,
-                        expected_next_due_at_ms: due_ms,
-                        nominal_slot_ms,
-                        due_at_ms,
-                        next_slot_at_ms: next_slot_ms,
-                        next_due_at_ms: next_due_ms,
-                        next_slot_on_skip: next_on_skip,
-                        overlap_policy: overlap_policy_str(&spec).to_owned(),
-                        limits: policy.admission_limits(),
-                        now_ms: now,
-                    })
-                    .await?;
+                let Some(outcome) = eligible(
+                    store
+                        .claim_scheduled_automation_slot(&ClaimScheduledSlotInput {
+                            automation_id: automation.id.clone(),
+                            expected_revision_id: rev_id.to_owned(),
+                            expected_pause_epoch: automation.pause_epoch,
+                            expected_next_slot_at_ms: slot_ms,
+                            expected_next_due_at_ms: due_ms,
+                            nominal_slot_ms,
+                            due_at_ms,
+                            next_slot_at_ms: next_slot_ms,
+                            next_due_at_ms: next_due_ms,
+                            next_slot_on_skip: next_on_skip,
+                            overlap_policy: overlap_policy_str(&spec).to_owned(),
+                            limits: policy.admission_limits(),
+                            now_ms: now,
+                        })
+                        .await
+                        .map(Some),
+                )?
+                else {
+                    continue;
+                };
                 match outcome {
                     AdmitRunOutcome::QueuedFollowup {
                         stopping_previous_run_id: Some(_),
@@ -1054,10 +1078,17 @@ async fn process_due_deferred_runs(
             continue;
         }
         let next_backoff = bounded_defer_backoff_ms(run.defer_attempts + 1);
-        if store
-            .re_admit_deferred_automation_run(&run.id, policy.admission_limits(), next_backoff, now)
-            .await?
-            .is_some()
+        if eligible(
+            store
+                .re_admit_deferred_automation_run(
+                    &run.id,
+                    policy.admission_limits(),
+                    next_backoff,
+                    now,
+                )
+                .await,
+        )?
+        .is_some()
         {
             state.automations.wake();
         }
@@ -1079,14 +1110,16 @@ async fn dispatch_admitted_runs(
         let Some(guard) = ObserverGuard::acquire(state, &run.id) else {
             continue;
         };
-        let claimed = store
-            .claim_admitted_run_for_dispatch(
-                &run.id,
-                RunState::PreflightRunning,
-                policy.admission_limits(),
-                now,
-            )
-            .await?;
+        let claimed = eligible(
+            store
+                .claim_admitted_run_for_dispatch(
+                    &run.id,
+                    RunState::PreflightRunning,
+                    policy.admission_limits(),
+                    now,
+                )
+                .await,
+        )?;
         let Some(claimed_run) = claimed else {
             continue;
         };
@@ -1100,7 +1133,10 @@ async fn dispatch_admitted_runs(
 }
 
 async fn load_run_spec(store: &Store, revision_id: &str) -> Option<AutomationSpecV1> {
-    let rev = store.get_automation_revision(revision_id).await.ok()??;
+    let rev = store
+        .executable_automation_revision(revision_id)
+        .await
+        .ok()??;
     serde_json::from_str(&rev.canonical_config_json).ok()
 }
 
@@ -1229,4 +1265,79 @@ pub fn overlap_policy_str(spec: &AutomationSpecV1) -> &'static str {
         crate::automations::spec::OverlapPolicy::QueueOne => "queue_one",
         crate::automations::spec::OverlapPolicy::CancelPrevious => "cancel_previous",
     }
+}
+
+#[tokio::test]
+async fn refused_bindings_do_not_starve_due_runs() {
+    use crate::store::automations::StageRevisionInput;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    for n in 0..34 {
+        let staged = store
+            .stage_automation_revision(&StageRevisionInput {
+                owner_user_id: "u-1".into(),
+                operation_id: format!("op-{n}"),
+                request_hash: "h-s1".into(),
+                existing_automation_id: None,
+                slug: format!("job-{n}"),
+                title: "Push Job".into(),
+                description: String::new(),
+                definition_digest: if n == 33 {
+                    "sha256:d1".into()
+                } else {
+                    "v2:sha256:missing".into()
+                },
+                bundle_definition_digest: "sha256:bd1".into(),
+                context_tree_digest: "sha256:t1".into(),
+                bundle_bytes: 256,
+                canonical_config_json: "{}".into(),
+                prompt_text: "hi".into(),
+                context_files_json: "{}".into(),
+                pinned_files_json: "{}".into(),
+                execution_machine_id: "hawk".into(),
+                execution_machine_fingerprint: "sha256:fp-hawk".into(),
+                runtime_machine_id: "hawk".into(),
+                runtime_machine_fingerprint: "sha256:fp-hawk".into(),
+                workspace_id: String::new(),
+                workspace_canonical_path: String::new(),
+                pinned_runtime_id: None,
+                pinned_exec_sha256: None,
+                execution_profile: "read_only_offline".into(),
+                provider_id: "codex".into(),
+                provider_account_id: None,
+                staged_by_session_id: None,
+                caller_placement: None,
+                max_automations_per_owner: 64,
+                max_pending_revisions_per_automation: 5,
+                max_owner_bytes: 32 * 1024 * 1024,
+                now_ms: 1_700_000_000_000,
+            })
+            .await
+            .unwrap();
+
+        store.execute_for_test(&format!("UPDATE automations SET state='active', active_revision_id='{}', pending_revision_id=NULL,next_due_at_ms={n},next_slot_at_ms={n} WHERE id='{}'",staged.revision.id,staged.automation.id)).await.unwrap();
+    }
+    let due = store.due_automations(100, 32).await.unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].slug, "job-33");
+    assert_eq!(
+        store.earliest_automation_wake_ms(true).await.unwrap(),
+        Some(33)
+    );
+    store
+        .execute_for_test("UPDATE automation_revisions SET definition_digest='v2:sha256:missing'")
+        .await
+        .unwrap();
+    let now = now_ms();
+    assert!(
+        store
+            .earliest_automation_wake_ms(true)
+            .await
+            .unwrap()
+            .unwrap()
+            >= now + 30000
+    );
 }

@@ -58,6 +58,7 @@ impl<'a> ReadView<'a> {
         let view = Store {
             backend: StorageBackend::Sqlite(SqliteStorage {
                 pool: reader.pool.clone(),
+                runtime_policy: db.runtime_policy.clone(),
                 reservations: None,
                 artifacts: db.artifacts.clone(),
                 database_path: None,

@@ -35,7 +35,11 @@ impl Store {
                 .connect_with(options)
                 .await
                 .context("connecting to PostgreSQL read-only")?;
-            StorageBackend::Postgres(PostgresStorage { pool, artifacts })
+            StorageBackend::Postgres(PostgresStorage {
+                pool,
+                artifacts,
+                runtime_policy: crate::store::automations::RuntimePolicy::default(),
+            })
         } else if url.starts_with("sqlite:") {
             let options = SqliteConnectOptions::from_str(url)
                 .with_context(|| format!("parsing SQLite URL {url}"))?
@@ -49,6 +53,7 @@ impl Store {
                 .await
                 .with_context(|| format!("connecting to SQLite {url} read-only"))?;
             StorageBackend::Sqlite(SqliteStorage {
+                runtime_policy: crate::store::automations::RuntimePolicy::default(),
                 _observe_lifeline: None,
                 reservations: None,
                 pool,

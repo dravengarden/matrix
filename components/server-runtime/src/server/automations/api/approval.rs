@@ -114,7 +114,9 @@ pub async fn create_intent(
         );
     }
     let (revision_id, expected_def, expected_tree) =
-        match resolve_action_revision(store, &auto, action, req.revision_id.as_deref()).await {
+        match resolve_action_revision(&state, store, &auto, action, req.revision_id.as_deref())
+            .await
+        {
             Ok(tuple) => tuple,
             Err(resp) => return resp,
         };
@@ -304,7 +306,9 @@ pub async fn create_challenge(
         );
     }
     let (revision_id, expected_def, expected_tree) =
-        match resolve_action_revision(store, &auto, action, req.revision_id.as_deref()).await {
+        match resolve_action_revision(&state, store, &auto, action, req.revision_id.as_deref())
+            .await
+        {
             Ok(tuple) => tuple,
             Err(resp) => return resp,
         };
@@ -401,11 +405,56 @@ pub async fn archive(
     reason = "HTTP rejection is an owned Axum response returned directly by its handler"
 )]
 async fn resolve_action_revision(
+    state: &AppState,
     store: &crate::store::Store,
     auto: &crate::store::automations::AutomationRecord,
     action: ChallengeAction,
     requested_revision_id: Option<&str>,
 ) -> Result<(Option<String>, Option<String>, Option<String>), Response> {
+    if matches!(
+        action,
+        ChallengeAction::Approve | ChallengeAction::ResumeCircuit
+    ) {
+        let selected = if action == ChallengeAction::Approve {
+            requested_revision_id.or(auto.pending_revision_id.as_deref())
+        } else {
+            auto.active_revision_id.as_deref()
+        };
+        if let Some(id) = selected {
+            let revision = match store.executable_automation_revision(id).await {
+                Ok(Some(r))
+                    if r.automation_id == auto.id
+                        && r.owner_user_id == auto.owner_user_id
+                        && state
+                            .supervisor
+                            .runtime_allowed(&r.provider_id, &r.runtime_machine_id) =>
+                {
+                    r
+                }
+                Err(e) if !crate::store::automations::binding_refused(&e) => {
+                    return Err(json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "store_error",
+                        e.to_string(),
+                    ));
+                }
+                _ => {
+                    return Err(json_error(
+                        StatusCode::CONFLICT,
+                        "automation_binding_refused",
+                        "Revision binding or runtime placement refused",
+                    ));
+                }
+            };
+            if action == ChallengeAction::Approve || revision.definition_digest.starts_with("v2:") {
+                return Ok((
+                    Some(revision.id),
+                    Some(revision.definition_digest),
+                    Some(revision.context_tree_digest),
+                ));
+            }
+        }
+    }
     match action {
         ChallengeAction::Approve | ChallengeAction::Reject => {
             let Some(rev_id) = requested_revision_id.or(auto.pending_revision_id.as_deref()) else {
@@ -487,6 +536,11 @@ async fn consume_browser_action(
             "automation_archived",
             "Archived Automations cannot be reactivated or modified",
         );
+    }
+    if let Err(response) =
+        resolve_action_revision(&state, store, &auto, action, req.revision_id.as_deref()).await
+    {
+        return response;
     }
     let policy = ServicePolicy::from_state(&state);
     let (next_slot_at_ms, next_due_at_ms) = match compute_next_schedule_for_action(
@@ -576,7 +630,7 @@ async fn compute_next_schedule_for_action(
     let Some(rev_id) = rev_id else {
         return Ok((None, None));
     };
-    let Ok(Some(rev)) = store.get_automation_revision(rev_id).await else {
+    let Ok(Some(rev)) = store.executable_automation_revision(rev_id).await else {
         return Err(json_error(
             StatusCode::NOT_FOUND,
             "revision_not_found",

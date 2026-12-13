@@ -526,6 +526,7 @@ enum StorageBackend {
 /// remains to backfill.
 #[derive(Clone)]
 struct PostgresStorage {
+    runtime_policy: automations::RuntimePolicy,
     pool: PgPool,
     artifacts: crate::artifacts::ArtifactStore,
 }
@@ -3296,6 +3297,7 @@ impl PostgresStorage {
             .with_context(|| format!("connecting to postgres {url}"))?;
         Ok(Self {
             pool,
+            runtime_policy: crate::store::automations::RuntimePolicy::default(),
             artifacts: crate::artifacts::ArtifactStore::new(artifact_dir)?,
         })
     }

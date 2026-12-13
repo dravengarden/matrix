@@ -52,7 +52,19 @@ macro_rules! automation_settlement_impl {
                 for st in from_states {
                     q = q.bind(st.as_str());
                 }
-                let res = q.execute(&self.pool).await?;
+                let mut tx =
+                    sql::labeled_begin(&self.pool, $begin, "automations::transition_run").await?;
+                if matches!(
+                    to_state,
+                    RunState::Admitted
+                        | RunState::PreflightRunning
+                        | RunState::SessionStarting
+                        | RunState::Running
+                ) {
+                    self.verify_run_tx(&mut tx, run_id).await?;
+                }
+                let res = q.execute(&mut *tx).await?;
+                sql::commit(tx).await?;
                 Ok(res.rows_affected() > 0)
             }
 
@@ -205,6 +217,7 @@ macro_rules! automation_settlement_impl {
                     return Ok(false);
                 }
 
+                self.verify_run_tx(&mut tx, input.run_id).await?;
                 let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET session_id = $1, active_turn_id = $2, worker_epoch = $3, \
@@ -473,7 +486,7 @@ macro_rules! automation_settlement_impl {
                     .await?;
                     None
                 } else {
-                    Self::promote_queued_followup_tx(
+                    self.promote_queued_followup_tx(
                         &mut tx,
                         &current.automation_id,
                         new_state_ver,
@@ -617,6 +630,7 @@ macro_rules! automation_settlement_impl {
             }
 
             async fn promote_queued_followup_tx(
+                &self,
                 tx: &mut sqlx::Transaction<'_, $db>,
                 automation_id: &str,
                 current_state_version: i64,
@@ -634,6 +648,12 @@ macro_rules! automation_settlement_impl {
                 let Some(queued_id) = queued_id else {
                     return Ok(None);
                 };
+                if let Err(error) = self.verify_run_tx(tx, &queued_id).await {
+                    if crate::store::automations::binding_refused(&error) {
+                        return Ok(None);
+                    }
+                    return Err(error);
+                }
                 let res = sql::query(&format!(
                     "UPDATE automation_runs \
                      SET state = 'admitted', base_state_version = $1, started_at_ms = NULL, \

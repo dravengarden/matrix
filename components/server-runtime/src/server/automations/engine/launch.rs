@@ -375,7 +375,7 @@ async fn revalidate_handoff(
         return Err(HandoffBlock::Cancelled("revision_superseded_before_start"));
     }
     let revision = store
-        .get_automation_revision(&run.revision_id)
+        .executable_automation_revision(&run.revision_id)
         .await
         .ok()
         .flatten()
@@ -384,6 +384,17 @@ async fn revalidate_handoff(
             code: "revision_missing",
             detail: "Active revision missing".to_owned(),
         })?;
+    if !state
+        .supervisor
+        .runtime_allowed(&revision.provider_id, &run.runtime_machine_id)
+        || revision.owner_user_id != run.owner_user_id
+        || revision.automation_id != run.automation_id
+        || revision.runtime_machine_id != run.runtime_machine_id
+        || revision.execution_machine_id != run.execution_machine_id
+        || revision.provider_account_id.as_deref().unwrap_or("") != run.provider_account_id
+    {
+        return Err(HandoffBlock::Cancelled("automation_binding_refused"));
+    }
     let spec: AutomationSpecV1 =
         serde_json::from_str(&revision.canonical_config_json).map_err(|_| {
             HandoffBlock::Failed {
@@ -641,6 +652,25 @@ enum PrepareBlock {
     Fail { code: &'static str, detail: String },
 }
 
+async fn still_executable(state: &AppState, revision: &AutomationRevisionRecord) -> bool {
+    let Some(store) = state.store.as_ref() else {
+        return false;
+    };
+    match store.executable_automation_revision(&revision.id).await {
+        Ok(Some(current)) => {
+            current.definition_digest == revision.definition_digest
+                && state
+                    .supervisor
+                    .runtime_allowed(&current.provider_id, &current.runtime_machine_id)
+        }
+        Ok(None) => false,
+        Err(error) => {
+            tracing::warn!(%error,"automation handoff refused");
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn prepare_on_execution_machine(
     state: &AppState,
@@ -652,6 +682,9 @@ async fn prepare_on_execution_machine(
     runtime_profile: AutomationRuntimeProfile,
     provider_generation_digest: &str,
 ) -> Result<AutomationPreparedV1, PrepareBlock> {
+    if !still_executable(state, revision).await {
+        return Err(PrepareBlock::Defer("automation_binding_refused"));
+    }
     let Some((_, protocol)) = state
         .machine_control
         .connection_protocol(&revision.execution_machine_id)
@@ -778,6 +811,9 @@ async fn persist_and_bind_run_session(
     ids: &LaunchIds,
     policy: ServicePolicy,
 ) -> Option<crate::core::SessionMeta> {
+    if !still_executable(state, revision).await {
+        return None;
+    }
     let exec_binding = AutomationRunV1 {
         schema: 1,
         phase: AUTOMATION_RUN_BINDING_PHASE.to_owned(),
@@ -937,6 +973,9 @@ async fn launch_and_observe(
         return;
     };
 
+    if !still_executable(state, revision).await {
+        return;
+    }
     if !state.hub.project_persisted_session(meta) {
         discard_and_fail(
             state,
