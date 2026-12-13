@@ -102,8 +102,9 @@ export function ComposerWorkspace({
     document.addEventListener(COMPOSER_FOCUS_EVENT, focus);
     return () => document.removeEventListener(COMPOSER_FOCUS_EVENT, focus);
   }, [sessionId]);
+  const surfaces = useComposerSurfaces();
   const {
-    text,
+    text, readText, watchText,
     setText,
     attachments,
     setAttachments,
@@ -118,15 +119,11 @@ export function ComposerWorkspace({
     wrapUpTracked,
     jumpToFrontTracked: jumpCurrentPromptToFrontTracked,
   } = useComposerDraftController(sessionId, editorRef, {
-    // Desktop CodeMirror owns its document. Keeping its hot path in refs avoids
-    // rerendering the entire Prompt pane for every IME composition update;
-    // touch-native editors still require the live React value.
-    mirrorTextInReact: surface !== "desktop",
+    mirrorTextInReact: desktop ? false : surfaces.fullscreen ? true : "compact",
   });
   const fileDrop = useComposerFileDrop(!touchInput, (files): void =>
     addFiles(files, { preserveFocus: true }),
   );
-  const surfaces = useComposerSurfaces();
   const deliveryAnchor = surfaces.modal.kind === "delivery" ? surfaces.modal.anchor : null;
   const deliverySource = useRef<{
     session: string;
@@ -581,7 +578,8 @@ export function ComposerWorkspace({
         agentActionsDisabled={agentActionsDisabled}
         sendable={sendable}
         holding={holding}
-        text={text}
+        readText={readText}
+        watchText={watchText}
         setText={setText}
         initialDraftText={initialDraftText}
         autoFocus={autoFocus}

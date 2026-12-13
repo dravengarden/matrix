@@ -25,6 +25,7 @@ import { historyPrefetchTransition, magneticHapticTransition, wheelHistoryPrefet
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./TranscriptTailIndicators";
 import {
   bindScrollInteractionReset,
+  checkpointAfterSwipe,
   createScrollCoreHelpers,
   type ScrollCoreHelpers,
   type ScrollMutableState,
@@ -34,6 +35,7 @@ import { recoverPendingPrepend, requestTranscriptOldest, type TranscriptSharedRe
 export { bindScrollInteractionReset } from "./transcriptScrollCore";
 
 function createDirectManipulationHandlers(
+  el: HTMLDivElement,
   refs: TranscriptSharedRefs,
   state: ScrollMutableState,
   core: ScrollCoreHelpers,
@@ -53,9 +55,9 @@ function createDirectManipulationHandlers(
     cancelHistoryRelease,
     scheduleHistoryRelease,
   } = refs;
-  const { clearDirectManipWatchdog, tracker, sCtx, sGeom, captureAnchor, saveViewport } = core;
+  const { clearDirectManipWatchdog, tracker, sCtx, lastGeometry, checkpoint } = core;
   const onDirectManipulationStart = (): void => {
-    if (core.cancelMagneticSettle()) core.detach("direct_manip");
+    if (core.cancelMagneticSettle(lastGeometry())) core.detach("direct_manip", lastGeometry());
     refs.cancelViewportRestoreRef?.current();
     viewportRestoreActiveRef.current = false;
     setMaskingViewportRestore(false);
@@ -68,7 +70,7 @@ function createDirectManipulationHandlers(
     state.directManipulationCount += 1;
     nativeScrollActiveRef.current = true;
     renderPausedRef.current = true;
-    tracker.onGestureActivity("direct_manip", sGeom(), stick.current, true, sCtx());
+    tracker.onGestureActivity("direct_manip", lastGeometry(), stick.current, true, sCtx());
     freezeRef.current.self = false;
     if (state.nativeScrollSettleTimer !== undefined) {
       globalThis.clearTimeout(state.nativeScrollSettleTimer);
@@ -92,18 +94,17 @@ function createDirectManipulationHandlers(
       setFollowingLive(true);
       setSticky(sessionIdRef.current, true);
       freezeRef.current.key = null;
-      if (!was) tracker.onFollowChanged(true, "direct_manip", sGeom(), sCtx());
-      saveViewport();
+      if (!was) tracker.onFollowChanged(true, "direct_manip", lastGeometry(), sCtx());
+      checkpoint.save(0, true);
       scheduleHistoryRelease();
     } else {
-      captureAnchor();
-      saveViewport();
+      checkpointAfterSwipe(el, refs, core);
     }
     state.directManipulationShouldFollow = false;
     nativeScrollActiveRef.current = false;
     tracker.onGestureSettled(
       "direct_manip_end",
-      sGeom(),
+      lastGeometry(),
       stick.current,
       freezeRef.current.key !== null,
       sCtx(),
@@ -139,7 +140,8 @@ export function createInputScrollHandlers(
     // drain the transcript, but the next upward swipe should fetch the next
     // page without first forcing the reader away from the threshold.
     historyPrefetchArmedRef.current = true;
-    const geom = sGeom();
+    const cached = refs.lastLayoutGeometryRef.current;
+    const geom = cached ? { ...cached, fromBottom: columnReverseDistanceFromLatest(cached.scrollTop) } : sGeom();
     markNativeScrollActive("touch", geom);
     // Do not unfollow on finger-down. A Sessions/Review swipe starts as a
     // transcript touch; detach + setState here is a React render on the
@@ -167,6 +169,7 @@ export function createInputScrollHandlers(
   };
   const { resetStuckInteraction } = core;
   const { onDirectManipulationStart, onDirectManipulationEnd } = createDirectManipulationHandlers(
+    el,
     refs,
     state,
     core,
@@ -226,7 +229,7 @@ export function createInputScrollHandlers(
     if (keyLeavesLatest(event)) detach("keyboard");
   };
   const onNestedScroll = (event: Event): void => {
-    if (!state.magneticSettling && event.target !== el && (state.touching || nativeScrollActiveRef.current)) {
+    if (!state.directManipulationCount && !state.magneticSettling && event.target !== el && (state.touching || nativeScrollActiveRef.current)) {
       markNativeScrollActive("nested_scroll");
     }
   };
@@ -281,15 +284,13 @@ export function createOnScrollHandler(
     requestOlderPageRef,
   } = refs;
   const {
-    magneticThreshold,
-    tracker,
-    sCtx,
-    sGeom,
+    magneticThreshold, tracker, sCtx, sGeom,
     detach,
     checkpoint,
     markNativeScrollActive,
   } = core;
-  const onScroll = (): void => {
+  return (): void => {
+    if (state.directManipulationCount > 0) return;
     if (state.touching || state.pointerScrolling) core.refreshInputWatchdog();
     const prevGeom = core.lastGeometry();
     const geom = sGeom();
@@ -410,7 +411,6 @@ export function createOnScrollHandler(
     if (prefetch.request) requestOlderPageRef.current();
     reportScrollableRef.current(overflowing);
   };
-  return onScroll;
 }
 
 export interface DesktopMessageJumpRequest {

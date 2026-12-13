@@ -1,4 +1,4 @@
-import { Suspense, use, useRef } from "react";
+import { Suspense, use, useRef, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { CssBaseline } from "@mui/material";
@@ -89,10 +89,71 @@ function Prompt(
   );
 }
 
+// Exercise the subscription boundary with real React commits. Every edit
+// must reach the native control without rendering the toolbar's parent.
+function checkCompactDraftUpdates(): void {
+  const session = "conformance-compact-draft";
+  setDraft(session, { text: "a", attachments: [] });
+  const container = document.createElement("div");
+  container.style.width = "560px";
+  document.body.append(container);
+  const root = createRoot(container);
+  let renders = 0;
+  function Editor({ draft }: { draft: ComposerDraftController }) {
+    const text = useSyncExternalStore(draft.watchText, draft.readText);
+    return <PlatformComposerEditor
+      value={draft.initialText.current} nativeValue={text} onChange={draft.setText}
+      onSubmit={() => false} sessionId={session} borderless
+    />;
+  }
+  function Compact() {
+    const editor = useRef<ComposerEditorHandle | null>(null);
+    const draft = useComposerDraftController(session, editor, { mirrorTextInReact: "compact" });
+    renders++;
+    return <><button disabled={!draft.sendable}>Send</button><Editor draft={draft} /></>;
+  }
+  try {
+    flushSync(() => root.render(
+      <BrowserProductTheme>
+        <SurfaceContext.Provider value={{
+          kind: "mobile", input: "touch", touchCapable: true, finePointer: false, hover: false,
+        }}>
+          <Compact />
+        </SurfaceContext.Provider>
+      </BrowserProductTheme>,
+    ));
+    const ta = container.querySelector("textarea");
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")?.get;
+    check(ta && set && height, "Missing native compact editor");
+    ta.focus();
+    let reads = 0;
+    Object.defineProperty(ta, "scrollHeight", { get() { reads++; return height.call(ta); } });
+    const type = (text: string) => flushSync(() => {
+      set.call(ta, text);
+      ta.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    const before = renders;
+    for (const key of "bcdefghijklm") type(ta.value + key);
+    check(getDraft(session).text === "abcdefghijklm", "Compact editor lost a key");
+    check(renders === before, "Ordinary typing rendered compact controls");
+    check(reads === 0, "Short-line typing read scrollHeight");
+    type(ta.value + "\nsecond\nthird");
+    check(reads > 0 && ta.clientHeight > 48, "Multiline typing did not grow the native editor");
+    type(" ");
+    check(container.querySelector("button")?.disabled, "Blank draft remained sendable");
+  } finally {
+    root.unmount();
+    container.remove();
+    setDraft(session, { text: "", attachments: [] });
+  }
+}
+
 /** Editing in the Desktop prompt must survive what replaces the composer: a
  * session switch at any moment, including while a pasted image is still
  * encoding, and the editor swap that turning Vim on performs. */
 export async function checkComposerDraftPersistence(): Promise<string> {
+  checkCompactDraftUpdates();
   const first = "conformance-draft-a";
   const second = "conformance-draft-b";
   for (const id of [first, second]) setDraft(id, { text: "", attachments: [] });

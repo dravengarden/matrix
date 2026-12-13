@@ -1,3 +1,4 @@
+import { sameShortLine, shortLineCapacity } from "./composer/nativeTextareaFit";
 import { TextareaCompletionPopup, useTextareaCompletionPicker } from "./composer/TextareaCompletionPopup";
 import { buildTextareaEditorHandle } from "./composer/textareaEditorHandle";
 import { computeTrigger, type PickerOption } from "./composer/textareaPickerHelpers";
@@ -41,6 +42,87 @@ import {
 } from "./composer/nativeTextareaEditing";
 import { applyMarkdownEdit } from "./composer/markdownEditing";
 import type { MarkdownEditCommand } from "./composer/markdownEditingCommands";
+function useNativeTextareaFit(
+  inputRef: React.RefObject<HTMLTextAreaElement | null>,
+  value: string,
+  expanded: boolean,
+  nativeImeOwns: () => boolean,
+) {
+  const [nativeScrollable, setNativeScrollable] = useState(false);
+  const fitNativeTextareaExactly = (ta: HTMLTextAreaElement): void => {
+    // Read the natural content height only after releasing the previous inline
+    // height. Reading scrollHeight first can return the stale tall box after a
+    // long prompt was cleared while focused.
+    ta.style.height = "auto";
+    const needed = nativeTextareaFittedHeight(ta.scrollHeight);
+    ta.style.height = `${String(needed)}px`;
+  };
+
+  const syncNativeScrollable = (ta: HTMLTextAreaElement): void => {
+    const next = nativeTextareaNeedsScroll(ta.scrollHeight, ta.clientHeight);
+    setNativeScrollable((current) => current === next ? current : next);
+  };
+
+  const fit = useRef({ value: "", capacity: 0, expanded });
+  const measureNativeOverflow = (resize = false): void => {
+    const ta = inputRef.current;
+    if (!ta || nativeImeOwns()) {
+      fit.current.capacity = 0;
+      return;
+    }
+    if (!resize && fit.current.expanded === expanded && ta.ownerDocument.activeElement === ta &&
+      sameShortLine(fit.current.value, ta.value, fit.current.capacity)) {
+      fit.current.value = ta.value;
+      return;
+    }
+    if (!expanded) {
+      const needed = nativeTextareaFittedHeight(ta.scrollHeight);
+      // Collapsing to height:auto while focused races UIKit's caret overlay
+      // after Return and leaves it painted on the previous line (pitfall #63).
+      if (ta.ownerDocument.activeElement === ta) {
+        const current = Number.parseFloat(ta.style.height) || ta.clientHeight;
+        if (needed > current + 1) ta.style.height = `${String(needed)}px`;
+      } else {
+        fitNativeTextareaExactly(ta);
+      }
+    } else {
+      ta.style.removeProperty("height");
+    }
+    syncNativeScrollable(ta);
+    fit.current = { value: ta.value, capacity: shortLineCapacity(ta), expanded };
+  };
+
+  useLayoutEffect(() => {
+    measureNativeOverflow();
+  }, [value, expanded]);
+
+  useEffect(() => {
+    const ta = inputRef.current;
+    if (!ta || typeof ResizeObserver === "undefined") return undefined;
+    let measurementFrame = 0;
+    const observer = new ResizeObserver(() => {
+      // Never mutate the observed textarea during ResizeObserver delivery.
+      // WebKit reports an undelivered-notification loop when height fitting
+      // changes the same border box synchronously. The next frame preserves the
+      // existing caret/IME guards and coalesces a keyboard resize burst.
+      if (measurementFrame !== 0) return;
+      measurementFrame = globalThis.requestAnimationFrame(() => {
+        measurementFrame = 0;
+        measureNativeOverflow(true);
+      });
+    });
+    observer.observe(ta);
+    return () => {
+      observer.disconnect();
+      if (measurementFrame !== 0) {
+        globalThis.cancelAnimationFrame(measurementFrame);
+      }
+    };
+  }, [expanded]);
+
+  return { fitNativeTextareaExactly, syncNativeScrollable, nativeScrollable };
+}
+
 // Compatibility hook for composer call sites. Platform classification is owned
 // centrally by SurfaceProvider so every part of the app agrees on the active
 // interaction model (especially iPad + trackpad and hybrid devices).
@@ -182,7 +264,6 @@ export const ComposerTextarea = forwardRef<
     );
   };
   const selectedSlashCommandRef = useRef<string | null>(null);
-  const [nativeScrollable, setNativeScrollable] = useState(false);
   const {
     trigger,
     setTrigger,
@@ -194,67 +275,6 @@ export const ComposerTextarea = forwardRef<
     pickerOpen,
     sync,
   } = useTextareaCompletionPicker({ inputRef, value, expanded, sessionId, commands });
-
-  const fitNativeTextareaExactly = (ta: HTMLTextAreaElement): void => {
-    // Read the natural content height only after releasing the previous inline
-    // height. Reading scrollHeight first can return the stale tall box after a
-    // long prompt was cleared while focused.
-    ta.style.height = "auto";
-    const needed = nativeTextareaFittedHeight(ta.scrollHeight);
-    ta.style.height = `${String(needed)}px`;
-  };
-
-  const syncNativeScrollable = (ta: HTMLTextAreaElement): void => {
-    const next = nativeTextareaNeedsScroll(ta.scrollHeight, ta.clientHeight);
-    setNativeScrollable((current) => current === next ? current : next);
-  };
-
-  const measureNativeOverflow = (): void => {
-    const ta = inputRef.current;
-    if (!ta || nativeImeOwns()) return;
-    if (!expanded) {
-      const needed = nativeTextareaFittedHeight(ta.scrollHeight);
-      // Collapsing to height:auto while focused races UIKit's caret overlay
-      // after Return and leaves it painted on the previous line (pitfall #63).
-      if (ta.ownerDocument.activeElement === ta) {
-        const current = Number.parseFloat(ta.style.height) || ta.clientHeight;
-        if (needed > current + 1) ta.style.height = `${String(needed)}px`;
-      } else {
-        fitNativeTextareaExactly(ta);
-      }
-    } else {
-      ta.style.removeProperty("height");
-    }
-    syncNativeScrollable(ta);
-  };
-
-  useLayoutEffect(() => {
-    measureNativeOverflow();
-  }, [value, expanded]);
-
-  useEffect(() => {
-    const ta = inputRef.current;
-    if (!ta || typeof ResizeObserver === "undefined") return undefined;
-    let measurementFrame = 0;
-    const observer = new ResizeObserver(() => {
-      // Never mutate the observed textarea during ResizeObserver delivery.
-      // WebKit reports an undelivered-notification loop when height fitting
-      // changes the same border box synchronously. The next frame preserves the
-      // existing caret/IME guards and coalesces a keyboard resize burst.
-      if (measurementFrame !== 0) return;
-      measurementFrame = globalThis.requestAnimationFrame(() => {
-        measurementFrame = 0;
-        measureNativeOverflow();
-      });
-    });
-    observer.observe(ta);
-    return () => {
-      observer.disconnect();
-      if (measurementFrame !== 0) {
-        globalThis.cancelAnimationFrame(measurementFrame);
-      }
-    };
-  }, []);
 
   useEffect(() => {
     const ta = inputRef.current;
@@ -364,6 +384,8 @@ export const ComposerTextarea = forwardRef<
     rememberSelection(ta);
     lastNativeValueRef.current = null;
   }, [value]);
+
+  const { fitNativeTextareaExactly, syncNativeScrollable, nativeScrollable } = useNativeTextareaFit(inputRef, value, expanded, nativeImeOwns);
 
   const writeNativeEdit = (
     ta: HTMLTextAreaElement,

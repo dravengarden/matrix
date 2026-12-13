@@ -1,3 +1,7 @@
+---
+description: Mobile swipe and composer performance diagnosis, isolated Chrome measurements and regression checks.
+---
+
 # Swipe and composer performance evidence for Web 98ba8b5fa
 
 Hawk served `cowboy-v1797083896` from `/run/cowboy-web/sw.js`. The
@@ -183,3 +187,39 @@ visible status and active-session fields and memoize stable chrome.
 Expect less synchronous rendering ahead of input. Verify ordering,
 badges, prompt readiness and transcript follow remain current. Native
 macOS WebKit traces are still needed for the inactive-stream field tail.
+
+## Fix results
+
+I repeated the isolated Mobile Lab above on Hawk against `c5ab0fe7b`
+and the fix. The pager probe wrapped dispatch of the start/end events
+and counted native getters on those stacks. The typing probe counted
+component function calls and textarea getters after one warm-up key.
+
+| Work in the measured window | Before | After |
+| --- | ---: | ---: |
+| Four pager crossings, start / release events | 4 / 4 | 4 / 4 |
+| Synchronous scrollTop reads at start / release | 4 / 8 | 0 / 0 |
+| Accessory button renders for 12 keys | 276 | 0 |
+| Textarea scrollHeight reads for 12 keys | 24 | 0 |
+| Keys received with focus retained | 12 | 12 |
+
+The pager retained 20 keyed rows. An added two-line insert grew the
+textarea to 89 px in both runs. CDP composition n → ni → 你 committed
+once with focus retained and the caret at offset 27. Short printable
+ASCII edits use a conservative width budget. Potential wraps, newlines,
+clears, resizes and uncertain glyphs still use native sizing outside IME
+ownership. The compact editor subscribes to the live draft while the
+toolbar follows emptiness, sendability and attachment changes.
+
+A separate unthrottled Agent → Review → drawer → Review → Agent pass
+counted eight bounding-rectangle reads under the repository tabs before
+and zero after memoizing `ReviewRepositoryControls`. Opening the drawer
+alone accounted for two reads, including one of 121 ms. The desktop
+strip's wheel handler does not mount these MUI Tabs and was unchanged.
+
+Hawk load exceeded 60. **Timing is invalid for acceptance.** In one
+4× pair the eight expensive pager reads took 175–660 ms each before
+the fix. Total textarea getter time fell from 546 ms to zero. Both
+typing windows still recorded 12 long tasks (104–211 ms before,
+69–98 ms after). These probes cannot establish device frame times,
+physical iPhone IME behavior, or resolution of the reported white flash.
