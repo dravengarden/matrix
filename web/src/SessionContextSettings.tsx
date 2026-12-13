@@ -26,7 +26,7 @@ import {
   useScopedForkOverrides,
 } from "./ForkConfiguration";
 import { NewSessionActions } from "./NewSessionActions";
-import { useSessionSubscription } from "./SessionSubscription";
+import { useSwitchSubscription } from "./SessionSubscription";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { ConfirmSheet } from "./Sheet";
 import { SessionProvenance } from "./SessionContextCue";
@@ -355,7 +355,13 @@ function NewSessionForm({
   };
   const placement = useProjectPlacement(true, machines, defaults);
   const provider = placement.installation?.provider || defaults.provider;
-  const subscription = useSessionSubscription(true, provider);
+  const sourceAccount = session.provider_account_id || "default";
+  const sameInstallation = provider === defaults.provider &&
+    (!placement.runtimeMachineId || placement.runtimeMachineId === defaults.runtime_machine);
+  const subscription = useSwitchSubscription(
+    provider,
+    sameInstallation ? snapshot.next_agent?.provider_account_id || sourceAccount : "",
+  );
   const desktop = useSurfaceProfile().kind === "desktop";
   const unresolved =
     observed.delivery?.state === "preparing" || observed.delivery?.state === "unknown";
@@ -372,11 +378,6 @@ function NewSessionForm({
     presets,
   );
   const validPreset = !preset || presets.some((entry) => `${provider}/${entry.id}` === preset);
-  const sourceAccount = session.provider_account_id || "default";
-  const account = snapshot.next_agent?.provider_account_id || sourceAccount;
-  useEffect(() => {
-    if (provider === defaults.provider) subscription.select(account);
-  }, [provider, account]);
   const sameAccount = provider === session.provider && subscription.value === sourceAccount;
   const targetGen = placement.installation?.installed.generation_digest ?? "";
   const [rawOverrides, setOverrides] = useScopedForkOverrides(
