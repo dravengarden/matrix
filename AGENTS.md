@@ -192,13 +192,14 @@ list and the affected paths, and give a reason for `high`.
     advances `owner_turn` and starts a fresh turn budget).
 - Codex runs only GPT-6.3-Astra for new work. Routine reviews stay on Astra
   6.3 Medium (`astra-6-3-medium`, Codex) or Opus High (`opus-high`, Claude);
-  simple changes never need anything stronger (`preset_outside_tier` refuses
-  stronger presets on `routine`). Very simple work (cheap analysis, context
-  asks) uses `astra-6-3-low`. GPT 6.2 (`sol-6-2-*`, `astra-medium`,
+  `preset_outside_tier` refuses stronger presets on `routine`. Codex also uses
+  Medium for elevated reviews, delegation, economy, analysis and context
+  asks. Only the critical class automatically selects Astra 6.3 High
+  (`astra-6-3-high`). GPT 6.2 (`sol-6-2-*`, `astra-medium`,
   `astra-max`, `gpt-6.2-*`) is retired for new work (`model_retired`);
   continuing an existing 6.2 child still works.
 - On `risk: high` (with a concrete `reason`), Codex automatically routes to
-  **Astra 6.3 High** (`astra-6-3-high`) and Claude automatically routes to
+  **Astra 6.3 Medium** (`astra-6-3-medium`) and Claude automatically routes to
   **Opus Max** (`opus-max`, highest Opus effort; fallback `opus-high` on older
   plugin generations). Do not declare high for path matches alone.
   **Never use an Astra effort above high (`astra-6-3-xhigh`/`max`/`ultra`,

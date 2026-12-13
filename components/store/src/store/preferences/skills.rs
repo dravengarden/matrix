@@ -117,10 +117,10 @@ fn candidate(provider: &str, family: &str, effort: &str) -> Candidate {
 impl Default for ReviewSkillConfig {
     fn default() -> Self {
         let c = candidate;
-        // Codex runs only GPT-6.3-Astra: medium by default, high for declared
-        // high risk, low for cheap work; efforts above high stay explicit-only.
+        // Codex runs only GPT-6.3-Astra: medium even for high-risk
+        // reviews. Only the critical resolver row defaults to high.
         let high = vec![
-            c("codex", "astra", "high"),
+            c("codex", "astra", "medium"),
             c("claude-code", "opus", "max"),
             c("antigravity", "gemini-neon", "xhigh"),
         ];
@@ -134,7 +134,7 @@ impl Default for ReviewSkillConfig {
                 high: high.clone(),
                 design: high,
                 analysis: vec![
-                    c("codex", "astra", "low"),
+                    c("codex", "astra", "medium"),
                     c("claude-code", "sonnet", "medium"),
                     c("antigravity", "gemini-hydrogen", "high"),
                 ],
@@ -142,7 +142,7 @@ impl Default for ReviewSkillConfig {
             quota_conserve_threshold_percent: 20,
             quota_conserve_tiers: QuotaConserveTiers {
                 routine: vec![
-                    c("codex", "astra", "low"),
+                    c("codex", "astra", "medium"),
                     c("claude-code", "opus", "default"),
                     c("antigravity", "gemini-hydrogen", "high"),
                 ],
@@ -206,8 +206,8 @@ impl Default for DelegationSkillConfig {
         Self {
             executors: Executors {
                 // Complexity is not risk: Codex reaches high only through a
-                // declared high-risk class, never through complexity.
-                simple: vec![c("codex", "astra", "low")],
+                // declared critical class, never through complexity.
+                simple: vec![c("codex", "astra", "medium")],
                 standard: vec![
                     c("codex", "astra", "medium"),
                     c("antigravity", "gemini-neon", "high"),

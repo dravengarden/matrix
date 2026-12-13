@@ -4,7 +4,7 @@
 //! human chat approval or Matrix UI approval (`Allow once`).
 //!
 //! Without such approval `models/routing.json` routes Codex reviews to
-//! GPT-6.3-Astra Medium (routine) or High (declared high risk). Astra at low,
+//! GPT-6.3-Astra Medium by default or High only for the critical class. Astra at low,
 //! medium or high is not gated here. The error code keeps its historical
 //! name `astra_max_approval_required` for client compatibility.
 

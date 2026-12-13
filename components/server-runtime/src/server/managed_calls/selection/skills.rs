@@ -74,6 +74,7 @@ fn auto_allowed(config: &ReviewSkillConfig, provider: &str, preset: &Value) -> b
     }
     let family = routing::analysis_family(model);
     if family == Some("fable")
+        || (model == "gpt-6.3-astra" && routing::effort(preset) != "medium")
         || crate::server::codex_models::restricted_effort(model, routing::effort(preset))
     {
         return false;
@@ -364,6 +365,10 @@ mod tests {
             candidate("claude-code", "opus", "high"),
             candidate("codex", "astra", "medium"),
         ];
+        // Older saved preferences must not lower or raise the automatic effort.
+        config.quota_conserve_tiers.routine = vec![candidate("codex", "astra", "low")];
+        config.tiers.high = vec![candidate("codex", "astra", "high")];
+        config.tiers.design = config.tiers.high.clone();
         let call = review_request(Purpose::Review, false, None);
         let view = |quota| {
             review_view(
@@ -397,14 +402,18 @@ mod tests {
         stale["stale"] = json!(true);
         let mut reset = thin.clone();
         reset["limits"]["rateLimits"]["primary"]["resetsAt"] = json!(now / 1000 - 1);
-        for (quota, expected) in [
-            (None, "astra-6-3-medium"),
-            (Some((&thin, now)), "astra-6-3-low"),
-            (Some((&stale, now)), "astra-6-3-medium"),
-            (Some((&reset, now)), "astra-6-3-medium"),
+        for (quota, mode) in [
+            (None, "normal"),
+            (Some((&thin, now)), "conserve"),
+            (Some((&stale, now)), "normal"),
+            (Some((&reset, now)), "normal"),
         ] {
-            assert_eq!(select(quota), expected);
-            assert_eq!(view(quota)["routine"]["preset"], expected);
+            assert_eq!(select(quota), "astra-6-3-medium");
+            assert_eq!(view(quota)["quota_mode"], mode);
+            assert_eq!(view(quota)["routine"]["preset"], "astra-6-3-medium");
+        }
+        for tier in ["high", "design_high", "design"] {
+            assert_eq!(view(None)[tier]["preset"], "astra-6-3-medium");
         }
         let claude = json!([
             {"id":"opus-high","values":{"model":"opus","effort":"high"}},
@@ -529,17 +538,23 @@ mod tests {
                 },
             )
         };
-        assert_eq!(select(None, &pref).unwrap(), "astra-6-3-low");
+        assert_eq!(
+            select(None, &pref).unwrap_err()["error"]["code"],
+            "preset_unavailable"
+        );
         assert_eq!(
             select(Some("astra-6-3-medium"), &pref).unwrap(),
             "astra-6-3-medium"
         );
-        // A stored `sol` reviewer list is ignored, never a reason to refuse.
+        // A stored `sol` reviewer list does not change the exclusion.
         let stored = ReviewPreferences {
             gpt: vec!["sol".into()],
             ..Default::default()
         };
-        assert_eq!(select(None, &stored).unwrap(), "astra-6-3-low");
+        assert_eq!(
+            select(None, &stored).unwrap_err()["error"]["code"],
+            "preset_unavailable"
+        );
     }
 
     #[test]
@@ -548,18 +563,19 @@ mod tests {
         let mut config = ReviewSkillConfig::default();
         let caller = (true, Some(Some("astra")));
         // Codex offers only the caller's family: avoiding it is a preference,
-        // so the routed low preset still wins over the native default.
+        // so the routed medium preset still wins over the native default.
         assert_eq!(
             analysis_choice(&presets, "codex", &config, caller, false)
                 .unwrap()
                 .preset["id"],
-            "astra-6-3-low"
+            "astra-6-3-medium"
         );
         presets.as_array_mut().unwrap().push(
             json!({"id":"luna-max","values":{"model":"gpt-6-luna","reasoning_effort":"max"}}),
         );
         config.tiers.analysis = vec![
             candidate("codex", "astra", "low"),
+            candidate("codex", "astra", "medium"),
             candidate("codex", "luna", "max"),
         ];
         assert_eq!(
@@ -573,7 +589,7 @@ mod tests {
             analysis_choice(&presets, "codex", &config, caller, false)
                 .unwrap()
                 .preset["id"],
-            "astra-6-3-low"
+            "astra-6-3-medium"
         );
     }
 
