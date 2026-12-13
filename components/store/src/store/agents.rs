@@ -258,6 +258,7 @@ async fn agent_revisions_are_immutable_and_owner_scoped() -> Result<()> {
 
 #[derive(sqlx::FromRow)]
 pub struct LegacySession {
+    pub bound: bool,
     pub id: String,
     pub provider: String,
     pub provider_account_id: String,
@@ -266,11 +267,23 @@ pub struct LegacySession {
 }
 
 impl Store {
+    /// A deleted row can still say running. Bound sessions retain independent Tools targets.
     pub async fn legacy_agent_sessions(&self, owner: &str) -> Result<Vec<LegacySession>> {
-        Ok(both!(self, db, {
-            sql::query_as("SELECT s.id,s.provider,s.provider_account_id,CAST(s.config_preferences AS TEXT) AS config,s.machine_id FROM sessions s WHERE s.owner_user_id=$1 ORDER BY s.id")
-                .bind(owner).fetch_all(&db.pool).await?
-        }))
+        macro_rules! read {
+            ($db:expr,$deleted:literal) => {
+                sql::query_as(concat!(
+                    "SELECT s.id,s.provider,s.provider_account_id,CAST(s.config_preferences AS TEXT) AS config,s.machine_id, ",
+                    "EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=s.id AND a.state='active' AND a.agent_id IS NOT NULL) AS bound ",
+                    "FROM sessions s WHERE s.owner_user_id=$1 AND s.", $deleted, " IS NULL ",
+                    "AND s.trashed_at_ms IS NULL AND s.status IN ('starting','running','busy') ",
+                    "ORDER BY s.id"
+                )).bind(owner).fetch_all(&$db.pool).await?
+            }
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => read!(db, "deleted_at"),
+            StorageBackend::Sqlite(db) => read!(db, "deleted_at_ms"),
+        })
     }
 
     pub async fn translate_agent_folder(&self, owner: &str, id: &str, agent: &str) -> Result<bool> {

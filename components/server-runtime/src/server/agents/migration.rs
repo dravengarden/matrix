@@ -128,11 +128,37 @@ fn targets(refs: &mut Vec<Reference>, source: &str, targets: Vec<agent_tools::Ca
     }
 }
 
-pub(crate) async fn references(state: &AppState, owner: &str) -> Result<Vec<Reference>> {
+pub(crate) async fn references(
+    state: &AppState,
+    owner: &str,
+    registry: &Registry,
+) -> Result<Vec<Reference>> {
     let db = store(state)?;
     let mut refs = vec![];
+
     for session in db.legacy_agent_sessions(owner).await? {
         let p = &session.provider;
+        if let Some(items) = agent_tools::session_override(state, &session.id)
+            .calls
+            .targets
+        {
+            targets(&mut refs, &session.id, items);
+        }
+        if session.bound {
+            continue;
+        }
+        if session.provider_account_id == "default" {
+            if provider_accounts::creatable_default(p).is_err() {
+                continue;
+            }
+        } else if !registry
+            .accounts
+            .iter()
+            .any(|a| a.id.as_str() == session.provider_account_id)
+        {
+            // A removed account is historical. Never substitute today's default.
+            continue;
+        }
         let config: Value = serde_json::from_str(&session.config)?;
         let preset = if ["model", "reasoning_effort", "effort", "thought_level"]
             .iter()
@@ -158,12 +184,6 @@ pub(crate) async fn references(state: &AppState, owner: &str) -> Result<Vec<Refe
             Some(session.provider_account_id),
             preset,
         ));
-        if let Some(items) = agent_tools::session_override(state, &session.id)
-            .calls
-            .targets
-        {
-            targets(&mut refs, &session.id, items);
-        }
     }
     let actor = FolderActor {
         user_id: Some(owner.into()),
@@ -191,30 +211,30 @@ pub(crate) async fn references(state: &AppState, owner: &str) -> Result<Vec<Refe
         refs.push(Reference::new("folder", &f.id, &provider, None, preset));
     }
     for a in db.list_automations(owner, false).await? {
-        for id in [a.active_revision_id, a.pending_revision_id]
-            .into_iter()
-            .flatten()
+        if a.state != crate::store::automations::AutomationState::Active {
+            continue;
+        }
+        if let Some(id) = a.active_revision_id
+            && let Some(r) = db.get_automation_revision(&id).await?
         {
-            if let Some(r) = db.get_automation_revision(&id).await? {
-                // The null preset of a bound automation is the R2 launch
-                // projection, not a second legacy selector to generate.
-                if r.definition_digest.starts_with("v2:sha256:") {
-                    continue;
-                }
-                let spec: Value = serde_json::from_str(&r.canonical_config_json)?;
-                let kind = if spec["trigger"]["kind"] == "cron" {
-                    "cron"
-                } else {
-                    "automation"
-                };
-                refs.push(Reference::new(
-                    kind,
-                    &id,
-                    &r.provider_id,
-                    r.provider_account_id,
-                    spec["agent"]["preset"].as_str().map(str::to_owned),
-                ));
+            // The null preset of a bound automation is the R2 launch
+            // projection, not a second legacy selector to generate.
+            if r.definition_digest.starts_with("v2:sha256:") {
+                continue;
             }
+            let spec: Value = serde_json::from_str(&r.canonical_config_json)?;
+            let kind = if spec["trigger"]["kind"] == "cron" {
+                "cron"
+            } else {
+                "automation"
+            };
+            refs.push(Reference::new(
+                kind,
+                &id,
+                &r.provider_id,
+                r.provider_account_id,
+                spec["agent"]["preset"].as_str().map(str::to_owned),
+            ));
         }
     }
     if let Some(prefs) = db.preferences(owner, SKILLS_SCOPE).await? {
@@ -338,7 +358,7 @@ async fn migrate(state: &AppState, owner: &str, write: bool) -> Result<Vec<Value
                 .push(id);
         }
     }
-    for r in references(state, owner).await? {
+    for r in references(state, owner, &registry).await? {
         if let Err(error) = translation
             .translate(state, owner, &registry, &r, write)
             .await

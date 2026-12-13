@@ -92,6 +92,14 @@ Implementation note for Decision 9 (R2 req-rf4at2). Automations use the runtime 
     once against a copy of the Hawk production store before the switch
     release is activated; any mismatch blocks activation.
 
+Implementation note for Decision 11. The store check covers live legacy sessions,
+untrashed folder defaults, active revisions of enabled automations and cron,
+Skill Config, Tools targets and new MCP requests using distinct current selectors.
+Deleted accounts, retired card defaults, closed or trashed sessions and completed
+call receipts do not supply launch targets. The gate exercises image and
+continuation inputs synthetically. Retired folder presets remain visible in the
+migration report and must be refused by both paths.
+
 ## Delta
 
 ### ADDED req-ag9w01: Agents are named bindings resolved through unchanged checks
