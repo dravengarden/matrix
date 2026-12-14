@@ -92,31 +92,37 @@ has an unrestricted User ceiling only. Require all mandatory inputs and
 reject unknown or contradictory policy. An absent optional overlay contributes
 no restriction. An explicit empty allowlist denies all.
 
-Intersect allowed actions, tools, MCP methods, targets and placements. Union
+Intersect allowed actions, tools, MCP methods, MCP signed `Binding.sources`
+allowlists, targets and placements, preserving empty-source-list denial. Union
 denials and required approvals. Take the lowest compatible spend, concurrency
 and delegation limits. Require a sandbox satisfying every restriction or deny.
 A caller may narrow only. Reject attempted escalation under req-g10008.
 Use the same resolver for preview and admission. Enforce again at dispatch,
-relay delivery, continuation and resume against the frozen maximum and
-current mandatory restrictions. A later relaxation cannot expand a session.
+relay delivery (including Machine MCP source forwarding), continuation and
+resume against the frozen maximum and current mandatory restrictions. A later
+relaxation cannot expand a session.
 
-- Verified-by: manual:Run generated property tests replacing each input by a subset and assert no added action, larger limit, weaker sandbox or lost approval. Check permutation, idempotence, empty sets, missing floors and conflicting constraints.
+- Verified-by: manual:Run generated property tests replacing each input (including MCP source allowlists) by a subset and assert no added action, source, larger limit, weaker sandbox or lost approval. Check permutation, idempotence, empty sets, missing floors, conflicting constraints and rollback parity.
 
 ### ADDED req-v2p703: Pin the admitted policy in the session binding
 
-Atomically store nullable policy_digest and policy_snapshot on session_agents
-with the new binding before dispatch. Hash versioned RFC 8785 canonical JSON
-with SHA-256 over the resolved maximum, sorted resource IDs and revisions,
-binding epochs, placement, input revisions and permitted secret-free
-constraints. Bind to owner, session incarnation, agent_no and Agent revision.
-Use identical encoding on both stores. Keep recovery independent of mutable
-heads. Reject missing, corrupt or mismatched new snapshots without fallback.
-Identify legacy admissions by a persisted schema discriminator. Leave every
-pre-cutover row untouched on its existing enforcement path. Preserve live
-configuration within the maximum and honor revocations immediately. Never
-restart workers, regenerate MCP plans or replace queued work on adoption.
+Persist the required policy schema version with the authoritative session
+creation intent before creating `session_agents`, and mark post-cutover rows
+pending until binding, nullable `policy_digest` and `policy_snapshot` commit
+together before dispatch. Hash versioned RFC 8785 canonical JSON
+with SHA-256 over the resolved maximum (including MCP `sources`), sorted
+resource IDs and revisions, binding epochs, placement, input revisions and
+permitted secret-free constraints. Bind to owner, session incarnation,
+agent_no and Agent revision. Use identical encoding on both stores. Keep
+recovery independent of mutable heads. Refuse startup reconciliation,
+reactivation or recovery of any post-cutover session whose required snapshot
+is pending, missing, corrupt or mismatched without falling back to legacy
+admission. Leave every pre-cutover row untouched on its existing enforcement
+path. Preserve live configuration within the maximum and honor revocations
+immediately. Never restart workers, regenerate MCP plans or replace queued
+work on adoption.
 
-- Verified-by: manual:Compare deterministic hashes across stores and orderings, corrupt one snapshot, revoke and restore a binding, and resume old and new sessions after Controller restart.
+- Verified-by: manual:Compare deterministic hashes across stores and orderings, crash between session creation intent and binding, run startup reconciliation after row loss, corrupt one snapshot, revoke and restore a binding, and resume old and new sessions after Controller restart.
 
 ## Verification
 

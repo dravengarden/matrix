@@ -50,15 +50,19 @@ vocabulary, indexes, adapters and discovery. Keep the existing Card version
 and resident MCP surface. No independent browser joins for eligibility,
 quota, placement or authorization.
 
-Add a person-only POST /api/cards/query for session-independent reads.
-Reuse the shared evaluator with authenticated service and owner scope,
-equivalent cost limits per principal, permission filtering before counts,
-private no-store responses and scoped cursors. Refuse session-dependent
-reads without context. Never invent a session, select another open session
-or mint an agent grant. Keep existing session reads scoped to their owner.
-Load L0 pages, L1 on selection and L2 facets on demand. Separate definition,
-visibility and live revisions. Discard stale responses on owner or selection
-change. Clear hidden data immediately and respect Retry-After.
+Add a person-only POST /api/cards/query for session-independent reads and
+register its exact route as a product read in `components/server-auth/src/server/http_policy.rs`
+(never falling through to `AdminOperator`). Retain `is_person()`, derive the
+scoped Card profile from current enabled-user product permissions before and
+after evaluation, and reuse the shared evaluator with authenticated service
+and owner scope, equivalent cost limits per principal, permission filtering
+before counts, private no-store responses and scoped cursors. Refuse
+session-dependent reads without context. Never invent a session, select
+another open session or mint an agent grant. Keep existing session reads
+scoped to their owner. Load L0 pages, L1 on selection and L2 facets on demand.
+Separate definition, visibility and live revisions. Discard stale responses on
+owner or selection change. Clear hidden data immediately and respect
+Retry-After.
 
 Keep domain-specific form inputs and writes including `web/src/api/agents.ts`.
 Reauthorize each mutation at its writer, compare expected revisions and
@@ -67,7 +71,7 @@ the changed fields. An action hint grants no permission. On unsupported
 Controller versions keep the complete legacy view. Never retry a denial
 through a broader endpoint or combine inconsistent read models.
 
-- Verified-by: manual:Compare UI and MCP projections under equivalent scope, test first-run Settings, hidden refs, pagination, throttling, stale replies and denied writes with two owners.
+- Verified-by: manual:Compare UI and MCP projections under equivalent scope, test zero-session product user without admin cookie, restricted viewer, disabled user, automation caller, hidden refs, pagination, throttling, stale replies and denied writes with two owners.
 
 ### ADDED req-v2p803: Select Agent and Workspace and derive placement
 

@@ -55,24 +55,23 @@ placement and configuration matches except model and effort. Create or reuse
 one canonical head per group with the owner's selected default. Archive each
 superseded head with alias_of pointing directly to that live head. Preserve
 old names, IDs, generation keys and revision payloads. Exclude aliases from
-pickers and generation. Resolve unique legacy names and IDs for fresh requests
-with the old model/effort as defaults subject to current gates. Expose the
+pickers and generation. Resolve unique legacy names, IDs and original legacy `(Backend, account, preset)`
+selector tuples in `agents::legacy` and startup translation for fresh requests
+and delegation, preserving the archived alias's model and effort subject to
+current gates without regenerating archived keys. Expose the
 canonical ID and alias warning. Refuse ambiguous names, chains, cycles, hidden
 or archived targets. Leave unresolved groups on the legacy path with a
 migration report. Never follow aliases for pinned revisions or recovery.
 
 Add a person-only Replace Agent action in `web/src/agents/AgentsPage.tsx`.
 Preview new Credential and Runtime compatibility, slug, affected aliases,
-Folders, Routes and Automations. Apply req-v2c010 to the entire replacement plan. On confirmation create a new ID, copy only
-revalidated settings and move explicitly selected future defaults and Route
-references. Stage changed Automations for fresh approval. Compare all input
-revisions and commit together or return conflict with no writes. Replay by
+Folders, Routes and Automations. Apply req-v2c010 to the entire replacement plan. On confirmation serialize with the Hub Folder mutation order, drain earlier Folder write-behind snapshots, compare all input revisions including a durable Folder revision, create a new ID, copy only revalidated settings and move explicitly selected future defaults and Route references atomically (publishing committed Folder defaults to the Hub before releasing that order and rejecting stale subsequent Folder snapshots on both stores). Stage changed Automations for fresh approval. Commit together or return conflict with no writes. Replay by
 owner and operation ID returns the same receipt. Keep the original available
 to unselected references. Refuse archival while live dependencies remain.
 Never redirect an alias across Credentials or mutate session_agents,
 binding_snapshots, queued calls or native sessions.
 
-- Verified-by: manual:Replay migration and replacement twice, inject a stale Folder and verify atomic failure, then resume a pinned legacy session under its original account.
+- Verified-by: manual:Replay migration and replacement twice, test calls.start/delegation/Folder migration after restart with an archived nondefault preset, race queued Folder write-behind against replacement, and resume a pinned legacy session under its original account.
 
 ### ADDED req-v2p503: Resolve role intent separately from Agent identity
 
@@ -101,7 +100,11 @@ Keep existing Automation model semantics and legacy non-Route selection.
 ## Verification
 
 Exercise UI and API with two owners, an old Web client and an in-flight call.
-Ship readers before writers. During Class A rollback retain compatible revision
-payloads and legacy references. Disable new edits before reverting to a writer
-that permits rebinding. Require parity of live workers, keepers, credential
-generations and MCP plans across Controller restart and Web reload.
+Ship readers before writers. Agent slug/alias changes retain Class A rollback
+with compatible revision payloads and legacy references. Classify Route
+narrowing overlay enforcement as Class B: persist an incompatible schema
+version or admission fence for restricted Routes and block downgrade unless
+the prior reader preserves or refuses those restrictions. Disable new edits
+before reverting to a writer that permits rebinding. Require parity of live
+workers, keepers, credential generations and MCP plans across Controller
+restart and Web reload.

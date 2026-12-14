@@ -65,12 +65,16 @@ Reuse req-p8v4km, req-d4t7wk and req-z9n3ka for UTC today, trailing 7/30 days,
 tokens, cache share from summed counts and estimated USD. Withhold incomplete
 estimates. Display independent anthropic-ratelimit-* and x-ratelimit-* evidence
 and last 429 at Credential scope. Never allocate that headroom to an Agent.
-Deduplicate windows by owner, quota_pool_id, meter and window using newest
-valid observations. Only explicit common pool identity permits coalescing.
-Never sum percentages or infer a subscription window from passive spend.
-Filtering turns leaves shared pool labels and values intact.
+Deduplicate windows through an authoritative observation-to-pool mapping
+(preserving P1 provenance on `entitlements` and `quota_pools` while allowing
+multiple linked Credential observations to reference one verified upstream
+pool key) by owner, verified pool key, meter and window using newest valid
+observations. Only explicit verified common pool identity permits coalescing;
+keep unverified or unknown-meter pools separate even when labels and reset
+times match. Never sum percentages or infer a subscription window from passive
+spend. Filtering turns leaves shared pool labels and values intact.
 
-- Verified-by: manual:Reconcile two Agents sharing one Credential plus an API sibling, unknown turns, purged sessions, duplicate pool rows, missing prices and a historical 429 before and after unlink.
+- Verified-by: manual:Reconcile two Agents sharing one Credential plus an API sibling, unknown turns, purged sessions, shared and independent windows with identical labels/resets, missing prices and a historical 429 before and after unlink.
 
 ### ADDED req-v2p603: Show preferred quota windows in the compact Status Bar
 
