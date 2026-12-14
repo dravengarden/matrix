@@ -161,18 +161,16 @@ impl Store {
         let maximum = EffectivePolicy::resolve(inputs)
             .map_err(|reason| anyhow::anyhow!("policy denied {reason:?}"))?;
         let capabilities = maximum.tools.clone().unwrap_or_default();
-        let signed = inputs.iter().find(|f| f.kind == super::Input::Signed);
-        if let Some(grant) = signed {
-            ensure!(
-                grant
-                    .policy
-                    .mcp
+        let colocated = inputs
+            .iter()
+            .find(|f| f.kind == super::Input::RuntimeMachine)
+            .zip(
+                inputs
                     .iter()
-                    .flatten()
-                    .all(|b| maximum.admits_binding(b, None)),
-                "signed selection exceeds policy"
-            );
-        }
+                    .find(|f| f.kind == super::Input::WorkspaceMachine),
+            )
+            .is_some_and(|(a, b)| a.id == b.id);
+        let mut inputs = inputs.to_vec();
         macro_rules! reserve {($db:expr)=>{{
                 let mut tx = sql::begin(&$db.pool).await?;
                 let mut pins = std::collections::BTreeSet::new();
@@ -200,8 +198,9 @@ impl Store {
                             }
                             super::registry::Resource::CatalogRef(_)=>anyhow::bail!("unresolved skill"),
                             resource => {
-                                ensure!(constraints.is_none(),"unsupported MCP constraints");
-                                epoch=Some(authorize_server(&resource,&definition,signed.context("missing MCP grant")?)?);
+                                let signed=inputs.iter_mut().find(|f|f.kind==super::Input::Signed).context("missing MCP grant")?;
+                                let limits=constraints.as_deref().map(serde_json::from_str).transpose()?;
+                                epoch=Some(authorize_server(&resource,&definition,signed,colocated,limits)?);
                             }
                         }
                         pins.insert(Pin {
@@ -212,6 +211,10 @@ impl Store {
                     }
                 }
                 ensure!(pins.len()==definition.skills.len()+definition.mcp_bindings.len()+inputs.iter().filter(|f| f.kind==super::Input::Profile).count(), "missing resource set");
+                let admitted=EffectivePolicy::resolve(&inputs).map_err(|reason|anyhow::anyhow!("policy denied {reason:?}"))?;
+                if let Some(signed)=inputs.iter().find(|f|f.kind==super::Input::Signed){
+                    ensure!(signed.policy.mcp.iter().flatten().all(|b|admitted.admits_binding(b,None)),"signed selection exceeds policy");
+                }
                 let data = canonical(&(pins, inputs))?;
                 let result=sql::query("INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,required_policy_schema,inputs) SELECT $1,$2,$3,$4,1,$5 WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1) ON CONFLICT(session_id) DO NOTHING").bind(session).bind(owner).bind(agent).bind(revision).bind(data).execute(&mut *tx).await?;
                 ensure!(result.rows_affected() == 1, "policy intent conflict");
@@ -228,30 +231,68 @@ impl Store {
 fn authorize_server(
     resource: &super::registry::Resource,
     definition: &crate::store::reader_floor::AgentRevision,
-    grant: &Floor,
+    grant: &mut Floor,
+    colocated: bool,
+    limits: Option<EffectivePolicy>,
 ) -> Result<String> {
     use super::registry::Resource;
     use crate::store::mcp_servers::{Placement, Transport};
-    let matches = grant.policy.mcp.iter().flatten().any(|b| {
-        definition.mcp_bindings.contains(&b.name)
-            && match resource {
-                Resource::McpRef(name) => *name == b.name,
-                Resource::Mcp(server) => {
-                    server.name == b.name
-                        && server.transport == Transport::Stdio
-                        && server.placement == Placement::Workspace
-                        && b.tools.iter().all(|t| server.tools.contains(t))
-                        && b.sources.iter().all(|s| server.sources.contains(s))
-                }
-                Resource::Explicit { binding, .. } => {
-                    binding.name == b.name
-                        && binding.server == b.server
-                        && b.tools.iter().all(|t| binding.tools.contains(t))
-                        && b.sources.iter().all(|s| binding.sources.contains(s))
-                }
-                _ => false,
-            }
-    });
-    ensure!(matches, "required signed MCP grant unavailable");
+    let name = match resource {
+        Resource::McpRef(name) => name,
+        Resource::Mcp(server) => &server.name,
+        Resource::Explicit { binding, .. } => &binding.name,
+        _ => anyhow::bail!("unresolved MCP definition"),
+    };
+    ensure!(
+        definition.mcp_bindings.contains(name),
+        "unexpected MCP reference"
+    );
+    let active = grant
+        .policy
+        .mcp
+        .iter_mut()
+        .flatten()
+        .find(|b| b.name == *name)
+        .context("missing signed selection")?;
+    match resource {
+        Resource::Mcp(server) => {
+            // Native transport runs on the execution Machine. A runtime
+            // selection is reachable there only on a colocated placement.
+            ensure!(
+                server.transport == Transport::Stdio
+                    && (server.placement == Placement::Workspace
+                        || (server.placement == Placement::Runtime && colocated)),
+                "unsupported MCP placement"
+            );
+            active.tools.retain(|t| server.tools.contains(t));
+            active.sources.retain(|s| server.sources.contains(s));
+        }
+        Resource::Explicit { binding, .. } => {
+            ensure!(binding.server == active.server, "MCP generation changed");
+            active.tools.retain(|t| binding.tools.contains(t));
+            active.sources.retain(|s| binding.sources.contains(s));
+        }
+        Resource::McpRef(_) => {}
+        _ => anyhow::bail!("unsupported MCP resource"),
+    }
+    if let Some(limits) = limits {
+        let EffectivePolicy { tools, sources, .. } = limits.clone();
+        ensure!(
+            limits
+                == EffectivePolicy {
+                    tools: tools.clone(),
+                    sources: sources.clone(),
+                    ..Default::default()
+                },
+            "unsupported MCP restriction"
+        );
+        if let Some(tools) = tools {
+            active.tools.retain(|t| tools.contains(t));
+        }
+        if let Some(sources) = sources {
+            active.sources.retain(|s| sources.contains(s));
+        }
+    }
+    active.validate()?;
     Ok(grant.id.clone())
 }

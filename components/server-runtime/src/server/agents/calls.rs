@@ -62,16 +62,29 @@ pub async fn restore(state: &AppState, record: &Record) -> Result<Option<Binding
     )
     .await
     .map_err(|r| anyhow::anyhow!(r.code))?;
-    let route: Option<Value> = record
+    let mut route: Option<Value> = record
         .labels
         .get(ROUTE_LABEL)
         .map(|raw| serde_json::from_str(raw))
         .transpose()?;
-    if let Some(receipt) = &route {
+    if let Some(receipt) = &mut route {
         ensure!(
             receipt["agent_id"] == id && receipt["agent_revision"] == revision,
             "invalid_reference"
         );
+        // Recover the model from the admitted preset without extending the worker label.
+        receipt["model"] = if let Some(preset) = record.preset.as_deref() {
+            let manifest = catalog::manifest(state, &provider)?;
+            let selected = manifest
+                .configuration
+                .presets
+                .iter()
+                .find(|p| p.id == preset || format!("{provider}/{}", p.id) == preset)
+                .context("preset_unavailable")?;
+            catalog::pair(selected).0
+        } else {
+            d.model.clone()
+        };
     }
     Ok(Some(Binding {
         pair: None,

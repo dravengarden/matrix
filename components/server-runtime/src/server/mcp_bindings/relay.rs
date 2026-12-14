@@ -221,7 +221,10 @@ async fn handle_inner(
             };
             let profile = session.admission.lock().profile(&state.service_id);
             let method = message.get("method").and_then(Value::as_str);
-            if !policy_current(state, &profile, method).await || session.current(state).is_err() {
+            if !cowboy::mcp_source_policy::request(&profile.binding, message)
+                || !policy_current(state, &profile, method).await
+                || session.current(state).is_err()
+            {
                 retire(state, handle, &session);
                 return failure("mcp_authority_ended");
             }
@@ -250,7 +253,11 @@ async fn handle_inner(
                 return failure("mcp_authority_ended");
             }
             match response {
-                Ok(value) if value.get("response").is_some() => {
+                Ok(value)
+                    if value.get("response").is_some_and(|response| {
+                        cowboy::mcp_source_policy::delivery(&profile.binding, response)
+                    }) =>
+                {
                     flight.completed = true;
                     value
                 }

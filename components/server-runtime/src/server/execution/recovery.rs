@@ -436,6 +436,12 @@ pub async fn recover(
     if !grant.current() {
         return StatusCode::FORBIDDEN.into_response();
     }
+    if crate::server::agents::policy::check(&state, &session)
+        .await
+        .is_err()
+    {
+        return StatusCode::CONFLICT.into_response();
+    }
     let Ok(_lifecycle) = state.hub.reserve_execution_maintenance(&session) else {
         return StatusCode::CONFLICT.into_response();
     };
@@ -1057,6 +1063,7 @@ pub async fn before_reload(
     session: &str,
     confirm_active_turn: bool,
 ) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
+    crate::server::agents::policy::check(state, session).await?;
     let meta = state
         .hub
         .session_info(session)
@@ -1103,6 +1110,7 @@ pub async fn before_reset(
     state: &Arc<AppState>,
     session: &str,
 ) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
+    crate::server::agents::policy::check(state, session).await?;
     if let Some(info) = state.hub.session_info(session) {
         ensure_experiment_launch_supported(
             &state.machine_control,
@@ -1181,6 +1189,7 @@ async fn prepare_auto_recovery(
     target_lost: bool,
     key: cowboy::session_agent_key::SessionAgentKey,
 ) -> Result<Option<crate::supervisor::RecoveryHandoff>, String> {
+    crate::server::agents::policy::check(state, session).await?;
     if state
         .hub
         .session_info(session)

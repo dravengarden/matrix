@@ -1,3 +1,4 @@
+import { PolicyProfiles } from "./integration/PolicyProfiles";
 import React, { useState } from "react";
 import { ContextRolloverPreferencesSection } from "./ContextRolloverPreferencesSection";
 import { Box, Button, MenuItem, Select, Stack, Switch, Typography } from "@mui/material";
@@ -62,48 +63,12 @@ function ProfileSummary({
           ? `${calls.max_concurrent} concurrent calls · ${calls.max_per_turn} per turn`
           : "Calls disabled"}
       </Typography>
-      {profiles?.map((profile) => (
-        <Box key={`${profile.id}-${profile.revision}`}>
-          <Typography variant="caption" component="div">
-            {profile.id} · revision {profile.revision} ·{" "}
-            {profile.affected_agents.map((a) => a.name).join(", ")}
-            {profile.concurrency !== null && ` · concurrency ${profile.concurrency}`}
-            {profile.tool_count !== null && ` · ${profile.tool_count} selected tools`}
-          </Typography>
-          {onNarrow &&
-            profile.head?.revision === profile.revision &&
-            profile.concurrency !== null &&
-            profile.concurrency > 1 && (
-              <Button
-                size="small"
-                disabled={disabled}
-                onClick={() => onNarrow(profile, Number(profile.concurrency) - 1)}
-              >
-                Create revision with concurrency {profile.concurrency - 1}
-              </Button>
-            )}
-          {onAdopt && profile.head && profile.head.revision > profile.revision && (
-            <Box>
-              <Typography variant="caption" component="div">
-                Revision {profile.head.revision} · concurrency {profile.head.concurrency}. Only
-                selected Agents will change.
-              </Typography>
-              {profile.affected_agents.map((agent) => (
-                <Button
-                  size="small"
-                  disabled={disabled}
-                  key={agent.id}
-                  onClick={() => {
-                    if (profile.head) onAdopt(agent, { ...profile, ...profile.head });
-                  }}
-                >
-                  Adopt revision {profile.head?.revision} for {agent.name}
-                </Button>
-              ))}
-            </Box>
-          )}
-        </Box>
-      ))}
+      <PolicyProfiles
+        profiles={profiles ?? []}
+        onAdopt={onAdopt}
+        onNarrow={onNarrow}
+        disabled={disabled}
+      />
     </>
   );
 }
@@ -379,7 +344,10 @@ export function AgentToolsSettings(): React.JSX.Element {
       </Typography>
       {error && (
         <Typography variant="caption" color="error">
-          {error}
+          {error}{" "}
+          <Button size="small" disabled={saving} onClick={() => save(fetchAgentTools)}>
+            Reload latest settings
+          </Button>
         </Typography>
       )}
       {current && value && (

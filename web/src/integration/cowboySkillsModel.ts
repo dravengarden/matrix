@@ -36,6 +36,7 @@ export interface SkillChoices {
   post_delivery_review: string[];
 }
 export interface SkillDirectory {
+  bound_agent_ids?: { review: string[]; delegation: string[] };
   affected_agents?: { review: string[]; delegation: string[] };
   dataset: string;
   revision: number;

@@ -124,6 +124,12 @@ impl Snapshot {
         ensure!(digest == hash && json == bytes, "policy mismatch");
         Ok(expected)
     }
+    pub fn input_revision(&self, kind: Input) -> Option<u64> {
+        self.inputs
+            .iter()
+            .find(|f| f.kind == kind)
+            .map(|f| f.revision)
+    }
     pub fn input_id(&self, kind: Input) -> Option<&str> {
         self.inputs
             .iter()

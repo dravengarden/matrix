@@ -67,7 +67,10 @@ fn response(result: Result<Value>) -> Response {
                 | "slug_conflict"
                 | "agent_in_use" => (StatusCode::CONFLICT, message.as_str()),
                 "agent_not_found" => (StatusCode::NOT_FOUND, "agent_not_found"),
-                "agent_conflict" => (StatusCode::CONFLICT, "agent_conflict"),
+                "agent_conflict"
+                | "resource_conflict"
+                | "explicit_profile_adoption_required"
+                | "profile_unavailable" => (StatusCode::CONFLICT, message.as_str()),
                 "unavailable" => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
                 _ => (StatusCode::BAD_REQUEST, "invalid_agent"),
             };

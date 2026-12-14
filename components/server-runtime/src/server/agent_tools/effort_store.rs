@@ -236,9 +236,7 @@ pub async fn save_owner_defaults(
     document: Option<Value>,
 ) -> anyhow::Result<()> {
     let hub = &state.hub;
-    if let Some(store) = state.store.as_ref()
-        && store.capture_active().await
-    {
+    if let Some(store) = state.store.as_ref() {
         anyhow::ensure!(
             cowboy::portolan::compiler::files::slug(agent),
             "invalid agent identifier"
@@ -251,7 +249,7 @@ pub async fn save_owner_defaults(
         let operation = cowboy::model::short_id::mint_l("op");
         let values = [document, effort, budget];
         store
-            .revise_defaults(
+            .persist_defaults(
                 crate::store::portolan::defaults::Defaults {
                     agent,
                     owner,
@@ -264,6 +262,7 @@ pub async fn save_owner_defaults(
                     let _turn = SAVES.lock();
                     hub.with_settings_mut(|settings| settings.extend(pairs));
                 },
+                Some(previous_group),
             )
             .await?;
     } else {

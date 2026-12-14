@@ -441,6 +441,9 @@ async fn prepare_existing_child(
         return Err("identity_mismatch");
     }
     let child = record.child_session_id.as_str();
+    if !crate::server::agents::policy::resume_child(state, record).await {
+        return Err("policy_refused");
+    }
     if let Some(code) = retirement::call_refusal(&state.accounts, child) {
         return Err(code);
     }
@@ -1413,6 +1416,10 @@ async fn reconfirm(
     record: &Record,
     request: &Request,
 ) -> Result<(), Step> {
+    if !crate::server::agents::policy::resume_child(state, record).await {
+        advance(state, store, record, fail("policy_refused", None)).await;
+        return Err(Step::Again);
+    }
     // A retired card's child is settled, never reconfirmed or prompted.
     if let Some(code) = retirement::call_refusal(&state.accounts, &record.child_session_id) {
         advance(state, store, record, fail(code, None)).await;

@@ -165,7 +165,7 @@ async fn run(
             () = invocation.ended() => break,
             () = reply.closed() => break,
             () = tokio::time::sleep_until(deadline) => Err(anyhow::anyhow!("MCP request timed out")),
-            result = exchange(&mut input, &mut output, &message, &invocation.profile().binding.tools) => result,
+            result = exchange(&mut input, &mut output, &message, &invocation.profile().binding) => result,
         };
         if invocation.check().is_err() {
             break;
@@ -188,8 +188,9 @@ async fn exchange(
     input: &mut ChildStdin,
     output: &mut BufReader<ChildStdout>,
     message: &Value,
-    tools: &[String],
+    binding: &crate::mcp_binding::Binding,
 ) -> Result<Value> {
+    let tools = &binding.tools;
     let method = message["method"].as_str().context("missing MCP method")?;
     ensure!(message["jsonrpc"] == "2.0", "invalid MCP version");
     ensure!(
@@ -199,14 +200,10 @@ async fn exchange(
         ),
         "unsupported MCP method"
     );
-    if method == "tools/call" {
-        ensure!(
-            message["params"]["name"]
-                .as_str()
-                .is_some_and(|name| tools.iter().any(|tool| tool == name)),
-            "MCP tool not admitted"
-        );
-    }
+    ensure!(
+        cowboy::mcp_source_policy::request(binding, message),
+        "MCP tool or source not admitted"
+    );
     let id = &message["id"];
     ensure!(
         method == "notifications/initialized" || id.is_string() || id.is_i64() || id.is_u64(),
@@ -254,5 +251,9 @@ async fn exchange(
             result.insert("capabilities".into(), json!({"tools":{}}));
         }
     }
+    ensure!(
+        cowboy::mcp_source_policy::delivery(binding, &response),
+        "MCP source not admitted"
+    );
     Ok(response)
 }

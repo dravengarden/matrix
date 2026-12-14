@@ -1,5 +1,6 @@
 mod catalog;
 mod defaults;
+pub use defaults::project as legacy_defaults_policy;
 mod editor;
 mod signed;
 // A missing overlay is the identity. An explicitly empty set is absorbing.
@@ -185,6 +186,18 @@ impl EffectivePolicy {
             actions.retain(|a| !result.denials.contains(a));
         }
         Ok(result)
+    }
+    /// A predecessor knows only the inline Agent revision. Compare the full
+    /// decision, including inherited restrictions, before using the shadow.
+    pub fn resolve_shadowed(inputs: &[Floor]) -> Result<Self, Refusal> {
+        let decision = Self::resolve(inputs)?;
+        let inline = inputs
+            .iter()
+            .filter(|f| f.kind != Input::Profile)
+            .cloned()
+            .collect::<Vec<_>>();
+        decision.rollback_parity(&Self::resolve(&inline)?)?;
+        Ok(decision)
     }
     pub fn rollback_parity(&self, legacy: &Self) -> Result<(), Refusal> {
         if self == legacy {

@@ -816,7 +816,7 @@ async fn call_build_policy(
     input: &CallInput,
     operation: &str,
 ) -> Result<CallBuildPolicy, &'static str> {
-    let policy = super::super::agent_tools::effective(state, meta).calls;
+    let policy = super::super::agent_tools::admitted_calls(state, meta).await;
     let allow_antigravity_auto = policy.default == "antigravity"
         || (policy.default == super::super::agent_tools::AUTO
             && policy

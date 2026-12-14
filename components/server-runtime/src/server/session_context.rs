@@ -791,6 +791,7 @@ async fn prepare_target(
     context: &Context,
     delivery: &Delivery,
 ) -> Result<Option<String>, String> {
+    crate::server::agents::policy::check(state, id).await?;
     let target_id = &delivery.session_id;
     let workspace_base = if let Some(target) = &context.next_agent {
         let staged_owner_consent = state
@@ -883,6 +884,7 @@ async fn prepare_target(
     }
     validate_sources_for_session(state, &auth.principal, id, &context.sources).await?;
     owned(state, &auth.principal, target_id)?;
+    crate::server::agents::policy::check(state, target_id).await?;
     Ok(workspace_base)
 }
 
@@ -1237,6 +1239,9 @@ pub async fn continue_here(
     Extension(auth): Extension<AuthenticatedProductRequest>,
     Path(id): Path<String>,
 ) -> Response {
+    if let Err(reason) = crate::server::agents::policy::check(&state, &id).await {
+        return failure(reason);
+    }
     let result = current_authority(&state, &auth)
         .and_then(|()| owned(&state, &auth.principal, &id))
         .and_then(|_| {

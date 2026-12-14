@@ -308,6 +308,7 @@ async fn resume_native_fork(
     destination: &str,
     record: &ForkRecord,
 ) -> Result<(String, bool), ForkFailure> {
+    crate::server::agents::policy::check(state, destination).await?;
     if !request.latest_completed && record.message_id != request.message_id {
         return Err("This operation already forked another point".into());
     }
@@ -486,6 +487,7 @@ async fn fork_session(
     let lock = write_lock(&id);
     let _guard = lock.lock().await;
     current_authority(&state, &auth)?;
+    crate::server::agents::policy::check(&state, &id).await?;
     let info = owned(&state, &auth.principal, &id)?;
     if request.agent_revision.is_some() && request.agent_id.is_none() {
         return Err("agent_conflict".into());

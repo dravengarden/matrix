@@ -161,7 +161,8 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     assert_eq!(db.profile_cards("root").await?[0].revision, 2);
     assert_eq!(db.frozen_policy(&meta.id).await?.unwrap(), frozen);
     check_adoption(&db, &agent, &d).await?;
-    shared_narrowing(&db, d).await?;
+    shared_narrowing(&db, d.clone()).await?;
+    private_and_mcp(&db, d).await?;
     if url.starts_with("postgres") {
         // Copy after one of two consumers moved to the new head. Recovery
         // must reproduce canonical bytes even though a newer profile exists.
@@ -416,4 +417,115 @@ fn signed_sources_are_monotonic_per_server_and_generation() {
             assert_eq!(EffectivePolicy::resolve(&rows).unwrap(), result);
         }
     }
+}
+
+async fn private_and_mcp(
+    db: &crate::store::Store,
+    mut d: crate::store::reader_floor::AgentRevision,
+) -> anyhow::Result<()> {
+    use crate::store::mcp_servers::{Placement, Server, Transport};
+    use registry::{Resource, Selection};
+    d.concurrency = 4;
+    d.mcp_bindings = vec!["reports".into()];
+    let id = db.create_agent("root", "Bound", &d, None).await?;
+    let profile = db.pinned_profiles("root", &id, 1).await?.remove(0);
+    assert_eq!(
+        db.edit_private_profile("root", &profile.id, 1, &id, 1, 3)
+            .await?,
+        2
+    );
+    assert!(
+        db.edit_private_profile("root", &profile.id, 1, &id, 1, 2)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        db.agent_revision("root", &id, 1)
+            .await?
+            .unwrap()
+            .concurrency,
+        4
+    );
+    assert_eq!(
+        db.agent_revision("root", &id, 2)
+            .await?
+            .unwrap()
+            .concurrency,
+        3
+    );
+    let server = Resource::Mcp(Server {
+        name: "reports".into(),
+        transport: Transport::Stdio,
+        placement: Placement::Workspace,
+        tools: ["list".into()].into(),
+        sources: ["public".into()].into(),
+    });
+    let (server, revision) = db
+        .append_resource_revision("root", &server, None, false)
+        .await?;
+    let pins = [
+        Selection {
+            id: profile.id,
+            revision: 2,
+            constraints: None,
+        },
+        Selection {
+            id: server,
+            revision,
+            constraints: Some(EffectivePolicy {
+                sources: Some(Names::new()),
+                ..Default::default()
+            }),
+        },
+    ];
+    db.adopt_resources("root", &id, 2, &pins).await?;
+    let mut rows = floors();
+    rows.retain(|f| f.kind != Input::Profile);
+    rows.extend(db.pinned_profiles("root", &id, 3).await?);
+    let mut meta = crate::store::fixtures::session("bound-session");
+    meta.owner_user_id = Some("root".into());
+    assert!(
+        db.reserve_session_policy(&meta.id, "root", &id, 3, &rows)
+            .await
+            .is_err()
+    );
+    let mut signed: crate::mcp_binding::Binding = serde_json::from_value(
+        serde_json::json!({"name":"reports","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["list","write"],"sources":["public","other"]}),
+    )?;
+    let epoch = "a".repeat(32);
+    rows.push(Floor::signed(epoch.clone(), vec![signed.clone()]).unwrap());
+    db.reserve_session_policy(&meta.id, "root", &id, 3, &rows)
+        .await?;
+    db.insert_session(&meta).await?;
+    let frozen = db.frozen_policy(&meta.id).await?.unwrap();
+    assert_eq!(frozen.signed_epoch(), Some(epoch.as_str()));
+    assert!(!frozen.maximum.admits_binding(&signed, None));
+    signed.tools.truncate(1);
+    assert!(!frozen.maximum.admits_binding(&signed, None));
+    signed.sources.clear();
+    assert!(frozen.maximum.admits_binding(&signed, None));
+    Ok(())
+}
+
+#[test]
+fn predecessor_without_source_denials_cannot_admit_the_shadow() {
+    let mut rows = floors();
+    rows.iter_mut()
+        .find(|f| f.kind == Input::Profile)
+        .unwrap()
+        .policy
+        .sources = Some(Names::new());
+    assert_eq!(
+        EffectivePolicy::resolve_shadowed(&rows),
+        Err(Refusal::RollbackMismatch)
+    );
+    rows.iter_mut()
+        .find(|f| f.kind == Input::Agent)
+        .unwrap()
+        .policy
+        .sources = Some(Names::new());
+    assert_eq!(
+        EffectivePolicy::resolve_shadowed(&rows).unwrap().sources,
+        Some(Names::new())
+    );
 }

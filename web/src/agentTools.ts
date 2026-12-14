@@ -176,7 +176,9 @@ export interface PolicySource {
   revision: number;
   concurrency: number | null;
   tool_count: number | null;
-  affected_agents: { id: string; name: string; revision: number }[];
+  shared?: boolean;
+  consumers?: string[];
+  affected_agents: { id: string; name: string; revision: number; effective_concurrency?: number }[];
 }
 
 export interface AgentToolsList {
@@ -511,7 +513,14 @@ export async function narrowProfile(
     await apiFetch(`/api/policy-profiles/${encodeURIComponent(profile.id)}/revisions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ expected_revision: profile.revision, concurrency }),
+      body: JSON.stringify({
+        expected_revision: profile.revision,
+        concurrency,
+        private_agent:
+          profile.shared === false && profile.affected_agents.length === 1
+            ? { id: profile.affected_agents[0]?.id, revision: profile.affected_agents[0]?.revision }
+            : undefined,
+      }),
     }),
     "Could not save this profile revision. Reload and check its current limit.",
   );

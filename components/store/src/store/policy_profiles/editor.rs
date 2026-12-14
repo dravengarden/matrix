@@ -33,6 +33,43 @@ impl Store {
         };
         Ok((n, p))
     }
+    /// Use the ordinary Agent writer for a private auto-profile. Its transaction
+    /// rechecks the Agent CAS, shared ownership and the exact previous head.
+    pub async fn edit_private_profile(
+        &self,
+        owner: &str,
+        id: &str,
+        expected: i64,
+        agent: &str,
+        agent_revision: i64,
+        concurrency: u32,
+    ) -> Result<i64> {
+        let mut current = self.agent(owner, agent).await?.context("agent_not_found")?;
+        ensure!(
+            current.current_revision == agent_revision && !current.archived,
+            "agent_conflict"
+        );
+        let pins = self.pinned_profiles(owner, agent, agent_revision).await?;
+        ensure!(
+            pins.len() == 1 && pins[0].id == id && i64::try_from(pins[0].revision)? == expected,
+            "resource_conflict"
+        );
+        ensure!(
+            concurrency > 0 && concurrency < current.definition.concurrency,
+            "profile_widening"
+        );
+        current.definition.concurrency = concurrency;
+        self.revise_agent(
+            owner,
+            agent,
+            agent_revision,
+            &current.name,
+            &current.definition,
+            false,
+        )
+        .await?;
+        Ok(expected + 1)
+    }
     pub async fn narrow_profile(
         &self,
         owner: &str,

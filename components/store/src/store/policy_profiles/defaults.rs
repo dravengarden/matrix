@@ -17,7 +17,7 @@ fn identity(owner: &str, provider: &str) -> Result<String> {
     ))
 }
 
-fn project([tools, _, budget]: &[Value; 3]) -> Result<EffectivePolicy> {
+pub fn project([tools, _, budget]: &[Value; 3]) -> Result<EffectivePolicy> {
     let calls = &tools["calls"];
     let mut denials = super::Names::new();
     for (name, value) in [

@@ -894,14 +894,17 @@ pub fn effective(state: &AppState, session: &crate::core::SessionMeta) -> AgentT
 
 /// Call preview and submission have the same frozen upper bound. A policy
 /// read failure must not turn an unavailable session into a legacy session.
-pub(super) async fn admitted_calls(
-    state: &AppState,
-    meta: &crate::core::SessionMeta,
-) -> CallsPolicy {
-    let mut calls = effective(state, meta).calls;
+pub async fn admitted_calls(state: &AppState, meta: &crate::core::SessionMeta) -> CallsPolicy {
+    admitted_tools(state, meta).await.calls
+}
+async fn admitted_tools(state: &AppState, meta: &crate::core::SessionMeta) -> AgentTools {
+    let mut tools = effective(state, meta);
+    let calls = &mut tools.calls;
     match Box::pin(super::agents::policy::current(state, &meta.id)).await {
-        Ok(None) => return calls,
+        Ok(None) => return tools,
         Ok(Some(policy)) => {
+            tools.memory.tools &= !policy.denials.contains("memory_tools");
+            tools.memory.recall &= !policy.denials.contains("memory_recall");
             if let Some(targets) = policy.targets {
                 calls
                     .targets
@@ -924,14 +927,19 @@ pub(super) async fn admitted_calls(
             calls.self_images &= !policy.denials.contains("self_images");
         }
         Err(cause) => {
-            tracing::debug!(%cause,"Session policy unavailable for managed calls");
+            tracing::debug!(
+                depth = cause.chain().count(),
+                "Session policy unavailable for managed calls"
+            );
+            tools.memory.tools = false;
+            tools.memory.recall = false;
             calls.enabled = false;
             calls.images = false;
             calls.self_images = false;
             calls.targets.clear();
         }
     }
-    calls
+    tools
 }
 
 /// A delegated session takes the planner's effective switches, not just the
@@ -1449,9 +1457,12 @@ pub async fn list(
             let sources = profiles.as_ref().map(|(cards,heads,latest)|{
                 cards.iter().filter_map(|card|{
                     let crate::store::policy_profiles::registry::Resource::Profile(policy)=&card.resource else {return None};
-                    let agents:Vec<_>=heads.iter().filter(|(id,head)|backend==Some(head.definition.backend_id.as_str()) && card.affected_agents.contains(id))
-                        .map(|(id,head)|json!({"id":id,"name":head.name,"revision":head.current_revision})).collect();
-                    (!agents.is_empty()).then(||json!({"id":card.id,"head":latest.get(&card.id),"revision":card.revision,"affected_agents":agents,"concurrency":policy.concurrency,"tool_count":policy.tools.as_ref().map(BTreeSet::len)}))
+                    let visible=heads.iter().any(|(id,head)|backend==Some(head.definition.backend_id.as_str()) && card.affected_agents.contains(id));
+                    if !visible{return None;}
+                    let agents:Vec<_>=heads.iter().filter(|(id,_)|card.affected_agents.contains(id))
+                        .map(|(id,head)|json!({"id":id,"name":head.name,"revision":head.current_revision,"effective_concurrency":head.definition.concurrency.min(u32::from(settings.calls.max_concurrent))})).collect();
+                    let consumers:Vec<_>=heads.iter().filter(|(id,_)|cards.iter().any(|c|c.id==card.id && c.affected_agents.contains(id))).map(|(_,head)|&head.name).collect();
+                    Some(json!({"id":card.id,"head":latest.get(&card.id),"revision":card.revision,"affected_agents":agents,"shared":card.shared,"consumers":consumers,"concurrency":policy.concurrency,"tool_count":policy.tools.as_ref().map(BTreeSet::len)}))
                 }).collect::<Vec<_>>()
             });
             json!({"agent": agent, "settings": settings, "customized": customized,"profiles":sources})
@@ -1536,7 +1547,7 @@ pub async fn configure_agent(
         .into_response()
 }
 
-pub fn session_view(state: &AppState, meta: &crate::core::SessionMeta) -> serde_json::Value {
+pub async fn session_view(state: &AppState, meta: &crate::core::SessionMeta) -> serde_json::Value {
     let (defaults, customized) = agent_defaults(state, &meta.provider);
     let session = session_override(state, &meta.id);
     json!({
@@ -1546,7 +1557,7 @@ pub fn session_view(state: &AppState, meta: &crate::core::SessionMeta) -> serde_
         "defaults": defaults,
         "defaults_customized": customized,
         "override": session,
-        "effective": defaults.clone().overlay(&session).for_caller(&meta.provider),
+        "effective": admitted_tools(state,meta).await,
         "catalog": catalog(state, Some(&meta.provider)),
     })
 }
@@ -1560,11 +1571,35 @@ pub async fn session(
         return StatusCode::NOT_FOUND.into_response();
     }
     match state.hub.session_info(&session) {
-        Some(info) => Json(session_view(&state, &info.meta)).into_response(),
+        Some(info) => Json(session_view(&state, &info.meta).await).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
+fn allowed_override(
+    update: &SessionTools,
+    policy: &crate::store::policy_profiles::EffectivePolicy,
+) -> bool {
+    let calls = &update.calls;
+    [
+        (update.memory.tools, "memory_tools"),
+        (update.memory.recall, "memory_recall"),
+        (calls.enabled, "calls"),
+        (calls.images, "images"),
+        (calls.self_images, "self_images"),
+    ]
+    .iter()
+    .all(|(value, permission)| *value != Some(true) || !policy.denials.contains(*permission))
+        && calls
+            .max_per_turn
+            .zip(policy.delegation)
+            .is_none_or(|(n, max)| u32::from(n) <= max)
+        && calls
+            .targets
+            .as_ref()
+            .zip(policy.targets.as_ref())
+            .is_none_or(|(targets, allowed)| targets.iter().all(|t| allowed.contains(&t.agent)))
+}
 pub async fn configure_session(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
@@ -1586,12 +1621,19 @@ pub async fn configure_session(
     if !update.validate() {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    match Box::pin(super::agents::policy::current(&state, &session)).await {
+        Err(_) => return StatusCode::CONFLICT.into_response(),
+        Ok(Some(policy)) if !allowed_override(&update, &policy) => {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        _ => {}
+    }
     effort_store::store_session(
         &state.hub,
         &session,
         (!update.is_empty()).then(|| json!(update)),
     );
-    Json(session_view(&state, &info.meta)).into_response()
+    Json(session_view(&state, &info.meta).await).into_response()
 }
 
 #[cfg(test)]

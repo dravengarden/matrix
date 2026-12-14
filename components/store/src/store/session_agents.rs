@@ -16,6 +16,12 @@ macro_rules! projection_queries {
                 "SELECT i.owner_user_id AS owner,i.agent_id AS agent,i.agent_revision AS revision,i.inputs,s.provider,s.provider_account_id AS account,s.machine_id AS placement,r.payload,",$created,
                 " AS incarnation FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id AND s.owner_user_id=i.owner_user_id JOIN agent_revisions r ON r.owner_user_id=i.owner_user_id AND r.agent_id=i.agent_id AND r.revision=i.agent_revision WHERE i.session_id=$1 AND s.required_policy_schema=1 AND r.schema_version=1"
             )).bind(session).fetch_optional(&mut **tx).await?;
+            if intent.is_none(){
+                use super::policy_profiles::fence::{Evidence,evidence};
+                if let Some(row)=sql::query_as::<_,Evidence>(evidence!($created)).bind(session).fetch_optional(&mut **tx).await?{
+                    row.verify()?;
+                }
+            }
             $reconcile(tx, Some(session)).await?;
             if let Some(intent)=intent {
                 let (agent,revision,backend,digest,json)=intent.binding(session)?;

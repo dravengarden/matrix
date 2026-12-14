@@ -59,6 +59,7 @@ pub struct Card {
     pub revision: i64,
     pub resource: Resource,
     pub affected_agents: Vec<String>,
+    pub shared: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,15 +74,22 @@ fn matches_projection(
     stored: Resource,
     limits: Option<&EffectivePolicy>,
 ) -> bool {
+    let bounded = limits.is_none_or(|p| {
+        *p == EffectivePolicy {
+            tools: p.tools.clone(),
+            sources: p.sources.clone(),
+            ..Default::default()
+        }
+    });
     match (wanted, stored) {
         (Resource::Skill(wanted), Resource::Skill(skill)) => {
             limits.is_none() && wanted.catalog_id == skill.catalog_id
         }
         (Resource::McpRef(name), Resource::Mcp(server)) => {
-            limits.is_none() && server.supported() && *name == server.name
+            bounded && server.supported() && *name == server.name
         }
         (Resource::McpRef(name), Resource::Explicit { binding, epoch }) => {
-            limits.is_none()
+            bounded
                 && *name == binding.name
                 && binding.validate().is_ok()
                 && crate::mcp_binding::valid_epoch(&epoch)
@@ -302,11 +310,12 @@ struct ProfileRow {
     payload: String,
     digest: String,
     agent_id: String,
+    shared: bool,
 }
 impl Store {
     /// One card per pinned revision. A newer head does not change a consumer's view.
     pub async fn profile_cards(&self, owner: &str) -> Result<Vec<Card>> {
-        const QUERY: &str = "SELECT p.id,p.revision,p.payload,p.digest,b.agent_id FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE p.owner_user_id=$1 AND a.archived=FALSE ORDER BY p.id,p.revision,b.agent_id";
+        const QUERY: &str = "SELECT p.id,p.revision,p.payload,p.digest,b.agent_id,EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id) AS shared FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE p.owner_user_id=$1 AND a.archived=FALSE ORDER BY p.id,p.revision,b.agent_id";
         let rows = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_as::<_, ProfileRow>(QUERY)
@@ -342,6 +351,7 @@ impl Store {
                 revision: row.revision,
                 resource,
                 affected_agents: vec![row.agent_id],
+                shared: row.shared,
             });
         }
         Ok(cards)

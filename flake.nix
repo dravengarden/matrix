@@ -349,6 +349,7 @@
           ./src/machine_lanes.rs
           ./src/machine_transport.rs
           ./src/machine_transport
+          ./src/mcp_source_policy.rs
           ./src/generation_retention.rs
           ./components/store/src/operation_budget.rs
           ./src/owned_json.rs

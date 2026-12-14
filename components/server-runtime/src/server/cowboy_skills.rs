@@ -110,42 +110,52 @@ pub async fn http_read(
     Extension(auth): Extension<AuthenticatedProductRequest>,
 ) -> Response {
     let owner = &auth.principal.user_id;
-    let result = async {
-        active_owner(&state, owner).await?;
-        let prefs = read_owner(&state, owner).await?;
-        active_owner(&state, owner).await?;
-        let dataset = json!(sync_dataset::descriptor(&state.service_id, &auth.principal));
-        let mut value = directory(&prefs, dataset["dataset_id"].clone());
-        let agents = state
-            .store
-            .as_ref()
-            .ok_or("preferences_unavailable")?
-            .agents(owner)
-            .await
-            .map_err(|cause| {
-                tracing::warn!(depth = cause.chain().count(), "preferences_unavailable");
-                "preferences_unavailable"
-            })?;
-        for group in ["review", "delegation"] {
-            let mut names: Vec<_> = agents
-                .iter()
-                .map(|(_, a)| a)
-                .filter(|a| {
-                    !a.archived
-                        && a.definition
-                            .skills
+    let result =
+        async {
+            active_owner(&state, owner).await?;
+            let prefs = read_owner(&state, owner).await?;
+            active_owner(&state, owner).await?;
+            let dataset = json!(sync_dataset::descriptor(&state.service_id, &auth.principal));
+            let mut value = directory(&prefs, dataset["dataset_id"].clone());
+            let agents = state
+                .store
+                .as_ref()
+                .ok_or("preferences_unavailable")?
+                .agents(owner)
+                .await
+                .map_err(|cause| {
+                    tracing::warn!(depth = cause.chain().count(), "preferences_unavailable");
+                    "preferences_unavailable"
+                })?;
+            for group in ["review", "delegation"] {
+                let mut names: Vec<_> = agents
+                    .iter()
+                    .map(|(_, a)| a)
+                    .filter(|a| {
+                        !a.archived
+                            && a.definition.skills.iter().any(|id| {
+                                catalog::get(id).is_some_and(|def| def.config_group == group)
+                            })
+                    })
+                    .map(|a| &a.name)
+                    .collect();
+                names.sort();
+                value["affected_agents"][group] = json!(names);
+                value["bound_agent_ids"][group] =
+                    json!(
+                        agents
                             .iter()
-                            .any(|id| catalog::get(id).is_some_and(|def| def.config_group == group))
-                })
-                .map(|a| &a.name)
-                .collect();
-            names.sort();
-            value["affected_agents"][group] = json!(names);
+                            .filter(|(_, a)| !a.archived
+                                && a.definition.skills.iter().any(|id| catalog::get(id)
+                                    .is_some_and(|def| def.config_group == group)))
+                            .map(|(id, _)| id)
+                            .collect::<Vec<_>>()
+                    );
+            }
+            active_owner(&state, owner).await?;
+            Ok::<_, &'static str>(value)
         }
-        active_owner(&state, owner).await?;
-        Ok::<_, &'static str>(value)
-    }
-    .await;
+        .await;
     let (status, value) = match result {
         Ok(value) => (StatusCode::OK, value),
         Err(code) => (

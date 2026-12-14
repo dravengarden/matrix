@@ -48,7 +48,7 @@ operations! {
     "folders.create", true, "{body:{name:string,parent?:string|null,defaults?:Record<string,string|null>}}; defaults keys: project,machine,runtime_machine,provider,preset,review_directory,language_servers (on|off),mcp_bindings (JSON list of {name,plugin_id,tools,sources})";
     "folders.defaults_set", true, "{folder:string,body:{values:Record<string,string|null>,inherit?:string[]}}; keys: project,machine,runtime_machine,provider,preset,review_directory,language_servers (on|off),mcp_bindings (JSON list of {name,plugin_id,tools,sources}); null blocks inheritance; inherit removes override";
     "tools.defaults", false, "{}; agents[].profiles lists pinned restrictions, latest head and affected Agents";
-    "tools.profile_narrow", true, "{profile:string,body:{expected_revision:number,concurrency:number}}; owner only, lower a positive concurrency limit, no automatic adoption";
+    "tools.profile_narrow", true, "{profile:string,body:{expected_revision:number,concurrency:number,private_agent?:{id:string,revision:number}}}; owner only, lower a positive concurrency limit, private_agent applies a private edit atomically, shared revisions require per-Agent adoption";
     "tools.profile_adopt", true, "{agent:string,body:{expected_revision:number,profile:{id:string,revision:number}}}; owner only, adopt a newer revision of the same profile for one Agent";
     "tools.session", false, "{session_id:string}";
     "tools.defaults_set", true, "{provider:string,body:{settings:AgentTools|null}}; owner role; tools.defaults supplies shape and choices";
@@ -211,7 +211,7 @@ pub fn describe(name: &str) -> Option<Value> {
     match name {
         "tools.defaults" => {
             value["types"] = json!(
-                "type PolicySource={id:string,revision:number,concurrency:number|null,tool_count:number|null,head:{revision:number,concurrency:number|null}|null,affected_agents:{id:string,name:string,revision:number}[]};"
+                "type PolicySource={id:string,revision:number,concurrency:number|null,tool_count:number|null,head:{revision:number,concurrency:number|null}|null,shared:boolean,consumers:string[],affected_agents:{id:string,name:string,revision:number,effective_concurrency:number}[]};"
             )
         }
         "tools.defaults_set" | "tools.session_set" => value["types"] = json!(TOOLS_TYPES),

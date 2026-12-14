@@ -1,3 +1,5 @@
+import { PolicyProfiles } from "./PolicyProfiles";
+import { useRemoteDocument, fetchAgentTools, narrowProfile, adoptProfile } from "../agentTools";
 import { Alert, Box, Button, Chip, Stack, Typography } from "@mui/material";
 import { useState } from "react";
 import { ReviewSkillConfigEditor } from "./ReviewSkillConfigEditor";
@@ -50,6 +52,33 @@ function ConfigEditors({
   disabled: boolean;
   save: (changes: Partial<SkillConfigs>) => void;
 }) {
+  const profiles = useRemoteDocument(fetchAgentTools, "skill-policy-profiles");
+  const bindings = (group: keyof SkillConfigs) => {
+    const ids = data.bound_agent_ids?.[group] ?? [];
+    const rows =
+      profiles.value?.agents
+        .flatMap((a) => a.profiles ?? [])
+        .filter((p) => p.affected_agents.some((a) => ids.includes(a.id))) ?? [];
+    if (!ids.length) return null;
+    return (
+      <>
+        {profiles.error && (
+          <Alert
+            severity="error"
+            action={<Button onClick={() => profiles.save(fetchAgentTools)}>Reload</Button>}
+          >
+            {profiles.error}
+          </Alert>
+        )}
+        <PolicyProfiles
+          profiles={[...new Map(rows.map((p) => [p.id + "-" + p.revision, p])).values()]}
+          disabled={disabled || profiles.saving}
+          onNarrow={(p, n) => profiles.save(() => narrowProfile(p, n))}
+          onAdopt={(a, p) => profiles.save(() => adoptProfile(a, p))}
+        />
+      </>
+    );
+  };
   const [review, setReview] = useState(data.configs.review);
   const [delegation, setDelegation] = useState(data.configs.delegation);
   return (
@@ -60,6 +89,7 @@ function ConfigEditors({
       sx={{ border: 0, p: 0, m: 0, minWidth: 0 }}
     >
       <Typography variant="h6">Review Skill Config</Typography>
+      {bindings("review")}
       <ReviewSkillConfigEditor
         source={data.routing_source.review === "legacy_tools" ? "Legacy Tools" : "Skill Config"}
         revision={data.revision}
@@ -76,6 +106,7 @@ function ConfigEditors({
         </Button>
       </Stack>
       <Typography variant="h6">Delegation Skill Config</Typography>
+      {bindings("delegation")}
       <DelegationSkillConfigEditor
         source={"Skill Config"}
         revision={data.revision}

@@ -121,7 +121,7 @@ pub(super) async fn read(
                         json!({"session_id":id,"provider":info.meta.provider,"version":info.meta.provider_version,
                         "options":state.hub.config_options(id),"preferences":state.hub.config_preferences(id)})
                     }
-                    "tools" => super::super::agent_tools::session_view(state, &info.meta),
+                    "tools" => super::super::agent_tools::session_view(state, &info.meta).await,
                     "mcp" => super::super::mcp_bindings::observation(state, &info.meta),
                     _ => {
                         return Err(

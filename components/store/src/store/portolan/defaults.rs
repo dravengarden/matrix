@@ -61,13 +61,26 @@ impl Store {
         edit: Defaults<'_>,
         publish: impl FnOnce([(String, Value); 3]),
     ) -> Result<()> {
+        self.persist_defaults(edit, publish, None).await
+    }
+    pub async fn persist_defaults(
+        &self,
+        edit: Defaults<'_>,
+        publish: impl FnOnce([(String, Value); 3]),
+        legacy: Option<Resolver>,
+    ) -> Result<()> {
         let guard = self.portolan.admit().await?;
+        if let Some(reader) = legacy {
+            RESOLVER.get_or_init(|| reader);
+        }
         ensure!(
-            guard.enabled && !edit.owner.is_empty() && !edit.agent.is_empty(),
+            (guard.enabled || (legacy.is_some() && edit.commit.is_none()))
+                && !edit.owner.is_empty()
+                && !edit.agent.is_empty(),
             "inactive defaults writer"
         );
         ensure!(
-            guard.defaults_owner.as_deref() == Some(edit.owner),
+            !guard.enabled || guard.defaults_owner.as_deref() == Some(edit.owner),
             "defaults owner mismatch"
         );
         let after = resolve(
@@ -110,19 +123,21 @@ impl Store {
                     ensure!(changed.rows_affected() == 1, "defaults_conflict");
                 }
                 $db.shadow_defaults(&mut tx, edit.owner, edit.agent).await?;
-                $db.append_portolan(
-                    &mut tx,
-                    Edit {
-                        owner: edit.owner,
-                        operation: edit.operation,
-                        digest: edit.commit.map_or(digest.as_str(), |c| c.digest),
-                        agent_session: None,
-                        base: edit.commit.map(|c| c.base),
-                        projection,
-                        privileged,
-                    },
-                )
-                .await?;
+                if guard.enabled {
+                    $db.append_portolan(
+                        &mut tx,
+                        Edit {
+                            owner: edit.owner,
+                            operation: edit.operation,
+                            digest: edit.commit.map_or(digest.as_str(), |c| c.digest),
+                            agent_session: None,
+                            base: edit.commit.map(|c| c.base),
+                            projection,
+                            privileged,
+                        },
+                    )
+                    .await?;
+                }
                 sql::commit(tx).await?;
             }};
         }
