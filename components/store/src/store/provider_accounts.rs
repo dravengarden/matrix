@@ -12,6 +12,7 @@ pub mod browser_pending_navigations;
 pub mod browser_placements;
 pub mod browser_shares;
 pub mod grants;
+pub mod identities;
 pub mod legacy_cards;
 mod legacy_cleanup;
 pub mod logins;

@@ -1479,6 +1479,10 @@
     "sql:update:provider_account_grants": 1,
     "sql:update:provider_account_registries": 4
   },
+  "components/store/src/store/provider_accounts/identities/mod.rs": {
+    "sql:insert_into:provider_accounts": 1,
+    "sql:update:provider_accounts": 1
+  },
   "components/store/src/store/provider_accounts/legacy_cleanup.rs": {
     "sql:update:provider_account_registries": 2,
     "sql:update:sessions": 1

@@ -17,7 +17,15 @@ pub mod transitions;
 pub mod translation;
 pub mod usage;
 pub use revocation::reconcile;
-pub use revocation::run_recovery;
+
+/// Account startup runs after legacy metadata reconciliation. Neither recovery
+/// lane must wait for the other to finish.
+pub async fn run_recovery(state: Arc<AppState>) {
+    tokio::join!(
+        metadata::start_groups(&state),
+        revocation::run_recovery(Arc::clone(&state))
+    );
+}
 
 pub fn validate_native_evidence(
     provider: &str,
@@ -200,8 +208,25 @@ pub async fn read_value(state: &Arc<AppState>, owner: &str) -> Result<Value, &'s
             metadata::effective_agent_use(state, owner, &account.provider_id, &account.id).await;
         agent_initiated_use.insert(account.id.as_str().to_owned(), json!(value.as_str()));
     }
+    // Enrich only the authorized response. Persisted registry and operation
+    // receipts retain their strict legacy representation.
+    let mut projected = json!(&registry);
+    match store
+        .account_groups(owner, &registry, |provider| {
+            metadata::group_method(state, provider)
+        })
+        .await
+    {
+        Ok(groups) => project_groups(&mut projected, groups),
+        Err(error) => {
+            tracing::warn!(
+                cause = metadata::group_failure(&error),
+                "account group projection unavailable"
+            );
+        }
+    }
     Ok(
-        json!({"registry":registry,"agent_initiated_use":agent_initiated_use,"display_preferences":display,"revoked_accounts":revoked,"session_admission":if enabled {"enabled"} else {"not_enabled"},
+        json!({"registry":projected,"agent_initiated_use":agent_initiated_use,"display_preferences":display,"revoked_accounts":revoked,"session_admission":if enabled {"enabled"} else {"not_enabled"},
         "session_providers":if enabled {session_providers(state).into_iter().collect()} else {Vec::<String>::new()},
         // Accounts of these Providers take an API key instead of a sign-in;
         // each inner list is one credential scope an account serves whole.
@@ -224,6 +249,24 @@ pub async fn read_value(state: &Arc<AppState>, owner: &str) -> Result<Value, &'s
         "retired_default_providers":retired_default_providers(),
         "account_controls":controls::read_value(state, &registry)}),
     )
+}
+
+fn project_groups(
+    registry: &mut Value,
+    mut groups: std::collections::BTreeMap<
+        String,
+        crate::store::provider_accounts::identities::Group,
+    >,
+) {
+    if let Some(rows) = registry["accounts"].as_array_mut() {
+        for row in rows {
+            if let Some(id) = row["id"].as_str()
+                && let Some(group) = groups.remove(id)
+            {
+                row["group"] = json!(group);
+            }
+        }
+    }
 }
 
 fn portable_scopes(state: &AppState) -> BTreeSet<Vec<String>> {
@@ -308,6 +351,7 @@ pub async fn update_value(
             {
                 metadata::refresh(state, owner, &account.id, &account.provider_id).await;
             }
+            metadata::reconcile_groups(state, owner).await;
             state
                 .hub
                 .announce_preferences(owner, "provider_accounts", receipt.registry.revision);
@@ -513,6 +557,40 @@ async fn retired_update(state: &AppState, principal: &ProductPrincipal, input: V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_group_projection_is_additive_and_omits_pending_links() {
+        use crate::store::provider_accounts::identities::Group;
+        #[derive(serde::Deserialize)]
+        struct LegacyAccount {
+            id: String,
+            label: String,
+            enabled: bool,
+        }
+        let mut registry = json!({"revision":3,"defaults":{},"accounts":[
+            {"id":"one","label":"Personal","enabled":false},
+            {"id":"two","label":"Personal","enabled":true}
+        ]});
+        let old = registry.clone();
+        let group = Group {
+            identity_id: "idn-00000001".into(),
+            handle: None,
+            vendor: "openai".into(),
+            entitlement_id: "ent-00000001".into(),
+            kind: "subscription".into(),
+            quota_pool_ids: vec!["qpl-00000001".into()],
+        };
+        project_groups(&mut registry, [("one".into(), group)].into());
+        let first = &mut registry["accounts"][0];
+        let legacy: LegacyAccount = serde_json::from_value(first.clone()).unwrap();
+        assert_eq!(legacy.id, "one");
+        assert_eq!(legacy.label, "Personal");
+        assert!(!legacy.enabled);
+        let group = first.as_object_mut().unwrap().remove("group").unwrap();
+        assert!(group.get("handle").is_none());
+        assert_eq!(group["quota_pool_ids"][0], "qpl-00000001");
+        assert_eq!(registry, old);
+    }
 
     #[test]
     fn picker_excludes_retired_and_never_supported_defaults() {
