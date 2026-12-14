@@ -669,6 +669,16 @@
     "call:update_pending": 1,
     "ordering:pending_commit_lock": 5
   },
+  "components/server-runtime/src/server/managed_calls/notice_delivery/s3.rs": {
+    "call:begin_call_notice_dispatch": 1,
+    "call:commit_peer_notice_and_retire_watches": 1,
+    "call:insert_peer_reminder_notice": 1,
+    "call:insert_signal_digest_notice": 1,
+    "call:record_ambiguous_notice_claim": 1,
+    "call:remove_queued_by_cmid": 1,
+    "call:retire_irrecoverable_dispatch_unconfirmed": 1,
+    "ordering:pending_commit_lock": 1
+  },
   "components/server-runtime/src/server/managed_calls/runner.rs": {
     "call:delete_session": 3,
     "call:finish_turn": 1,
@@ -721,28 +731,35 @@
   },
   "components/server-runtime/src/server/peer_notices.rs": {
     "call:note_superseded_startup_failures": 1,
-    "call:remove_queued_by_cmid": 2,
     "call:submit_peer_notice": 1
   },
   "components/server-runtime/src/server/peer_notices/advisories.rs": {
     "call:record_occurrence": 1
   },
+  "components/server-runtime/src/server/peer_notices/durable.rs": {
+    "call:commit_peer_notice_and_retire_watches": 1,
+    "call:delete_peer_watch": 1,
+    "call:insert_peer_reminder_notice": 1,
+    "call:insert_signal_digest_notice": 1,
+    "call:remove_queued_by_cmid": 3,
+    "call:withdraw_unclaimed_peer_reminder": 1,
+    "ordering:pending_commit_lock": 1
+  },
   "components/server-runtime/src/server/peer_notices/inline.rs": {
     "call:arm_startup_cleanup": 1
   },
   "components/server-runtime/src/server/peer_notices/recovery.rs": {
+    "call:admit_peer_watch": 2,
     "call:delete_peer_watch": 3,
     "call:drain_peer_notice": 1,
-    "call:insert_peer_watch": 2,
     "call:note_startup_failure_cleanup": 1,
-    "ordering:pending_commit_lock": 2
+    "ordering:pending_commit_lock": 1
   },
   "components/server-runtime/src/server/peer_notices/registry.rs": {
     "call:set_peer_awaiting": 1
   },
   "components/server-runtime/src/server/peer_notices/wave.rs": {
     "call:arm_startup_cleanup": 2,
-    "call:delete_peer_watch": 1,
     "call:submit_peer_notice": 2
   },
   "components/server-runtime/src/server/persistence_lifetime/claim.rs": {
@@ -940,7 +957,8 @@
     "call:retire_legacy_card_rows": 1,
     "call:set_artifacts": 1,
     "call:set_residency_store": 1,
-    "call:update_pending": 1
+    "call:update_pending": 1,
+    "call:withdraw_unclaimed_peer_reminder": 1
   },
   "components/server-runtime/src/server/startup_restore/residency.rs": {
     "setting:SESSION_CONTEXT_PREFIX": 1,
@@ -1939,7 +1957,7 @@
     "call:publish_pending_snapshot": 1,
     "call:submit_automatic": 1,
     "call:submit_inner": 1,
-    "ordering:sessions": 5
+    "ordering:sessions": 7
   },
   "src/core/hub_provider_pins.rs": {
     "call:clear_provider_reload_rollback": 3,
