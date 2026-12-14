@@ -393,8 +393,14 @@ pub(in crate::server) async fn persist(
 }
 
 impl Binding {
-    pub fn staged(&self, overrides: Value) -> crate::session_context::StagedAgent {
+    pub fn staged(
+        &self,
+        overrides: Value,
+        requested_revision: Option<i64>,
+    ) -> crate::session_context::StagedAgent {
         crate::session_context::StagedAgent {
+            requested_revision,
+            inherited: self.preset.is_none(),
             pair: self.pair.clone(),
             id: self.id.clone(),
             revision: self.revision,
@@ -411,7 +417,12 @@ pub(in crate::server) async fn staged_binding(
 ) -> Result<Option<Binding>, String> {
     let Some(s) = staged else { return Ok(None) };
     let mut b = resolve_pinned(state, owner, &s.id, Some(s.revision), &Value::Null, false).await?;
-    if let Some((model, effort)) = &s.pair {
+    if s.inherited {
+        if s.preset.is_some() || s.pair.is_some() {
+            return Err("agent_conflict".into());
+        }
+        b.pair = None;
+    } else if let Some((model, effort)) = &s.pair {
         let m = catalog::manifest(state, &b.provider).map_err(refusal("provider_unavailable"))?;
         catalog::check_preset(&b.provider, &m, s.preset.as_deref(), model, effort)?;
         b.pair.clone_from(&s.pair);
@@ -444,11 +455,12 @@ pub(in crate::server) async fn stage_target(
     let mut staged = None;
     if let Some(id) = fields.remove("agent_id") {
         let overrides = fields.remove("overrides").unwrap_or_default();
+        let requested_revision = fields.get("agent_revision").and_then(Value::as_i64);
         let b = resolve_pinned(
             state,
             &auth.principal.user_id,
             id.as_str().ok_or("invalid_agent")?,
-            fields.get("agent_revision").and_then(Value::as_i64),
+            requested_revision,
             &overrides,
             auth.is_person(),
         )
@@ -477,7 +489,7 @@ pub(in crate::server) async fn stage_target(
         {
             return Err("runtime_policy".into());
         }
-        staged = Some(b.staged(overrides));
+        staged = Some(b.staged(overrides, requested_revision));
         fields.insert("provider".into(), json!(b.provider));
         fields.insert("provider_account_id".into(), json!(b.account));
         fields.insert("preset".into(), json!(b.preset));

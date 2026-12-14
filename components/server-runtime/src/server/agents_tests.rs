@@ -1132,3 +1132,42 @@ async fn staged_alias_uses_the_admitted_pair_and_rejects_equal_number_alias_pins
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn staged_inherited_alias_survives_serialization_and_session_creation() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (account, _, _) = tests_support::legacy_variant(state).await?;
+    let db = store(state)?;
+    let key = json!(["codex", account, null]).to_string();
+    let alias = db.generated_agent_id(OWNER_ID, &key).await?.unwrap();
+    startup(state).await;
+    let head = db.agent(OWNER_ID, &alias).await?.unwrap().alias_of.unwrap();
+    assert!(catalog::preset(&db.agent(OWNER_ID, &head).await?.unwrap().definition).is_some());
+    let auth = caller(crate::prompt_origin::RequestCaller::Person);
+    let target = json!({"agent_id":alias,"machine_id":"project","cwd":"/project"});
+    let (_, staged) = stage_target(state, &auth, Some(target.clone()))
+        .await
+        .unwrap();
+    let mut saved = serde_json::to_value(staged.unwrap())?;
+    let staged: crate::session_context::StagedAgent = serde_json::from_value(saved.clone())?;
+    let mut req: NewSessionRequest = serde_json::from_value(target)?;
+    req.agent_id = Some(head.clone());
+    req.agent_revision = Some(staged.revision);
+    req.binding = staged_binding(state, OWNER_ID, Some(&staged))
+        .await
+        .unwrap();
+    prepare_session(state, &auth, &mut req).await.unwrap();
+    let bound = req.binding.unwrap();
+    assert_eq!(bound.id, head);
+    assert!(req.preset.is_none() && bound.preset.is_none() && bound.pair.is_none());
+    saved.as_object_mut().unwrap().remove("inherited");
+    let old = serde_json::from_value(saved)?;
+    assert_eq!(
+        staged_binding(state, OWNER_ID, Some(&old))
+            .await
+            .unwrap_err(),
+        "agent_conflict"
+    );
+    Ok(())
+}

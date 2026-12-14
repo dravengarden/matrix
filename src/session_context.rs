@@ -251,6 +251,12 @@ pub struct Returned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedAgent {
+    /// Original fork selector, independent of the canonical revision used for execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_revision: Option<i64>,
+    /// A null preset was admitted intentionally. Older records omit this marker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair: Option<(serde_json::Value, serde_json::Value)>,
     pub id: String,

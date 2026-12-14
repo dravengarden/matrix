@@ -148,7 +148,10 @@ async fn destination(
                     proposed.override_policy.insert("preset".into(), p.clone());
                 }
             }
-            if proposed == a.definition {
+            let mut effective = a.definition.clone();
+            defaults::interactive_policy(&mut effective);
+            if proposed == effective {
+                // Adoption CAS compares the untouched immutable payload.
                 return Ok(Some((id, a)));
             }
         }
@@ -632,6 +635,123 @@ mod tests {
             proof: Some("fixture-proof".into()),
             registry_revision: None,
         })
+    }
+
+    #[tokio::test]
+    async fn patch_approval_is_invalidated_by_account_policy_change() -> Result<()> {
+        use crate::store::portolan::authorization::authorized;
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (id, account) = tests_support::seed(state, "codex").await?;
+        let db = store(state)?;
+        let default = tests_support::signed_default(state, &account, true)?;
+        let mut fields =
+            json!({"expected_revision":1,"model":default.model,"effort":default.effort});
+        let plan = patch_fields(state, OWNER_ID, &id, &mut fields).await?;
+        let approved = patch_approval(state, OWNER_ID, &id, &plan).await?;
+        let mut proof = capture_fixture(db).await?;
+        proof.digest = approved.digest.clone();
+        approved.bind(&mut proof);
+        let revision = proof.registry_revision.unwrap();
+        let change = Change::SetAgentInitiatedUse {
+            id: account.parse().unwrap(),
+            value: crate::store::provider_accounts::agent_use::AgentInitiatedUse::Deny,
+        };
+        assert!(matches!(
+            db.mutate_provider_accounts(
+                OWNER_ID,
+                "deny",
+                &Mutation {
+                    expected_revision: revision,
+                    change
+                }
+            )
+            .await?,
+            MutationResult::Applied(_)
+        ));
+        let new = patch_approval(state, OWNER_ID, &id, &plan).await?;
+        assert_ne!(approved.digest, new.digest);
+        let fresh = |policy: &PatchApproval| {
+            let mut req = crate::store::portolan::authorization::Request {
+                session: proof.session.clone(),
+                purpose: proof.purpose,
+                digest: policy.digest.clone(),
+                proof_expires_ms: proof.proof_expires_ms,
+                proof: Some("fresh-proof".into()),
+                registry_revision: None,
+                current: Box::new(|| true),
+            };
+            policy.bind(&mut req);
+            req
+        };
+        let valid = fresh(&new);
+        let mut stale_admission = fresh(&new);
+        stale_admission.purpose = crate::store::portolan::authorization::Purpose::AgentPatch {
+            admission_revision: new.admission + 1,
+        };
+        let error = authorized(proof, commit_patch(state, OWNER_ID, &id, &plan))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "agent_conflict");
+        let error = authorized(stale_admission, commit_patch(state, OWNER_ID, &id, &plan))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "agent_conflict");
+        assert_eq!(db.agent(OWNER_ID, &id).await?.unwrap().current_revision, 1);
+        authorized(valid, commit_patch(state, OWNER_ID, &id, &plan)).await?;
+        assert_eq!(db.agent(OWNER_ID, &id).await?.unwrap().current_revision, 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replacement_adopts_pre_override_generated_destination_without_rewriting_it()
+    -> Result<()> {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (source, _) = tests_support::seed(state, "codex").await?;
+        let db = store(state)?;
+        let second = second_account(state, db).await?;
+        let d = tests_support::signed_default(state, second.as_str(), false)?;
+        let key = json!(["codex", second, catalog::preset(&d)]).to_string();
+        let id = db.create_agent(OWNER_ID, "Older", &d, Some(&key)).await?;
+        defaults::generate(&state.accounts, OWNER_ID).await?;
+        let source = db
+            .agent(OWNER_ID, &source)
+            .await?
+            .unwrap()
+            .alias_of
+            .unwrap_or(source);
+        let mut folders = db.load_session_folders().await?;
+        let folder = folders.iter_mut().find(|f| f.id == "codex-one").unwrap();
+        folder.defaults.insert(
+            crate::session_folders::defaults::DefaultKey::DefaultAgentId,
+            Some(source.clone()),
+        );
+        db.replace_session_folders(Some(OWNER_ID), &folders).await?;
+        let mut request = json!({"expected_revision":1,"draft":{"name":"Replacement","account_id":second,"runtime":"codex","backend":"codex.openai","model":d.model,"effort":d.effort,"allow_session_override":true},"operation_id":"adopt-older","selected":{"folders":["codex-one"],"automations":[],"routes":[]}});
+        let plan = run(
+            state,
+            OWNER_ID,
+            &source,
+            serde_json::from_value(request.clone())?,
+            "plan".into(),
+        )
+        .await?;
+        assert_eq!(plan["adopt"]["id"], id);
+        request["preview"] = plan["preview"].clone();
+        let receipt = run(
+            state,
+            OWNER_ID,
+            &source,
+            serde_json::from_value(request)?,
+            "apply".into(),
+        )
+        .await?;
+        assert_eq!(receipt["id"], id);
+        let adopted = db.agent(OWNER_ID, &id).await?.unwrap();
+        assert_eq!(adopted.definition, d);
+        assert_eq!(adopted.current_revision, 1);
+        Ok(())
     }
 
     #[tokio::test]

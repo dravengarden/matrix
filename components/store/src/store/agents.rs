@@ -373,15 +373,19 @@ impl Store {
             .checked_add(1)
             .context("revision exhausted")?;
         ensure!(revision < 4_503_599_627_370_496, "revision exhausted");
-        let approval = super::portolan::authorization::request()
-            .filter(|r| r.purpose == super::portolan::authorization::Purpose::Agent);
+        let approval = super::portolan::authorization::request().filter(|r| {
+            matches!(
+                r.purpose,
+                super::portolan::authorization::Purpose::AgentPatch { .. }
+            )
+        });
         let operation = format!("agent-{id}-{revision}");
         let barrier = self.portolan.admit().await?;
         ensure!(blueprint.is_none() || barrier.enabled, "capture required");
         let staged = both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if let Some(request) = &approval {
-                db.confirm_agent_edit(&mut tx, owner, &operation, &request.digest)
+                db.confirm_agent_patch(&mut tx, owner, &operation, request, &definition.account_id)
                     .await?;
             }
             let privileged = approval.is_some()

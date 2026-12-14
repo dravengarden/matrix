@@ -152,6 +152,12 @@ macro_rules! journal {
                 }
                 Ok(())
             }
+            async fn lock_registry(
+                tx:&mut sqlx::Transaction<'_,$db>, owner:&str, expected:i64,
+            )->Result<Option<String>>{
+                Ok(sql::query_scalar("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1 AND revision=$2 RETURNING value")
+                    .bind(owner).bind(expected).fetch_optional(&mut **tx).await?)
+            }
             async fn append_projection(
                 &self, tx:&mut sqlx::Transaction<'_,$db>,edit:Edit<'_>,first:bool,
             )->Result<()> {
@@ -161,9 +167,9 @@ macro_rules! journal {
                     req.check(edit.owner,edit.privileged)?;
                     ensure!(req.digest==edit.digest,"plan changed");
                     self.require_session(tx,edit.owner,&req.session).await?;
-                    if let Some(rev)=req.registry_revision {
-                        let locked=sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1 AND revision=$2").bind(edit.owner).bind(rev).execute(&mut **tx).await?;
-                        ensure!(locked.rows_affected()==1,"account policy changed");
+                    // Agent PATCH locks and checks both revisions before the head write.
+                    if let Some(rev)=req.registry_revision && !matches!(req.purpose,authorization::Purpose::AgentPatch{..}) {
+                        ensure!(Self::lock_registry(tx,edit.owner,rev).await?.is_some(),"account policy changed");
                     }
                 }
                 let proof=request.as_ref().and_then(|r|r.proof.as_deref());
@@ -502,9 +508,30 @@ pub mod defaults;
 macro_rules! confirm {
     ($store:ty,$db:ty,$query:literal) => {
         impl $store {
+            // Lock the same owner row as policy writers, even when capture is off.
+            pub(super) async fn confirm_agent_patch(
+                &self, tx:&mut sqlx::Transaction<'_,$db>,owner:&str,operation:&str,
+                req:&authorization::Request,account:&str,
+            )->Result<()> {
+                let authorization::Purpose::AgentPatch{admission_revision}=req.purpose else {
+                    anyhow::bail!("invalid agent approval")
+                };
+                let expected=req.registry_revision.ok_or_else(||anyhow::anyhow!("missing account policy"))?;
+                let raw=Self::lock_registry(tx,owner,expected).await?
+                    .ok_or_else(||anyhow::anyhow!("agent_conflict"))?;
+                let registry:super::provider_accounts::Registry=serde_json::from_str(&raw)?;
+                ensure!(registry.revision==expected && registry.accounts.iter().any(|a|
+                    a.id.as_str()==account && a.available() && a.admission_revision.unwrap_or(expected)==admission_revision
+                ),"agent_conflict");
+                self.confirm_request(tx,owner,operation,req).await
+            }
             pub(super) async fn confirm_agent_edit(&self,tx:&mut sqlx::Transaction<'_,$db>,owner:&str,operation:&str,digest:&str)->Result<()>{
                 let Some(req)=authorization::request() else {return Ok(())};
                 ensure!(req.purpose==authorization::Purpose::Agent && req.digest==digest,"invalid agent approval");
+                self.confirm_request(tx,owner,operation,&req).await
+            }
+            async fn confirm_request(&self,tx:&mut sqlx::Transaction<'_,$db>,owner:&str,operation:&str,req:&authorization::Request)->Result<()>{
+                let digest=&req.digest;
                 let confirmation=Confirmation{owner,session:&req.session,digest,expires_ms:req.proof_expires_ms.ok_or_else(||anyhow::anyhow!("missing proof"))?};
                 self.confirm_step_up(tx,owner,operation,BlueprintCommit{confirmation:Some(confirmation),base:0,digest}).await
             }

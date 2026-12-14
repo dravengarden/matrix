@@ -200,3 +200,31 @@ pub async fn legacy_variant(state: &AppState) -> Result<(String, String, Configu
         .await?;
     Ok((account, alias, preset))
 }
+
+#[cfg(test)]
+pub(super) fn signed_default(
+    state: &AppState,
+    account: &str,
+    interactive: bool,
+) -> Result<AgentRevision> {
+    let preset = catalog::manifest(state, "codex")?
+        .configuration
+        .presets
+        .into_iter()
+        .find(|p| p.is_default)
+        .unwrap();
+    let (model, effort) = catalog::pair(&preset);
+    catalog::definition(
+        state,
+        &Fields {
+            name: "Manual".into(),
+            runtime: "codex".into(),
+            backend: "codex.openai".into(),
+            account_id: account.to_owned(),
+            model,
+            effort,
+            allow_session_override: interactive,
+        },
+        Some(&format!("codex/{}", preset.id)),
+    )
+}

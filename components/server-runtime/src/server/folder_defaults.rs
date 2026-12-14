@@ -228,8 +228,24 @@ pub(super) fn admitted_values(
     req: &NewSessionRequest,
     generation: &ResolvedProviderGeneration,
 ) -> Result<BTreeMap<String, String>, String> {
-    let values = preset_values(state, &req.provider, generation, req.preset.as_deref())?;
-    if let Some(b) = &req.binding {
+    admitted_preset(
+        state,
+        &req.provider,
+        req.preset.as_deref(),
+        req.binding.as_ref(),
+        generation,
+    )
+}
+
+pub(super) fn admitted_preset(
+    state: &AppState,
+    provider: &str,
+    preset: Option<&str>,
+    binding: Option<&agents::Binding>,
+    generation: &ResolvedProviderGeneration,
+) -> Result<BTreeMap<String, String>, String> {
+    let values = preset_values(state, provider, generation, preset)?;
+    if let Some(b) = binding {
         let model = serde_json::json!(values.get("model"));
         let effort = serde_json::json!(
             ["reasoning_effort", "effort", "thought_level"]

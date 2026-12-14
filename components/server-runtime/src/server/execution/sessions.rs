@@ -411,6 +411,22 @@ async fn create_colocated(
         .into_response()
 }
 
+impl CreateRequest {
+    fn admitted_values(
+        &self,
+        state: &AppState,
+        generation: &super::super::ResolvedProviderGeneration,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        folder_defaults::admitted_preset(
+            state,
+            &self.provider,
+            self.preset.as_deref(),
+            self.binding.as_ref(),
+            generation,
+        )
+    }
+}
+
 async fn create_checked(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
@@ -494,12 +510,7 @@ async fn create_checked(
             retained,
         )?;
     }
-    let configuration = folder_defaults::preset_values(
-        state,
-        &request.provider,
-        &generation,
-        request.preset.as_deref(),
-    )?;
+    let configuration = request.admitted_values(state, &generation)?;
     let executor = executor(state, &target.id).await?;
     if !accepts(&generation.behavior, &executor) {
         return Err("This installed Provider cannot run tools in the selected environment".into());
@@ -1289,6 +1300,50 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
 #[cfg(test)]
 mod preparation_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn split_route_rechecks_generation_and_pair_before_preparation() -> anyhow::Result<()> {
+        use crate::server::{
+            ResolvedProviderGeneration, agents, capability_exposure::test_support::OWNER_ID,
+            peer_notices,
+        };
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (_, alias, _) = agents::tests_support::legacy_variant(state).await?;
+        agents::startup(state).await;
+        let mut binding = agents::resolve(state, OWNER_ID, &alias, &serde_json::Value::Null, false)
+            .await
+            .unwrap();
+        let (version, digest, _) = state.provider_catalog.latest_package("codex").unwrap();
+        let generation = ResolvedProviderGeneration {
+            version,
+            digest,
+            auth_generation: None,
+            named_carry: None,
+            service_lineage: false,
+            retention_minimum: 0,
+            behavior: crate::provider::legacy_behavior("codex"),
+        };
+        let mut request: CreateRequest = serde_json::from_value(
+            json!({"provider":"codex","machine_id":"hawk","runtime_machine_id":"ovh","preset":binding.preset}),
+        )?;
+        binding.route = Some(json!({"generation":"previous-generation"}));
+        request.binding = Some(binding.clone());
+        assert_eq!(
+            request.admitted_values(state, &generation).unwrap_err(),
+            "agent_conflict"
+        );
+        binding.route = Some(json!({"generation":generation.digest}));
+        request.binding = Some(binding.clone());
+        assert!(request.admitted_values(state, &generation).is_ok());
+        binding.pair.as_mut().unwrap().0 = json!("outside-overlay");
+        request.binding = Some(binding);
+        assert_eq!(
+            request.admitted_values(state, &generation).unwrap_err(),
+            "agent_conflict"
+        );
+        Ok(())
+    }
 
     #[test]
     fn creation_fences_the_runtime_provider_not_the_split_executor() {

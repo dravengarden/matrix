@@ -15,18 +15,23 @@ pub(super) async fn generate(state: &AccountsState, owner: &str) -> Result<()> {
     let mut names = BTreeSet::new();
     let mut targets = BTreeSet::new();
     let mut covered = BTreeSet::new();
-    for (_, agent) in db.agents(owner).await? {
+    for (id, agent) in db.agents(owner).await? {
         names.insert(agent.name);
         // Archiving an Agent is intentional. Never recreate it on an account edit.
         let d = &agent.definition;
         if let Ok(provider) = catalog::provider(state, &d.backend_id) {
             targets.insert((provider, d.account_id.clone()));
         }
-        covered.insert((
-            d.backend_id.clone(),
-            d.account_id.clone(),
-            catalog::preset(d).map(str::to_owned),
-        ));
+        covered.insert(catalog::legacy_selector(d));
+        // A user-authored head has no generation key. Its immutable original
+        // selector remains occupied even after a default edit or archival.
+        if agent.current_revision > 1 {
+            let original = db
+                .agent_revision(owner, &id, 1)
+                .await?
+                .context("missing_revision")?;
+            covered.insert(catalog::legacy_selector(&original));
+        }
     }
     for account in &registry.accounts {
         if !account.id.is_default() && account.available() {
@@ -81,11 +86,14 @@ pub(super) async fn generate(state: &AccountsState, owner: &str) -> Result<()> {
 // policies and immutable revisions used by existing bindings stay intact.
 pub(super) fn interactive(a: &mut Agent) {
     if a.current_revision == 1 {
-        a.definition
-            .override_policy
-            .entry("allow_session_override")
-            .or_insert(Value::Bool(true));
+        interactive_policy(&mut a.definition);
     }
+}
+
+pub(super) fn interactive_policy(d: &mut AgentRevision) {
+    d.override_policy
+        .entry("allow_session_override")
+        .or_insert(Value::Bool(true));
 }
 
 pub(super) fn default_preset(state: &AppState, d: &AgentRevision) -> Option<String> {
@@ -183,6 +191,47 @@ mod tests {
             provider_id: provider.into(),
             label: label.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn edited_user_canonical_keeps_the_original_selector_across_startups() -> Result<()> {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (account, alias, _) = tests_support::legacy_variant(state).await?;
+        let db = store(state)?;
+        let d = tests_support::signed_default(state, &account, true)?;
+        let id = db.create_agent(OWNER_ID, "Manual", &d, None).await?;
+        startup(state).await;
+        let current = db.agent(OWNER_ID, &id).await?.unwrap();
+        assert!(current.slug.is_some() && !current.archived);
+        let count = db.agents(OWNER_ID).await?.len();
+        let edited = db.agent_revision(OWNER_ID, &alias, 1).await?.unwrap();
+        assert_ne!(catalog::preset(&edited), catalog::preset(&d));
+        db.revise_agent(
+            OWNER_ID,
+            &id,
+            current.current_revision,
+            "Manual",
+            &edited,
+            false,
+        )
+        .await?;
+        for _ in 0..2 {
+            startup(state).await;
+            assert_eq!(db.agents(OWNER_ID).await?.len(), count);
+            let binding = legacy(
+                state,
+                OWNER_ID,
+                "codex",
+                Some(&account),
+                catalog::preset(&d),
+            )
+            .await
+            .unwrap();
+            assert_eq!(binding.id, id);
+            assert_eq!(binding.preset.as_deref(), catalog::preset(&d));
+        }
+        Ok(())
     }
 
     #[tokio::test]

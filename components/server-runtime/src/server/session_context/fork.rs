@@ -455,10 +455,21 @@ async fn fork_agent(
                 "Use a linked copy for a different Agent account or Machine",
             ));
         }
-        Some(b.staged(request.overrides.clone()))
+        Some(b.staged(request.overrides.clone(), request.agent_revision))
     } else {
         None
     })
+}
+
+fn same_fork_agent(
+    staged: Option<&crate::session_context::StagedAgent>,
+    request: &ForkRequest,
+) -> bool {
+    staged.map(|a| (&a.id, &a.overrides, a.requested_revision))
+        == request
+            .agent_id
+            .as_ref()
+            .map(|id| (id, &request.overrides, request.agent_revision))
 }
 
 async fn fork_session(
@@ -471,6 +482,9 @@ async fn fork_session(
     let _guard = lock.lock().await;
     current_authority(&state, &auth)?;
     let info = owned(&state, &auth.principal, &id)?;
+    if request.agent_revision.is_some() && request.agent_id.is_none() {
+        return Err("agent_conflict".into());
+    }
     if !crate::managed_calls::valid_id(&request.operation) {
         return Err("A stable operation id is required".into());
     }
@@ -479,9 +493,7 @@ async fn fork_session(
         matches!(auth.caller, crate::prompt_origin::RequestCaller::Person),
     )?;
     if let Some((destination, record)) = state.hub.fork_by_operation(&id, &request.operation) {
-        if record.staged_agent.as_ref().map(|a| (&a.id, &a.overrides))
-            != request.agent_id.as_ref().map(|id| (id, &request.overrides))
-        {
+        if !same_fork_agent(record.staged_agent.as_ref(), &request) {
             return Err("agent_conflict".into());
         }
         return resume_native_fork(&state, &auth, &id, &info, &request, &destination, &record)
@@ -1082,7 +1094,12 @@ async fn verify_duplicate_destination_binding(
 
 fn duplicate_fingerprint(request: &DuplicateRequest) -> String {
     if let Some(id) = &request.agent_id {
-        return serde_json::json!({"agent_id":id,"overrides":request.overrides,"config":request.config,"inherit":request.inherit_settings,"before_seq":request.before_seq,"copy_workspace":request.copy_workspace,"include_uncommitted":request.include_uncommitted}).to_string();
+        let mut identity = serde_json::json!({"agent_id":id,"overrides":request.overrides,"config":request.config,"inherit":request.inherit_settings,"before_seq":request.before_seq,"copy_workspace":request.copy_workspace,"include_uncommitted":request.include_uncommitted});
+        // Preserve the exact fingerprint of unpinned pre-upgrade receipts.
+        if let Some(pin) = request.agent_revision {
+            identity["agent_revision"] = pin.into();
+        }
+        return identity.to_string();
     }
     serde_json::json!({
         "provider": request.provider,
@@ -1107,6 +1124,9 @@ async fn duplicate_session(
     id: String,
     mut request: DuplicateRequest,
 ) -> Result<String, String> {
+    if request.agent_revision.is_some() && request.agent_id.is_none() {
+        return Err("agent_conflict".into());
+    }
     if !crate::managed_calls::valid_id(&request.operation) {
         return Err("A stable operation id is required".into());
     }
@@ -1475,6 +1495,40 @@ mod tests {
             owner_username: None,
         });
         hub.session_info("source").unwrap()
+    }
+
+    #[test]
+    fn native_replay_requires_the_original_explicit_pin() {
+        let mut request: ForkRequest = serde_json::from_value(
+            serde_json::json!({"operation":"fork","agent_id":"a","agent_revision":2}),
+        )
+        .unwrap();
+        let mut staged: crate::session_context::StagedAgent = serde_json::from_value(
+            serde_json::json!({"id":"a","revision":2,"requested_revision":2,"overrides":null}),
+        )
+        .unwrap();
+        assert!(same_fork_agent(Some(&staged), &request));
+        request.agent_revision = Some(3);
+        assert!(!same_fork_agent(Some(&staged), &request));
+        request.agent_revision = None;
+        assert!(!same_fork_agent(Some(&staged), &request));
+        staged.requested_revision = None;
+        assert!(same_fork_agent(Some(&staged), &request));
+        request.agent_revision = Some(2);
+        assert!(!same_fork_agent(Some(&staged), &request));
+    }
+
+    #[test]
+    fn linked_replay_fingerprints_explicit_pins_and_preserves_unpinned_receipts() {
+        let mut request: DuplicateRequest =
+            serde_json::from_value(serde_json::json!({"operation":"copy","agent_id":"a"})).unwrap();
+        let original = duplicate_fingerprint(&request);
+        assert_eq!(original,serde_json::json!({"agent_id":"a","overrides":null,"config":{},"inherit":true,"before_seq":null,"copy_workspace":null,"include_uncommitted":null}).to_string());
+        request.agent_revision = Some(1);
+        let first = duplicate_fingerprint(&request);
+        assert_ne!(first, original);
+        request.agent_revision = Some(2);
+        assert_ne!(duplicate_fingerprint(&request), first);
     }
 
     #[test]

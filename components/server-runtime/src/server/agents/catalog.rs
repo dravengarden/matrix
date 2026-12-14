@@ -239,3 +239,11 @@ pub(super) async fn options(state: &AppState, owner: &str) -> Result<Value> {
         .collect();
     Ok(json!({"runtimes":runtimes,"automation_model_note":AUTOMATION_MODEL_NOTE}))
 }
+
+pub(super) fn legacy_selector(d: &AgentRevision) -> (String, String, Option<String>) {
+    (
+        d.backend_id.clone(),
+        d.account_id.clone(),
+        catalog::preset(d).map(str::to_owned),
+    )
+}

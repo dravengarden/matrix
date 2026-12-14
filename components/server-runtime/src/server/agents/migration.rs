@@ -288,14 +288,6 @@ struct Translation {
 }
 
 impl Translation {
-    fn target(d: &AgentRevision) -> (String, String, Option<String>) {
-        (
-            d.backend_id.clone(),
-            d.account_id.clone(),
-            catalog::preset(d).map(str::to_owned),
-        )
-    }
-
     async fn translate(
         &mut self,
         state: &AppState,
@@ -307,7 +299,10 @@ impl Translation {
         let db = store(state)?;
         let (key, f) = r.resolve(state, registry)?;
         let d = catalog::definition(state, &f, r.preset.as_deref())?;
-        let targets = self.targets.entry(Self::target(&d)).or_default();
+        let targets = self
+            .targets
+            .entry(catalog::legacy_selector(&d))
+            .or_default();
         if targets.is_empty() {
             ensure!(
                 write && db.generated_agent_id(owner, &key).await?.is_none(),
@@ -396,7 +391,7 @@ pub(super) async fn translate_legacy(
         if !a.archived || a.alias_of.is_some() {
             translation
                 .targets
-                .entry(Translation::target(&a.definition))
+                .entry(catalog::legacy_selector(&a.definition))
                 .or_default()
                 .push(id);
         }

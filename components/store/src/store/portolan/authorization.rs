@@ -7,6 +7,7 @@ pub enum Purpose {
     Blueprint,
     Preference,
     Agent,
+    AgentPatch { admission_revision: i64 },
 }
 pub struct Request {
     pub purpose: Purpose,

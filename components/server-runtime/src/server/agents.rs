@@ -422,6 +422,53 @@ async fn patch_fields(
     Ok((a, f, next, provider))
 }
 
+struct PatchApproval {
+    digest: String,
+    registry: i64,
+    admission: i64,
+}
+
+impl PatchApproval {
+    fn bind(&self, request: &mut crate::store::portolan::authorization::Request) {
+        request.registry_revision = Some(self.registry);
+        request.purpose = crate::store::portolan::authorization::Purpose::AgentPatch {
+            admission_revision: self.admission,
+        };
+    }
+}
+
+async fn patch_approval(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    plan: &PatchPlan,
+) -> Result<PatchApproval> {
+    let (before, fields, next, _) = plan;
+    let registry = store(state)?.provider_accounts(owner).await?;
+    let account = registry
+        .accounts
+        .iter()
+        .find(|a| a.id.as_str() == next.account_id && a.available())
+        .context("agent_conflict")?;
+    let admission = account.admission_revision.unwrap_or(registry.revision);
+    let policy = blueprint_admission(state, owner, next).await?;
+    let digest = crate::managed_calls::canonical_digest(&json!([
+        "agent-update",
+        owner,
+        id,
+        before.current_revision,
+        fields,
+        policy,
+        registry.revision,
+        admission
+    ]));
+    Ok(PatchApproval {
+        digest,
+        registry: registry.revision,
+        admission,
+    })
+}
+
 async fn patch(
     State(s): Server,
     Extension(a): Auth,
@@ -439,7 +486,7 @@ async fn patch(
         Ok(p) => p,
         Err(e) => return response(Err(e)),
     };
-    let (before, fields, next, _) = &plan;
+    let (before, _, next, _) = &plan;
     let work = commit_patch(&s, owner, &id, &plan);
     if !crate::store::agents::stable::requires_approval(&before.definition, next) {
         return response(work.await);
@@ -451,20 +498,13 @@ async fn patch(
         )
             .into_response();
     };
-    let admission = match blueprint_admission(&s, owner, next).await {
-        Ok(a) => a,
+    let approved = match patch_approval(&s, owner, &id, &plan).await {
+        Ok(policy) => policy,
         Err(e) => return response(Err(e)),
     };
-    let digest = crate::managed_calls::canonical_digest(&json!([
-        "agent-update",
-        owner,
-        id,
-        before.current_revision,
-        fields,
-        admission
-    ]));
-    match replace::approval(&s, &a, &challenges, peer, &digest, &step).await {
-        Ok(approval) => {
+    match replace::approval(&s, &a, &challenges, peer, &approved.digest, &step).await {
+        Ok(mut approval) => {
+            approved.bind(&mut approval);
             response(crate::store::portolan::authorization::authorized(approval, work).await)
         }
         Err(reply) => *reply,
