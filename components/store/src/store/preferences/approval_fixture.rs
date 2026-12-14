@@ -54,9 +54,10 @@ impl Store {
         };
         store.insert_user_session(&session).await?;
 
-        let digest = crate::digest::hex_sha256(&serde_json::to_vec(change)?);
+        let digest = super::approval_digest(owner, &session.session_id, operation, change)?;
         let expires_ms = now + 30_000;
         let request = Request {
+            purpose: crate::store::portolan::authorization::Purpose::Preference,
             session: session.clone(),
             digest: digest.clone(),
             proof: Some(id),

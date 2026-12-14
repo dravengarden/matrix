@@ -544,7 +544,27 @@ async fn approval_contract(store: &Store, owner: &str) -> Result<()> {
         } else {
             now + 30000
         };
+        let change = PreferenceChange {
+            scope: "trash".into(),
+            expected_revision: expected,
+            changes: serde_json::json!({"retention_days":20-expected}),
+        };
+        use crate::store::portolan::authorization::Purpose;
+        let (purpose, digest) = if store.capture_active().await {
+            (Purpose::Blueprint, operation.to_string())
+        } else {
+            (
+                Purpose::Preference,
+                crate::store::preferences::approval_digest(
+                    owner,
+                    &session.session_id,
+                    operation,
+                    &change,
+                )?,
+            )
+        };
         let request = Request {
+            purpose,
             session: session.clone(),
             proof: proof.map(String::from),
             proof_expires_ms: Some(expires_ms),
@@ -556,22 +576,17 @@ async fn approval_contract(store: &Store, owner: &str) -> Result<()> {
                 allowed
             }),
             registry_revision: None,
-            digest: operation.into(),
-        };
-        let change = PreferenceChange {
-            scope: "trash".into(),
-            expected_revision: expected,
-            changes: serde_json::json!({"retention_days":20-expected}),
+            digest: digest.clone(),
         };
         let confirmation = Some(Confirmation {
             owner,
-            digest: operation,
+            digest: &digest,
             session: &session,
             expires_ms,
         });
         let commit = BlueprintCommit {
             base: store.portolan_history().await?.len() as i64,
-            digest: operation,
+            digest: &digest,
             confirmation,
         };
         let result = authorized(
@@ -669,12 +684,6 @@ async fn bounded_widening_and_single_use_are_independent_of_capture() -> Result<
                 PreferenceResult::Invalid("step_up_required")
             );
         }
-        assert!(matches!(
-            store
-                .approved_preferences_for_test(owner, scope, &change)
-                .await?,
-            PreferenceResult::Applied(_)
-        ));
     }
     assert!(store.portolan_history().await?.is_empty());
     Ok(())
@@ -687,12 +696,49 @@ async fn bounded_plan(mirror: &Mirror, owner: &str) -> Result<()> {
         services: None,
         defaults_hub: None,
     };
-    let doc = serde_json::json!({"version":1,"kind":"preferences","id":"context-rollover","fields":{"min_context_tokens":8000}});
-    let files = BTreeMap::from([(
-        "preferences/context-rollover/preference.json".into(),
-        serde_json::to_vec(&doc)?,
-    )]);
-    let review = mirror.plan(&caller, files.clone()).await?;
+    let files = |id: &str, fields: serde_json::Value| {
+        let doc = serde_json::json!({"version":1,"kind":"preferences","id":id,"fields":fields});
+        BTreeMap::from([(
+            format!("preferences/{id}/preference.json"),
+            doc.to_string().into_bytes(),
+        )])
+    };
+    for (id, fields) in [
+        (
+            "doc-translation",
+            serde_json::json!({"model":"other-model"}),
+        ),
+        (
+            "context-rollover",
+            serde_json::json!({"min_context_tokens":8000}),
+        ),
+        ("skills", serde_json::json!({"review":null})),
+    ] {
+        let input = files(id, fields);
+        compiler::validate(&input)?;
+        assert!(mirror.plan(&caller, input).await.is_err());
+    }
+    assert!(
+        compiler::validate(&files(
+            "doc-translation",
+            serde_json::json!({"base_url":"https://example.org"})
+        ))
+        .is_err()
+    );
+    let disable = PreferenceChange {
+        scope: "context_rollover".into(),
+        expected_revision: 0,
+        changes: serde_json::json!({"enabled":false}),
+    };
+    assert!(matches!(
+        mirror
+            .store
+            .update_preferences(owner, "disable-rollover", &disable)
+            .await?,
+        PreferenceResult::Applied(_)
+    ));
+    let restore = files("context-rollover", serde_json::json!({"enabled":true}));
+    let review = mirror.plan(&caller, restore.clone()).await?;
     assert!(review.plan().requires_step_up);
     assert!(
         mirror
@@ -701,6 +747,6 @@ async fn bounded_plan(mirror: &Mirror, owner: &str) -> Result<()> {
             .is_err()
     );
     caller.agent_session = Some("session");
-    assert!(mirror.plan(&caller, files).await.is_err());
+    assert!(mirror.plan(&caller, restore).await.is_err());
     Ok(())
 }

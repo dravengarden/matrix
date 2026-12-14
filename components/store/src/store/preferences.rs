@@ -166,6 +166,61 @@ pub fn valid(change: &PreferenceChange) -> bool {
         })
 }
 
+/// Domain separation prevents a Card assertion from being used for Git apply
+/// (or login). The scope revision is part of the serialized change.
+pub fn approval_digest(
+    owner: &str,
+    session: &str,
+    operation: &str,
+    change: &PreferenceChange,
+) -> Result<String> {
+    Ok(crate::digest::hex_sha256(&serde_json::to_vec(&(
+        "preferences.update/v1",
+        owner,
+        session,
+        operation,
+        change,
+    ))?))
+}
+
+/// Run after receipt lookup and revision CAS under the owner's write lock.
+/// A proof can confirm a permitted widening, never supply missing authority.
+fn check_authority(
+    current: &Preferences,
+    change: &PreferenceChange,
+    agent_session: Option<&str>,
+    commit: Option<super::portolan::BlueprintCommit<'_>>,
+    card: bool,
+    capture: bool,
+) -> Result<bool, &'static str> {
+    let scope = change.scope.as_str();
+    let execution = matches!(
+        scope,
+        "context_rollover" | SKILLS_SCOPE | DOC_TRANSLATION_SCOPE
+    );
+    let privileged =
+        (execution || scope == "trash") && !portable::narrowing(current, &change.changes);
+    if privileged && (agent_session.is_some() || commit.is_none_or(|c| c.confirmation.is_none())) {
+        return Err("step_up_required");
+    }
+    if agent_session.is_some() && person_only_scope(scope) {
+        return Err("owner_only_preference");
+    }
+    if card {
+        if !privileged {
+            return Err("step_up_not_applicable");
+        }
+    } else if commit.is_some() {
+        if !capture || !(execution || matches!(scope, "about" | "trash")) {
+            return Err("blueprint_unavailable");
+        }
+        if execution && portable::blueprint_limits(current, &change.changes).is_none() {
+            return Err("unresolved_preference_authority");
+        }
+    }
+    Ok(privileged)
+}
+
 impl Store {
     pub async fn preferences(&self, owner: &str, scope: &str) -> Result<Option<Preferences>> {
         let Some(default) = defaults(scope) else {
@@ -262,16 +317,19 @@ impl Store {
         agent_session: Option<&str>,
         commit: Option<super::portolan::BlueprintCommit<'_>>,
     ) -> Result<PreferenceResult> {
-        let base = commit.map(|c| c.base);
-        let barrier = self.portolan.admit().await?;
-        if base.is_some()
-            && !matches!(
-                change.scope.as_str(),
-                "about" | "trash" | "context_rollover" | SKILLS_SCOPE | DOC_TRANSLATION_SCOPE
-            )
-        {
-            return Ok(PreferenceResult::Invalid("blueprint_unavailable"));
+        use super::portolan::authorization::{Purpose, request};
+        let card = request().is_some_and(|r| r.purpose == Purpose::Preference);
+        if card {
+            let Some(proof) = commit.and_then(|c| c.confirmation) else {
+                return Ok(PreferenceResult::Invalid("step_up_required"));
+            };
+            if proof.digest != approval_digest(owner, &proof.session.session_id, operation, change)?
+            {
+                return Ok(PreferenceResult::Invalid("confirmation_mismatch"));
+            }
         }
+        let base = commit.filter(|_| !card).map(|c| c.base);
+        let barrier = self.portolan.admit().await?;
         if !crate::managed_calls::valid_id(operation) {
             return Ok(PreferenceResult::Invalid("invalid_preferences"));
         }
@@ -314,12 +372,10 @@ impl Store {
                 return Ok(PreferenceResult::Invalid("preferences_unavailable"));
             }
             if next.revision != change.expected_revision { return Ok(PreferenceResult::Conflict(next)); }
-            let privileged=matches!(change.scope.as_str(),"trash"|"context_rollover"|SKILLS_SCOPE|DOC_TRANSLATION_SCOPE) && !portable::narrowing(&next,&change.changes);
-            if privileged && (agent_session.is_some()||commit.is_none_or(|c|c.confirmation.is_none())){
-                return Ok(PreferenceResult::Invalid("step_up_required"));
-            }
-            if agent_session.is_some() && person_only_scope(&change.scope) {return Ok(PreferenceResult::Invalid("owner_only_preference"));}
-            if !barrier.enabled && base.is_some() && !privileged {return Ok(PreferenceResult::Invalid("blueprint_unavailable"));}
+            let privileged=match check_authority(&next,change,agent_session,commit,card,barrier.enabled) {
+                Ok(privileged)=>privileged,
+                Err(code)=>return Ok(PreferenceResult::Invalid(code)),
+            };
             if change.scope == SKILLS_SCOPE {
                 match skills::patch(&next, &change.changes) {
                     Ok(values) => next.values = values,

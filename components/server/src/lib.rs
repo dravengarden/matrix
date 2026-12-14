@@ -43,6 +43,8 @@ mod doc_translation_preference_tests;
 #[cfg(test)]
 mod plugin_catalog_tests;
 #[cfg(test)]
+mod preference_http_tests;
+#[cfg(test)]
 mod session_task_stop_tests;
 
 static ACTIVE_APP_STATE: std::sync::LazyLock<

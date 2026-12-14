@@ -2,7 +2,13 @@
 use super::super::ProductUserSession;
 use anyhow::{Result, ensure};
 use std::sync::Arc;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Blueprint,
+    Preference,
+}
 pub struct Request {
+    pub purpose: Purpose,
     pub session: ProductUserSession,
     pub current: Box<dyn Fn() -> bool + Send + Sync>,
     pub digest: String,

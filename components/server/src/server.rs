@@ -465,6 +465,7 @@ async fn serve_axum(
     let app = Router::new()
         .merge(blueprints::routes(mirror))
         .merge(cowboy_server_routes::platform_routes(&state))
+        .merge(cowboy_server_routes::preference_routes())
         .merge(cowboy_server_routes::provider_routes(&state))
         .merge(cowboy_server_routes::machine_routes(&state))
         .merge(cowboy_server_routes::session_routes(&state))

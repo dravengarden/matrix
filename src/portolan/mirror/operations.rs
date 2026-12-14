@@ -104,21 +104,31 @@ impl Mirror {
                     scope.as_str(),
                     "skills" | "doc_translation" | "context_rollover"
                 ) {
-                    let mut after = Effects::default();
-                    if !crate::store::preferences::portable::narrowing(
+                    let limit = crate::store::preferences::portable::blueprint_limits(
                         &prefs,
                         &r.document["fields"],
-                    ) {
+                    )
+                    .context("unresolved preference authority")?;
+                    let effects = |limits| Effects {
+                        choices: BTreeSet::new(),
+                        limits,
+                    };
+                    if limit
+                        .after
+                        .iter()
+                        .any(|(key, n)| limit.before.get(key).is_none_or(|old| n > old))
+                    {
                         ensure!(caller.agent_session.is_none(), "step_up_required");
-                        after.choices.insert(candidate.revision(key).unwrap());
                     }
                     c.resolved.insert(
                         key.clone(),
                         Resolution {
                             revision: candidate.revision(key).unwrap(),
-                            before: Effects::default(),
-                            bounds: Some(std::array::from_fn(|_| after.clone())),
-                            after,
+                            before: effects(limit.before),
+                            after: effects(limit.after),
+                            // This local threshold changes no provider, account,
+                            // model, or runtime. The inherited policy is the cap.
+                            bounds: Some(std::array::from_fn(|_| effects(limit.ceiling.clone()))),
                             admissions: BTreeSet::new(),
                         },
                     );

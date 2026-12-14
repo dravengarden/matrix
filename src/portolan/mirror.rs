@@ -33,7 +33,7 @@ fn due(rows: &[Revision]) -> i64 {
         .saturating_add(900_000)
         .min(rows[n - 1].accepted_ms.saturating_add(300_000))
 }
-fn validate_projection(raw: &str) -> Result<()> {
+pub fn validate_projection(raw: &str) -> Result<()> {
     projection(raw).map(|_| ())
 }
 fn projection(raw: &str) -> Result<(String, Option<Vec<u8>>)> {

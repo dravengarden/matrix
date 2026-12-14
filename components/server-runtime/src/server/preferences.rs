@@ -289,6 +289,8 @@ pub async fn read(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Update {
+    #[serde(default)]
+    step_up: Option<step_up::StepUp>,
     operation: String,
     #[serde(default)]
     dataset: Option<String>,
@@ -296,13 +298,27 @@ pub struct Update {
     change: PreferenceChange,
 }
 
+mod step_up;
+pub use step_up::Challenges;
+type ChallengeContext = (
+    Extension<Arc<step_up::Challenges>>,
+    Option<Extension<ConnectInfo<SocketAddr>>>,
+);
 pub async fn update(
+    (Extension(challenges), peer): ChallengeContext,
+    Path(path): Path<HashMap<String, String>>,
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
     headers: HeaderMap,
     Query(projection): Query<Projection>,
     Json(input): Json<Update>,
 ) -> Response {
+    if path
+        .get("scope")
+        .is_some_and(|scope| scope != &input.change.scope)
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     if person_only_scope(&input.change.scope) && !auth.caller.is_person() {
         return (
             StatusCode::FORBIDDEN,
@@ -326,23 +342,38 @@ pub async fn update(
         )
             .into_response();
     }
-    match update_value(
-        &state,
-        &auth.principal.user_id,
-        &input.operation,
-        &input.change,
-        None,
-    )
-    .await
-    {
+    let result = if let Some(step) = &input.step_up {
+        step_up::execute(
+            &state,
+            &auth,
+            &challenges,
+            peer.map(|Extension(ConnectInfo(addr))| addr),
+            &input,
+            step,
+        )
+        .await
+    } else {
+        update_value(
+            &state,
+            &auth.principal.user_id,
+            &input.operation,
+            &input.change,
+            None,
+        )
+        .await
+    };
+    match result {
         Ok(mut value) => {
             project_superagent(&mut value, projection.compact);
             (
-                if value.get("error").is_some() {
+                if value["status"] == "step_up_required" {
+                    StatusCode::PRECONDITION_REQUIRED
+                } else if value.get("error").is_some() {
                     StatusCode::CONFLICT
                 } else {
                     StatusCode::OK
                 },
+                [(header::CACHE_CONTROL, "no-store")],
                 Json(value),
             )
                 .into_response()
@@ -447,11 +478,14 @@ mod tests {
 
         let put = |operation: &str, change: PreferenceChange, dataset: &str| {
             update(
+                (Extension(Arc::default()), None),
+                Path(HashMap::new()),
                 State(state.clone()),
                 Extension(auth.clone()),
                 HeaderMap::new(),
                 Query(Projection::default()),
                 Json(Update {
+                    step_up: None,
                     operation: operation.into(),
                     dataset: Some(dataset.into()),
                     change,
@@ -579,11 +613,14 @@ mod tests {
             let mut auth = auth.clone();
             auth.caller = caller;
             update(
+                (Extension(Arc::default()), None),
+                Path(HashMap::new()),
                 State(state.clone()),
                 Extension(auth),
                 HeaderMap::new(),
                 Query(Projection::default()),
                 Json(Update {
+                    step_up: None,
                     operation: operation.into(),
                     dataset: Some(dataset.into()),
                     change: PreferenceChange {

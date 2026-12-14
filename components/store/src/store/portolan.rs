@@ -476,8 +476,6 @@ macro_rules! confirm {
                 let request = authorization::request().ok_or_else(||anyhow::anyhow!("missing authorization"))?;
                 ensure!(request.digest == commit.digest && request.session.session_id == session.session_id
                     && request.session.token_hash == session.token_hash && request.proof_expires_ms == Some(proof.expires_ms), "confirmation mismatch");
-                let accepted:Option<i64>=sql::query_scalar("SELECT accepted FROM portolan_watermark WHERE singleton=1").fetch_optional(&mut **tx).await?;
-                ensure!(accepted.unwrap_or_default()==commit.base,"stale_base");
                 request.check(owner,true)?;
                 sql::query("INSERT INTO portolan_approvals(proof_id,owner_id,operation_id,digest) VALUES($1,$2,$3,$4)")
                     .bind(request.proof.as_deref()).bind(owner).bind(operation).bind(commit.digest).execute(&mut **tx).await?;

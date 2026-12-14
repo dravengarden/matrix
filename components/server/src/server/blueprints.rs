@@ -315,6 +315,7 @@ fn commit_request(
     let auth = auth.clone();
     let pending = pending.clone();
     Ok(crate::store::portolan::authorization::Request {
+        purpose: crate::store::portolan::authorization::Purpose::Blueprint,
         session: auth.cookie_session.clone().ok_or(DENIED)?,
         digest: pending.review.plan().digest.clone(),
         proof_expires_ms,

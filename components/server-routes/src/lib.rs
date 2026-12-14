@@ -8,7 +8,19 @@
 use cowboy::{machine_lanes as root_machine_lanes, otlp, plugin_process, ui_logs};
 use cowboy_server_runtime::server::*;
 
-/// Health, metrics, telemetry, diagnostics, preferences and notification routes.
+/// Both forms share the same single-use browser challenge registry.
+pub fn preference_routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/preferences", put(preferences::update))
+        .route(
+            "/api/preferences/{scope}",
+            get(preferences::read).put(preferences::update),
+        )
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(Extension(Arc::new(preferences::Challenges::default())))
+}
+
+/// Health, metrics, telemetry, diagnostics and notification routes.
 pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
     let telemetry = Router::new()
         .merge(telemetry_binding::resolution::surface::routes())
@@ -26,16 +38,11 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route("/api/metrics", get(api_metrics))
         .route("/api/observability/perf", get(api_observability_perf))
         .route("/api/sync/dataset", get(sync_dataset::get_dataset))
-        .route("/api/preferences/{scope}", get(preferences::read))
         .route(
             "/api/cowboy-integration/skills",
             get(cowboy_skills::http_read),
         )
         .route("/api/superagent/activity", get(superagent::activity))
-        .route(
-            "/api/preferences",
-            put(preferences::update).layer(DefaultBodyLimit::max(1024 * 1024)),
-        )
         .route(
             "/api/observability/batches",
             post(api_observability_batch).layer(DefaultBodyLimit::max(256 * 1024)),

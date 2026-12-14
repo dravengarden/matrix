@@ -611,3 +611,7 @@ mod passkey_tests {
         server.abort();
     }
 }
+
+#[cfg(feature = "test-support")]
+#[path = "oidc_passkey_fixture.rs"]
+pub mod passkey_fixture;
