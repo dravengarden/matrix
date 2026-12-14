@@ -1,5 +1,6 @@
 //! Controller-only configuration inventory and portable projections.
 pub mod authority;
+pub mod cards;
 pub mod compiler;
 #[cfg(test)]
 mod inventory;

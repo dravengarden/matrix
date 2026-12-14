@@ -434,6 +434,7 @@ mod tests {
         let grant = grant(&meta);
         let ledger = Ledger::for_parent(store.clone(), &state.service_id, &meta).unwrap();
         let host = SessionHost {
+            query_budget: Default::default(),
             state,
             connection: &connection,
             grant: &grant,

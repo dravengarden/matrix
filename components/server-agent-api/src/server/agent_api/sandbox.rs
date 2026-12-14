@@ -270,6 +270,11 @@ impl Sandbox {
     }
 
     pub(super) async fn execute(&self, program: &Program, host: &impl Host) -> Value {
+        if !program.module
+            && let Some(error) = super::query::checker::precheck(&program.code).await
+        {
+            return error;
+        }
         let source = if program.module {
             program.code.clone()
         } else {

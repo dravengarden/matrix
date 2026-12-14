@@ -48,6 +48,7 @@ mod json_reads;
 mod manifest;
 mod observations;
 mod overflow;
+mod query;
 mod result_window;
 mod subagent_actions;
 mod swarm_actions;
@@ -128,6 +129,7 @@ pub(super) async fn read(
         return error("timeout");
     }
     let host = SessionHost {
+        query_budget: Default::default(),
         state,
         connection,
         grant,
@@ -216,6 +218,7 @@ trait Host: Sync {
 }
 
 struct SessionHost<'a> {
+    query_budget: query::Budget,
     state: &'a Arc<AppState>,
     connection: &'a ConnectionToken,
     grant: &'a Grant,
@@ -362,6 +365,7 @@ impl Host for SessionHost<'_> {
             return Ok(value);
         }
         match op {
+            "query.batch" => query::batch(self, args).await,
             op if op.starts_with("code.") => self.code(op, &args).await,
             op if op.starts_with("skills.") => {
                 skills_reads::read(self.state, self.meta, op, &args, &self.observed_skills).await
@@ -595,7 +599,7 @@ impl Host for SessionHost<'_> {
             super::managed_calls::authorize(self.state, self.connection, self.grant)
                 .map_err(str::to_owned)?;
         }
-        if matches!(op, "docs.list" | "docs.read") {
+        if matches!(op, "docs.list" | "docs.read" | "query.batch") {
             actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
             super::managed_calls::authorize(self.state, self.connection, self.grant)
                 .map_err(str::to_owned)?;

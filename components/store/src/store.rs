@@ -93,6 +93,7 @@ pub use managed_calls::{
     UnconfirmedNotice, approval_notice_completion_id, completion_id_for_call,
     is_completed_turn_stop_reason, rebind_prefix,
 };
+mod card_reads;
 pub mod operation_probe;
 pub mod portolan;
 pub mod preferences;

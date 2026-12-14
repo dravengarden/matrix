@@ -354,6 +354,8 @@ export type DraftChange =
 
 /// Topics advertised by `help:"index"`; review has its own compact card.
 pub const HELP_TOPICS: &[&str] = &[
+    "query",
+    "cards",
     "session",
     "sessions",
     "usage",
@@ -595,6 +597,12 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
         None => topic,
     };
     let mut value = match topic {
+        "query" => Some(
+            json!({"types":"await matrix.query(q) — one root: {describe:'domains'|kind,facet?,pointer?}, {from:kind,where?,select?,take?,cursor?,expand?}, {ref:'kind:id'|refs,select?,expand?,ifRev?} or single ref with facet,take?,since?,cursor?, {diff:[source,source],kind,where?,select?,take?,cursor?}. Optional explain:true. Indexed AND predicates only. Start with describe. Live by default. Up to 10 queries per program."}),
+        ),
+        "cards" => Some(
+            json!({"types":"matrix.cards.kinds(), describe(kind,options?), list({kind,where?,take?}), get({ref}), facet({ref,facet,take?}), resolve({ref,overrides?}). Shared query limits. Pull only."}),
+        ),
         "control" => Some(
             json!({"api":API_VERSION,"types":control::SDK,"domains":["sessions","queue","drafts","configuration","tools","folders","usage","machines","projects","plugins","diagnostics","sync"]}),
         ),

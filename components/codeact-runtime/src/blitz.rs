@@ -1154,7 +1154,18 @@ async fn handle_broker_connection<H: Host>(
         return;
     };
     let args = req.get("args").cloned().unwrap_or(Value::Null);
-    if calls.fetch_add(1, Ordering::AcqRel) >= MAX_CALLS {
+    let operations = if op == "query.batch" {
+        args["queries"]
+            .as_array()
+            .map_or(1, |batch| batch.len().max(1))
+    } else {
+        1
+    };
+    if calls
+        .fetch_add(operations, Ordering::AcqRel)
+        .saturating_add(operations)
+        > MAX_CALLS
+    {
         let _ = write_http_problem(&mut stream, 200, "call_limit", Some(op)).await;
         return;
     }

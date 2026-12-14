@@ -252,6 +252,7 @@ impl Mirror {
             .start_capture(validate_projection, resolver, defaults_owner, reconcile)
             .await?;
         mirror.tick(false).await?;
+        mirror.store.report_exporter_health(remote.is_some(), false);
         if let Some(remote) = remote {
             tokio::spawn(
                 mirror
@@ -272,7 +273,11 @@ impl Mirror {
             }
             tokio::select! {
             _=shutdown.changed()=>break,
-            result=mirror.scheduled()=>if let Err(e)=result{tracing::error!(error=%e,"portolan lag");}
+            result=mirror.scheduled()=>if let Err(e)=result{
+                let (remote,_)=mirror.store.exporter_state();
+                if e.downcast_ref::<std::io::Error>().is_none(){mirror.store.report_exporter_health(remote,true);}
+                tracing::error!(error=%e,"portolan lag");
+            }
             }
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(10);

@@ -107,6 +107,7 @@ pub struct McpArgs {
 
 mod binding;
 mod discovery;
+mod encoding;
 pub use discovery::resident_footprint;
 mod observation;
 mod overflow;
@@ -359,16 +360,14 @@ fn tool_result(mut reply: Value) -> Value {
             object.remove("state");
         }
     }
-    let text = if !failed
+    if !failed
         && reply
             .as_object()
             .is_some_and(|o| o.len() == 1 && o.contains_key("value"))
     {
-        reply["value"].to_string()
-    } else {
-        reply.to_string()
-    };
-    json!({"content": [{"type": "text", "text": text}], "isError": failed})
+        reply = reply["value"].take();
+    }
+    encoding::encode(reply, failed)
 }
 
 fn tool_result_for(name: &str, mut reply: Value) -> Value {
@@ -399,6 +398,7 @@ fn tool_result_for(name: &str, mut reply: Value) -> Value {
             .filter(Value::is_object)
     {
         result["structuredContent"] = value;
+        result["content"].as_array_mut().unwrap().remove(0);
     }
     result
 }

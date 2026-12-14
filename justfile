@@ -1305,7 +1305,7 @@ check-gate: toolchain-check
     reap
     env "$cargo_js" just evals-stats-oracle
     reap
-    just idb-conformance-check site-check native-shell-check lint-plugins plugin-check
+    just query-benchmark-check idb-conformance-check site-check native-shell-check lint-plugins plugin-check
     reap
     # Start provider-build-check as soon as test-rust-slices-build releases the
     # gate-slices build lock, so cowboy-plugin-pack and the plugin package checks
@@ -1657,3 +1657,9 @@ v4-key-audit *ARGS:
     : "${TMPDIR:?set TMPDIR}"
     curl -fsS http://127.0.0.1:9222/json/version >/dev/null || /home/draven/.codex/skills/chrome-debug-bridge/helpers/bridge.sh up hawk
     bun tools/cdp-v4-keyboard-conformance.ts {{ARGS}}
+
+# The task corpus is also consumed by Rust evaluator tests in the shared graph.
+query-benchmark-check:
+    bun x --no-install biome format tools/query-benchmark.ts tools/query-benchmark_test.ts
+    bun x --no-install tsc --ignoreConfig --noEmit --target esnext --module preserve --types bun --allowJs --allowImportingTsExtensions --strict --skipLibCheck tools/query-benchmark_test.ts
+    bun test tools/query-benchmark_test.ts

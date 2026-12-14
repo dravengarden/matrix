@@ -586,10 +586,8 @@ fn structured_tool_results_match_the_advertised_output_schema() {
         ),
     ] {
         let result = tool_result_for(name, reply);
-        assert_eq!(
-            serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
-            result["structuredContent"]
-        );
+        assert!(result["structuredContent"].is_object());
+        assert_eq!(result["content"], json!([]));
         let tools = resident_tools();
         let tool = tools
             .as_array()

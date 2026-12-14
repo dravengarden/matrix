@@ -167,8 +167,51 @@ export default function createSdk(rawCall) {
       name,
     );
 
+  // Coalesce synchronous siblings before any request crosses the broker.
+  // The broker still charges individual queries on every batch.
+  let pending = [];
+  const flush = async () => {
+    const batch = pending;
+    pending = [];
+    try {
+      const queries = batch.map(x => x.ast);
+      const resolve = batch.map(x => x.resolver);
+      const results = await call("query.batch", resolve.some(Boolean) ? { queries, resolve } : { queries });
+      batch.forEach(({ resolve }, i) => resolve(results[i]));
+    } catch (error) {
+      batch.forEach(({ reject }) => reject(error));
+    }
+  };
+  const pull = (ast, resolver = null) => new Promise((resolve, reject) => {
+    if (!pending.length) Promise.resolve().then(flush);
+    pending.push({ ast, resolver, resolve, reject });
+  });
+  const bind = (kind) => ({
+    find: (options = {}) => pull("from" in options ? null : { ...options, from: kind }),
+    describe: (options = {}) => pull("describe" in options ? null : { ...options, describe: kind }),
+    diff: (options) => pull("kind" in options ? null : { ...options, kind }),
+    get: (options) => {
+      const q = typeof options === "string" ? { ref: options } : options;
+      const qualify = id => typeof id === "string" && !id.includes(":") ? kind + ":" + id : id;
+      const ref = Array.isArray(q.ref) ? q.ref.map(qualify) : qualify(q.ref);
+      return pull([ref].flat().every(r => typeof r === "string" && r.startsWith(kind + ":"))
+        ? { ...q, ref } : null);
+    },
+  });
+  const kinds = ["agent", "route", "account", "identity", "entitlement", "machine",
+    "service", "session", "call", "runtime", "model", "workspace"];
   const matrix = strict(
     Object.freeze({
+      query: ast => pull(ast),
+      ...Object.fromEntries(kinds.filter(k => k !== "session").map(k => [k, Object.freeze(bind(k))])),
+      cards: Object.freeze({
+        kinds: () => pull({ describe: "domains" }),
+        describe: (kind, options) => bind(kind).describe(options),
+        list: ({kind, ...options}) => bind(kind).find(options),
+        get: q => pull(typeof q === "string" ? { ref: q } : q),
+        facet: q => pull(q),
+        resolve: q => pull({ ref: q.ref }, q),
+      }),
       control: namespace("control", {
         list: keyed("domain", [], (domain) =>
           domain === undefined ? {} : { domain }),
@@ -211,7 +254,9 @@ export default function createSdk(rawCall) {
       browsers: namespace("browsers", {
         list: none,
       }),
-      session: namespace("session", {
+      session: strict(Object.freeze({
+        ...bind("session"),
+        ...namespace("session", {
         info: none,
         usage: none,
         queue: query,
@@ -221,7 +266,8 @@ export default function createSdk(rawCall) {
         history: query,
         event: (seq, q) => ({ ...q, seq }),
         search: query,
-      }),
+        }),
+      }), "matrix.session", "", "session"),
       calls: namespace("calls", {
         list: query,
         capabilities: query,

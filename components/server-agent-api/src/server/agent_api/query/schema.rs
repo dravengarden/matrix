@@ -1,0 +1,148 @@
+use super::*;
+use cowboy::portolan::cards::sections;
+
+pub(super) fn facets(k: &Kind) -> BTreeSet<&'static str> {
+    k.facets
+        .iter()
+        .copied()
+        .chain(sections(k.name).filter_map(|s| s.key.split('.').nth(1)))
+        .collect()
+}
+pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
+    match f {
+        "stream" => matches!(path, "position" | "status"),
+        "placement" => matches!(path, "agent_mode" | "hosts_projects"),
+        "projects" => matches!(path, "id" | "machine"),
+        _ => path.rsplit_once('.').is_some_and(|(field, leaf)| {
+            matches!(leaf, "effective" | "persisted" | "activation")
+                && sections(k.name).any(|s| {
+                    s.key
+                        .split_once('.')
+                        .is_some_and(|(_, key)| key == format!("{f}.{field}"))
+                })
+        }),
+    }
+}
+fn title(k: &Kind) -> String {
+    format!("{}{}", k.name[..1].to_uppercase(), &k.name[1..])
+}
+fn stubs(k: &Kind) -> String {
+    let n = title(k);
+    let fields = k
+        .facts
+        .iter()
+        .map(|(s, t)| format!("{s}?:{t}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    let paths = INDEX
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .chain(k.facts.iter().map(|(s, _)| format!("'facts.{s}'")))
+        .collect::<Vec<_>>()
+        .join("|");
+    let expand = k
+        .links
+        .iter()
+        .map(|(s, cap)| {
+            format!(
+                "{s}?:{{select:{}Select[],take:{}}}",
+                title(kind(s).unwrap()),
+                (1..=*cap)
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join("|")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";");
+    let index = INDEX
+        .iter()
+        .map(|s| format!("{s}:string"))
+        .collect::<Vec<_>>()
+        .join(";");
+    format!(
+        "type {n}Index={{{index}}}\ntype {n}Card={n}Index&{{api_rev:'{REV}',view_rev:string,live_rev?:string,facts:{{{fields}}},links:string[],facets:object,actions:string[]}}\ntype {n}Where={{[P in keyof {n}Index]?:Predicate}}\ntype {n}Select={paths}\ntype {n}Expand={{{expand}}}\n"
+    )
+}
+pub(super) fn describe(p: &Plan) -> Result<Value> {
+    let k = p.kind;
+    if p.q["describe"] == "domains" {
+        return Ok(json!(
+            KINDS.iter().map(|k| k.name).collect::<Vec<_>>().join(" ")
+        ));
+    }
+    let mut tree = json!({});
+    let facet = p.q["facet"].as_str();
+    let (text, cap) = if let Some(f) = facet {
+        for s in sections(k.name) {
+            if let Some((section, key)) = s.key.split_once('.').and_then(|(_, p)| p.split_once('.'))
+                && (section == f || f == "declared_budgets" && key.contains("budget"))
+            {
+                tree[key] = json!({"type":s.value_type,"activation":format!("{:?}",s.activation)});
+            }
+        }
+        if f == "placement" {
+            tree = json!({"agent_mode":"string","hosts_projects":"boolean"})
+        }
+        if f == "projects" {
+            tree = json!({"id":"string","machine":"string"})
+        }
+        if f == "stream" {
+            tree = json!({"position":"number","status":"string"})
+        }
+        (
+            format!(
+                "type {}Facet={}\n// {f} take 1..32, 8192 bytes",
+                title(k),
+                tree
+            ),
+            2048,
+        )
+    } else {
+        for name in INDEX {
+            tree[*name] = json!("string")
+        }
+        for (name, t) in k.facts {
+            tree["facts"][*name] = json!(t)
+        }
+        let sources = if matches!(k.name, "agent" | "route") {
+            "live accepted main commit:<oid>"
+        } else {
+            "live"
+        };
+        (
+            format!(
+                "{}// facets {}\n// sources {sources}\n// limits take 8/32, bulk 8, leaves 32, expand 1 hop, 8192 bytes",
+                stubs(k),
+                facets(k).into_iter().collect::<Vec<_>>().join(" ")
+            ),
+            1536,
+        )
+    };
+    let (text, cap) = if let Some(ptr) = p.q["pointer"].as_str() {
+        (tree.pointer(ptr).ok_or("unknown_field")?.to_string(), 512)
+    } else {
+        (text, cap)
+    };
+    if text.len() > cap {
+        return Err(EXPENSIVE);
+    }
+    Ok(json!(text))
+}
+pub(super) fn declarations() -> String {
+    let mut d = String::from(include_str!("core.d.ts"));
+    let mut methods = String::new();
+    let mut types = String::new();
+    for k in KINDS {
+        d.push_str(&stubs(k));
+        let n = title(k);
+        let key = k.name;
+        d.push_str(&format!("type {n}Find=Page&{{where?:{n}Where,select?:(keyof {n}Index)[],expand?:{n}Expand}}\ntype {n}Get=Page&{{ref:string|string[],select?:{n}Select[],expand?:{n}Expand,facet?:string,since?:number,ifRev?:string}}\n"));
+        types.push_str(&format!(
+            "{key}:{{index:{n}Index,card:{n}Card,find:{n}Find,get:{n}Get}};"
+        ));
+        methods.push_str(&format!("{key}:{{find(q?:{n}Find):Promise<Items<{n}Index>>;get(q:{n}Get|string):Promise<{n}Card>;diff(q:Diff):Promise<any>;describe(q?:Detail):Promise<string>;[key:string]:any}};"));
+    }
+    d.push_str(&format!("type Registry={{{types}}};declare const matrix:Queries&{{{methods}[key:string]:any}};declare const cowboy:typeof matrix;"));
+    d
+}

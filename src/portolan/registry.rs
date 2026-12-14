@@ -152,6 +152,21 @@ pub(super) const TABLES: [(&str, &str); 3] = [
 fn build() -> Registry {
     let mut map = Registry::new();
     documents(&mut map);
+    for kind in super::cards::KINDS {
+        for (field, ty) in kind.facts {
+            add(
+                &mut map,
+                entry(
+                    &format!("card.{}.facts.{field}", kind.name),
+                    ty,
+                    "projection",
+                    C,
+                    Neutral,
+                    Live,
+                ),
+            );
+        }
+    }
     for (db, manifest) in TABLES {
         for table in manifest.lines() {
             let bucket = if table.contains("secret")

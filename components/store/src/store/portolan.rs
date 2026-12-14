@@ -18,6 +18,8 @@ use tokio::sync::{Mutex, MutexGuard, Notify};
 
 #[derive(Default)]
 pub(super) struct Barrier {
+    remote: std::sync::atomic::AtomicBool,
+    quarantined: std::sync::atomic::AtomicBool,
     state: Mutex<Admission>,
     closing: std::sync::atomic::AtomicBool,
     pub(super) notify: Notify,
@@ -97,7 +99,7 @@ pub(super) fn project(next: &Preferences) -> Result<Option<String>> {
         &json!({"kind":"preferences","version":1,"id":next.scope.replace('_',"-"),"fields":fields}),
     )?))
 }
-pub(super) fn agent_projection(
+pub fn agent_projection(
     id: &str,
     name: &str,
     agent: &super::reader_floor::AgentRevision,
@@ -237,6 +239,18 @@ macro_rules! both {
     };
 }
 impl Store {
+    pub fn report_exporter_health(&self, remote: bool, quarantined: bool) {
+        use std::sync::atomic::Ordering::Release;
+        self.portolan.remote.store(remote, Release);
+        self.portolan.quarantined.store(quarantined, Release);
+    }
+    pub fn exporter_state(&self) -> (bool, bool) {
+        use std::sync::atomic::Ordering::Acquire;
+        (
+            self.portolan.remote.load(Acquire),
+            self.portolan.quarantined.load(Acquire),
+        )
+    }
     pub async fn suspend_capture(&self) -> Result<()> {
         let guard = self.portolan.state.lock().await;
         ensure!(!guard.enabled, "capture still active");

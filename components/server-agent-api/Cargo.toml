@@ -36,6 +36,7 @@ regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
@@ -46,7 +47,6 @@ uuid = { version = "1", default-features = false, features = ["std"] }
 cowboy = { version = "0.1.0", path = "../..", features = ["test-support"] }
 cowboy-server-runtime = { version = "0.1.0", path = "../server-runtime", features = ["test-support"] }
 cowboy-wire = { version = "0.1.0", path = "../wire", features = ["test-fixtures"] }
-tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 
 [lints.rust]

@@ -58,6 +58,19 @@ fn response(result: Result<Value>) -> Response {
 }
 
 pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Value> {
+    read_projection(state, owner, id, false).await
+}
+pub async fn card_candidates(state: &AppState, owner: &str) -> Result<Value> {
+    let mut value = read_projection(state, owner, None, true).await?;
+    for_caller(&mut value, false);
+    Ok(value)
+}
+async fn read_projection(
+    state: &AppState,
+    owner: &str,
+    id: Option<&str>,
+    cards: bool,
+) -> Result<Value> {
     let db = store(state)?;
     let registry = db.provider_accounts(owner).await?;
     let generated: BTreeSet<_> = db.generated_agent_ids(owner).await?.into_iter().collect();
@@ -80,11 +93,30 @@ pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Val
         if id.is_some_and(|wanted| wanted != key) {
             continue;
         }
+        let portable = if cards {
+            Some(crate::store::portolan::agent_projection(
+                &key,
+                &a.name,
+                &a.definition,
+            )?)
+        } else {
+            None
+        };
         let generated = generated.contains(&key);
         if generated {
             defaults::interactive(&mut a);
         }
         let mut row = view(state, owner, &registry, &key, &a).await;
+        if let Some(doc) = portable {
+            row["definition"] = serde_json::from_str(&doc)?;
+            if !registry
+                .accounts
+                .iter()
+                .any(|account| account.id.as_str() == a.definition.account_id)
+            {
+                row["account_id"] = Value::Null
+            }
+        }
         let d = &a.definition;
         if generated
             && let Some(parent) = primary
