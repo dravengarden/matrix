@@ -25,6 +25,21 @@ struct ModelRow {
 }
 
 impl ModelRow {
+    fn into_acp(self) -> Value {
+        let mut counts = json!({
+            "inputTokens": self.input,
+            "outputTokens": self.output,
+            "cachedInputTokens": self.read,
+        });
+        if let Some(short) = self.write_5m {
+            counts["cache_write_5m_tokens"] = json!(short);
+        }
+        if let Some(long) = self.write_1h {
+            counts["cache_write_1h_tokens"] = json!(long);
+        }
+        json!({"model": self.model, "token_count": counts})
+    }
+
     fn parse(row: &Value) -> Option<Self> {
         let model = row["model"].as_str()?;
         if model.is_empty()
@@ -76,6 +91,44 @@ struct Evidence {
     rate_limit: Option<limits::Snapshot>,
 }
 
+impl Evidence {
+    fn parse(provider: &str, quota: &Value) -> Option<Self> {
+        let models = quota["model_usage"]
+            .as_array()
+            .filter(|rows| (1..=32).contains(&rows.len()))
+            .and_then(|rows| rows.iter().map(ModelRow::parse).collect::<Option<Vec<_>>>());
+        let rate_limit = limits::Snapshot::parse(provider, &quota["rate_limit"]);
+        if models.is_none() && rate_limit.is_none() {
+            return None;
+        }
+        Some(Self { models, rate_limit })
+    }
+}
+
+impl super::Capture {
+    /// A transient worker update. Reconstruct only the supported counters
+    /// and response headers. Never relay a provider's raw metadata or errors.
+    #[must_use]
+    pub fn passive_update(provider: &str, quota: &Value) -> Option<Value> {
+        if !matches!(
+            provider,
+            "matrix-pi-anthropic" | "matrix-pi-openai" | "matrix-pi-gemini"
+        ) {
+            return None;
+        }
+        let evidence = Evidence::parse(provider, quota)?;
+        let mut clean = json!({});
+        if let Some(limit) = evidence.rate_limit {
+            clean["rate_limit"] = json!(limit);
+        }
+        if let Some(models) = evidence.models {
+            clean["model_usage"] =
+                Value::Array(models.into_iter().map(ModelRow::into_acp).collect());
+        }
+        Some(json!({"sessionUpdate":"usage_update","_meta":{"quota":clean}}))
+    }
+}
+
 impl Store {
     /// Attribute only to the committed turn. Neither ACP nor the current
     /// account picker can override a turn's historical binding.
@@ -104,14 +157,9 @@ impl Store {
         let [(owner, provider, account, created, at, agent)] = rows.as_slice() else {
             return Ok(());
         };
-        let models = quota["model_usage"]
-            .as_array()
-            .filter(|rows| (1..=32).contains(&rows.len()))
-            .and_then(|rows| rows.iter().map(ModelRow::parse).collect::<Option<Vec<_>>>());
-        let rate_limit = limits::Snapshot::parse(provider, &quota["rate_limit"]);
-        if models.is_none() && rate_limit.is_none() {
+        let Some(evidence) = Evidence::parse(provider, quota) else {
             return Ok(());
-        }
+        };
         let binding = super::Binding {
             session: session.into(),
             agent_no: *agent,
@@ -125,7 +173,7 @@ impl Store {
             &format!("pi:{created}:{seq}"),
             "request_observed",
             *at,
-            &serde_json::to_value(Evidence { models, rate_limit })?,
+            &serde_json::to_value(evidence)?,
         );
         super::capture_observation(self, event).await
     }
