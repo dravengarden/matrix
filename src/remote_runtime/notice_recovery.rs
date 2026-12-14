@@ -15,6 +15,7 @@ use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_runtime_ledger_notic
 use crate::core::{NoticeRequeueRequest, UndeliveredRequeue};
 use crate::store::NoticeDeliveryState;
 
+mod epoch;
 mod teardown;
 use teardown::strip_prompt_preamble_and_text;
 pub(super) use teardown::{
@@ -25,23 +26,6 @@ pub(super) use teardown::{
     retire_unbound_prompts_after_reset, revive_and_try_prompt, set_connected,
     set_connected_if_active,
 };
-
-impl super::RemoteRuntime {
-    /// Whether `epoch` is the live worker epoch this runtime holds for
-    /// `session_id`. A notice whose recorded dispatch epoch is not live (and
-    /// that has no persisted in-flight prompt) can never be confirmed.
-    #[must_use]
-    pub fn dispatch_epoch_is_live(&self, session_id: &str, epoch: Option<&str>) -> bool {
-        let Some(epoch) = epoch else {
-            return false;
-        };
-        self.shared
-            .workers
-            .lock()
-            .get(session_id)
-            .is_some_and(|worker| worker.worker_epoch == epoch)
-    }
-}
 
 /// Per-session execution-recovery send fence owned exclusively by
 /// [`recover_execution_durable`] (Finding 3 & Finding 8). Never cleared by

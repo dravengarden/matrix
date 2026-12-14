@@ -30,6 +30,7 @@ mod inline;
 pub(in crate::server) mod pending;
 mod recovery;
 mod registry;
+mod reminders;
 #[cfg(test)]
 mod startup_failure_tests;
 mod wave;
@@ -46,6 +47,7 @@ use tokio::time::Instant as DeadlineClock;
 pub(super) use advisories::machine_offline;
 pub(super) use registry::Registry;
 use registry::{Attention, Observation, WatchState};
+use reminders::{Reminder, Reminders, reminder_text};
 
 const POLL: Duration = Duration::from_secs(2);
 /// A watch older than this stops silently; the sender can still read state.
@@ -1089,155 +1091,6 @@ impl Observed {
             inputs: self.inputs,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Reminder {
-    Approval,
-    Question,
-    Idle,
-}
-
-/// Bounded reminder state of one watch. Each pending request is reminded
-/// once, timed from when the watch first saw that request id; the idle
-/// reminder counts only unheld time and is sent once per watch; never more
-/// than [`MAX_REMINDERS`]. A reminder still queued in the sender when its
-/// condition clears (or the watch ends) is withdrawn, so a stale reminder
-/// never starts a sender turn.
-#[derive(Debug, Default)]
-struct Reminders {
-    sent: usize,
-    first_seen: std::collections::HashMap<String, Instant>,
-    reminded: std::collections::HashSet<String>,
-    unheld_since: Option<Instant>,
-    idle_sent: bool,
-    /// Reminders that may still sit in the sender's queue.
-    outstanding: Vec<(Reminder, Vec<String>, String)>,
-}
-
-impl Reminders {
-    fn from_saved(saved: &[SavedReminder]) -> Self {
-        Self {
-            sent: saved
-                .iter()
-                .filter_map(SavedReminder::index)
-                .max()
-                .unwrap_or(0),
-            reminded: saved
-                .iter()
-                .flat_map(|entry| entry.ids.iter().cloned())
-                .collect(),
-            idle_sent: saved.iter().any(|entry| entry.kind == Reminder::Idle),
-            ..Self::default()
-        }
-    }
-
-    fn next(&mut self, seen: &Observed, now: Instant) -> Option<(Reminder, Vec<String>)> {
-        let pending: std::collections::HashSet<&String> =
-            seen.approvals.iter().chain(&seen.questions).collect();
-        self.first_seen.retain(|id, _| pending.contains(id));
-        for id in &pending {
-            self.first_seen.entry((*id).clone()).or_insert(now);
-        }
-        self.unheld_since = seen.idle.map(|_| self.unheld_since.unwrap_or(now));
-        let due = |ids: &[String], this: &Self| -> Vec<String> {
-            ids.iter()
-                .filter(|id| !this.reminded.contains(*id))
-                .filter(|id| {
-                    this.first_seen
-                        .get(*id)
-                        .is_some_and(|at| now.duration_since(*at) >= ATTENTION_REMINDER_AFTER)
-                })
-                .cloned()
-                .collect()
-        };
-        let (reminder, ids) = {
-            let approvals = due(&seen.approvals, self);
-            let questions = due(&seen.questions, self);
-            if !approvals.is_empty() {
-                (Reminder::Approval, approvals)
-            } else if !questions.is_empty() {
-                (Reminder::Question, questions)
-            } else {
-                // Idle counts only the current unheld stretch.
-                let unheld = self.unheld_since.map(|at| now.duration_since(at));
-                let idle = seen.idle.zip(unheld).map(|(idle, unheld)| idle.min(unheld));
-                if self.sent >= MAX_REMINDERS
-                    || self.idle_sent
-                    || idle.is_none_or(|idle| idle < IDLE_REMINDER_AFTER)
-                {
-                    return None;
-                }
-                self.idle_sent = true;
-                (Reminder::Idle, Vec::new())
-            }
-        };
-        self.reminded.extend(ids.iter().cloned());
-        self.sent += usize::from(reminder == Reminder::Idle);
-        Some((reminder, ids))
-    }
-
-    fn track(&mut self, reminder: Reminder, ids: Vec<String>, cmid: Option<String>) {
-        if let Some(cmid) = cmid {
-            self.outstanding.push((reminder, ids, cmid));
-        }
-    }
-
-    /// Withdraw queued reminders whose condition no longer holds: every
-    /// request they named was answered, or the idle turn showed activity.
-    /// An unclaimed reminder retires its ledger row atomically with its
-    /// queue copy; a claimed or echoed one is left to reconciliation.
-    async fn withdraw_resolved(
-        &mut self,
-        hub: &crate::core::Hub,
-        store: Option<&Store>,
-        sender: &str,
-        seen: &Observed,
-    ) {
-        let mut kept = Vec::new();
-        for (reminder, ids, cmid) in std::mem::take(&mut self.outstanding) {
-            let holds = match reminder {
-                Reminder::Approval => ids.iter().any(|id| seen.approvals.contains(id)),
-                Reminder::Question => ids.iter().any(|id| seen.questions.contains(id)),
-                Reminder::Idle => seen.idle.is_some_and(|idle| idle >= IDLE_REMINDER_AFTER),
-            };
-            if holds {
-                kept.push((reminder, ids, cmid));
-            } else {
-                durable::withdraw_reminder(hub, store, sender, &cmid).await;
-            }
-        }
-        self.outstanding = kept;
-    }
-
-    async fn withdraw_all(&mut self, hub: &crate::core::Hub, store: Option<&Store>, sender: &str) {
-        for (_, _, cmid) in std::mem::take(&mut self.outstanding) {
-            durable::withdraw_reminder(hub, store, sender, &cmid).await;
-        }
-    }
-}
-
-fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) -> String {
-    let what = match reminder {
-        Reminder::Approval => {
-            "has been waiting over 2 minutes for a tool approval. Only the human can \
-             approve it, in that session; tell them if they should"
-        }
-        Reminder::Question => {
-            "has been waiting over 2 minutes for an answer to a question it asked the \
-             human in that session. Only the human can answer it there"
-        }
-        Reminder::Idle => {
-            "has shown no activity for 30 minutes while busy. It may be stuck; Matrix \
-             does not stop it"
-        }
-    };
-    format!(
-        "[Matrix] Reminder: session {target}{title}, running your message {prompt}, {what}. \
-         This is not the end of its turn: your completion notice still follows. Inspect it \
-         with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
-    )
 }
 
 /// The watch's decision for one observation: an outcome, or keep waiting
