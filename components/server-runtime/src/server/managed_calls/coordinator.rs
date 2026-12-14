@@ -1128,8 +1128,15 @@ async fn await_approval(
     code: &'static str,
 ) -> Result<(Vec<agent_tools::CallTarget>, &'static str), Value> {
     let approvals = &state.managed_calls.approvals;
-    let (gate, id) =
-        super::approval::gate_policy(state, &meta.id, request, submitted, preset, code).await?;
+    let (gate, id) = super::approval::gate_policy(
+        state,
+        &meta.id,
+        request,
+        (submitted, resolved),
+        preset,
+        code,
+    )
+    .await?;
     let requested = resolved;
     match gate {
         super::approval::Gate::Declined => Err(error("calls_declined", "not_submitted")),

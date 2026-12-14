@@ -1114,9 +1114,16 @@ mod tests {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
         let req = request("r-restart");
-        let (gate, id) = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
-            .await
-            .unwrap();
+        let (gate, id) = gate_policy(
+            state,
+            PARENT,
+            &req,
+            ("codex", "codex"),
+            None,
+            "calls_disabled",
+        )
+        .await
+        .unwrap();
         assert_eq!(gate, Gate::Pending);
         let id = id.unwrap();
         let before = state
@@ -1148,9 +1155,16 @@ mod tests {
         );
         assert!(after["prompt_revision"].as_u64() >= before["prompt_revision"].as_u64());
         // The agent's retry joins the same instance instead of asking anew.
-        let retried = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
-            .await
-            .unwrap();
+        let retried = gate_policy(
+            state,
+            PARENT,
+            &req,
+            ("codex", "codex"),
+            None,
+            "calls_disabled",
+        )
+        .await
+        .unwrap();
         assert_eq!(retried, (Gate::Pending, Some(id.clone())));
 
         let presented = [id.clone()];
@@ -1161,9 +1175,16 @@ mod tests {
         // A decision also survives a restart before the call is admitted.
         forget_projection(state);
         recovery::recover(state, store(state), never_dispatch).await;
-        let approved = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
-            .await
-            .unwrap();
+        let approved = gate_policy(
+            state,
+            PARENT,
+            &req,
+            ("codex", "codex"),
+            None,
+            "calls_disabled",
+        )
+        .await
+        .unwrap();
         assert_eq!(approved, (Gate::Approved, Some(id.clone())));
         assert_eq!(
             note_admitted(state, PARENT, "r-restart", &["wrong-fp"]),
@@ -1182,9 +1203,16 @@ mod tests {
         }
         assert_eq!(row(state, &id).await.state, ApprovalState::Admitted);
         // Admission consumed the once-approval.
-        let again = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
-            .await
-            .unwrap();
+        let again = gate_policy(
+            state,
+            PARENT,
+            &req,
+            ("codex", "codex"),
+            None,
+            "calls_disabled",
+        )
+        .await
+        .unwrap();
         assert_eq!(again.0, Gate::Pending);
         assert_ne!(again.1, Some(id));
     }
@@ -1194,9 +1222,16 @@ mod tests {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
         let req = request("r-fp");
-        let (_, id) = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
-            .await
-            .unwrap();
+        let (_, id) = gate_policy(
+            state,
+            PARENT,
+            &req,
+            ("codex", "codex"),
+            None,
+            "calls_disabled",
+        )
+        .await
+        .unwrap();
         let id = id.unwrap();
 
         // Mutated inputs under the same request id never join or inherit.
@@ -1207,16 +1242,29 @@ mod tests {
             schema: json!({"type": "object", "properties": {"x": {"type": "string"}}}),
         };
         for mutated in [&instruction, &schema] {
-            let (gate, conflicting) =
-                gate_policy(state, PARENT, mutated, "codex", None, "calls_disabled")
-                    .await
-                    .unwrap();
+            let (gate, conflicting) = gate_policy(
+                state,
+                PARENT,
+                mutated,
+                ("codex", "codex"),
+                None,
+                "calls_disabled",
+            )
+            .await
+            .unwrap();
             assert_eq!(gate, Gate::Conflict);
             assert_eq!(conflicting.as_deref(), Some(id.as_str()));
         }
-        let (gate, _) = gate_policy(state, PARENT, &req, "claude-code", None, "calls_disabled")
-            .await
-            .unwrap();
+        let (gate, _) = gate_policy(
+            state,
+            PARENT,
+            &req,
+            ("claude-code", "claude-code"),
+            None,
+            "calls_disabled",
+        )
+        .await
+        .unwrap();
         assert_eq!(
             gate,
             Gate::Conflict,
@@ -1226,7 +1274,7 @@ mod tests {
             state,
             PARENT,
             &req,
-            "codex",
+            ("codex", "codex"),
             Some("astra-max"),
             "calls_disabled",
         )
@@ -1294,19 +1342,53 @@ mod tests {
         );
         // The original inputs hold the decision; a mutated retry still cannot.
         assert_eq!(
-            gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
-                .await
-                .unwrap()
-                .0,
+            gate_policy(
+                state,
+                PARENT,
+                &req,
+                ("codex", "codex"),
+                None,
+                "calls_disabled"
+            )
+            .await
+            .unwrap()
+            .0,
             Gate::Approved
         );
         assert_eq!(
-            gate_policy(state, PARENT, &schema, "codex", None, "calls_disabled")
-                .await
-                .unwrap()
-                .0,
+            gate_policy(
+                state,
+                PARENT,
+                &schema,
+                ("codex", "codex"),
+                None,
+                "calls_disabled"
+            )
+            .await
+            .unwrap()
+            .0,
             Gate::Conflict
         );
+        // Auto-routed policy gates fingerprint the submitted `auto` target
+        // while persisting the concrete resolved target for `Decision::Session`.
+        let auto_req = request("r-auto-policy");
+        let (auto_gate, auto_id) = gate_policy(
+            state,
+            PARENT,
+            &auto_req,
+            ("auto", "codex"),
+            None,
+            "target_not_allowed",
+        )
+        .await
+        .unwrap();
+        assert_eq!(auto_gate, Gate::Pending);
+        let auto_row = row(state, auto_id.as_deref().unwrap()).await;
+        assert_eq!(
+            auto_row.request_fingerprint,
+            fingerprint("auto", None, &auto_req)
+        );
+        assert_eq!(auto_row.agent, "codex");
         // Consuming admission needs the exact instance and fingerprint.
         let store = store(state);
         assert!(

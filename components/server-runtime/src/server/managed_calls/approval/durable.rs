@@ -99,14 +99,14 @@ pub async fn gate_policy(
     state: &AppState,
     parent: &str,
     request: &Request,
-    agent: &str,
+    (submitted, policy_agent): (&str, &str),
     preset: Option<&str>,
     reason: &'static str,
 ) -> Result<(Gate, Option<String>), Value> {
-    let fingerprint = fingerprint(agent, preset, request);
+    let fingerprint = fingerprint(submitted, preset, request);
     let asked = asked(
         request,
-        (agent, &fingerprint),
+        (policy_agent, &fingerprint),
         reason,
         preset.map(str::to_owned),
         None,

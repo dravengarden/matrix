@@ -88,12 +88,21 @@ impl Hub {
         let Some(session) = sessions.get_mut(session_id) else {
             return false;
         };
-        let current = session.wakeup_generation == generation
-            && session.meta.trashed_at_ms.is_none()
-            && !session.meta.closing;
+        let live = session.meta.trashed_at_ms.is_none() && !session.meta.closing;
+        if live
+            && session
+                .committed_wakeup
+                .as_ref()
+                .is_none_or(|(committed_gen, _, _)| generation > *committed_gen)
+        {
+            // Record the highest durably admitted generation even if a newer
+            // replacement is already pending, so a failed later replacement
+            // restores this durable wakeup rather than an older one.
+            session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
+        }
+        let current = live && session.wakeup_generation == generation;
         if current {
             session.pending_wakeup_generation = None;
-            session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
             self.arm_wakeup_timer(session_id, generation, fire_at_ms, prompt);
         }
         current

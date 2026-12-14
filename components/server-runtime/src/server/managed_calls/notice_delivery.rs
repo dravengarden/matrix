@@ -482,16 +482,28 @@ pub async fn prune_settled_restored_notices(
                 .as_deref()
                 .filter(|id| is_runtime_ledger_notice_cmid(id))
             {
-                matches!(
-                    store
-                        .call_notice_by_parent_completion_id(&session.meta.id, cmid)
-                        .await,
-                    Ok(Some(delivery))
-                        if matches!(
-                            delivery.state,
-                            NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
-                        )
-                )
+                let trusted_s3 = match NoticeKind::from_cmid(cmid) {
+                    Some(kind @ (NoticeKind::Peer | NoticeKind::Approval)) => matches!(
+                        &msg.origin,
+                        Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source })
+                            if kind.cowboy_sources().contains(&source.as_str())
+                    ),
+                    _ => true,
+                };
+                if !trusted_s3 {
+                    false
+                } else {
+                    matches!(
+                        store
+                            .call_notice_by_parent_completion_id(&session.meta.id, cmid)
+                            .await,
+                        Ok(Some(delivery))
+                            if matches!(
+                                delivery.state,
+                                NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
+                            )
+                    )
+                }
             } else {
                 false
             };
@@ -648,13 +660,13 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
                 return true;
             }
         };
-        let conflicted = match evidence {
+        let outcome = match evidence {
             NoticeEchoEvidence::Echoed {
                 echo_seq,
                 turn_completed: Some(true),
                 ..
             } => {
-                let _ = store
+                if let Err(error) = store
                     .mark_call_notice_consumed(
                         &notice.parent_session_id,
                         &notice.completion_id,
@@ -662,9 +674,17 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
                         Some(echo_seq),
                         now,
                     )
-                    .await;
+                    .await
+                {
+                    tracing::warn!(
+                        completion_id = %notice.completion_id,
+                        %error,
+                        "failed to mark echoed notice consumed; will retry recovery"
+                    );
+                    return true;
+                }
                 let _ = hub.remove_queued_by_cmid(&notice.parent_session_id, &notice.completion_id);
-                false
+                Transition::Done
             }
             NoticeEchoEvidence::Echoed {
                 echo_seq,
@@ -674,7 +694,7 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
                 if notice.state == NoticeDeliveryState::Unknown {
                     let _ =
                         hub.remove_queued_by_cmid(&notice.parent_session_id, &notice.completion_id);
-                    false
+                    Transition::Done
                 } else {
                     transition_unknown_if(
                         hub,
@@ -696,7 +716,7 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
                 if notice.state == NoticeDeliveryState::Unknown {
                     let _ =
                         hub.remove_queued_by_cmid(&notice.parent_session_id, &notice.completion_id);
-                    false
+                    Transition::Done
                 } else {
                     transition_unknown_if(
                         hub,
@@ -716,7 +736,7 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
                 superseded_by_user_turn: false,
             } => {
                 if notice.state == NoticeDeliveryState::Unknown {
-                    false
+                    Transition::Done
                 } else if matches!(
                     hub.status(&notice.parent_session_id),
                     Some(Status::Busy | Status::Starting)
@@ -737,8 +757,10 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
             }
             NoticeEchoEvidence::Absent => reconcile_absent_notice(hub, store, &notice, now).await,
         };
-        if !conflicted {
-            return false;
+        match outcome {
+            Transition::Done => return false,
+            Transition::Retry => return true,
+            Transition::Conflict => {}
         }
         match store
             .call_notice_by_parent_completion_id(&notice.parent_session_id, &notice.completion_id)
@@ -751,7 +773,14 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
             Err(_) => return true,
         }
     }
-    false
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Transition {
+    Done,
+    Conflict,
+    Retry,
 }
 
 async fn reconcile_absent_notice(
@@ -759,9 +788,9 @@ async fn reconcile_absent_notice(
     store: &Store,
     notice: &CallNoticeDelivery,
     now: i64,
-) -> bool {
+) -> Transition {
     if notice.state == NoticeDeliveryState::Unknown {
-        return false;
+        return Transition::Done;
     }
     if notice.state == NoticeDeliveryState::Accepted {
         return transition_unknown_if(
@@ -784,7 +813,7 @@ async fn reconcile_absent_notice(
                 notice.dispatch_command_id.as_deref(),
             )
         {
-            return false;
+            return Transition::Done;
         }
         // Handed to a worker before restart without a durable echo: fail
         // closed to `unknown` conditionally on the exact observed state so a
@@ -811,23 +840,22 @@ async fn reconcile_absent_notice(
     {
         super::runner::outcome::notify_parent_in(hub, Some(store), &record).await;
     }
-    false
+    Transition::Done
 }
 
-/// Apply a conditional recovery transition to `accepted`. Returns `true` when
-/// the row changed concurrently so the caller refreshes and reconciles again.
+/// Apply a conditional recovery transition to `accepted`.
 async fn transition_accepted_if(
     hub: &Hub,
     store: &Store,
     notice: &CallNoticeDelivery,
     echo_seq: u64,
     now: i64,
-) -> bool {
+) -> Transition {
     let _commit_guard = hub.pending_commit_lock(&notice.parent_session_id).await;
     if hub.is_notice_withdrawing(&notice.parent_session_id, &notice.completion_id)
         || hub.is_notice_claiming(&notice.parent_session_id, &notice.completion_id)
     {
-        return false;
+        return Transition::Done;
     }
     let row_id = hub.queued_row_id_by_cmid(&notice.parent_session_id, &notice.completion_id);
     match store
@@ -850,22 +878,21 @@ async fn transition_accepted_if(
                     &notice.completion_id,
                 );
             }
-            false
+            Transition::Done
         }
-        Ok(false) => true,
+        Ok(false) => Transition::Conflict,
         Err(error) => {
             tracing::warn!(
                 completion_id = %notice.completion_id,
                 %error,
                 "conditional recovery acceptance failed"
             );
-            false
+            Transition::Retry
         }
     }
 }
 
-/// Apply a conditional recovery transition to `unknown`. Returns `true` when
-/// the row changed concurrently so the caller refreshes and reconciles again.
+/// Apply a conditional recovery transition to `unknown`.
 async fn transition_unknown_if(
     hub: &Hub,
     store: &Store,
@@ -874,12 +901,12 @@ async fn transition_unknown_if(
     new_echo_seq: Option<u64>,
     now: i64,
     remove_queued_on_success: bool,
-) -> bool {
+) -> Transition {
     let _commit_guard = hub.pending_commit_lock(&notice.parent_session_id).await;
     if hub.is_notice_withdrawing(&notice.parent_session_id, &notice.completion_id)
         || hub.is_notice_claiming(&notice.parent_session_id, &notice.completion_id)
     {
-        return false;
+        return Transition::Done;
     }
     if reason == "dispatch_unconfirmed"
         && let Some(stamp) = notice.dispatch_started_at_ms
@@ -890,7 +917,7 @@ async fn transition_unknown_if(
             notice.dispatch_command_id.as_deref(),
         )
     {
-        return false;
+        return Transition::Done;
     }
     let row_id = remove_queued_on_success
         .then(|| hub.queued_row_id_by_cmid(&notice.parent_session_id, &notice.completion_id))
@@ -916,16 +943,16 @@ async fn transition_unknown_if(
                     &notice.completion_id,
                 );
             }
-            false
+            Transition::Done
         }
-        Ok(false) => true,
+        Ok(false) => Transition::Conflict,
         Err(error) => {
             tracing::warn!(
                 completion_id = %notice.completion_id,
                 %error,
                 "conditional recovery transition failed"
             );
-            false
+            Transition::Retry
         }
     }
 }

@@ -247,13 +247,13 @@ async fn rebind_and_requeue(hub: &Hub, store: &Store, notice: &CallNoticeDeliver
 }
 
 /// Reconcile an `enqueued`, never-claimed peer/approval notice with no echo.
-/// Returns `true` when the row changed concurrently and must be re-read.
 pub(super) async fn reconcile_unclaimed(
     hub: &Hub,
     store: &Store,
     notice: &CallNoticeDelivery,
     now: i64,
-) -> bool {
+) -> super::Transition {
+    use super::Transition;
     let (parent, cmid) = (&notice.parent_session_id, &notice.completion_id);
     let trusted_queued = hub.has_trusted_queued_cmid(parent, cmid);
     let foreign_queued = hub.has_foreign_queued_cmid(parent, cmid);
@@ -261,16 +261,18 @@ pub(super) async fn reconcile_unclaimed(
         Ok(provenance) => provenance,
         Err(error) => {
             tracing::warn!(parent, cmid, %error, "notice dispatch provenance unavailable");
-            return false;
+            return Transition::Retry;
         }
     };
     if foreign_queued || provenance == NoticeDispatchProvenance::Foreign {
         rebind_and_requeue(hub, store, notice, trusted_queued).await;
-        return false;
+        return Transition::Done;
     }
     if trusted_queued {
-        let _ = hub.wake_queued_call_notice(parent, cmid);
-        return false;
+        // Reconfirm the existing queue row through the acknowledged writer and
+        // wake both idle running and exited parents (preserving the row id).
+        enqueue_copy(hub, store, parent, cmid).await;
+        return Transition::Done;
     }
     // Absent from `sessions.queue` without a trusted echo: the row was
     // handed to an S1 dispatcher (or its copy pruned) while S3 was down.
@@ -278,7 +280,7 @@ pub(super) async fn reconcile_unclaimed(
         Ok(found) => found,
         Err(error) => {
             tracing::warn!(parent, cmid, %error, "persisted in-flight prompts unavailable");
-            return false;
+            return Transition::Retry;
         }
     };
     let reminder = matches!(
@@ -291,7 +293,7 @@ pub(super) async fn reconcile_unclaimed(
     }
     if in_flight {
         // The in-flight reconciliation owns the prompt; never rebuild it.
-        return false;
+        return Transition::Done;
     }
     match provenance {
         NoticeDispatchProvenance::Trusted {
@@ -307,11 +309,11 @@ pub(super) async fn reconcile_unclaimed(
         }
         NoticeDispatchProvenance::Foreign => {
             rebind_and_requeue(hub, store, notice, false).await;
-            false
+            Transition::Done
         }
         NoticeDispatchProvenance::Absent => {
             enqueue_copy(hub, store, parent, cmid).await;
-            false
+            Transition::Done
         }
     }
 }
