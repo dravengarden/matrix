@@ -174,33 +174,19 @@ async fn policy_current(
     profile: &crate::mcp_binding::ProcessProfile,
     method: Option<&str>,
 ) -> bool {
-    let Some(db) = &state.store else { return true };
-    match db.frozen_policy(&profile.session_id).await {
-        Ok(None) => true,
+    match Box::pin(crate::server::agents::policy::current(
+        state,
+        &profile.session_id,
+    ))
+    .await
+    {
         Err(_) => false,
-        Ok(Some(snapshot)) => {
-            let Ok(Some(current)) = Box::pin(crate::server::agents::policy::current(
-                state,
-                &profile.session_id,
-            ))
-            .await
-            else {
-                return false;
-            };
-            current
-                .sources
-                .as_ref()
-                .is_some_and(|allowed| profile.binding.sources.iter().all(|s| allowed.contains(s)))
-                && current.tools.as_ref().is_some_and(|allowed| {
-                    profile.binding.tools.iter().all(|t| allowed.contains(t))
+        Ok(None) => true,
+        Ok(Some(current)) => {
+            current.admits_binding(&profile.binding, method)
+                && super::Stored::load(&state.hub, &profile.session_id).is_some_and(|live| {
+                    live.epoch == profile.epoch && live.bindings.contains(&profile.binding)
                 })
-                && snapshot.admits_mcp(
-                    &profile.binding.name,
-                    &profile.epoch,
-                    &profile.binding.tools,
-                    &profile.binding.sources,
-                    method,
-                )
         }
     }
 }

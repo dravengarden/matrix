@@ -259,6 +259,10 @@ macro_rules! journal {
                     documents.push((owner,doc.to_string()));
                 }
                 let settings:Vec<(String,serde_json::Value)>=sql::query_as("SELECT key,value FROM settings WHERE substr(key,1,12)='agent_tools:' OR substr(key,1,20)='agent_review_effort:' OR substr(key,1,18)='agent_turn_budget:'").fetch_all(&mut *tx).await?;
+                if let Some(owner)=defaults_owner {
+                    let providers=settings.iter().filter_map(|(key,_)|key.split_once(':').map(|(_,p)|p)).collect::<std::collections::BTreeSet<_>>();
+                    for provider in providers{self.shadow_defaults(&mut tx,owner,provider).await?;}
+                }
                 documents.extend(baseline::defaults(settings,defaults_owner)?);
                 for (owner,projection) in baseline::changes(history,documents,inserted.rows_affected()==1 || reconcile)? {
                     let digest=hex_sha256(projection.as_bytes());

@@ -3,6 +3,7 @@ import { SkillCandidateListEditor, SkillNumber, SkillStrings } from "./SkillCand
 import type { DelegationConfig, SkillChoices } from "./cowboySkillsModel";
 
 export function DelegationSkillConfigEditor({
+  agents,
   source,
   revision,
   value,
@@ -10,6 +11,7 @@ export function DelegationSkillConfigEditor({
   choices,
   onChange,
 }: {
+  agents: string[];
   source: string;
   revision: number;
   value: DelegationConfig;
@@ -21,7 +23,7 @@ export function DelegationSkillConfigEditor({
     <Stack spacing={2}>
       <Typography variant="caption" color="text.secondary">
         {source} · revision {revision} · {value.default_max_parallel} parallel tasks by default.{" "}
-        Applies to Agents using this routing configuration.
+        {agents.length ? "Bound Agents · " + agents.join(", ") : "No explicit Agent bindings"}.
       </Typography>
       {(["simple", "standard", "complex"] as const).map((tier) => (
         <SkillCandidateListEditor

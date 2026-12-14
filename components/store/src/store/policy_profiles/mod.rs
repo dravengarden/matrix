@@ -1,4 +1,7 @@
 mod catalog;
+mod defaults;
+mod editor;
+mod signed;
 // A missing overlay is the identity. An explicitly empty set is absorbing.
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +36,7 @@ pub enum Input {
     Session,
     Call,
     Frozen,
+    Signed,
 }
 const REQUIRED: &[Input] = &[
     Input::Global,
@@ -61,6 +65,8 @@ pub enum Sandbox {
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EffectivePolicy {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<Vec<crate::mcp_binding::Binding>>,
     pub actions: Option<Names>,
     pub tools: Option<Names>,
     pub methods: Option<Names>,
@@ -105,6 +111,7 @@ fn lower<T: Ord + Copy>(left: &mut Option<T>, right: Option<T>) {
 }
 impl EffectivePolicy {
     pub fn restrict(&mut self, rhs: &Self) {
+        self.restrict_signed(rhs);
         intersect(&mut self.actions, rhs.actions.as_ref());
         intersect(&mut self.tools, rhs.tools.as_ref());
         intersect(&mut self.methods, rhs.methods.as_ref());
@@ -123,6 +130,16 @@ impl EffectivePolicy {
         let mut result = Self::default();
         for f in inputs {
             if f.id.is_empty()
+                || (f.kind == Input::Signed
+                    && (f.policy.mcp.is_none() || !crate::mcp_binding::valid_epoch(&f.id)))
+                || f.policy
+                    .mcp
+                    .as_ref()
+                    .is_some_and(|bs| crate::mcp_binding::validate_bindings(bs).is_err())
+                || (matches!(f.kind, Input::Signed) || REQUIRED.contains(&f.kind))
+                    && seen
+                        .keys()
+                        .any(|(kind, id)| *kind == f.kind && *id != &f.id)
                 || f.revision == 0
                 || f.revision > MAX_SAFE
                 || f.policy.spend_micros.is_some_and(|s| s > MAX_SAFE)
@@ -147,6 +164,7 @@ impl EffectivePolicy {
             narrowed.restrict(p);
             macro_rules! check {($($field:ident),*)=>{if $(p.$field.is_some() && p.$field!=narrowed.$field)||* {return Err(Refusal::Escalation)}}}
             check!(
+                mcp,
                 actions,
                 tools,
                 methods,

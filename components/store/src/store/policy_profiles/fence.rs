@@ -160,7 +160,19 @@ impl Store {
             .context("agent_not_found")?;
         let maximum = EffectivePolicy::resolve(inputs)
             .map_err(|reason| anyhow::anyhow!("policy denied {reason:?}"))?;
-        let capabilities = maximum.tools.unwrap_or_default();
+        let capabilities = maximum.tools.clone().unwrap_or_default();
+        let signed = inputs.iter().find(|f| f.kind == super::Input::Signed);
+        if let Some(grant) = signed {
+            ensure!(
+                grant
+                    .policy
+                    .mcp
+                    .iter()
+                    .flatten()
+                    .all(|b| maximum.admits_binding(b, None)),
+                "signed selection exceeds policy"
+            );
+        }
         macro_rules! reserve {($db:expr)=>{{
                 let mut tx = sql::begin(&$db.pool).await?;
                 let mut pins = std::collections::BTreeSet::new();
@@ -175,6 +187,7 @@ impl Store {
                         let (schema, resource): (u8, super::registry::Resource) =
                             serde_json::from_str(&payload)?;
                         ensure!(schema == 1, "unsupported policy resource");
+                        let mut epoch=None;
                         match resource {
                             super::registry::Resource::Profile(mut policy) => {
                                 if let Some(limits)=constraints {policy.restrict(&serde_json::from_str(&limits)?);}
@@ -185,12 +198,16 @@ impl Store {
                                     && definition.skills.iter().any(|name|crate::store::preferences::skills::catalog::get(name).is_some_and(|entry|entry.id==skill.catalog_id)),
                                     "incompatible skill");
                             }
-                            _=>anyhow::bail!("unresolved resource"),
+                            super::registry::Resource::CatalogRef(_)=>anyhow::bail!("unresolved skill"),
+                            resource => {
+                                ensure!(constraints.is_none(),"unsupported MCP constraints");
+                                epoch=Some(authorize_server(&resource,&definition,signed.context("missing MCP grant")?)?);
+                            }
                         }
                         pins.insert(Pin {
                             id,
                             revision: n,
-                            epoch: None,
+                            epoch,
                         });
                     }
                 }
@@ -206,4 +223,35 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn authorize_server(
+    resource: &super::registry::Resource,
+    definition: &crate::store::reader_floor::AgentRevision,
+    grant: &Floor,
+) -> Result<String> {
+    use super::registry::Resource;
+    use crate::store::mcp_servers::{Placement, Transport};
+    let matches = grant.policy.mcp.iter().flatten().any(|b| {
+        definition.mcp_bindings.contains(&b.name)
+            && match resource {
+                Resource::McpRef(name) => *name == b.name,
+                Resource::Mcp(server) => {
+                    server.name == b.name
+                        && server.transport == Transport::Stdio
+                        && server.placement == Placement::Workspace
+                        && b.tools.iter().all(|t| server.tools.contains(t))
+                        && b.sources.iter().all(|s| server.sources.contains(s))
+                }
+                Resource::Explicit { binding, .. } => {
+                    binding.name == b.name
+                        && binding.server == b.server
+                        && b.tools.iter().all(|t| binding.tools.contains(t))
+                        && b.sources.iter().all(|s| binding.sources.contains(s))
+                }
+                _ => false,
+            }
+    });
+    ensure!(matches, "required signed MCP grant unavailable");
+    Ok(grant.id.clone())
 }

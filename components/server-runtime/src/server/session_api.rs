@@ -1195,6 +1195,8 @@ pub(super) async fn create_machine_session(
         &registration,
         req.binding.as_ref(),
         inheritance.map(|i| i.source_session_id.as_str()),
+        agents::CallerKind::of(authenticated),
+        Some((principal, req.folder_id.as_deref())),
     )
     .await
     {

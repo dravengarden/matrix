@@ -131,7 +131,13 @@ fn route_permission(
     let allowed = match web::classify_route(method, path) {
         // Shared Tools defaults have an owner-only writer; reject before
         // dispatch like the Web handler does.
-        _ if name == "tools.defaults_set" => principal.role == AdminRole::Owner,
+        _ if matches!(
+            name,
+            "tools.defaults_set" | "tools.profile_narrow" | "tools.profile_adopt"
+        ) =>
+        {
+            principal.role == AdminRole::Owner
+        }
         RouteAuth::Public | RouteAuth::Product | RouteAuth::ProductSessionSee => true,
         RouteAuth::ProductOperator
         | RouteAuth::ProductOrAdminOperator
@@ -591,6 +597,16 @@ fn session_settings_route(
     name: &str,
 ) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
     Some(match name {
+        "tools.profile_narrow" => (
+            "POST",
+            "/api/policy-profiles/{profile}/revisions",
+            post(web::agents::policy::narrow),
+        ),
+        "tools.profile_adopt" => (
+            "POST",
+            "/api/agents/{agent}/resources",
+            post(web::agents::policy::adopt),
+        ),
         "tools.defaults" => ("GET", "/api/agent-tools", get(web::agent_tools::list)),
         "tools.session" => (
             "GET",

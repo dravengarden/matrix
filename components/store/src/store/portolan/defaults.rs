@@ -109,6 +109,7 @@ impl Store {
                         .await?;
                     ensure!(changed.rows_affected() == 1, "defaults_conflict");
                 }
+                $db.shadow_defaults(&mut tx, edit.owner, edit.agent).await?;
                 $db.append_portolan(
                     &mut tx,
                     Edit {

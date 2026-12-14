@@ -11,6 +11,11 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Resource {
     Profile(EffectivePolicy),
+    Defaults {
+        revisions: [i64; 3],
+        content: String,
+        policy: EffectivePolicy,
+    },
     Skill(Skill),
     Mcp(Server),
     Explicit {
@@ -24,7 +29,7 @@ pub enum Resource {
 impl Resource {
     pub(super) fn table(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Profile(_) => ("policy_profiles", "pol"),
+            Self::Profile(_) | Self::Defaults { .. } => ("policy_profiles", "pol"),
             Self::Skill(_) | Self::CatalogRef(_) => ("skills", "skl"),
             Self::Explicit { .. } | Self::Mcp(_) | Self::McpRef(_) => ("mcp_servers", "mcp"),
         }
@@ -69,11 +74,17 @@ fn matches_projection(
     limits: Option<&EffectivePolicy>,
 ) -> bool {
     match (wanted, stored) {
-        (Resource::Profile(wanted), Resource::Profile(mut policy)) => {
-            if let Some(limits) = limits {
-                policy.restrict(limits);
-            }
-            policy.rollback_parity(wanted).is_ok()
+        (Resource::Skill(wanted), Resource::Skill(skill)) => {
+            limits.is_none() && wanted.catalog_id == skill.catalog_id
+        }
+        (Resource::McpRef(name), Resource::Mcp(server)) => {
+            limits.is_none() && server.supported() && *name == server.name
+        }
+        (Resource::McpRef(name), Resource::Explicit { binding, epoch }) => {
+            limits.is_none()
+                && *name == binding.name
+                && binding.validate().is_ok()
+                && crate::mcp_binding::valid_epoch(&epoch)
         }
         (wanted, stored) => limits.is_none() && *wanted == stored,
     }
@@ -81,7 +92,7 @@ fn matches_projection(
 macro_rules! registry {
  ($storage:ty,$backend:ty)=>{
         impl $storage {
-            async fn append_resource(
+            pub(super) async fn append_resource(
                 &self,
                 tx: &mut sqlx::Transaction<'_, $backend>,
                 owner: &str,
@@ -113,7 +124,8 @@ macro_rules! registry {
                 set: &[Selection],
             ) -> Result<()> {
                 let mut remaining = projection(d);
-                ensure!(set.len() == remaining.len(), "incomplete_resource_set");
+                let Resource::Profile(legacy)=remaining.remove(0) else {anyhow::bail!("missing_profile")};
+                let mut combined=EffectivePolicy::default();
                 for pin in set {
                     let table = match pin.id.split_once('-').map(|p| p.0) {
                         Some("pol") => "policy_profiles",
@@ -129,15 +141,19 @@ macro_rules! registry {
                             && resource.payload()? == (digest, payload),
                         "invalid_resource"
                     );
-                    let index = remaining
-                        .iter()
-                        .position(|wanted| {
-                            matches_projection(wanted, resource.clone(), pin.constraints.as_ref())
-                        })
-                        .context("rollback_mismatch")?;
-                    remaining.swap_remove(index);
+                    if let Resource::Profile(mut policy)=resource {
+                        if let Some(limits)=&pin.constraints{policy.restrict(limits);}
+                        combined.restrict(&policy);
+                    }else{
+                        if let Resource::Skill(skill)=&resource{
+                            ensure!(skill.compatible(&d.runtime,agent,&d.tools.iter().cloned().collect()),"incompatible_skill");
+                        }
+                        let index=remaining.iter().position(|wanted|matches_projection(wanted,resource.clone(),pin.constraints.as_ref())).context("rollback_mismatch")?;
+                        remaining.swap_remove(index);
+                    }
                     sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
                 }
+                ensure!(remaining.is_empty() && combined.rollback_parity(&legacy).is_ok(),"rollback_mismatch");
                 Ok(())
             }
             pub(in crate::store) async fn index_resources(
@@ -149,10 +165,32 @@ macro_rules! registry {
                 d: &AgentRevision,
                 selections: Option<&[Selection]>,
             ) -> Result<()> {
+                Box::pin(async {
                 if let Some(set) = selections {
                     return self.adopt_set(tx, owner, agent, number, d, set).await;
                 }
+                let mut carry=std::collections::BTreeSet::new();
+                if number>1 && number<4_503_599_627_370_496{
+                    let previous:Option<String>=sql::query_scalar("SELECT payload FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3").bind(owner).bind(agent).bind(number-1).fetch_optional(&mut **tx).await?;
+                    if let Some(payload)=previous{
+                        let old:AgentRevision=serde_json::from_str(&payload)?;
+                        for (table,unchanged,count) in [("skills",old.skills==d.skills,d.skills.len()),("mcp_servers",old.mcp_bindings==d.mcp_bindings,d.mcp_bindings.len())]{
+                            if unchanged && count>0{
+                                let copied=sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) SELECT owner_user_id,agent_id,$4,resource_id,resource_revision,constraints FROM agent_{table} WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3")).bind(owner).bind(agent).bind(number-1).bind(number).execute(&mut **tx).await?;
+                                ensure!(copied.rows_affected()==u64::try_from(count)?,"missing_resource");
+                                carry.insert(table);
+                            }
+                        }
+                        let shared:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_policy_profiles b WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND (b.constraints IS NOT NULL OR EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id) OR EXISTS(SELECT 1 FROM policy_profiles h WHERE h.owner_user_id=b.owner_user_id AND h.id=b.resource_id AND h.revision>b.resource_revision))) OR (SELECT COUNT(*) FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3)>1").bind(owner).bind(agent).bind(number-1).fetch_one(&mut **tx).await?;
+                        if shared{
+                            ensure!(old.tools==d.tools && old.concurrency==d.concurrency && old.budgets==d.budgets,"explicit_profile_adoption_required");
+                            sql::query("INSERT INTO agent_policy_profiles(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) SELECT owner_user_id,agent_id,$4,resource_id,resource_revision,constraints FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3").bind(owner).bind(agent).bind(number-1).bind(number).execute(&mut **tx).await?;
+                            carry.insert("policy_profiles");
+                        }
+                    }
+                }
                 for resource in projection(d) {
+                    if carry.contains(resource.table().0){continue;}
                     let (table, _) = resource.table();
                     let prior: Option<(String, i64)> = if number > 1
                         && number < 4_503_599_627_370_496
@@ -174,6 +212,7 @@ macro_rules! registry {
                     sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision) VALUES($1,$2,$3,$4,$5)")).bind(owner).bind(agent).bind(number).bind(id).bind(revision).execute(&mut **tx).await?;
                 }
                 Ok(())
+                }).await
             }
             async fn backfill_resources(&self) -> Result<()> {
                 let rows:Vec<(String,String,i64,String)>=sql::query_as("SELECT owner_user_id,agent_id,revision,payload FROM agent_revisions r WHERE schema_version=1 AND NOT EXISTS(SELECT 1 FROM agent_policy_profiles b WHERE b.owner_user_id=r.owner_user_id AND b.agent_id=r.agent_id AND b.agent_revision=r.revision) ORDER BY owner_user_id,agent_id,revision").fetch_all(&self.pool).await?;

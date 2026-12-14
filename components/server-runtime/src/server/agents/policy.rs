@@ -18,6 +18,8 @@ struct Target<'a> {
     revision: i64,
     runtime: &'a str,
     execution: &'a str,
+    initiated: bool,
+    credential: Option<u64>,
 }
 
 fn placement(machine: &str) -> EffectivePolicy {
@@ -30,6 +32,12 @@ fn placement(machine: &str) -> EffectivePolicy {
 fn global_policy(state: &AppState, provider: &str) -> EffectivePolicy {
     let tools = agent_tools::agent_defaults(state, provider).0;
     let mut denials = std::collections::BTreeSet::new();
+    if !tools.memory.tools {
+        denials.insert("memory_tools".into());
+    }
+    if !tools.memory.recall {
+        denials.insert("memory_recall".into());
+    }
     if !tools.calls.enabled {
         denials.insert("calls".into());
     }
@@ -82,6 +90,8 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
         revision,
         runtime,
         execution,
+        initiated,
+        credential,
     } = target;
     let db = store(state)?;
     let d = db
@@ -106,10 +116,18 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
                 .allows(runtime, execution),
         "placement_denied"
     );
-    let account_revision = u64::try_from(member.admission_revision.unwrap_or(registry.revision))?;
-    let registry_revision = u64::try_from(registry.revision)?;
+    let mut rows = account_floors(
+        state,
+        owner,
+        member,
+        registry.revision,
+        &provider,
+        initiated,
+        credential,
+    )
+    .await?;
     let global = global_policy(state, &provider);
-    let mut rows = db.pinned_profiles(owner, agent, revision).await?;
+    let profiles = db.pinned_profiles(owner, agent, revision).await?;
     let runtime_protocol = state
         .machine_control
         .connection_protocol(runtime)
@@ -120,34 +138,25 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
         .connection_protocol(execution)
         .context("workspace_unavailable")?
         .1;
-    let legacy = compatible_profile(&rows, &d)?;
+    let mut legacy = compatible_profile(&profiles, &d)?;
+    for (key, value) in &d.budgets {
+        match key.as_str() {
+            "spend_micros" => legacy.spend_micros = Some(value.as_u64().context("invalid spend")?),
+            "delegation" => legacy.delegation = Some(serde_json::from_value(value.clone())?),
+            _ => anyhow::bail!("unsupported budget"),
+        }
+    }
+    rows.extend(profiles);
+    let mut runtime_policy = placement(runtime);
+    if manifest.runtime.isolation.is_some() {
+        runtime_policy.denials.insert("unconfined_process".into());
+    }
+    if manifest.runtime.network.is_some() {
+        runtime_policy.denials.insert("ipv6".into());
+    }
     let backend = manifest.id;
     rows.extend([
-        floor(Input::Global, &provider, 1, global),
-        floor(
-            Input::Vendor,
-            &member.provider_id,
-            registry_revision,
-            placement(runtime),
-        ),
-        floor(
-            Input::Identity,
-            &d.account_id,
-            account_revision,
-            placement(runtime),
-        ),
-        floor(
-            Input::Credential,
-            &d.account_id,
-            account_revision,
-            placement(runtime),
-        ),
-        floor(
-            Input::Grant,
-            &d.account_id,
-            registry_revision,
-            placement(runtime),
-        ),
+        db.global_floor(owner, &provider, global).await?,
         floor(Input::RuntimeMachine, runtime, 1, placement(runtime)),
         floor(Input::WorkspaceMachine, execution, 1, placement(runtime)),
         floor(
@@ -166,7 +175,7 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
             Input::Runtime,
             &backend,
             u64::from(manifest.runtime.driver_schema),
-            placement(runtime),
+            runtime_policy,
         ),
         floor(Input::Workspace, execution, 1, placement(runtime)),
         floor(Input::Agent, agent, u64::try_from(revision)?, legacy),
@@ -180,6 +189,8 @@ pub(in crate::server) async fn reserve(
     registration: &crate::core::SessionRegistration,
     binding: Option<&Binding>,
     parent: Option<&str>,
+    caller: CallerKind,
+    directory: Option<(&crate::product_auth::ProductPrincipal, Option<&str>)>,
 ) -> Result<(), String> {
     let Some(b) = binding else { return Ok(()) };
     let owner = registration
@@ -202,10 +213,37 @@ pub(in crate::server) async fn reserve(
             revision: b.revision,
             runtime,
             execution: execution.as_ref().unwrap_or(runtime),
+            initiated: caller == CallerKind::AgentInitiated,
+            credential: registration.provider_auth_generation,
         },
     )
     .await
     .map_err(refusal("policy_unavailable"))?;
+    if let Some(route) = &b.route {
+        let id = route["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix('@'))
+            .ok_or("invalid_route")?;
+        let selected = db
+            .agent_route(owner, id)
+            .await
+            .map_err(refusal("route_unavailable"))?
+            .ok_or("missing_route")?;
+        if route["revision"] != selected.revision
+            || !selected.agent_ids.contains(&b.id)
+            || selected
+                .overlay
+                .is_some_and(|o| !o.allowed_models.iter().any(|m| route["model"] == *m))
+        {
+            return Err("route_changed".into());
+        }
+        floors.push(floor(
+            Input::Route,
+            id,
+            selected.revision.cast_unsigned(),
+            placement(runtime),
+        ));
+    }
     if let Some(id) = parent
         && let Some(snapshot) = db
             .frozen_policy(id)
@@ -215,6 +253,21 @@ pub(in crate::server) async fn reserve(
         let inherited = snapshot.maximum;
         floors.push(floor(Input::Parent, id, 1, inherited));
     }
+    let bindings = if let Some((principal, folder)) = directory {
+        mcp_bindings::defaults::selection(
+            state,
+            execution.as_ref().unwrap_or(runtime),
+            principal,
+            folder,
+            parent,
+        )
+        .await?
+    } else {
+        Vec::new()
+    };
+    let signed = Floor::signed(format!("{:032x}", rand::random::<u128>()), bindings)
+        .map_err(|reason| format!("invalid_signed_policy: {reason:?}"))?;
+    floors.push(signed);
     db.reserve_session_policy(&registration.id, owner, &b.id, b.revision, &floors)
         .await
         .map_err(refusal("policy_refused"))?;
@@ -244,6 +297,12 @@ pub(in crate::server) async fn current(
         .execution_binding
         .as_ref()
         .and_then(|v| v.decode().ok().map(|b| b.environment.machine_id));
+    ensure!(
+        snapshot.input_id(Input::Identity) == Some(info.meta.provider_account_id.as_str())
+            && snapshot.input_id(Input::WorkspaceMachine)
+                == Some(execution.as_ref().unwrap_or(&scope.placement).as_str()),
+        "policy_target_mismatch"
+    );
     let floors = inputs(
         state,
         Target {
@@ -252,6 +311,8 @@ pub(in crate::server) async fn current(
             revision: scope.revision,
             runtime: &scope.placement,
             execution: execution.as_ref().unwrap_or(&scope.placement),
+            initiated: snapshot.input_id(Input::Trigger) == Some("agent"),
+            credential: info.meta.provider_auth_generation,
         },
     )
     .await?;
@@ -281,37 +342,146 @@ pub(in crate::server) fn child_refusal(reason: &str) -> &'static str {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Adoption {
+pub struct Adoption {
     expected_revision: i64,
-    resources: Vec<crate::store::policy_profiles::registry::Selection>,
+    #[serde(default)]
+    resources: Option<Vec<crate::store::policy_profiles::registry::Selection>>,
+    #[serde(default)]
+    profile: Option<crate::store::policy_profiles::registry::Selection>,
 }
 
 /// Adoption is an explicit per-Agent operation. The Store rejects any set
-/// whose effective projection differs from the selected Agent revision.
-pub(super) async fn adopt(
+/// whose legacy projection would lose a restriction or add authority.
+pub async fn adopt(
     State(state): Server,
     Extension(auth): Auth,
     Path(id): Path<String>,
     Json(body): Json<Adoption>,
 ) -> Response {
-    if let Some(reply) = auth.account_write_refusal() {
-        return reply;
-    }
-    if !auth.is_person() {
+    if auth.principal.role != crate::admin::AdminRole::Owner {
         return StatusCode::FORBIDDEN.into_response();
     }
     let result = async {
         let db = store(&state)?;
-        let revision = db
-            .adopt_resources(
-                &auth.principal.user_id,
-                &id,
-                body.expected_revision,
-                &body.resources,
-            )
-            .await?;
+        let owner = &auth.principal.user_id;
+        if !auth.is_person() {
+            let profile = body.profile.as_ref().context("profile_required")?;
+            let existing = db
+                .pinned_profiles(owner, &id, body.expected_revision)
+                .await?;
+            ensure!(
+                profile.constraints.is_none()
+                    && existing.len() == 1
+                    && existing[0].id == profile.id
+                    && profile.revision > 0
+                    && profile.revision.cast_unsigned() > existing[0].revision,
+                "profile_change_denied"
+            );
+        }
+        let revision = match (body.profile, body.resources) {
+            (Some(profile), None) => {
+                db.adopt_profile(owner, &id, body.expected_revision, profile)
+                    .await?
+            }
+            (None, Some(set)) => {
+                db.adopt_resources(owner, &id, body.expected_revision, &set)
+                    .await?
+            }
+            _ => anyhow::bail!("invalid_resource_set"),
+        };
         Ok(json!({"id":id,"revision":revision}))
     }
     .await;
     response(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Narrow {
+    expected_revision: i64,
+    concurrency: u32,
+}
+pub async fn narrow(
+    State(state): Server,
+    Extension(auth): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<Narrow>,
+) -> Response {
+    if auth.principal.role != crate::admin::AdminRole::Owner {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    response(
+        async {
+            let revision = store(&state)?
+                .narrow_profile(
+                    &auth.principal.user_id,
+                    &id,
+                    body.expected_revision,
+                    body.concurrency,
+                )
+                .await?;
+            Ok(json!({"id":id,"revision":revision}))
+        }
+        .await,
+    )
+}
+
+async fn account_floors(
+    state: &AppState,
+    owner: &str,
+    member: &crate::store::provider_accounts::Account,
+    registry: i64,
+    provider: &str,
+    initiated: bool,
+    credential: Option<u64>,
+) -> Result<Vec<Floor>> {
+    let id = member.id.as_str();
+    let metadata = store(state)?
+        .account_metadata(owner, id)
+        .await?
+        .context("missing_account_policy")?;
+    let revision = u64::try_from(member.admission_revision.unwrap_or(registry))?;
+    let mut grant = EffectivePolicy::default();
+    if !member.browser_enabled {
+        grant.denials.insert("browser".into());
+    }
+    if initiated {
+        agent_initiated_allowed(
+            &state.accounts,
+            owner,
+            provider,
+            &member.id,
+            CallerKind::AgentInitiated,
+        )
+        .await
+        .map_err(|reason| anyhow::anyhow!(reason.code))?;
+    }
+    let mut credential_policy = EffectivePolicy::default();
+    if !member.portable_credentials {
+        credential_policy
+            .denials
+            .insert("portable_credentials".into());
+    }
+    Ok(vec![
+        floor(
+            Input::Vendor,
+            &metadata.vendor,
+            u64::try_from(registry)?,
+            EffectivePolicy::default(),
+        ),
+        floor(Input::Identity, id, revision, EffectivePolicy::default()),
+        floor(
+            Input::Credential,
+            &metadata.credential_schema,
+            credential.unwrap_or(revision),
+            credential_policy,
+        ),
+        floor(Input::Grant, id, revision, grant),
+        floor(
+            Input::Trigger,
+            if initiated { "agent" } else { "person" },
+            revision,
+            EffectivePolicy::default(),
+        ),
+    ])
 }

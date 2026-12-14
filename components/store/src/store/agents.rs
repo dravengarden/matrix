@@ -115,8 +115,7 @@ impl<'a> Write<'a> {
     }
 }
 impl Store {
-    /// Adopt only a complete set whose legacy projection is unchanged.
-    /// An incompatible selection must first go through the Agent edit gates.
+    /// Dual-write a representable narrowing under the Agent revision CAS.
     pub async fn adopt_resources(
         &self,
         owner: &str,
@@ -129,12 +128,28 @@ impl Store {
             expected == agent.current_revision && !agent.archived,
             "agent_conflict"
         );
+        let mut definition = agent.definition;
+        let mut combined = super::policy_profiles::EffectivePolicy::default();
+        for pin in set.iter().filter(|p| p.id.starts_with("pol-")) {
+            let (head, mut policy) = self.profile_head(owner, &pin.id).await?;
+            ensure!(pin.revision == head, "resource_conflict");
+            if let Some(limits) = &pin.constraints {
+                policy.restrict(limits);
+            }
+            combined.restrict(&policy);
+        }
+        let concurrency = combined.concurrency.context("rollback_mismatch")?;
+        ensure!(
+            concurrency > 0 && concurrency <= definition.concurrency,
+            "profile_widening"
+        );
+        definition.concurrency = concurrency;
         Ok(self
             .write_agent(
                 owner,
                 id,
                 &agent.name,
-                &agent.definition,
+                &definition,
                 Write::Adopt(expected, set),
             )
             .await?

@@ -172,6 +172,15 @@ impl Entry {
 
 impl Launches {
     pub async fn prepare(&self, state: &AppState, session: &str, epoch: &str) -> Result<()> {
+        if let Some(policy) =
+            Box::pin(crate::server::agents::policy::current(state, session)).await?
+        {
+            let live = Stored::load(&state.hub, session).context("missing signed selection")?;
+            ensure!(
+                live.epoch == epoch && live.bindings.iter().all(|b| policy.admits_binding(b, None)),
+                "MCP policy denied"
+            );
+        }
         self.prepare_context(&Context::from(state), session, epoch)
             .await
     }

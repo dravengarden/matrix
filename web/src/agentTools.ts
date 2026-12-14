@@ -171,6 +171,7 @@ export interface SessionToolsView {
 }
 
 export interface PolicySource {
+  head?: { revision: number; concurrency: number | null } | null;
   id: string;
   revision: number;
   concurrency: number | null;
@@ -415,7 +416,7 @@ export async function adoptProfile(
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         expected_revision: agent.revision,
-        resources: [{ id: profile.id, revision: profile.revision, constraints: null }],
+        profile: { id: profile.id, revision: profile.revision, constraints: null },
       }),
     }),
     "Could not adopt this revision. Reload and check the Agent's restrictions.",
@@ -500,4 +501,19 @@ export function useRemoteDocument<T>(
     [value],
   );
   return { value, error, saving, save };
+}
+
+export async function narrowProfile(
+  profile: PolicySource,
+  concurrency: number,
+): Promise<AgentToolsList> {
+  await json(
+    await apiFetch(`/api/policy-profiles/${encodeURIComponent(profile.id)}/revisions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ expected_revision: profile.revision, concurrency }),
+    }),
+    "Could not save this profile revision. Reload and check its current limit.",
+  );
+  return fetchAgentTools();
 }

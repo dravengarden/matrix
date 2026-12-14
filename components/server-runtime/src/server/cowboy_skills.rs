@@ -115,7 +115,35 @@ pub async fn http_read(
         let prefs = read_owner(&state, owner).await?;
         active_owner(&state, owner).await?;
         let dataset = json!(sync_dataset::descriptor(&state.service_id, &auth.principal));
-        Ok::<_, &'static str>(directory(&prefs, dataset["dataset_id"].clone()))
+        let mut value = directory(&prefs, dataset["dataset_id"].clone());
+        let agents = state
+            .store
+            .as_ref()
+            .ok_or("preferences_unavailable")?
+            .agents(owner)
+            .await
+            .map_err(|cause| {
+                tracing::warn!(depth = cause.chain().count(), "preferences_unavailable");
+                "preferences_unavailable"
+            })?;
+        for group in ["review", "delegation"] {
+            let mut names: Vec<_> = agents
+                .iter()
+                .map(|(_, a)| a)
+                .filter(|a| {
+                    !a.archived
+                        && a.definition
+                            .skills
+                            .iter()
+                            .any(|id| catalog::get(id).is_some_and(|def| def.config_group == group))
+                })
+                .map(|a| &a.name)
+                .collect();
+            names.sort();
+            value["affected_agents"][group] = json!(names);
+        }
+        active_owner(&state, owner).await?;
+        Ok::<_, &'static str>(value)
     }
     .await;
     let (status, value) = match result {

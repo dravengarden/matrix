@@ -71,7 +71,7 @@ pub struct Snapshot {
     schema: u8,
     scope: Scope,
     pins: BTreeSet<Pin>,
-    inputs: Vec<Floor>,
+    pub(super) inputs: Vec<Floor>,
     pub maximum: EffectivePolicy,
 }
 impl Snapshot {
@@ -124,39 +124,16 @@ impl Snapshot {
         ensure!(digest == hash && json == bytes, "policy mismatch");
         Ok(expected)
     }
+    pub fn input_id(&self, kind: Input) -> Option<&str> {
+        self.inputs
+            .iter()
+            .find(|f| f.kind == kind)
+            .map(|f| f.id.as_str())
+    }
     pub fn scope(&self) -> &Scope {
         &self.scope
     }
 
-    /// Check the signed selection as a whole. Dropping a disallowed source
-    /// here would silently change the already admitted process profile.
-    pub fn admits_mcp(
-        &self,
-        name: &str,
-        epoch: &str,
-        tools: &[String],
-        sources: &[String],
-        method: Option<&str>,
-    ) -> bool {
-        self.pins
-            .iter()
-            .any(|p| p.id == name && p.epoch.as_deref() == Some(epoch))
-            && self
-                .maximum
-                .tools
-                .as_ref()
-                .is_some_and(|allowed| tools.iter().all(|t| allowed.contains(t)))
-            && self
-                .maximum
-                .sources
-                .as_ref()
-                .is_some_and(|allowed| sources.iter().all(|s| allowed.contains(s)))
-            && self
-                .maximum
-                .methods
-                .as_ref()
-                .is_none_or(|allowed| method.is_some_and(|m| allowed.contains(m)))
-    }
     pub fn enforce(&self, mut current: Vec<Floor>) -> Result<EffectivePolicy, super::Refusal> {
         current.push(Floor {
             kind: Input::Frozen,

@@ -161,6 +161,7 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     assert_eq!(db.profile_cards("root").await?[0].revision, 2);
     assert_eq!(db.frozen_policy(&meta.id).await?.unwrap(), frozen);
     check_adoption(&db, &agent, &d).await?;
+    shared_narrowing(&db, d).await?;
     db.reconcile_session_agents().await?;
     db.execute_for_test(
         "UPDATE session_agents SET policy_digest='corrupt' WHERE session_id='policy-session'",
@@ -294,17 +295,56 @@ fn binding_epoch_and_empty_source_denial_survive_snapshot_round_trip() {
         revision: 1,
         placement: "hawk".into(),
     };
+    let epoch = "a".repeat(32);
+    let mut binding:crate::mcp_binding::Binding=serde_json::from_value(serde_json::json!({"name":"reports","server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},"tools":["list"]})).unwrap();
+    inputs.push(Floor::signed(epoch.clone(), vec![binding.clone()]).unwrap());
     let pin = Pin {
-        id: "reports".into(),
+        id: "mcp-example".into(),
         revision: 2,
-        epoch: Some("epoch".into()),
+        epoch: Some(epoch.clone()),
     };
     let snapshot = Snapshot::admit(scope.clone(), [pin].into(), inputs).unwrap();
     let (digest, json) = snapshot.encode().unwrap();
     let restored = Snapshot::verify(&scope, &digest, &json).unwrap();
-    let tools = ["list".into()];
-    assert!(restored.admits_mcp("reports", "epoch", &tools, &[], None));
-    assert!(!restored.admits_mcp("reports", "epoch", &tools, &["private".into()], None));
-    assert!(!restored.admits_mcp("reports", "stale", &tools, &[], None));
-    assert!(!restored.admits_mcp("reports", "epoch", &["write".into()], &[], None));
+    assert_eq!(restored.signed_epoch(), Some(epoch.as_str()));
+    assert!(restored.maximum.admits_binding(&binding, None));
+    binding.sources.push("private".into());
+    assert!(!restored.maximum.admits_binding(&binding, None));
+    binding.sources.clear();
+    binding.server.generation_digest = format!("sha256:{}", "b".repeat(64));
+    assert!(!restored.maximum.admits_binding(&binding, None));
+}
+
+async fn shared_narrowing(
+    db: &crate::store::Store,
+    mut d: crate::store::reader_floor::AgentRevision,
+) -> anyhow::Result<()> {
+    d.concurrency = 3;
+    let a = db.create_agent("root", "A", &d, None).await?;
+    let b = db.create_agent("root", "B", &d, None).await?;
+    let id = db.pinned_profiles("root", &a, 1).await?.remove(0).id;
+    let selection = |revision| registry::Selection {
+        id: id.clone(),
+        revision,
+        constraints: None,
+    };
+    db.adopt_profile("root", &b, 1, selection(1)).await?;
+    let (left, right) = tokio::join!(
+        db.narrow_profile("root", &id, 1, 2),
+        db.narrow_profile("root", &id, 1, 2)
+    );
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert!(db.narrow_profile("root", &id, 2, 3).await.is_err());
+    db.adopt_profile("root", &a, 1, selection(2)).await?;
+    assert!(db.adopt_profile("root", &a, 1, selection(2)).await.is_err());
+    assert_eq!(
+        db.agent("root", &a).await?.unwrap().definition.concurrency,
+        2
+    );
+    assert_eq!(
+        db.agent("root", &b).await?.unwrap().definition.concurrency,
+        3
+    );
+    assert_eq!(db.pinned_profiles("root", &b, 2).await?[0].revision, 1);
+    Ok(())
 }

@@ -1424,7 +1424,18 @@ pub async fn list(
     let owner = &authenticated.principal.user_id;
     let profiles = if let Some(db) = &state.store {
         match (db.profile_cards(owner).await, db.agents(owner).await) {
-            (Ok(cards), Ok(heads)) => Some((cards, heads)),
+            (Ok(cards), Ok(heads)) => {
+                let mut latest = std::collections::BTreeMap::new();
+                for card in &cards {
+                    if let Ok((revision, policy)) = db.profile_head(owner, &card.id).await {
+                        latest.insert(
+                            card.id.clone(),
+                            json!({"revision":revision,"concurrency":policy.concurrency}),
+                        );
+                    }
+                }
+                Some((cards, heads, latest))
+            }
             _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     } else {
@@ -1435,12 +1446,12 @@ pub async fn list(
         .map(|agent| {
             let (settings, customized) = agent_defaults(&state, &agent);
             let backend = cowboy_provider_sdk::backend::legacy_backend(&agent);
-            let sources = profiles.as_ref().map(|(cards,heads)|{
+            let sources = profiles.as_ref().map(|(cards,heads,latest)|{
                 cards.iter().filter_map(|card|{
                     let crate::store::policy_profiles::registry::Resource::Profile(policy)=&card.resource else {return None};
                     let agents:Vec<_>=heads.iter().filter(|(id,head)|backend==Some(head.definition.backend_id.as_str()) && card.affected_agents.contains(id))
                         .map(|(id,head)|json!({"id":id,"name":head.name,"revision":head.current_revision})).collect();
-                    (!agents.is_empty()).then(||json!({"id":card.id,"revision":card.revision,"affected_agents":agents,"concurrency":policy.concurrency,"tool_count":policy.tools.as_ref().map(BTreeSet::len)}))
+                    (!agents.is_empty()).then(||json!({"id":card.id,"head":latest.get(&card.id),"revision":card.revision,"affected_agents":agents,"concurrency":policy.concurrency,"tool_count":policy.tools.as_ref().map(BTreeSet::len)}))
                 }).collect::<Vec<_>>()
             });
             json!({"agent": agent, "settings": settings, "customized": customized,"profiles":sources})

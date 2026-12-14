@@ -63,6 +63,7 @@ function ConfigEditors({
       <ReviewSkillConfigEditor
         source={data.routing_source.review === "legacy_tools" ? "Legacy Tools" : "Skill Config"}
         revision={data.revision}
+        agents={data.affected_agents?.review ?? []}
         value={review}
         defaults={data.defaults.review}
         choices={data.choices}
@@ -78,6 +79,7 @@ function ConfigEditors({
       <DelegationSkillConfigEditor
         source={"Skill Config"}
         revision={data.revision}
+        agents={data.affected_agents?.delegation ?? []}
         value={delegation}
         defaults={data.defaults.delegation}
         choices={data.choices}

@@ -571,6 +571,8 @@ async fn create_checked(
         &registration,
         request.binding.as_ref(),
         inheritance.map(|i| i.source_session_id.as_str()),
+        crate::server::agents::CallerKind::of(authenticated),
+        Some((&authenticated.principal, request.folder_id.as_deref())),
     )
     .await?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)

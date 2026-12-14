@@ -58,6 +58,26 @@ pub async fn resolve_at_creation(
     session: &str,
     folder: Option<&str>,
 ) {
+    if let Some(db) = &state.store {
+        match db.frozen_policy(session).await {
+            Ok(Some(snapshot)) => {
+                if let Some(bindings) = snapshot.maximum.mcp.filter(|b| !b.is_empty()) {
+                    record(
+                        &state.hub,
+                        session,
+                        &Outcome::Pending {
+                            bindings,
+                            required: true,
+                            reason: None,
+                        },
+                    );
+                }
+                return;
+            }
+            Err(_) => return,
+            Ok(None) => {}
+        }
+    }
     let Ok(defaults) = super::super::folder_defaults::resolve(state, principal, folder) else {
         return;
     };
@@ -178,8 +198,35 @@ pub fn launch_mcp(
 }
 
 async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding>, String> {
-    let defaults = mcp_bindings(value)?;
     let machine = execution_machine(&state.hub, session)?;
+    pin_on(state, &machine, value).await
+}
+
+pub(in crate::server) async fn selection(
+    state: &AppState,
+    machine: &str,
+    principal: &crate::product_auth::ProductPrincipal,
+    folder: Option<&str>,
+    parent: Option<&str>,
+) -> Result<Vec<Binding>, String> {
+    let defaults = super::super::folder_defaults::resolve(state, principal, folder)?;
+    if let Some(Some(value)) = defaults.values.get(&DefaultKey::McpBindings)
+        && let Ok(bindings) = pin_on(state, machine, value).await
+    {
+        return Ok(bindings);
+    }
+    if let Some(id) = parent {
+        let source = state.hub.session_info(id).ok_or("parent_unavailable")?.meta;
+        if source.owner_user_id.as_deref() != Some(&principal.user_id) {
+            return Err("parent_unavailable".into());
+        }
+        return bindings_from_session(&state.hub, &source).map_err(String::from);
+    }
+    Ok(Vec::new())
+}
+
+async fn pin_on(state: &AppState, machine: &str, value: &str) -> Result<Vec<Binding>, String> {
+    let defaults = mcp_bindings(value)?;
     let store = state.store.as_ref().ok_or("Machine registry unavailable")?;
     let record = store
         .list_machines()
@@ -191,7 +238,7 @@ async fn pin(state: &AppState, session: &str, value: &str) -> Result<Vec<Binding
     let bindings = resolve(
         &defaults,
         &super::super::execution::sessions::providers(&record),
-        &machine,
+        machine,
     )?;
     crate::mcp_binding::validate_bindings(&bindings)
         .map_err(|error| format!("invalid MCP bindings: {error}"))?;
@@ -407,6 +454,34 @@ async fn commit(
             format!("MCP launch preparation failed: {last}; clearing the policy failed: {code}")
         }
     })
+}
+
+pub(in crate::server) async fn verify_required(
+    state: &AppState,
+    session: &str,
+) -> Result<(), String> {
+    let Some(db) = &state.store else {
+        return Ok(());
+    };
+    let Some(snapshot) = db.frozen_policy(session).await.map_err(|cause| {
+        tracing::warn!(depth = cause.chain().count(), "invalid session policy");
+        "invalid_session_policy"
+    })?
+    else {
+        return Ok(());
+    };
+    let Some(bindings) = snapshot.maximum.mcp.as_ref().filter(|bs| !bs.is_empty()) else {
+        return Ok(());
+    };
+    let live = Stored::load(&state.hub, session).ok_or("required_mcp_missing")?;
+    if !bindings.iter().all(|b| {
+        live.bindings
+            .iter()
+            .any(|active| active.name == b.name && snapshot.maximum.admits_binding(active, None))
+    }) {
+        return Err("required_mcp_revoked".into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

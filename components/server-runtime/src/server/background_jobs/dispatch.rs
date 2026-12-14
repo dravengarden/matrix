@@ -163,7 +163,7 @@ async fn prepare_dispatch_preflight(
     // A directory MCP default must be part of the first launch.
     if let Err(error) = dispatch_preflight(&mut shutdown, async {
         mcp_bindings::defaults::apply(state, session_id).await;
-        Ok(())
+        mcp_bindings::defaults::verify_required(state, session_id).await
     })
     .await
     {

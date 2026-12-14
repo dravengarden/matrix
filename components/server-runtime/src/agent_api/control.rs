@@ -47,7 +47,9 @@ operations! {
     "folders.defaults", false, "{folder:string}";
     "folders.create", true, "{body:{name:string,parent?:string|null,defaults?:Record<string,string|null>}}; defaults keys: project,machine,runtime_machine,provider,preset,review_directory,language_servers (on|off),mcp_bindings (JSON list of {name,plugin_id,tools,sources})";
     "folders.defaults_set", true, "{folder:string,body:{values:Record<string,string|null>,inherit?:string[]}}; keys: project,machine,runtime_machine,provider,preset,review_directory,language_servers (on|off),mcp_bindings (JSON list of {name,plugin_id,tools,sources}); null blocks inheritance; inherit removes override";
-    "tools.defaults", false, "{}";
+    "tools.defaults", false, "{}; agents[].profiles lists pinned restrictions, latest head and affected Agents";
+    "tools.profile_narrow", true, "{profile:string,body:{expected_revision:number,concurrency:number}}; owner only, lower a positive concurrency limit, no automatic adoption";
+    "tools.profile_adopt", true, "{agent:string,body:{expected_revision:number,profile:{id:string,revision:number}}}; owner only, adopt a newer revision of the same profile for one Agent";
     "tools.session", false, "{session_id:string}";
     "tools.defaults_set", true, "{provider:string,body:{settings:AgentTools|null}}; owner role; tools.defaults supplies shape and choices";
     "tools.session_set", true, "{session_id:string,body:SessionTools}; tools.session supplies override/effective/catalog; existing Tools policy validation applies; cannot widen calls or memory for the caller or its lineage (tools_widening_denied)";
@@ -207,6 +209,11 @@ pub fn describe(name: &str) -> Option<Value> {
         "invoke":if op.write {"matrix_execute({action:'control.apply',operation,arguments:{name,input}})"} else {"matrix.control.read(name,input,{path?,offset?,limit?,chars?,describe?})"},
         "receipt":if op.write {Some("matrix_receipt({domain:'control',operation}); accepted is submission, not completion. Pending/unknown is not safe to replay under a new id.")} else {None}});
     match name {
+        "tools.defaults" => {
+            value["types"] = json!(
+                "type PolicySource={id:string,revision:number,concurrency:number|null,tool_count:number|null,head:{revision:number,concurrency:number|null}|null,affected_agents:{id:string,name:string,revision:number}[]};"
+            )
+        }
         "tools.defaults_set" | "tools.session_set" => value["types"] = json!(TOOLS_TYPES),
         "projects.request" => {
             value["types"] = json!(

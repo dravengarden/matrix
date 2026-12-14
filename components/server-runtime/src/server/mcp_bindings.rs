@@ -202,9 +202,26 @@ impl Policies {
         {
             return Err("epoch_conflict");
         }
+        let frozen = store.frozen_policy(&meta.id).await.map_err(|cause| {
+            tracing::warn!(depth = cause.chain().count(), "policy_unavailable");
+            "policy_unavailable"
+        })?;
+        if let Some(snapshot) = &frozen
+            && !update
+                .bindings
+                .iter()
+                .all(|b| snapshot.maximum.admits_binding(b, None))
+        {
+            return Err("policy_denied");
+        }
+        let epoch = frozen
+            .as_ref()
+            .filter(|_| expected.is_none())
+            .and_then(|s| s.signed_epoch())
+            .map_or_else(|| format!("{:032x}", rand::random::<u128>()), String::from);
         let stored = Stored {
             schema: if placement.agent_no == 1 { 1 } else { 2 },
-            epoch: format!("{:032x}", rand::random::<u128>()),
+            epoch,
             placement,
             bindings: update.bindings,
             apps: update.apps,

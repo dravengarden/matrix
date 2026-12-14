@@ -5,6 +5,7 @@ import {
   type AgentTools,
   type PolicySource,
   adoptProfile,
+  narrowProfile,
   CONCURRENCY_CHOICES,
   agentLabel,
   AUTO,
@@ -39,12 +40,14 @@ function ProfileSummary({
   caller,
   calls,
   profiles,
+  onNarrow,
   onAdopt,
   disabled,
 }: {
   caller: string;
   calls: AgentTools["calls"];
   profiles: PolicySource[] | null | undefined;
+  onNarrow: ((profile: PolicySource, concurrency: number) => void) | undefined;
   onAdopt:
     | ((agent: PolicySource["affected_agents"][number], profile: PolicySource) => void)
     | undefined;
@@ -67,29 +70,54 @@ function ProfileSummary({
             {profile.concurrency !== null && ` · concurrency ${profile.concurrency}`}
             {profile.tool_count !== null && ` · ${profile.tool_count} selected tools`}
           </Typography>
-          {onAdopt &&
-            profiles
-              .filter(
-                (candidate) => candidate.id === profile.id && candidate.revision > profile.revision,
-              )
-              .sort((a, b) => b.revision - a.revision)
-              .slice(0, 1)
-              .map((candidate) =>
-                profile.affected_agents.map((agent) => (
-                  <Button
-                    size="small"
-                    disabled={disabled}
-                    key={agent.id}
-                    onClick={() => onAdopt(agent, candidate)}
-                  >
-                    Adopt revision {candidate.revision} for {agent.name}
-                  </Button>
-                )),
-              )}
+          {onNarrow &&
+            profile.head?.revision === profile.revision &&
+            profile.concurrency !== null &&
+            profile.concurrency > 1 && (
+              <Button
+                size="small"
+                disabled={disabled}
+                onClick={() => onNarrow(profile, Number(profile.concurrency) - 1)}
+              >
+                Create revision with concurrency {profile.concurrency - 1}
+              </Button>
+            )}
+          {onAdopt && profile.head && profile.head.revision > profile.revision && (
+            <Box>
+              <Typography variant="caption" component="div">
+                Revision {profile.head.revision} · concurrency {profile.head.concurrency}. Only
+                selected Agents will change.
+              </Typography>
+              {profile.affected_agents.map((agent) => (
+                <Button
+                  size="small"
+                  disabled={disabled}
+                  key={agent.id}
+                  onClick={() => {
+                    if (profile.head) onAdopt(agent, { ...profile, ...profile.head });
+                  }}
+                >
+                  Adopt revision {profile.head?.revision} for {agent.name}
+                </Button>
+              ))}
+            </Box>
+          )}
         </Box>
       ))}
     </>
   );
+}
+
+interface AgentToolsEditorProps {
+  onNarrow?: (profile: PolicySource, concurrency: number) => void;
+  onAdopt?: (agent: PolicySource["affected_agents"][number], profile: PolicySource) => void;
+  profiles?: PolicySource[] | null;
+  /** The agent kind these settings belong to; it never calls itself. */
+  caller: string;
+  value: AgentTools;
+  catalog: ToolsCatalog;
+  disabled: boolean;
+  onChange: (next: AgentTools) => void;
 }
 
 export function AgentToolsEditor({
@@ -99,17 +127,9 @@ export function AgentToolsEditor({
   disabled,
   onChange,
   profiles,
+  onNarrow,
   onAdopt,
-}: {
-  onAdopt?: (agent: PolicySource["affected_agents"][number], profile: PolicySource) => void;
-  profiles?: PolicySource[] | null;
-  /** The agent kind these settings belong to; it never calls itself. */
-  caller: string;
-  value: AgentTools;
-  catalog: ToolsCatalog;
-  disabled: boolean;
-  onChange: (next: AgentTools) => void;
-}): React.JSX.Element {
+}: AgentToolsEditorProps): React.JSX.Element {
   useProviderLabels();
   const calls = value.calls;
   const setCalls = (next: Partial<AgentTools["calls"]>): void => {
@@ -131,6 +151,7 @@ export function AgentToolsEditor({
         caller={caller}
         calls={calls}
         profiles={profiles}
+        onNarrow={onNarrow}
         onAdopt={onAdopt}
         disabled={disabled}
       />
@@ -400,6 +421,7 @@ export function AgentToolsSettings(): React.JSX.Element {
           <AgentToolsEditor
             caller={current.agent}
             profiles={current.profiles ?? null}
+            onNarrow={(profile, n) => save(() => narrowProfile(profile, n))}
             onAdopt={(agent, profile) => save(() => adoptProfile(agent, profile))}
             value={current.settings}
             catalog={value.catalog}
