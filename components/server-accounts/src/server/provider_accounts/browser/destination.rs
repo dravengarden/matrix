@@ -1,6 +1,8 @@
 //! Bind browser admission to the current Machine connection and its signed runtime.
 use super::*;
-use crate::machine_protocol::machine_browser::{POLICY_VARIANT_PROTOCOL, PolicyVariant};
+use crate::machine_protocol::machine_browser::{
+    BrowserNetwork, POLICY_VARIANT_PROTOCOL, PolicyVariant,
+};
 
 pub const UNAVAILABLE: &str = "browser_destination_guard_unavailable";
 
@@ -17,12 +19,29 @@ pub fn guarded(state: &AppState, machine: &str) -> bool {
         .vendor_request_allowed(families::PROVIDER, machine)
 }
 
+const IPV4: Option<BrowserNetwork> = Some(BrowserNetwork::Ipv4OnlyV1);
+
+/// The default variant can reach Anthropic, independent of account ownership.
+/// Merely supporting per-unit confinement never proves an existing unit has it.
+pub fn launch_network(
+    state: &AppState,
+    connection: &ConnectionToken,
+) -> Result<Option<BrowserNetwork>, &'static str> {
+    if guarded(state, connection.machine_id()) {
+        return Ok(None);
+    }
+    if network::support_on(state, connection) != Some(true) {
+        return Err(UNAVAILABLE);
+    }
+    Ok(IPV4)
+}
+
 pub fn policy(
     state: &AppState,
     connection: &ConnectionToken,
 ) -> Result<Option<PolicyVariant>, &'static str> {
     let machine = connection.machine_id();
-    if !guarded(state, machine) {
+    if launch_network(state, connection)?.is_some() {
         return Ok(None);
     }
     if state
@@ -46,11 +65,21 @@ pub fn reported(
     connection: &ConnectionToken,
     event: &StateEvent,
 ) -> Result<(), &'static str> {
-    if matches!(
+    if !matches!(
         event.state,
         BrowserState::Starting | BrowserState::Detached | BrowserState::Attached
-    ) && let Some(required) = policy(state, connection)?
-        && event.policy_variant != Some(required)
+    ) {
+        return Ok(());
+    }
+    if let Some(required) = policy(state, connection)? {
+        if event.policy_variant != Some(required) {
+            return Err(UNAVAILABLE);
+        }
+    } else if event.network != IPV4
+        && !state
+            .browsers
+            .capability_on(connection)
+            .is_some_and(|cap| cap.network == IPV4)
     {
         return Err(UNAVAILABLE);
     }
@@ -62,19 +91,28 @@ pub fn running(
     connection: &ConnectionToken,
     key: &ProviderAccountId,
 ) -> Result<(), &'static str> {
-    if let Some(required) = policy(state, connection)?
-        && !state
-            .browsers
-            .state_on(connection.machine_id(), key.as_str())
-            .is_some_and(|obs| {
-                obs.connection.same(connection)
-                    && obs.running()
-                    && obs.event.policy_variant == Some(required)
-            })
+    let obs = state
+        .browsers
+        .state_on(connection.machine_id(), key.as_str())
+        .filter(|obs| obs.connection.same(connection) && obs.running())
+        .ok_or(UNAVAILABLE)?;
+    reported(state, connection, &obs.event)
+}
+
+pub fn before_open(
+    state: &AppState,
+    connection: &ConnectionToken,
+    key: &ProviderAccountId,
+) -> Result<Option<PolicyVariant>, &'static str> {
+    if let Some(obs) = state
+        .browsers
+        .state_on(connection.machine_id(), key.as_str())
+        && obs.connection.same(connection)
+        && obs.running()
     {
-        return Err(UNAVAILABLE);
+        reported(state, connection, &obs.event)?;
     }
-    Ok(())
+    policy(state, connection)
 }
 
 /// Includes standalone browsers, which have no account placement row.

@@ -5,16 +5,27 @@
 
 use super::*;
 
+// Closed exception to FORBIDDEN_SCHEMA_RUNTIME. Unknown and future schemas
+// cannot silently inherit the API-key method's eligibility.
+fn supported_projection(provider: &str, schema: &str, projection: &str) -> bool {
+    provider != "matrix-pi-anthropic"
+        || (schema == "anthropic-api-key-v1" && projection == "matrix-pi-anthropic-env-v1")
+}
+
 impl StoredProviderAuthentication {
     // Keep metadata for explicit logout. Never use an old Apply as evidence
     // of current custody, even when its original status was Ready.
     pub(super) fn retired(&self) -> bool {
         self.action == ProviderAuthAction::Apply
-            && crate::provider_account::portable_credentials_allowed(
+            && (!supported_projection(
+                &self.provider_id,
+                &self.portable_schema,
+                &self.projection_schema,
+            ) || crate::provider_account::portable_credentials_allowed(
                 &self.account_id,
                 &self.provider_id,
             )
-            .is_err()
+            .is_err())
     }
 
     pub(super) fn require_legacy_admission(&self) -> Result<()> {
@@ -58,6 +69,21 @@ impl StoredProviderAuthentication {
 }
 
 impl ProviderAuthService {
+    pub fn supported_authentication(provider: &str, auth: &AuthenticationContract) -> bool {
+        if provider != "matrix-pi-anthropic" {
+            return true;
+        }
+        let [method] = auth.methods.as_slice() else {
+            return false;
+        };
+        supported_projection(provider, &auth.portable_schema, &auth.projection_schema)
+            && auth.required
+            && auth.refresh == RefreshOwnership::Service
+            && method.id == "api-key"
+            && method.flow == cowboy_provider_sdk::AuthFlow::SecretInput
+            && matches!(&method.executor, cowboy_provider_sdk::AuthExecutor::SecretInputV1 { bundle_key, .. } if bundle_key == "api_key")
+    }
+
     /// Durable status for delivery and Plugin reconciliation, including wipes.
     pub fn replica_status(&self, provider_id: &str) -> Option<ProviderAuthenticationStatus> {
         self.providers
@@ -79,6 +105,13 @@ impl ProviderAuthService {
 
     pub(super) fn require_portable_packages(&self, packages: &[ProviderPackage]) -> Result<()> {
         for package in packages {
+            ensure!(
+                Self::supported_authentication(
+                    &package.manifest.id,
+                    &package.manifest.authentication
+                ),
+                "forbidden credential schema"
+            );
             crate::provider_account::portable_credentials_allowed(
                 &self.account_id,
                 &package.manifest.id,
@@ -160,6 +193,47 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.encode(key),
             )]),
         }
+    }
+
+    #[test]
+    fn pi_refuses_oauth_before_save_and_before_sealing_legacy_state() {
+        let root = tempfile::tempdir().unwrap();
+        let service = ProviderAuthService::open(root.path()).unwrap();
+        let id: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let account = service.account(&id).unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/matrix-pi-anthropic/provider.json"),
+        )
+        .unwrap();
+        let mut packages = [cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()];
+        let provider = "matrix-pi-anthropic";
+        let commit = |packages: &[ProviderPackage]| {
+            account.commit_shared(
+                packages,
+                &key_bundle(packages, "sk-ant-api03-fixture"),
+                None,
+                provider,
+                Some(0),
+            )
+        };
+        let schema = packages[0].manifest.authentication.portable_schema.clone();
+        packages[0].manifest.authentication.portable_schema = "anthropic-oauth-v2".into();
+        assert!(commit(&packages).is_err());
+        assert!(account.status(provider).is_none());
+        packages[0].manifest.authentication.portable_schema = schema;
+        commit(&packages).unwrap();
+        account
+            .providers
+            .write()
+            .get_mut(provider)
+            .unwrap()
+            .portable_schema = "anthropic-oauth-v2".into();
+        assert_eq!(
+            account.status(provider).unwrap().authentication_state,
+            ServiceAuthenticationState::Error
+        );
+        let key = base64::engine::general_purpose::STANDARD.encode([7; 32]);
+        assert!(account.seal_for_delivery(provider, &key, true).is_err());
     }
 
     #[test]

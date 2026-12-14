@@ -224,6 +224,10 @@ pub struct ServeArgs {
     #[arg(long, env = crate::config::compat::env_name("MATRIX_EXECUTION_RUNTIME_MACHINE", "COWBOY_EXECUTION_RUNTIME_MACHINE"))]
     pub execution_runtime_machine: Option<String>,
 
+    /// Immutable host placement policy. Enabling it requires verified resident evidence.
+    #[arg(long, value_name = "PATH")]
+    pub placement_policy: Option<PathBuf>,
+
     /// Restrict a Provider's sessions, login executor and usage commands to an
     /// enrolled Machine. Repeat provider=machine to permit multiple Machines.
     /// Omitted Providers retain their ordinary placement policy.
@@ -306,6 +310,15 @@ pub enum CodeNavigationAdmission {
 }
 
 impl ServeArgs {
+    pub fn runtime_restrictions(
+        &self,
+    ) -> anyhow::Result<crate::project_placement::RuntimeRestrictions> {
+        crate::project_placement::RuntimeRestrictions::from_host(
+            &self.provider_runtime_machines,
+            self.placement_policy.as_deref(),
+        )
+    }
+
     #[must_use]
     pub fn database_url(&self) -> Option<&str> {
         self.database_url
@@ -525,6 +538,30 @@ mod tests {
         args.postgres_url = Some("postgresql:///explicit".into());
         args.resolve_existing_database().unwrap();
         assert_eq!(args.database_url(), Some("postgresql:///explicit"));
+    }
+
+    #[test]
+    fn placement_policy_is_host_only_and_missing_file_refuses_startup() {
+        let args =
+            ServeOnly::try_parse_from(["cowboy", "--placement-policy", "/missing/placement.toml"])
+                .unwrap()
+                .args;
+        assert!(args.runtime_restrictions().is_err());
+        assert!(
+            ServeOnly::try_parse_from(["cowboy"])
+                .unwrap()
+                .args
+                .runtime_restrictions()
+                .is_ok()
+        );
+        assert!(
+            ServeOnly::command()
+                .get_arguments()
+                .find(|arg| arg.get_long() == Some("placement-policy"))
+                .unwrap()
+                .get_env()
+                .is_none()
+        );
     }
 
     #[test]

@@ -223,12 +223,12 @@ pub async fn open(
             &connection,
             machine_browser::request_id("browser-open"),
             Command::Open {
-                policy_variant: destination::policy(state, &connection)?,
+                policy_variant: destination::before_open(state, &connection, &key)?,
                 account_id: key.clone(),
                 instance_id: row.instance_id.clone(),
                 purpose: Purpose::Tab,
                 viewport,
-                network: None,
+                network: destination::launch_network(state, &connection)?,
             },
             machine_browser::OPEN_TIMEOUT,
         )

@@ -715,7 +715,7 @@ async fn dispatch_open(
             connection,
             &request_id("browser-open"),
             Command::Open {
-                policy_variant: destination::policy(state, connection)?,
+                policy_variant: destination::before_open(state, connection, account_id)?,
                 account_id: account_id.clone(),
                 instance_id: instance,
                 purpose,

@@ -582,6 +582,7 @@ mod service_catalog {
         target: &mut BTreeMap<(String, String, String), CatalogArtifact>,
         artifact: CatalogArtifact,
     ) -> Result<()> {
+        crate::project_placement::validate_signed_floor(&artifact.package.manifest)?;
         let key = (
             artifact.entry.provider_id.clone(),
             artifact.entry.provider_version.clone(),

@@ -1,5 +1,8 @@
 //! Service-owned runtime policy. Project roots remain owned by their Machines.
+mod floor;
 use anyhow::ensure;
+pub(crate) use floor::{Operation, validate_signed_floor};
+use floor::{PlacementFloor, Refusal, Vendor};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,7 +13,7 @@ use std::{
 /// CLI arguments keep this out of durable reader formats: an older Controller
 /// rejects the unknown flag instead of silently ignoring a new restriction.
 #[derive(Debug, Default)]
-pub struct RuntimeRestrictions(BTreeMap<String, BTreeSet<String>>);
+pub struct RuntimeRestrictions(BTreeMap<String, BTreeSet<String>>, Option<PlacementFloor>);
 
 /// Host-owned preference order, independent of the hard admission policy.
 /// No persistent schema or Machine wire field is needed for this hint.
@@ -39,9 +42,11 @@ fn runtime_binding<'a>(binding: &'a str, kind: &str) -> anyhow::Result<(&'a str,
     Ok((provider, machine))
 }
 
-fn restriction_key(name: &str) -> &str {
+pub(crate) fn restriction_key(name: &str) -> &str {
     match name {
         "claude-code" | "claude-code.anthropic.subscription" => "claude-code.anthropic",
+        "matrix-pi.anthropic" => "matrix-pi-anthropic",
+        "antigravity.google" => "antigravity",
         value => value,
     }
 }
@@ -62,7 +67,13 @@ impl RuntimeRestrictions {
             }
             machines.insert(machine.into());
         }
-        Ok(Self(providers))
+        Ok(Self(providers, None))
+    }
+
+    pub fn from_host(bindings: &[String], path: Option<&Path>) -> anyhow::Result<Self> {
+        let mut pins = Self::parse(bindings)?;
+        pins.1 = path.map(PlacementFloor::load).transpose()?;
+        Ok(pins)
     }
 
     pub fn allows(&self, provider: &str, machine: &str) -> bool {
@@ -70,7 +81,7 @@ impl RuntimeRestrictions {
             return self.single_allowed(provider) == Some(machine);
         }
         self.0
-            .get(provider)
+            .get(restriction_key(provider))
             .is_none_or(|machines| machines.contains(machine))
     }
 
@@ -92,7 +103,7 @@ impl RuntimeRestrictions {
             return self.single_allowed(provider) == Some(machine);
         }
         self.0
-            .get(provider)
+            .get(restriction_key(provider))
             .is_some_and(|machines| machines.contains(machine))
     }
 
@@ -100,17 +111,51 @@ impl RuntimeRestrictions {
     /// requests must come from an explicitly pinned Machine (Claude and
     /// Antigravity).
     pub fn allows_vendor_request(&self, provider: &str, machine: &str) -> bool {
-        if PINNED_VENDOR_PROVIDERS.contains(&provider)
-            || restriction_key(provider) == "claude-code.anthropic"
-        {
-            self.pinned(provider, machine)
+        self.admit(provider, machine, Operation::Request)
+    }
+
+    pub(crate) fn admit(&self, provider: &str, machine: &str, operation: Operation) -> bool {
+        use cowboy_provider_sdk::backend::{backend_parts, legacy_backend};
+        let key = restriction_key(provider);
+        let backend = legacy_backend(key).unwrap_or(key);
+        let guard = PINNED_VENDOR_PROVIDERS
+            .iter()
+            .find(|id| legacy_backend(id) == Some(backend));
+        // A selector can narrow eligibility, never establish a new mapping.
+        // Reject unregistered method suffixes on both legacy and Backend IDs.
+        let (base, method) = backend.split_once('.').unwrap_or((backend, ""));
+        let selector = method.split('.').next().unwrap_or_default();
+        let vendor = match backend_parts(backend) {
+            Some((_, "anthropic")) => Vendor::Anthropic,
+            Some(("antigravity", "google")) => Vendor::Antigravity,
+            _ if selector == "anthropic" || base == "matrix-pi-anthropic" => Vendor::Anthropic,
+            _ if base == "antigravity" => Vendor::Antigravity,
+            _ => Vendor::Other,
+        };
+        let a = match guard {
+            Some(id) => self.pinned(id, machine),
+            None if vendor != Vendor::Other => false,
+            None => {
+                matches!(operation, Operation::Delivery | Operation::Apply)
+                    || self.allows(provider, machine)
+            }
+        };
+        let b = if vendor != Vendor::Other && guard.is_none() {
+            Err(
+                if matches!(base, "pi" | "matrix-pi" | "matrix-pi-anthropic") {
+                    Refusal::ForbiddenSchema
+                } else {
+                    Refusal::InvalidEvidence
+                },
+            )
         } else {
-            self.allows(provider, machine)
-        }
+            self.1.as_ref().map_or(Ok(()), |floor| floor.check(vendor))
+        };
+        floor::record(operation, vendor, a, b)
     }
 
     pub fn check(&self, provider: &str, machine: &str) -> Result<(), String> {
-        if self.allows_vendor_request(provider, machine) {
+        if self.admit(provider, machine, Operation::Runtime) {
             Ok(())
         } else {
             Err(format!(

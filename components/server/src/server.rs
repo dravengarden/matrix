@@ -88,12 +88,10 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         if !args.check_plugin_catalog {
             args.resolve_existing_database()?;
         }
+        let runtime_restrictions = Arc::new(args.runtime_restrictions()?);
         if args.check_startup_admission {
             return check_startup_admission(&args).await;
         }
-        let runtime_restrictions = Arc::new(crate::project_placement::RuntimeRestrictions::parse(
-            &args.provider_runtime_machines,
-        )?);
         let runtime_preferences = Arc::new(crate::project_placement::RuntimePreferences::parse(
             &args.provider_preferred_runtime_machines,
         )?);

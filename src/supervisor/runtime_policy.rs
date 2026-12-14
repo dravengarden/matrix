@@ -1,7 +1,9 @@
 //! Host-owned runtime admission and automatic-placement preferences.
 
 use super::{AgentCommand, Supervisor};
-use crate::project_placement::{RuntimePreferences, RuntimeRestrictions};
+use crate::project_placement::{
+    Operation, RuntimePreferences, RuntimeRestrictions, restriction_key,
+};
 use std::sync::Arc;
 
 impl Supervisor {
@@ -51,13 +53,13 @@ impl Supervisor {
 
     pub fn runtime_allowed(&self, provider: &str, machine: &str) -> bool {
         self.runtime_restrictions
-            .allows_vendor_request(provider, machine)
+            .admit(provider, machine, Operation::Runtime)
     }
 
     /// Ordinary portable credentials replicate independently of placement.
     pub fn credential_delivery_allowed(&self, provider: &str, machine: &str) -> bool {
-        !crate::project_placement::PINNED_VENDOR_PROVIDERS.contains(&provider)
-            || self.runtime_allowed(provider, machine)
+        self.runtime_restrictions
+            .admit(provider, machine, Operation::Delivery)
     }
 
     pub fn credential_apply_allowed(
@@ -66,8 +68,10 @@ impl Supervisor {
         machine: &str,
         protocol: Option<u16>,
     ) -> bool {
-        self.credential_delivery_allowed(provider, machine)
-            && (!crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider)
+        self.runtime_restrictions
+            .admit(provider, machine, Operation::Apply)
+            && (!crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS
+                .contains(&restriction_key(provider))
                 || protocol
                     .is_some_and(|v| v >= crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION))
     }
@@ -82,6 +86,7 @@ impl Supervisor {
 
     /// Vendor requests follow the same fail-closed policy as worker placement.
     pub fn vendor_request_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_allowed(provider, machine)
+        self.runtime_restrictions
+            .allows_vendor_request(provider, machine)
     }
 }

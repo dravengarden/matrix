@@ -1,4 +1,4 @@
-//! P0 characterization. Replace each gap assertion when its guard ships.
+//! Controller floor conformance. Device custody remains a P3 characterization.
 //! These checks exercise admission only. They never start a worker or use credentials.
 use crate::core::Hub;
 use crate::project_placement::RuntimeRestrictions;
@@ -47,9 +47,12 @@ fn current_pins_cover_runtime_requests_and_delivery() {
 }
 
 #[test]
-fn g1_manifest_network_is_optional_for_claude() {
+fn g1_floor_manifests_require_ipv4() {
     for (manifest, expected) in [
-        (include_str!("../plugins/claude-code/provider.json"), None),
+        (
+            include_str!("../plugins/claude-code/provider.json"),
+            Some("ipv4_only_v1"),
+        ),
         (
             include_str!("../plugins/matrix-pi-anthropic/provider.json"),
             Some("ipv4_only_v1"),
@@ -81,18 +84,16 @@ fn g2_device_custody_only_covers_pi() {
 }
 
 #[test]
-fn g3_aliases_and_a_new_backend_expose_id_only_admission() {
+fn g3_aliases_require_pins_and_unmapped_backends_are_denied() {
     let pinned = controller(&["claude-code", "matrix-pi-anthropic"]);
     let fixture = serde_json::json!({
         "runtime": "fixture", "backend_id": "fixture.anthropic",
         "vendor": "anthropic", "credential_schema": "anthropic-api-key-v1"
     });
-    // P2 must admit by validated Backend, refuse unknown mappings and apply
-    // both guards to delivery. Today only the string id reaches the guards.
     let backend = fixture["backend_id"].as_str().unwrap();
     for machine in MACHINES {
-        assert!(pinned.vendor_request_allowed(backend, machine));
-        assert!(pinned.credential_delivery_allowed(backend, machine));
+        assert!(!pinned.vendor_request_allowed(backend, machine));
+        assert!(!pinned.credential_delivery_allowed(backend, machine));
         for alias in [
             "claude-code.anthropic",
             "claude-code.anthropic.subscription",
@@ -102,7 +103,46 @@ fn g3_aliases_and_a_new_backend_expose_id_only_admission() {
                 machine == "ovh"
             );
             // Direct predicate only. This does not prove a reachable alias delivery.
-            assert!(pinned.credential_delivery_allowed(alias, machine));
+            assert_eq!(
+                pinned.credential_delivery_allowed(alias, machine),
+                machine == "ovh"
+            );
+            assert_eq!(
+                pinned.credential_apply_allowed(alias, machine, None),
+                machine == "ovh"
+            );
+        }
+    }
+}
+
+#[test]
+fn pi_only_admits_the_signed_api_key_contract() {
+    let source: cowboy_provider_sdk::StandardProviderSource =
+        serde_json::from_str(include_str!("../plugins/matrix-pi-anthropic/provider.json")).unwrap();
+    let mut manifest = source.compile().unwrap();
+    use crate::project_placement::validate_signed_floor;
+    validate_signed_floor(&manifest).unwrap();
+    let pinned = controller(&["matrix-pi-anthropic"]);
+    assert!(!pinned.credential_apply_allowed("matrix-pi.anthropic", "ovh", None));
+    assert!(pinned.credential_apply_allowed(
+        "matrix-pi.anthropic",
+        "ovh",
+        Some(crate::machine_protocol::PINNED_CUSTODY_PROTOCOL_VERSION)
+    ));
+    for schema in [
+        "anthropic-oauth-v1",
+        "anthropic-oauth-v99",
+        "claude-code-auth-v1",
+        "anthropic.subscription",
+        "unknown",
+        "anthropic-api-key-v2",
+    ] {
+        manifest.authentication.portable_schema = schema.into();
+        assert!(validate_signed_floor(&manifest).is_err());
+        for machine in MACHINES {
+            let selector = format!("matrix-pi.anthropic.{schema}");
+            assert!(!pinned.runtime_allowed(&selector, machine));
+            assert!(!pinned.credential_delivery_allowed(&selector, machine));
         }
     }
 }

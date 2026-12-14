@@ -15,6 +15,10 @@ use tokio::sync::{mpsc, watch};
 const OWNER: &str = "owner";
 
 pub(crate) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>, Store) {
+    fixture_with_pins(root, &[]).await
+}
+
+async fn fixture_with_pins(root: &std::path::Path, pins: &[String]) -> (Arc<AccountsState>, Store) {
     let store = Store::connect("sqlite::memory:", root.join("artifacts"))
         .await
         .unwrap();
@@ -26,12 +30,17 @@ pub(crate) async fn fixture_state(root: &std::path::Path) -> (Arc<AccountsState>
     let service_config = crate::config::Handle::new(config);
     let hub = Hub::new();
     let runtime_router = RuntimeRouter::new();
-    let supervisor = Arc::new(Supervisor::new(
-        hub.clone(),
-        root.to_path_buf(),
-        0,
-        Arc::clone(&runtime_router),
-    ));
+    let supervisor = Arc::new(
+        Supervisor::new(
+            hub.clone(),
+            root.to_path_buf(),
+            0,
+            Arc::clone(&runtime_router),
+        )
+        .with_runtime_restrictions(Arc::new(
+            cowboy::project_placement::RuntimeRestrictions::parse(pins).unwrap(),
+        )),
+    );
     let machine_control = Arc::new(MachineControl::default());
     let plugin_catalog = Arc::new(crate::plugin_catalog::PluginCatalog::open(root, None).unwrap());
     let provider_catalog = Arc::new(
@@ -143,6 +152,7 @@ pub(crate) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) 
     let script = Arc::new(Script::default());
     let (state, seen) = (Arc::clone(state), Arc::clone(&script));
     tokio::spawn(async move {
+        let mut policies = HashMap::new();
         while let Some(command) = rx.recv().await {
             let MachineCommand::Browser {
                 request_id,
@@ -152,6 +162,15 @@ pub(crate) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) 
                 continue;
             };
             seen.commands.lock().push(browser.clone());
+            if let Command::Open {
+                account_id,
+                network,
+                policy_variant,
+                ..
+            } = &browser
+            {
+                policies.insert(account_id.clone(), (*network, *policy_variant));
+            }
             let mut reply = match browser {
                 Command::Open {
                     account_id,
@@ -200,6 +219,10 @@ pub(crate) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) 
                 }
                 _ => continue,
             };
+            let (network, policy_variant) = policies
+                .get(&reply.instance.account_id)
+                .copied()
+                .unwrap_or_default();
             if reply.reason == Some(Reason::Revoked) {
                 reply.profile_revision = Some(2);
             }
@@ -207,9 +230,8 @@ pub(crate) fn machine(state: &Arc<AccountsState>, id: &str, max_instances: u32) 
                 &connection,
                 MachineEvent::Browser {
                     browser: Event::State(StateEvent {
-                        policy_variant: Some(
-                            crate::machine_protocol::machine_browser::PolicyVariant::Guarded,
-                        ),
+                        network,
+                        policy_variant,
                         request_id: Some(request_id),
                         ..reply
                     }),
@@ -428,4 +450,43 @@ async fn deletion_stays_fenced_until_the_machine_confirms_the_revocation() {
         command,
         Command::Revoke { account_id, operation_id } if account_id == &key && operation_id == &expected
     )));
+}
+
+#[tokio::test]
+async fn ovh_standalone_launch_and_reuse_require_ipv4_evidence() {
+    use crate::machine_protocol::machine_browser::BrowserNetwork;
+    let root = tempfile::tempdir().unwrap();
+    let (state, _) = fixture_with_pins(root.path(), &["claude-code=ovh".into()]).await;
+    let script = machine(&state, "ovh", 1);
+    let row = created(&state, OWNER, body("ovh-open", "ovh", None)).await;
+    let open = || lifecycle::open(&state, OWNER, &row.browser_id, viewport());
+    let (connection, _) = state.machine_control.connection_protocol("ovh").unwrap();
+    let mut cap = capability(1);
+    cap.supports_ipv4_only = Some(false);
+    state.browsers.observe_capability(&connection, Some(cap));
+    assert_eq!(open().await.unwrap_err(), destination::UNAVAILABLE);
+    assert!(script.commands.lock().is_empty());
+    state
+        .browsers
+        .observe_capability(&connection, Some(capability(1)));
+    open().await.unwrap();
+    assert!(matches!(
+        script.commands.lock().first(),
+        Some(Command::Open {
+            network: Some(BrowserNetwork::Ipv4OnlyV1),
+            policy_variant: None,
+            ..
+        })
+    ));
+    let key = lifecycle::key_of(OWNER, &row.browser_id);
+    destination::running(&state, &connection, &key).unwrap();
+    let mut obs = state.browsers.state_on("ovh", key.as_str()).unwrap();
+    obs.event.network = None;
+    state.browsers.record_authoritative(&connection, &obs.event);
+    assert_eq!(
+        destination::running(&state, &connection, &key),
+        Err(destination::UNAVAILABLE)
+    );
+    assert_eq!(open().await.unwrap_err(), destination::UNAVAILABLE);
+    assert_eq!(script.commands.lock().len(), 1);
 }

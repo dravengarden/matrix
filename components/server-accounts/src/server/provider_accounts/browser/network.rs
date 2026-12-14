@@ -35,7 +35,7 @@ fn supports(cap: &Capability, protocol: u16) -> bool {
                 && cap.supports_ipv4_only == Some(true)))
 }
 
-fn support_on(state: &AppState, connection: &ConnectionToken) -> Option<bool> {
+pub(super) fn support_on(state: &AppState, connection: &ConnectionToken) -> Option<bool> {
     let (current, protocol) = state
         .machine_control
         .connection_protocol(connection.machine_id())?;
@@ -420,6 +420,11 @@ impl Gate {
                     own_policy(state, connection, provider)?
                 };
                 let supported = support_on(state, connection).ok_or(UNAVAILABLE)?;
+                let required = if super::destination::guarded(state, connection.machine_id()) {
+                    required
+                } else {
+                    IPV4
+                };
                 if required == IPV4 && !supported {
                     return Err(HOST);
                 }

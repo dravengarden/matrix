@@ -36,9 +36,9 @@ pub(crate) async fn enroll(
             "/../../plugins/grok/provider.json"
         )))
         .unwrap();
-    let mut manifest = source.compile().unwrap();
-    manifest.runtime.network = Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
-    let (restricted_version, restricted_digest) = state
+    let manifest = source.compile().unwrap();
+    assert!(manifest.runtime.network.is_none());
+    let (other_version, other_digest) = state
         .provider_catalog
         .install_fixture_package(cowboy_provider_sdk::build_package(manifest).unwrap());
     let enrollment = store
@@ -55,7 +55,7 @@ pub(crate) async fn enroll(
         .unwrap();
     let inventory = json!({"plugins":[
         {"plugin_id":"claude-code","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,"contract_fingerprint":fingerprint,"state":"active"},
-        {"plugin_id":"grok","plugin_version":restricted_version,"plugin_kind":"agent_provider","generation_digest":restricted_digest,"contract_fingerprint":"f","state":"active"},
+        {"plugin_id":"grok","plugin_version":other_version,"plugin_kind":"agent_provider","generation_digest":other_digest,"contract_fingerprint":"f","state":"active"},
         {"plugin_id":"antigravity","plugin_version":"1.0.0","plugin_kind":"agent_provider","generation_digest":"unknown","contract_fingerprint":"f","state":"active"}
     ]});
     store
@@ -199,12 +199,18 @@ async fn own_opens_follow_provider_and_shares_stay_restricted_after_antigravity_
         "browser_host_requirements"
     );
     assert!(rx.try_recv().is_err());
-    expect_open(&state, &claude, &mut rx, None).await;
+    assert_eq!(
+        open_tab(&state, OWNER, &claude, VIEW, (Some("ovh"), None))
+            .await
+            .unwrap_err(),
+        "browser_host_requirements"
+    );
+    assert!(rx.try_recv().is_err());
     state
         .browsers
         .observe_capability(&connection, Some(per_unit(true)));
     expect_open(&state, &ag, &mut rx, IPV4).await;
-    let other = add_account(&store, "grok", "grok", "Restricted fixture").await;
+    let other = add_account(&store, "grok", "grok", "Unrestricted fixture").await;
     expect_open(&state, &other, &mut rx, IPV4).await;
     let id = change(
         &store,
@@ -369,11 +375,11 @@ async fn own_browser_catalog_fallback_requires_confirmed_provider_absence() {
         .install("ovh".into(), "epoch".into(), false, FLOOR, tx);
     state.browsers.connected(&conn, Some(per_unit(true)));
 
-    // Only the unrestricted release is in the catalog. The Machine may
+    // Only the restricted release is in the catalog. The Machine may
     // still have another generation even when it cannot run that release.
     assert_eq!(
         state.provider_catalog.declares_ipv4_only("claude-code"),
-        Some(false)
+        Some(true)
     );
     plugin.generation_digest = "unknown".into();
     for installation in [
@@ -402,9 +408,9 @@ async fn own_browser_catalog_fallback_requires_confirmed_provider_absence() {
 
     plugin.state = Installation::Missing;
     report_plugins(&state, &conn, vec![plugin]);
-    expect_open(&state, &claude, &mut rx, None).await;
+    expect_open(&state, &claude, &mut rx, IPV4).await;
     report_plugins(&state, &conn, vec![]);
-    expect_open(&state, &claude, &mut rx, None).await;
+    expect_open(&state, &claude, &mut rx, IPV4).await;
 }
 
 #[tokio::test]
@@ -425,14 +431,14 @@ async fn own_open_uses_the_selected_connections_generation_and_fences_enqueue() 
     let first = connect(mpsc::unbounded_channel().0);
     report_plugins(&state, &first, ordinary.clone());
     let gate = network::gate(&state, &resolved).await.unwrap();
-    assert_eq!(gate.policy(&state, &first), Ok(None));
+    assert_eq!(gate.policy(&state, &first), Ok(IPV4));
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let next = connect(tx);
     assert!(gate.policy(&state, &first).is_err());
     assert!(gate.policy(&state, &next).is_err());
-    let mut restricted = ordinary.clone();
-    let plugin = restricted
+    let mut legacy = ordinary.clone();
+    let plugin = legacy
         .iter_mut()
         .find(|p| p.plugin_id == "claude-code")
         .unwrap();
@@ -443,22 +449,22 @@ async fn own_open_uses_the_selected_connections_generation_and_fences_enqueue() 
         )))
         .unwrap();
     let mut manifest = source.compile().unwrap();
-    manifest.runtime.network = Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
+    manifest.runtime.network = None;
     (plugin.plugin_version, plugin.generation_digest) = state
         .provider_catalog
         .install_fixture_package(cowboy_provider_sdk::build_package(manifest).unwrap());
     // The durable Machine row still names the ordinary generation.
-    report_plugins(&state, &next, restricted.clone());
+    report_plugins(&state, &next, legacy.clone());
     assert_eq!(gate.policy(&state, &next), Ok(IPV4));
     expect_open(&state, &claude, &mut rx, IPV4).await;
 
     // Replacing the Plugin after policy resolution on the same connection
-    // also invalidates a pending unrestricted command under the enqueue lock.
+    // also invalidates a pending command under the enqueue lock.
     report_plugins(&state, &next, ordinary);
     let (network, inventory) = gate.selection(&state, &next).unwrap();
-    assert_eq!(network, None);
+    assert_eq!(network, IPV4);
     let inventory = inventory.unwrap();
-    report_plugins(&state, &next, restricted);
+    report_plugins(&state, &next, legacy);
     let result = state.machine_control.begin_browser_command_on_inventory(
         &next,
         "stale-open",
