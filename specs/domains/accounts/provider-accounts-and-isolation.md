@@ -347,3 +347,14 @@ Missing pin denies every identity use, including on rollback.
 - Verified-by: test:src/generation_retention.rs::legacy_and_explicit_custody_requests
 - Verified-by: test:components/machine/src/machine_plugins/account_stop/worker_exit.rs::backend_sidecar_recovery_matrix
 - Verified-by: test:components/machine/src/machine_plugins.rs::mixed_custody_boundary_matrix
+
+### req-v2e001: Identity reader floor preserves Credential identity
+
+In `specs/domains/accounts/provider-accounts-and-isolation.md`, require additive
+owner-bound Identity, Entitlement and Quota Pool reads with nullable
+provider_accounts.entitlement_id. Backfill one independent triple per existing
+eligible Credential, preserving all IDs and handles without auto-merging.
+Both databases and the copier must agree. Missing enrichment has no admission
+effect. Readers must tolerate legacy rows and Class A rollback.
+
+- Verified-by: manual:Require migration fixtures and copy round trips on both engines before enabling writers
