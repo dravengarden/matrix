@@ -1,8 +1,9 @@
 use super::{StorageBackend, Store, observed_sql as sql};
+pub use crate::change_registry::integrator::Integrator;
 pub use crate::change_registry::{
     AtomicBundle, BundleError, ChangeRecord, ChangeState, ChangeStore, RevisionRecord, RiskTier,
 };
-pub use crate::ci_scheduler::CiSchedulerStore;
+pub use crate::ci_scheduler::{CiSchedulerStore, MergeTrain, TrainConfig, TrainEvent};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sqlx::{SqliteConnection, SqlitePool, types::Json};
@@ -105,6 +106,16 @@ impl Store {
             .await?;
         sql::commit(tx).await?;
         Ok(c)
+    }
+
+    /// Train discovery must not be truncated by the fleet snapshot limit.
+    pub async fn queued_ci_lanes(&self) -> Result<Vec<(String, String)>> {
+        Ok(sql::query_as(
+            "SELECT DISTINCT repo, branch FROM registry_changes
+             WHERE json_extract(body,'$.state')='Queued'",
+        )
+        .fetch_all(&self.ci()?.pool)
+        .await?)
     }
 
     pub async fn list_changes(
