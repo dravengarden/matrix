@@ -76,7 +76,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1278,8 +1277,9 @@ impl MachinePluginStore {
             environment.extend(variables);
             home
         });
-        let (program, command_args) = resolved
-            .command
+        let mut command = resolved.command;
+        crate::machine_floor::process::plugin(&plugin_id, &mut command, &mut environment)?;
+        let (program, command_args) = command
             .split_first()
             .context("Plugin host operation has no executable")
             .map_err(PluginHostInvocationFailure::from)?;
@@ -1788,6 +1788,7 @@ impl MachinePluginStore {
         admission: Option<&native_usage::HostAdmission>,
         policy: launch_context::CredentialHomePolicy,
     ) -> Result<ProviderLaunchContext> {
+        let network = self.floor_network(package)?;
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
         // Bind canonical generation paths for retained workers as well: they
         // compare the entrypoint with their independently resolved commands.
@@ -1857,7 +1858,7 @@ impl MachinePluginStore {
                 .remove_environment_prefixes
                 .clone(),
             home,
-            network: package.manifest.runtime.network,
+            network,
             portable_auth_evidence,
             native_donor_auth_evidence,
         })
@@ -2026,6 +2027,7 @@ impl MachinePluginStore {
         let package = self
             .active_package(&envelope.provider_id)?
             .map(|value| value.0);
+
         let prepared = self.preflight_auth(envelope, package.as_ref())?;
         let runtime_changed = match (&prepared, package.as_ref()) {
             (PreparedProviderAuth::Apply(bundle), Some(package)) => {
@@ -4404,86 +4406,7 @@ impl Drop for StagedProbeHome {
     }
 }
 
-async fn probe_released_component(
-    executable: &Path,
-    artifact: &ReleasedPrivateComponent,
-) -> Result<bool> {
-    let directory = std::env::temp_dir().join(format!(
-        "cowboy-component-probe-{:032x}",
-        rand::random::<u128>()
-    ));
-    fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    let home = StagedProbeHome(directory);
-    let mut child = None;
-    let mut containment = None;
-    for attempt in 0..=4 {
-        let mut command = tokio::process::Command::new(executable);
-        command
-            .args(&artifact.probe.args)
-            .current_dir(&home.0)
-            .env_clear()
-            .env("HOME", &home.0)
-            .env("XDG_CONFIG_HOME", home.0.join(".config"))
-            .env("XDG_CACHE_HOME", home.0.join(".cache"))
-            .env("XDG_DATA_HOME", home.0.join(".local/share"))
-            .env("XDG_STATE_HOME", home.0.join(".local/state"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        for name in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        command.as_std_mut().process_group(0);
-        let prepared_containment =
-            crate::cgroup::containment::Containment::prepare(&mut command).ok();
-        match command.spawn() {
-            Ok(spawned) => {
-                child = Some(spawned);
-                containment = prepared_containment;
-                break;
-            }
-            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < 4 => {
-                tokio::time::sleep(Duration::from_millis(5_u64 << attempt)).await;
-            }
-            Err(error) => {
-                return Err(error).context("starting staged Provider component probe");
-            }
-        }
-    }
-    let mut child = child.context("starting staged Provider component probe")?;
-    let process_group = child
-        .id()
-        .map(crate::plugin_process::PluginProcessGroup::new);
-    let status = if let Ok(status) = tokio::time::timeout(
-        Duration::from_millis(artifact.probe.timeout_ms),
-        child.wait(),
-    )
-    .await
-    {
-        status.context("waiting for staged Provider component probe")?
-    } else {
-        let _ = child.kill().await;
-        drop(process_group);
-        if let Some(group) = containment {
-            let _ = group.finish().await;
-        }
-        bail!("staged Provider component probe timed out");
-    };
-    drop(process_group);
-    let tree_exit_confirmed = match containment {
-        Some(group) => group.finish().await.is_ok(),
-        None => false,
-    };
-    ensure!(
-        status.success(),
-        "staged Provider component probe exited {status}"
-    );
-    Ok(tree_exit_confirmed)
-}
-
+use runtime_probe::probe_released_component;
 fn runtime_command(package_path: &Path, command: &str) -> Result<PathBuf> {
     let content = package_path
         .parent()
@@ -4684,7 +4607,12 @@ async fn start_usage_sidecar(
                 .context("usage sidecar executable has no parent")?,
         )
         .env_clear()
-        .envs(usage_sidecar_environment(context, sidecar)?)
+        .envs(usage_sidecar_environment(context, sidecar)?);
+    if crate::machine_floor::required(&package.manifest.id) {
+        crate::machine_floor::check(&package.manifest.id)?;
+        crate::machine_floor::process::helper(&mut command)?;
+    }
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

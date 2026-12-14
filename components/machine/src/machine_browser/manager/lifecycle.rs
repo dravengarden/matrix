@@ -88,6 +88,9 @@ impl BrowserManager {
         // runs this one with it whatever the open names; an existing unit
         // was started (or kept at adoption) only with it.
         let network = self.enforced_network.or(network);
+        if !crate::machine_floor::browser_allowed(variant == PolicyVariant::Guarded) {
+            return hibernated(Reason::HostRequirements);
+        }
         // Browser instances are plain per-account tabs, independent of any
         // native login. The retired sign-in purpose stays decodable on the
         // wire for protocol 45 peers but is refused.
@@ -356,6 +359,7 @@ impl BrowserManager {
         )
         .map_err(Failure::internal)?;
         let launch = Launch {
+            floor_confined: crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
             unit: &unit_name,
             instance_id,
             limits: admitted_limits(
@@ -372,6 +376,11 @@ impl BrowserManager {
             let status = unit::wait_running(&unit_name, UNIT_START_TIMEOUT)
                 .await
                 .map_err(Failure::internal)?;
+            if launch.floor_confined {
+                crate::machine_floor::process::verify_unit(&unit_name, Some(status.main_pid))
+                    .await
+                    .map_err(Failure::internal)?;
+            }
             cgroup_dir = status.cgroup_dir();
             invocation_id = Some(status.invocation_id.clone()).filter(|id| !id.is_empty());
             capacity

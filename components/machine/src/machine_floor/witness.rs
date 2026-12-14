@@ -1,0 +1,180 @@
+use super::{observation::*, *};
+use crate::machine_auth::MachineIdentity;
+use parking_lot::Mutex;
+use std::{
+    fs,
+    net::UdpSocket,
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio_tungstenite::tungstenite::Message;
+type Writer = UnboundedSender<Message>;
+static PROBE: Mutex<Option<Instant>> = Mutex::new(None);
+pub(super) fn capable() -> bool {
+    PROBE
+        .lock()
+        .is_some_and(|at| at.elapsed() < Duration::from_secs(90))
+}
+// UDP connect performs a kernel route lookup without transmitting a packet.
+pub(super) fn address() -> Result<Ipv4Addr> {
+    let s = UdpSocket::bind("0.0.0.0:0")?;
+    s.connect("1.1.1.1:443")?;
+    match s.local_addr()?.ip() {
+        std::net::IpAddr::V4(ip) => Ok(ip),
+        _ => anyhow::bail!("unknown route"),
+    }
+}
+fn routes() -> Result<(Ipv4Addr, bool, String)> {
+    Floor::current()?;
+    let v6 = fs::read_to_string("/proc/net/ipv6_route")?;
+    let global = v6.lines().any(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        fields.len() == 10
+            && fields[9] != "lo"
+            && (fields[1] == "00" || fields[0].starts_with(['2', '3']))
+    });
+    Ok((
+        address()?,
+        global,
+        fs::read_to_string("/proc/sys/kernel/random/boot_id")?
+            .trim()
+            .into(),
+    ))
+}
+pub(super) async fn prime() {
+    let ok = probe().await.is_ok();
+    *PROBE.lock() = ok.then(Instant::now);
+}
+async fn probe() -> Result<()> {
+    ensure!(cfg!(target_os = "linux"), "unsupported confinement");
+    let status = tokio::time::timeout(
+        Duration::from_secs(8),
+        tokio::process::Command::new("systemd-run")
+            .args([
+                "--user",
+                "--quiet",
+                "--collect",
+                "--wait",
+                "--service-type=exec",
+                PROPERTY,
+                UNSET,
+                "--",
+            ])
+            .arg(std::env::current_exe()?)
+            .arg("__matrix-floor-probe")
+            .kill_on_drop(true)
+            .status(),
+    )
+    .await??;
+    ensure!(status.success(), "machine_floor_failed_confinement");
+    Ok(())
+}
+fn send(tx: &Writer, raw: &str) {
+    let _ = tx.send(Message::Text(format!("{PREFIX}{raw}").into()));
+}
+// Serialize challenges per socket. Neither a failed probe nor a late reply
+// from a retired writer can refresh the next connection.
+pub(crate) struct Witness(Option<tokio::sync::mpsc::Sender<String>>);
+impl Witness {
+    pub(crate) fn start(identity: &MachineIdentity, epoch: &str, writer: &Writer) -> Self {
+        if !configured() {
+            return Self(None);
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tokio::spawn(serve(identity.clone(), epoch.into(), writer.clone(), rx));
+        Self(Some(tx))
+    }
+    pub(crate) fn respond(&self, value: &[u8]) {
+        if let Some(tx) = &self.0
+            && let Some(nonce) = value.strip_prefix(PREFIX.as_bytes())
+            && nonce.len() == 32
+            && nonce.iter().all(u8::is_ascii_hexdigit)
+        {
+            let _ = tx.try_send(String::from_utf8_lossy(nonce).into_owned());
+        }
+    }
+}
+
+async fn observe(key: MachineIdentity, epoch: String, challenge: String) -> Result<(bool, String)> {
+    let capable = probe().await.is_ok();
+    tokio::task::spawn_blocking(move || {
+        let (ipv4_egress, global_ipv6_route, boot_id) = routes()?;
+        let facts = Facts {
+            ipv4_egress,
+            global_ipv6_route,
+            boot_id,
+            observed_at_ms: chrono::Utc::now().timestamp_millis(),
+            confinement_capable: capable,
+            floor_file_digest: Floor::current()?.digest.clone(),
+        };
+        let signature = key.sign(&facts.proof(&epoch, &challenge)?)?;
+        Ok((
+            capable,
+            serde_json::to_string(&Reply {
+                challenge,
+                facts,
+                signature,
+            })?,
+        ))
+    })
+    .await?
+}
+
+async fn serve(
+    key: MachineIdentity,
+    epoch: String,
+    tx: Writer,
+    mut challenges: tokio::sync::mpsc::Receiver<String>,
+) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    // A legacy Controller never requests this extension. Do not send it
+    // unsolicited invalidations, including when the local policy is missing.
+    while let Some(challenge) = challenges.recv().await {
+        let Ok(mut monitor) = tokio::process::Command::new("ip")
+            .args(["monitor", "route", "address", "rule"])
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+        else {
+            send(&tx, "");
+            continue;
+        };
+        let Some(stdout) = monitor.stdout.take() else {
+            send(&tx, "");
+            continue;
+        };
+        let mut events = BufReader::new(stdout).lines();
+        let mut changes = tokio::time::interval(Duration::from_millis(500));
+        let previous = routes().ok();
+        let mut next = challenge;
+        loop {
+            let response = observe(key.clone(), epoch.clone(), next);
+            tokio::pin!(response);
+            let mut pending = true;
+            let change = loop {
+                tokio::select! {
+                    biased;
+                    _ = tx.closed() => return,
+                    _ = events.next_line() => break None,
+                    _ = changes.tick() => {
+                        if previous != routes().ok() { break None; }
+                    }
+                    value = &mut response, if pending => {
+                        pending = false;
+                        let Ok((capable, raw)) = value else { break None };
+                        *PROBE.lock() = capable.then(Instant::now);
+                        send(&tx, &raw);
+                    }
+                    challenge = challenges.recv() => {
+                        let Some(challenge) = challenge else { return };
+                        break Some(challenge);
+                    }
+                }
+            };
+            let Some(challenge) = change else { break };
+            next = challenge;
+        }
+        *PROBE.lock() = None;
+        send(&tx, "");
+    }
+}

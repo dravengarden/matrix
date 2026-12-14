@@ -469,6 +469,7 @@ fn direct_named_native_usage_command(
             "--property=RuntimeMaxSec=30s",
             "--property=TimeoutStopSec=5s",
             "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK",
+            crate::machine_floor::UNSET,
             "--slice=app.slice",
             &format!("--unit={unit}"),
             &format!("--working-directory={}", home.display()),

@@ -330,6 +330,7 @@ struct WorkerPeer {
     diag_reply_tx: Option<mpsc::Sender<Frame>>,
     last_hinted_target: Option<crate::runtime_wire::DeliveryTarget>,
     crashed_drain_fenced: bool,
+    floor_confined: bool,
     peer_pid: Option<u32>,
     /// Highest `runtime_seq` reflected in `snapshot.pending_prompt_count` so
     /// replayed `TurnStarted` / `UndeliveredPrompt` events cannot double-subtract
@@ -3011,12 +3012,7 @@ impl Broker {
         let worker_command = self
             .launch_worker_command(session, provider.as_ref())
             .await?;
-        let network = provider.as_ref().and_then(|provider| provider.network);
-        // A signed network policy needs a unit sandbox; refuse to launch the
-        // Provider unrestricted rather than silently ignore it.
-        if network.is_some() && self.args.spawn_mode != SpawnMode::SystemdUser {
-            anyhow::bail!("Provider network policy requires the systemd user spawn mode");
-        }
+        let network = self.worker_network(session, provider.as_ref())?;
         // A bound worker is only the runtime; its cwd may belong to another
         // Machine. The target Manager owns that binding's cache environment.
         // Only caller-owned local ACP workspaces use the broker's cwd here.
@@ -3066,15 +3062,8 @@ impl Broker {
                     "--property=Slice=cowboy-agents.slice",
                     &format!("--unit={unit}"),
                 ]);
-                if let Some(property) = worker_launch::resolve_worker_network_property(
-                    session,
-                    network,
-                    self.args.host_ipv4_only_egress.as_ref(),
-                )
-                .await
-                {
-                    command.arg(property);
-                }
+                self.apply_worker_network(&mut command, session, network)
+                    .await;
                 // A unit starts from the user manager's environment, which a
                 // desktop login fills with its shell-initialization guards.
                 command.arg(worker_environment::unset_shell_init_guards_property());
@@ -3828,7 +3817,9 @@ async fn handle_peer(broker: Arc<Broker>, stream: UnixStream) -> Result<()> {
             }
             let unit = (broker.args.spawn_mode == SpawnMode::SystemdUser)
                 .then(|| worker_unit_name(&broker.args.socket, &session_id));
-            broker.attach_worker_peer_pid(&session_id, connection_id, peer_pid_u32);
+            broker
+                .observe_worker_floor(&session_id, connection_id, peer_pid_u32)
+                .await;
             let observed =
                 broker
                     .liveness

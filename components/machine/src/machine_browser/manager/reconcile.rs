@@ -393,6 +393,17 @@ impl BrowserManager {
         record: &InstanceRecord,
         status: &unit::UnitStatus,
     ) -> Result<Arc<Instance>> {
+        ensure!(
+            crate::machine_floor::browser_allowed(
+                record.policy_variant == Some(PolicyVariant::Guarded)
+            ),
+            "browser floor refused"
+        );
+        if crate::machine_floor::configured()
+            && record.policy_variant != Some(PolicyVariant::Guarded)
+        {
+            crate::machine_floor::process::verify_unit(&record.unit, Some(status.main_pid)).await?;
+        }
         let providers = Arc::clone(&self.providers);
         let plan = tokio::task::spawn_blocking(move || providers.machine_browser_runtime())
             .await

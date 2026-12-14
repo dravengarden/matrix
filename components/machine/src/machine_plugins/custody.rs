@@ -214,7 +214,17 @@ impl MachinePluginStore {
         })
     }
 
+    pub(super) fn floor_network(
+        &self,
+        package: &ProviderPackage,
+    ) -> Result<Option<cowboy_provider_sdk::RuntimeNetworkPolicy>> {
+        if crate::machine_floor::configured() {
+            self.require_custody(&package.manifest.id)?;
+        }
+        crate::machine_floor::network(&package.manifest)
+    }
     pub(crate) fn require_custody(&self, provider: &str) -> Result<()> {
+        crate::machine_floor::check(provider)?;
         ensure!(
             !MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider)
                 || (self.device_permits(provider) && !self.revoking.lock().contains(provider)),

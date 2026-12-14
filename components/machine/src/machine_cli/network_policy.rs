@@ -97,6 +97,9 @@ pub(super) fn authentication_process_with_network(
             &format!("--unit={unit}"),
             &format!("--working-directory={}", home.display()),
         ]);
+        if crate::machine_floor::configured() {
+            process.arg(crate::machine_floor::UNSET);
+        }
         let mut unit_env = BTreeMap::new();
         for name in [
             "PATH",

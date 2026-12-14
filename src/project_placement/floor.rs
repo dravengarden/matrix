@@ -1,5 +1,8 @@
 //! Host-owned placement. No Machine name, hint or hello can supply an enrollment proof.
+mod egress;
+use super::immutable::immutable_target;
 use anyhow::{Result, ensure};
+pub use egress::EgressConnection;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -239,64 +242,15 @@ impl PlacementFloor {
         })
     }
 
-    pub(super) fn check(&self, vendor: Vendor) -> Result<(), Refusal> {
+    pub(super) fn check(&self, vendor: Vendor, machine: &str) -> Result<(), Refusal> {
         // Replacement requires a new launch. Never keep authorizing against a stale file.
         if !immutable_target(&self.path).is_ok_and(|p| p == self.target)
             || std::fs::File::open(&self.target).is_err()
         {
             return Err(Refusal::MissingPolicy);
         }
-        self.policy.verify(vendor, None)
+        egress::verify(&self.policy, vendor, machine)
     }
-}
-
-// Walk each link, including intermediate directories, before trusting the final store path.
-#[cfg(unix)]
-fn immutable_target(path: &Path) -> Result<PathBuf> {
-    use std::{fs, os::unix::fs::MetadataExt, path::Component};
-    ensure!(path.is_absolute(), "placement path must be absolute");
-    let mut pending = path.to_path_buf();
-    'resolve: for _ in 0..40 {
-        let mut resolved = PathBuf::new();
-        let mut parts = pending.components();
-        while let Some(part) = parts.next() {
-            if part == Component::ParentDir {
-                resolved.pop();
-                continue;
-            }
-            resolved.push(part);
-            let meta = fs::symlink_metadata(&resolved)?;
-            ensure!(meta.uid() == 0, "untrusted placement owner");
-            if meta.is_symlink() {
-                let link = fs::read_link(&resolved)?;
-                resolved.pop();
-                pending = resolved.join(link).join(parts.as_path());
-                continue 'resolve;
-            }
-            // NixOS uses a sticky, group-writable store root. Only root can replace
-            // its root-owned entries. All descendants must be immutable.
-            let store = Path::new("/nix/store");
-            let mode = meta.mode();
-            ensure!(
-                mode & 0o022 == 0 || (resolved == store && mode & 0o1002 == 0o1000),
-                "writable placement path"
-            );
-            if resolved.starts_with(store) && resolved != store {
-                ensure!(mode & 0o222 == 0, "mutable placement target");
-            }
-        }
-        ensure!(
-            resolved.starts_with("/nix/store") && resolved.is_file(),
-            "expected immutable placement store file"
-        );
-        return Ok(resolved);
-    }
-    anyhow::bail!("too many placement links")
-}
-
-#[cfg(not(unix))]
-fn immutable_target(_: &Path) -> Result<PathBuf> {
-    anyhow::bail!("placement ownership unavailable")
 }
 
 // A typed prohibition, never a caller-provided pattern. Pi has exactly one
@@ -352,7 +306,7 @@ pub(crate) fn validate_signed_floor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> String {
+    pub(super) fn fixture() -> String {
         format!(
             r#"version = 1
 [machines."{}"]

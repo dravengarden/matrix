@@ -2018,3 +2018,118 @@ async fn retained_worker_requires_backend_flag_and_scope_reader() {
         assert_eq!(ensure_backend_worker(&worker).await.is_ok(), index == 2);
     }
 }
+
+impl Broker {
+    pub(super) fn worker_network(
+        &self,
+        session: &StartSession,
+        provider: Option<&ProviderLaunchContext>,
+    ) -> Result<Option<cowboy_provider_sdk::RuntimeNetworkPolicy>> {
+        let network = provider.and_then(|p| p.network);
+        if crate::machine_floor::required(&session.provider) {
+            self.args
+                .provider_store
+                .require_custody(&session.provider)?;
+            anyhow::ensure!(network.is_some(), "missing signed floor generation");
+        }
+        if network.is_some() && self.args.spawn_mode != SpawnMode::SystemdUser {
+            anyhow::bail!("Provider network policy requires the systemd user spawn mode");
+        }
+        Ok(network)
+    }
+    pub(super) async fn apply_worker_network(
+        &self,
+        command: &mut Command,
+        session: &StartSession,
+        network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+    ) {
+        if crate::machine_floor::required(&session.provider) {
+            command.args([crate::machine_floor::PROPERTY, crate::machine_floor::UNSET]);
+        } else if let Some(property) = resolve_worker_network_property(
+            session,
+            network,
+            self.args.host_ipv4_only_egress.as_ref(),
+        )
+        .await
+        {
+            command.arg(property);
+        }
+    }
+}
+
+impl Broker {
+    // Observe all peers before Welcome, including workers predating a restart.
+    // A failed check still permits registration for local drain and cleanup.
+    pub(super) async fn observe_worker_floor(&self, id: &str, connection: u64, pid: Option<u32>) {
+        self.attach_worker_peer_pid(id, connection, pid);
+        if !crate::machine_floor::configured() {
+            return;
+        }
+        let unit = format!("{}.service", worker_unit_name(&self.args.socket, id));
+        if crate::machine_floor::process::verify_unit(&unit, pid)
+            .await
+            .is_ok()
+            && let Some(peer) = self
+                .workers
+                .lock()
+                .get_mut(id)
+                .filter(|p| p.connection_id == connection)
+        {
+            peer.floor_confined = true;
+        }
+    }
+    pub(super) fn floor_prompt_allowed(&self, peer: &WorkerPeer) -> bool {
+        if !crate::machine_floor::configured() {
+            return true;
+        }
+        let Some(launch) = peer.snapshot.launch.as_ref() else {
+            return false;
+        };
+        !crate::machine_floor::required(&launch.provider)
+            || (peer.floor_confined
+                && !launch.provider_generation_digest.is_empty()
+                && self
+                    .args
+                    .provider_store
+                    .require_custody(&launch.provider)
+                    .is_ok())
+    }
+}
+
+impl Broker {
+    pub(super) fn dispatch_prior_epoch_prompt(
+        &self,
+        workers: &std::collections::HashMap<String, super::WorkerPeer>,
+        session_id: &str,
+        prev_epoch: &str,
+        command_id: String,
+        command: WorkerCommand,
+    ) -> Option<(String, String)> {
+        if let Some(worker) = workers.get(session_id)
+            && worker.welcomed
+            && worker.epoch == prev_epoch
+            && worker
+                .tx
+                .send(Frame::WorkerCommand {
+                    session_id: session_id.to_owned(),
+                    command: self.trace_worker_dispatch(session_id, command),
+                })
+                .is_ok()
+        {
+            None
+        } else {
+            Some((
+                command_id,
+                "delivery_ambiguous: original worker changed after prompt handoff".to_owned(),
+            ))
+        }
+    }
+}
+
+impl Broker {
+    pub(super) fn floor_refusal(&self, worker: Option<&WorkerPeer>) -> Option<String> {
+        worker
+            .filter(|w| !self.floor_prompt_allowed(w))
+            .map(|_| "unhanded: machine floor refused".into())
+    }
+}

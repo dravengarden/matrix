@@ -10,6 +10,16 @@
 use super::*;
 use std::os::unix::process::CommandExt as _;
 
+tokio::task_local! {pub(super) static INSTALL_PROVIDER:String;}
+fn wrap_probe(command: &mut tokio::process::Command) -> Result<()> {
+    if let Ok(provider) = INSTALL_PROVIDER.try_with(Clone::clone)
+        && crate::machine_floor::required(&provider)
+    {
+        crate::machine_floor::check(&provider)?;
+        crate::machine_floor::process::helper(command)?;
+    }
+    Ok(())
+}
 /// Probe the staged launch command, except for an account-sandboxed Provider.
 /// Returns `true` when the platform confirmed every probe descendant exited
 /// (either no host probe ran or kernel cgroup containment finished cleanly).
@@ -25,8 +35,9 @@ pub(super) async fn probe_provider_runtime(
         anyhow::bail!("Provider generation requires retired account_sandbox_v1 isolation");
     }
     let mut cmd = tokio::process::Command::new(command);
-    cmd.arg("--version")
-        .stdin(std::process::Stdio::null())
+    cmd.arg("--version");
+    wrap_probe(&mut cmd)?;
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
@@ -52,6 +63,92 @@ pub(super) async fn probe_provider_runtime(
         "Provider staged probe exited {}: {}",
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(tree_exit_confirmed)
+}
+
+pub(super) async fn probe_released_component(
+    executable: &Path,
+    artifact: &ReleasedPrivateComponent,
+) -> Result<bool> {
+    let directory = std::env::temp_dir().join(format!(
+        "cowboy-component-probe-{:032x}",
+        rand::random::<u128>()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    let home = StagedProbeHome(directory);
+    let mut child = None;
+    let mut containment = None;
+    for attempt in 0..=4 {
+        let mut command = tokio::process::Command::new(executable);
+        command
+            .args(&artifact.probe.args)
+            .current_dir(&home.0)
+            .env_clear()
+            .env("HOME", &home.0)
+            .env("XDG_CONFIG_HOME", home.0.join(".config"))
+            .env("XDG_CACHE_HOME", home.0.join(".cache"))
+            .env("XDG_DATA_HOME", home.0.join(".local/share"))
+            .env("XDG_STATE_HOME", home.0.join(".local/state"))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        for name in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        wrap_probe(&mut command)?;
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        command.as_std_mut().process_group(0);
+        let prepared_containment =
+            crate::cgroup::containment::Containment::prepare(&mut command).ok();
+        match command.spawn() {
+            Ok(spawned) => {
+                child = Some(spawned);
+                containment = prepared_containment;
+                break;
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < 4 => {
+                tokio::time::sleep(Duration::from_millis(5_u64 << attempt)).await;
+            }
+            Err(error) => {
+                return Err(error).context("starting staged Provider component probe");
+            }
+        }
+    }
+    let mut child = child.context("starting staged Provider component probe")?;
+    let process_group = child
+        .id()
+        .map(crate::plugin_process::PluginProcessGroup::new);
+    let status = if let Ok(status) = tokio::time::timeout(
+        Duration::from_millis(artifact.probe.timeout_ms),
+        child.wait(),
+    )
+    .await
+    {
+        status.context("waiting for staged Provider component probe")?
+    } else {
+        let _ = child.kill().await;
+        drop(process_group);
+        if let Some(group) = containment {
+            let _ = group.finish().await;
+        }
+        bail!("staged Provider component probe timed out");
+    };
+    drop(process_group);
+    let tree_exit_confirmed = match containment {
+        Some(group) => group.finish().await.is_ok(),
+        None => false,
+    };
+    ensure!(
+        status.success(),
+        "staged Provider component probe exited {status}"
     );
     Ok(tree_exit_confirmed)
 }

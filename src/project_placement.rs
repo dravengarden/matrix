@@ -1,6 +1,14 @@
 //! Service-owned runtime policy. Project roots remain owned by their Machines.
 mod floor;
+// The resident release excludes Controller placement sources. Both releases
+// include these two resident contracts, independent of the retained wire.
+
+#[path = "../components/machine/src/machine_floor/immutable.rs"]
+mod immutable;
+#[path = "../components/machine/src/machine_floor/observation.rs"]
+mod observation;
 use anyhow::ensure;
+pub use floor::EgressConnection;
 pub(crate) use floor::{Operation, validate_signed_floor};
 use floor::{PlacementFloor, Refusal, Vendor};
 use serde::{Deserialize, Serialize};
@@ -165,7 +173,9 @@ impl RuntimeRestrictions {
                 },
             )
         } else {
-            self.1.as_ref().map_or(Ok(()), |floor| floor.check(vendor))
+            self.1
+                .as_ref()
+                .map_or(Ok(()), |floor| floor.check(vendor, machine))
         };
         floor::record(operation, vendor, a, b)
     }

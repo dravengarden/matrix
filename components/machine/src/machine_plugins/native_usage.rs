@@ -218,7 +218,7 @@ impl MachinePluginStore {
             // containment and durable DirectUsageUnitRecord exit tracking.
             ensure!(
                 cfg!(target_os = "linux")
-                    && active.manifest.runtime.network
+                    && crate::machine_floor::network(&active.manifest)?
                         == Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
                 "native_usage_collector_unavailable"
             );
@@ -255,10 +255,10 @@ impl MachinePluginStore {
                 command,
                 args,
                 home,
-                network: active.manifest.runtime.network,
+                network: crate::machine_floor::network(&active.manifest)?,
             });
         }
-        let resolved = self
+        let mut resolved = self
             .resolve_host_invocation(
                 &profile.provider_id,
                 &active.manifest.version,
@@ -269,6 +269,11 @@ impl MachinePluginStore {
             )
             .context("native_usage_collector_unavailable")?;
         verify_live_login(&active, profile, &resolved.environment)?;
+        crate::machine_floor::process::plugin(
+            &profile.provider_id,
+            &mut resolved.command,
+            &mut resolved.environment,
+        )?;
         Ok(PreparedNativeUsage::Direct {
             active_digest,
             resolved: Box::new(resolved),
@@ -491,7 +496,7 @@ impl MachinePluginStore {
             !account_sandbox::sandboxed(&active),
             "native_reset_unsupported"
         );
-        let resolved = self
+        let mut resolved = self
             .resolve_host_invocation(
                 &profile.provider_id,
                 &active.manifest.version,
@@ -502,6 +507,11 @@ impl MachinePluginStore {
             )
             .context("native_usage_collector_unavailable")?;
         verify_live_login(&active, profile, &resolved.environment)?;
+        crate::machine_floor::process::plugin(
+            &profile.provider_id,
+            &mut resolved.command,
+            &mut resolved.environment,
+        )?;
         Ok((resolved, payload))
     }
 

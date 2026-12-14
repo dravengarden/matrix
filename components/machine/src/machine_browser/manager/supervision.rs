@@ -302,6 +302,11 @@ impl BrowserManager {
 
     /// The socket scan and runtime directory checks.
     fn recheck_unlatched(&self, instance: &Arc<Instance>) -> Result<(), Recheck> {
+        if !crate::machine_floor::browser_allowed(
+            instance.policy_variant == Some(PolicyVariant::Guarded),
+        ) {
+            return Err(Recheck::Stop(Reason::HostRequirements));
+        }
         let denied = match verify::scan_sockets_periodic(&instance.cgroup_dir) {
             Ok(()) => false,
             Err(verify::ScanFailure::Violation(violation)) => {

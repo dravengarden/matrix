@@ -45,6 +45,10 @@ impl MachinePluginStore {
         )
         .map_err(anyhow::Error::msg)?;
         let Some(package) = package else {
+            ensure!(
+                !crate::machine_floor::required(&envelope.provider_id),
+                "machine_floor_missing_generation"
+            );
             return Ok(PreparedProviderAuth::NotInstalled);
         };
         ensure!(
@@ -59,6 +63,7 @@ impl MachinePluginStore {
             package.manifest.authentication.projection_schema == envelope.projection_schema,
             "installed Provider projection schema does not match the Service generation"
         );
+        self.floor_network(package)?;
         let plaintext = self.encryption.open(envelope)?;
         let bundle: PortableCredentialBundle =
             serde_json::from_slice(&plaintext).context("decoding portable credential bundle")?;
@@ -142,6 +147,12 @@ impl MachinePluginStore {
             );
             return Ok(PreparedProviderAuth::Wipe);
         }
+        ensure!(
+            active.is_some()
+                || envelope.action == ProviderAuthAction::Wipe
+                || !crate::machine_floor::required(provider),
+            "machine_floor_missing_generation"
+        );
         let offline;
         let package = if let Some(active) = active {
             active

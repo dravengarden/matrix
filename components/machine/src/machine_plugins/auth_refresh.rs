@@ -4,6 +4,7 @@
 use super::*;
 
 struct RefreshProbe {
+    confined: bool,
     directory: StagedProbeHome,
     command: PathBuf,
     arguments: Vec<String>,
@@ -229,7 +230,11 @@ impl RefreshProbe {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
-            .current_dir(&home)
+            .current_dir(&home);
+        if self.confined {
+            crate::machine_floor::process::helper(&mut command)?;
+        }
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -267,6 +272,11 @@ impl MachinePluginStore {
         &self,
         candidate: &ProviderAuthRefreshCandidate,
     ) -> Result<Option<RefreshProbe>> {
+        if crate::machine_floor::configured() {
+            let (package, _) =
+                self.package_for_generation(&candidate.provider_id, &candidate.generation_digest)?;
+            self.floor_network(&package)?;
+        }
         let content = self
             .plugin_root(&candidate.provider_id)
             .join("generations")
@@ -347,6 +357,7 @@ impl MachinePluginStore {
             }
         }
         Ok(Some(RefreshProbe {
+            confined: crate::machine_floor::required(&candidate.provider_id),
             directory,
             command,
             arguments,
@@ -444,6 +455,7 @@ mod tests {
         let config = root.path().join("home/.claude");
         fs::create_dir_all(&config).unwrap();
         let probe = RefreshProbe {
+            confined: false,
             directory: StagedProbeHome(root.path().to_path_buf()),
             command: std::env::var_os("COWBOY_TEST_AUTH_PROBE_CLI")
                 .expect("explicit native CLI")
@@ -503,6 +515,7 @@ mod tests {
         let home = root.path().join("home");
         fs::create_dir(&home).unwrap();
         let probe = RefreshProbe {
+            confined:false,
             directory: StagedProbeHome(root.path().to_path_buf()),
             command: PathBuf::from("/bin/sh"),
             arguments: vec!["-c".to_owned(), "test -z \"${ANTHROPIC_API_KEY:-}\" && test -z \"${CLAUDE_CONFIG_DIR:-}\" && read -r value < \"$HOME/credential\" && test \"$value\" = valid".to_owned()],
@@ -527,6 +540,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("home")).unwrap();
         let probe = RefreshProbe {
+            confined: false,
             directory: StagedProbeHome(root.path().to_path_buf()),
             command: PathBuf::from("/bin/sh"),
             arguments: vec!["-c".to_owned(), "while :; do :; done".to_owned()],
@@ -560,6 +574,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         restore_projected_bundle(&auth, root.path(), &bundle).unwrap();
         let probe = RefreshProbe {
+            confined: false,
             directory: StagedProbeHome(root.path().to_path_buf()),
             command: PathBuf::from("/bin/sh"),
             arguments: vec![

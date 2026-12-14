@@ -1039,34 +1039,6 @@ impl super::Broker {
         self.route_prompt_inner(None, session_id, command);
     }
 
-    fn dispatch_prior_epoch_prompt(
-        &self,
-        workers: &std::collections::HashMap<String, super::WorkerPeer>,
-        session_id: &str,
-        prev_epoch: &str,
-        command_id: String,
-        command: WorkerCommand,
-    ) -> Option<(String, String)> {
-        if let Some(worker) = workers.get(session_id)
-            && worker.welcomed
-            && worker.epoch == prev_epoch
-            && worker
-                .tx
-                .send(Frame::WorkerCommand {
-                    session_id: session_id.to_owned(),
-                    command: self.trace_worker_dispatch(session_id, command),
-                })
-                .is_ok()
-        {
-            None
-        } else {
-            Some((
-                command_id,
-                "delivery_ambiguous: original worker changed after prompt handoff".to_owned(),
-            ))
-        }
-    }
-
     fn route_prompt_inner(
         &self,
         expected_lease: Option<u64>,
@@ -1107,7 +1079,9 @@ impl super::Broker {
                     reason
                 }
             };
-            let reject_inner = if !dispatched.was_ingressed_or_uncertain(session_id, &command_id)
+            let reject_inner = if let Some(reason) = self.floor_refusal(workers.get(session_id)) {
+                Some((command_id, refusal_reason(reason)))
+            } else if !dispatched.was_ingressed_or_uncertain(session_id, &command_id)
                 && dispatched.at_capacity()
             {
                 Some((
@@ -1435,6 +1409,13 @@ impl super::Broker {
                             reason
                         }
                     };
+                    if !self.floor_prompt_allowed(worker) {
+                        rejects.push((
+                            command_id.clone(),
+                            refusal_reason("unhanded: machine floor refused".into()),
+                        ));
+                        continue;
+                    }
                     if let Some(reason) = super::account_unit::crashed_or_draining_prompt_refusal(
                         worker,
                         expected_epoch,
@@ -1971,6 +1952,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -2283,6 +2265,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -2486,6 +2469,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -2575,6 +2559,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -2643,6 +2628,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -2802,6 +2788,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -2961,6 +2948,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -3216,6 +3204,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -3461,6 +3450,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );
@@ -3815,6 +3805,7 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
                 peer_pid: None,
             },
         );

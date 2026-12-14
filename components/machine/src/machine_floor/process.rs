@@ -1,0 +1,132 @@
+//! No credential values in argv. Forward only names from the prepared
+//! environment, then rebuild that closed environment inside the restricted unit.
+use super::*;
+use std::time::Duration;
+pub fn unit_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<Vec<String>> {
+    ensure!(witness::capable(), "machine_floor_failed_confinement");
+    env.retain(|name, _| {
+        !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "http_proxy" | "https_proxy" | "all_proxy"
+        )
+    });
+    let names: Vec<_> = env.keys().cloned().collect();
+    ensure!(
+        names
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+        "invalid helper environment"
+    );
+    let mut args: Vec<_> = [
+        "systemd-run",
+        "--user",
+        "--quiet",
+        "--wait",
+        "--pipe",
+        "--collect",
+        "--service-type=exec",
+        "--property=KillMode=control-group",
+        "--property=RuntimeMaxSec=120s",
+        "--property=TimeoutStopSec=5s",
+        PROPERTY,
+        UNSET,
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    args.extend(names.iter().map(|key| format!("--setenv={key}")));
+    args.extend([
+        "--".into(),
+        std::env::current_exe()?
+            .to_str()
+            .context("invalid resident path")?
+            .into(),
+        if plugin {
+            "__matrix-floor-plugin"
+        } else {
+            "__matrix-floor-exec"
+        }
+        .into(),
+        serde_json::to_string(&names)?,
+    ]);
+    for key in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PATH"] {
+        if let Ok(value) = std::env::var(key) {
+            env.entry(key.into()).or_insert(value);
+        }
+    }
+    Ok(args)
+}
+pub fn plugin(
+    id: &str,
+    command: &mut Vec<String>,
+    env: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    if required(id) {
+        check(id)?;
+        let mut wrapped = unit_args(env, true)?;
+        wrapped.append(command);
+        *command = wrapped;
+    }
+    Ok(())
+}
+
+pub fn helper(command: &mut tokio::process::Command) -> Result<()> {
+    let original = command.as_std();
+    let mut env = BTreeMap::new();
+    for (key, value) in original.get_envs() {
+        if let Some(value) = value {
+            env.insert(
+                key.to_str().context("invalid environment name")?.to_owned(),
+                value
+                    .to_str()
+                    .context("invalid environment value")?
+                    .to_owned(),
+            );
+        }
+    }
+    let args = unit_args(&mut env, false)?;
+    let mut wrapped = tokio::process::Command::new(&args[0]);
+    if let Some(dir) = original.get_current_dir() {
+        wrapped.current_dir(dir).arg("--same-dir");
+    }
+    wrapped
+        .args(&args[1..])
+        .arg(original.get_program())
+        .args(original.get_args())
+        .env_clear()
+        .envs(env);
+    *command = wrapped;
+    Ok(())
+}
+
+pub async fn verify_unit(unit: &str, pid: Option<u32>) -> Result<()> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::process::Command::new("systemctl")
+            .args([
+                "--user",
+                "show",
+                "--property=RestrictAddressFamilies,MainPID",
+                "--",
+                unit,
+            ])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    let text = std::str::from_utf8(&output.stdout)?;
+    let families = text
+        .lines()
+        .find_map(|s| s.strip_prefix("RestrictAddressFamilies="))
+        .context("missing confinement")?;
+    ensure!(
+        output.status.success()
+            && families
+                .split_whitespace()
+                .collect::<std::collections::BTreeSet<_>>()
+                == ["AF_INET", "AF_UNIX", "AF_NETLINK"].into_iter().collect()
+            && pid.is_some_and(|p| p > 0 && text.lines().any(|s| s == format!("MainPID={p}"))),
+        "machine_floor_failed_confinement"
+    );
+    Ok(())
+}
