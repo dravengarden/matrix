@@ -1988,7 +1988,7 @@ mod rollback {
             parent_session_id: ROLLBACK_PARENT.into(),
             notice_kind: kind,
             membership_available: true,
-            member_keys: vec![format!("{id}")],
+            member_keys: vec![id.to_string()],
             startup_failure_json: None,
             clear_generation: 0,
             notice_text: format!("notice {id}"),
@@ -2074,7 +2074,7 @@ mod rollback {
         }))
         .unwrap();
         store
-            .update_pending(ROLLBACK_PARENT, &[copy.clone()], &[])
+            .update_pending(ROLLBACK_PARENT, std::slice::from_ref(&copy), &[])
             .await
             .unwrap();
         // (5/4) S1 handed the notice to a worker, or parked it as retired.
@@ -2087,7 +2087,7 @@ mod rollback {
                 &[],
                 &[],
                 &[],
-                &[retired.clone()],
+                std::slice::from_ref(&retired),
             )
             .await
             .unwrap();
