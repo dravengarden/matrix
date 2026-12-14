@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 
 const AUTOMATION_MODEL_NOTE: &str = "automations use the runtime default model";
 pub mod calls;
+mod card_index;
+pub use card_index::card_decisions;
 mod catalog;
 pub mod initiated;
 mod resolve;
@@ -109,12 +111,16 @@ pub async fn card_candidates(
     owner: &str,
     registry: &Registry,
     ids: &[String],
+    pins: &std::collections::BTreeMap<String, i64>,
     overrides: &Value,
 ) -> Result<Vec<Value>> {
     let db = store(state)?;
     let mut rows = Vec::new();
     for id in ids {
-        let Some(agent) = db.agent(owner, id).await? else {
+        let Some(agent) = db
+            .agent_at_revision(owner, id, pins.get(id).copied())
+            .await?
+        else {
             continue;
         };
         let mut row = view(state, owner, registry, id, &agent).await;

@@ -317,6 +317,8 @@ mod tests {
                 .await
                 .unwrap();
             for valid in [
+                "return (await matrix.query({ref:'session:a',facet:'stream',take:2})).take",
+                "const page = await matrix.session.get({ref:'s',facet:'stream'}); return [page.take,page.next]",
                 "return (await matrix.query({ref:'session:a',facet:'stream'})).data.map(x=>x.position)",
                 "return (await matrix.agent.get({ref:['a','b']})).map(x=>x.error ?? x.facts.runtime)",
                 "return (await matrix.query({ref:'agent:a',ifRev:'r'})).unchanged",

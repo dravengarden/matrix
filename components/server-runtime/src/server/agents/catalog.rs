@@ -108,10 +108,20 @@ pub(super) async fn admit_pinned(
     registry: &Registry,
     d: &AgentRevision,
 ) -> Result<String, &'static str> {
-    let provider = provider(state, &d.backend_id).map_err(refusal("unknown_backend"))?;
+    let (provider, m) = admit_account(state, registry, &d.backend_id, &d.account_id).await?;
+    check_preset(&provider, &m, preset(d), &d.model, &d.effort)?;
+    Ok(provider)
+}
+pub(super) async fn admit_account(
+    state: &AccountsState,
+    registry: &Registry,
+    backend: &str,
+    account_id: &str,
+) -> Result<(String, ProviderManifest), &'static str> {
+    let provider = provider(state, backend).map_err(refusal("unknown_backend"))?;
     let m = account_manifest(state, &provider).map_err(refusal("provider_unavailable"))?;
     let expected = method(&m).map_err(refusal("missing_account_method"))?;
-    let account = crate::provider_account::ProviderAccountId::try_from(d.account_id.clone())?;
+    let account = crate::provider_account::ProviderAccountId::try_from(account_id.to_owned())?;
     if account.is_default() {
         return Err("named_account_required");
     }
@@ -138,16 +148,25 @@ pub(super) async fn admit_pinned(
     {
         return Err("runtime_policy");
     }
-    if let Some(id) = preset(d) {
+    Ok((provider, m))
+}
+pub(super) fn check_preset(
+    provider: &str,
+    m: &ProviderManifest,
+    preset: Option<&str>,
+    model: &Value,
+    effort: &Value,
+) -> Result<(), &'static str> {
+    if let Some(id) = preset {
         if !m.configuration.presets.iter().any(|p| {
-            format!("{provider}/{}", p.id) == id && pair(p) == (d.model.clone(), d.effort.clone())
+            format!("{provider}/{}", p.id) == id && pair(p) == (model.clone(), effort.clone())
         }) {
             return Err("preset_unavailable");
         }
-    } else if !d.model.is_null() || !d.effort.is_null() {
+    } else if !model.is_null() || !effort.is_null() {
         return Err("preset_unavailable");
     }
-    Ok(provider)
+    Ok(())
 }
 
 pub(super) async fn options(state: &AppState, owner: &str) -> Result<Value> {

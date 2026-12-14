@@ -343,17 +343,35 @@ async fn bindings(
     p: &Plan,
     registry: &Registry,
 ) -> Result<()> {
+    let context =
+        crate::session_context::read(&h.state.hub, &h.meta.id).map_err(refusal(UNAVAILABLE))?;
+    if p.index_find("agent") {
+        let decisions = agents::card_decisions(
+            h.state,
+            owner,
+            registry,
+            &p.inputs.keys["agent"],
+            p.inputs.policy_pairs,
+        )
+        .await
+        .map_err(refusal(UNAVAILABLE))?;
+        return indexes::agent_rows(
+            s,
+            &decisions,
+            context.staged_agent.as_ref(),
+            p.cost.kinds.contains("runtime"),
+        );
+    }
     let data = agents::card_candidates(
         h.state,
         owner,
         registry,
         &p.inputs.keys["agent"],
+        &p.inputs.pins,
         &p.resolver["overrides"],
     )
     .await
     .map_err(refusal(UNAVAILABLE))?;
-    let context =
-        crate::session_context::read(&h.state.hub, &h.meta.id).map_err(refusal(UNAVAILABLE))?;
     project_bindings(s, &data, context.staged_agent.as_ref())
 }
 

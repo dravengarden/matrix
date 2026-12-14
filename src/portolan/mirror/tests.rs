@@ -137,6 +137,20 @@ async fn contract(url: &str) -> Result<()> {
     assert!(mirror.checkout("other").await?.1.is_empty());
     assert_eq!(mirror.checkout(owner).await?.1.len(), 1);
     let main = dir.path().join("refs/heads/main");
+    let oid = mirror.git.head()?.unwrap();
+    let object = dir.path().join("objects").join(&oid[..2]).join(&oid[2..]);
+    let intact = std::fs::read(&object)?;
+    for damaged in [
+        b"invalid zlib stream".as_slice(),
+        &intact[..intact.len() - 1],
+    ] {
+        std::fs::write(&object, damaged)?;
+        assert!(mirror.checkout(owner).await.is_err());
+        assert!(store.exporter_state().1);
+        std::fs::write(&object, &intact)?;
+        mirror.scheduled().await?;
+        assert!(!store.exporter_state().1);
+    }
     let saved = std::fs::read(&main)?;
     std::fs::write(&main, "corrupt")?;
     assert!(mirror.checkout(owner).await.is_err());

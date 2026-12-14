@@ -9,6 +9,10 @@ macro_rules! both {
         }
     };
 }
+macro_rules! agent_join {
+    ($columns:literal,$ids:literal)=>{concat!($columns,
+        " FROM agents a JOIN agent_revisions r ON r.owner_user_id=a.owner_user_id AND r.agent_id=a.id AND r.revision=a.current_revision AND r.schema_version=1 WHERE a.owner_user_id=$1 AND a.id IN (",$ids,")")};
+}
 impl Store {
     /// Project keys only. The Controller applies the same picker filter
     /// used for `MachineSummary` before counting or materializing workspaces.
@@ -66,6 +70,59 @@ impl Store {
             .fetch_all(&db.pool)
             .await?
         }))
+    }
+    // Both engines support the JSON text extraction operator. Restrict
+    // the join to already authorized keys, including for policy counting.
+    pub async fn card_agent_policy_count(&self, owner: &str, ids: &[String]) -> Result<usize> {
+        let keys = serde_json::to_string(ids)?;
+        let count: i64 = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_scalar(concat!(
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT ",
+                    agent_join!(
+                        "r.payload::jsonb->>'backend_id',r.payload::jsonb->>'account_id'",
+                        "SELECT jsonb_array_elements_text($2::jsonb)"
+                    ),
+                    ") AS pairs"
+                ))
+                .bind(owner)
+                .bind(&keys)
+                .fetch_one(&db.pool)
+                .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_scalar(concat!(
+                    "SELECT COUNT(*) FROM (SELECT DISTINCT ",
+                    agent_join!(
+                        "r.payload->>'backend_id',r.payload->>'account_id'",
+                        "SELECT value FROM json_each($2)"
+                    ),
+                    ") AS pairs"
+                ))
+                .bind(owner)
+                .bind(&keys)
+                .fetch_one(&db.pool)
+                .await?
+            }
+        };
+        Ok(count.try_into()?)
+    }
+    pub async fn card_agent_decisions(
+        &self,
+        owner: &str,
+        ids: &[String],
+    ) -> Result<Vec<super::reader_floor::AgentDecision>> {
+        let keys = serde_json::to_string(ids)?;
+        let rows=match &self.backend {
+            StorageBackend::Postgres(db)=>sql::query_as(concat!("SELECT ",agent_join!(
+                "a.id,a.name,a.archived,r.payload::jsonb->>'runtime' AS runtime,r.payload::jsonb->>'backend_id' AS backend,r.payload::jsonb->>'account_id' AS account,r.payload::jsonb->'override_policy'->>'preset' AS preset,r.payload::jsonb->>'model' AS model,r.payload::jsonb->>'effort' AS effort,r.payload::jsonb->>'tools' AS tools,r.payload::jsonb->>'skills' AS skills",
+                "SELECT jsonb_array_elements_text($2::jsonb)"))).bind(owner).bind(&keys).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db)=>sql::query_as(concat!("SELECT ",agent_join!(
+                "a.id,a.name,a.archived,r.payload->>'runtime' AS runtime,r.payload->>'backend_id' AS backend,r.payload->>'account_id' AS account,r.payload->'override_policy'->>'preset' AS preset,r.payload->>'model' AS model,r.payload->>'effort' AS effort,r.payload->>'tools' AS tools,r.payload->>'skills' AS skills",
+                "SELECT value FROM json_each($2)"))).bind(owner).bind(&keys).fetch_all(&db.pool).await?,
+        };
+        anyhow::ensure!(rows.len() == ids.len(), "Agent index changed");
+        Ok(rows)
     }
     pub async fn card_call_index(&self, parent: &str) -> Result<Vec<(String, String)>> {
         Ok(match &self.backend {

@@ -307,6 +307,7 @@ async fn controller_cards(url: Option<&str>) {
     let indexed=make_host().call("query.batch",json!({"queries":[{"from":"session","where":{"name":{"prefix":"s-index-"}},"take":1},{"from":"session","where":{"name":"s-index-300"},"take":1}]}),Duration::from_secs(10)).await.unwrap();
     assert_eq!(indexed[0]["total"], 301, "{indexed}");
     assert_eq!(indexed[1]["total"], 1);
+    pinned_and_indexed_agents(state).await;
     *state.query_fixture.write() = Profile::verified(&["model"]);
     assert_eq!(
         host.call(
@@ -668,5 +669,149 @@ fn rollout_requires_a_winner_and_verified_kinds_and_masks_link_revisions() {
     };
     for name in ["query", "cards", "query,cards"] {
         assert!(crate::agent_api::help(name, &disabled).is_none());
+    }
+}
+
+#[test]
+fn renamed_diff_keeps_the_nonmatching_version_on_either_side() {
+    for sources in [
+        json!(["proposal/rename", "live"]),
+        json!(["live", "proposal/rename"]),
+    ] {
+        let plan =
+            plan::parse(json!({"kind":"agent","diff":sources,"where":{"name":"Renamed"}})).unwrap();
+        let keys =
+            indexes::agent_keys(&plan, vec![("a".into(), "Original".into(), false)]).unwrap();
+        let mut live = Snapshot::default();
+        for id in keys {
+            live.insert(card("agent", &id, "Original", "ok", json!({}), vec![]));
+        }
+        let mut proposal = Snapshot::default();
+        adapters::documents(
+            "agent",
+            &mut proposal,
+            BTreeMap::from([("a".into(), json!({"fields":{"name":"Renamed"}}))]),
+        )
+        .unwrap();
+        let sides = if sources[0] == "live" {
+            [live, proposal]
+        } else {
+            [proposal, live]
+        };
+        let diff = eval::execute("owner", &plan, &sides).unwrap();
+        assert_eq!(diff["total"], 1, "{diff}");
+        assert_eq!(diff["items"][0]["change"], "changed");
+        assert_eq!(
+            diff["items"][0]["left"]["name"],
+            sides[0].cards["agent:a"]["name"]
+        );
+        assert_eq!(
+            diff["items"][0]["right"]["name"],
+            sides[1].cards["agent:a"]["name"]
+        );
+    }
+}
+
+async fn pinned_and_indexed_agents(state: &std::sync::Arc<super::super::AppState>) {
+    use crate::store::provider_accounts::{Change, Mutation, agent_use::AgentInitiatedUse};
+    let (owner, session) =
+        crate::server::agents::tests_support::deny_parent(state, "p4-pinned").await;
+    let mut meta = state.hub.session_info(&session).unwrap().meta;
+    meta.provider_auth_generation = Some(1);
+    meta.provider_behavior = Some(crate::provider::legacy_behavior("codex"));
+    let db = state.store.as_ref().unwrap();
+    db.insert_session(&meta).await.unwrap();
+    let registry = db.provider_accounts(&owner).await.unwrap();
+    db.mutate_provider_accounts(
+        &owner,
+        "cards-allow",
+        &Mutation {
+            expected_revision: registry.revision,
+            change: Change::SetAgentInitiatedUse {
+                id: meta.provider_account_id.clone(),
+                value: AgentInitiatedUse::Allow,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    let mut definition:crate::store::reader_floor::AgentRevision=serde_json::from_value(json!({
+        "runtime":"codex","backend_id":"codex.openai","account_id":meta.provider_account_id,"model":null,"effort":null,
+        "override_policy":{},"placement":{},"tools":["tool"],"mcp_bindings":[],"skills":["skill"],"budgets":{},"concurrency":1,"roles":[],"unattended_eligible":false
+    })).unwrap();
+    let first = db
+        .create_agent(&owner, "Original", &definition, None)
+        .await
+        .unwrap();
+    db.bind_session_agent(&owner, &session, &first, 1, "codex")
+        .await
+        .unwrap();
+    let mut second = String::new();
+    for i in 1..80 {
+        second = db
+            .create_agent(&owner, &format!("Agent {i}"), &definition, None)
+            .await
+            .unwrap();
+    }
+    db.execute_for_test(&format!(r#"INSERT INTO routes(owner_user_id,id,role,class,schema_version,agent_ids,pinned_revisions) VALUES ('{owner}','pinned','worker','default',1,'["{first}","{second}"]','{{"{first}":1,"{second}":1}}')"#)).await.unwrap();
+    definition.model = json!("unsupported");
+    db.revise_agent(&owner, &first, 1, "Changed", &definition, false)
+        .await
+        .unwrap();
+    let ledger = super::super::Ledger::for_parent(db.clone(), &state.service_id, &meta).unwrap();
+    let reader = |budget| Reader {
+        state,
+        meta: &meta,
+        ledger: &ledger,
+        query_budget: budget,
+    };
+    let pin_budget = Budget::default();
+    let resolved = evaluate_batch(
+        &reader(&pin_budget),
+        json!({
+            "queries":[{"ref":"route:pinned"},{"ref":"inherit"},{"ref":format!("agent:{first}")}],
+            "resolve":[{"ref":"route:pinned"},{"ref":"inherit"},null]
+        }),
+        "pins",
+    )
+    .await
+    .unwrap();
+    for i in 0..2 {
+        assert_eq!(resolved[i]["ref"], format!("agent:{first}"), "{resolved}");
+        assert_eq!(resolved[i]["facts"]["revision"], 1);
+        assert_eq!(resolved[i]["facts"]["usable"], true);
+    }
+    assert_eq!(resolved[2]["facts"]["revision"], 2);
+    assert_eq!(resolved[2]["facts"]["usable"], false);
+    for (filter, total) in [
+        (json!({}), 80),
+        (json!({"state":"ok"}), 79),
+        (json!({"summary":"agent blocked"}), 1),
+    ] {
+        let budget = Budget::default();
+        let result = evaluate_batch(
+            &Reader {
+                state,
+                meta: &meta,
+                ledger: &ledger,
+                query_budget: &budget,
+            },
+            json!({"queries":[{"from":"agent","take":1,"where":filter}]}),
+            "catalog",
+        )
+        .await
+        .unwrap();
+        let page = &result[0];
+        assert_eq!(page["total"], total, "{result}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert!(budget.used() < 100, "{}", budget.used());
+        if total == 80 {
+            assert_eq!(page["refine"]["state"], json!([["ok", 79], ["blocked", 1]]));
+            assert!(page["next"].is_string());
+        }
+        if total == 1 {
+            assert_eq!(page["items"][0]["rev"], resolved[2]["rev"]);
+            assert_eq!(page["items"][0]["ref"], resolved[2]["ref"]);
+        }
     }
 }

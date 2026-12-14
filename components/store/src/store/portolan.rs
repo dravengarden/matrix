@@ -104,8 +104,26 @@ pub fn agent_projection(
     name: &str,
     agent: &super::reader_floor::AgentRevision,
 ) -> Result<String> {
-    let mut fields = json!({"name":name,"tools":agent.tools,"skills":agent.skills});
-    for (key, value) in [("model", &agent.model), ("effort", &agent.effort)] {
+    agent_index_projection(
+        id,
+        name,
+        &agent.tools,
+        &agent.skills,
+        &agent.model,
+        &agent.effort,
+    )
+}
+
+pub fn agent_index_projection(
+    id: &str,
+    name: &str,
+    tools: &[String],
+    skills: &[String],
+    model: &serde_json::Value,
+    effort: &serde_json::Value,
+) -> Result<String> {
+    let mut fields = json!({"name":name,"tools":tools,"skills":skills});
+    for (key, value) in [("model", model), ("effort", effort)] {
         if value.is_string() {
             fields[key] = value.clone();
         }

@@ -2,7 +2,7 @@
 //! credentials, repository configuration or alternates participate in writes.
 use crate::store::portolan::Revision;
 use anyhow::{Context, Result, ensure};
-use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use std::{
     collections::BTreeMap,
@@ -13,6 +13,31 @@ use std::{
 };
 const HEAD: &str = "ref: refs/heads/main\n";
 const MAIN: &str = "refs/heads/main";
+// Separate filesystem errors from malformed bytes. A decoder reading
+// directly from File reports both as io::Error, obscuring corruption.
+fn verified_object(file: &File, limit: usize) -> Result<Vec<u8>> {
+    let compressed_limit = limit.saturating_mul(2).saturating_add(1024);
+    let mut compressed = Vec::new();
+    file.take(compressed_limit as u64 + 1)
+        .read_to_end(&mut compressed)?;
+    ensure!(compressed.len() <= compressed_limit, "oversized Git object");
+    let mut raw = vec![0; limit + 1];
+    let mut decoder = Decompress::new(true);
+    let status = decoder
+        .decompress(&compressed, &mut raw, FlushDecompress::Finish)
+        .context("corrupt Git object")?;
+    ensure!(
+        status == Status::StreamEnd
+            && decoder.total_in() == compressed.len() as u64
+            && decoder.total_out() <= limit as u64,
+        "invalid Git object boundary"
+    );
+    raw.truncate(decoder.total_out() as usize);
+    Ok(raw)
+}
+fn read_ref(path: &Path) -> Result<String> {
+    String::from_utf8(fs::read(path)?).context("corrupt Git ref")
+}
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -147,7 +172,7 @@ impl Git {
         if !path.try_exists()? {
             return Ok(None);
         }
-        let value = fs::read_to_string(path)?;
+        let value = read_ref(&path)?;
         let value = value.strip_suffix('\n').context("corrupt ref")?;
         ensure!(oid(value), "invalid ref");
         Ok(Some(value.into()))
@@ -161,10 +186,7 @@ impl Git {
         let path = dir.join(&key[2..]);
         if path.try_exists()? {
             let f = File::open(&path)?;
-            let mut existing = Vec::new();
-            ZlibDecoder::new(&f)
-                .take(raw.len() as u64 + 1)
-                .read_to_end(&mut existing)?;
+            let existing = verified_object(&f, raw.len())?;
             ensure!(raw == existing, "object mismatch");
             f.sync_all()?;
         } else {
@@ -261,7 +283,7 @@ impl Git {
     pub fn pending_end(&self, first: i64) -> Result<Option<i64>> {
         let lock = self.root.join("refs/heads/portolan.lock");
         let hash = if lock.try_exists()? {
-            let s = fs::read_to_string(lock)?;
+            let s = read_ref(&lock)?;
             let id = s.strip_suffix('\n').context("invalid lock")?;
             ensure!(oid(id), "ambiguous lock");
             id.into()
@@ -271,10 +293,7 @@ impl Git {
             return Ok(None);
         };
         let path = self.root.join("objects").join(&hash[..2]).join(&hash[2..]);
-        let mut raw = Vec::new();
-        ZlibDecoder::new(File::open(path)?)
-            .take(4096)
-            .read_to_end(&mut raw)?;
+        let raw = verified_object(&File::open(path)?, 4096)?;
         let text = std::str::from_utf8(&raw)?;
         let prefix = format!("Matrix-Revisions: {first}..");
         let end = text

@@ -12,6 +12,7 @@ pub(super) struct Inputs {
     pub pins: BTreeMap<String, i64>,
     pub machines: usize,
     pub accounts: usize,
+    pub policy_pairs: usize,
     pub proposals: BTreeMap<String, std::sync::Arc<proposals::Proposal>>,
 }
 impl Plan {
@@ -132,12 +133,22 @@ impl Plan {
                             continue;
                         }
                     };
-                    reads += ids.len()
-                        * match name {
-                            "agent" => 4, // definition, revision, account control and caller policy
-                            "call" => 2,  // ledger record and dismissal
-                            _ => 1,
-                        };
+                    let per_key = match name {
+                        "agent" if self.index_find("agent") => {
+                            inputs.policy_pairs = db
+                                .card_agent_policy_count(owner, &ids)
+                                .await
+                                .map_err(refusal(UNAVAILABLE))?;
+                            // One compact decision per key plus control and caller
+                            // policy per distinct backend/account, never per head.
+                            reads += 2 * inputs.policy_pairs;
+                            1
+                        }
+                        "agent" => 4, // definition, revision, account control and caller policy
+                        "call" => 2,  // ledger record and dismissal
+                        _ => 1,
+                    };
+                    reads += ids.len() * per_key;
                     inputs.keys.insert(name, ids);
                 }
             }

@@ -11,7 +11,11 @@ fn bounded<T>(rows: Vec<T>) -> Result<Vec<T>> {
 }
 pub(super) fn agent_keys(p: &Plan, rows: Vec<(String, String, bool)>) -> Result<Vec<String>> {
     let mut index = Snapshot::default();
-    let predicate = if p.kind.name == "agent" {
+    // Diff matches the union of both sources in eval::execute. A mutable
+    // field on the opposite side may be the only match for this reference.
+    let predicate = if p.q.get("diff").is_some() {
+        &Value::Null
+    } else if p.kind.name == "agent" {
         &p.q["where"]
     } else if p.q["expand"].get("agent").is_some() {
         &Value::Null
@@ -139,6 +143,9 @@ pub(super) fn route_keys(p: &Plan, inputs: &mut admission::Inputs) {
         inputs.routes.retain(|id, _| ids.contains(id));
         return;
     }
+    if p.q.get("diff").is_some() {
+        return;
+    }
     let mut where_clause = p.q["where"].clone();
     if let Some(obj) = where_clause.as_object_mut() {
         obj.remove("link");
@@ -151,4 +158,62 @@ pub(super) fn route_keys(p: &Plan, inputs: &mut admission::Inputs) {
     inputs
         .routes
         .retain(|id, _| selected.contains(&format!("route:{id}")));
+}
+
+// Find is covered by these L0 columns. eval::execute pages the matching
+// references before projecting items, so no L1 Agent read is necessary.
+pub(super) fn agent_rows(
+    s: &mut Snapshot,
+    rows: &[Value],
+    staged: Option<&crate::session_context::StagedAgent>,
+    with_runtime: bool,
+) -> Result<()> {
+    let mut runtimes = BTreeMap::new();
+    for row in rows {
+        let id = row["id"].as_str().ok_or(UNAVAILABLE)?;
+        let name = row["name"].as_str().ok_or(UNAVAILABLE)?;
+        let name = if adapters::safe(name) {
+            name
+        } else {
+            "[redacted]"
+        };
+        let runtime = row["runtime"].as_str().ok_or(UNAVAILABLE)?;
+        let usable = row["usable"] == true;
+        let state = if row["archived"] == true {
+            "archived"
+        } else if usable {
+            "ok"
+        } else {
+            "blocked"
+        };
+        let mut summary = format!("agent {state}");
+        if let Some(stage) = staged.filter(|a| usable && a.id == id) {
+            summary = if stage.overrides.as_object().is_some_and(|v| !v.is_empty()) {
+                "agent runtime override"
+            } else {
+                "agent pending activation"
+            }
+            .to_owned();
+        }
+        let mut links = vec![format!("runtime:{runtime}")];
+        if let Some(account) = row["account_id"].as_str() {
+            links.push(format!("account:{account}"));
+        }
+        links.retain(|r| adapters::safe(r));
+        s.insert(json!({"ref":format!("agent:{id}"),"kind":"agent","name":name,"state":state,"summary":summary,"rev":adapters::short(&row["definition"]),"links":links}));
+        if with_runtime {
+            *runtimes.entry(runtime).or_insert(false) |= usable;
+        }
+    }
+    for (runtime, available) in runtimes {
+        s.insert(adapters::card(
+            "runtime",
+            runtime,
+            runtime,
+            if available { "ok" } else { "blocked" },
+            json!({"available":available}),
+            vec![],
+        ));
+    }
+    Ok(())
 }

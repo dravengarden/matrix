@@ -1076,13 +1076,22 @@ async fn card_admission_uses_one_registry_and_separates_readiness_from_policy() 
             OWNER_ID,
             &registry,
             std::slice::from_ref(&agent),
+            &Default::default(),
             &Value::Null,
         )
         .await?;
         assert_eq!(candidates[0]["usable"], enabled);
     }
     registry.accounts.clear();
-    let candidates = card_candidates(state, OWNER_ID, &registry, &[agent], &Value::Null).await?;
+    let candidates = card_candidates(
+        state,
+        OWNER_ID,
+        &registry,
+        &[agent],
+        &Default::default(),
+        &Value::Null,
+    )
+    .await?;
     assert_eq!(candidates[0]["unusable_reason"], "account_unavailable");
     assert!(candidates[0]["account_id"].is_null());
     Ok(())

@@ -48,6 +48,23 @@ pub struct AgentRevision {
     pub unattended_eligible: bool,
 }
 
+/// Fields used to decide Agent index membership and compute the portable
+/// definition revision. No placement, permissions, bindings or budgets.
+#[derive(sqlx::FromRow)]
+pub struct AgentDecision {
+    pub id: String,
+    pub name: String,
+    pub archived: bool,
+    pub runtime: String,
+    pub backend: String,
+    pub account: String,
+    pub preset: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub tools: String,
+    pub skills: String,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Agent {
     pub name: String,
@@ -183,6 +200,17 @@ impl Store {
     }
 
     pub async fn agent(&self, owner: &str, id: &str) -> Result<Option<Agent>> {
+        self.agent_at_revision(owner, id, None).await
+    }
+
+    /// Resolve a historical binding under the current owner and archive fence.
+    /// The mutable name belongs to the head, the definition to the selected revision.
+    pub async fn agent_at_revision(
+        &self,
+        owner: &str,
+        id: &str,
+        pin: Option<i64>,
+    ) -> Result<Option<Agent>> {
         let Some((name, archived, current_revision)) = one!(
             self,
             (String, bool, i64),
@@ -193,10 +221,11 @@ impl Store {
             return Ok(None);
         };
         ensure!(!name.trim().is_empty(), "missing agent name");
+        let current_revision = pin.unwrap_or(current_revision);
         let definition = self
             .agent_revision(owner, id, current_revision)
             .await?
-            .context("dangling current revision")?;
+            .context("missing agent revision")?;
         Ok(Some(Agent {
             name,
             archived,
