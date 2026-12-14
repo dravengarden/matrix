@@ -11748,7 +11748,7 @@ function managedContract(meta2, readOnly) {
 
 // packages/acp-adapter/src/catalog.ts
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 
 // packages/acp-adapter/src/anthropic.ts
 import { randomBytes } from "node:crypto";
@@ -11757,9 +11757,316 @@ import { realpathSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { homedir, hostname, networkInterfaces, userInfo } from "node:os";
-import { join, parse, resolve } from "node:path";
+import { join as join2, parse, resolve as resolve2 } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+
+// packages/protocol/src/headers.ts
+function isRateLimitHeader(provider, name, value) {
+  if (typeof value !== "string" || value.length > 128) return false;
+  const pattern = provider === "anthropic" ? /^anthropic-ratelimit-(?:requests|(?:input-|output-)?tokens)-(?:limit|remaining|reset)$/ : /^x-ratelimit-(?:limit|remaining|reset)-[a-z0-9-]{1,64}$/;
+  if (name !== "retry-after" && !pattern.test(name)) return false;
+  return /^\d+(?:\.\d+)?$/.test(value) || /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) || /^(?:\d+(?:\.\d+)?(?:ms|[dhms]))+$/.test(value) || /^\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT$/.test(value);
+}
+function rateLimit(provider, status, entries) {
+  const headers = {};
+  for (const [raw, value] of entries) {
+    const name = raw.toLowerCase();
+    if (isRateLimitHeader(provider, name, value)) headers[name] = value;
+  }
+  if (Object.keys(headers).length)
+    return { provider, status, observed_at: (/* @__PURE__ */ new Date()).toISOString(), headers };
+}
+
+// packages/protocol/src/execution.ts
+import { posix } from "node:path";
+import { fileURLToPath } from "node:url";
+var REMOTE_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+var EXECUTION_REQUEST_MS = 185e3;
+var EXECUTION_FRAME_BYTES = 14 * 1024 * 1024;
+var MAX_EXECUTION_BYTES = 8 * 1024 * 1024;
+var UNKNOWN_EFFECT = "matrix-pi: target operation outcome is unknown and was not retried";
+function isExecutionOperation(value) {
+  const { method, path, command, timeout, argv, content } = value;
+  if (method === "process/bash") {
+    return typeof command === "string" && (timeout === void 0 || typeof timeout === "number" && Number.isFinite(timeout));
+  }
+  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return false;
+  switch (method) {
+    case "fs/readFile":
+    case "fs/getMetadata":
+    case "fs/readDirectory":
+      return true;
+    case "fs/writeFile":
+      return typeof content === "string";
+    case "process/search":
+      return Array.isArray(argv) && argv.length <= 40 && (argv[0] === "rg" || argv[0] === "fd") && argv.every((arg) => typeof arg === "string" && !arg.includes("\0"));
+    default:
+      return false;
+  }
+}
+function targetPath(raw, cwd, home) {
+  let path = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+  if (path.startsWith("file://")) path = fileURLToPath(path);
+  else if (path === "~" || path.startsWith("~/")) {
+    if (home === void 0) throw new Error("matrix-pi: target home is unavailable");
+    path = join(home, path.slice(1));
+  }
+  if (path.includes("\0")) throw new Error("matrix-pi: invalid target path");
+  return resolve(cwd, path);
+}
+var { join, resolve } = posix;
+
+// packages/protocol/src/config.ts
+var CONFIG_ENV = "MATRIX_PI_CONFIG";
+function serializeConfig(config2) {
+  return JSON.stringify(config2);
+}
+
+// packages/protocol/src/index.ts
+var PROTOCOL_VERSION = 1;
+var MCP_CALL_TIMEOUT_MS = 12e4;
+var PI_BUILTIN_TOOL_NAMES = /* @__PURE__ */ new Set([
+  "read",
+  "bash",
+  "powershell",
+  "edit",
+  "write",
+  "grep",
+  "find",
+  "ls",
+  "codemode",
+  "tool_search",
+  "read_mcp_resource",
+  "list_mcp_resources"
+]);
+var READ_ONLY_BUILTINS = ["read", "grep", "find", "ls"];
+var READ_ONLY_TOOLS = /* @__PURE__ */ new Set([
+  ...READ_ONLY_BUILTINS,
+  "matrix_read",
+  "matrix_status",
+  "matrix_receipt",
+  "memory_search",
+  "memory_get"
+]);
+var FRAME_KINDS = /* @__PURE__ */ new Set([
+  "hello",
+  "tool_manifest",
+  "tool_invoke",
+  "tool_result",
+  "exec_request",
+  "exec_cancel",
+  "exec_response",
+  "context_items",
+  "delivery_state",
+  "anthropic_prompt",
+  "anthropic_compaction_end",
+  "prefix_fingerprint",
+  "model_request",
+  "turn_settled",
+  "usage",
+  "invalidation",
+  "refusal"
+]);
+var ProtocolError = class extends Error {
+  name = "ProtocolError";
+};
+function encodeFrame(frame) {
+  return `${JSON.stringify(frame)}
+`;
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function nonemptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function onlyKeys(value, keys) {
+  return Object.keys(value).every((key) => keys.includes(key));
+}
+function isRelayedTool(value) {
+  return isRecord(value) && onlyKeys(value, ["name", "description", "inputSchema"]) && nonemptyString(value.name) && typeof value.description === "string" && isRecord(value.inputSchema) && value.inputSchema.type === "object" && (value.inputSchema.properties === void 0 || isRecord(value.inputSchema.properties) && Object.values(value.inputSchema.properties).every(
+    (schema) => isRecord(schema) || typeof schema === "boolean"
+  )) && (value.inputSchema.required === void 0 || Array.isArray(value.inputSchema.required) && value.inputSchema.required.every((name) => typeof name === "string"));
+}
+function isToolManifest(value) {
+  return Array.isArray(value) && value.every(isRelayedTool) && value.every((tool, index) => index === 0 || value[index - 1].name < tool.name);
+}
+function isToolContent(value) {
+  if (!isRecord(value)) return false;
+  if (value.type === "text") {
+    return onlyKeys(value, ["type", "text"]) && typeof value.text === "string";
+  }
+  return value.type === "image" && onlyKeys(value, ["type", "data", "mimeType"]) && typeof value.data === "string" && nonemptyString(value.mimeType);
+}
+function isTargetContext(value) {
+  if (!isRecord(value)) return false;
+  const files = (entries) => Array.isArray(entries) && entries.every(
+    (file) => isRecord(file) && nonemptyString(file.path) && typeof file.content === "string"
+  );
+  return typeof value.cwd === "string" && value.cwd.startsWith("/") && typeof value.workspace === "string" && value.workspace.startsWith("/") && nonemptyString(value.platform) && nonemptyString(value.shell) && typeof value.gitStatus === "string" && files(value.contextFiles) && files(value.skillFiles) && [
+    value.home,
+    value.osVersion,
+    value.hostname,
+    value.customPrompt,
+    value.appendSystemPrompt
+  ].every((field) => field === void 0 || typeof field === "string");
+}
+function validateToolBody(body) {
+  switch (body.kind) {
+    case "tool_manifest":
+      if (!onlyKeys(body, ["kind", "tools", "target"]) || !isToolManifest(body.tools) || body.target !== void 0 && !isTargetContext(body.target)) {
+        throw new ProtocolError("invalid tool manifest");
+      }
+      break;
+    case "tool_invoke":
+      if (!onlyKeys(body, ["kind", "callId", "name", "arguments"]) || !nonemptyString(body.callId) || !nonemptyString(body.name) || !isRecord(body.arguments)) {
+        throw new ProtocolError("invalid tool invocation");
+      }
+      break;
+    case "exec_request":
+      if (!onlyKeys(body, ["kind", "id", "operation"]) || !nonemptyString(body.id) || !isRecord(body.operation) || !isExecutionOperation(body.operation))
+        throw new ProtocolError("invalid execution request");
+      break;
+    case "exec_cancel":
+      if (!onlyKeys(body, ["kind", "id"]) || !nonemptyString(body.id)) {
+        throw new ProtocolError("invalid execution cancellation");
+      }
+      break;
+    case "exec_response":
+      if (!onlyKeys(body, ["kind", "id", "result", "error"]) || !nonemptyString(body.id) || !("result" in body ? !("error" in body) : nonemptyString(body.error)))
+        throw new ProtocolError("invalid execution response");
+      break;
+    case "tool_result":
+      if (!onlyKeys(body, ["kind", "callId", "isError", "content"]) || !nonemptyString(body.callId) || typeof body.isError !== "boolean" || !Array.isArray(body.content) || !body.content.every(isToolContent)) {
+        throw new ProtocolError("invalid tool result");
+      }
+      break;
+  }
+}
+function isRateLimit(snapshot2, provider) {
+  if (!isRecord(snapshot2) || !onlyKeys(snapshot2, ["provider", "status", "observed_at", "headers"]) || snapshot2.provider !== provider || provider !== "openai" && provider !== "anthropic")
+    return false;
+  const { status, observed_at, headers } = snapshot2;
+  return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 && typeof observed_at === "string" && Number.isFinite(Date.parse(observed_at)) && new Date(observed_at).toISOString() === observed_at && isRecord(headers) && Object.keys(headers).length > 0 && Object.entries(headers).every(([name, value]) => isRateLimitHeader(provider, name, value));
+}
+function parseFrame(line) {
+  if (Buffer.byteLength(line) > EXECUTION_FRAME_BYTES)
+    throw new ProtocolError("frame exceeds size limit");
+  let value;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    throw new ProtocolError("frame is not valid JSON");
+  }
+  if (!isRecord(value)) throw new ProtocolError("frame must be an object");
+  if (value.v !== PROTOCOL_VERSION)
+    throw new ProtocolError(`unsupported version ${String(value.v)}`);
+  if (typeof value.session !== "string" || value.session === "") {
+    throw new ProtocolError("missing session");
+  }
+  if (typeof value.nativeSession !== "string" || value.nativeSession === "") {
+    throw new ProtocolError("missing nativeSession");
+  }
+  if (typeof value.seq !== "number" || !Number.isSafeInteger(value.seq) || value.seq < 0) {
+    throw new ProtocolError("seq must be a non-negative safe integer");
+  }
+  if (value.rpcId !== void 0 && typeof value.rpcId !== "string") {
+    throw new ProtocolError("rpcId must be a string");
+  }
+  const body = value.body;
+  if (!isRecord(body) || typeof body.kind !== "string" || !FRAME_KINDS.has(body.kind)) {
+    throw new ProtocolError("unknown frame kind");
+  }
+  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || body.compaction !== void 0 && body.compaction !== true || !Array.isArray(body.blocks) || !body.blocks.every(
+    (block) => isRecord(block) && Number.isSafeInteger(block.start) && typeof block.text === "string"
+  )))
+    throw new ProtocolError("invalid prompt report");
+  if (body.kind === "model_request") {
+    const short = body.cache_write_5m_tokens;
+    const long = body.cache_write_1h_tokens;
+    if ((short !== void 0 || long !== void 0) && (body.provider !== "anthropic" || typeof short !== "number" || typeof long !== "number" || !Number.isSafeInteger(short) || !Number.isSafeInteger(long) || short < 0 || long < 0 || short + long !== body.cacheWrite))
+      throw new ProtocolError("invalid cache write split");
+    const snapshot2 = body.rate_limit;
+    if (snapshot2 !== void 0 && !isRateLimit(snapshot2, body.provider))
+      throw new ProtocolError("invalid rate limit snapshot");
+  }
+  validateToolBody(body);
+  return value;
+}
+var FrameDecoder = class {
+  #buffer = "";
+  #lastSeq = -1;
+  #nativeSession;
+  #session;
+  constructor(session, nativeSession) {
+    this.#session = session;
+    this.#nativeSession = nativeSession;
+  }
+  push(chunk) {
+    this.#buffer += chunk;
+    const frames = [];
+    let newline = this.#buffer.indexOf("\n");
+    while (newline !== -1) {
+      let line = this.#buffer.slice(0, newline);
+      this.#buffer = this.#buffer.slice(newline + 1);
+      if (line.endsWith("\r")) line = line.slice(0, -1);
+      frames.push(this.#accept(parseFrame(line)));
+      newline = this.#buffer.indexOf("\n");
+    }
+    if (Buffer.byteLength(this.#buffer) > EXECUTION_FRAME_BYTES) {
+      throw new ProtocolError("frame exceeds size limit");
+    }
+    return frames;
+  }
+  /** Bytes received after the last complete frame. */
+  get pending() {
+    return this.#buffer;
+  }
+  /** Binds the expected native session explicitly (the receiver of `hello`-less directions). */
+  bindNativeSession(nativeSession) {
+    this.#nativeSession = nativeSession;
+  }
+  /** Native Pi session currently bound, if any. */
+  get nativeSession() {
+    return this.#nativeSession;
+  }
+  #accept(frame) {
+    if (frame.session !== this.#session) {
+      throw new ProtocolError("frame belongs to a different session");
+    }
+    if (frame.body.kind === "hello") {
+      this.#nativeSession = frame.nativeSession;
+    } else if (frame.nativeSession !== this.#nativeSession) {
+      throw new ProtocolError("frame belongs to a different native session");
+    }
+    if (frame.seq <= this.#lastSeq) {
+      throw new ProtocolError(`non-increasing seq ${frame.seq} after ${this.#lastSeq}`);
+    }
+    this.#lastSeq = frame.seq;
+    return frame;
+  }
+};
+var FrameEncoder = class {
+  #seq = 0;
+  #session;
+  constructor(session) {
+    this.#session = session;
+  }
+  encode(nativeSession, body, rpcId) {
+    const frame = {
+      v: PROTOCOL_VERSION,
+      session: this.#session,
+      nativeSession,
+      seq: this.#seq++,
+      ...rpcId === void 0 ? {} : { rpcId },
+      body
+    };
+    return encodeFrame(frame);
+  }
+};
+
+// packages/acp-adapter/src/anthropic.ts
 function containsAnthropicCredential(value) {
   return /sk-ant-(?:api|usr-|oat)/i.test(value);
 }
@@ -11770,7 +12077,7 @@ function pathMarkers(...paths) {
   const markers = /* @__PURE__ */ new Set();
   for (const path of paths) {
     if (!path) continue;
-    const spellings = [path, resolve(path)];
+    const spellings = [path, resolve2(path)];
     try {
       spellings.push(realpathSync(path));
     } catch {
@@ -11809,8 +12116,8 @@ function anthropicAccess(env, stateDir) {
     env.MATRIX_PI_STATE_DIR,
     env.MATRIX_MACHINE_STATE_DIR,
     env.COWBOY_MACHINE_STATE_DIR,
-    join(home, ".local/state/matrix-machine"),
-    join(home, ".local/state/cowboy-machine")
+    join2(home, ".local/state/matrix-machine"),
+    join2(home, ".local/state/cowboy-machine")
   );
   const markers = [
     hostname(),
@@ -11879,12 +12186,25 @@ function checkBody(body, report, { markers, paths }) {
     return "runtime_identity_leak";
   return void 0;
 }
+function transportKind(error2, fallback) {
+  const cause = error2 instanceof Error ? error2.cause : void 0;
+  const source = cause ?? error2;
+  const code = source && typeof source === "object" && "code" in source ? source.code : void 0;
+  return typeof code === "string" && /^(?:ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|UND_ERR_(?:CONNECT_TIMEOUT|SOCKET))$/.test(
+    code
+  ) ? code : fallback;
+}
+function safeRequestId(response, token) {
+  const id2 = response.headers.get("request-id");
+  if (id2 && /^[a-zA-Z0-9_-]{1,128}$/.test(id2) && !/sk-|bearer|authorization|api-key/i.test(id2) && !id2.includes(token))
+    return id2;
+  return void 0;
+}
 async function startAnthropicGate(access, currentTurn) {
   if (!validKey(access.apiKey)) throw new Error("anthropic_subscription_token_refused");
   setDefaultResultOrder("ipv4first");
   const token = randomBytes(32).toString("hex");
-  async function handle(req, res) {
-    const turn = req.headers["x-api-key"] === token ? currentTurn() : void 0;
+  async function handle(req, res, turn) {
     const reject = (reason = refused) => {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(
@@ -11923,8 +12243,19 @@ async function startAnthropicGate(access, currentTurn) {
       redirect: "error",
       signal: controller.signal
     });
+    const snapshot2 = rateLimit("anthropic", response.status, response.headers.entries());
+    if (snapshot2) turn.observe?.(snapshot2);
     res.statusCode = response.status;
-    for (const name of ["content-type", "request-id", "retry-after"]) {
+    const id2 = safeRequestId(response, token);
+    if (id2) res.setHeader("request-id", id2);
+    if (!response.ok)
+      turn.log?.write("anthropic_gate_error", {
+        kind: "http",
+        message: "Upstream returned an HTTP error",
+        status: response.status,
+        request_id: id2
+      });
+    for (const name of ["content-type", "retry-after"]) {
       const value = response.headers.get(name);
       if (value) res.setHeader(name, value);
     }
@@ -11932,9 +12263,18 @@ async function startAnthropicGate(access, currentTurn) {
     else res.end();
   }
   const server = createServer((req, res) => {
-    void handle(req, res).catch(() => {
+    const turn = req.headers["x-api-key"] === token ? currentTurn() : void 0;
+    res.statusCode = 502;
+    void handle(req, res, turn).catch((error2) => {
+      const received = res.headersSent || res.statusCode !== 502 || res.hasHeader("request-id");
+      turn?.log?.write("anthropic_gate_error", {
+        kind: transportKind(error2, received ? "stream" : "fetch"),
+        message: received ? "Upstream response stream failed" : "Upstream fetch failed",
+        status: res.statusCode,
+        request_id: res.getHeader("request-id")
+      });
       if (res.headersSent) res.destroy();
-      else res.writeHead(502).end();
+      else if (!res.destroyed) res.writeHead(502).end();
     });
   });
   server.listen(0, "127.0.0.1");
@@ -12065,7 +12405,7 @@ function prepareAgentDir(agentDir, inputs) {
   if (models === void 0) return;
   mkdirSync(agentDir, { recursive: true, mode: 448 });
   chmodSync(agentDir, 448);
-  const path = join2(agentDir, "models.json");
+  const path = join3(agentDir, "models.json");
   writeFileSync(path, `${JSON.stringify(models, null, 2)}
 `, { mode: 384 });
   chmodSync(path, 384);
@@ -12084,279 +12424,6 @@ import {
   RpcClient,
   SessionManager
 } from "@earendil-works/pi-coding-agent";
-
-// packages/protocol/src/execution.ts
-import { posix } from "node:path";
-import { fileURLToPath } from "node:url";
-var REMOTE_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-var EXECUTION_REQUEST_MS = 185e3;
-var EXECUTION_FRAME_BYTES = 14 * 1024 * 1024;
-var MAX_EXECUTION_BYTES = 8 * 1024 * 1024;
-var UNKNOWN_EFFECT = "matrix-pi: target operation outcome is unknown and was not retried";
-function isExecutionOperation(value) {
-  const { method, path, command, timeout, argv, content } = value;
-  if (method === "process/bash") {
-    return typeof command === "string" && (timeout === void 0 || typeof timeout === "number" && Number.isFinite(timeout));
-  }
-  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return false;
-  switch (method) {
-    case "fs/readFile":
-    case "fs/getMetadata":
-    case "fs/readDirectory":
-      return true;
-    case "fs/writeFile":
-      return typeof content === "string";
-    case "process/search":
-      return Array.isArray(argv) && argv.length <= 40 && (argv[0] === "rg" || argv[0] === "fd") && argv.every((arg) => typeof arg === "string" && !arg.includes("\0"));
-    default:
-      return false;
-  }
-}
-function targetPath(raw, cwd, home) {
-  let path = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-  if (path.startsWith("file://")) path = fileURLToPath(path);
-  else if (path === "~" || path.startsWith("~/")) {
-    if (home === void 0) throw new Error("matrix-pi: target home is unavailable");
-    path = join3(home, path.slice(1));
-  }
-  if (path.includes("\0")) throw new Error("matrix-pi: invalid target path");
-  return resolve2(cwd, path);
-}
-var { join: join3, resolve: resolve2 } = posix;
-
-// packages/protocol/src/config.ts
-var CONFIG_ENV = "MATRIX_PI_CONFIG";
-function serializeConfig(config2) {
-  return JSON.stringify(config2);
-}
-
-// packages/protocol/src/index.ts
-var PROTOCOL_VERSION = 1;
-var MCP_CALL_TIMEOUT_MS = 12e4;
-var PI_BUILTIN_TOOL_NAMES = /* @__PURE__ */ new Set([
-  "read",
-  "bash",
-  "powershell",
-  "edit",
-  "write",
-  "grep",
-  "find",
-  "ls",
-  "codemode",
-  "tool_search",
-  "read_mcp_resource",
-  "list_mcp_resources"
-]);
-var READ_ONLY_BUILTINS = ["read", "grep", "find", "ls"];
-var READ_ONLY_TOOLS = /* @__PURE__ */ new Set([
-  ...READ_ONLY_BUILTINS,
-  "matrix_read",
-  "matrix_status",
-  "matrix_receipt",
-  "memory_search",
-  "memory_get"
-]);
-var FRAME_KINDS = /* @__PURE__ */ new Set([
-  "hello",
-  "tool_manifest",
-  "tool_invoke",
-  "tool_result",
-  "exec_request",
-  "exec_cancel",
-  "exec_response",
-  "context_items",
-  "delivery_state",
-  "anthropic_prompt",
-  "anthropic_compaction_end",
-  "prefix_fingerprint",
-  "model_request",
-  "turn_settled",
-  "usage",
-  "invalidation",
-  "refusal"
-]);
-var ProtocolError = class extends Error {
-  name = "ProtocolError";
-};
-function encodeFrame(frame) {
-  return `${JSON.stringify(frame)}
-`;
-}
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function nonemptyString(value) {
-  return typeof value === "string" && value.trim().length > 0;
-}
-function onlyKeys(value, keys) {
-  return Object.keys(value).every((key) => keys.includes(key));
-}
-function isRelayedTool(value) {
-  return isRecord(value) && onlyKeys(value, ["name", "description", "inputSchema"]) && nonemptyString(value.name) && typeof value.description === "string" && isRecord(value.inputSchema) && value.inputSchema.type === "object" && (value.inputSchema.properties === void 0 || isRecord(value.inputSchema.properties) && Object.values(value.inputSchema.properties).every(
-    (schema) => isRecord(schema) || typeof schema === "boolean"
-  )) && (value.inputSchema.required === void 0 || Array.isArray(value.inputSchema.required) && value.inputSchema.required.every((name) => typeof name === "string"));
-}
-function isToolManifest(value) {
-  return Array.isArray(value) && value.every(isRelayedTool) && value.every((tool, index) => index === 0 || value[index - 1].name < tool.name);
-}
-function isToolContent(value) {
-  if (!isRecord(value)) return false;
-  if (value.type === "text") {
-    return onlyKeys(value, ["type", "text"]) && typeof value.text === "string";
-  }
-  return value.type === "image" && onlyKeys(value, ["type", "data", "mimeType"]) && typeof value.data === "string" && nonemptyString(value.mimeType);
-}
-function isTargetContext(value) {
-  if (!isRecord(value)) return false;
-  const files = (entries) => Array.isArray(entries) && entries.every(
-    (file) => isRecord(file) && nonemptyString(file.path) && typeof file.content === "string"
-  );
-  return typeof value.cwd === "string" && value.cwd.startsWith("/") && typeof value.workspace === "string" && value.workspace.startsWith("/") && nonemptyString(value.platform) && nonemptyString(value.shell) && typeof value.gitStatus === "string" && files(value.contextFiles) && files(value.skillFiles) && [
-    value.home,
-    value.osVersion,
-    value.hostname,
-    value.customPrompt,
-    value.appendSystemPrompt
-  ].every((field) => field === void 0 || typeof field === "string");
-}
-function validateToolBody(body) {
-  switch (body.kind) {
-    case "tool_manifest":
-      if (!onlyKeys(body, ["kind", "tools", "target"]) || !isToolManifest(body.tools) || body.target !== void 0 && !isTargetContext(body.target)) {
-        throw new ProtocolError("invalid tool manifest");
-      }
-      break;
-    case "tool_invoke":
-      if (!onlyKeys(body, ["kind", "callId", "name", "arguments"]) || !nonemptyString(body.callId) || !nonemptyString(body.name) || !isRecord(body.arguments)) {
-        throw new ProtocolError("invalid tool invocation");
-      }
-      break;
-    case "exec_request":
-      if (!onlyKeys(body, ["kind", "id", "operation"]) || !nonemptyString(body.id) || !isRecord(body.operation) || !isExecutionOperation(body.operation))
-        throw new ProtocolError("invalid execution request");
-      break;
-    case "exec_cancel":
-      if (!onlyKeys(body, ["kind", "id"]) || !nonemptyString(body.id)) {
-        throw new ProtocolError("invalid execution cancellation");
-      }
-      break;
-    case "exec_response":
-      if (!onlyKeys(body, ["kind", "id", "result", "error"]) || !nonemptyString(body.id) || !("result" in body ? !("error" in body) : nonemptyString(body.error)))
-        throw new ProtocolError("invalid execution response");
-      break;
-    case "tool_result":
-      if (!onlyKeys(body, ["kind", "callId", "isError", "content"]) || !nonemptyString(body.callId) || typeof body.isError !== "boolean" || !Array.isArray(body.content) || !body.content.every(isToolContent)) {
-        throw new ProtocolError("invalid tool result");
-      }
-      break;
-  }
-}
-function parseFrame(line) {
-  if (Buffer.byteLength(line) > EXECUTION_FRAME_BYTES)
-    throw new ProtocolError("frame exceeds size limit");
-  let value;
-  try {
-    value = JSON.parse(line);
-  } catch {
-    throw new ProtocolError("frame is not valid JSON");
-  }
-  if (!isRecord(value)) throw new ProtocolError("frame must be an object");
-  if (value.v !== PROTOCOL_VERSION)
-    throw new ProtocolError(`unsupported version ${String(value.v)}`);
-  if (typeof value.session !== "string" || value.session === "") {
-    throw new ProtocolError("missing session");
-  }
-  if (typeof value.nativeSession !== "string" || value.nativeSession === "") {
-    throw new ProtocolError("missing nativeSession");
-  }
-  if (typeof value.seq !== "number" || !Number.isSafeInteger(value.seq) || value.seq < 0) {
-    throw new ProtocolError("seq must be a non-negative safe integer");
-  }
-  if (value.rpcId !== void 0 && typeof value.rpcId !== "string") {
-    throw new ProtocolError("rpcId must be a string");
-  }
-  const body = value.body;
-  if (!isRecord(body) || typeof body.kind !== "string" || !FRAME_KINDS.has(body.kind)) {
-    throw new ProtocolError("unknown frame kind");
-  }
-  if (body.kind === "anthropic_prompt" && (typeof body.prompt !== "string" || body.compaction !== void 0 && body.compaction !== true || !Array.isArray(body.blocks) || !body.blocks.every(
-    (block) => isRecord(block) && Number.isSafeInteger(block.start) && typeof block.text === "string"
-  )))
-    throw new ProtocolError("invalid prompt report");
-  validateToolBody(body);
-  return value;
-}
-var FrameDecoder = class {
-  #buffer = "";
-  #lastSeq = -1;
-  #nativeSession;
-  #session;
-  constructor(session, nativeSession) {
-    this.#session = session;
-    this.#nativeSession = nativeSession;
-  }
-  push(chunk) {
-    this.#buffer += chunk;
-    const frames = [];
-    let newline = this.#buffer.indexOf("\n");
-    while (newline !== -1) {
-      let line = this.#buffer.slice(0, newline);
-      this.#buffer = this.#buffer.slice(newline + 1);
-      if (line.endsWith("\r")) line = line.slice(0, -1);
-      frames.push(this.#accept(parseFrame(line)));
-      newline = this.#buffer.indexOf("\n");
-    }
-    if (Buffer.byteLength(this.#buffer) > EXECUTION_FRAME_BYTES) {
-      throw new ProtocolError("frame exceeds size limit");
-    }
-    return frames;
-  }
-  /** Bytes received after the last complete frame. */
-  get pending() {
-    return this.#buffer;
-  }
-  /** Binds the expected native session explicitly (the receiver of `hello`-less directions). */
-  bindNativeSession(nativeSession) {
-    this.#nativeSession = nativeSession;
-  }
-  /** Native Pi session currently bound, if any. */
-  get nativeSession() {
-    return this.#nativeSession;
-  }
-  #accept(frame) {
-    if (frame.session !== this.#session) {
-      throw new ProtocolError("frame belongs to a different session");
-    }
-    if (frame.body.kind === "hello") {
-      this.#nativeSession = frame.nativeSession;
-    } else if (frame.nativeSession !== this.#nativeSession) {
-      throw new ProtocolError("frame belongs to a different native session");
-    }
-    if (frame.seq <= this.#lastSeq) {
-      throw new ProtocolError(`non-increasing seq ${frame.seq} after ${this.#lastSeq}`);
-    }
-    this.#lastSeq = frame.seq;
-    return frame;
-  }
-};
-var FrameEncoder = class {
-  #seq = 0;
-  #session;
-  constructor(session) {
-    this.#session = session;
-  }
-  encode(nativeSession, body, rpcId) {
-    const frame = {
-      v: PROTOCOL_VERSION,
-      session: this.#session,
-      nativeSession,
-      seq: this.#seq++,
-      ...rpcId === void 0 ? {} : { rpcId },
-      body
-    };
-    return encodeFrame(frame);
-  }
-};
 
 // packages/acp-adapter/src/events.ts
 import { isAbsolute, resolve as resolve3 } from "node:path";
@@ -12447,6 +12514,22 @@ var TurnUsage = class {
   #rows = /* @__PURE__ */ new Map();
   #cacheWrite = 0;
   #observed = false;
+  rateLimit;
+  // RPC usage and the extension socket may arrive in either order. Join by model at settlement.
+  #writes = /* @__PURE__ */ new Map();
+  observe(body) {
+    if (body.rate_limit) this.rateLimit = body.rate_limit;
+    if (body.cache_write_5m_tokens === void 0 || body.cache_write_1h_tokens === void 0)
+      return;
+    const model = body.provider + "/" + body.model;
+    const writes = this.#writes.get(model) ?? {
+      cache_write_5m_tokens: 0,
+      cache_write_1h_tokens: 0
+    };
+    writes.cache_write_5m_tokens += body.cache_write_5m_tokens;
+    writes.cache_write_1h_tokens += body.cache_write_1h_tokens;
+    this.#writes.set(model, writes);
+  }
   /** Records the final usage of one assistant message (`message_end`). */
   add(model, usage) {
     const u = record2(usage);
@@ -12494,7 +12577,11 @@ var TurnUsage = class {
   meta() {
     return {
       quota: {
-        model_usage: [...this.#rows].map(([model, token_count]) => ({ model, token_count }))
+        ...this.rateLimit ? { rate_limit: this.rateLimit } : {},
+        model_usage: [...this.#rows].map(([model, count]) => ({
+          model,
+          token_count: { ...count, ...this.#writes.get(model) }
+        }))
       }
     };
   }
@@ -26276,6 +26363,10 @@ var PiSession = class _PiSession {
     const previous = this.#settledSeq;
     const current = () => this.#turn === turn && !turn.relayAbort.signal.aborted && this.#settledSeq === previous;
     return {
+      log: this.#log,
+      observe: (snapshot2) => {
+        if (current()) turn.usage.rateLimit = snapshot2;
+      },
       report: async (compaction) => {
         if (!current() || this.#channel.failure) throw new Error("inactive session");
         const frame = await this.#channel.waitFor(
@@ -26616,6 +26707,7 @@ ${contract.instruction}`,
     }
     if (frame.body.kind === "model_request") {
       const body = frame.body;
+      this.#turn?.usage.observe(body);
       const request = body.prefix;
       if (request !== void 0) this.#staticFingerprint = request.staticFingerprint;
       this.#log?.write("model_request", {
@@ -26628,6 +26720,9 @@ ${contract.instruction}`,
         input: body.input,
         cached_read: body.cachedRead,
         cache_write: body.cacheWrite,
+        cache_write_5m_tokens: body.cache_write_5m_tokens,
+        cache_write_1h_tokens: body.cache_write_1h_tokens,
+        rate_limit: body.rate_limit,
         output: body.output,
         reasoning: body.reasoning,
         request_bytes: request?.requestBytes,

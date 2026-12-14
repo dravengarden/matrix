@@ -15,6 +15,7 @@ const manifest = JSON.parse(
 // expose the adapter entry points in place of connecting stdin to ACP.
 async function loadAdapter() {
   const entry = new URL("./launch.mjs", import.meta.url).href;
+  const extension = new URL("./matrix-pi-extension.mjs", entry).href;
   const hooks = registerHooks({
     resolve(id, context, next) {
       if (["@agentclientprotocol/sdk", "@earendil-works/pi-coding-agent"].includes(id)) {
@@ -30,6 +31,14 @@ async function loadAdapter() {
           source: `
           export const ndJsonStream = null, PROTOCOL_VERSION = 1, RequestError = Error,
             getAgentDir = () => process.env.HOME, truncateTail = null, SessionManager = null;
+          const tool = () => ({});
+          export const VERSION = "1.9.0", isToolCallEventType = null, formatSkillsForPrompt = null,
+            getDocsPath = null, getExamplesPath = null, getReadmePath = null, parseFrontmatter = null,
+            createBashToolDefinition = tool, createEditToolDefinition = tool,
+            createFindToolDefinition = tool, createGrepToolDefinition = tool,
+            createLsToolDefinition = tool, createReadToolDefinition = tool,
+            createWriteToolDefinition = tool, DEFAULT_MAX_BYTES = 50000, formatDimensionNote = null,
+            formatSize = null, resizeImage = null, truncateHead = null, truncateLine = null;
           export class RpcClient {
             constructor({args, env}) {
               // Check both sources of the Pi subprocess environment before SIGKILL.
@@ -50,6 +59,9 @@ async function loadAdapter() {
         };
       }
       const result = next(url, context);
+      if (url === extension) {
+        return { ...result, source: result.source.toString() + "\nexport { ExtensionChannel };" };
+      }
       if (url !== entry) return result;
       const source = result.source.toString();
       const at = source.lastIndexOf("// packages/acp-adapter/src/main.ts");
@@ -58,7 +70,7 @@ async function loadAdapter() {
         ...result,
         source:
           source.slice(0, at) +
-          "export { settingsFromEnv, PiSession, createAgent, SplitSession, McpRelay, SideChannelServer, TargetProcess };",
+          "export { settingsFromEnv, PiSession, createAgent, SplitSession, McpRelay, SideChannelServer, TargetProcess, TurnUsage, rateLimit };",
       };
     },
   });
@@ -82,6 +94,94 @@ if (process.argv[2] === "custody-worker") {
   SideChannelServer.listen = async () => ({ subscribe() {}, close() {} });
   await PiSession.start({ ...settings, executionDescriptor: {} }, process.cwd());
 } else {
+  test("split Anthropic prefix survives UTC midnight and preserves cache write buckets", async (t) => {
+    const { TurnUsage } = await loadAdapter();
+    const { default: matrixPi, ExtensionChannel } = await import("./matrix-pi-extension.mjs");
+    const usage = new TurnUsage();
+    const target = {
+      cwd: "/project", workspace: "/project", platform: "linux", shell: "bash",
+      gitStatus: "", contextFiles: [], skillFiles: [], customPrompt: "stable",
+    };
+    t.mock.method(ExtensionChannel, "connect", async () => ({
+      manifest: async () => ({ tools: [], target }),
+      reportPrompt() {},
+      prefix() {},
+      modelRequest: (frame) => usage.observe(frame),
+    }));
+    const hooks = {};
+    const previous = process.env.MATRIX_PI_CONFIG;
+    try {
+      process.env.MATRIX_PI_CONFIG = JSON.stringify({
+        v: 1, session: "fixture", socket: "/unused", allowedProviders: ["anthropic"],
+        writeRoots: [], protectedRoots: [], split: true,
+      });
+      await matrixPi({
+        on(name, handler) { hooks[name] = handler; },
+        registerTool() {},
+        appendEntry() {},
+      });
+    } finally {
+      if (previous === undefined) delete process.env.MATRIX_PI_CONFIG;
+      else process.env.MATRIX_PI_CONFIG = previous;
+    }
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-14T23:59:59.999Z") });
+    function render() {
+      const { systemPrompt } = hooks.before_agent_start({
+        systemPrompt: "stable\n\n<cwd>\n/project\n</cwd>",
+        systemPromptOptions: { selectedTools: [], hiddenTools: [] },
+      });
+      assert.match(systemPrompt, /Session start date \(UTC\): 2026-12-14/);
+      const { system } = hooks.before_provider_request(
+        { payload: { system: [{ type: "text", text: systemPrompt }], messages: [] } },
+        { model: { provider: "anthropic" } },
+      );
+      assert.equal(system.length, 2);
+      return JSON.stringify(system);
+    }
+    const before = render();
+    t.mock.timers.tick(1);
+    assert.equal(render(), before);
+    hooks.provider_stream_event({
+      provider: "anthropic",
+      data: {
+        type: "message_delta",
+        usage: { cache_creation: { ephemeral_5m_input_tokens: 7, ephemeral_1h_input_tokens: 5 } },
+      },
+    });
+    const counts = { input: 100, cacheRead: 0, cacheWrite: 12, output: 3 };
+    hooks.message_end({
+      message: { role: "assistant", provider: "anthropic", model: "fixture", usage: counts },
+    });
+    usage.add("anthropic/fixture", counts);
+    const [row] = usage.meta().quota.model_usage;
+    assert.equal(row.token_count.inputTokens, 112);
+    assert.equal(row.token_count.cache_write_5m_tokens, 7);
+    assert.equal(row.token_count.cache_write_1h_tokens, 5);
+  });
+
+  test("ACP forwards only passive allowlisted rate limits", async () => {
+    const { TurnUsage, rateLimit, createAgent } = await loadAdapter();
+    const usage = new TurnUsage();
+    const { app } = createAgent({ allowedProviders: ["anthropic"], executionDescriptor: {}, mcp: { readOnly: false } }, async () => ({
+      id: "fixture",
+      configOptions: () => [],
+      prompt: () => ({ stopReason: "end_turn", meta: usage.meta() }),
+    }));
+    const { sessionId } = await app["session/new"]({ params: { cwd: "/", mcpServers: [] } });
+    const prompt = () => app["session/prompt"]({ params: { sessionId, prompt: [] } });
+    assert.equal(Object.hasOwn((await prompt())._meta.quota, "rate_limit"), false);
+    usage.rateLimit = rateLimit("anthropic", 200, [
+      ["Anthropic-Ratelimit-Requests-Remaining", "17"],
+      ["anthropic-ratelimit-tokens-reset", "invalid"],
+      ["x-ratelimit-remaining-requests", "42"],
+      ["authorization", "private"],
+    ]);
+    const snapshot = (await prompt())._meta.quota.rate_limit;
+    assert.equal(snapshot.provider, "anthropic");
+    assert.equal(snapshot.status, 200);
+    assert.deepEqual(snapshot.headers, { "anthropic-ratelimit-requests-remaining": "17" });
+  });
+
   test("split processes request owner access only for writable profiles", async () => {
     const { TargetProcess } = await loadAdapter();
     for (const readOnly of [false, true]) {
@@ -151,7 +251,10 @@ if (process.argv[2] === "custody-worker") {
       return session;
     });
     assert.equal(manifest.runtime.network, "ipv4_only_v1");
+    assert.equal(JSON.parse(readFileSync(new URL("./package.json", import.meta.url))).version, "0.6.4");
+    // Upstream f5920ca retains the previous self-reported version in both bundles.
     assert.equal(app.initialize().agentInfo.version, "0.6.3");
+    assert.equal((await import("./matrix-pi-extension.mjs")).EXTENSION_VERSION, "0.6.3");
     const { sessionId } = await app["session/new"]({ params: { cwd: "/", mcpServers: [] } });
     for (const preset of manifest.configuration_presets) {
       for (const [id, value] of Object.entries(preset.values)) {
