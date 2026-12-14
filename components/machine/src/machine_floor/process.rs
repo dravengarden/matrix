@@ -4,6 +4,9 @@ use super::*;
 use std::time::Duration;
 pub fn unit_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<Vec<String>> {
     ensure!(witness::capable(), "machine_floor_failed_confinement");
+    restricted_args(env, plugin)
+}
+fn restricted_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<Vec<String>> {
     env.retain(|name, _| {
         !matches!(
             name.to_ascii_lowercase().as_str(),
@@ -129,4 +132,21 @@ pub async fn verify_unit(unit: &str, pid: Option<u32>) -> Result<()> {
         "machine_floor_failed_confinement"
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn anthropic_never_leaves_floor_machine_floor_helper_argv() {
+    for plugin in [false, true] {
+        let mut env = BTreeMap::from([
+            ("API_KEY".into(), "secret-value".into()),
+            ("https_proxy".into(), "proxy-value".into()),
+        ]);
+        let args = restricted_args(&mut env, plugin).unwrap();
+        assert_eq!(args[0], "systemd-run");
+        assert!(args.iter().any(|s| s == PROPERTY));
+        assert!(args.iter().any(|s| s == "--setenv=API_KEY"));
+        assert!(!env.contains_key("https_proxy"));
+        assert!(!args.join(" ").contains("-value"));
+    }
 }

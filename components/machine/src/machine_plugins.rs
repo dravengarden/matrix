@@ -3293,6 +3293,7 @@ impl MachinePluginStore {
         if auth.refresh != RefreshOwnership::CompareAndSwap {
             return Ok(Vec::new());
         }
+        self.floor_network(&package)?;
         let Some(envelope) = self.latest_auth_envelope(provider_id)? else {
             return Ok(Vec::new());
         };
@@ -6179,6 +6180,63 @@ mod tests {
             )
             .unwrap();
         envelope
+    }
+
+    #[tokio::test]
+    async fn anthropic_never_leaves_floor_permissive_device_cannot_grant_machine_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap(),
+        );
+        store
+            .use_device_config(crate::config::Handle::new(
+                anthropic_custody_config().config.unwrap(),
+            ))
+            .unwrap();
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                .unwrap();
+        let package = anthropic_package();
+        let envelope = seal_auth_for_test(
+            &scoped,
+            &package,
+            &signer,
+            2,
+            &anthropic_test_credential(&package, 2),
+        );
+        let root = scoped.auth_provider_root(&envelope.provider_id);
+        scoped.check_custody(&envelope).unwrap();
+        crate::machine_floor::MISSING_POLICY
+            .scope((), async {
+                assert!(
+                    store
+                        .apply_auth(&envelope)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("machine_floor_missing_policy")
+                );
+                assert!(
+                    scoped
+                        .prepare_auth_inner(&envelope, Some(&package))
+                        .is_err()
+                );
+                assert!(!root.exists());
+                let mut wipe = envelope.clone();
+                wipe.action = ProviderAuthAction::Wipe;
+                wipe.signature = signer
+                    .sign_namespaced(
+                        crate::machine_auth::PROVIDER_AUTH_SIGNATURE_NAMESPACE,
+                        &wipe.proof(),
+                    )
+                    .unwrap();
+                store.apply_auth(&wipe).await.unwrap();
+                assert!(root.join("replica-current.json").exists());
+                assert!(scoped.require_custody("claude-deepseek").is_ok());
+            })
+            .await;
     }
 
     #[tokio::test]

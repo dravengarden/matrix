@@ -88,7 +88,14 @@ struct Floor {
     digest: String,
 }
 static FLOOR: OnceLock<Option<Floor>> = OnceLock::new();
+// Simulate a configured but unreadable policy without mutating other tests' resident.
+#[cfg(test)]
+tokio::task_local!(pub(crate) static MISSING_POLICY: ());
 pub fn configured() -> bool {
+    #[cfg(test)]
+    if MISSING_POLICY.try_with(|_| ()).is_ok() {
+        return true;
+    }
     FLOOR.get().is_some()
 }
 pub async fn install(path: Option<&Path>, key: &str) -> Result<()> {
