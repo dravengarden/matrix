@@ -247,3 +247,35 @@ fn same_uid_cannot_reopen_controller_descriptors() -> Result<()> {
     assert!(result?.success());
     Ok(())
 }
+
+#[test]
+fn storage_failure_before_and_after_rename_keeps_range_recoverable() -> Result<()> {
+    for (fault, published) in [("portolan.lock", false), ("refs/heads/main", true)] {
+        let dir = tempfile::tempdir()?;
+        let rows = [row(1, 500)];
+        let git = Git::open(dir.path())?;
+        let mut cursor = Cursor::default();
+        git::FAULT.set(Some(fault));
+        let failure = cursor.publish(&git, &rows, true).unwrap_err();
+        assert_eq!(
+            failure
+                .downcast_ref::<std::io::Error>()
+                .unwrap()
+                .raw_os_error(),
+            Some(libc::ENOSPC)
+        );
+        assert_eq!(cursor.offset, 0);
+        let head = git.head()?;
+        assert_eq!(head.is_some(), published);
+        drop(git);
+        let recovered = Git::open(dir.path())?;
+        let mut replay = Cursor::default();
+        let (first, last, hash) = replay.publish(&recovered, &rows, true)?.unwrap();
+        assert_eq!((first, last), (1, 1));
+        if let Some(previous) = head {
+            assert_eq!(hash, previous);
+        }
+        assert!(replay.publish(&recovered, &rows, true)?.is_none());
+    }
+    Ok(())
+}

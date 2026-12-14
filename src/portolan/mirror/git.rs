@@ -21,11 +21,27 @@ fn oid(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(test)]
+fn fail_once(path: &Path) -> Result<()> {
+    if FAULT.get().is_some_and(|suffix| path.ends_with(suffix)) {
+        FAULT.set(None);
+        return Err(std::io::Error::from_raw_os_error(libc::ENOSPC).into());
+    }
+    Ok(())
+}
 fn sync(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    fail_once(path)?;
     File::open(path)?.sync_all()?;
     Ok(())
 }
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    #[cfg(test)]
+    fail_once(path)?;
     let mut f = OpenOptions::new()
         .write(true)
         .create_new(true)
