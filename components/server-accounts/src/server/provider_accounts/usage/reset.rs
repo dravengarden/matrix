@@ -119,7 +119,8 @@ async fn route(
     owner: &str,
     id: &ProviderAccountId,
 ) -> Result<Route, &'static str> {
-    match target_for(state, owner, id, Purpose::Reset)
+    let mut snapshot = UsageReadSnapshot::default();
+    match target_for(state, owner, id, Purpose::Reset, &mut snapshot)
         .await
         .map_err(public_code)?
     {

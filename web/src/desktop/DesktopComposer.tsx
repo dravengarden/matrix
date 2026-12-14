@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { closeCompletion } from "@codemirror/autocomplete";
 import { historyField } from "@codemirror/commands";
 import { Compartment, EditorState, StateEffect, Transaction } from "@codemirror/state";
@@ -104,12 +104,18 @@ function PersistentCanvas({ sessionId, ctrl, autoFocus = false }: Binding) {
     }
     if (editor.hasFocus()) ctrl.binding.onFocus();
   }, [ctrl.editorRef, sessionId]);
+  const setTextRef = useRef(ctrl.draft.setText);
+  setTextRef.current = ctrl.draft.setText;
+  const setText = useCallback((text: string) => {
+    if (!switching.current) setTextRef.current(text);
+  }, []);
   // Let the platform gateway refresh its remount seed without treating the
   // incoming document as user input or reconciling the previous images.
-  const draft = { ...ctrl.draft, setText: (text: string) => {
-    if (!switching.current) ctrl.draft.setText(text);
-  } };
-  return <NewPromptCanvas sessionId={sessionId} ctrl={{ ...ctrl, draft, editorRef }} autoFocus={autoFocus} />;
+  const stableCtrl = useMemo(
+    () => ({ ...ctrl, draft: { ...ctrl.draft, setText }, editorRef }),
+    [ctrl, setText],
+  );
+  return <NewPromptCanvas sessionId={sessionId} ctrl={stableCtrl} autoFocus={autoFocus} />;
 }
 
 const APPROVAL_SLOTS = {

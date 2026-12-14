@@ -270,7 +270,7 @@ export class UiTelemetryClient {
   }
 
   noteTyping(): void {
-    this.typingUntil = this.now() + 750;
+    this.typingUntil = this.now() + 1_500;
   }
 
   get interactionBusy(): boolean {
@@ -280,8 +280,7 @@ export class UiTelemetryClient {
   setBusy(channel: "scroll" | "ime", active: boolean): void {
     const wasBusy = this.busy.scroll || this.busy.ime;
     this.busy[channel] = active;
-    const isBusy = this.busy.scroll || this.busy.ime;
-    if (wasBusy && !isBusy && this.queue.length >= this.batchThreshold) {
+    if (wasBusy && !this.interactionBusy && this.queue.length >= this.batchThreshold) {
       this.requestIdleFlush();
     }
   }
@@ -729,6 +728,8 @@ export function installUiTelemetry(): void {
   };
   document.addEventListener("keydown", typing, { capture: true, passive: true });
   document.addEventListener("beforeinput", typing, { capture: true, passive: true });
+  document.addEventListener("compositionupdate", typing, { capture: true, passive: true });
+  document.addEventListener("compositionend", typing, { capture: true, passive: true });
 }
 
 export function recordClientSignalDrop(

@@ -594,19 +594,29 @@ function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
     const reader = host?.closest<HTMLElement>("[data-ui-conversation-reader]");
     if (!host || !bar || !reader || typeof ResizeObserver !== "function") return;
     let previous = -1;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
+    let frame = 0;
+    let blockSize: number | null = null;
+    // Coalesce CSS-variable writes onto the next animation frame so layout
+    // feedback on the ancestor reader never triggers a WebKit ResizeObserver loop.
+    const apply = () => {
+      frame = 0;
+      if (blockSize === null) return;
       const height = Math.round(
-        (entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height) +
-        Number.parseFloat(getComputedStyle(host).paddingBottom),
+        blockSize + (Number.parseFloat(getComputedStyle(host).paddingBottom) || 0),
       );
       if (height === previous) return;
       previous = height;
       host.style.setProperty("--cowboy-pane-dock-overlay-bottom", `${height + 6}px`);
       reader.style.setProperty("--cowboy-dock-clearance", `${height + 8}px`);
+    };
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return;
+      blockSize = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+      if (!frame) frame = requestAnimationFrame(apply);
     });
     observer.observe(bar, { box: "border-box" });
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
       reader.style.removeProperty("--cowboy-dock-clearance");
     };
