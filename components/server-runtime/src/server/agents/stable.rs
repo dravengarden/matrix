@@ -182,6 +182,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ordinary_capture_restart_after_alias_consolidation() -> Result<()> {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (_, alias, _) = tests_support::legacy_variant(state).await?;
+        let db = store(state)?;
+        db.start_capture(
+            |_| Ok(()),
+            crate::server::agent_tools::previous_group,
+            Some(OWNER_ID),
+            false,
+        )
+        .await?;
+        startup(state).await;
+        assert!(db.agent(OWNER_ID, &alias).await?.unwrap().archived);
+        let root = fixture._root.path();
+        let restarted = Store::connect(
+            &format!(
+                "sqlite://{}?mode=rwc",
+                root.join("capabilities.sqlite").display()
+            ),
+            root.join("artifacts"),
+        )
+        .await?;
+        restarted
+            .start_capture(
+                |_| Ok(()),
+                crate::server::agent_tools::previous_group,
+                Some(OWNER_ID),
+                false,
+            )
+            .await?;
+        startup(state).await;
+        assert_eq!(
+            restarted.portolan_history().await?.len(),
+            db.portolan_history().await?.len()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn alias_tuple_survives_repeated_generation_and_preserves_the_original_revision()
     -> Result<()> {
         let fixture = peer_notices::tests::fixture().await;
@@ -223,8 +263,26 @@ mod tests {
             .insert(DefaultKey::Preset, Some(full.clone()));
         db.replace_session_folders(Some(OWNER_ID), &folders).await?;
         state.hub.restore_session_folders(folders);
+        let head = db.agent(OWNER_ID, &canonical.0).await?.unwrap();
+        let original = catalog::preset(&head.definition);
+        db.revise_agent(
+            OWNER_ID,
+            &canonical.0,
+            head.current_revision,
+            &head.name,
+            &d,
+            false,
+        )
+        .await?;
+        let count = db.agents(OWNER_ID).await?.len();
         for _ in 0..2 {
             startup(state).await;
+            assert_eq!(db.agents(OWNER_ID).await?.len(), count);
+            let unchanged = legacy(state, OWNER_ID, "codex", Some(&account), original)
+                .await
+                .unwrap();
+            assert_eq!(unchanged.id, canonical.0);
+            assert_eq!(unchanged.preset.as_deref(), original);
             let folders = db.load_session_folders().await?;
             assert_eq!(
                 folders[0].defaults[&DefaultKey::DefaultAgentId].as_deref(),

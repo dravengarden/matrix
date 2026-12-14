@@ -87,8 +87,11 @@ export function ReplacementPlan({
   return (
     <>
       <Alert severity="info">
-        Create {plan.slug} on {runtime} with account {account}. Existing sessions and aliases stay
-        with the original Agent.
+        {plan.adopt
+          ? `Use existing ${plan.adopt.name} (${plan.adopt.id}, revision ${plan.adopt.revision}, ${plan.adopt.model ?? "default model"}, ${plan.adopt.effort ?? "default effort"}) with slug`
+          : "Create"}{" "}
+        {plan.slug} on {runtime} with account {account}. Existing sessions and aliases stay with the
+        original Agent.
       </Alert>
       <Typography>
         Aliases remaining on the original Agent —{" "}

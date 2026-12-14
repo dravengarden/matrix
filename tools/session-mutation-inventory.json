@@ -2309,7 +2309,7 @@
   },
   "src/core/session_trash.rs": {
     "call:arm_draft_timer": 1,
-    "call:begin_folder_tx": 1,
+    "call:begin_folder_tx": 2,
     "call:claim_trash_deletion_batch": 1,
     "call:commit_reserved_trash": 1,
     "call:persist_trash": 3,
@@ -2317,9 +2317,9 @@
     "call:reserve_trash_items": 1,
     "call:reserve_trash_items_inner": 3,
     "call:restore_items_checked": 1,
-    "call:sync_broadcast": 2,
+    "call:sync_broadcast": 3,
     "call:sync_emit": 2,
-    "ordering:folders": 14,
+    "ordering:folders": 15,
     "ordering:sessions": 11,
     "ordering:settings": 2,
     "setting:SESSION_TRASHED_WITH_PREFIX": 2,
@@ -2593,9 +2593,8 @@
     "call:restore_session_folders": 1
   },
   "components/server-runtime/src/server/agents/replace.rs": {
-    "call:begin_folder_tx": 1,
-    "call:replace_agent": 1,
-    "call:restore_session_folders": 1
+    "call:publish_agent_folders": 1,
+    "call:replace_agent": 1
   },
   "components/store/src/store/agents.rs": {
     "call:write_agent": 5,

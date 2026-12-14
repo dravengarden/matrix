@@ -791,6 +791,33 @@ impl Hub {
             .clone()
     }
 
+    /// Install the fence and enqueue the drain under the same gate as a
+    /// normal folder write. Never hold the synchronous gate over an await.
+    pub async fn ordered_folder_change(&self) -> Result<impl Send + use<>, String> {
+        let order = self.folder_tx_lock().lock_owned().await;
+        let (fence, drain) = {
+            let _gate = self.inner.sync_apply_gate.lock();
+            (self.begin_folder_tx()?, self.store_barrier())
+        };
+        match drain {
+            Some(ack) => {
+                if !matches!(ack.await, Ok(Ok(true))) {
+                    return Err("unavailable".into());
+                }
+            }
+            None if self.has_store_writer() => return Err("unavailable".into()),
+            None => {}
+        }
+        Ok((fence, order))
+    }
+
+    /// Preserve live session placements while publishing the committed defaults.
+    pub fn publish_agent_folders(&self, folders: Vec<crate::session_folders::SessionFolder>) {
+        let _gate = self.inner.sync_apply_gate.lock();
+        self.inner.folders.lock().set_folders(folders);
+        self.sync_broadcast("folders", Vec::new());
+    }
+
     pub fn folder_tx_lock(&self) -> std::sync::Arc<tokio::sync::Mutex<()>> {
         self.inner.folder_tx_lock.clone()
     }
@@ -1121,6 +1148,32 @@ mod tests {
             );
         }
         hub
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn replacement_waits_for_admitted_folder_mutations_and_publishes_sync() {
+        let hub = hub(&[]);
+        let mut events = hub.subscribe();
+        let task = {
+            let _gate = hub.inner.sync_apply_gate.lock();
+            let other = hub.clone();
+            let task = tokio::spawn(async move { other.ordered_folder_change().await.unwrap() });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while hub.folder_tx_lock().try_lock().is_ok() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert!(!*hub.inner.folder_tx_in_flight.lock());
+            task
+        };
+        let fence = task.await.unwrap();
+        assert!(*hub.inner.folder_tx_in_flight.lock());
+        hub.publish_agent_folders(vec![]);
+        assert!(
+            matches!(events.try_recv().unwrap().outbound(),crate::core::Outbound::SyncPatch{state,..} if state=="folders")
+        );
+        drop(fence);
+        assert!(!*hub.inner.folder_tx_in_flight.lock());
     }
 
     fn folders(hub: &Hub, mutation: &str, id: &str, args: serde_json::Value) {

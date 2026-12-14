@@ -130,6 +130,32 @@ fn definition(state: &AppState, old: &Agent, f: &Fields) -> Result<AgentRevision
     d.unattended_eligible = previous.unattended_eligible;
     Ok(d)
 }
+/// Reuse only untouched generated destinations. The preview discloses
+/// the existing defaults and name, all covered by the confirmation digest.
+async fn destination(
+    db: &Store,
+    owner: &str,
+    d: &AgentRevision,
+) -> Result<Option<(String, Agent)>> {
+    let generated = db.generated_agent_ids(owner).await?;
+    for (id, a) in db.agents(owner).await? {
+        if !a.archived && a.current_revision == 1 && a.slug.is_some() && generated.contains(&id) {
+            let mut proposed = d.clone();
+            if proposed.model.is_null() && proposed.effort.is_null() {
+                proposed.model = a.definition.model.clone();
+                proposed.effort = a.definition.effort.clone();
+                if let Some(p) = a.definition.override_policy.get("preset") {
+                    proposed.override_policy.insert("preset".into(), p.clone());
+                }
+            }
+            if proposed == a.definition {
+                return Ok(Some((id, a)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 async fn run(
     state: &AppState,
     owner: &str,
@@ -143,19 +169,13 @@ async fn run(
         !operation.is_empty() && operation.len() <= 128,
         "invalid_operation"
     );
-    let _order = state.hub.folder_tx_lock().lock_owned().await;
+    let _order = state
+        .hub
+        .ordered_folder_change()
+        .await
+        .map_err(anyhow::Error::msg)?;
     if let Some(receipt) = db.replacement_receipt(owner, operation, &digest).await? {
         return Ok(receipt);
-    }
-    let _fence = state
-        .hub
-        .begin_folder_tx()
-        .map_err(anyhow::Error::msg)
-        .context("agent_conflict")?;
-    if let Some(barrier) = state.hub.store_barrier() {
-        ensure!(matches!(barrier.await, Ok(Ok(true))), "unavailable");
-    } else {
-        ensure!(!state.hub.has_store_writer(), "unavailable");
     }
     let old = db.agent(owner, source).await?.context("agent_not_found")?;
     ensure!(
@@ -163,19 +183,38 @@ async fn run(
         "agent_conflict"
     );
     let f = &req.draft;
-    let d = definition(state, &old, f)?;
+    let draft = definition(state, &old, f)?;
+    let existing = destination(db, owner, &draft).await?;
+    let (slug, adopt, d, name) = if let Some((id, a)) = existing {
+        let info = json!({"id":id,"revision":a.current_revision,"name":a.name,"model":a.definition.model,"effort":a.definition.effort});
+        (
+            a.slug.context("agent_conflict")?,
+            Some(info),
+            a.definition,
+            a.name,
+        )
+    } else {
+        (
+            db.proposed_slug(owner, None, &draft).await?,
+            None,
+            draft,
+            f.name.clone(),
+        )
+    };
     let provider = catalog::admit(&state.accounts, owner, &d)
         .await
         .map_err(anyhow::Error::msg)?;
-    let slug = db.proposed_slug(owner, None, &d).await?;
+
     let inputs = db.replacement_inputs(owner, source, &d.account_id).await?;
     ensure!(inputs.revision == req.expected_revision, "agent_conflict");
     let admission = blueprint_admission(state, owner, &d).await?;
     let preview = crate::managed_calls::canonical_digest(&json!([
-        owner, source, operation, f, slug, inputs, admission
+        owner, source, operation, f, slug, inputs, admission, adopt, d
     ]));
     let Some(expected) = req.preview else {
-        return Ok(json!({"preview":preview,"slug":slug,"compatible":true,"inputs":inputs}));
+        return Ok(
+            json!({"adopt":adopt,"preview":preview,"slug":slug,"compatible":true,"inputs":inputs}),
+        );
     };
     ensure!(preview == expected, "agent_conflict");
     for route in &req.selected.routes {
@@ -183,8 +222,13 @@ async fn run(
             .await?
             .context("agent_conflict")?;
     }
-    let id = cowboy::model::short_id::mint_m("agt");
+    let id = adopt
+        .as_ref()
+        .and_then(|v| v["id"].as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| cowboy::model::short_id::mint_m("agt"));
     let binding = Binding {
+        pair: None,
         route: None,
         alias: None,
         id: id.clone(),
@@ -221,7 +265,8 @@ async fn run(
             owner,
             source,
             id: &id,
-            name: &f.name,
+            name: &name,
+            adopt: adopt.is_some(),
             slug: &slug,
             operation,
             digest: &digest,
@@ -232,7 +277,7 @@ async fn run(
         })
         .await?;
     if !req.selected.folders.is_empty() {
-        state.hub.restore_session_folders(folders);
+        state.hub.publish_agent_folders(folders);
     }
     Ok(receipt)
 }
@@ -379,6 +424,7 @@ mod tests {
         let second = second_account(state, db).await?;
         db.execute_for_test(r#"UPDATE machines SET public_key='fixture-key', inventory='{"workspaces":[{"id":"project","display_name":"Project","canonical_path":"/srv/project"}]}' WHERE id='ovh'"#).await?;
         let (moved, prior) = stage_fixture(state, &source, "report").await?;
+        db.execute_for_test(&format!("UPDATE automations SET active_revision_id=pending_revision_id,pending_revision_id=NULL,state='active' WHERE id='{moved}'")).await?;
         let kept = stage_fixture(state, &source, "unselected").await?;
         let original = db.automation_binding(OWNER_ID, &prior).await?.unwrap();
         let mut request = json!({"draft":{"name":"Replacement","runtime":"codex","backend":"codex.openai","account_id":second,"model":null,"effort":null},"expected_revision":1,"operation_id":"replace-automation","selected":{"folders":[],"routes":[],"automations":[moved]}});
@@ -406,7 +452,21 @@ mod tests {
         assert_ne!(revision, prior);
         assert_eq!(
             db.automation_agent_targets(OWNER_ID, &source).await?,
-            vec![kept]
+            vec![kept.clone()]
+        );
+        db.execute_for_test(&format!(
+            "UPDATE automations SET state='archived' WHERE id='{}'",
+            kept.0
+        ))
+        .await?;
+        db.replace_session_folders(Some(OWNER_ID), &[]).await?;
+        let agent = db.agent(OWNER_ID, &source).await?.unwrap();
+        assert_eq!(
+            db.revise_agent(OWNER_ID, &source, 1, &agent.name, &agent.definition, true)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "agent_in_use"
         );
         assert_eq!(
             db.automation_agent_targets(OWNER_ID, new).await?,
@@ -437,6 +497,97 @@ mod tests {
                 .provider_account_id
                 .as_deref(),
             Some(second.as_str())
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn generated_destination_and_folder_only_move_ignore_unavailable_automation() -> Result<()>
+    {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (_, account) = tests_support::seed(state, "codex").await?;
+        let db = store(state)?;
+        let second = second_account(state, db).await?;
+        db.execute_for_test(&format!(
+            "UPDATE identities SET handle='first' WHERE source_account_id='{account}'"
+        ))
+        .await?;
+        defaults::generate(&state.accounts, OWNER_ID).await?;
+        let heads = db.agents(OWNER_ID).await?;
+        let (source, old) = heads
+            .iter()
+            .find(|(_, a)| a.slug.as_deref() == Some("codex-first"))
+            .unwrap();
+        let (dest, existing) = heads
+            .iter()
+            .find(|(_, a)| a.slug.as_deref() == Some("codex-pika"))
+            .unwrap();
+        db.execute_for_test(r#"UPDATE machines SET public_key='fixture-key', inventory='{"workspaces":[{"id":"project","display_name":"Project","canonical_path":"/srv/project"}]}' WHERE id='ovh'"#).await?;
+        let kept = stage_fixture(state, source, "offline").await?;
+        db.execute_for_test("UPDATE machines SET inventory='{}' WHERE id='ovh'")
+            .await?;
+        let mut folders = db.load_session_folders().await?;
+        let folder = folders.iter_mut().find(|f| f.id == "codex-one").unwrap();
+        folder.defaults.insert(
+            crate::session_folders::defaults::DefaultKey::DefaultAgentId,
+            Some(source.clone()),
+        );
+        db.replace_session_folders(Some(OWNER_ID), &folders).await?;
+        let mut request = json!({"expected_revision":old.current_revision,"draft":{"name":"Replacement","account_id":second,"runtime":"codex","backend":"codex.openai","model":existing.definition.model,"effort":existing.definition.effort,"allow_session_override":true},"operation_id":"adopt","selected":{"folders":["codex-one"],"automations":[],"routes":[]}});
+        let plan = run(
+            state,
+            OWNER_ID,
+            source,
+            serde_json::from_value(request.clone())?,
+            "plan".into(),
+        )
+        .await?;
+        assert_eq!(plan["adopt"]["id"], *dest);
+        assert_eq!(plan["inputs"]["automations"][&kept.0], kept.1);
+        request["preview"] = plan["preview"].clone();
+        let receipt = run(
+            state,
+            OWNER_ID,
+            source,
+            serde_json::from_value(request)?,
+            "apply".into(),
+        )
+        .await?;
+        assert_eq!(receipt["id"], *dest);
+        assert_eq!(receipt["adopted"], true);
+        assert_eq!(db.agents(OWNER_ID).await?.len(), heads.len());
+        assert_eq!(
+            db.automation_agent_targets(OWNER_ID, source).await?,
+            vec![kept]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn archive_serializes_against_route_creation() -> Result<()> {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (source, _) = tests_support::seed(state, "codex").await?;
+        let db = store(state)?;
+        let d = db.agent(OWNER_ID, &source).await?.unwrap().definition;
+        let id = db.create_agent(OWNER_ID, "race", &d, None).await?;
+        let route = Route {
+            role: "analyst".into(),
+            class: "routine".into(),
+            agent_ids: vec![id.clone()],
+            revision: 0,
+            pins: None,
+            overlay: None,
+        };
+        let (archive, route) = tokio::join!(
+            db.revise_agent(OWNER_ID, &id, 1, "race", &d, true),
+            db.save_agent_route(OWNER_ID, "triage", &route)
+        );
+        assert_ne!(archive.is_ok(), route.is_ok());
+        assert_eq!(
+            db.agent(OWNER_ID, &id).await?.unwrap().archived,
+            route.is_err()
         );
         Ok(())
     }

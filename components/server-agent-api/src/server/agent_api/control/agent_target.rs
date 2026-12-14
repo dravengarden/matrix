@@ -41,8 +41,15 @@ pub(super) async fn select(
         if let Some(target) = target
             && let Some(id) = target.get("agent_id").and_then(Value::as_str)
         {
-            let binding =
-                web::agents::resolve(state, owner, id, &target["overrides"], false).await?;
+            let binding = web::agents::resolve_pinned(
+                state,
+                owner,
+                id,
+                target["agent_revision"].as_i64(),
+                &target["overrides"],
+                false,
+            )
+            .await?;
             gate(state, owner, &binding).await?;
             let overrides = target["overrides"].clone();
             project(target, &binding, &overrides, name != "sessions.duplicate")?;
@@ -69,7 +76,15 @@ pub(super) async fn select(
             web::agents::routes::select(state, parent, owner, id, &overrides, &json!(fields))
                 .await?
         } else {
-            web::agents::resolve(state, owner, id, &overrides, false).await?
+            web::agents::resolve_pinned(
+                state,
+                owner,
+                id,
+                fields.get("agent_revision").and_then(Value::as_i64),
+                &overrides,
+                false,
+            )
+            .await?
         }
     } else {
         if !overrides.is_null() {
@@ -198,6 +213,13 @@ mod tests {
             assert_eq!(named.id, b.id);
             assert_eq!(named.alias, b.alias);
             assert_eq!(args["preset"], full);
+            let mut receipt = json!({"status":"accepted"});
+            super::super::apply::annotate(&mut receipt, Some(b), true);
+            assert_eq!(
+                receipt["alias_warning"],
+                json!({"alias":alias,"canonical_id":named.id})
+            );
+            assert!(receipt["deprecation"].is_string());
         }
     }
 
@@ -207,6 +229,7 @@ mod tests {
         let state = &fixture.state;
         let account = web::agents::tests_support::deny_account(state).await;
         let binding = web::agents::Binding {
+            pair: None,
             route: None,
             alias: None,
             id: "agent".into(),

@@ -28,6 +28,29 @@ macro_rules! edits {
                     .await?)
             }
 
+            pub(in crate::store) async fn check_archive_tx(
+                &self, tx: &mut sqlx::Transaction<'_, $db>, owner:&str,id:&str,
+            ) -> Result<()> {
+                Self::lock_key_tx(tx,&format!("owner:stage:{owner}"),chrono::Utc::now().timestamp_millis()).await?;
+                let active: Option<String> = sql::query_scalar("SELECT a.id FROM automations a
+                    JOIN automation_revision_bindings b ON b.owner_user_id=a.owner_user_id AND b.revision_id IN (a.active_revision_id,a.pending_revision_id)
+                    JOIN binding_snapshots s ON s.owner_user_id=b.owner_user_id AND s.id=b.snapshot_id
+                    WHERE a.owner_user_id=$1 AND s.agent_id=$2 AND a.state<>'archived' LIMIT 1")
+                    .bind(owner).bind(id).fetch_optional(&mut **tx).await?;
+                ensure!(active.is_none(),"agent_in_use");
+                let folders:Vec<String>=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1")
+                    .bind(owner).fetch_all(&mut **tx).await?;
+                for raw in folders {
+                    ensure!(serde_json::from_str::<serde_json::Value>(&raw)?["default_agent_id"]!=id,"agent_in_use");
+                }
+                let routes:Vec<String>=sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
+                    .bind(owner).fetch_all(&mut **tx).await?;
+                for raw in routes {
+                    ensure!(!serde_json::from_str::<Vec<String>>(&raw)?.iter().any(|s|s==id),"agent_in_use");
+                }
+                Ok(())
+            }
+
             pub(in crate::store) async fn lock_targets_tx(
                 &self,
                 tx: &mut sqlx::Transaction<'_, $db>,

@@ -350,7 +350,11 @@ async fn submission_reply_at(
     }
 }
 
-fn annotate(result: &mut Value, selection: Option<web::agents::Binding>, deprecated: bool) {
+pub(super) fn annotate(
+    result: &mut Value,
+    selection: Option<web::agents::Binding>,
+    deprecated: bool,
+) {
     if let Some(b) = selection {
         if let Some(route) = b.route {
             result["matrix_route"] = route;

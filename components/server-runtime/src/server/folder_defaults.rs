@@ -223,6 +223,30 @@ pub fn workspace<'a>(
     Ok(candidate)
 }
 
+pub(super) fn admitted_values(
+    state: &AppState,
+    req: &NewSessionRequest,
+    generation: &ResolvedProviderGeneration,
+) -> Result<BTreeMap<String, String>, String> {
+    let values = preset_values(state, &req.provider, generation, req.preset.as_deref())?;
+    if let Some(b) = &req.binding {
+        let model = serde_json::json!(values.get("model"));
+        let effort = serde_json::json!(
+            ["reasoning_effort", "effort", "thought_level"]
+                .into_iter()
+                .find_map(|k| values.get(k))
+        );
+        if b.pair.as_ref().is_some_and(|pair| pair != &(model, effort))
+            || b.route
+                .as_ref()
+                .is_some_and(|route| route["generation"] != generation.digest)
+        {
+            return Err("agent_conflict".into());
+        }
+    }
+    Ok(values)
+}
+
 pub fn preset_values(
     state: &AppState,
     provider: &str,

@@ -1147,12 +1147,7 @@ pub(super) async fn create_machine_session(
         return (StatusCode::CONFLICT, error).into_response();
     }
 
-    let configuration = match folder_defaults::preset_values(
-        state,
-        &req.provider,
-        &provider_generation,
-        req.preset.as_deref(),
-    ) {
+    let configuration = match folder_defaults::admitted_values(state, &req, &provider_generation) {
         Ok(values) => values,
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
     };

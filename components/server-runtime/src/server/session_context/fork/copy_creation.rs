@@ -1,6 +1,39 @@
 //! Durable destination registration for a linked copy.
 use super::*;
 
+pub(super) async fn admit_duplicate(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    request: &mut DuplicateRequest,
+) -> Result<Option<agents::Binding>, String> {
+    let mut admitted = None;
+    if let Some(id) = &request.agent_id {
+        if !request.config.is_empty() {
+            return Err("invalid_override".into());
+        }
+        let b = agents::resolve_pinned(
+            state,
+            &auth.principal.user_id,
+            id,
+            request.agent_revision,
+            &request.overrides,
+            auth.is_person(),
+        )
+        .await
+        .map_err(str::to_owned)?;
+        request.agent_id = Some(b.id.clone());
+        admitted = Some(agents::Binding {
+            alias: None,
+            ..b.clone()
+        });
+        request.agent_revision = Some(b.revision);
+        request.provider = b.provider;
+        request.provider_account_id = b.account;
+        request.preset = b.preset;
+    }
+    Ok(admitted)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn create_duplicate_destination(
     state: &Arc<AppState>,
@@ -9,6 +42,7 @@ pub(super) async fn create_duplicate_destination(
     source_title: &str,
     plan: &DuplicatePlan,
     request: &DuplicateRequest,
+    binding: Option<agents::Binding>,
     machine_id: String,
     runtime_machine_id: Option<String>,
     project: String,
@@ -45,7 +79,7 @@ pub(super) async fn create_duplicate_destination(
         agent_id: request.agent_id.clone(),
         agent_revision: request.agent_revision,
         overrides: request.overrides.clone(),
-        binding: None,
+        binding,
         provider: request.provider.clone(),
         provider_account_id: Some(request.provider_account_id.clone()),
         machine_id,
@@ -79,4 +113,38 @@ pub(super) async fn create_duplicate_destination(
         return Err(creation_error(response).await);
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn linked_copy_carries_nondefault_alias_binding_through_session_admission() {
+    use serde_json::json;
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (_, alias, preset) = agents::tests_support::legacy_variant(state).await.unwrap();
+    agents::startup(state).await;
+    let auth = AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: crate::server::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let mut request: DuplicateRequest =
+        serde_json::from_value(json!({"operation":"linked","agent_id":alias})).unwrap();
+    let binding = admit_duplicate(state, &auth, &mut request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(binding.id, alias);
+    let mut create:NewSessionRequest=serde_json::from_value(json!({"machine_id":"project","cwd":"/project","agent_id":request.agent_id,"agent_revision":request.agent_revision,"provider":request.provider,"provider_account_id":request.provider_account_id,"preset":request.preset})).unwrap();
+    create.binding = Some(binding);
+    agents::prepare_session(state, &auth, &mut create)
+        .await
+        .unwrap();
+    assert_eq!(create.preset, Some(format!("codex/{}", preset.id)));
+    assert_eq!(create.binding.unwrap().id, request.agent_id.unwrap());
 }

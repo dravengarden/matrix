@@ -26,6 +26,13 @@ export interface ReplacementPreview {
   slug: string;
   preview: string;
   compatible: boolean;
+  adopt?: {
+    id: string;
+    name: string;
+    revision: number;
+    model: string | null;
+    effort: string | null;
+  } | null;
   inputs: Record<keyof ReplacementSelection | "aliases", Record<string, number | string>>;
 }
 export interface Agent extends AgentDraft {
@@ -107,6 +114,24 @@ async function request<T>(url: string, method = "GET", body?: unknown): Promise<
     throw new Error((await apiFetchText(response)).trim() || `Request failed (${response.status})`);
   return response.status === 204 ? (undefined as T) : apiFetchJson<T>(response);
 }
+type Challenge = { challenge: string; publicKey: SerializedCardeaPasskeyRequestOptions };
+async function confirmEdit<T extends object>(
+  send: (step: unknown) => Promise<T | Challenge>,
+): Promise<T> {
+  const plan = await send({ action: "begin" });
+  if (!("publicKey" in plan)) return plan;
+  const credential = await navigator.credentials.get({
+    publicKey: prepareCardeaPasskeyRequestOptions(plan.publicKey),
+  });
+  if (!(credential instanceof PublicKeyCredential)) throw new Error("Confirmation cancelled");
+  const result = await send({
+    action: "confirm",
+    challenge: plan.challenge,
+    assertion: serializeCardeaPasskeyAssertion(credential),
+  });
+  if ("publicKey" in result) throw new Error("Confirmation expired");
+  return result;
+}
 export const agentsApi = {
   async list(): Promise<Agent[] | null> {
     const response = await apiFetch("/api/agents", {
@@ -125,10 +150,13 @@ export const agentsApi = {
   report: () => request<MigrationReport>("/api/agents/migration-report"),
   create: (draft: AgentDraft) => request<Agent>("/api/agents", "POST", draft),
   edit: (agent: Agent, draft: AgentDraft) =>
-    request<Agent>(path(agent.id), "PATCH", {
-      ...draft,
-      expected_revision: agent.revision,
-    }),
+    confirmEdit<Agent>((step_up) =>
+      request<Agent | Challenge>(path(agent.id), "PATCH", {
+        ...draft,
+        expected_revision: agent.revision,
+        step_up,
+      }),
+    ),
   previewReplacement: (agent: Agent, draft: AgentDraft, operation_id: string) =>
     request<ReplacementPreview>(path(agent.id) + "/replace", "POST", {
       draft,
@@ -154,19 +182,7 @@ export const agentsApi = {
         selected,
         step_up,
       });
-    const plan = await send({ action: "begin" });
-    if ("staged_automation_revisions" in plan) return plan;
-    const credential = await navigator.credentials.get({
-      publicKey: prepareCardeaPasskeyRequestOptions(plan.publicKey),
-    });
-    if (!(credential instanceof PublicKeyCredential)) throw new Error("Confirmation cancelled");
-    const result = await send({
-      action: "confirm",
-      challenge: plan.challenge,
-      assertion: serializeCardeaPasskeyAssertion(credential),
-    });
-    if (!("staged_automation_revisions" in result)) throw new Error("Confirmation expired");
-    return result;
+    return confirmEdit<{ staged_automation_revisions: string[] }>(send);
   },
   slug: (agent: Agent, slug?: string) =>
     request<{ slug: string }>(path(agent.id) + "/slug", "POST", {

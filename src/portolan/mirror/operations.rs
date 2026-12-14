@@ -15,6 +15,20 @@ pub struct Caller<'a> {
     pub defaults_hub: Option<&'a crate::core::Hub>,
     pub agent_session: Option<&'a str>,
 }
+impl Caller<'_> {
+    async fn archive_fence(&self, archive: bool) -> Result<Option<impl Send + use<>>> {
+        if !archive {
+            return Ok(None);
+        }
+        let hub = self.defaults_hub.context("missing folder service")?;
+        Ok(Some(
+            hub.ordered_folder_change()
+                .await
+                .map_err(anyhow::Error::msg)?,
+        ))
+    }
+}
+
 pub struct Review {
     documents: Vec<serde_json::Value>,
     files: Files,
@@ -219,7 +233,7 @@ impl Mirror {
             .context("catalog required")?
             .agent_defaults(before, fields)?;
         let receipt = self.admission(caller, &projected, c).await?;
-        if before.model != projected.model || before.effort != projected.effort {
+        if crate::store::agents::stable::requires_approval(before, &projected) {
             c.incomparable.insert(key.into());
         }
         c.agent_defaults.insert(key.into(), projected);
@@ -454,6 +468,7 @@ impl Mirror {
                     .await?;
             }
             "agents" => {
+                let _order = caller.archive_fence(fields["delete"] == true).await?;
                 self.store
                     .revise_agent_blueprint(
                         caller.owner,

@@ -16,8 +16,8 @@ mod catalog;
 pub mod initiated;
 mod resolve;
 pub use initiated::{CallerKind, Refusal, agent_initiated_allowed, creation_refusal};
-pub use resolve::{Binding, legacy, resolve};
-pub(super) use resolve::{persist, prepare_session, stage_target};
+pub use resolve::{Binding, legacy, resolve, resolve_pinned};
+pub(super) use resolve::{persist, prepare_session, stage_target, staged_binding};
 mod defaults;
 mod migration;
 mod replace;
@@ -260,6 +260,7 @@ struct Fields {
 
 enum Change {
     Create(Fields),
+    #[cfg(test)]
     Patch(String, Value),
     Duplicate(String, String),
     Archive(String, i64),
@@ -274,7 +275,6 @@ async fn write(state: &AppState, auth: &AuthenticatedProductRequest, change: Cha
 
 async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> {
     let db = store(state)?;
-    let mut staged = None;
     let id = match change {
         Change::Create(f) => {
             let d = catalog::definition(state, &f, None)?;
@@ -291,72 +291,58 @@ async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> 
             db.create_stable_agent(owner, &name, &a.definition).await?
         }
         Change::Archive(id, expected) => {
+            let _order = state
+                .hub
+                .ordered_folder_change()
+                .await
+                .map_err(anyhow::Error::msg)?;
             let a = db.agent(owner, &id).await?.context("agent_not_found")?;
             db.revise_agent(owner, &id, expected, &a.name, &a.definition, true)
                 .await?;
             id
         }
+        #[cfg(test)]
         Change::Patch(id, mut patch) => {
-            let a = db.agent(owner, &id).await?.context("agent_not_found")?;
-            let updates = patch.as_object_mut().context("invalid_agent")?;
-            let expected = updates
-                .remove("expected_revision")
-                .and_then(|v| v.as_i64())
-                .context("missing_revision")?;
-            ensure!(expected == a.current_revision, "agent_conflict");
-            let d = &a.definition;
-            let mut fields = json!({"name":a.name,"runtime":d.runtime,"backend":d.backend_id,"account_id":d.account_id,"model":d.model,
-                "effort":d.effort,"allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true))});
-            fields.as_object_mut().unwrap().append(updates);
-            let f: Fields = serde_json::from_value(fields)?;
-            ensure!(
-                f.runtime == d.runtime && f.account_id == d.account_id,
-                "agent_identity_fixed"
-            );
-            let preset = (f.backend == d.backend_id && f.model == d.model && f.effort == d.effort)
-                .then(|| catalog::preset(d))
-                .flatten();
-            let mut next = catalog::definition(state, &f, preset)?;
-            // A partial form edit cannot discard restrictions outside the form.
-            next.tools.clone_from(&d.tools);
-            next.mcp_bindings.clone_from(&d.mcp_bindings);
-            next.skills.clone_from(&d.skills);
-            next.placement.clone_from(&d.placement);
-            next.roles.clone_from(&d.roles);
-            next.budgets.clone_from(&d.budgets);
-            next.concurrency = d.concurrency;
-            next.unattended_eligible = d.unattended_eligible;
-            let provider = catalog::admit(&state.accounts, owner, &next)
-                .await
-                .map_err(anyhow::Error::msg)?;
-            if automation_changed(d, &next) {
-                let binding = Binding {
-                    route: None,
-                    alias: None,
-                    id: id.clone(),
-                    revision: expected.checked_add(1).context("agent_conflict")?,
-                    pin: state
-                        .supervisor
-                        .single_allowed_runtime_machine(&provider)
-                        .map(str::to_owned),
-                    provider,
-                    account: next.account_id.parse().map_err(anyhow::Error::msg)?,
-                    preset: None,
-                };
-                let plans =
-                    automations::api::agent_binding::restage_plans(state, owner, &binding).await?;
-                staged = Some(
-                    db.revise_agent_with_automations(owner, &id, expected, &f.name, &next, &plans)
-                        .await?,
-                );
-            } else {
-                db.revise_agent(owner, &id, expected, &f.name, &next, false)
-                    .await?;
-            }
-            id
+            let plan = patch_fields(state, owner, &id, &mut patch).await?;
+            return commit_patch(state, owner, &id, &plan).await;
         }
     };
-    let mut result = read(state, owner, Some(&id)).await?;
+    read(state, owner, Some(&id)).await
+}
+
+type PatchPlan = (Agent, Fields, AgentRevision, String);
+
+async fn commit_patch(state: &AppState, owner: &str, id: &str, plan: &PatchPlan) -> Result<Value> {
+    let db = store(state)?;
+    let (a, f, next, provider) = plan;
+    let mut staged = None;
+    let expected = a.current_revision;
+    let d = &a.definition;
+    if automation_changed(d, next) {
+        let binding = Binding {
+            pair: None,
+            route: None,
+            alias: None,
+            id: id.to_owned(),
+            revision: expected.checked_add(1).context("agent_conflict")?,
+            pin: state
+                .supervisor
+                .single_allowed_runtime_machine(provider)
+                .map(str::to_owned),
+            provider: provider.clone(),
+            account: next.account_id.parse().map_err(anyhow::Error::msg)?,
+            preset: None,
+        };
+        let plans = automations::api::agent_binding::restage_plans(state, owner, &binding).await?;
+        staged = Some(
+            db.revise_agent_with_automations(owner, id, expected, &f.name, next, &plans)
+                .await?,
+        );
+    } else {
+        db.revise_agent(owner, id, expected, &f.name, next, false)
+            .await?;
+    }
+    let mut result = read(state, owner, Some(id)).await?;
     if let Some(ids) = staged {
         result["staged_automation_revisions"] = json!(ids);
     }
@@ -387,13 +373,102 @@ struct Expected {
 async fn create(State(s): Server, Extension(a): Auth, Json(f): Json<Fields>) -> Response {
     write(&s, &a, Change::Create(f)).await
 }
+async fn patch_fields(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    patch: &mut Value,
+) -> Result<PatchPlan> {
+    let db = store(state)?;
+    let a = db.agent(owner, id).await?.context("agent_not_found")?;
+    let updates = patch.as_object_mut().context("invalid_agent")?;
+    let expected = updates
+        .remove("expected_revision")
+        .and_then(|v| v.as_i64())
+        .context("missing_revision")?;
+    ensure!(expected == a.current_revision, "agent_conflict");
+    ensure!(!a.archived, "agent_conflict");
+    let d = &a.definition;
+    let mut fields = json!({"name":a.name,"runtime":d.runtime,"backend":d.backend_id,"account_id":d.account_id,"model":d.model,
+                "effort":d.effort,"allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true))});
+    fields.as_object_mut().unwrap().append(updates);
+    let f: Fields = serde_json::from_value(fields)?;
+    ensure!(
+        f.runtime == d.runtime && f.account_id == d.account_id,
+        "agent_identity_fixed"
+    );
+    let preset = (f.backend == d.backend_id && f.model == d.model && f.effort == d.effort)
+        .then(|| catalog::preset(d))
+        .flatten();
+    let mut next = catalog::definition(state, &f, preset)?;
+    for (key, value) in &d.override_policy {
+        if !matches!(key.as_str(), "preset" | "allow_session_override") {
+            next.override_policy.insert(key.clone(), value.clone());
+        }
+    }
+    // A partial form edit cannot discard restrictions outside the form.
+    next.tools.clone_from(&d.tools);
+    next.mcp_bindings.clone_from(&d.mcp_bindings);
+    next.skills.clone_from(&d.skills);
+    next.placement.clone_from(&d.placement);
+    next.roles.clone_from(&d.roles);
+    next.budgets.clone_from(&d.budgets);
+    next.concurrency = d.concurrency;
+    next.unattended_eligible = d.unattended_eligible;
+    let provider = catalog::admit(&state.accounts, owner, &next)
+        .await
+        .map_err(anyhow::Error::msg)?;
+
+    Ok((a, f, next, provider))
+}
+
 async fn patch(
     State(s): Server,
     Extension(a): Auth,
     Path(id): Path<String>,
-    Json(v): Json<Value>,
+    Extension(challenges): Extension<Arc<preferences::Challenges>>,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    Json(mut v): Json<Value>,
 ) -> Response {
-    write(&s, &a, Change::Patch(id, v)).await
+    if let Some(r) = a.account_write_refusal() {
+        return r;
+    }
+    let step = v.as_object_mut().and_then(|o| o.remove("step_up"));
+    let owner = &a.principal.user_id;
+    let plan = match patch_fields(&s, owner, &id, &mut v).await {
+        Ok(p) => p,
+        Err(e) => return response(Err(e)),
+    };
+    let (before, fields, next, _) = &plan;
+    let work = commit_patch(&s, owner, &id, &plan);
+    if !crate::store::agents::stable::requires_approval(&before.definition, next) {
+        return response(work.await);
+    }
+    let Some(step) = step.and_then(|s| serde_json::from_value(s).ok()) else {
+        return (
+            StatusCode::PRECONDITION_REQUIRED,
+            Json(json!({"error":{"code":"step_up_required"}})),
+        )
+            .into_response();
+    };
+    let admission = match blueprint_admission(&s, owner, next).await {
+        Ok(a) => a,
+        Err(e) => return response(Err(e)),
+    };
+    let digest = crate::managed_calls::canonical_digest(&json!([
+        "agent-update",
+        owner,
+        id,
+        before.current_revision,
+        fields,
+        admission
+    ]));
+    match replace::approval(&s, &a, &challenges, peer, &digest, &step).await {
+        Ok(approval) => {
+            response(crate::store::portolan::authorization::authorized(approval, work).await)
+        }
+        Err(reply) => *reply,
+    }
 }
 async fn duplicate(
     State(s): Server,

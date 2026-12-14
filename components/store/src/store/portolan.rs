@@ -138,6 +138,23 @@ macro_rules! journal {
             pub(super) async fn append_portolan(
                 &self, tx: &mut sqlx::Transaction<'_, $db>, edit: Edit<'_>,
             ) -> Result<()> {
+                self.append_projection(tx,edit,true).await
+            }
+            pub(super) async fn append_replacement_batch(
+                &self, tx:&mut sqlx::Transaction<'_,$db>, owner:&str, operation:&str,digest:&str, projections:Vec<String>
+            )->Result<()> {
+                let request=authorization::request().ok_or_else(||anyhow::anyhow!("missing authorization"))?;
+                ensure!(request.purpose==authorization::Purpose::Agent && request.digest==digest,"invalid agent approval");
+                for (index,projection) in projections.into_iter().enumerate() {
+                    let part = format!("agent-replace-{}-{index}",hex_sha256(operation.as_bytes()));
+                    self.append_projection(tx,Edit{owner,operation:&part,digest,agent_session:None,
+                        base:None,projection,privileged:true},index==0).await?;
+                }
+                Ok(())
+            }
+            async fn append_projection(
+                &self, tx:&mut sqlx::Transaction<'_,$db>,edit:Edit<'_>,first:bool,
+            )->Result<()> {
                 VALIDATE.get().ok_or_else(||anyhow::anyhow!("missing projection validator"))?(&edit.projection)?;
                 let request=authorization::request();
                 if let Some(req)=&request {
@@ -154,12 +171,7 @@ macro_rules! journal {
                 // One confirmed replacement can emit an Agent and several Route
                 // projections. The unique proof belongs to the first audit row.
                 // Each projection still checks the same authorization and digest.
-                let audit_proof = if request.as_ref().is_some_and(|r| r.purpose==authorization::Purpose::Agent) {
-                    let recorded:Option<i64> = sql::query_scalar(
-                        "SELECT revision FROM portolan_audit WHERE proof_id=$1 AND owner_id=$2 AND digest=$3"
-                    ).bind(proof).bind(edit.owner).bind(edit.digest).fetch_optional(&mut **tx).await?;
-                    proof.filter(|_| recorded.is_none())
-                } else { proof };
+                let audit_proof = proof.filter(|_| first);
                 let actor = hex_sha256(&serde_json::to_vec(&(edit.owner,edit.agent_session))?);
                 let revision: i64 = sql::query_scalar(
                     "INSERT INTO portolan_watermark(singleton,accepted) VALUES (1,1)

@@ -824,7 +824,12 @@ async fn prepare_target(
                 .as_ref()
                 .map(|a| a.overrides.clone())
                 .unwrap_or_default(),
-            binding: None,
+            binding: agents::staged_binding(
+                state,
+                &auth.principal.user_id,
+                context.staged_agent.as_ref(),
+            )
+            .await?,
             provider: target.provider.clone(),
             provider_account_id: Some(target.provider_account_id.clone()),
             machine_id: target.machine_id.clone(),

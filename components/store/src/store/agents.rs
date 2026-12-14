@@ -48,6 +48,55 @@ impl Account {
     }
 }
 
+fn validate_name(owner: &str, name: &str) -> Result<()> {
+    ensure!(
+        !owner.is_empty()
+            && super::provider_accounts::label_valid(name)
+            && name.trim() == name
+            && !name.contains('@'),
+        "invalid_agent_name"
+    );
+    Ok(())
+}
+
+struct Prepared<'a> {
+    edit: Option<(i64, bool)>,
+    source: Option<&'a str>,
+    plans: Option<&'a [Restage]>,
+    slug: Option<String>,
+    blueprint: Option<AgentChange<'a>>,
+}
+impl<'a> Write<'a> {
+    fn prepare(self) -> Prepared<'a> {
+        let mut blueprint = None;
+        let mut slug = None;
+        let (edit, source, plans) = match self {
+            Write::Blueprint(change) => {
+                let expected = change.expected;
+                let archive = change.fields["delete"] == true;
+                blueprint = Some(change);
+                (Some((expected, archive)), None, Some(&[] as &[Restage]))
+            }
+            Write::Rename(expected, value) => {
+                slug = Some(value);
+                (Some((expected, false)), None, None)
+            }
+            Write::Stable(value) => {
+                slug = Some(value);
+                (None, None, None)
+            }
+            Write::Create(key) => (None, key, None),
+            Write::Edit(expected, archive, plans) => (Some((expected, archive)), None, plans),
+        };
+        Prepared {
+            edit,
+            source,
+            plans,
+            slug,
+            blueprint,
+        }
+    }
+}
 impl Store {
     pub async fn revise_agent_with_automations(
         &self,
@@ -288,7 +337,7 @@ impl Store {
         definition: &AgentRevision,
         edit: Option<(i64, bool)>,
     ) -> Result<()> {
-        if let Some((expected, archive)) = edit {
+        if let Some((expected, _)) = edit {
             let prior = self
                 .agent_revision(owner, id, expected)
                 .await?
@@ -297,9 +346,6 @@ impl Store {
                 prior.runtime == definition.runtime && prior.account_id == definition.account_id,
                 "agent_identity_fixed"
             );
-            if archive {
-                self.ensure_unreferenced(owner, id).await?;
-            }
         }
         Ok(())
     }
@@ -311,33 +357,14 @@ impl Store {
         definition: &AgentRevision,
         write: Write<'_>,
     ) -> Result<(i64, Vec<String>)> {
-        let mut blueprint = None;
-        let mut slug = None;
-        let (edit, source, plans) = match write {
-            Write::Blueprint(change) => {
-                let expected = change.expected;
-                let archive = change.fields["delete"] == true;
-                blueprint = Some(change);
-                (Some((expected, archive)), None, Some(&[] as &[Restage]))
-            }
-            Write::Rename(expected, value) => {
-                slug = Some(value);
-                (Some((expected, false)), None, None)
-            }
-            Write::Stable(value) => {
-                slug = Some(value);
-                (None, None, None)
-            }
-            Write::Create(key) => (None, key, None),
-            Write::Edit(expected, archive, plans) => (Some((expected, archive)), None, plans),
-        };
-        ensure!(
-            !owner.is_empty()
-                && super::provider_accounts::label_valid(name)
-                && name.trim() == name
-                && !name.contains('@'),
-            "invalid_agent_name"
-        );
+        let Prepared {
+            edit,
+            source,
+            plans,
+            slug,
+            blueprint,
+        } = write.prepare();
+        validate_name(owner, name)?;
         definition.validate()?;
         self.check_edit(owner, id, definition, edit).await?;
         let payload = serde_json::to_string(definition)?;
@@ -346,18 +373,31 @@ impl Store {
             .checked_add(1)
             .context("revision exhausted")?;
         ensure!(revision < 4_503_599_627_370_496, "revision exhausted");
+        let approval = super::portolan::authorization::request()
+            .filter(|r| r.purpose == super::portolan::authorization::Purpose::Agent);
+        let operation = format!("agent-{id}-{revision}");
         let barrier = self.portolan.admit().await?;
         ensure!(blueprint.is_none() || barrier.enabled, "capture required");
         let staged = both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
-            let privileged = blueprint
+            if let Some(request) = &approval {
+                db.confirm_agent_edit(&mut tx, owner, &operation, &request.digest)
+                    .await?;
+            }
+            let privileged = approval.is_some()
+                || blueprint
+                    .as_ref()
+                    .is_some_and(|b| b.commit.confirmation.is_some());
+            if let Some(b) = blueprint
                 .as_ref()
-                .is_some_and(|b| b.commit.confirmation.is_some());
-            if let Some(b) = blueprint.as_ref().filter(|_| privileged) {
+                .filter(|b| b.commit.confirmation.is_some())
+            {
                 db.confirm_step_up(&mut tx, owner, b.operation, b.commit)
                     .await?;
             }
-            if let Some(plans) = plans {
+            if edit.is_some_and(|(_, archive)| archive) {
+                db.check_archive_tx(&mut tx, owner, id).await?;
+            } else if let Some(plans) = plans {
                 db.lock_targets_tx(&mut tx, owner, id, plans, None).await?;
             }
             let changed = if let Some((expected, archive)) = edit {
@@ -379,7 +419,7 @@ impl Store {
                 } else {
                     super::portolan::agent_projection(id, name, definition)?
                 };
-                let operation = format!("agent-{id}-{revision}");
+
                 let digest = crate::digest::hex_sha256(projection.as_bytes());
                 db.append_portolan(
                     &mut tx,
@@ -388,9 +428,14 @@ impl Store {
                         operation: blueprint
                             .as_ref()
                             .map_or(operation.as_str(), |b| b.operation),
-                        digest: blueprint
-                            .as_ref()
-                            .map_or(digest.as_str(), |b| b.commit.digest),
+                        digest: approval.as_ref().map_or_else(
+                            || {
+                                blueprint
+                                    .as_ref()
+                                    .map_or(digest.as_str(), |b| b.commit.digest)
+                            },
+                            |r| r.digest.as_str(),
+                        ),
                         agent_session: blueprint.as_ref().and_then(|b| b.session),
                         base: blueprint.as_ref().map(|b| b.commit.base),
                         projection,

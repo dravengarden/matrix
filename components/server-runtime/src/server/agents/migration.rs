@@ -384,7 +384,7 @@ pub(super) async fn translate_legacy(
         }
     }
     let mut translation = Translation::default();
-    for (id, a) in db.agents(owner).await? {
+    for (id, a) in db.legacy_agents(owner).await? {
         translation.names.insert(a.name);
         if a.alias_of.is_some()
             && let Err(code) = resolve(state, owner, &id, &Value::Null, false).await

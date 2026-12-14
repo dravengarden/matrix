@@ -945,6 +945,7 @@ async fn a_selected_agents_new_call_is_refused_with_the_account_label() -> Resul
     let (_, session) = tests_support::deny_parent(state, "caller").await;
     let meta = state.hub.session_info(&session).unwrap().meta;
     let binding = Binding {
+        pair: None,
         route: None,
         alias: None,
         id: "agent".into(),
@@ -1036,5 +1037,98 @@ async fn card_admission_uses_one_registry_and_separates_readiness_from_policy() 
     .await?;
     assert_eq!(candidates[0]["unusable_reason"], "account_unavailable");
     assert!(candidates[0]["account_id"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn widening_patch_requires_fresh_approval_and_stale_clients_conflict() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (id, _) = seed(state, "codex").await?;
+    let auth = caller(crate::prompt_origin::RequestCaller::Person);
+    let send = |v| {
+        patch(
+            State(state.clone()),
+            Extension(auth.clone()),
+            Path(id.clone()),
+            Extension(Arc::new(preferences::Challenges::default())),
+            None,
+            Json(v),
+        )
+    };
+    assert_eq!(
+        send(json!({"expected_revision":1,"allow_session_override":false}))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(json!({"expected_revision":1,"allow_session_override":true}))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let (m, e) = catalog::pair(&catalog::manifest(state, "codex")?.configuration.presets[0]);
+    for fields in [
+        json!({"expected_revision":2,"allow_session_override":true}),
+        json!({"expected_revision":2,"model":m,"effort":e}),
+    ] {
+        assert_eq!(
+            send(fields).await.status(),
+            StatusCode::PRECONDITION_REQUIRED
+        );
+    }
+    assert_eq!(
+        store(state)?
+            .agent(OWNER_ID, &id)
+            .await?
+            .unwrap()
+            .current_revision,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn staged_alias_uses_the_admitted_pair_and_rejects_equal_number_alias_pins() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (_, alias, preset) = tests_support::legacy_variant(state).await?;
+    startup(state).await;
+    let auth = caller(crate::prompt_origin::RequestCaller::Person);
+    let mut target = json!({"agent_id":alias,"machine_id":"project","cwd":"/project"});
+    let (_, staged) = stage_target(state, &auth, Some(target.clone()))
+        .await
+        .unwrap();
+    let staged = staged.unwrap();
+    assert_ne!(staged.id, alias);
+    let mut req: NewSessionRequest = serde_json::from_value(target.clone())?;
+    req.agent_id = Some(staged.id.clone());
+    req.agent_revision = Some(staged.revision);
+    req.preset = staged.preset.clone();
+    req.binding = staged_binding(state, OWNER_ID, Some(&staged))
+        .await
+        .unwrap();
+    prepare_session(state, &auth, &mut req).await.unwrap();
+    assert_eq!(req.preset, Some(format!("codex/{}", preset.id)));
+    assert_eq!(req.binding.unwrap().id, staged.id);
+    target["agent_revision"] = json!(staged.revision);
+    assert_eq!(
+        stage_target(state, &auth, Some(target)).await.unwrap_err(),
+        "agent_conflict"
+    );
+    assert_eq!(
+        resolve_pinned(
+            state,
+            OWNER_ID,
+            &alias,
+            Some(staged.revision),
+            &Value::Null,
+            true
+        )
+        .await
+        .unwrap_err(),
+        "agent_conflict"
+    );
     Ok(())
 }

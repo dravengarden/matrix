@@ -11,13 +11,13 @@ pub(super) use selection::skills::preset_matches;
 mod wait_observation;
 
 pub use cleared_workers::{ClearedWorkers, current_worker};
-pub(super) use coordinator::cancel_call;
 pub use coordinator::{
     Coordinator, authorize, code_changes, code_observation_head, creator_grants, delete_child,
     dispatch_calls, dispatch_calls_from, dispatch_calls_with_options, handle, image_capabilities,
     mcp_parent, mcp_ready, owner_approved_restricted_effort, parent_deleted, resolve_models,
     shadow_route, touch_code_observation,
 };
+pub(super) use coordinator::{cancel_call, resolve_route_models};
 pub use history::pin_bounds;
 pub use notice_delivery::{
     DispatchGate, NoticeDispatchToken, after_notice_dispatch_error, before_notice_dispatch,

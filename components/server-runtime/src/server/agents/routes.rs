@@ -68,7 +68,13 @@ pub async fn select(
         let batch = calls::TARGET
             .scope(
                 b.clone(),
-                managed_calls::resolve_models(state, meta, &ledger, json!({"intents":[intent]})),
+                managed_calls::resolve_route_models(
+                    state,
+                    meta,
+                    &ledger,
+                    json!({"intents":[intent]}),
+                    Some((&b.provider, overrides)),
+                ),
             )
             .await
             .map_err(refusal("route_resolution_failed"))?;
@@ -81,13 +87,26 @@ pub async fn select(
         let Some(rows) = resolution["eligible_bindings"].as_array() else {
             continue;
         };
-        let manifest =
-            catalog::manifest(state, &b.provider).map_err(refusal("provider_unavailable"))?;
-        if let Some((row, preset)) = select_pair(&route, d, overrides, &workspace, &manifest, rows)
-        {
+        if rows.is_empty() {
+            continue;
+        }
+        let presets: Vec<ConfigurationPreset> =
+            serde_json::from_value(resolution["runtime_presets"].clone())
+                .map_err(refusal("provider_unavailable"))?;
+        if let Some((row, preset)) = select_pair(
+            &route,
+            d,
+            overrides,
+            &workspace,
+            &b.provider,
+            &presets,
+            rows,
+        ) {
+            let (model, effort) = catalog::pair(preset);
+            b.pair = Some((model.clone(), effort.clone()));
             b.preset = Some(format!("{}/{}", b.provider, preset.id));
             b.route = Some(
-                json!({"id":id,"revision":route.revision,"agent_id":key,"agent_revision":a.current_revision,"why":resolution["why"],"chosen":{"provider_rank":row["index"],"route_rank":order,"priority":row["priority"]},"role":role,"class":resolution["class"],"preset":b.preset}),
+                json!({"generation":row["generation"],"model":model,"effort":effort,"id":id,"revision":route.revision,"agent_id":key,"agent_revision":a.current_revision,"why":resolution["why"],"chosen":{"provider_rank":row["index"],"route_rank":order,"priority":row["priority"]},"role":role,"class":resolution["class"],"preset":b.preset}),
             );
             choices.push((rank(row, order).ok_or("invalid_route")?, b));
         }
@@ -108,6 +127,51 @@ pub async fn select(
             "override_denied"
         } else {
             "route_exhausted"
+        })
+}
+
+pub(in crate::server) fn admits_call(
+    state: &AppState,
+    b: &Binding,
+    target: &agent_tools::CallTarget,
+    generation: Option<&(String, String)>,
+) -> bool {
+    target.agent == b.provider
+        && target.recorded_preset().as_deref()
+            == b.preset
+                .as_deref()
+                .and_then(|p| p.split_once('/').map(|v| v.1))
+        && (b.route.is_none()
+            || admits_generation(
+                b,
+                generation.map(|g| g.1.as_str()),
+                &agent_tools::presets_on(
+                    state,
+                    &b.provider,
+                    generation.map(|g| (g.0.as_str(), g.1.as_str())),
+                ),
+            ))
+}
+
+pub(in crate::server) fn admits_generation(
+    b: &Binding,
+    digest: Option<&str>,
+    presets: &Value,
+) -> bool {
+    let Some(pair) = &b.pair else {
+        return b.route.is_none();
+    };
+    b.route
+        .as_ref()
+        .is_none_or(|r| r["generation"] == json!(digest))
+        && presets.as_array().is_some_and(|ps| {
+            ps.iter().any(|v| {
+                let Ok(p) = serde_json::from_value::<ConfigurationPreset>(v.clone()) else {
+                    return false;
+                };
+                b.preset.as_deref() == Some(format!("{}/{}", b.provider, p.id).as_str())
+                    && &catalog::pair(&p) == pair
+            })
         })
 }
 
@@ -243,11 +307,10 @@ fn select_pair<'a>(
     d: &AgentRevision,
     overrides: &Value,
     workspace: &ResolvedDefaults,
-    manifest: &'a ProviderManifest,
+    provider: &str,
+    presets: &'a [ConfigurationPreset],
     rows: &'a [Value],
 ) -> Option<(&'a Value, &'a ConfigurationPreset)> {
-    let presets = &manifest.configuration.presets;
-    let provider = &manifest.id;
     let inherited = folder_defaults::inherited_preset(provider, workspace, true);
     let workspace = presets
         .iter()
@@ -261,11 +324,18 @@ fn select_pair<'a>(
         .unwrap_or_default();
     let approved: Vec<_> = rows
         .iter()
-        .filter(|row| row["provider"] == *provider)
+        .filter(|row| row["provider"] == provider)
         .filter_map(|row| Some((row, presets.iter().find(|p| row["preset"] == p.id)?)))
         .collect();
-    for (_, tier) in &approved {
-        let (model, effort) = catalog::pair(tier);
+    let mut tiers = approved
+        .iter()
+        .filter(|(row, _)| row["explicit_only"] != true)
+        .map(|(_, p)| catalog::pair(p))
+        .collect::<Vec<_>>();
+    if tiers.is_empty() {
+        tiers.push(Default::default())
+    }
+    for (model, effort) in tiers {
         let pair = (
             inherit(
                 &overrides["model"],
@@ -327,7 +397,7 @@ fn eligible(
 // Internal transport only. A JSON caller cannot manufacture a pre-admitted pin.
 tokio::task_local! {static SELECTED:Binding;}
 pub async fn with_selection<T>(binding: Option<&Binding>, work: impl Future<Output = T>) -> T {
-    if let Some(b) = binding.filter(|b| b.route.is_some()) {
+    if let Some(b) = binding.filter(|b| b.alias.is_none()) {
         SELECTED.scope(b.clone(), work).await
     } else {
         work.await
@@ -368,6 +438,7 @@ async fn candidate(
         return None;
     }
     Some(Binding {
+        pair: None,
         id: key.to_owned(),
         revision: a.current_revision,
         account,
@@ -479,7 +550,8 @@ mod tests {
                 &d,
                 overrides,
                 &ResolvedDefaults::default(),
-                &m,
+                &m.id,
+                &m.configuration.presets,
                 approved,
             )
             .map(|(_, p)| p.id.clone())
@@ -494,6 +566,35 @@ mod tests {
         });
         assert!(!eligible(&r, &d, &preset, &request));
         assert_eq!(select(&r, &Value::Null, &rows), None);
+        let mut retained = preset.clone();
+        retained.values.insert("model".into(), "other".into());
+        assert_eq!(
+            select_pair(
+                &r,
+                &d,
+                &Value::Null,
+                &ResolvedDefaults::default(),
+                "codex",
+                std::slice::from_ref(&retained),
+                &rows
+            )
+            .unwrap()
+            .1,
+            &retained
+        );
+        let mut binding = resolve(state, OWNER_ID, &r.agent_ids[0], &Value::Null, false)
+            .await
+            .unwrap();
+        binding.pair = Some(catalog::pair(&retained));
+        binding.preset = Some(format!("codex/{}", preset.id));
+        binding.route = Some(json!({"generation":"old","model":"other","effort":effort}));
+        assert!(admits_generation(&binding, Some("old"), &json!([retained])));
+        assert!(!admits_generation(&binding, Some("old"), &json!([preset])));
+        assert!(!admits_generation(
+            &binding,
+            Some("new"),
+            &json!([retained])
+        ));
         r.overlay = None;
         d.override_policy.clear();
         assert!(!eligible(&r, &d, &preset, &request));

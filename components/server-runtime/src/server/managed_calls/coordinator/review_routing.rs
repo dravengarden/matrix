@@ -1079,6 +1079,16 @@ pub async fn resolve_models(
     ledger: &Ledger,
     args: Value,
 ) -> Result<Value, String> {
+    resolve_route_models(state, meta, ledger, args, None).await
+}
+
+pub(in crate::server) async fn resolve_route_models(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    args: Value,
+    route: Option<(&str, &Value)>,
+) -> Result<Value, String> {
     use selection::resolve::{self, Context, Intent, Provider};
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -1204,7 +1214,7 @@ pub async fn resolve_models(
                 .map(|v| &v["shadow"]["binding"])
                 .filter(|v| v.is_object()),
         };
-        resolutions.push(resolve::resolve(intent, &context));
+        resolutions.push(resolve::resolve_with_route(intent, &context, route));
     }
     super::super::super::cowboy_skills::resolve_skills_owner(state, meta).await?;
     Ok(json!({"revision":resolve::revision(),"resolutions":resolutions}))

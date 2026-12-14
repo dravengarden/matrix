@@ -74,6 +74,7 @@ pub async fn restore(state: &AppState, record: &Record) -> Result<Option<Binding
         );
     }
     Ok(Some(Binding {
+        pair: None,
         route,
         alias: None,
         id: id.into(),

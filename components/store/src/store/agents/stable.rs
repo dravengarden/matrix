@@ -1,6 +1,6 @@
 //! Slugs belong to heads. Neither a catalog refresh nor an Identity edit renames one.
 use super::*;
-use crate::session_folders::defaults::DefaultKey;
+
 use serde_json::Value;
 
 pub fn base_slug(runtime: &str, handle: &str) -> Result<String> {
@@ -21,6 +21,16 @@ pub fn base_slug(runtime: &str, handle: &str) -> Result<String> {
     Ok(format!("{prefix}-{handle}"))
 }
 
+/// A model/effort pair has no portable ordering across Providers. A change
+/// therefore needs the same owner confirmation as a broader override policy.
+pub fn requires_approval(before: &AgentRevision, after: &AgentRevision) -> bool {
+    before.model != after.model
+        || before.effort != after.effort
+        || before.backend_id != after.backend_id
+        || (before.override_policy.get("allow_session_override") != Some(&Value::Bool(true))
+            && after.override_policy.get("allow_session_override") == Some(&Value::Bool(true)))
+}
+
 pub fn configuration(d: &AgentRevision) -> AgentRevision {
     let mut key = d.clone();
     key.model = Value::Null;
@@ -30,6 +40,23 @@ pub fn configuration(d: &AgentRevision) -> AgentRevision {
 }
 
 impl Store {
+    /// Legacy selectors use the original revision even when a user-authored
+    /// head becomes canonical. Keep current archive state and revision for CAS.
+    pub async fn legacy_agents(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<(String, crate::store::reader_floor::Agent)>> {
+        let mut rows = self.agents(owner).await?;
+        for (id, a) in &mut rows {
+            if a.current_revision != 1 && (!a.archived || a.alias_of.is_some()) {
+                a.definition = self
+                    .agent_revision(owner, id, 1)
+                    .await?
+                    .context("missing_revision")?;
+            }
+        }
+        Ok(rows)
+    }
     pub async fn agent_identity(
         &self,
         owner: &str,
@@ -95,49 +122,6 @@ impl Store {
         self.write_agent(owner, &id, name, d, Write::Stable(slug))
             .await?;
         Ok(id)
-    }
-
-    pub async fn ensure_unreferenced(&self, owner: &str, id: &str) -> Result<()> {
-        // A pending replacement does not retire the approved active binding.
-        let referenced: Option<String> = both!(self, db, {
-            sql::query_scalar(
-                "SELECT a.id FROM automations a
-              JOIN automation_revision_bindings b ON b.owner_user_id=a.owner_user_id
-                AND b.revision_id IN (a.active_revision_id,a.pending_revision_id)
-              JOIN binding_snapshots s ON s.owner_user_id=b.owner_user_id AND s.id=b.snapshot_id
-              WHERE a.owner_user_id=$1 AND s.agent_id=$2 AND a.state<>'archived' LIMIT 1",
-            )
-            .bind(owner)
-            .bind(id)
-            .fetch_optional(&db.pool)
-            .await?
-        });
-        ensure!(referenced.is_none(), "agent_in_use");
-        for f in self.load_session_folders().await? {
-            ensure!(
-                f.owner_user_id.as_deref() != Some(owner)
-                    || f.defaults
-                        .get(&DefaultKey::DefaultAgentId)
-                        .and_then(Option::as_deref)
-                        != Some(id),
-                "agent_in_use"
-            );
-        }
-        let routes: Vec<String> = both!(self, db, {
-            sql::query_scalar("SELECT agent_ids FROM routes WHERE owner_user_id=$1")
-                .bind(owner)
-                .fetch_all(&db.pool)
-                .await?
-        });
-        for raw in routes {
-            ensure!(
-                !serde_json::from_str::<Vec<String>>(&raw)?
-                    .iter()
-                    .any(|s| s == id),
-                "agent_in_use"
-            );
-        }
-        Ok(())
     }
 
     pub async fn consolidate_agents(

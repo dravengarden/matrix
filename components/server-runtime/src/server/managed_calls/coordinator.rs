@@ -54,6 +54,7 @@ pub(super) mod replay;
 mod review_routing;
 mod signal_risk;
 pub use astra_gate::owner_approved_restricted_effort;
+pub(in crate::server) use review_routing::resolve_route_models;
 pub use review_routing::{resolve_models, shadow_route};
 pub(super) mod risk_profile;
 mod turn_budget;
@@ -1047,14 +1048,10 @@ async fn start(
         Ok(ready) => ready,
         Err(refused) => return replay::or_refuse(state, ledger, retry, refused).await,
     };
-    if let Some(binding) = selected
-        && (target.agent != binding.provider
-            || target.recorded_preset().as_deref()
-                != binding
-                    .preset
-                    .as_deref()
-                    .and_then(|p| p.split_once('/').map(|v| v.1)))
-    {
+    let routed = selected.as_ref().is_some_and(|b| b.route.is_some());
+    if selected.as_ref().is_some_and(|b| {
+        !crate::server::agents::routes::admits_call(state, b, &target, generation.as_ref())
+    }) {
         return error("agent_conflict", "not_submitted");
     }
     let call_id = &admission_ctx.call_id;
@@ -1062,7 +1059,7 @@ async fn start(
     let choice = crate::managed_calls::service::Choice {
         preset: target.recorded_preset(),
         selection,
-        generation: generation.filter(|_| request.purpose.is_review()),
+        generation: generation.filter(|_| routed || request.purpose.is_review()),
         owner_turn: Some(owner_turn),
     };
     let fence = match preflight::admission_fence(state, &request.conversation).await {

@@ -373,7 +373,12 @@ async fn resume_native_fork(
                 .as_ref()
                 .map(|a| a.overrides.clone())
                 .unwrap_or_default(),
-            binding: None,
+            binding: agents::staged_binding(
+                state,
+                &auth.principal.user_id,
+                current.staged_agent.as_ref(),
+            )
+            .await?,
             provider: source.provider.clone(),
             provider_account_id: Some(source.provider_account_id.clone()),
             machine_id,
@@ -432,18 +437,16 @@ async fn fork_agent(
         if !request.config.is_empty() || request.reuse.is_some() {
             return Err("invalid_override".into());
         }
-        let b = agents::resolve(
+        let b = agents::resolve_pinned(
             state,
             &auth.principal.user_id,
             agent,
+            request.agent_revision,
             &request.overrides,
             auth.is_person(),
         )
         .await
         .map_err(str::to_owned)?;
-        if request.agent_revision.is_some_and(|rev| rev != b.revision) {
-            return Err("agent_conflict".into());
-        }
         if b.provider != source.provider
             || b.account != source.provider_account_id
             || b.pin.as_ref().is_some_and(|pin| pin != &source.machine_id)
@@ -652,7 +655,12 @@ async fn create_and_finish_native_fork(
             .as_ref()
             .map(|a| a.overrides.clone())
             .unwrap_or_default(),
-        binding: None,
+        binding: agents::staged_binding(
+            state,
+            &auth.principal.user_id,
+            record.staged_agent.as_ref(),
+        )
+        .await?,
         provider: source.provider.clone(),
         provider_account_id: Some(source.provider_account_id.clone()),
         machine_id: selection.machine_id.clone(),
@@ -1115,27 +1123,9 @@ async fn duplicate_session(
         lookup_existing_duplicate(&state, &auth, &id, &request.operation, &fingerprint).await?;
     let source = info.meta.clone();
     let (machine_id, mut runtime_machine_id, project) = placement(&source)?;
-    if let Some(id) = &request.agent_id {
-        if !request.config.is_empty() {
-            return Err("invalid_override".into());
-        }
-        let b = agents::resolve(
-            &state,
-            &auth.principal.user_id,
-            id,
-            &request.overrides,
-            auth.is_person(),
-        )
-        .await
-        .map_err(str::to_owned)?;
-        if request.agent_revision.is_some_and(|rev| rev != b.revision) {
-            return Err("agent_conflict".into());
-        }
-        request.agent_revision = Some(b.revision);
-        request.provider = b.provider;
-        request.provider_account_id = b.account;
-        request.preset = b.preset;
-        runtime_machine_id = b.pin.or(runtime_machine_id);
+    let admitted = copy_creation::admit_duplicate(&state, &auth, &mut request).await?;
+    if let Some(b) = &admitted {
+        runtime_machine_id = b.pin.clone().or(runtime_machine_id)
     }
     let selection = NextAgent {
         provider: request.provider.clone(),
@@ -1176,6 +1166,7 @@ async fn duplicate_session(
             &source.title,
             &plan,
             &request,
+            admitted,
             machine_id,
             runtime_machine_id,
             project,

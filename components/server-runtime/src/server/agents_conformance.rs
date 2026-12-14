@@ -118,9 +118,13 @@ async fn compare(state: &AppState, owner: &str, r: &Reference) -> Result<()> {
                 && archived.definition.backend_id == d.backend_id,
             "alias identity mismatch"
         );
-        archived.definition
+        db.agent_revision(owner, alias, 1)
+            .await?
+            .context("missing_alias")?
     } else {
-        d
+        db.agent_revision(owner, &b.id, 1)
+            .await?
+            .context("missing_revision")?
     };
     ensure!(model == original.model, "model mismatch");
     ensure!(effort == original.effort, "effort mismatch");
@@ -222,7 +226,7 @@ async fn legacy_and_agent_resolution_match_for_every_reference_kind() -> Result<
     }
     db.revise_agent(OWNER_ID, &id, 1, "changed", &definition, false)
         .await?;
-    assert!(run(state).await.is_err());
+    run(state).await?;
     Ok(())
 }
 

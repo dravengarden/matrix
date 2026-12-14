@@ -595,8 +595,53 @@ fn escalation_rank(previous: &Value, candidate: &Value) -> Option<(bool, u8)> {
 
 type Resolution = Value;
 
+// An explicit Route constraint may select an owner-authorized preset outside
+// automatic ranking. Keep the automatic tier for missing-field inheritance.
+fn route_candidates(
+    intent: &Intent,
+    ctx: &Context<'_>,
+    provider: &Provider,
+    class: Class,
+    traits: &[String],
+    rows: &mut Vec<Value>,
+    request: &Value,
+) {
+    if request.as_object().is_none_or(serde_json::Map::is_empty) {
+        return;
+    }
+    for p in provider.presets.as_array().into_iter().flatten() {
+        let Some(id) = p["id"].as_str() else { continue };
+        if rows.iter().any(|v| v["id"] == id)
+            || request
+                .get("model")
+                .is_some_and(|m| m != &p["values"]["model"])
+            || request.get("effort").is_some_and(|e| {
+                !["reasoning_effort", "effort", "thought_level"]
+                    .iter()
+                    .any(|k| e == &p["values"][k])
+            })
+        {
+            continue;
+        }
+        let (explicit, _, _) = candidates(intent, ctx, provider, class, traits, Some(id));
+        for mut row in explicit {
+            row["explicit_only"] = json!(true);
+            rows.push(row)
+        }
+    }
+}
+
+#[cfg(test)]
+fn resolve(intent: &Intent, ctx: &Context<'_>) -> Resolution {
+    resolve_with_route(intent, ctx, None)
+}
+
 /// The same pure function is used by previews and post-admission shadow receipts.
-pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'_>) -> Resolution {
+pub(in crate::server::managed_calls) fn resolve_with_route(
+    intent: &Intent,
+    ctx: &Context<'_>,
+    route: Option<(&str, &Value)>,
+) -> Resolution {
     let (class, traits, declared_critical) = effective_class(intent, ctx.profile);
     let mut result = json!({"binding":null,"class":class,"why":[],"escalate_to":null,
         "escalate_when":["verify_failed_repeat","blocked","review_conflict","low_confidence"],
@@ -644,7 +689,16 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
             trace.push(json!({"step":"codex_class_cap","from":class,"to":class_for,
                 "hint":"declare risk critical with a category and reason for GPT-6.3-Astra High"}));
         }
-        let (rows, priority, denied) = candidates(intent, ctx, provider, class_for, &traits, named);
+        let (mut rows, priority, denied) =
+            candidates(intent, ctx, provider, class_for, &traits, named);
+        if let Some((id, request)) = route
+            && id == provider.id
+            && named.is_none()
+        {
+            route_candidates(
+                intent, ctx, provider, class_for, &traits, &mut rows, request,
+            );
+        }
         outside |= denied;
         trace.push(json!({"step":"candidate_filter","provider":provider.id,"eligible":rows.iter().map(|p| &p["id"]).collect::<Vec<_>>()}));
         for p in rows {
@@ -669,8 +723,14 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
     }
     trace.push(json!({"step":"provider_order","providers":choices.iter().map(|c| &c.2.id).collect::<Vec<_>>() }));
     result["why"] = json!(trace);
-    if crate::server::agents::calls::active().is_some() {
-        result["eligible_bindings"]=Value::Array(choices.iter().map(|(priority,index,provider,preset)|json!({"priority":priority,"index":index,"provider":provider.id,"preset":preset["id"]})).collect());
+    if let Some((id, _)) = route
+        && let Some(runtime) = ctx.providers.iter().find(|p| p.id == id)
+    {
+        result["runtime_presets"] = runtime.presets.clone();
+        result["eligible_bindings"]=Value::Array(choices.iter().filter(|(_,_,p,_)|p.id==id).map(|(priority,index,provider,preset)|json!({
+            "priority":priority,"index":index,"provider":provider.id,"preset":preset["id"],
+            "generation":provider.generation,"explicit_only":preset["explicit_only"]
+        })).collect());
     }
     if let Some((_, _, provider, preset)) = choices.first() {
         result["binding"] = binding(provider, preset);
@@ -813,6 +873,37 @@ mod tests {
         });
     }
 
+    #[test]
+    fn route_override_uses_named_policy_for_nonautomatic_presets() {
+        with_context(&profile(), |mut ctx| {
+            let i = intent();
+            let requested = json!({"model":"gpt-6.3-astra","effort":"max"});
+            for allowed in [false, true] {
+                ctx.owner_astra = allowed;
+                let result = resolve_with_route(&i, &ctx, Some(("codex", &requested)));
+                assert_eq!(
+                    result["eligible_bindings"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r["preset"] == "astra-6-3-max"
+                            && r["explicit_only"] == true
+                            && r["generation"] == "digest"),
+                    allowed
+                );
+                assert_eq!(
+                    result["why"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|v| v["eligible"]
+                            .as_array()
+                            .is_some_and(|a| a.contains(&json!("astra-6-3-max")))),
+                    allowed
+                );
+            }
+        });
+    }
     #[test]
     fn above_ceiling_requires_critical_or_owner() {
         with_context(&profile(), |mut ctx| {

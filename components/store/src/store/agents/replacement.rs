@@ -22,6 +22,7 @@ pub struct Selection {
     pub automations: Vec<String>,
 }
 pub struct Replacement<'a> {
+    pub adopt: bool,
     pub owner: &'a str,
     pub source: &'a str,
     pub id: &'a str,
@@ -84,12 +85,21 @@ impl Store {
         let owner = r.owner;
         let d = r.definition;
         d.validate()?;
-        ensure!(
-            super::super::provider_accounts::label_valid(r.name)
-                && !r.name.contains('@')
-                && r.name.trim() == r.name,
-            "invalid_agent_name"
-        );
+        validate_name(owner, r.name)?;
+        if r.adopt {
+            let existing = self.agent(owner, r.id).await?.context("agent_conflict")?;
+            ensure!(
+                r.id != r.source
+                    && existing.definition == *d
+                    && existing.name == r.name
+                    && !existing.archived
+                    && existing.alias_of.is_none()
+                    && existing.current_revision == 1
+                    && existing.slug.as_deref() == Some(r.slug),
+                "agent_conflict"
+            );
+            return Ok(());
+        }
         ensure!(
             self.proposed_slug(owner, None, d).await? == r.slug,
             "agent_conflict"
@@ -136,10 +146,16 @@ impl Store {
             ensure!(locked.rows_affected() == 1, "agent_conflict");
             let current = snapshot!(tx, owner, r.source, &d.account_id);
             ensure!(&current == r.inputs, "agent_conflict");
-            let count=sql::query("INSERT INTO agents(owner_user_id,id,name,slug,current_revision,archived,model_override) VALUES($1,$2,$3,$4,1,FALSE,$5) ON CONFLICT DO NOTHING")
+            if r.adopt {
+                let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=1 AND generation_key IS NOT NULL AND archived=FALSE AND alias_of IS NULL AND slug=$3 AND name=$4")
+                    .bind(owner).bind(r.id).bind(r.slug).bind(r.name).execute(&mut *tx).await?;
+                ensure!(locked.rows_affected() == 1, "agent_conflict");
+            } else {
+                let count=sql::query("INSERT INTO agents(owner_user_id,id,name,slug,current_revision,archived,model_override) VALUES($1,$2,$3,$4,1,FALSE,$5) ON CONFLICT DO NOTHING")
  .bind(owner).bind(r.id).bind(r.name).bind(r.slug).bind(d.model.as_str()).execute(&mut *tx).await?.rows_affected();
-            ensure!(count == 1, "agent_conflict");
-            sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,1,1,$3)").bind(owner).bind(r.id).bind(serde_json::to_string(d)?).execute(&mut *tx).await?;
+                ensure!(count == 1, "agent_conflict");
+                sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,1,1,$3)").bind(owner).bind(r.id).bind(serde_json::to_string(d)?).execute(&mut *tx).await?;
+            }
             for key in &r.selected.folders {
                 let rev = current.folders.get(key).context("agent_conflict")?;
                 let raw:String=sql::query_scalar("SELECT defaults_json FROM session_folders WHERE owner_user_id=$1 AND id=$2 AND folder_revision=$3").bind(owner).bind(key).bind(rev).fetch_optional(&mut *tx).await?.context("agent_conflict")?;
@@ -149,7 +165,10 @@ impl Store {
                 let n=sql::query("UPDATE session_folders SET defaults_json=$4 WHERE owner_user_id=$1 AND id=$2 AND folder_revision=$3").bind(owner).bind(key).bind(rev).bind(fields.to_string()).execute(&mut *tx).await?.rows_affected();
                 ensure!(n == 1, "agent_conflict");
             }
-            let mut projections = vec![portolan::agent_projection(r.id, r.name, d)?];
+            let mut projections = vec![];
+            if !r.adopt {
+                projections.push(portolan::agent_projection(r.id, r.name, d)?);
+            }
             for key in &r.selected.routes {
                 let rev = current.routes.get(key).context("agent_conflict")?;
                 let (raw,pins,overlay):(String,Option<String>,Option<String>)=sql::query_as("UPDATE routes SET revision=revision+1 WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version IN (1,2) RETURNING agent_ids,pinned_revisions,overlay").bind(owner).bind(key).bind(rev).fetch_optional(&mut *tx).await?.context("agent_conflict")?;
@@ -157,6 +176,10 @@ impl Store {
                 *ids.iter_mut()
                     .find(|s| s.as_str() == r.source)
                     .context("agent_conflict")? = r.id.into();
+                ensure!(
+                    ids.iter().filter(|id| id.as_str() == r.id).count() == 1,
+                    "duplicate_route_agent"
+                );
                 let mut pins: Option<BTreeMap<String, i64>> =
                     pins.as_deref().map(serde_json::from_str).transpose()?;
                 if let Some(map) = &mut pins {
@@ -169,23 +192,10 @@ impl Store {
             // lock_targets_tx already checked this exact selected set and every head.
             let staged = db.restage_tx(&mut tx, r.id, 1, r.plans).await?;
             if guard.enabled {
-                for (i, projection) in projections.into_iter().enumerate() {
-                    db.append_portolan(
-                        &mut tx,
-                        portolan::Edit {
-                            owner,
-                            operation: &format!("agent-replace-{}-{i}", r.id),
-                            digest: r.digest,
-                            agent_session: None,
-                            base: None,
-                            projection,
-                            privileged: true,
-                        },
-                    )
+                db.append_replacement_batch(&mut tx, owner, r.operation, r.digest, projections)
                     .await?;
-                }
             }
-            let receipt = json!({"id":r.id,"slug":r.slug,"operation_id":r.operation,"selected":r.selected,"staged_automation_revisions":staged});
+            let receipt = json!({"adopted":r.adopt,"id":r.id,"slug":r.slug,"operation_id":r.operation,"selected":r.selected,"staged_automation_revisions":staged});
             sql::query("INSERT INTO agent_replacements(owner_user_id,operation_id,digest,receipt) VALUES($1,$2,$3,$4)").bind(owner).bind(r.operation).bind(r.digest).bind(receipt.to_string()).execute(&mut *tx).await?;
             sql::commit(tx).await?;
             receipt

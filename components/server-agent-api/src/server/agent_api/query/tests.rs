@@ -502,6 +502,7 @@ fn adapter_drifts_keep_independent_evidence() {
         let mut live = Snapshot::default();
         let row = json!({"id":"a","runtime":"codex","agent_initiated":allowed,"usable":reason.is_empty(),"unusable_reason":reason});
         let staged = crate::session_context::StagedAgent {
+            pair: None,
             id: "a".into(),
             revision: 1,
             overrides: if overrides {

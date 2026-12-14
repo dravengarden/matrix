@@ -251,6 +251,8 @@ pub struct Returned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair: Option<(serde_json::Value, serde_json::Value)>,
     pub id: String,
     pub revision: i64,
     pub overrides: serde_json::Value,
