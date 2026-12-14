@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { SurfaceContext } from "./surface/SurfaceProfile";
 import { useGlobalFontScale, useReadingFontFaces } from "./readingSettings";
 import { useKeyboardInset } from "./keyboardInset";
 import { useSheetFocusReveal } from "./sheetFocusReveal";
@@ -14,7 +16,7 @@ export function useAppLayoutHooks(): void {
   useGlobalFontScale();
   // Publish the keyboard overlap as `--kb-inset` so the composer lifts clear of
   // the keyboard + its iOS-native accessory bar.
-  useKeyboardInset();
+  useKeyboardInset(useContext(SurfaceContext)?.input);
   // Keep a focused sheet field above the keyboard and the sheet footer.
   useSheetFocusReveal();
 }

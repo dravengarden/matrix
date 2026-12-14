@@ -72,6 +72,7 @@ export function DesktopStagePrompt() {
           display: show ? "flex" : "none",
           flexDirection: "column",
           width: stage.geometry.promptW,
+          contain: "layout style",
           minWidth: 0,
           minHeight: 0,
           flexShrink: 0,
