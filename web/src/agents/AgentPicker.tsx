@@ -66,7 +66,7 @@ function AgentRow({ agent, placement }: { agent: Agent; placement?: Placement | 
       />
       <Box sx={{ minWidth: 0, whiteSpace: "normal", overflowWrap: "anywhere" }}>
         <Typography component="span" display="block">
-          {agent.name}
+          {agent.slug ? agent.slug + " · " + agent.name : agent.name}
         </Typography>
         <Typography component="span" display="block" variant="body2" color="text.secondary">
           {detail}
@@ -122,7 +122,7 @@ export function AgentPicker({
       onChange={(e) => onChange(e.target.value)}
     >
       {agents
-        .filter((a) => !a.variant_of)
+        .filter((a) => !a.variant_of && !a.alias_of)
         .map((a) => (
           <MenuItem key={a.id} value={a.id} disabled={!a.usable || a.archived}>
             <AgentRow agent={a} placement={placement} />

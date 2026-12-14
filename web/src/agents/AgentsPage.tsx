@@ -15,11 +15,17 @@ import {
   Typography,
 } from "@mui/material";
 import { useEffect, useState } from "react";
-import type { Agent, AgentDraft, AgentOptions } from "../api/agents";
+import type {
+  Agent,
+  AgentDraft,
+  AgentOptions,
+  ReplacementSelection,
+  ReplacementPreview,
+} from "../api/agents";
 import { agentsApi, refreshAgents } from "./useAgents";
 import { AutomationStage } from "./AutomationStage";
 
-type Task = { kind: "Create" } | { kind: "Edit" | "Duplicate" | "Archive"; agent: Agent };
+type Task = { kind: "Create" } | { kind: "Edit" | "Replace" | "Archive"; agent: Agent };
 
 function select(
   busy: boolean,
@@ -54,16 +60,87 @@ async function saveTask(task: Task, draft: AgentDraft) {
       break;
     case "Edit":
       return (await agentsApi.edit(task.agent, draft)).staged_automation_revisions?.length ?? 0;
-    case "Duplicate":
-      await agentsApi.duplicate(task.agent.id, draft.name);
-      break;
+
     case "Archive":
       await agentsApi.archive(task.agent);
       break;
   }
   return 0;
 }
-function AgentEditor({
+export function ReplacementPlan({
+  plan,
+  runtime,
+  account,
+  selection,
+  setSelection,
+  busy,
+  back,
+}: {
+  plan: ReplacementPreview;
+  runtime: string;
+  account: string;
+  selection: ReplacementSelection;
+  setSelection: (value: ReplacementSelection) => void;
+  busy: boolean;
+  back: () => void;
+}) {
+  return (
+    <>
+      <Alert severity="info">
+        Create {plan.slug} on {runtime} with account {account}. Existing sessions and aliases stay
+        with the original Agent.
+      </Alert>
+      <Typography>
+        Aliases remaining on the original Agent —{" "}
+        {Object.keys(plan.inputs.aliases).join(", ") || "None"}
+      </Typography>
+      {(["folders", "routes", "automations"] as const).map((kind) => (
+        <Stack key={kind}>
+          <Typography>
+            Move {kind} ({Object.keys(plan.inputs[kind]).length})
+          </Typography>
+          {Object.keys(plan.inputs[kind]).map((id) => (
+            <FormControlLabel
+              key={id}
+              label={id}
+              control={
+                <Checkbox
+                  disabled={busy}
+                  checked={selection[kind].includes(id)}
+                  onChange={(_, checked) =>
+                    setSelection({
+                      ...selection,
+                      [kind]: checked
+                        ? [...selection[kind], id]
+                        : selection[kind].filter((v) => v !== id),
+                    })
+                  }
+                />
+              }
+            />
+          ))}
+        </Stack>
+      ))}
+      <Typography>Selected automations will need fresh approval.</Typography>
+      <Button disabled={busy} onClick={back}>
+        Back to settings
+      </Button>
+    </>
+  );
+}
+async function submit(
+  task: Task,
+  draft: AgentDraft,
+  operation: string,
+  plan: ReplacementPreview | undefined,
+  selection: ReplacementSelection,
+) {
+  if (task.kind !== "Replace") return saveTask(task, draft);
+  if (!plan) return agentsApi.previewReplacement(task.agent, draft, operation);
+  return (await agentsApi.replace(task.agent, draft, operation, plan.preview, selection))
+    .staged_automation_revisions.length;
+}
+function useAgentEditor({
   task,
   options,
   close,
@@ -73,13 +150,20 @@ function AgentEditor({
   close: (saved: boolean, staged?: number) => void;
 }) {
   const source = task.kind === "Create" ? undefined : task.agent;
+  const [operation] = useState(() => crypto.randomUUID());
+  const [plan, setPlan] = useState<ReplacementPreview>();
+  const [selection, setSelection] = useState<ReplacementSelection>({
+    folders: [],
+    routes: [],
+    automations: [],
+  });
   const [runtime, setRuntime] = useState(source?.runtime ?? "");
   const [backend, setBackend] = useState(source?.backend ?? "");
   const [account, setAccount] = useState(source?.account_id ?? "");
   const [model, setModel] = useState(source?.model ?? "");
   const [effort, setEffort] = useState(source?.effort ?? "");
   const [name, setName] = useState(
-    task.kind === "Duplicate" ? task.agent.name + " copy" : (source?.name ?? ""),
+    task.kind === "Replace" ? task.agent.name + " replacement" : (source?.name ?? ""),
   );
   const [allow, setAllow] = useState(source?.allow_session_override ?? false);
   const [busy, setBusy] = useState(false);
@@ -88,11 +172,15 @@ function AgentEditor({
   const selected = backends.find((b) => b.backend === backend);
   const models = selected?.models ?? [];
   const efforts = models.find((m) => m.model === model)?.efforts ?? [];
-  const configure = task.kind === "Create" || task.kind === "Edit";
+  const configure = task.kind !== "Archive";
+  const fixed = busy || task.kind === "Edit";
   const valid =
     task.kind === "Archive" ||
     Boolean(
       name.trim() &&
+        (task.kind !== "Replace" ||
+          account !== source?.account_id ||
+          runtime !== source?.runtime) &&
         (!configure ||
           (selected?.accounts.some((a) => a.id === account) && efforts.includes(effort))),
     );
@@ -105,24 +193,104 @@ function AgentEditor({
   async function save() {
     if (!valid || busy) return;
     setBusy(true);
-    const draft: AgentDraft = {
-      name: name.trim(),
-      runtime,
-      backend,
-      account_id: account,
-      model: model || null,
-      effort: effort || null,
-      allow_session_override: allow,
-    };
+    setError("");
     try {
-      const staged = await saveTask(task, draft);
+      const result = await submit(
+        task,
+        {
+          name: name.trim(),
+          runtime,
+          backend,
+          account_id: account,
+          model: model || null,
+          effort: effort || null,
+          allow_session_override: allow,
+        },
+        operation,
+        plan,
+        selection,
+      );
+      if (typeof result !== "number") {
+        setSelection({ folders: [], routes: [], automations: [] });
+        setPlan(result);
+        return;
+      }
       refreshAgents();
-      close(true, staged);
+      close(true, result);
     } catch (cause) {
       setError(String(cause));
+    } finally {
       setBusy(false);
     }
   }
+  return {
+    plan,
+    selection,
+    setSelection,
+    setPlan,
+    busy,
+    configure,
+    selected,
+    fixed,
+    backends,
+    models,
+    efforts,
+    error,
+    save,
+    valid,
+    fields: {
+      runtime,
+      setRuntime,
+      chooseBackend,
+      backend,
+      account,
+      setAccount,
+      model,
+      setModel,
+      setEffort,
+      effort,
+      name,
+      setName,
+      allow,
+      setAllow,
+    },
+  };
+}
+function AgentEditor(props: Parameters<typeof useAgentEditor>[0]) {
+  const { task, options, close } = props;
+  const {
+    plan,
+    selection,
+    setSelection,
+    setPlan,
+    busy,
+    configure,
+    selected,
+    fixed,
+    backends,
+    models,
+    efforts,
+    error,
+    save,
+    valid,
+    fields,
+  } = useAgentEditor(props);
+  const {
+    runtime,
+    setRuntime,
+    chooseBackend,
+    backend,
+    account,
+    setAccount,
+    model,
+    setModel,
+    setEffort,
+    effort,
+    name,
+    setName,
+    allow,
+    setAllow,
+  } = fields;
   return (
     <Dialog
       open
@@ -135,20 +303,31 @@ function AgentEditor({
       <DialogTitle>{task.kind} Agent</DialogTitle>
       <DialogContent>
         <Stack spacing={2} sx={{ pt: 1 }}>
-          {configure && options && (
+          {plan && (
+            <ReplacementPlan
+              plan={plan}
+              runtime={runtime}
+              account={selected?.accounts.find((item) => item.id === account)?.label ?? account}
+              selection={selection}
+              setSelection={setSelection}
+              busy={busy}
+              back={() => setPlan(undefined)}
+            />
+          )}
+          {!plan && configure && options && (
             <>
-              {select(busy, "Runtime", runtime, choices(options.runtimes), (next) => {
+              {select(fixed, "Runtime", runtime, choices(options.runtimes), (next) => {
                 setRuntime(next);
                 chooseBackend(options.backends.find((b) => b.runtime === next)?.backend ?? "");
               })}
               {select(
-                busy,
+                fixed,
                 "Backend",
                 backend,
                 choices(backends.map((b) => b.backend)),
                 chooseBackend,
               )}
-              {select(busy, "Account", account, selected?.accounts ?? [], setAccount)}
+              {select(fixed, "Account", account, selected?.accounts ?? [], setAccount)}
               {selected && !selected.accounts.length && (
                 <Alert severity="info">No compatible accounts for this backend.</Alert>
               )}
@@ -165,12 +344,12 @@ function AgentEditor({
             <TextField
               label="Name"
               value={name}
-              disabled={busy}
+              disabled={busy || Boolean(plan)}
               size="small"
               onChange={(e) => setName(e.target.value)}
             />
           )}
-          {configure && (
+          {!plan && configure && (
             <FormControlLabel
               control={
                 <Checkbox checked={allow} disabled={busy} onChange={(_, v) => setAllow(v)} />
@@ -191,10 +370,50 @@ function AgentEditor({
           Cancel
         </Button>
         <Button variant="contained" disabled={!valid || busy} onClick={() => void save()}>
-          {task.kind === "Edit" ? "Save" : task.kind}
+          {task.kind === "Edit"
+            ? "Save"
+            : task.kind === "Replace"
+              ? plan
+                ? "Confirm replacement"
+                : "Preview replacement"
+              : task.kind}
         </Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+function RenameSlug({ agent }: { agent: Agent }) {
+  const [slug, setSlug] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function rename() {
+    setBusy(true);
+    setError("");
+    try {
+      const proposal = await agentsApi.slug(agent, slug || undefined);
+      if (slug) {
+        refreshAgents();
+        setSlug("");
+      } else setSlug(proposal.slug);
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <Stack>
+      <Button disabled={busy || Boolean(slug && slug === agent.slug)} onClick={() => void rename()}>
+        {slug ? (slug === agent.slug ? "Slug unchanged" : "Use " + slug) : "Preview slug"}
+      </Button>
+      {slug && (
+        <Button disabled={busy} onClick={() => setSlug("")}>
+          Cancel
+        </Button>
+      )}
+      {error && <Alert severity="error">{error}</Alert>}
+    </Stack>
   );
 }
 
@@ -246,7 +465,7 @@ export function AgentsView({
             <Stack spacing={1}>
               <Stack direction="row" alignItems="center" gap={1}>
                 <Typography variant="subtitle1" sx={{ flex: 1, overflowWrap: "anywhere" }}>
-                  {agent.name}
+                  {agent.slug ? agent.slug + " · " + agent.name : agent.name}
                 </Typography>
                 <Chip
                   size="small"
@@ -273,7 +492,15 @@ export function AgentsView({
                     Edit
                   </Button>
                 )}
-                <Button onClick={() => onTask({ kind: "Duplicate", agent })}>Duplicate</Button>
+                {!agent.archived && (
+                  <Button
+                    disabled={!canConfigure}
+                    onClick={() => onTask({ kind: "Replace", agent })}
+                  >
+                    Replace Agent
+                  </Button>
+                )}
+                {!agent.archived && <RenameSlug key={agent.revision} agent={agent} />}
                 {!agent.archived && (
                   <Button onClick={() => onTask({ kind: "Archive", agent })}>Archive</Button>
                 )}

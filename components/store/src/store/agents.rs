@@ -17,6 +17,8 @@ macro_rules! both {
     };
 }
 
+pub mod replacement;
+pub mod stable;
 pub struct AgentChange<'a> {
     pub id: &'a str,
     pub expected: i64,
@@ -24,9 +26,12 @@ pub struct AgentChange<'a> {
     pub session: Option<&'a str>,
     pub commit: super::portolan::BlueprintCommit<'a>,
     pub fields: &'a serde_json::Value,
+    pub defaults: &'a AgentRevision,
 }
 enum Write<'a> {
     Blueprint(AgentChange<'a>),
+    Stable(String),
+    Rename(i64, String),
     Create(Option<&'a str>),
     Edit(i64, bool, Option<&'a [Restage]>),
 }
@@ -151,7 +156,7 @@ impl Store {
     pub async fn generated_agent_ids(&self, owner: &str) -> Result<Vec<String>> {
         Ok(both!(self, db, {
             sql::query_scalar(
-                "SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key IS NOT NULL",
+                "SELECT id FROM agents WHERE owner_user_id=$1 AND generation_key IS NOT NULL AND alias_of IS NULL",
             )
             .bind(owner)
             .fetch_all(&db.pool)
@@ -182,6 +187,33 @@ impl Store {
         Ok(id)
     }
 
+    pub async fn rename_agent_slug(
+        &self,
+        owner: &str,
+        id: &str,
+        expected: i64,
+        slug: &str,
+    ) -> Result<()> {
+        let head = self.agent(owner, id).await?.context("agent_not_found")?;
+        ensure!(
+            head.current_revision == expected
+                && !head.archived
+                && self
+                    .proposed_slug(owner, Some(id), &head.definition)
+                    .await?
+                    == slug,
+            "agent_conflict"
+        );
+        self.write_agent(
+            owner,
+            id,
+            &head.name,
+            &head.definition,
+            Write::Rename(expected, slug.into()),
+        )
+        .await?;
+        Ok(())
+    }
     pub async fn revise_agent(
         &self,
         owner: &str,
@@ -215,6 +247,15 @@ impl Store {
             "agent_conflict"
         );
         let mut next = current.definition;
+        if next.model != change.defaults.model || next.effort != change.defaults.effort {
+            ensure!(
+                change.session.is_none()
+                    && change.commit.confirmation.is_some()
+                    && stable::configuration(&next) == stable::configuration(change.defaults),
+                "fresh_cardea_step_up_required"
+            );
+            next = change.defaults.clone();
+        }
         let mut name = current.name;
         let fields = change.fields.as_object().context("invalid agent fields")?;
         for (key, value) in fields {
@@ -240,6 +281,28 @@ impl Store {
             .await?;
         Ok(())
     }
+    async fn check_edit(
+        &self,
+        owner: &str,
+        id: &str,
+        definition: &AgentRevision,
+        edit: Option<(i64, bool)>,
+    ) -> Result<()> {
+        if let Some((expected, archive)) = edit {
+            let prior = self
+                .agent_revision(owner, id, expected)
+                .await?
+                .context("agent_conflict")?;
+            ensure!(
+                prior.runtime == definition.runtime && prior.account_id == definition.account_id,
+                "agent_identity_fixed"
+            );
+            if archive {
+                self.ensure_unreferenced(owner, id).await?;
+            }
+        }
+        Ok(())
+    }
     async fn write_agent(
         &self,
         owner: &str,
@@ -249,6 +312,7 @@ impl Store {
         write: Write<'_>,
     ) -> Result<(i64, Vec<String>)> {
         let mut blueprint = None;
+        let mut slug = None;
         let (edit, source, plans) = match write {
             Write::Blueprint(change) => {
                 let expected = change.expected;
@@ -256,14 +320,26 @@ impl Store {
                 blueprint = Some(change);
                 (Some((expected, archive)), None, Some(&[] as &[Restage]))
             }
+            Write::Rename(expected, value) => {
+                slug = Some(value);
+                (Some((expected, false)), None, None)
+            }
+            Write::Stable(value) => {
+                slug = Some(value);
+                (None, None, None)
+            }
             Write::Create(key) => (None, key, None),
             Write::Edit(expected, archive, plans) => (Some((expected, archive)), None, plans),
         };
         ensure!(
-            !owner.is_empty() && super::provider_accounts::label_valid(name) && name.trim() == name,
+            !owner.is_empty()
+                && super::provider_accounts::label_valid(name)
+                && name.trim() == name
+                && !name.contains('@'),
             "invalid_agent_name"
         );
         definition.validate()?;
+        self.check_edit(owner, id, definition, edit).await?;
         let payload = serde_json::to_string(definition)?;
         let revision = edit
             .map_or(0, |e| e.0)
@@ -274,15 +350,22 @@ impl Store {
         ensure!(blueprint.is_none() || barrier.enabled, "capture required");
         let staged = both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
+            let privileged = blueprint
+                .as_ref()
+                .is_some_and(|b| b.commit.confirmation.is_some());
+            if let Some(b) = blueprint.as_ref().filter(|_| privileged) {
+                db.confirm_step_up(&mut tx, owner, b.operation, b.commit)
+                    .await?;
+            }
             if let Some(plans) = plans {
-                db.lock_targets_tx(&mut tx, owner, id, plans).await?;
+                db.lock_targets_tx(&mut tx, owner, id, plans, None).await?;
             }
             let changed = if let Some((expected, archive)) = edit {
-                sql::query("UPDATE agents SET name=$3,current_revision=$4,archived=$5 WHERE owner_user_id=$1 AND id=$2 AND current_revision=$6 AND archived=FALSE")
-                .bind(owner).bind(id).bind(name).bind(revision).bind(archive).bind(expected).execute(&mut *tx).await?.rows_affected()
+                sql::query("UPDATE agents SET name=$3,current_revision=$4,archived=$5,model_override=$7,slug=COALESCE($8,slug) WHERE owner_user_id=$1 AND id=$2 AND current_revision=$6 AND archived=FALSE AND alias_of IS NULL AND NOT ($5 AND EXISTS(SELECT 1 FROM agents a WHERE a.owner_user_id=$1 AND a.alias_of=$2))")
+                .bind(owner).bind(id).bind(name).bind(revision).bind(archive).bind(expected).bind(definition.model.as_str()).bind(slug.as_deref()).execute(&mut *tx).await?.rows_affected()
             } else {
-                sql::query("INSERT INTO agents(owner_user_id,id,name,current_revision,archived,generation_key) VALUES($1,$2,$3,1,FALSE,$4) ON CONFLICT DO NOTHING")
-                .bind(owner).bind(id).bind(name).bind(source).execute(&mut *tx).await?.rows_affected()
+                sql::query("INSERT INTO agents(owner_user_id,id,name,current_revision,archived,generation_key,model_override,slug) VALUES($1,$2,$3,1,FALSE,$4,$5,$6) ON CONFLICT DO NOTHING")
+                .bind(owner).bind(id).bind(name).bind(source).bind(definition.model.as_str()).bind(slug.as_deref()).execute(&mut *tx).await?.rows_affected()
             };
             ensure!(changed == 1, "agent_conflict");
             sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
@@ -311,7 +394,7 @@ impl Store {
                         agent_session: blueprint.as_ref().and_then(|b| b.session),
                         base: blueprint.as_ref().map(|b| b.commit.base),
                         projection,
-                        privileged: false,
+                        privileged,
                     },
                 )
                 .await?;
@@ -363,6 +446,14 @@ async fn agent_revisions_are_immutable_and_owner_scoped() -> Result<()> {
             .is_err()
     );
     let mut next = first.clone();
+    next.account_id = "other".into();
+    assert!(
+        store
+            .revise_agent("a", &id, 1, "rebind", &next, false)
+            .await
+            .is_err()
+    );
+    next = first.clone();
     next.model = "new".into();
     assert_eq!(
         store.revise_agent("a", &id, 1, "new", &next, false).await?,

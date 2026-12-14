@@ -795,6 +795,7 @@ impl SessionFolders {
                 return Err("invalid directory ancestry".into());
             }
             let mut local = folder.defaults.clone();
+            local.remove(&DefaultKey::AgentEpoch);
             if let Some(project) = &folder.project {
                 local
                     .entry(DefaultKey::Project)
@@ -974,7 +975,9 @@ impl SessionFolders {
                         .unwrap_or_else(|| serde_json::json!([])),
                 )
                 .map_err(|_| "invalid inherit fields")?;
-                if inherit.iter().any(|key| patch.contains_key(key)) {
+                if inherit.contains(&DefaultKey::AgentEpoch)
+                    || inherit.iter().any(|key| patch.contains_key(key))
+                {
                     return Err("a default cannot be set and inherited together".into());
                 }
                 let owner = self.live_touchable(actor, &id)?.owner_user_id.clone();

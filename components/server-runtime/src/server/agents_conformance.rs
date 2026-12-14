@@ -107,8 +107,23 @@ async fn compare(state: &AppState, owner: &str, r: &Reference) -> Result<()> {
     } else {
         (Value::Null, Value::Null)
     };
-    ensure!(model == d.model, "model mismatch");
-    ensure!(effort == d.effort, "effort mismatch");
+    let original = if let Some(alias) = &b.alias {
+        let archived = db.agent(owner, alias).await?.context("missing_alias")?;
+        ensure!(
+            archived.archived && archived.alias_of.as_deref() == Some(b.id.as_str()),
+            "alias mismatch"
+        );
+        ensure!(
+            archived.definition.account_id == d.account_id
+                && archived.definition.backend_id == d.backend_id,
+            "alias identity mismatch"
+        );
+        archived.definition
+    } else {
+        d
+    };
+    ensure!(model == original.model, "model mismatch");
+    ensure!(effort == original.effort, "effort mismatch");
     let pin = state.supervisor.single_allowed_runtime_machine(&r.provider);
     ensure!(pin == b.pin.as_deref(), "pin mismatch");
     for machine in db.list_machines().await? {

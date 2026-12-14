@@ -2,6 +2,7 @@
 use super::*;
 use crate::automations::capture::CapturedContextBundle;
 use crate::server::agents;
+use anyhow::Context as _;
 
 type Failure = (StatusCode, &'static str, String);
 fn refused(code: &'static str) -> Failure {
@@ -132,10 +133,21 @@ pub(in crate::server) async fn restage_plans(
     owner: &str,
     b: &agents::Binding,
 ) -> anyhow::Result<Vec<crate::store::automations::Restage>> {
-    use anyhow::Context as _;
+    replacement_plans(state, owner, &b.id, b, None).await
+}
+pub(in crate::server) async fn replacement_plans(
+    state: &AppState,
+    owner: &str,
+    source: &str,
+    b: &agents::Binding,
+    selected: Option<&[String]>,
+) -> anyhow::Result<Vec<crate::store::automations::Restage>> {
     let db = state.store.as_ref().context("unavailable")?;
     let mut plans = vec![];
-    for (automation, head) in db.automation_agent_targets(owner, &b.id).await? {
+    for (automation, head) in db.automation_agent_targets(owner, source).await? {
+        if selected.is_some_and(|ids| !ids.contains(&automation)) {
+            continue;
+        }
         let prior = db
             .executable_automation_revision(&head)
             .await?

@@ -5,6 +5,12 @@ use crate::managed_calls::lifecycle::Record;
 use crate::provider_account::ProviderAccountId;
 
 pub const LABEL: &str = "matrix_agent_revision";
+pub const ROUTE_LABEL: &str = "matrix_route";
+/// The worker label budget is 256 bytes. The full resolver trace belongs in
+/// the Controller receipt, while the call retains the admitted tier and order.
+pub fn route_label(route: &Value) -> String {
+    json!({"id":route["id"],"revision":route["revision"],"agent_id":route["agent_id"],"agent_revision":route["agent_revision"],"class":route["class"],"why":route["chosen"]}).to_string()
+}
 
 tokio::task_local! {
     pub static TARGET: Binding;
@@ -39,12 +45,53 @@ pub async fn restore(state: &AppState, record: &Record) -> Result<Option<Binding
         .await
         .map_err(anyhow::Error::msg)?;
     ensure!(provider == record.provider, "agent_conflict");
+    let account = d.account_id.parse().map_err(anyhow::Error::msg)?;
+    ensure!(
+        record
+            .provider_account_id
+            .as_ref()
+            .is_none_or(|id| id == &account),
+        "agent_conflict"
+    );
+    agent_initiated_allowed(
+        &state.accounts,
+        &owner,
+        &provider,
+        &account,
+        CallerKind::AgentInitiated,
+    )
+    .await
+    .map_err(|r| anyhow::anyhow!(r.code))?;
+    let route: Option<Value> = record
+        .labels
+        .get(ROUTE_LABEL)
+        .map(|raw| serde_json::from_str(raw))
+        .transpose()?;
+    if let Some(receipt) = &route {
+        ensure!(
+            receipt["agent_id"] == id && receipt["agent_revision"] == revision,
+            "invalid_reference"
+        );
+    }
     Ok(Some(Binding {
+        route,
+        alias: None,
         id: id.into(),
         revision,
         provider,
-        account: d.account_id.parse().map_err(anyhow::Error::msg)?,
+        account,
         preset: record.preset.clone(),
         pin: None,
     }))
+}
+
+#[test]
+fn route_admission_fits_the_retained_label_budget() {
+    let label = route_label(
+        &json!({"id":"@reviewer","revision":i64::MAX,"agent_id":"agt-00000000","agent_revision":i64::MAX,"class":"critical","chosen":{"priority":u64::MAX,"provider_rank":15,"route_rank":15},"why":"large trace".repeat(100)}),
+    );
+    assert!(crate::managed_calls::valid_labels(&BTreeMap::from([(
+        ROUTE_LABEL.to_owned(),
+        label
+    )])));
 }

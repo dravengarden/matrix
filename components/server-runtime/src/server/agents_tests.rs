@@ -2,80 +2,7 @@ use super::*;
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::store::provider_accounts::{Change as AccountChange, Mutation, MutationResult};
 
-pub(super) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
-    let report = crate::config::check_text(
-        crate::config::Scope::Service,
-        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
-        None,
-    );
-    state.service_config.reload(&report).unwrap();
-    let raw = match provider {
-        "claude-code" => include_str!("../../../../plugins/claude-code/provider.json"),
-        "matrix-pi-anthropic" => {
-            include_str!("../../../../plugins/matrix-pi-anthropic/provider.json")
-        }
-        "antigravity" => include_str!("../../../../plugins/antigravity/provider.json"),
-        "codex" => include_str!("../../../../plugins/codex/provider.json"),
-        _ => unreachable!(),
-    };
-    let src: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(raw)?;
-    let package = cowboy_provider_sdk::build_package(src.compile()?)?;
-    state.provider_catalog.install_fixture_package(package);
-    let db = store(state)?;
-    let revision = db.provider_accounts(OWNER_ID).await?.revision;
-    let MutationResult::Applied(created) = db
-        .mutate_provider_accounts(
-            OWNER_ID,
-            &format!("create-{provider}"),
-            &Mutation {
-                expected_revision: revision,
-                change: AccountChange::Create {
-                    provider_id: provider.into(),
-                    label: provider.into(),
-                },
-            },
-        )
-        .await?
-    else {
-        anyhow::bail!("create refused")
-    };
-    let account = created.account_id;
-    let change = AccountChange::SetDefault {
-        provider_id: provider.into(),
-        id: account.clone(),
-    };
-    assert!(matches!(
-        db.mutate_provider_accounts(
-            OWNER_ID,
-            &format!("default-{provider}"),
-            &Mutation {
-                expected_revision: revision + 1,
-                change
-            }
-        )
-        .await?,
-        MutationResult::Applied(_)
-    ));
-    let mut folders = db.load_session_folders().await?;
-    for suffix in ["one", "two"] {
-        folders.push(serde_json::from_value(json!({"id":format!("{provider}-{suffix}"),"owner":OWNER_ID,"name":suffix,"position":1,"defaults":{"provider":provider}}))?);
-    }
-    db.replace_session_folders(Some(OWNER_ID), &folders).await?;
-    state.hub.restore_session_folders(folders);
-    // Seed the original migration's references before default reconciliation.
-    // Conformance tests add explicit preset targets to this legacy snapshot.
-    migration::translate_legacy(state, OWNER_ID, true).await?;
-    state
-        .hub
-        .restore_session_folders(db.load_session_folders().await?);
-    let agents = db.agents(OWNER_ID).await?;
-    let id = agents
-        .into_iter()
-        .find(|(_, a)| a.definition.account_id == account.as_str())
-        .context("generation failed")?
-        .0;
-    Ok((id, account.as_str().to_owned()))
-}
+pub(super) use super::tests_support::seed;
 
 #[tokio::test]
 async fn generated_agents_are_unique_idempotent_and_never_widen_accounts() -> Result<()> {
@@ -324,20 +251,11 @@ async fn automation_uses_default_model_and_only_restages_binding_edits() -> Resu
             json!({"expected_revision":3,"account_id":created.account_id}),
         ),
     )
-    .await?;
-    let pending = view["staged_automation_revisions"][0].as_str().unwrap();
-    assert_ne!(pending, head);
-    assert_eq!(
-        db.automation_agent_source(OWNER_ID, pending).await?,
-        Some((id, 4))
-    );
-    let new = db.executable_automation_revision(pending).await?.unwrap();
-    assert_eq!(
-        new.provider_account_id.as_deref(),
-        Some(created.account_id.as_str())
-    );
-    assert_eq!(new.prompt_text, "Summarize changes");
-    assert_eq!(new.approval_status.as_str(), "pending");
+    .await
+    .unwrap_err();
+    assert_eq!(view.to_string(), "agent_identity_fixed");
+    assert_eq!(db.agent(OWNER_ID, &id).await?.unwrap().current_revision, 3);
+    assert_eq!(db.automation_agent_targets(OWNER_ID, &id).await?[0].1, head);
     assert_eq!(
         db.executable_automation_revision(&head)
             .await?
@@ -475,8 +393,23 @@ async fn web_agent_contract_round_trips_the_owner_form() -> Result<()> {
         .find(|b| b["id"] == "codex.openai")
         .unwrap();
     assert_eq!(backend["accounts"][0]["id"], account);
+    let db = store(state)?;
+    let schema = db
+        .account_metadata(OWNER_ID, &account)
+        .await?
+        .unwrap()
+        .credential_schema;
+    db.backfill_account_groups(OWNER_ID, |_| {
+        Some(crate::store::provider_accounts::identities::Method {
+            kind: cowboy_provider_sdk::backend::CredentialKind::Subscription,
+            schema: schema.clone(),
+        })
+    })
+    .await?;
+    db.execute_for_test("UPDATE identities SET handle='pika'")
+        .await?;
     let choice = &backend["choices"][0];
-    let mut draft = json!({"name":"Web form","runtime":runtime["id"],"backend":backend["id"],"account_id":account,"model":choice["model"],"effort":choice["effort"],"allow_session_override":true});
+    let mut draft = json!({"name":"Web form","runtime":runtime["id"],"backend":backend["id"],"account_id":account,"model":choice["model"],"effort":choice["effort"],"allow_session_override":false});
     let created = send("POST", "/api/agents", draft.clone()).await;
     assert_eq!(created["automation_model_note"], AUTOMATION_MODEL_NOTE);
     let path = format!("/api/agents/{}", created["id"].as_str().unwrap());
@@ -485,8 +418,15 @@ async fn web_agent_contract_round_trips_the_owner_form() -> Result<()> {
     draft["name"] = json!("Edited");
     let edited = send("PATCH", &path, draft).await;
     assert_eq!(edited["revision"], 2);
-    let copy = send("POST", &format!("{path}/duplicate"), json!({"name":"Copy"})).await;
-    assert_ne!(created["id"], copy["id"]);
+    assert!(
+        mutate(
+            state,
+            OWNER_ID,
+            Change::Duplicate(created["id"].as_str().unwrap().into(), "Copy".into())
+        )
+        .await
+        .is_err()
+    );
     let archived = send(
         "POST",
         &format!("{path}/archive"),
@@ -1005,6 +945,8 @@ async fn a_selected_agents_new_call_is_refused_with_the_account_label() -> Resul
     let (_, session) = tests_support::deny_parent(state, "caller").await;
     let meta = state.hub.session_info(&session).unwrap().meta;
     let binding = Binding {
+        route: None,
+        alias: None,
         id: "agent".into(),
         revision: 1,
         provider: "codex".into(),

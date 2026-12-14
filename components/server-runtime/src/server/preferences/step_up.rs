@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum StepUp {
+pub(in crate::server) enum StepUp {
     Begin,
     Confirm { challenge: String, assertion: Value },
 }
@@ -34,100 +34,31 @@ pub(super) async fn execute(
 ) -> Result<Value, &'static str> {
     let owner = &auth.principal.user_id;
     let browser = automations::auth::require_interactive_browser(auth).map_err(|(_, code)| code)?;
-    let session = auth.cookie_session.as_ref().ok_or(DENIED)?;
-    let observed = auth.permissions.as_ref().ok_or(DENIED)?;
-    let provider = state
-        .product_authentication
-        .provider("cardea")
-        .ok_or(DENIED)?;
-    if session.user_id != *owner
-        || session.auth_provider_id.as_deref() != Some("cardea")
-        || session.auth_issuer.as_deref() != Some(provider.issuer())
-        || provider.account() != auth.principal.username
-        || !observed.current(&state.hub, &auth.principal.username)
-        || observed.role() != auth.principal.role
-    {
-        return Err(DENIED);
-    }
     let digest =
         crate::store::preferences::approval_digest(owner, browser, &input.operation, &input.change)
             .map_err(|cause| {
                 tracing::warn!(%cause,"preference approval digest unavailable");
                 "invalid_preferences"
             })?;
-    let StepUp::Confirm {
-        challenge,
-        assertion,
-    } = step
-    else {
+    if matches!(step, StepUp::Begin) {
         validate_begin(state, owner, input).await?;
-        let crate::oidc::CardeaPasskeyOptionsOutcome::Ready {
-            public_key,
-            cookie_token,
-            expires_in,
-        } = state
-            .oidc_transactions
-            .begin_cardea_passkey(provider, peer.ok_or(DENIED)?.ip())
-            .await
-            .map_err(challenge_error)?
-        else {
-            return Err(DENIED);
-        };
-        let challenge = crate::admin::hex_sha256(cookie_token.as_bytes());
-        let mut pending = challenges.0.lock();
-        let now = Instant::now();
-        pending.retain(|_, p| p.expires > now);
-        if pending.len() >= 256 {
-            return Err("unavailable");
-        }
-        pending.insert(
-            challenge.clone(),
-            Pending {
-                digest: digest.clone(),
-                cookie: cookie_token,
-                permissions: observed.clone(),
-                expires: now + Duration::from_secs(expires_in),
-            },
-        );
-        return Ok(
-            json!({"status":"step_up_required","digest":digest,"challenge":challenge,"publicKey":public_key,"expires_in":expires_in}),
-        );
-    };
-    let pending = {
-        let mut entries = challenges.0.lock();
-        if !entries
-            .get(challenge)
-            .is_some_and(|p| p.digest == digest && p.expires > Instant::now())
-        {
-            return Err(DENIED);
-        }
-        entries.remove(challenge).ok_or(DENIED)?
-    };
-    let identity = state
-        .oidc_transactions
-        .complete_cardea_passkey(provider, &pending.cookie, assertion)
-        .await
-        .map_err(challenge_error)?;
-    if session.auth_subject.as_ref() != Some(&identity.subject)
-        || session.auth_issuer.as_ref() != Some(&identity.issuer)
-    {
-        return Err(DENIED);
     }
-    let expires_ms = chrono::Utc::now().timestamp_millis() + 30_000;
-    let hub = state.hub.clone();
-    let account = auth.principal.username.clone();
-    let applying = observed.clone();
-    let request = Request {
-        purpose: crate::store::portolan::authorization::Purpose::Preference,
-        session: session.clone(),
-        digest: digest.clone(),
-        proof: Some(challenge.clone()),
-        proof_expires_ms: Some(expires_ms),
-        current: Box::new(move || {
-            pending.permissions.current(&hub, &account) && applying.current(&hub, &account)
-        }),
-        registry_revision: None,
+    let request = match authorize(
+        state,
+        auth,
+        challenges,
+        peer,
+        digest.clone(),
+        step,
+        crate::store::portolan::authorization::Purpose::Preference,
+    )
+    .await?
+    {
+        Proof::Challenge(value) => return Ok(value),
+        Proof::Verified(request) => *request,
     };
+    let expires_ms = request.proof_expires_ms.ok_or(DENIED)?;
+    let session = auth.cookie_session.as_ref().ok_or(DENIED)?;
     let confirmation = Confirmation {
         owner,
         digest: &digest,
@@ -194,4 +125,109 @@ fn challenge_error(cause: anyhow::Error) -> &'static str {
         "Cardea preference challenge refused"
     );
     DENIED
+}
+
+pub(in crate::server) enum Proof {
+    Challenge(Value),
+    Verified(Box<Request>),
+}
+pub(in crate::server) async fn authorize(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    challenges: &Challenges,
+    peer: Option<SocketAddr>,
+    digest: String,
+    step: &StepUp,
+    purpose: crate::store::portolan::authorization::Purpose,
+) -> Result<Proof, &'static str> {
+    let owner = &auth.principal.user_id;
+    automations::auth::require_interactive_browser(auth).map_err(|(_, code)| code)?;
+    let session = auth.cookie_session.as_ref().ok_or(DENIED)?;
+    let observed = auth.permissions.as_ref().ok_or(DENIED)?;
+    let provider = state
+        .product_authentication
+        .provider("cardea")
+        .ok_or(DENIED)?;
+    if session.user_id != *owner
+        || session.auth_provider_id.as_deref() != Some("cardea")
+        || session.auth_issuer.as_deref() != Some(provider.issuer())
+        || provider.account() != auth.principal.username
+        || !observed.current(&state.hub, &auth.principal.username)
+        || observed.role() != auth.principal.role
+    {
+        return Err(DENIED);
+    }
+    let StepUp::Confirm {
+        challenge,
+        assertion,
+    } = step
+    else {
+        let crate::oidc::CardeaPasskeyOptionsOutcome::Ready {
+            public_key,
+            cookie_token,
+            expires_in,
+        } = state
+            .oidc_transactions
+            .begin_cardea_passkey(provider, peer.ok_or(DENIED)?.ip())
+            .await
+            .map_err(challenge_error)?
+        else {
+            return Err(DENIED);
+        };
+        let challenge = crate::admin::hex_sha256(cookie_token.as_bytes());
+        let mut pending = challenges.0.lock();
+        let now = Instant::now();
+        pending.retain(|_, p| p.expires > now);
+        if pending.len() >= 256 {
+            return Err("unavailable");
+        }
+        pending.insert(
+            challenge.clone(),
+            Pending {
+                digest: digest.clone(),
+                cookie: cookie_token,
+                permissions: observed.clone(),
+                expires: now + Duration::from_secs(expires_in),
+            },
+        );
+        return Ok(Proof::Challenge(
+            json!({"status":"step_up_required","digest":digest,"challenge":challenge,"publicKey":public_key,"expires_in":expires_in}),
+        ));
+    };
+    let pending = {
+        let mut entries = challenges.0.lock();
+        if !entries
+            .get(challenge)
+            .is_some_and(|p| p.digest == digest && p.expires > Instant::now())
+        {
+            return Err(DENIED);
+        }
+        entries.remove(challenge).ok_or(DENIED)?
+    };
+    let identity = state
+        .oidc_transactions
+        .complete_cardea_passkey(provider, &pending.cookie, assertion)
+        .await
+        .map_err(challenge_error)?;
+    if session.auth_subject.as_ref() != Some(&identity.subject)
+        || session.auth_issuer.as_ref() != Some(&identity.issuer)
+    {
+        return Err(DENIED);
+    }
+    let expires_ms = chrono::Utc::now().timestamp_millis() + 30_000;
+    let hub = state.hub.clone();
+    let account = auth.principal.username.clone();
+    let applying = observed.clone();
+    let request = Request {
+        purpose,
+        session: session.clone(),
+        digest: digest.clone(),
+        proof: Some(challenge.clone()),
+        proof_expires_ms: Some(expires_ms),
+        current: Box::new(move || {
+            pending.permissions.current(&hub, &account) && applying.current(&hub, &account)
+        }),
+        registry_revision: None,
+    };
+    Ok(Proof::Verified(Box::new(request)))
 }

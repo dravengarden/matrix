@@ -20,16 +20,25 @@ pub use resolve::{Binding, legacy, resolve};
 pub(super) use resolve::{persist, prepare_session, stage_target};
 mod defaults;
 mod migration;
+mod replace;
+pub mod routes;
+mod stable;
 pub use migration::startup;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/agent-routes/{id}", axum::routing::put(routes::save))
         .route("/api/agents", get(list).post(create))
         .route("/api/agents/options", get(options))
         .route("/api/agents/migration-report", get(report))
         .route("/api/agents/{id}", get(one).patch(patch))
         .route("/api/agents/{id}/duplicate", post(duplicate))
         .route("/api/agents/{id}/archive", post(archive))
+        .route("/api/agents/{id}/slug", post(stable::rename))
+        .route("/api/agents/{id}/replace", post(replace::replace))
+        .layer(axum::Extension(
+            Arc::new(preferences::Challenges::default()),
+        ))
 }
 
 fn store(state: &AppState) -> Result<&Store> {
@@ -49,6 +58,11 @@ fn response(result: Result<Value>) -> Response {
         Err(e) => {
             let message = e.to_string();
             let (status, code) = match message.as_str() {
+                "agent_identity_fixed"
+                | "identity_handle_required"
+                | "duplicate_agent"
+                | "slug_conflict"
+                | "agent_in_use" => (StatusCode::CONFLICT, message.as_str()),
                 "agent_not_found" => (StatusCode::NOT_FOUND, "agent_not_found"),
                 "agent_conflict" => (StatusCode::CONFLICT, "agent_conflict"),
                 "unavailable" => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
@@ -79,7 +93,7 @@ pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Val
     }
     let mut agents = vec![];
     for (key, mut a) in rows {
-        if id.is_some_and(|wanted| wanted != key) {
+        if (id.is_none() && a.alias_of.is_some()) || id.is_some_and(|wanted| wanted != key) {
             continue;
         }
         let generated = generated.contains(&key);
@@ -175,7 +189,7 @@ async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &
         }
         _ => false,
     };
-    let mut v = json!({"agent_initiated":agent_initiated,"runtime_machine_pin":pin,"preset":catalog::preset(d),"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
+    let mut v = json!({"slug":a.slug,"alias_of":a.alias_of,"agent_initiated":agent_initiated,"runtime_machine_pin":pin,"preset":catalog::preset(d),"id":id,"name":a.name,"revision":a.current_revision,"runtime":d.runtime,"backend":d.backend_id,
         "account_id":d.account_id,"account_label":label,"model":d.model,"effort":d.effort,
         "allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true)),
         "archived":a.archived,"usable":reason.is_none(),"automation_model_note":AUTOMATION_MODEL_NOTE});
@@ -232,6 +246,7 @@ async fn report(State(s): Server, Extension(a): Auth) -> Response {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(serde::Serialize)]
 struct Fields {
     name: String,
     runtime: String,
@@ -266,14 +281,14 @@ async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> 
             catalog::admit(&state.accounts, owner, &d)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            db.create_agent(owner, &f.name, &d, None).await?
+            db.create_stable_agent(owner, &f.name, &d).await?
         }
         Change::Duplicate(id, name) => {
             let a = db.agent(owner, &id).await?.context("agent_not_found")?;
             catalog::admit(&state.accounts, owner, &a.definition)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            db.create_agent(owner, &name, &a.definition, None).await?
+            db.create_stable_agent(owner, &name, &a.definition).await?
         }
         Change::Archive(id, expected) => {
             let a = db.agent(owner, &id).await?.context("agent_not_found")?;
@@ -294,6 +309,10 @@ async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> 
                 "effort":d.effort,"allow_session_override":d.override_policy.get("allow_session_override")==Some(&Value::Bool(true))});
             fields.as_object_mut().unwrap().append(updates);
             let f: Fields = serde_json::from_value(fields)?;
+            ensure!(
+                f.runtime == d.runtime && f.account_id == d.account_id,
+                "agent_identity_fixed"
+            );
             let preset = (f.backend == d.backend_id && f.model == d.model && f.effort == d.effort)
                 .then(|| catalog::preset(d))
                 .flatten();
@@ -312,6 +331,8 @@ async fn mutate(state: &AppState, owner: &str, change: Change) -> Result<Value> 
                 .map_err(anyhow::Error::msg)?;
             if automation_changed(d, &next) {
                 let binding = Binding {
+                    route: None,
+                    alias: None,
                     id: id.clone(),
                     revision: expected.checked_add(1).context("agent_conflict")?,
                     pin: state
@@ -401,6 +422,31 @@ mod tests;
 #[cfg(test)]
 #[path = "agents_conformance.rs"]
 mod conformance;
+
+pub fn blueprint_defaults(
+    state: &AppState,
+    current: &AgentRevision,
+    fields: &Value,
+) -> Result<AgentRevision> {
+    let mut d = current.clone();
+    d.model = fields.get("model").unwrap_or(&current.model).clone();
+    d.effort = fields.get("effort").unwrap_or(&current.effort).clone();
+    if d.model != current.model || d.effort != current.effort {
+        let f = Fields {
+            name: String::new(),
+            runtime: d.runtime.clone(),
+            backend: d.backend_id.clone(),
+            account_id: d.account_id.clone(),
+            model: d.model.clone(),
+            effort: d.effort.clone(),
+            allow_session_override: false,
+        };
+        let resolved = catalog::definition(state, &f, None)?;
+        d.override_policy.remove("preset");
+        d.override_policy.extend(resolved.override_policy);
+    }
+    Ok(d)
+}
 
 /// The same catalog and runtime admission used by interactive Agent creation.
 pub async fn blueprint_admission(

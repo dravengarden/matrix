@@ -368,6 +368,13 @@ fn commit_request(
 struct Owners<'a>(&'a AppState);
 use cowboy::portolan::mirror::owners::ServiceResult;
 impl cowboy::portolan::mirror::owners::Owners for Owners<'_> {
+    fn agent_defaults(
+        &self,
+        current: &crate::store::reader_floor::AgentRevision,
+        fields: &Value,
+    ) -> anyhow::Result<crate::store::reader_floor::AgentRevision> {
+        agents::blueprint_defaults(self.0, current, fields)
+    }
     fn admission<'a>(
         &'a self,
         owner: &'a str,

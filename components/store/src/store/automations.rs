@@ -2,6 +2,7 @@
 
 mod agent_edit;
 pub use agent_edit::Restage;
+pub(in crate::store) use agent_edit::TARGETS as AGENT_TARGETS;
 mod binding;
 pub use binding::refused as binding_refused;
 mod queries;

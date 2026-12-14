@@ -5,6 +5,11 @@ use crate::store::{
 };
 pub type ServiceResult<'a, T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub trait Owners: Sync {
+    fn agent_defaults(
+        &self,
+        current: &AgentRevision,
+        fields: &serde_json::Value,
+    ) -> Result<AgentRevision>;
     fn admission<'a>(
         &'a self,
         owner: &'a str,

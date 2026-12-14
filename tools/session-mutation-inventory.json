@@ -2550,18 +2550,6 @@
   "components/store/src/store/standalone_browsers.rs": {
     "call:mutate_row": 2
   },
-  "components/store/src/store/agents.rs": {
-    "call:write_agent": 4,
-    "sql:update:session_agents": 1,
-    "sql:update:session_folders": 1
-  },
-  "components/server-runtime/src/server/agents.rs": {
-    "call:create_agent": 2
-  },
-  "components/server-runtime/src/server/agents/migration.rs": {
-    "call:create_agent": 1,
-    "call:restore_session_folders": 1
-  },
   "components/store/src/store/automations/agent_edit.rs": {
     "call:stage_revision_tx": 1
   },
@@ -2596,5 +2584,29 @@
   },
   "components/store/src/store/portolan/defaults.rs": {
     "sql:insert_into:settings": 2
+  },
+  "components/server-runtime/src/server/agents.rs": {
+    "call:create_stable_agent": 2
+  },
+  "components/server-runtime/src/server/agents/migration.rs": {
+    "call:create_agent": 1,
+    "call:restore_session_folders": 1
+  },
+  "components/server-runtime/src/server/agents/replace.rs": {
+    "call:begin_folder_tx": 1,
+    "call:replace_agent": 1,
+    "call:restore_session_folders": 1
+  },
+  "components/store/src/store/agents.rs": {
+    "call:write_agent": 5,
+    "sql:update:session_agents": 1,
+    "sql:update:session_folders": 1
+  },
+  "components/store/src/store/agents/replacement.rs": {
+    "sql:update:provider_account_registries": 1,
+    "sql:update:session_folders": 1
+  },
+  "components/store/src/store/agents/stable.rs": {
+    "call:write_agent": 1
   }
 }

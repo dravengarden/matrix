@@ -83,3 +83,120 @@ pub async fn deny_parent(state: &AppState, id: &str) -> (String, String) {
     });
     (OWNER_ID.into(), id.into())
 }
+
+pub(super) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
+    let report = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
+    let raw = match provider {
+        "claude-code" => include_str!("../../../../../plugins/claude-code/provider.json"),
+        "matrix-pi-anthropic" => {
+            include_str!("../../../../../plugins/matrix-pi-anthropic/provider.json")
+        }
+        "antigravity" => include_str!("../../../../../plugins/antigravity/provider.json"),
+        "codex" => include_str!("../../../../../plugins/codex/provider.json"),
+        _ => unreachable!(),
+    };
+    let src: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(raw)?;
+    let package = cowboy_provider_sdk::build_package(src.compile()?)?;
+    state.provider_catalog.install_fixture_package(package);
+    let db = store(state)?;
+    let revision = db.provider_accounts(OWNER_ID).await?.revision;
+    let MutationResult::Applied(created) = db
+        .mutate_provider_accounts(
+            OWNER_ID,
+            &format!("create-{provider}"),
+            &Mutation {
+                expected_revision: revision,
+                change: Change::Create {
+                    provider_id: provider.into(),
+                    label: provider.into(),
+                },
+            },
+        )
+        .await?
+    else {
+        anyhow::bail!("create refused")
+    };
+    let account = created.account_id;
+    let change = Change::SetDefault {
+        provider_id: provider.into(),
+        id: account.clone(),
+    };
+    assert!(matches!(
+        db.mutate_provider_accounts(
+            OWNER_ID,
+            &format!("default-{provider}"),
+            &Mutation {
+                expected_revision: revision + 1,
+                change
+            }
+        )
+        .await?,
+        MutationResult::Applied(_)
+    ));
+    let mut folders = db.load_session_folders().await?;
+    for suffix in ["one", "two"] {
+        folders.push(serde_json::from_value(json!({"id":format!("{provider}-{suffix}"),"owner":OWNER_ID,"name":suffix,"position":1,"defaults":{"provider":provider}}))?);
+    }
+    db.replace_session_folders(Some(OWNER_ID), &folders).await?;
+    state.hub.restore_session_folders(folders);
+    // Seed the original migration's references before default reconciliation.
+    // Conformance tests add explicit preset targets to this legacy snapshot.
+    migration::translate_legacy(state, OWNER_ID, true).await?;
+    state
+        .hub
+        .restore_session_folders(db.load_session_folders().await?);
+    let agents = db.agents(OWNER_ID).await?;
+    let id = agents
+        .into_iter()
+        .find(|(_, a)| a.definition.account_id == account.as_str())
+        .context("generation failed")?
+        .0;
+    Ok((id, account.as_str().to_owned()))
+}
+
+/// A generated, nondefault model head from before slug migration.
+pub async fn legacy_variant(state: &AppState) -> Result<(String, String, ConfigurationPreset)> {
+    let (_, account) = seed(state, "codex").await?;
+    let db = store(state)?;
+    let method = catalog::method(&catalog::manifest(state, "codex")?)?;
+    db.backfill_account_groups(OWNER_ID, |_| {
+        Some(crate::store::provider_accounts::identities::Method {
+            kind: method.kind,
+            schema: method.credential_schema.clone(),
+        })
+    })
+    .await?;
+    db.execute_for_test("UPDATE identities SET handle='pika'")
+        .await?;
+    let preset = catalog::manifest(state, "codex")?
+        .configuration
+        .presets
+        .into_iter()
+        .find(|p| !p.is_default)
+        .unwrap();
+    let full = format!("codex/{}", preset.id);
+    let (model, effort) = catalog::pair(&preset);
+    let d = catalog::definition(
+        state,
+        &Fields {
+            name: "model".into(),
+            runtime: "codex".into(),
+            backend: "codex.openai".into(),
+            account_id: account.clone(),
+            model,
+            effort,
+            allow_session_override: true,
+        },
+        Some(&full),
+    )?;
+    let key = json!(["codex", account, full]).to_string();
+    let alias = db
+        .create_agent(OWNER_ID, "old-model", &d, Some(&key))
+        .await?;
+    Ok((account, alias, preset))
+}

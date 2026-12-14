@@ -114,17 +114,17 @@ fn schema(kind: &str, id: &str, v: &Value) -> Result<()> {
         }
         "agents" if fields.get("delete") == Some(&Value::Bool(true)) => fields.len() == 1,
         "agents" => fields.iter().all(|(k, v)| match k.as_str() {
-            "name" | "model" | "effort" => v.is_string(),
+            "name" => v.is_string(),
+            "model" | "effort" => v.is_string() || v.is_null(),
             "tools" | "skills" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
             _ => false,
         }),
         "routes" => {
-            fields
-                .keys()
-                .all(|k| k == "agent_ids" || k == "pin_heads" && fields[k] == true)
-                && v["fields"]["agent_ids"]
-                    .as_array()
-                    .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string))
+            fields.keys().all(|k| {
+                k == "agent_ids" || k == "overlay" || k == "pin_heads" && fields[k] == true
+            }) && v["fields"]["agent_ids"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string))
         }
         "notifications" => fields.iter().all(|(k, v)| {
             matches!(k.as_str(), "completed" | "failed" | "needs_attention") && v.is_boolean()
@@ -256,6 +256,8 @@ pub struct Resolution {
 }
 #[derive(Default)]
 pub struct Context {
+    pub agent_defaults: BTreeMap<String, crate::store::reader_floor::AgentRevision>,
+    pub incomparable: BTreeSet<String>,
     pub owner: String,
     pub base: u64,
     pub policy: BTreeMap<String, u64>,
@@ -326,7 +328,7 @@ fn authority(key: &str, resource: &Resource, c: &Context, revision: &str) -> Res
             .as_ref()
             .map(|bounds| (&r.before, &r.after, bounds.each_ref()))
     });
-    let mut step_up = false;
+    let mut step_up = c.incomparable.contains(key);
     for k in resource.document["fields"].as_object().unwrap().keys() {
         let path = match kind {
             "preferences" => format!("{}.{k}", id.replace('-', "_")),

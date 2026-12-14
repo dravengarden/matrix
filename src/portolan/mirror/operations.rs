@@ -214,13 +214,15 @@ impl Mirror {
             .insert(key.to_owned(), current.current_revision.try_into()?);
         let fields = &candidate.0[key].document["fields"];
         let before = &current.definition;
-        let receipt = self.admission(caller, before, c).await?;
-        for (field, value) in [("effort", &before.effort), ("model", &before.model)] {
-            ensure!(
-                fields.get(field).is_none_or(|next| next == value),
-                "unresolved execution effect"
-            );
+        let projected = caller
+            .services
+            .context("catalog required")?
+            .agent_defaults(before, fields)?;
+        let receipt = self.admission(caller, &projected, c).await?;
+        if before.model != projected.model || before.effort != projected.effort {
+            c.incomparable.insert(key.into());
         }
+        c.agent_defaults.insert(key.into(), projected);
         let mut previous = Effects::default();
         let mut next = Effects::default();
         for (field, items) in [("tools", &before.tools), ("skills", &before.skills)] {
@@ -275,6 +277,18 @@ impl Mirror {
             crate::store::portolan::routes::narrowing(&route.agent_ids, &ids),
             "route widening"
         );
+        if let Some(value) = candidate.0[key].document["fields"].get("overlay") {
+            let next: crate::store::reader_floor::RouteOverlay =
+                serde_json::from_value(value.clone())?;
+            next.validate()?;
+            if route.overlay.as_ref().is_some_and(|old| {
+                next.allowed_models
+                    .iter()
+                    .any(|m| !old.allowed_models.contains(m))
+            }) {
+                c.incomparable.insert(key.into());
+            }
+        }
         let mut admissions = BTreeSet::new();
         for member in &ids {
             let agent = self
@@ -314,10 +328,7 @@ impl Mirror {
             c.policy
                 .insert(format!("agents/{member}"), selected.try_into()?);
         }
-        c.policy.insert(
-            key.into(),
-            self.store.route_revision(owner, id).await?.try_into()?,
-        );
+        c.policy.insert(key.into(), route.revision.try_into()?);
         let before = Effects {
             choices: route.agent_ids.into_iter().collect(),
             ..Effects::default()
@@ -427,6 +438,12 @@ impl Mirror {
                             pins: &c.policy,
                             pin_heads: fields["pin_heads"] == true,
                             selected: &ids,
+                            overlay: fields
+                                .get("overlay")
+                                .cloned()
+                                .map(serde_json::from_value)
+                                .transpose()?,
+                            privileged: plan.requires_step_up,
                             commit: crate::store::portolan::BlueprintCommit {
                                 confirmation,
                                 base: review.base,
@@ -444,6 +461,10 @@ impl Mirror {
                             id,
                             expected: expected_revision,
                             fields,
+                            defaults: c
+                                .agent_defaults
+                                .get(key)
+                                .context("unresolved agent defaults")?,
                             operation,
                             session: caller.agent_session,
                             commit: crate::store::portolan::BlueprintCommit {

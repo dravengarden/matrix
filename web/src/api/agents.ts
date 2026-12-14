@@ -1,3 +1,8 @@
+import {
+  prepareCardeaPasskeyRequestOptions,
+  serializeCardeaPasskeyAssertion,
+  type SerializedCardeaPasskeyRequestOptions,
+} from "../auth/cardeaPasskey";
 import { apiFetch, apiFetchJson, apiFetchText } from "./httpClient";
 import { productSessionSignal } from "../productSessionEnd";
 
@@ -16,7 +21,16 @@ export interface AgentDraft {
   effort: string | null;
   allow_session_override: boolean;
 }
+export type ReplacementSelection = Record<"folders" | "routes" | "automations", string[]>;
+export interface ReplacementPreview {
+  slug: string;
+  preview: string;
+  compatible: boolean;
+  inputs: Record<keyof ReplacementSelection | "aliases", Record<string, number | string>>;
+}
 export interface Agent extends AgentDraft {
+  slug?: string | null;
+  alias_of?: string | null;
   id: string;
   revision: number;
   account_label: string | null;
@@ -114,6 +128,50 @@ export const agentsApi = {
     request<Agent>(path(agent.id), "PATCH", {
       ...draft,
       expected_revision: agent.revision,
+    }),
+  previewReplacement: (agent: Agent, draft: AgentDraft, operation_id: string) =>
+    request<ReplacementPreview>(path(agent.id) + "/replace", "POST", {
+      draft,
+      operation_id,
+      expected_revision: agent.revision,
+    }),
+  async replace(
+    agent: Agent,
+    draft: AgentDraft,
+    operation_id: string,
+    preview: string,
+    selected: ReplacementSelection,
+  ) {
+    const send = (step_up: unknown) =>
+      request<
+        | { staged_automation_revisions: string[] }
+        | { challenge: string; publicKey: SerializedCardeaPasskeyRequestOptions }
+      >(path(agent.id) + "/replace", "POST", {
+        draft,
+        operation_id,
+        expected_revision: agent.revision,
+        preview,
+        selected,
+        step_up,
+      });
+    const plan = await send({ action: "begin" });
+    if ("staged_automation_revisions" in plan) return plan;
+    const credential = await navigator.credentials.get({
+      publicKey: prepareCardeaPasskeyRequestOptions(plan.publicKey),
+    });
+    if (!(credential instanceof PublicKeyCredential)) throw new Error("Confirmation cancelled");
+    const result = await send({
+      action: "confirm",
+      challenge: plan.challenge,
+      assertion: serializeCardeaPasskeyAssertion(credential),
+    });
+    if (!("staged_automation_revisions" in result)) throw new Error("Confirmation expired");
+    return result;
+  },
+  slug: (agent: Agent, slug?: string) =>
+    request<{ slug: string }>(path(agent.id) + "/slug", "POST", {
+      expected_revision: agent.revision,
+      slug,
     }),
   duplicate: (id: string, name: string) =>
     request<Agent>(path(id) + "/duplicate", "POST", { name }),

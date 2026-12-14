@@ -298,7 +298,7 @@ pub struct Update {
     change: PreferenceChange,
 }
 
-mod step_up;
+pub(super) mod step_up;
 pub use step_up::Challenges;
 type ChallengeContext = (
     Extension<Arc<step_up::Challenges>>,

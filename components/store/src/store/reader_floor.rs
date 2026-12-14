@@ -67,14 +67,36 @@ pub struct AgentDecision {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Agent {
+    pub slug: Option<String>,
+    pub alias_of: Option<String>,
     pub name: String,
     pub archived: bool,
     pub current_revision: i64,
     pub definition: AgentRevision,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteOverlay {
+    pub version: u32,
+    pub allowed_models: Vec<String>,
+}
+impl RouteOverlay {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 1
+                && !self.allowed_models.is_empty()
+                && valid_list(&self.allowed_models),
+            "unsupported route overlay"
+        );
+        Ok(())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Route {
+    pub revision: i64,
+    pub overlay: Option<RouteOverlay>,
     pub role: String,
     pub class: String,
     pub agent_ids: Vec<String>,
@@ -211,10 +233,10 @@ impl Store {
         id: &str,
         pin: Option<i64>,
     ) -> Result<Option<Agent>> {
-        let Some((name, archived, current_revision)) = one!(
+        let Some((name, archived, current_revision, slug, alias_of)) = one!(
             self,
-            (String, bool, i64),
-            "SELECT name,archived,current_revision FROM agents WHERE owner_user_id=$1 AND id=$2",
+            (String, bool, i64, Option<String>, Option<String>),
+            "SELECT name,archived,current_revision,slug,alias_of FROM agents WHERE owner_user_id=$1 AND id=$2",
             owner,
             id
         ) else {
@@ -227,6 +249,8 @@ impl Store {
             .await?
             .context("missing agent revision")?;
         Ok(Some(Agent {
+            slug,
+            alias_of,
             name,
             archived,
             current_revision,
@@ -235,10 +259,18 @@ impl Store {
     }
 
     pub async fn agent_route(&self, owner: &str, id: &str) -> Result<Option<Route>> {
-        let Some((role, class, version, json, pins)) = one!(
+        let Some((role, class, version, json, pins, revision, overlay)) = one!(
             self,
-            (String, String, i64, String, Option<String>),
-            "SELECT role,class,schema_version,agent_ids,pinned_revisions FROM routes WHERE owner_user_id=$1 AND id=$2",
+            (
+                String,
+                String,
+                i64,
+                String,
+                Option<String>,
+                i64,
+                Option<String>
+            ),
+            "SELECT role,class,schema_version,agent_ids,pinned_revisions,revision,overlay FROM routes WHERE owner_user_id=$1 AND id=$2",
             owner,
             id
         ) else {
@@ -246,7 +278,8 @@ impl Store {
         };
         let agent_ids: Vec<String> = serde_json::from_str(&json)?;
         ensure!(
-            version == 1
+            revision > 0
+                && ((version == 1 && overlay.is_none()) || (version == 2 && overlay.is_some()))
                 && !role.is_empty()
                 && !class.is_empty()
                 && !agent_ids.is_empty()
@@ -271,7 +304,14 @@ impl Store {
                     .context("dangling route member")?;
             }
         }
+        let overlay: Option<RouteOverlay> =
+            overlay.as_deref().map(serde_json::from_str).transpose()?;
+        if let Some(o) = &overlay {
+            o.validate()?;
+        }
         Ok(Some(Route {
+            revision,
+            overlay,
             role,
             class,
             agent_ids,

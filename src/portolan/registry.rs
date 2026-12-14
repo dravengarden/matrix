@@ -167,32 +167,7 @@ fn build() -> Registry {
             );
         }
     }
-    for (db, manifest) in TABLES {
-        for table in manifest.lines() {
-            let bucket = if table.contains("secret")
-                || table.contains("token")
-                || table.contains("passkey")
-                || matches!(
-                    table,
-                    "web_push_subscriptions" | "provider_account_registries" | "user_sessions"
-                ) {
-                S
-            } else {
-                X
-            };
-            add(
-                &mut map,
-                entry(
-                    &format!("table.{db}.{table}"),
-                    "relation",
-                    "store",
-                    bucket,
-                    Neutral,
-                    Live,
-                ),
-            );
-        }
-    }
+    tables(&mut map);
     for key in include_str!("settings.txt").lines() {
         let (bucket, authority, activation) = match key {
             "agent_tools:" | "agent_review_effort:" | "agent_turn_budget:" => {
@@ -252,6 +227,20 @@ fn build() -> Registry {
         ("analytics", "telemetry", X, Neutral, Live),
         (
             "agents",
+            "agents.slug agents.alias_of agents.model_override agents.replace",
+            C,
+            Bounded,
+            NextExecution,
+        ),
+        (
+            "routes",
+            "routes.class routes.role routes.revision routes.pinned_revisions",
+            C,
+            Bounded,
+            NextExecution,
+        ),
+        (
+            "agents",
             "agents agents.delete agents.name agents.model agents.effort agents.tools agents.skills",
             B,
             Bounded,
@@ -259,7 +248,7 @@ fn build() -> Registry {
         ),
         (
             "routes",
-            "routes routes.pin_heads routes.agent_ids",
+            "routes routes.pin_heads routes.agent_ids routes.overlay",
             B,
             Bounded,
             NextExecution,
@@ -296,4 +285,33 @@ fn build() -> Registry {
         }
     }
     map
+}
+
+fn tables(map: &mut Registry) {
+    for (db, manifest) in TABLES {
+        for table in manifest.lines() {
+            let bucket = if table.contains("secret")
+                || table.contains("token")
+                || table.contains("passkey")
+                || matches!(
+                    table,
+                    "web_push_subscriptions" | "provider_account_registries" | "user_sessions"
+                ) {
+                S
+            } else {
+                X
+            };
+            add(
+                map,
+                entry(
+                    &format!("table.{db}.{table}"),
+                    "relation",
+                    "store",
+                    bucket,
+                    Neutral,
+                    Live,
+                ),
+            );
+        }
+    }
 }

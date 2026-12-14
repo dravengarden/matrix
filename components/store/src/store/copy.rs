@@ -168,6 +168,7 @@ const TABLES: &[&str] = &[
     "agents",
     "agent_revisions",
     "routes",
+    "agent_replacements",
     "binding_snapshots",
     "automation_revision_bindings",
     "automation_runs",
@@ -764,9 +765,9 @@ mod tests {
         for statement in [
             r#"INSERT INTO provider_account_registries VALUES ('o',1,'{"revision":1,"accounts":[{"id":"12345678-1234-1234-1234-123456789abc","provider_id":"codex","label":"test","enabled":true}],"defaults":{}}')"#,
             "INSERT INTO account_metadata VALUES ('o','12345678-1234-1234-1234-123456789abc','openai','api_key','key-v1','portable','unset',1,'codex',NULL,'allow')",
-            "INSERT INTO agents VALUES ('o','a','Agent',FALSE,1,NULL)",
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('o','a','Agent',FALSE,1,NULL)",
             REVISION,
-            r#"INSERT INTO routes VALUES ('o','route','review','routine',1,'["a"]',1,NULL)"#,
+            r#"INSERT INTO routes(owner_user_id,id,role,class,schema_version,agent_ids,revision,pinned_revisions) VALUES ('o','route','review','routine',1,'["a"]',1,NULL)"#,
             r#"INSERT INTO binding_snapshots VALUES ('o','snap','a',1,1,'{"schema":1,"agent_id":"a","agent_revision":1,"placement":{},"owner_user_id":"o","automation_id":"auto","revision_id":"rev"}','sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"#,
             "INSERT INTO automations(id,owner_user_id,slug,title,state,created_at_ms,updated_at_ms) VALUES ('auto','o','foo','foo','pending_approval',0,0)",
             "INSERT INTO automation_revisions(id,automation_id,owner_user_id,revision_seq,approval_status,definition_digest,context_tree_digest,bundle_bytes,canonical_config_json,prompt_text,context_files_json,pinned_files_json,execution_machine_id,runtime_machine_id,execution_profile,provider_id,created_at_ms) VALUES ('rev','auto','o',1,'pending','d','t',1,'{}','p','{}','{}','e','r','read_only_offline','codex',0)",
@@ -881,36 +882,65 @@ mod tests {
         store.close_for_test().await;
     }
 
-    #[tokio::test]
-    #[ignore = "run nix develop -c just test-postgres"]
-    async fn postgres_reader_floor_copy() {
-        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let artifacts = dir.path().join("artifacts");
-        let source = Store::connect(&url, artifacts.clone()).await.unwrap();
-        seed_readers(&source).await;
+    async fn check_replacement_fences(store: &Store) {
+        use crate::session_folders::defaults::DefaultKey;
+        let stale = serde_json::from_value::<crate::session_folders::SessionFolder>(
+            serde_json::json!({"id":"p5-folder","owner":"o","name":"Inbox","position":1,"defaults":{"default_agent_id":"z"}})
+        ).unwrap();
+        assert!(
+            store
+                .replace_session_folders(Some("o"), &[stale])
+                .await
+                .is_err()
+        );
+        let folders = store.load_session_folders().await.unwrap();
+        let folder = folders.iter().find(|f| f.id == "p5-folder").unwrap();
+        assert_eq!(
+            folder.defaults[&DefaultKey::DefaultAgentId].as_deref(),
+            Some("a")
+        );
+        let inputs = store.replacement_inputs("o", "a", ACCOUNT).await.unwrap();
+        assert_eq!(inputs.folders["p5-folder"], 2);
+        assert_eq!(inputs.aliases["z"], 1);
+        assert_eq!(
+            store
+                .replacement_receipt("o", "op", "digest")
+                .await
+                .unwrap()
+                .unwrap()["id"],
+            "a"
+        );
         for statement in [
-            "INSERT INTO identities VALUES ('o','idn-00000001','openai',NULL,'Personal','12345678-1234-1234-1234-123456789abc',2)",
-            "INSERT INTO entitlements VALUES ('o','ent-00000001','idn-00000001','openai','api_key','12345678-1234-1234-1234-123456789abc',3)",
-            "INSERT INTO quota_pools VALUES ('o','qpl-00000001','ent-00000001','unknown',4)",
-            "INSERT INTO provider_accounts SELECT owner_user_id,account_id,'ent-00000001' FROM account_metadata",
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,alias_of) VALUES('other','cross','Cross',TRUE,1,'a')",
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,slug) VALUES('o','dup','Duplicate',FALSE,1,'codex-old')",
         ] {
-            source.execute_for_test(statement).await.unwrap();
+            assert!(store.execute_for_test(statement).await.is_err());
         }
-        let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
-        let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
-            .await
-            .unwrap();
-        assert_eq!(report.integrity_check, "ok");
-        let target = Store::connect(&target_url, artifacts).await.unwrap();
-        target.migrate().await.unwrap();
-        check_readers(&target).await;
+    }
+
+    async fn check_reverse(source: &Store, target: &Store) {
         let TestPool::Postgres(pg) = source.test_pool() else {
             panic!()
         };
         let TestPool::Sqlite(db) = target.test_pool() else {
             panic!()
         };
+        let alias: (String, String, String) = sql::query_as(
+            "SELECT slug,alias_of,model_override FROM agents WHERE owner_user_id='o' AND id='z'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(alias, ("codex-old".into(), "a".into(), "legacy".into()));
+        assert!(
+            target
+                .agent_route("o", "route")
+                .await
+                .unwrap()
+                .unwrap()
+                .overlay
+                .is_some()
+        );
         // Rehearse reverse restore in the isolated fixture, using the actual
         // SQLite columns and PostgreSQL row types, with FK checks enabled.
         let floor = [
@@ -939,8 +969,13 @@ mod tests {
             "binding_snapshots",
             "automation_revision_bindings",
         ] {
+            let filter = if table == "agents" {
+                " WHERE id='a'"
+            } else {
+                ""
+            };
             let mut row: serde_json::Value =
-                sql::query_scalar(&format!("SELECT row_to_json(t) FROM {table} t"))
+                sql::query_scalar(&format!("SELECT row_to_json(t) FROM {table} t{filter}"))
                     .fetch_one(pg)
                     .await
                     .unwrap();
@@ -957,7 +992,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",");
             let copied: serde_json::Value =
-                sql::query_scalar(&format!("SELECT json_object({pairs}) FROM {table}"))
+                sql::query_scalar(&format!("SELECT json_object({pairs}) FROM {table}{filter}"))
                     .fetch_one(db)
                     .await
                     .unwrap();
@@ -969,7 +1004,55 @@ mod tests {
                 assert_eq!(row, restored);
             }
         }
+        sql::query("DELETE FROM agents WHERE id='z'")
+            .execute(&mut *restore)
+            .await
+            .unwrap();
+        sql::query("INSERT INTO agents(owner_user_id,id,name,archived,current_revision,slug,alias_of,model_override) VALUES('o','z','Old',TRUE,1,$1,$2,$3)").bind(alias.0).bind(alias.1).bind(alias.2).execute(&mut *restore).await.unwrap();
         sql::rollback(restore).await.unwrap();
+    }
+    #[tokio::test]
+    #[ignore = "run nix develop -c just test-postgres"]
+    async fn postgres_reader_floor_copy() {
+        let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = dir.path().join("artifacts");
+        let source = Store::connect(&url, artifacts.clone()).await.unwrap();
+        seed_readers(&source).await;
+        for statement in [
+            "UPDATE agents SET slug='codex-pika' WHERE id='a'",
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,slug,alias_of,model_override) VALUES('o','z','Old',TRUE,1,'codex-old','a','legacy')",
+            r#"UPDATE routes SET schema_version=2,overlay='{"version":1,"allowed_models":["legacy"]}'"#,
+            "INSERT INTO identities VALUES ('o','idn-00000001','openai',NULL,'Personal','12345678-1234-1234-1234-123456789abc',2)",
+            "INSERT INTO entitlements VALUES ('o','ent-00000001','idn-00000001','openai','api_key','12345678-1234-1234-1234-123456789abc',3)",
+            "INSERT INTO quota_pools VALUES ('o','qpl-00000001','ent-00000001','unknown',4)",
+            "INSERT INTO provider_accounts SELECT owner_user_id,account_id,'ent-00000001' FROM account_metadata",
+        ] {
+            source.execute_for_test(statement).await.unwrap();
+        }
+        let folder = serde_json::from_value(serde_json::json!({"id":"p5-folder","owner":"o","name":"Inbox","position":1,"defaults":{"default_agent_id":"z"}})).unwrap();
+        source
+            .replace_session_folders(Some("o"), &[folder])
+            .await
+            .unwrap();
+        source.execute_for_test(r#"UPDATE session_folders SET defaults_json='{"default_agent_id":"a","_agent_epoch":"a"}' WHERE id='p5-folder'"#).await.unwrap();
+        source
+            .execute_for_test(
+                r#"INSERT INTO agent_replacements VALUES('o','op','digest','{"id":"a"}')"#,
+            )
+            .await
+            .unwrap();
+        check_replacement_fences(&source).await;
+        let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
+        let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
+            .await
+            .unwrap();
+        assert_eq!(report.integrity_check, "ok");
+        let target = Store::connect(&target_url, artifacts).await.unwrap();
+        target.migrate().await.unwrap();
+        check_readers(&target).await;
+        check_replacement_fences(&target).await;
+        check_reverse(&source, &target).await;
         target.close_for_test().await;
         source.close_for_test().await;
     }

@@ -669,6 +669,9 @@ pub(in crate::server::managed_calls) fn resolve(intent: &Intent, ctx: &Context<'
     }
     trace.push(json!({"step":"provider_order","providers":choices.iter().map(|c| &c.2.id).collect::<Vec<_>>() }));
     result["why"] = json!(trace);
+    if crate::server::agents::calls::active().is_some() {
+        result["eligible_bindings"]=Value::Array(choices.iter().map(|(priority,index,provider,preset)|json!({"priority":priority,"index":index,"provider":provider.id,"preset":preset["id"]})).collect());
+    }
     if let Some((_, _, provider, preset)) = choices.first() {
         result["binding"] = binding(provider, preset);
         if let Some(cost) = routing::TABLE

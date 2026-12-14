@@ -11,6 +11,9 @@ pub enum DefaultKey {
     RuntimeMachine,
     Provider,
     DefaultAgentId,
+    /// Internal write-behind fence, never accepted from a defaults editor.
+    #[serde(rename = "_agent_epoch")]
+    AgentEpoch,
     /// Provider-qualified preset identity: `provider/preset`.
     Preset,
     ReviewDirectory,
@@ -75,7 +78,15 @@ pub fn parse_stored(value: &serde_json::Value) -> Result<FolderDefaults, String>
         .cloned()
         .ok_or("invalid stored directory defaults")?;
     fields.retain(|key, _| serde_json::from_value::<DefaultKey>(serde_json::json!(key)).is_ok());
-    parse(&serde_json::Value::Object(fields))
+    let epoch = fields.remove("_agent_epoch");
+    let mut parsed = parse(&serde_json::Value::Object(fields))?;
+    if let Some(epoch) = epoch {
+        parsed.insert(
+            DefaultKey::AgentEpoch,
+            Some(epoch.as_str().ok_or("invalid folder epoch")?.to_owned()),
+        );
+    }
+    Ok(parsed)
 }
 
 /// Updating known fields (including restoring inheritance) must not erase
@@ -88,6 +99,17 @@ pub fn stored_json(
         .map(serde_json::from_str)
         .transpose()?
         .unwrap_or_default();
+    if value
+        .get("_agent_epoch")
+        .and_then(serde_json::Value::as_str)
+        != defaults
+            .get(&DefaultKey::AgentEpoch)
+            .and_then(Option::as_deref)
+    {
+        return Err(<serde_json::Error as serde::ser::Error>::custom(
+            "stale folder snapshot",
+        ));
+    }
     value.retain(|key, _| serde_json::from_value::<DefaultKey>(serde_json::json!(key)).is_err());
     let known = serde_json::to_value(defaults)?;
     value.extend(
@@ -114,6 +136,9 @@ pub struct ResolvedDefaults {
 pub fn parse(value: &serde_json::Value) -> Result<FolderDefaults, String> {
     let defaults: FolderDefaults = serde_json::from_value(value.clone())
         .map_err(|error| format!("invalid directory defaults: {error}"))?;
+    if defaults.contains_key(&DefaultKey::AgentEpoch) {
+        return Err("reserved folder field".into());
+    }
     for (key, value) in &defaults {
         if let Some(value) = value {
             if *key == DefaultKey::ReviewDirectory {

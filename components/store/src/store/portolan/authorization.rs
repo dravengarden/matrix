@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub enum Purpose {
     Blueprint,
     Preference,
+    Agent,
 }
 pub struct Request {
     pub purpose: Purpose,

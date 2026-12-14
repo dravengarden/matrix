@@ -8,7 +8,7 @@ pub struct Restage {
     pub input: StageRevisionInput,
 }
 
-const TARGETS:&str="SELECT a.id,b.revision_id FROM automations a
+pub(in crate::store) const TARGETS:&str="SELECT a.id,b.revision_id FROM automations a
  JOIN automation_revision_bindings b ON b.owner_user_id=a.owner_user_id AND b.revision_id=COALESCE(a.pending_revision_id,a.active_revision_id)
  JOIN binding_snapshots s ON s.owner_user_id=b.owner_user_id AND s.id=b.snapshot_id
  WHERE a.owner_user_id=$1 AND s.agent_id=$2 AND a.state<>'archived' ORDER BY a.id";
@@ -34,6 +34,7 @@ macro_rules! edits {
                 owner: &str,
                 id: &str,
                 plans: &[Restage],
+                selected: Option<&[String]>,
             ) -> Result<()> {
                 Self::lock_key_tx(
                     tx,
@@ -41,11 +42,15 @@ macro_rules! edits {
                     chrono::Utc::now().timestamp_millis(),
                 )
                 .await?;
-                let targets: Vec<(String, String)> = sql::query_as(TARGETS)
+                let mut targets: Vec<(String, String)> = sql::query_as(TARGETS)
                     .bind(owner)
                     .bind(id)
                     .fetch_all(&mut **tx)
                     .await?;
+                if let Some(ids) = selected {
+                    targets.retain(|(id, _)| ids.contains(id));
+                    ensure!(targets.len() == ids.len(), "agent_conflict");
+                }
                 ensure!(
                     targets.len() == plans.len()
                         && targets.iter().zip(plans).all(|((target, head), plan)| {

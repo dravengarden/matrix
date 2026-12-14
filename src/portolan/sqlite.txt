@@ -2,6 +2,7 @@ account_metadata
 active_client_leases
 admin_passkeys
 agent_api_operations
+agent_replacements
 agent_revisions
 agents
 approval_notices

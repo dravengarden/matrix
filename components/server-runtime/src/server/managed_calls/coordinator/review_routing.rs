@@ -1366,5 +1366,9 @@ pub(super) async fn note_admitted_route(
         json!({"provider":record.provider,"preset":record.preset,"configuration":record.configuration,"selection":record.selection}),
         generation,
     );
+    let mut live = live;
+    if let Some(route) = crate::server::agents::calls::active().and_then(|b| b.route) {
+        live["matrix_route"] = route;
+    }
     shadow_route(state, meta, &record.call_id, "call", intent, live);
 }

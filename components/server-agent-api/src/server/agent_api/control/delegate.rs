@@ -372,12 +372,14 @@ pub(super) async fn admit_target(
     create: &mut Value,
     delegation: &mut Value,
     legacy: bool,
-) -> Result<Option<gate::Reservation>, Value> {
+) -> Result<(Option<gate::Reservation>, Option<web::agents::Binding>), Value> {
     let reservation = admit(state, auth, parent, create, delegation).await?;
-    if legacy {
-        super::agent_target::legacy_delegation(state, &auth.principal.user_id, create).await?;
-    }
-    Ok(reservation)
+    let target = if legacy {
+        Some(super::agent_target::legacy_delegation(state, &auth.principal.user_id, create).await?)
+    } else {
+        None
+    };
+    Ok((reservation, target))
 }
 
 /// The reserved delegation's Account, refused for agent-initiated use before

@@ -42,7 +42,8 @@ pub(in crate::server::agent_api) async fn apply(
     {
         return Ok(receipt);
     }
-    let (mut delegation, deprecated) = prepare_target(state, parent, &auth, &mut input).await?;
+    let (mut delegation, deprecated, mut selection) =
+        prepare_target(state, parent, &auth, &mut input).await?;
     scoped_targets(&state.hub, parent, &input.name, &input.input)?;
     write_gate(
         state,
@@ -74,11 +75,7 @@ pub(in crate::server::agent_api) async fn apply(
         Admission::Conflict => return Err("operation_conflict".into()),
         Admission::New => {}
     }
-    let limit = if peer_wait_supported {
-        crate::managed_calls::protocol::peer_wait_provider_limit(&parent.provider)
-    } else {
-        0
-    };
+    let limit = wait_limit(parent, peer_wait_supported);
     let mut wait =
         web::peer_notices::Wait::new(&input.name, &input.input, (peer_wait_ms, limit), operation);
     let reply_deadline = if wait.active() {
@@ -110,7 +107,8 @@ pub(in crate::server::agent_api) async fn apply(
             )
             .await
             {
-                Ok(reservation) => {
+                Ok((reservation, target)) => {
+                    selection = selection.or(target);
                     wait.set_delegation_reservation(reservation);
                     None
                 }
@@ -126,40 +124,29 @@ pub(in crate::server::agent_api) async fn apply(
         let mut result = if let Some(refusal) = refusal {
             refusal
         } else {
-            match dispatch(
+            let work = dispatch(
                 &state,
                 &parent,
                 &input.name,
                 input.input,
                 (Some(&domain_operation), &mut wait, delegation),
                 &auth,
-            )
-            .await
-            {
+            );
+            match web::agents::routes::with_selection(selection.as_ref(), work).await {
                 Ok(value) => value,
                 Err(code) => errors::dispatch_refusal(&input.name, code),
             }
         };
+        annotate(&mut result, selection, deprecated);
         delegate::record_shadow(&state, &parent, &result, shadow);
         // Successful creation transfers the reservation to its watch inside
         // dispatch; every other result frees the untransferred slot here.
         wait.set_delegation_reservation(None);
         spawn::commit_turn_grant(&state, grant, &result).await;
-        if deprecated {
-            result["deprecation"] =
-                json!("Pass agent instead of provider, provider_account_id or preset");
-        }
         result["domain_operation"] = json!(domain_operation);
         let asynchronous = wait.active().then(|| result.clone());
         wait.finish(&mut result).await;
-        let can_persist_inline = wait.caller_open()
-            && tokio::time::Instant::now() + Duration::from_secs(2) < reply_deadline;
-        if !can_persist_inline
-            && result["notify"] == "delivered_inline"
-            && let Some(asynchronous) = asynchronous
-        {
-            result = asynchronous;
-        }
+        prefer_async_receipt(&wait, reply_deadline, &mut result, asynchronous);
         store
             .finish_agent_operation(&owner, &parent.id, &operation, &result)
             .await
@@ -177,7 +164,7 @@ async fn prepare_target(
     parent: &SessionMeta,
     auth: &web::AuthenticatedProductRequest,
     input: &mut Apply,
-) -> Result<(Option<Value>, bool), ActionError> {
+) -> Result<(Option<Value>, bool, Option<web::agents::Binding>), ActionError> {
     if input.name == "sessions.delegate"
         && input.input.get("preset").is_some()
         && input.input.get("agent").is_none()
@@ -191,10 +178,11 @@ async fn prepare_target(
         if let Some(account) = account {
             input.input["body"]["provider_account_id"] = account;
         }
-        return Ok((Some(delegation), true));
+        return Ok((Some(delegation), true, None));
     }
     let selected = agent_target::select(
         state,
+        parent,
         &auth.principal.user_id,
         &input.name,
         &mut input.input,
@@ -217,7 +205,11 @@ async fn prepare_target(
         }
         agent_target::project(&mut input.input["body"], b, overrides, true)?;
     }
-    Ok((delegation, selected.is_some_and(|(_, legacy, _)| legacy)))
+    Ok((
+        delegation,
+        selected.as_ref().is_some_and(|(_, legacy, _)| *legacy),
+        selected.map(|(b, _, _)| b),
+    ))
 }
 
 fn domain_operation(
@@ -355,6 +347,45 @@ async fn submission_reply_at(
     match tokio::time::timeout_at(deadline, task).await {
         Ok(result) => result.map_err(|_| "outcome_unknown")?,
         Err(_) => Ok(pending),
+    }
+}
+
+fn annotate(result: &mut Value, selection: Option<web::agents::Binding>, deprecated: bool) {
+    if let Some(b) = selection {
+        if let Some(route) = b.route {
+            result["matrix_route"] = route;
+        }
+        if let Some(alias) = b.alias {
+            result["alias_warning"] = json!({"alias":alias,"canonical_id":b.id});
+        }
+    }
+    if deprecated {
+        result["deprecation"] =
+            json!("Pass agent instead of provider, provider_account_id or preset");
+    }
+}
+
+fn wait_limit(parent: &SessionMeta, supported: bool) -> u64 {
+    if supported {
+        crate::managed_calls::protocol::peer_wait_provider_limit(&parent.provider)
+    } else {
+        0
+    }
+}
+
+fn prefer_async_receipt(
+    wait: &web::peer_notices::Wait,
+    reply_deadline: tokio::time::Instant,
+    result: &mut Value,
+    asynchronous: Option<Value>,
+) {
+    let can_persist_inline =
+        wait.caller_open() && tokio::time::Instant::now() + Duration::from_secs(2) < reply_deadline;
+    if !can_persist_inline
+        && result["notify"] == "delivered_inline"
+        && let Some(earlier) = asynchronous
+    {
+        *result = earlier;
     }
 }
 

@@ -151,6 +151,15 @@ macro_rules! journal {
                 }
                 let proof=request.as_ref().and_then(|r|r.proof.as_deref());
                 ensure!(!edit.privileged || proof.is_some(),"missing step-up challenge");
+                // One confirmed replacement can emit an Agent and several Route
+                // projections. The unique proof belongs to the first audit row.
+                // Each projection still checks the same authorization and digest.
+                let audit_proof = if request.as_ref().is_some_and(|r| r.purpose==authorization::Purpose::Agent) {
+                    let recorded:Option<i64> = sql::query_scalar(
+                        "SELECT revision FROM portolan_audit WHERE proof_id=$1 AND owner_id=$2 AND digest=$3"
+                    ).bind(proof).bind(edit.owner).bind(edit.digest).fetch_optional(&mut **tx).await?;
+                    proof.filter(|_| recorded.is_none())
+                } else { proof };
                 let actor = hex_sha256(&serde_json::to_vec(&(edit.owner,edit.agent_session))?);
                 let revision: i64 = sql::query_scalar(
                     "INSERT INTO portolan_watermark(singleton,accepted) VALUES (1,1)
@@ -164,7 +173,7 @@ macro_rules! journal {
                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
                     .bind(revision).bind(edit.owner).bind(edit.operation).bind(edit.digest)
                     .bind(actor).bind(edit.privileged).bind(chrono::Utc::now().timestamp_millis())
-                    .bind(edit.projection).bind(proof).execute(&mut **tx).await?;
+                    .bind(edit.projection).bind(audit_proof).execute(&mut **tx).await?;
                 sql::query("INSERT INTO portolan_outbox(revision) VALUES($1)")
                     .bind(revision).execute(&mut **tx).await?;
                 if let Some(req)=request{req.check(edit.owner,edit.privileged)?;}
@@ -209,12 +218,12 @@ macro_rules! journal {
                 for (owner,id,name,raw) in agents {
                     documents.push((owner,agent_projection(&id,&name,&serde_json::from_str(&raw)?)?));
                 }
-                let routes:Vec<(String,String,String)>=sql::query_as(
-                    "SELECT owner_user_id,id,agent_ids FROM routes ORDER BY owner_user_id,id"
+                let routes:Vec<(String,String,String,Option<String>)>=sql::query_as(
+                    "SELECT owner_user_id,id,agent_ids,overlay FROM routes ORDER BY owner_user_id,id"
                 ).fetch_all(&mut *tx).await?;
-                for (owner,id,members) in routes {
+                for (owner,id,members,overlay) in routes {
                     let ids:Vec<String>=serde_json::from_str(&members)?;
-                    documents.push((owner,routes::document(&id,&ids)));
+                    documents.push((owner,routes::document(&id,&ids,overlay.as_deref())?));
                 }
                 let notifications:Vec<(String,String,bool,bool,bool)>=sql::query_as(
                     "SELECT p.owner_user_id,p.endpoint_sha256,p.completed,p.needs_attention,p.failed
@@ -481,6 +490,12 @@ pub mod defaults;
 macro_rules! confirm {
     ($store:ty,$db:ty,$query:literal) => {
         impl $store {
+            pub(super) async fn confirm_agent_edit(&self,tx:&mut sqlx::Transaction<'_,$db>,owner:&str,operation:&str,digest:&str)->Result<()>{
+                let Some(req)=authorization::request() else {return Ok(())};
+                ensure!(req.purpose==authorization::Purpose::Agent && req.digest==digest,"invalid agent approval");
+                let confirmation=Confirmation{owner,session:&req.session,digest,expires_ms:req.proof_expires_ms.ok_or_else(||anyhow::anyhow!("missing proof"))?};
+                self.confirm_step_up(tx,owner,operation,BlueprintCommit{confirmation:Some(confirmation),base:0,digest}).await
+            }
             pub(super) async fn confirm_step_up(
                 &self,
                 tx: &mut sqlx::Transaction<'_, $db>,

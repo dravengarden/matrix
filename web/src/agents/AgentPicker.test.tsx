@@ -5,7 +5,7 @@ import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-
 import { agentRuntime } from "../useProjectPlacement";
 import { AgentFields, AgentPicker, RunsOn } from "./AgentPicker";
 import { AutomationStage } from "./AutomationStage";
-import { AgentsView } from "./AgentsPage";
+import { AgentsView, ReplacementPlan } from "./AgentsPage";
 import { agentOptions, agentsApi, type Agent } from "../api/agents";
 import { managementEntryFixture } from "../providerManagement.fixture";
 import { agentPreselection, agentProvider, initialAgentId } from "./useAgents";
@@ -72,7 +72,8 @@ test("Agent cards show migration issues and archive state, missing defaults requ
     "Ready",
     "Archived",
     "Edit",
-    "Duplicate",
+    "Replace Agent",
+    "Preview slug",
     "Archive",
     "Create Agent",
   ])
@@ -414,4 +415,77 @@ test("agents on owner-started-only accounts say so; allowed and unreported ones 
   assertStringIncludes(page(false), "Owner-started only");
   assert(!page(true).includes("Owner-started only"));
   assert(!page(undefined).includes("Owner-started only"));
+});
+
+test("replacement preview keeps aliases and existing sessions and replays only the selected defaults", async () => {
+  const plan = {
+    preview: "digest",
+    compatible: true,
+    slug: "codex-pika",
+    inputs: {
+      aliases: { old: 1 },
+      folders: { inbox: 4 },
+      routes: { coder: 3 },
+      automations: { report: "rev" },
+    },
+  };
+  const selection = { folders: ["inbox"], routes: [], automations: [] };
+  const markup = renderToStaticMarkup(
+    <ReplacementPlan
+      runtime="codex"
+      account="Personal"
+      plan={plan}
+      selection={selection}
+      setSelection={() => {}}
+      busy={false}
+      back={() => {}}
+    />,
+  );
+  for (const value of [
+    "codex-pika",
+    "Personal",
+    "old",
+    "inbox",
+    "coder",
+    "report",
+    "fresh approval",
+    "Existing sessions",
+  ])
+    assertStringIncludes(markup, value);
+  assertEquals(markup.match(/checked=""/g)?.length, 1);
+  const draft = {
+    name: "New",
+    runtime: "codex",
+    backend: "codex.openai",
+    account_id: "personal",
+    model: null,
+    effort: null,
+    allow_session_override: false,
+  };
+  const original = globalThis.fetch;
+  const requests: unknown[] = [];
+  try {
+    Object.assign(globalThis, {
+      fetch: async (url: string, init: RequestInit) => {
+        assertEquals(url, "/api/agents/agt_123/replace");
+        const body = JSON.parse(String(init.body));
+        requests.push(body);
+        return Response.json(body.preview ? { staged_automation_revisions: [] } : plan);
+      },
+    });
+    const result = await agentsApi.previewReplacement(agent, draft, "op");
+    for (let i = 0; i < 2; i++)
+      await agentsApi.replace(agent, draft, "op", result.preview, selection);
+    const shared = { draft, expected_revision: 3, operation_id: "op" };
+    assertEquals(requests[0], shared);
+    assertEquals(requests[1], {
+      ...shared,
+      preview: "digest",
+      selected: selection,
+      step_up: { action: "begin" },
+    });
+    assertEquals(requests[1], requests[2]);
+  } finally {
+    Object.assign(globalThis, { fetch: original });
+  }
 });

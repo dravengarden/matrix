@@ -1550,7 +1550,7 @@ async fn run_binding_contract(store: &Store) {
         "INSERT INTO automation_revision_bindings(revision_id,owner_user_id,snapshot_id,digest_version,snapshot_digest) VALUES ('{id}','binding-owner','snap',2,'{snapshot}')"
     );
     for sql in [
-        "INSERT INTO agents VALUES ('binding-owner','g','Agent',FALSE,1,NULL)".to_owned(),
+        "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('binding-owner','g','Agent',FALSE,1,NULL)".to_owned(),
         format!("INSERT INTO agent_revisions VALUES ('binding-owner','g',1,1,'{agent}')"),
         format!(
             "INSERT INTO binding_snapshots VALUES ('binding-owner','snap','g',1,1,'{payload}','{snapshot}')"
@@ -1785,31 +1785,18 @@ async fn run_binding_contract(store: &Store) {
             .is_err()
     );
 
-    interactive.account_id = "acct-2".into();
+    let mut rebound = interactive.clone();
+    rebound.account_id = "acct-2".into();
+    assert_eq!(
+        store
+            .revise_agent_with_automations(owner, &agent_id, 2, "Interactive", &rebound, &[])
+            .await
+            .unwrap_err()
+            .to_string(),
+        "agent_identity_fixed"
+    );
     input.operation_id = "agent-binding-only".into();
     input.request_hash = "agent-binding-only-hash".into();
-    input.provider_account_id = Some("acct-2".into());
-    let mut files: std::collections::BTreeMap<String, String> =
-        serde_json::from_str(&input.context_files_json).unwrap();
-    let cfg = files.get_mut("automation.jsonc").unwrap();
-    *cfg = cfg.replace("acct-1", "acct-2");
-    let bundle = build_canonical_bundle(
-        files,
-        cowboy_wire::automations::spec::ValidationPolicy::default(),
-    )
-    .unwrap();
-    input.bundle_definition_digest = bundle.definition_digest;
-    input.context_tree_digest = bundle.context_tree_digest;
-    input.context_files_json = serde_json::to_string(&bundle.files).unwrap();
-    input.canonical_config_json = bundle.canonical_config_json;
-    input.pinned_files_json = serde_json::to_string(&bundle.pinned_files).unwrap();
-    let mut placement = projected.placement;
-    placement.insert("provider_account_id".into(), json!("acct-2"));
-    input.definition_digest = compute_placement_bound_definition_digest(
-        &input.bundle_definition_digest,
-        &input.context_tree_digest,
-        &serde_json::from_value(json!(placement)).unwrap(),
-    );
     let mut plan = super::Restage {
         head: head.clone(),
         input,
@@ -1847,7 +1834,7 @@ async fn run_binding_contract(store: &Store) {
         store.automation_agent_source(owner, &ids[0]).await.unwrap(),
         Some((agent_id, 3))
     );
-    for (id, account) in [(&head, "acct-1"), (&ids[0], "acct-2")] {
+    for (id, account) in [(&head, "acct-1"), (&ids[0], "acct-1")] {
         let rev = store
             .executable_automation_revision(id)
             .await

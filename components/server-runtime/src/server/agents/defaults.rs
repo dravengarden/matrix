@@ -72,6 +72,7 @@ pub(super) async fn generate(state: &AccountsState, owner: &str) -> Result<()> {
             tracing::warn!(%owner,%error,"default Agent generation failed");
         }
     }
+    stable::reconcile(state, owner, true).await?;
     Ok(())
 }
 

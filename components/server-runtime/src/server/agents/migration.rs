@@ -386,7 +386,14 @@ pub(super) async fn translate_legacy(
     let mut translation = Translation::default();
     for (id, a) in db.agents(owner).await? {
         translation.names.insert(a.name);
-        if !a.archived {
+        if a.alias_of.is_some()
+            && let Err(code) = resolve(state, owner, &id, &Value::Null, false).await
+        {
+            issues
+                .push(json!({"kind":"alias","id":id,"revision":a.current_revision,"reason":code}));
+            continue;
+        }
+        if !a.archived || a.alias_of.is_some() {
             translation
                 .targets
                 .entry(Translation::target(&a.definition))
@@ -436,10 +443,16 @@ pub async fn startup(state: &AppState) {
 }
 
 pub(super) async fn report(state: &AppState, owner: &str) -> Result<Value> {
-    let unresolved = migrate(state, owner, false)
+    let mut unresolved = migrate(state, owner, false)
         .await
         .unwrap_or_else(|_| vec![json!({"kind":"migration","reason":"scan_failed"})]);
-    Ok(json!({"unresolved":unresolved}))
+    let (issues, preview) = stable::reconcile(&state.accounts, owner, false).await?;
+    unresolved.extend(issues);
+    let mut report = json!({"unresolved":unresolved});
+    if !preview.is_empty() {
+        report["preview"] = json!(preview);
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

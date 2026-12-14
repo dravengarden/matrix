@@ -953,6 +953,11 @@ async fn start_call(
     if let Some((binding, _)) = &selected
         && let Action::Start { request, .. } = &mut action
     {
+        if let Some(route) = &binding.route {
+            request
+                .labels
+                .insert(calls::ROUTE_LABEL.into(), calls::route_label(route));
+        }
         request.labels.insert(
             calls::LABEL.into(),
             format!("{}/{}", binding.id, binding.revision),
@@ -962,7 +967,18 @@ async fn start_call(
         state, meta, ledger, action, &origin, ask,
     );
     if let Some((binding, legacy)) = selected {
+        let alias = binding
+            .alias
+            .as_ref()
+            .map(|id| json!({"alias":id,"canonical_id":binding.id}));
+        let route = binding.route.clone();
         let mut outcome = call_result(calls::TARGET.scope(binding, dispatch).await);
+        if let Some(receipt) = route {
+            outcome["matrix_route"] = receipt;
+        }
+        if let Some(warning) = alias {
+            outcome["alias_warning"] = warning;
+        }
         if legacy {
             outcome["deprecation"] =
                 json!("Pass agent instead of provider, provider_account_id or preset");

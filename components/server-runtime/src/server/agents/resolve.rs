@@ -4,6 +4,8 @@ use serde_json::Value;
 
 #[derive(Debug, Clone)]
 pub struct Binding {
+    pub alias: Option<String>,
+    pub route: Option<Value>,
     pub id: String,
     pub revision: i64,
     pub provider: String,
@@ -92,12 +94,55 @@ pub async fn resolve(
     person: bool,
 ) -> Result<Binding, &'static str> {
     let db = state.store.as_ref().ok_or("unavailable")?;
-    let mut a = db
-        .agent(owner, id)
-        .await
-        .map_err(refusal("unavailable"))?
-        .filter(|a| !a.archived)
-        .ok_or("agent_not_found")?;
+    let (key, mut a) = match db.agent(owner, id).await.map_err(refusal("unavailable"))? {
+        Some(a) => (id.to_owned(), a),
+        None => {
+            let mut found = db
+                .agents(owner)
+                .await
+                .map_err(refusal("unavailable"))?
+                .into_iter()
+                .filter(|(_, a)| a.name == id || a.slug.as_deref() == Some(id));
+            let row = found.next().ok_or("agent_not_found")?;
+            if found.next().is_some() {
+                return Err("ambiguous_legacy_target");
+            }
+            row
+        }
+    };
+    let mut alias = None;
+    let mut selected = key;
+    if let Some(target) = a.alias_of.clone() {
+        let live = db
+            .agent(owner, &target)
+            .await
+            .map_err(refusal("unavailable"))?
+            .filter(|v| !v.archived && v.alias_of.is_none())
+            .ok_or("agent_not_found")?;
+        if !a.archived
+            || a.definition.backend_id != live.definition.backend_id
+            || a.definition.account_id != live.definition.account_id
+        {
+            return Err("agent_conflict");
+        }
+        catalog::admit(&state.accounts, owner, &live.definition).await?;
+        let prior = a.definition;
+        a = live;
+        a.definition.model = prior.model;
+        a.definition.effort = prior.effort;
+        a.definition.override_policy.remove("preset");
+        if let Some(preset) = prior.override_policy.get("preset") {
+            a.definition
+                .override_policy
+                .insert("preset".into(), preset.clone());
+        }
+        alias = Some(selected);
+        selected = target;
+    }
+    if a.archived {
+        return Err("agent_not_found");
+    }
+    let id = selected.as_str();
     let provider = catalog::admit(&state.accounts, owner, &a.definition).await?;
     if person
         && a.current_revision == 1
@@ -126,6 +171,8 @@ pub async fn resolve(
         .map(str::to_owned);
     let account = d.account_id.parse()?;
     Ok(Binding {
+        route: None,
+        alias,
         id: id.into(),
         revision: a.current_revision,
         provider,
@@ -143,6 +190,9 @@ pub async fn legacy(
     preset: Option<&str>,
 ) -> Result<Binding, &'static str> {
     let db = state.store.as_ref().ok_or("unavailable")?;
+    if account.is_none() && preset.is_none() && legacy_backend(provider).is_none() {
+        return resolve(state, owner, provider, &Value::Null, false).await;
+    }
     let explicit = account.map(str::parse).transpose()?;
     let account =
         provider_accounts::resolve_for_create(&state.accounts, owner, provider, explicit.as_ref())
@@ -161,7 +211,7 @@ pub async fn legacy(
         .map_err(refusal("unavailable"))?
         .into_iter()
         .filter(|(_, a)| {
-            !a.archived
+            (!a.archived || a.alias_of.is_some())
                 && a.definition.backend_id == backend
                 && a.definition.account_id == account.as_str()
                 && catalog::preset(&a.definition) == preset.as_deref()
@@ -171,7 +221,7 @@ pub async fn legacy(
         return Err("ambiguous_legacy_target");
     }
     let binding = resolve(state, owner, &id, &Value::Null, false).await?;
-    if binding.revision != a.current_revision {
+    if a.alias_of.is_none() && binding.revision != a.current_revision {
         return Err("agent_conflict");
     }
     Ok(binding)
@@ -198,21 +248,42 @@ pub(in crate::server) async fn prepare_session(
     let Some(id) = &req.agent_id else {
         return Ok(());
     };
-    let b = resolve(
-        state,
-        &auth.principal.user_id,
-        id,
-        &req.overrides,
-        auth.is_person(),
-    )
-    .await?;
-    if (!req.provider.is_empty() && req.provider != b.provider)
+    let b = if let Some(binding) = routes::selected() {
+        if binding.id != *id || req.agent_revision != Some(binding.revision) {
+            return Err("agent_conflict");
+        }
+        let d = store(state)
+            .map_err(refusal("unavailable"))?
+            .agent_revision(&auth.principal.user_id, id, binding.revision)
+            .await
+            .map_err(refusal("unavailable"))?
+            .ok_or("agent_not_found")?;
+        if catalog::admit(&state.accounts, &auth.principal.user_id, &d).await? != binding.provider
+            || d.account_id != binding.account.as_str()
+        {
+            return Err("agent_conflict");
+        }
+        binding
+    } else {
+        resolve(
+            state,
+            &auth.principal.user_id,
+            id,
+            &req.overrides,
+            auth.is_person(),
+        )
+        .await?
+    };
+    if (req.agent_revision.is_some() && b.alias.is_some())
+        || (!req.provider.is_empty() && req.provider != b.provider)
         || req
             .provider_account_id
             .as_ref()
             .is_some_and(|a| a != &b.account)
         || (req.preset.is_some() && req.preset != b.preset)
-        || req.agent_revision.is_some_and(|r| r != b.revision)
+        || req
+            .agent_revision
+            .is_some_and(|r| b.alias.is_some() || r != b.revision)
     {
         return Err("agent_conflict");
     }
@@ -304,7 +375,7 @@ pub(in crate::server) async fn stage_target(
         }
         if fields
             .remove("agent_revision")
-            .is_some_and(|r| r != b.revision)
+            .is_some_and(|r| b.alias.is_some() || r != b.revision)
         {
             return Err("agent_conflict".into());
         }

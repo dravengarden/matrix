@@ -26,6 +26,7 @@ async fn gate(
 
 pub(super) async fn select(
     state: &AppState,
+    parent: &SessionMeta,
     owner: &str,
     name: &str,
     input: &mut Value,
@@ -63,14 +64,13 @@ pub(super) async fn select(
         {
             return Err("invalid_argument".into());
         }
-        web::agents::resolve(
-            state,
-            owner,
-            id.as_str().ok_or("invalid_argument")?,
-            &overrides,
-            false,
-        )
-        .await?
+        let id = id.as_str().ok_or("invalid_argument")?;
+        if id.starts_with('@') {
+            web::agents::routes::select(state, parent, owner, id, &overrides, &json!(fields))
+                .await?
+        } else {
+            web::agents::resolve(state, owner, id, &overrides, false).await?
+        }
     } else {
         if !overrides.is_null() {
             return Err("invalid_argument".into());
@@ -88,6 +88,9 @@ pub(super) async fn select(
     };
     gate(state, owner, &binding).await?;
     if delegate {
+        if let Some(route) = &binding.route {
+            fields.insert("role".into(), route["role"].clone());
+        }
         fields.remove("provider_account_id");
         fields.remove("provider");
         fields.insert(
@@ -104,11 +107,24 @@ pub(super) fn project(
     overrides: &Value,
     runtime: bool,
 ) -> Result<(), ActionError> {
+    if body
+        .get("agent_revision")
+        .is_some_and(|r| !r.is_null() && (b.alias.is_some() || r != b.revision))
+    {
+        return Err("agent_conflict".into());
+    }
     body["provider"] = json!(b.provider);
     body["provider_account_id"] = json!(b.account);
     body["preset"] = json!(b.preset);
-    body["agent_id"] = json!(b.id);
-    body["agent_revision"] = json!(b.revision);
+    if let Some(alias) = &b.alias {
+        body["agent_id"] = json!(alias);
+        body.as_object_mut()
+            .ok_or("invalid_argument")?
+            .remove("agent_revision");
+    } else {
+        body["agent_id"] = json!(b.id);
+        body["agent_revision"] = json!(b.revision);
+    }
     body["overrides"] = overrides.clone();
     if runtime && let Some(pin) = &b.pin {
         if !body["runtime_machine_id"].is_null() && body["runtime_machine_id"] != *pin {
@@ -125,7 +141,7 @@ pub(super) async fn legacy_delegation(
     state: &AppState,
     owner: &str,
     input: &mut Value,
-) -> Result<(), Value> {
+) -> Result<web::agents::Binding, Value> {
     let body = &mut input["body"];
     let refused = |code: &str| json!({"status":"rejected","error":code});
     let provider = body["provider"]
@@ -145,7 +161,8 @@ pub(super) async fn legacy_delegation(
         refusal["message"] = json!(String::from(error));
         refusal
     })?;
-    project(body, &binding, &Value::Null, true).map_err(|error| refused(error.code))
+    project(body, &binding, &Value::Null, true).map_err(|error| refused(error.code))?;
+    Ok(binding)
 }
 
 #[cfg(test)]
@@ -154,11 +171,44 @@ mod tests {
     use web::capability_exposure::test_support::{Fixture, OWNER_ID};
 
     #[tokio::test]
+    async fn delegation_preserves_the_archived_preset_after_restart() {
+        let fixture = Fixture::new(Arc::new(super::super::super::Bridge)).await;
+        let state = &fixture.state;
+        let (account, alias, preset) = web::agents::tests_support::legacy_variant(state)
+            .await
+            .unwrap();
+        let parent = fixture.add("caller", "claude-code", false).await;
+        let full = format!("codex/{}", preset.id);
+        for _ in 0..2 {
+            web::agents::startup(state).await;
+            let mut body =
+                json!({"body":{"provider":"codex","provider_account_id":account,"preset":full}});
+            let b = legacy_delegation(state, OWNER_ID, &mut body).await.unwrap();
+            assert_eq!(b.alias.as_ref(), Some(&alias));
+            assert_ne!(b.id, alias);
+            assert_eq!(body["body"]["preset"], full);
+            assert_eq!(body["body"]["agent_id"], alias);
+            assert!(body["body"].get("agent_revision").is_none());
+            let mut args = json!({"agent":"old-model"});
+            let (named, _, _) = select(state, &parent, OWNER_ID, "sessions.delegate", &mut args)
+                .await
+                .map_err(|e| e.code)
+                .unwrap()
+                .unwrap();
+            assert_eq!(named.id, b.id);
+            assert_eq!(named.alias, b.alias);
+            assert_eq!(args["preset"], full);
+        }
+    }
+
+    #[tokio::test]
     async fn mcp_refusals_carry_the_typed_code_and_the_safe_account_label() {
         let fixture = Fixture::new(Arc::new(super::super::super::Bridge)).await;
         let state = &fixture.state;
         let account = web::agents::tests_support::deny_account(state).await;
         let binding = web::agents::Binding {
+            route: None,
+            alias: None,
             id: "agent".into(),
             revision: 1,
             provider: "codex".into(),
