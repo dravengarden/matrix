@@ -161,6 +161,10 @@ const TABLES: &[&str] = &[
     "automations",
     "automation_revisions",
     "account_metadata",
+    "identities",
+    "entitlements",
+    "quota_pools",
+    "provider_accounts",
     "agents",
     "agent_revisions",
     "routes",
@@ -859,6 +863,14 @@ mod tests {
         let artifacts = dir.path().join("artifacts");
         let source = Store::connect(&url, artifacts.clone()).await.unwrap();
         seed_readers(&source).await;
+        for statement in [
+            "INSERT INTO identities VALUES ('o','idn-00000001','openai',NULL,'Personal','12345678-1234-1234-1234-123456789abc',2)",
+            "INSERT INTO entitlements VALUES ('o','ent-00000001','idn-00000001','openai','api_key','12345678-1234-1234-1234-123456789abc',3)",
+            "INSERT INTO quota_pools VALUES ('o','qpl-00000001','ent-00000001','unknown',4)",
+            "INSERT INTO provider_accounts SELECT owner_user_id,account_id,'ent-00000001' FROM account_metadata",
+        ] {
+            source.execute_for_test(statement).await.unwrap();
+        }
         let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
         let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
             .await
@@ -873,8 +885,28 @@ mod tests {
         let TestPool::Sqlite(db) = target.test_pool() else {
             panic!()
         };
+        // Rehearse reverse restore in the isolated fixture, using the actual
+        // SQLite columns and PostgreSQL row types, with FK checks enabled.
+        let floor = [
+            "account_metadata",
+            "identities",
+            "entitlements",
+            "quota_pools",
+            "provider_accounts",
+        ];
+        let mut restore = sql::begin(pg).await.unwrap();
+        for table in floor.iter().rev() {
+            sql::query(&format!("DELETE FROM {table}"))
+                .execute(&mut *restore)
+                .await
+                .unwrap();
+        }
         for table in [
             "account_metadata",
+            "identities",
+            "entitlements",
+            "quota_pools",
+            "provider_accounts",
             "agents",
             "agent_revisions",
             "routes",
@@ -904,7 +936,14 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(row, copied);
+            if floor.contains(&table) {
+                let restored:serde_json::Value=sql::query_scalar(&format!(
+                    "INSERT INTO {table} AS t SELECT * FROM json_populate_record(NULL::{table},$1::json) RETURNING row_to_json(t)"
+                )).bind(copied).fetch_one(&mut *restore).await.unwrap();
+                assert_eq!(row, restored);
+            }
         }
+        sql::rollback(restore).await.unwrap();
         target.close_for_test().await;
         source.close_for_test().await;
     }

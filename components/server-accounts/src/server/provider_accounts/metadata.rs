@@ -187,3 +187,60 @@ pub async fn ensure(
         .await
         .map_err(unavailable)
 }
+
+pub(super) fn group_method(
+    state: &AccountsState,
+    provider: &str,
+) -> Option<crate::store::provider_accounts::identities::Method> {
+    let manifest = account_manifest(state, provider).ok()?;
+    let selected = method(&manifest).ok()?;
+    Some(crate::store::provider_accounts::identities::Method {
+        kind: selected.kind,
+        schema: selected.credential_schema,
+    })
+}
+
+pub(super) async fn reconcile_groups(state: &AccountsState, owner: &str) {
+    let Some(store) = &state.store else { return };
+    match store
+        .backfill_account_groups(owner, |provider| group_method(state, provider))
+        .await
+    {
+        Ok(report) if report.deferred + report.inconsistent > 0 => {
+            tracing::warn!(?report, "account group reconciliation incomplete");
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(
+                cause = group_failure(&error),
+                "account group reconciliation failed"
+            );
+        }
+    }
+}
+
+pub(super) async fn start_groups(state: &AccountsState) {
+    let Some(store) = &state.store else { return };
+    match store.agent_owners().await {
+        Ok(owners) => {
+            for owner in owners {
+                reconcile_groups(state, &owner).await;
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                cause = group_failure(&error),
+                "account group owner scan failed"
+            );
+        }
+    }
+}
+
+// Do not put database diagnostics, registry JSON or credential content in logs.
+pub(super) fn group_failure(error: &anyhow::Error) -> &'static str {
+    if error.is::<serde_json::Error>() {
+        "invalid_registry"
+    } else {
+        "store_failure"
+    }
+}

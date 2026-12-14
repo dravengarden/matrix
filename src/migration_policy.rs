@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0136_identity_entitlement_floor.sql",
+        "0e7e8852d7d0d901d3e30a6be62c91eccefc2ce9aa803602a8349a102d39a872",
+    ),
+    (
         "0135_session_owned_work.sql",
         "e0cca429bbd60be0a7c8b57527b651d6539c99b090390a302623ec7548106d57",
     ),
@@ -420,6 +424,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0109_identity_entitlement_floor.sql",
+        "b4dce0a80308870c47220825431e273ea085e4fb15a56b10e38bab6c20a69dfb",
+    ),
     (
         "0108_session_owned_work.sql",
         "700ec7e69db854d2579038679e63e7d486cf2bb1895aa98cb71d1a8d8e9ddf69",
@@ -1290,5 +1298,14 @@ fn eval_ledger_migrations_have_backend_parity() {
         schema(include_str!(
             "../migrations/evals_sqlite/0002_eval_session_rollups.sql"
         )),
+    );
+}
+
+#[test]
+fn identity_entitlement_floor_has_backend_parity() {
+    assert_eq!(
+        include_str!("../migrations/0136_identity_entitlement_floor.sql")
+            .replace("BIGINT", "INTEGER"),
+        include_str!("../migrations/sqlite/0109_identity_entitlement_floor.sql"),
     );
 }
