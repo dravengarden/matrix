@@ -50,7 +50,7 @@ mod fable_gate;
 mod observation;
 mod preflight;
 pub(in crate::server::managed_calls) mod readiness;
-mod replay;
+pub(super) mod replay;
 mod review_routing;
 mod signal_risk;
 pub use astra_gate::owner_approved_restricted_effort;
@@ -992,7 +992,8 @@ async fn start(
     {
         agent_tools::Choice::Candidates { targets, selection } => (targets, selection),
         agent_tools::Choice::Refused(code @ ("calls_disabled" | "policy_denied")) => {
-            match await_approval(state, meta, &policy, requested, preset, &request, code).await {
+            let agents = (submitted, requested);
+            match await_approval(state, meta, &policy, agents, preset, &request, code).await {
                 Ok(admitted) => admitted,
                 Err(refusal) => return refusal,
             }
@@ -1121,14 +1122,15 @@ async fn await_approval(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     policy: &agent_tools::CallsPolicy,
-    requested: &str,
+    (submitted, resolved): (&str, &str),
     preset: Option<&str>,
     request: &Request,
     code: &'static str,
 ) -> Result<(Vec<agent_tools::CallTarget>, &'static str), Value> {
     let approvals = &state.managed_calls.approvals;
     let (gate, id) =
-        super::approval::gate_policy(state, &meta.id, request, requested, preset, code).await?;
+        super::approval::gate_policy(state, &meta.id, request, submitted, preset, code).await?;
+    let requested = resolved;
     match gate {
         super::approval::Gate::Declined => Err(error("calls_declined", "not_submitted")),
         super::approval::Gate::Conflict => Err(super::approval::conflict(id.as_deref())),

@@ -251,12 +251,12 @@ pub fn note_admitted(
     state: &AppState,
     parent: &str,
     request_id: &str,
-    fingerprint: &str,
+    fingerprints: &[&str],
 ) -> Option<String> {
     let consumed = state
         .managed_calls
         .approvals
-        .consume_matching(parent, request_id, fingerprint);
+        .consume_matching(parent, request_id, fingerprints);
     let shown = consumed
         .iter()
         .find(|(_, _, preset)| *preset)
@@ -459,6 +459,25 @@ pub(super) async fn apply_policy(
     if !matches!(barrier.await, Ok(Ok(true))) {
         tracing::warn!(session = %meta.id, "session policy widening not yet durable");
         return;
+    }
+    // Verify the exact widened session-tools setting reached the Store so a
+    // bounded-queue drop of PutSetting before the barrier never marks the
+    // approval applied without durable authorization.
+    let key = format!(
+        "{}{}",
+        crate::core::settings_keys::SESSION_TOOLS_PREFIX,
+        meta.id
+    );
+    let expected = state.hub.setting(&key);
+    match store.get_setting(&key).await {
+        Ok(persisted) if persisted == expected => {}
+        _ => {
+            tracing::warn!(
+                session = %meta.id,
+                "session policy widening setting missing from Store after barrier; retaining pending"
+            );
+            return;
+        }
     }
     for row in rows {
         if let Err(error) = store

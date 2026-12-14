@@ -68,6 +68,22 @@ fn digest_matches(original: &Record, requested: &str, request: &Request) -> bool
     original.request_digest == alternate.digest()
 }
 
+/// Whether an existing call record satisfies the replay compatibility contract
+/// for `(requested, preset, request)`.
+pub(in crate::server::managed_calls) fn matches_replay(
+    original: &Record,
+    requested: &str,
+    preset: Option<&str>,
+    request: &Request,
+) -> bool {
+    let continuation = matches!(
+        request.conversation,
+        crate::managed_calls::Conversation::Continue { .. }
+    );
+    same_request(original, requested, preset, continuation)
+        && digest_matches(original, requested, request)
+}
+
 /// Map a ledger admission refusal, delegating concurrent-duplicate conflicts
 /// to [`replay`] so a racing Tools toggle resolves cleanly to the winning call.
 pub async fn admit_error(

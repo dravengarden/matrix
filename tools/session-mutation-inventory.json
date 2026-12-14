@@ -634,7 +634,8 @@
   "components/server-runtime/src/server/managed_calls/approval/durable.rs": {
     "call:mark_approval_admitted": 1,
     "call:mark_approval_policy_applied": 1,
-    "call:record_pending_approval": 1
+    "call:record_pending_approval": 1,
+    "setting:SESSION_TOOLS_PREFIX": 1
   },
   "components/server-runtime/src/server/managed_calls/approval/launch.rs": {
     "call:settle_deferred_approval_dispatched": 1,
@@ -693,7 +694,7 @@
     "call:insert_peer_reminder_notice": 1,
     "call:insert_signal_digest_notice": 1,
     "call:record_ambiguous_notice_claim": 1,
-    "call:remove_queued_by_cmid": 1,
+    "call:remove_trusted_queued_by_cmid": 1,
     "call:retire_irrecoverable_dispatch_unconfirmed": 1,
     "ordering:pending_commit_lock": 1
   },
@@ -1973,9 +1974,10 @@
     "call:admit_automatic": 1,
     "call:drain_specific_head": 1,
     "call:publish_pending_snapshot": 1,
+    "call:remove_queued_by_id_if_cmid": 1,
     "call:submit_automatic": 1,
     "call:submit_inner": 1,
-    "ordering:sessions": 8
+    "ordering:sessions": 10
   },
   "src/core/hub_provider_pins.rs": {
     "call:clear_provider_reload_rollback": 3,
@@ -2150,8 +2152,9 @@
   },
   "src/core/hub_wakeup.rs": {
     "call:arm_wakeup_if_current": 1,
-    "call:arm_wakeup_timer": 2,
-    "ordering:sessions": 5,
+    "call:arm_wakeup_timer": 3,
+    "call:release_failed_pending_wakeup": 1,
+    "ordering:sessions": 6,
     "store_write:DeleteWakeup": 1,
     "store_write:UpsertWakeup": 1
   },

@@ -1335,13 +1335,24 @@ pub(super) async fn note_admitted_route(
     preset: Option<&str>,
     origin: &CallOrigin,
 ) {
-    let fingerprint = super::super::approval::fingerprint(requested, preset, request);
+    let policy_fp = super::super::approval::fingerprint(requested, preset, request);
+    let mut fingerprints = vec![policy_fp];
+    if preset.is_none()
+        && let Some(inherited) = record.preset.as_deref()
+    {
+        fingerprints.push(super::super::approval::fingerprint(
+            requested,
+            Some(inherited),
+            request,
+        ));
+    }
+    let fp_refs: Vec<&str> = fingerprints.iter().map(String::as_str).collect();
     super::super::wait_observation::note_admission(
         state,
         &meta.id,
         record,
         &request.request_id,
-        &fingerprint,
+        &fp_refs,
         origin,
     );
     super::super::runner::ensure_runner(state, record);

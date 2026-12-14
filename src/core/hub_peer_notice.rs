@@ -462,6 +462,47 @@ impl Hub {
         })
     }
 
+    /// Whether `sender`'s durable queue holds a trusted Cowboy row for `cmid`.
+    #[must_use]
+    pub fn has_trusted_queued_cmid(&self, sender: &str, cmid: &str) -> bool {
+        let expected = notice_source(cmid);
+        let sessions = self.inner.sessions.lock();
+        sessions.get(sender).is_some_and(|session| {
+            Self::durable_queue_snapshot(session).iter().any(|row| {
+                row.cmid.as_deref() == Some(cmid)
+                    && matches!(
+                        &row.origin,
+                        Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source })
+                            if source == expected
+                    )
+            })
+        })
+    }
+
+    /// Remove only a trusted Cowboy queued notice row matching `cmid`, leaving
+    /// any foreign client-authored row with the same CMID untouched.
+    pub fn remove_trusted_queued_by_cmid(&self, sender: &str, cmid: &str) -> bool {
+        let expected = notice_source(cmid);
+        let row_id = {
+            let sessions = self.inner.sessions.lock();
+            sessions.get(sender).and_then(|session| {
+                session
+                    .queue
+                    .iter()
+                    .find(|row| {
+                        row.cmid.as_deref() == Some(cmid)
+                            && matches!(
+                                &row.origin,
+                                Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source })
+                                    if source == expected
+                            )
+                    })
+                    .map(|row| row.id.clone())
+            })
+        };
+        row_id.is_some_and(|id| self.remove_queued_by_id_if_cmid(sender, &id, cmid))
+    }
+
     /// Older Controllers dropped a returned notice's memory wait after an
     /// idle hibernation was recorded as a crash. Only recover an internal
     /// notice still at the head, never infer delivery from a dispatch record.

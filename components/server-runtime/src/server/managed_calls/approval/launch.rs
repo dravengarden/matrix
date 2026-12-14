@@ -141,8 +141,15 @@ pub(super) async fn enqueue_notice(
                 parent,
                 cmid,
                 %error,
-                "approval outcome notice queue write failed; notice recovery will retry"
+                "approval outcome notice queue write failed; scheduling retry"
             );
+            if let Some(store) = state.store.clone() {
+                let hub = state.hub.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    super::super::notice_delivery::recover_approval_notices(&hub, &store).await;
+                });
+            }
         }
     }
 }
@@ -213,12 +220,25 @@ pub(super) async fn live_dispatch(
     else {
         return retryable();
     };
+    let preset = match call.request.conversation {
+        crate::managed_calls::Conversation::Continue { .. } => None,
+        crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
+    };
     // Observe an already-committed call receipt before waiting for runtime
-    // settlement or a live parent worker, so crash recovery settles immediately.
+    // settlement or a live parent worker, verifying replay compatibility so an
+    // unrelated call occupying the request id is settled as a conflict.
     match ledger.observe(&call.request.request_id).await {
         Ok(Some(existing)) => {
-            super::super::runner::ensure_runner(&state, &existing);
-            return json!({"schema":1,"state":"running","call_id":existing.call_id,"request_id":existing.request_id});
+            if super::super::coordinator::replay::matches_replay(
+                &existing,
+                &call.requested,
+                preset.as_deref(),
+                &call.request,
+            ) {
+                super::super::runner::ensure_runner(&state, &existing);
+                return json!({"schema":1,"state":"running","call_id":existing.call_id,"request_id":existing.request_id});
+            }
+            return super::super::coordinator::error("request_conflict", "not_submitted");
         }
         Ok(None) => {}
         Err(_) => return retryable(),
@@ -236,10 +256,6 @@ pub(super) async fn live_dispatch(
     {
         return retryable();
     }
-    let preset = match call.request.conversation {
-        crate::managed_calls::Conversation::Continue { .. } => None,
-        crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
-    };
     let action = crate::managed_calls::protocol::Action::Start {
         provider: call.requested,
         request: Box::new(call.request),
@@ -311,6 +327,12 @@ where
         return fail(state, store, row, "the approved call could not be restored").await;
     };
     ensure_approval_notice(&mut call.request);
+    let check_requested = call.requested.clone();
+    let check_preset = match call.request.conversation {
+        crate::managed_calls::Conversation::Continue { .. } => None,
+        crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
+    };
+    let check_request = call.request.clone();
     let outcome = dispatch(Arc::clone(state), meta.clone(), call).await;
     if let Some(call_id) = outcome.get("call_id").and_then(Value::as_str) {
         return settle_dispatched(store, row, call_id).await;
@@ -325,14 +347,24 @@ where
         return Launch::Retry;
     }
     // Re-check durable ledger before committing a terminal failure: the call
-    // may already have committed before a late error or read failure.
+    // may already have committed before a late error or read failure. Only a
+    // replay-compatible receipt settles as dispatched; an incompatible call is
+    // settled as a conflict failure.
     if let Ok(ledger) =
         crate::managed_calls::service::Ledger::for_parent(store.clone(), &state.service_id, &meta)
     {
         match ledger.observe(&row.request_id).await {
             Ok(Some(existing)) => {
-                super::super::runner::ensure_runner(state, &existing);
-                return settle_dispatched(store, row, &existing.call_id).await;
+                if super::super::coordinator::replay::matches_replay(
+                    &existing,
+                    &check_requested,
+                    check_preset.as_deref(),
+                    &check_request,
+                ) {
+                    super::super::runner::ensure_runner(state, &existing);
+                    return settle_dispatched(store, row, &existing.call_id).await;
+                }
+                return fail(state, store, row, "request_conflict").await;
             }
             Ok(None) => {}
             Err(error) => return retry(&error, row),

@@ -450,13 +450,13 @@ impl Approvals {
     }
 
     /// Drop every decision and waiting entry of an admitted request matching
-    /// `fingerprint`; returns the decided `(approval_id, fingerprint, is_preset)`
-    /// instances.
+    /// any fingerprint in `fingerprints`; returns the decided
+    /// `(approval_id, fingerprint, is_preset)` instances.
     fn consume_matching(
         &self,
         parent: &str,
         request_id: &str,
-        fingerprint: &str,
+        fingerprints: &[&str],
     ) -> Vec<(String, String, bool)> {
         let mut parents = self.parents.lock();
         let Some(entry) = parents.get_mut(parent) else {
@@ -466,7 +466,7 @@ impl Approvals {
             .decided
             .iter()
             .filter(|(key, decided)| {
-                key.request_id == request_id && decided.fingerprint == fingerprint
+                key.request_id == request_id && fingerprints.contains(&decided.fingerprint.as_str())
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -479,7 +479,8 @@ impl Approvals {
         }
         let before = entry.waiting.len();
         entry.waiting.retain(|key, waiting| {
-            !(key.request_id == request_id && waiting.asked.fingerprint == fingerprint)
+            !(key.request_id == request_id
+                && fingerprints.contains(&waiting.asked.fingerprint.as_str()))
         });
         if entry.waiting.len() != before {
             entry.revision += 1;
@@ -1164,10 +1165,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(approved, (Gate::Approved, Some(id.clone())));
-        assert_eq!(note_admitted(state, PARENT, "r-restart", "wrong-fp"), None);
+        assert_eq!(
+            note_admitted(state, PARENT, "r-restart", &["wrong-fp"]),
+            None
+        );
         let fp = fingerprint("codex", None, &req);
         assert_eq!(
-            note_admitted(state, PARENT, "r-restart", &fp),
+            note_admitted(state, PARENT, "r-restart", &[fp.as_str()]),
             Some(id.clone())
         );
         for _ in 0..200 {

@@ -714,6 +714,10 @@ struct Session {
     mobile_review: MobileReviewState,
     /// Monotonic `ScheduleWakeup` admission generation ([`hub_wakeup`]).
     wakeup_generation: u64,
+    /// Pending `ScheduleWakeup` generation awaiting Store admission ACK.
+    pending_wakeup_generation: Option<u64>,
+    /// Last durably admitted wakeup `(generation, fire_at_ms, prompt)`.
+    committed_wakeup: Option<(u64, i64, String)>,
 }
 
 fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
@@ -2068,10 +2072,14 @@ impl Hub {
     /// — it's already in the DB). An already-overdue one fires immediately
     /// (catch-up for time the daemon was down).
     pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
-        let sessions = self.inner.sessions.lock();
-        let generation = sessions
-            .get(session_id)
-            .map_or(0, |session| session.wakeup_generation);
+        let mut sessions = self.inner.sessions.lock();
+        let generation = if let Some(session) = sessions.get_mut(session_id) {
+            let generation = session.wakeup_generation;
+            session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
+            generation
+        } else {
+            0
+        };
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
                 session_id: session_id.to_owned(),
@@ -2441,6 +2449,8 @@ impl Hub {
                         lifecycle_epoch: 0,
                         mobile_review: MobileReviewState::from_stored(mobile_review_state),
                         wakeup_generation: 0,
+                        pending_wakeup_generation: None,
+                        committed_wakeup: None,
                     },
                 );
                 if let Some(folder_id) = folder_id {
@@ -3095,6 +3105,8 @@ impl Hub {
                     lifecycle_epoch: 0,
                     mobile_review: MobileReviewState::default(),
                     wakeup_generation: 0,
+                    pending_wakeup_generation: None,
+                    committed_wakeup: None,
                 },
             );
             order.push(id.clone());

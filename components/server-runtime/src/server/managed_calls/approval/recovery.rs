@@ -163,6 +163,7 @@ where
         return Vec::new();
     };
     replay_policies(state, store, &rows).await;
+    super::super::notice_delivery::recover_approval_notices(&state.hub, store).await;
     launch_pending(state, store, rows, &dispatch).await
 }
 

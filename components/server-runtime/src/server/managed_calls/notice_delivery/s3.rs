@@ -241,7 +241,7 @@ async fn rebind_and_requeue(hub: &Hub, store: &Store, notice: &CallNoticeDeliver
         };
     if queued {
         let _commit = hub.pending_commit_lock(parent).await;
-        hub.remove_queued_by_cmid(parent, &notice.completion_id);
+        hub.remove_trusted_queued_by_cmid(parent, &notice.completion_id);
     }
     enqueue_copy(hub, store, parent, &fresh).await;
 }
@@ -255,7 +255,8 @@ pub(super) async fn reconcile_unclaimed(
     now: i64,
 ) -> bool {
     let (parent, cmid) = (&notice.parent_session_id, &notice.completion_id);
-    let queued = hub.has_queued_cmid(parent, cmid);
+    let trusted_queued = hub.has_trusted_queued_cmid(parent, cmid);
+    let foreign_queued = hub.has_foreign_queued_cmid(parent, cmid);
     let provenance = match store.notice_dispatch_provenance(parent, cmid).await {
         Ok(provenance) => provenance,
         Err(error) => {
@@ -263,12 +264,12 @@ pub(super) async fn reconcile_unclaimed(
             return false;
         }
     };
-    if queued {
-        if provenance == NoticeDispatchProvenance::Foreign {
-            rebind_and_requeue(hub, store, notice, true).await;
-        } else {
-            let _ = hub.wake_queued_call_notice(parent, cmid);
-        }
+    if foreign_queued || provenance == NoticeDispatchProvenance::Foreign {
+        rebind_and_requeue(hub, store, notice, trusted_queued).await;
+        return false;
+    }
+    if trusted_queued {
+        let _ = hub.wake_queued_call_notice(parent, cmid);
         return false;
     }
     // Absent from `sessions.queue` without a trusted echo: the row was
@@ -318,80 +319,83 @@ pub(super) async fn reconcile_unclaimed(
 /// Reconcile every unsettled peer and approval notice after Controller start.
 /// Returns `true` when any page/lookup failed and another sweep should retry.
 pub(super) async fn recover_ledgers(hub: &Hub, store: &Store) -> bool {
+    let peer = recover_kind(hub, store, NoticeKind::Peer).await;
+    let approval = recover_kind(hub, store, NoticeKind::Approval).await;
+    peer | approval
+}
+
+/// Reconcile unsettled notices for one S3 ledger (`Peer` or `Approval`).
+pub(super) async fn recover_kind(hub: &Hub, store: &Store, kind: NoticeKind) -> bool {
     let mut needs_retry = false;
-    for kind in [NoticeKind::Peer, NoticeKind::Approval] {
-        let mut cursor: Option<(i64, String)> = None;
-        loop {
-            let after = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));
-            let page: anyhow::Result<Vec<NoticeLedgerFields>> = match kind {
-                NoticeKind::Peer => store
-                    .unsettled_peer_notices_page(after, PAGE)
-                    .await
-                    .map(|rows| rows.into_iter().map(|row| row.ledger).collect()),
-                _ => store
-                    .unsettled_approval_notices_page(after, PAGE)
-                    .await
-                    .map(|rows| rows.into_iter().map(|row| row.ledger).collect()),
-            };
-            let page = match page {
-                Ok(page) => page,
-                Err(error) => {
-                    tracing::warn!(%error, kind = ?kind, "durable notice recovery unavailable");
-                    needs_retry = true;
-                    break;
-                }
-            };
-            let len = page.len();
-            if let Some(last) = page.last() {
-                cursor = Some((last.created_at_ms, last.completion_id.clone()));
+    let mut cursor: Option<(i64, String)> = None;
+    loop {
+        let after = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));
+        let page: anyhow::Result<Vec<NoticeLedgerFields>> = match kind {
+            NoticeKind::Peer => store
+                .unsettled_peer_notices_page(after, PAGE)
+                .await
+                .map(|rows| rows.into_iter().map(|row| row.ledger).collect()),
+            _ => store
+                .unsettled_approval_notices_page(after, PAGE)
+                .await
+                .map(|rows| rows.into_iter().map(|row| row.ledger).collect()),
+        };
+        let page = match page {
+            Ok(page) => page,
+            Err(error) => {
+                tracing::warn!(%error, kind = ?kind, "durable notice recovery unavailable");
+                needs_retry = true;
+                break;
             }
-            for ledger in page {
-                let effective = ledger.effective_cmid().to_owned();
-                match store
-                    .call_notice_by_parent_completion_id(&ledger.parent_session_id, &effective)
-                    .await
-                {
-                    Ok(Some(mut delivery)) => {
-                        // Hub queue, echo and claim lookups all key on the
-                        // effective delivery cmid.
-                        delivery.completion_id = effective;
-                        reconcile_one_notice(hub, store, delivery).await;
+        };
+        let len = page.len();
+        if let Some(last) = page.last() {
+            cursor = Some((last.created_at_ms, last.completion_id.clone()));
+        }
+        for ledger in page {
+            let effective = ledger.effective_cmid().to_owned();
+            match store
+                .call_notice_by_parent_completion_id(&ledger.parent_session_id, &effective)
+                .await
+            {
+                Ok(Some(mut delivery)) => {
+                    // Hub queue, echo and claim lookups all key on the
+                    // effective delivery cmid.
+                    delivery.completion_id = effective;
+                    if reconcile_one_notice(hub, store, delivery).await {
+                        needs_retry = true;
                     }
-                    Ok(None) => {}
-                    Err(_) => needs_retry = true,
                 }
-                if ledger.state == crate::store::NoticeDeliveryState::Enqueued
-                    && ledger.dispatch_started_at_ms.is_none()
-                    && !hub.has_queued_cmid(&ledger.parent_session_id, ledger.effective_cmid())
-                {
-                    // Re-check once on the next sweep if an unclaimed row still
-                    // lacks its queue copy after transient enqueue/provenance failures.
-                    if matches!(
-                        store
-                            .call_notice_by_parent_completion_id(
-                                &ledger.parent_session_id,
-                                ledger.effective_cmid(),
-                            )
-                            .await,
-                        Ok(Some(row))
-                            if row.state == crate::store::NoticeDeliveryState::Enqueued
-                                && row.dispatch_started_at_ms.is_none()
-                    ) && !matches!(
-                        in_flight_prompt(
-                            store,
+                Ok(None) => {}
+                Err(_) => needs_retry = true,
+            }
+            if ledger.state == crate::store::NoticeDeliveryState::Enqueued
+                && ledger.dispatch_started_at_ms.is_none()
+                && !hub.has_trusted_queued_cmid(&ledger.parent_session_id, ledger.effective_cmid())
+            {
+                // Re-check once on the next sweep if an unclaimed row still
+                // lacks its queue copy after transient enqueue/provenance failures.
+                if matches!(
+                    store
+                        .call_notice_by_parent_completion_id(
                             &ledger.parent_session_id,
                             ledger.effective_cmid(),
                         )
                         .await,
-                        Ok(true)
-                    ) {
-                        needs_retry = true;
-                    }
+                    Ok(Some(row))
+                        if row.state == crate::store::NoticeDeliveryState::Enqueued
+                            && row.dispatch_started_at_ms.is_none()
+                ) && !matches!(
+                    in_flight_prompt(store, &ledger.parent_session_id, ledger.effective_cmid(),)
+                        .await,
+                    Ok(true)
+                ) {
+                    needs_retry = true;
                 }
             }
-            if i64::try_from(len).unwrap_or(0) < PAGE {
-                break;
-            }
+        }
+        if i64::try_from(len).unwrap_or(0) < PAGE {
+            break;
         }
     }
     needs_retry
@@ -449,8 +453,12 @@ pub(super) async fn retire_irrecoverable_with(
         let mut cursor: Option<(i64, String)> = None;
         loop {
             let after = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));
-            let Ok(page) = store.dispatch_unconfirmed_notices(kind, after, PAGE).await else {
-                break;
+            let page = match store.dispatch_unconfirmed_notices(kind, after, PAGE).await {
+                Ok(page) => page,
+                Err(_) => {
+                    deferred += 1;
+                    break;
+                }
             };
             let len = page.len();
             if let Some(last) = page.last() {
@@ -461,11 +469,13 @@ pub(super) async fn retire_irrecoverable_with(
                 let reason = match store.session_soft_deleted(parent).await {
                     Ok(true) => IrrecoverableReason::ParentDeleted,
                     Ok(false) => {
-                        if matches!(
-                            in_flight_prompt(store, parent, &notice.effective_cmid).await,
-                            Ok(true) | Err(_)
-                        ) {
-                            continue;
+                        match in_flight_prompt(store, parent, &notice.effective_cmid).await {
+                            Ok(true) => continue,
+                            Err(_) => {
+                                deferred += 1;
+                                continue;
+                            }
+                            Ok(false) => {}
                         }
                         match epoch_dead(&notice) {
                             Some(true) => IrrecoverableReason::DispatchIrrecoverable,
@@ -476,16 +486,23 @@ pub(super) async fn retire_irrecoverable_with(
                             }
                         }
                     }
-                    Err(_) => continue,
+                    Err(_) => {
+                        deferred += 1;
+                        continue;
+                    }
                 };
-                let _ = store
+                if store
                     .retire_irrecoverable_dispatch_unconfirmed(
                         parent,
                         &notice.effective_cmid,
                         reason,
                         now_ms(),
                     )
-                    .await;
+                    .await
+                    .is_err()
+                {
+                    deferred += 1;
+                }
             }
             if i64::try_from(len).unwrap_or(0) < PAGE {
                 break;

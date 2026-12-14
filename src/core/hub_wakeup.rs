@@ -22,6 +22,8 @@ impl Hub {
             };
             session.wakeup_generation += 1;
             let generation = session.wakeup_generation;
+            session.pending_wakeup_generation = None;
+            session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
             self.arm_wakeup_timer(session_id, generation, fire_at_ms, prompt);
             return;
         };
@@ -36,10 +38,10 @@ impl Hub {
                 acks.cancel(ack_id);
                 return;
             };
-            session.wakeup_generation += 1;
-            let generation = session.wakeup_generation;
+            let generation = session.wakeup_generation + 1;
             // Enqueue under the session lock so Store FIFO order matches
-            // generation order across concurrent schedule_wakeup calls.
+            // generation order; a rejected enqueue leaves the prior admitted
+            // wakeup intact.
             if !tx.send(StoreWrite::UpsertWakeup {
                 session_id: session_id.to_owned(),
                 fire_at_ms,
@@ -50,6 +52,8 @@ impl Hub {
                 acks.cancel(ack_id);
                 return;
             }
+            session.wakeup_generation = generation;
+            session.pending_wakeup_generation = Some(generation);
             generation
         };
         let hub = self.clone();
@@ -57,6 +61,8 @@ impl Hub {
         runtime.spawn(async move {
             if matches!(admitted.await, Ok(Ok(true))) {
                 hub.arm_wakeup_if_current(&session_id, generation, fire_at_ms, prompt);
+            } else {
+                hub.release_failed_pending_wakeup(&session_id, generation);
             }
         });
     }
@@ -78,29 +84,64 @@ impl Hub {
         fire_at_ms: i64,
         prompt: String,
     ) -> bool {
-        let sessions = self.inner.sessions.lock();
-        let current = sessions.get(session_id).is_some_and(|s| {
-            s.wakeup_generation == generation && s.meta.trashed_at_ms.is_none() && !s.meta.closing
-        });
+        let mut sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get_mut(session_id) else {
+            return false;
+        };
+        let current = session.wakeup_generation == generation
+            && session.meta.trashed_at_ms.is_none()
+            && !session.meta.closing;
         if current {
+            session.pending_wakeup_generation = None;
+            session.committed_wakeup = Some((generation, fire_at_ms, prompt.clone()));
             self.arm_wakeup_timer(session_id, generation, fire_at_ms, prompt);
         }
         current
     }
 
+    /// Release a failed/rejected replacement wakeup and restore the previously
+    /// committed wakeup timer if the session is still live.
+    fn release_failed_pending_wakeup(&self, session_id: &str, generation: u64) {
+        let mut sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get_mut(session_id) else {
+            return;
+        };
+        if session.pending_wakeup_generation != Some(generation) {
+            return;
+        }
+        session.pending_wakeup_generation = None;
+        if session.meta.trashed_at_ms.is_none()
+            && !session.meta.closing
+            && let Some((committed_gen, fire_at_ms, prompt)) = session.committed_wakeup.clone()
+        {
+            self.arm_wakeup_timer(session_id, committed_gen, fire_at_ms, prompt);
+        }
+    }
+
     /// Clear a session's persisted wakeup only if `generation` is still its
-    /// current generation (and the session is neither trashed nor closing).
-    /// Returns whether the fired wakeup is still current and should submit.
+    /// committed generation with no newer replacement pending (and the session
+    /// is neither trashed nor closing). Returns whether the fired wakeup should
+    /// submit.
     #[must_use]
     pub fn clear_persisted_wakeup_if_current(&self, session_id: &str, generation: u64) -> bool {
-        let sessions = self.inner.sessions.lock();
-        let current = sessions.get(session_id).is_some_and(|s| {
-            s.wakeup_generation == generation && s.meta.trashed_at_ms.is_none() && !s.meta.closing
-        });
-        if current && let Some(tx) = self.inner.store_tx.as_ref() {
-            let _ = tx.send(StoreWrite::DeleteWakeup {
-                session_id: session_id.to_owned(),
-            });
+        let mut sessions = self.inner.sessions.lock();
+        let Some(session) = sessions.get_mut(session_id) else {
+            return false;
+        };
+        let current = session
+            .committed_wakeup
+            .as_ref()
+            .is_some_and(|(committed_gen, _, _)| *committed_gen == generation)
+            && session.pending_wakeup_generation.is_none()
+            && session.meta.trashed_at_ms.is_none()
+            && !session.meta.closing;
+        if current {
+            session.committed_wakeup = None;
+            if let Some(tx) = self.inner.store_tx.as_ref() {
+                let _ = tx.send(StoreWrite::DeleteWakeup {
+                    session_id: session_id.to_owned(),
+                });
+            }
         }
         current
     }

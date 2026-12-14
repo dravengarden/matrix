@@ -137,6 +137,16 @@ async fn before_notice_dispatch_in(
     // Round 2 #10: reuse any prior ambiguous `dispatch_command_id` directly in
     // `begin_call_notice_dispatch`, which is idempotent on `command_id` under
     // the SQL row lock (no unlocked SELECT readback racing an in-flight first tx).
+    // Never let a pre-S3 foreign client row sharing a reserved S3 notice prefix
+    // claim the genuine ledger row (e.g., after a crash between insert and rebind).
+    if matches!(
+        NoticeKind::from_cmid(completion_id),
+        Some(NoticeKind::Peer | NoticeKind::Approval)
+    ) && hub.has_foreign_queued_cmid(session_id, completion_id)
+        && !hub.has_trusted_queued_cmid(session_id, completion_id)
+    {
+        return DispatchGate::Proceed(None);
+    }
     let (command_id, reusing_ambiguous) =
         match hub.peek_ambiguous_notice_claim(session_id, completion_id) {
             Some((ambiguous_cmd, _)) => (ambiguous_cmd, true),
@@ -513,6 +523,12 @@ pub async fn prune_settled_restored_notices(
     }
 }
 
+/// Reconcile unsettled approval outcome notices (called from the periodic
+/// approval sweep and on live enqueue retries).
+pub(in crate::server::managed_calls) async fn recover_approval_notices(hub: &Hub, store: &Store) {
+    let _ = s3::recover_kind(hub, store, NoticeKind::Approval).await;
+}
+
 /// Reconcile and recover unsettled completion notices after Controller start.
 pub async fn recover(state: &AppState, store: &Store) {
     let mut needs_ledger_retry = recover_in(&state.hub, store).await;
@@ -532,7 +548,7 @@ pub async fn recover(state: &AppState, store: &Store) {
                 () = tokio::time::sleep(IRRECOVERABLE_SWEEP_INTERVAL) => {}
             }
             if needs_ledger_retry {
-                needs_ledger_retry = s3::recover_ledgers(&state.hub, store).await;
+                needs_ledger_retry = recover_in(&state.hub, store).await;
             }
         }
     }
@@ -546,6 +562,14 @@ pub async fn recover_in(hub: &Hub, store: &Store) -> bool {
         let _commit_guard = hub.pending_commit_lock(&parent).await;
         if hub.is_notice_withdrawing(&parent, &completion_id)
             || hub.is_notice_claiming(&parent, &completion_id)
+        {
+            continue;
+        }
+        // Never prune a foreign client row under a reserved S3 prefix.
+        if matches!(
+            NoticeKind::from_cmid(&completion_id),
+            Some(NoticeKind::Peer | NoticeKind::Approval)
+        ) && !hub.has_trusted_queued_cmid(&parent, &completion_id)
         {
             continue;
         }
@@ -586,7 +610,9 @@ pub async fn recover_in(hub: &Hub, store: &Store) -> bool {
             cursor = Some((last.created_at_ms, last.completion_id.clone()));
         }
         for notice in page {
-            reconcile_one_notice(hub, store, notice).await;
+            if reconcile_one_notice(hub, store, notice).await {
+                call_recovery_failed = true;
+            }
         }
         if i64::try_from(page_len).unwrap_or(0) < RECOVERY_PAGE_SIZE {
             break;
@@ -598,12 +624,14 @@ pub async fn recover_in(hub: &Hub, store: &Store) -> bool {
     call_recovery_failed | s3::recover_ledgers(hub, store).await
 }
 
-async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDelivery) {
+/// Reconciles one notice. Returns `true` when a transient store read failed
+/// and another recovery pass should retry this notice.
+async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDelivery) -> bool {
     for _ in 0..MAX_CONFLICT_RETRIES {
         if hub.is_notice_withdrawing(&notice.parent_session_id, &notice.completion_id)
             || hub.is_notice_claiming(&notice.parent_session_id, &notice.completion_id)
         {
-            return;
+            return false;
         }
         let now = now_ms();
         let evidence = match store
@@ -617,7 +645,7 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
                     %error,
                     "failed to inspect durable echo for unsettled call notice"
                 );
-                return;
+                return true;
             }
         };
         let conflicted = match evidence {
@@ -710,7 +738,7 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
             NoticeEchoEvidence::Absent => reconcile_absent_notice(hub, store, &notice, now).await,
         };
         if !conflicted {
-            return;
+            return false;
         }
         match store
             .call_notice_by_parent_completion_id(&notice.parent_session_id, &notice.completion_id)
@@ -719,9 +747,11 @@ async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDe
             Ok(Some(refreshed)) if refreshed.state != NoticeDeliveryState::Consumed => {
                 notice = refreshed;
             }
-            _ => return,
+            Ok(_) => return false,
+            Err(_) => return true,
         }
     }
+    false
 }
 
 async fn reconcile_absent_notice(
