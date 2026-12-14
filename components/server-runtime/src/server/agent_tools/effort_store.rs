@@ -257,13 +257,30 @@ pub async fn save_owner_defaults(
             )
             .await?;
     } else {
-        store_agent(hub, agent, document);
+        use crate::store::portolan::defaults;
+        let _turn = SAVES.lock();
+        let snapshot = hub.settings_snapshot();
+        let prior = defaults::keys(agent).map(|k| snapshot.get(&k).cloned().unwrap_or_default());
+        let (tools, effort) = document.clone().map_or((Value::Null, Value::Null), split);
+        let (tools, budget) = split_budget(tools, Some(&prior[0]));
+        let built = builtin_group(agent);
+        let before = defaults::resolve(built.clone(), prior)?;
+        let after = defaults::resolve(built, [tools, effort, budget])?;
+        anyhow::ensure!(
+            defaults::narrowing(&before, &after),
+            "defaults step-up required"
+        );
+        store_agent_locked(hub, agent, document);
     }
     Ok(())
 }
 
+#[cfg(test)]
 pub fn store_agent(hub: &crate::core::Hub, agent: &str, document: Option<Value>) {
     let _turn = SAVES.lock();
+    store_agent_locked(hub, agent, document);
+}
+fn store_agent_locked(hub: &crate::core::Hub, agent: &str, document: Option<Value>) {
     let key = format!("{AGENT_TOOLS_PREFIX}{agent}");
     let previous = hub.setting(&key);
     let (document, effort) = document.map_or((Value::Null, Value::Null), split);
@@ -615,4 +632,25 @@ mod tests {
             assert_eq!(session_limit(&hub), kept, "{limit}");
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn portolan_ordinary_reset_cannot_restore_disabled_calls() {
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let mut tools = super::AgentTools::builtin("codex");
+    tools.calls.enabled = false;
+    save_owner_defaults(state, "owner", "codex", Some(json!(tools)))
+        .await
+        .unwrap();
+    assert!(
+        save_owner_defaults(state, "owner", "codex", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        agent_document(&state.hub, "codex").unwrap()["calls"]["enabled"],
+        false
+    );
 }

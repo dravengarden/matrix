@@ -24,7 +24,7 @@ impl Mirror {
         caller: &operations::Caller<'_>,
         d: &AgentRevision,
         c: &mut compiler::Context,
-    ) -> Result<()> {
+    ) -> Result<String> {
         let registry = self.store.provider_accounts(caller.owner).await?;
         let account = registry
             .accounts
@@ -43,13 +43,27 @@ impl Mirror {
             .context("catalog required")?
             .admission(caller.owner, d)
             .await?;
+        let receipt = format!("admission/{policy}");
         c.policy.insert(
-            format!("admission/{policy}"),
+            receipt.clone(),
             account
                 .admission_revision
                 .unwrap_or(registry.revision)
                 .try_into()?,
         );
-        Ok(())
+        Ok(receipt)
     }
+}
+
+/// Re-pinning may drop tools or skills. Any change to the execution
+/// identity, placement, model, budget or other indirect effect stays closed.
+pub(super) fn compatible_pin(mut old: AgentRevision, next: &AgentRevision) -> bool {
+    if !next.tools.iter().all(|v| old.tools.contains(v))
+        || !next.skills.iter().all(|v| old.skills.contains(v))
+    {
+        return false;
+    }
+    old.tools.clone_from(&next.tools);
+    old.skills.clone_from(&next.skills);
+    old == *next
 }

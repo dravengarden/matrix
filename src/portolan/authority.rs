@@ -8,7 +8,7 @@ pub struct Effects {
     pub limits: BTreeMap<String, u64>,
 }
 impl Effects {
-    fn within(&self, other: &Self) -> bool {
+    pub(super) fn within(&self, other: &Self) -> bool {
         self.choices.is_subset(&other.choices)
             && self.limits.len() == other.limits.len()
             && self

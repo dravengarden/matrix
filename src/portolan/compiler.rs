@@ -248,7 +248,10 @@ pub struct Resolution {
     pub revision: String,
     pub before: Effects,
     pub after: Effects,
-    pub bounds: [Effects; 3],
+    pub bounds: Option<[Effects; 3]>,
+    // Concrete admission receipts cover host/catalog, enabled named
+    // account and owner definition separately. They authorize no expansion.
+    pub(crate) admissions: BTreeSet<String>,
 }
 #[derive(Default)]
 pub struct Context {
@@ -316,11 +319,12 @@ fn resolve(candidate: &Candidate, c: &Context) -> Result<()> {
 }
 fn authority(key: &str, resource: &Resource, c: &Context, revision: &str) -> Result<bool> {
     let (kind, id) = key.split_once('/').ok_or(Error(9))?;
-    let effects = c
-        .resolved
-        .get(key)
-        .filter(|r| r.revision == revision)
-        .map(|r| (&r.before, &r.after, r.bounds.each_ref()));
+    let resolved = c.resolved.get(key).filter(|r| r.revision == revision);
+    let effects = resolved.and_then(|r| {
+        r.bounds
+            .as_ref()
+            .map(|bounds| (&r.before, &r.after, bounds.each_ref()))
+    });
     let mut step_up = false;
     for k in resource.document["fields"].as_object().unwrap().keys() {
         let path = match kind {
@@ -335,11 +339,26 @@ fn authority(key: &str, resource: &Resource, c: &Context, revision: &str) -> Res
             .into(),
             _ => format!("{kind}.{k}"),
         };
-        match decide(
-            lookup(&path).ok_or(Error(9))?,
-            c.writable.contains(key),
-            effects,
-        ) {
+        let surface = lookup(&path).ok_or(Error(9))?;
+        if matches!(kind, "agents" | "routes") {
+            let r = resolved.ok_or(Error(9))?;
+            if !c.writable.contains(key)
+                || surface.bucket != Bucket::B
+                || surface.authority != super::registry::Authority::Bounded
+                || !r.after.within(&r.before)
+                || r.admissions.is_empty()
+                || !c.policy.contains_key("registry")
+                || !c.policy.contains_key(key)
+                || !r
+                    .admissions
+                    .iter()
+                    .all(|admission| c.policy.contains_key(admission))
+            {
+                return Err(Error(9));
+            }
+            continue;
+        }
+        match decide(surface, c.writable.contains(key), effects) {
             Decision::Deny => return Err(Error(9)),
             Decision::RequireHumanStepUp => step_up = true,
             Decision::Allowed => {}

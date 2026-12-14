@@ -311,7 +311,7 @@ impl Store {
                 return Ok(PreferenceResult::Invalid("preferences_unavailable"));
             }
             if next.revision != change.expected_revision { return Ok(PreferenceResult::Conflict(next)); }
-            let privileged=(barrier.enabled || agent_session.is_some()) && matches!(change.scope.as_str(),"trash"|"context_rollover"|SKILLS_SCOPE|DOC_TRANSLATION_SCOPE) && !portable::narrowing(&next,&change.changes);
+            let privileged=(barrier.enabled || agent_session.is_some() || change.scope=="trash") && matches!(change.scope.as_str(),"trash"|"context_rollover"|SKILLS_SCOPE|DOC_TRANSLATION_SCOPE) && !portable::narrowing(&next,&change.changes);
             if privileged && (change.scope!="trash"||agent_session.is_some()||commit.is_none_or(|c|c.confirmation.is_none())){
                 return Ok(PreferenceResult::Invalid("step_up_required"));
             }

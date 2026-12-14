@@ -88,7 +88,7 @@ impl Mirror {
                     .insert(key.clone(), current.current_revision.try_into()?);
                 let fields = &r.document["fields"];
                 let before = &current.definition;
-                self.admission(caller, before, &mut c).await?;
+                let receipt = self.admission(caller, before, &mut c).await?;
                 for (field, value) in [("effort", &before.effort), ("model", &before.model)] {
                     ensure!(
                         fields.get(field).is_none_or(|next| next == value),
@@ -120,7 +120,8 @@ impl Mirror {
                     key.clone(),
                     Resolution {
                         revision: candidate.revision(key).unwrap(),
-                        bounds: std::array::from_fn(|_| previous.clone()),
+                        bounds: None,
+                        admissions: BTreeSet::from([receipt]),
                         before: previous,
                         after: next,
                     },
@@ -161,7 +162,8 @@ impl Mirror {
                             revision: candidate.revision(key).unwrap(),
                             before: Effects::default(),
                             after: Effects::default(),
-                            bounds: std::array::from_fn(|_| Effects::default()),
+                            bounds: Some(std::array::from_fn(|_| Effects::default())),
+                            admissions: BTreeSet::new(),
                         },
                     );
                     c.writable.insert(key.clone());
@@ -180,7 +182,8 @@ impl Mirror {
                             revision: candidate.revision(key).unwrap(),
                             before: retention(before.try_into()?),
                             after: retention(after),
-                            bounds: [retention(1), retention(1), retention(1)],
+                            bounds: Some([retention(1), retention(1), retention(1)]),
+                            admissions: BTreeSet::new(),
                         },
                     );
                     c.writable.insert(key.clone());
@@ -209,6 +212,7 @@ impl Mirror {
             crate::store::portolan::routes::narrowing(&route.agent_ids, &ids),
             "route widening"
         );
+        let mut admissions = BTreeSet::new();
         for member in &ids {
             let agent = self
                 .store
@@ -232,7 +236,18 @@ impl Mirror {
                 .agent_revision(owner, member, selected)
                 .await?
                 .context("dangling pin")?;
-            self.admission(caller, &definition, c).await?;
+            if selected != pin {
+                let previous = self
+                    .store
+                    .agent_revision(owner, member, pin)
+                    .await?
+                    .context("missing previous pin")?;
+                ensure!(
+                    super::owners::compatible_pin(previous, &definition),
+                    "unresolved change of pin authority"
+                );
+            }
+            admissions.insert(self.admission(caller, &definition, c).await?);
             c.policy
                 .insert(format!("agents/{member}"), selected.try_into()?);
         }
@@ -252,7 +267,8 @@ impl Mirror {
             key.into(),
             Resolution {
                 revision: candidate.revision(key).unwrap(),
-                bounds: std::array::from_fn(|_| before.clone()),
+                bounds: None,
+                admissions,
                 before,
                 after,
             },

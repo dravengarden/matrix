@@ -143,10 +143,13 @@ impl Store {
 
 pub type Builtin = fn(&str) -> [Value; 3];
 pub(super) static BUILTIN: std::sync::OnceLock<Builtin> = std::sync::OnceLock::new();
-pub fn effective(agent: &str, mut values: [Value; 3]) -> Result<[Value; 3]> {
+pub fn effective(agent: &str, values: [Value; 3]) -> Result<[Value; 3]> {
     let built = BUILTIN
         .get()
         .ok_or_else(|| anyhow::anyhow!("missing builtin resolver"))?(agent);
+    resolve(built, values)
+}
+pub fn resolve(built: [Value; 3], mut values: [Value; 3]) -> Result<[Value; 3]> {
     if values[0].is_null() {
         ensure!(values.iter().all(Value::is_null), "partial reset");
         return Ok(built);
@@ -168,7 +171,7 @@ pub fn effective(agent: &str, mut values: [Value; 3]) -> Result<[Value; 3]> {
     );
     Ok(values)
 }
-fn narrowing(before: &[Value; 3], after: &[Value; 3]) -> bool {
+pub fn narrowing(before: &[Value; 3], after: &[Value; 3]) -> bool {
     let mut approved = before.clone();
     for path in [
         "/memory/tools",

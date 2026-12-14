@@ -138,3 +138,35 @@ fn impact_compares_merged_fields_and_requires_authorized_deletion() {
         .insert("routes/default".into(), json!({"dependencies":[key]}));
     assert!(semantic(key, &deletion, &c).is_err());
 }
+
+#[test]
+fn agent_admission_is_independent_of_previous_selections() {
+    let key = "agents/a";
+    let files = Files::from([(
+        "agents/a/agent.json".into(),
+        br#"{"kind":"agents","id":"a","version":1,"fields":{"name":"renamed"}}"#.to_vec(),
+    )]);
+    let mut c = Context {
+        owner: "owner".into(),
+        ..Default::default()
+    };
+    c.writable.insert(key.into());
+    c.policy.insert(key.into(), 1);
+    c.resolved.insert(
+        key.into(),
+        Resolution {
+            revision: validate(&files).unwrap().revision(key).unwrap(),
+            before: Effects::default(),
+            after: Effects::default(),
+            bounds: None,
+            admissions: BTreeSet::from(["admission/catalog".into()]),
+        },
+    );
+    assert_eq!(plan(&files, &c), Err(Error(9)));
+    c.policy.insert("registry".into(), 1);
+    assert_eq!(plan(&files, &c), Err(Error(9)));
+    c.policy.insert("admission/catalog".into(), 1);
+    let approved = plan(&files, &c).unwrap();
+    c.policy.insert("registry".into(), 2);
+    assert_eq!(recheck(&files, &c, &approved.digest), Err(Error(10)));
+}

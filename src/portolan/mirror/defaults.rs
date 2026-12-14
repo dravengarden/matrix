@@ -122,7 +122,8 @@ impl Mirror {
             key.into(),
             Resolution {
                 revision: candidate.revision(key).unwrap(),
-                bounds: std::array::from_fn(|_| allowed.clone()),
+                bounds: Some(std::array::from_fn(|_| allowed.clone())),
+                admissions: Default::default(),
                 before: group.before,
                 after: group.after,
             },
