@@ -274,21 +274,19 @@ async fn deliver_latest(state: &AppState, path: &std::path::Path) -> Result<()> 
     {
         return Ok(());
     }
-    // One durable `signal_digest` ledger row, written with the recipient's
-    // queue copy; a trusted Cowboy echo of this cmid means it already landed.
-    let spec = super::peer_notices::durable::Spec {
-        sender: &target.session,
-        owner: meta.owner_user_id.as_deref(),
-        cmid: &cmid,
-        kind: crate::store::PeerNoticeKind::SignalDigest,
-        member_keys: Vec::new(),
-        startup_failure_json: None,
-        text: &text,
-        watches: Vec::new(),
-    };
-    let row = match super::peer_notices::durable::stage(&state.hub, store, &commit, &spec).await? {
-        super::peer_notices::durable::Staged::Queued { row_id } => Some(row_id),
-        super::peer_notices::durable::Staged::Settled => None,
+    let row = if store.has_peer_notice_echo(&target.session, &cmid).await? {
+        None
+    } else {
+        Some(
+            super::peer_notices::write_confirmed_notice(
+                &state.hub,
+                &commit,
+                meta.owner_user_id.as_deref(),
+                &cmid,
+                &text,
+            )
+            .await?,
+        )
     };
     let received_target = target.clone();
     checkpoint(path.to_path_buf(), move |ledger| {
