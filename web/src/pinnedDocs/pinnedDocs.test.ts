@@ -581,10 +581,116 @@ test("resource pins match either canonical URI or legacy workspace path and proj
   assert.equal(matchingResourcePin({ docs: [doc], active_spec_id: null }, uri), doc);
   const legacy = pinnedDoc({ workspace_path: uri });
   assert.equal(matchingResourcePin({ docs: [legacy], active_spec_id: null }, uri), legacy);
+  const specDoc = pinnedDoc({
+    id: "doc-specdir1",
+    source_kind: "vasco_spec",
+    workspace_path: "specs/changes/chg-a1b2c3-shell/spec.md",
+    change_id: "chg-a1b2c3",
+  });
+  const siblingSpecDoc = pinnedDoc({
+    id: "doc-specdir2",
+    source_kind: "vasco_spec",
+    workspace_path: "specs/changes/chg-a1b2c3-shell-v2/spec.md",
+    change_id: "chg-a1b2c3",
+  });
+  const nestedOtherDoc = pinnedDoc({
+    id: "doc-specdir3",
+    source_kind: "workspace_file",
+    workspace_path: "specs/changes/chg-a1b2c3-shell/notes.md",
+  });
+  // Directory recognizer path matches the unique nested canonical doc without prefix collision.
+  assert.equal(
+    matchingResourcePin({ docs: [specDoc, siblingSpecDoc], active_spec_id: null }, "specs/changes/chg-a1b2c3-shell"),
+    specDoc,
+  );
+  assert.equal(
+    matchingResourcePin({ docs: [specDoc, siblingSpecDoc], active_spec_id: null }, "specs/changes/chg-a1b2c3-shell/"),
+    specDoc,
+  );
+  assert.equal(
+    matchingResourcePin({ docs: [siblingSpecDoc], active_spec_id: null }, "specs/changes/chg-a1b2c3-shell"),
+    undefined,
+  );
+  // Ambiguous nested pins fail closed so the Controller resolves authoritatively.
+  assert.equal(
+    matchingResourcePin({ docs: [specDoc, nestedOtherDoc], active_spec_id: null }, "specs/changes/chg-a1b2c3-shell"),
+    undefined,
+  );
   const snapshot = reviewSnapshotOf(pinnedDetail(doc));
   assert.equal(snapshot.externalUrl, uri);
   assert.equal(snapshot.resourceLabel, "github");
   assert.equal(snapshot.unknownSourceKind, undefined);
+});
+
+test("opening a workspace-path resource pin resolves directories, reuses pins, and falls back to delegated children on 404", async () => {
+  const dirUri = "specs/changes/chg-pwa2sh-unified-shell";
+  const specDoc = pinnedDoc({
+    id: "doc-vasco123",
+    source_kind: "vasco_spec",
+    workspace_path: `${dirUri}/spec.md`,
+    change_id: "chg-pwa2sh",
+  });
+  const childDoc = pinnedDoc({
+    id: "doc-child456",
+    session_id: "sess-child-cardea",
+    source_kind: "vasco_spec",
+    workspace_path: "specs/changes/chg-del999-cardea/spec.md",
+    change_id: "chg-del999",
+  });
+  const original = globalThis.fetch;
+  let stored: ReturnType<typeof pinnedDoc>[] = [];
+  let posts = 0;
+  try {
+    globalThis.fetch = async (url, init) => {
+      const target = String(url);
+      if (target === `/api/sessions/${PIN_SESSION}/pinned-docs`) {
+        if (init?.method === "POST") {
+          posts++;
+          const body = JSON.parse(String(init.body)) as { source?: { kind?: string; uri?: string } };
+          assert.equal(body.source?.kind, "resource");
+          if (body.source?.uri === dirUri) {
+            stored = [specDoc];
+            return Response.json(pinnedDetail(specDoc), { status: 201 });
+          }
+          return Response.json({ error: "Pinned doc, Session or source not found" }, { status: 404 });
+        }
+        return Response.json({ docs: stored, active_spec_id: null });
+      }
+      if (target === `/api/sessions/${PIN_SESSION}/delegated-reviews`) {
+        return Response.json({
+          planner_session_id: PIN_SESSION,
+          children: [
+            {
+              session_id: childDoc.session_id,
+              title: "Cardea executor",
+              workspace_name: "cardea",
+              delegation_task_id: "t-cardea",
+              status: "running",
+              approval_target_session_id: PIN_SESSION,
+              approval_target_reason: null,
+              pending_feedback_count: 1,
+              docs: [childDoc],
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected fetch: ${target}`);
+    };
+    assert.equal(await openResourcePinId(PIN_SESSION, dirUri), specDoc.id);
+    assert.equal(posts, 1);
+    // Second click reuses the canonical spec.md pin via directory prefix without reposting.
+    assert.equal(await openResourcePinId(PIN_SESSION, dirUri), specDoc.id);
+    assert.equal(posts, 1);
+    // Missing locally -> falls back to the unique delegated child pin.
+    assert.equal(await openResourcePinId(PIN_SESSION, "specs/changes/chg-del999-cardea"), childDoc.id);
+    // Missing locally and in delegated children -> clear worktree notice error.
+    await assert.rejects(
+      openResourcePinId(PIN_SESSION, "specs/changes/chg-missing-spec"),
+      /specs\/changes\/chg-missing-spec was not found in this session's worktree/,
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
 });
 
 test("opening an external review reuses an existing pin or presents it once", async () => {

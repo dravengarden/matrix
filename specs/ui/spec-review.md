@@ -156,9 +156,13 @@ archived or unavailable owner falls back to the standalone pinned-doc route,
 which a sidebar Doc row also selects. Explicit Open session beside retains the
 side-by-side reader with its current reading mode. All views use the same doc
 ID, canonical snapshot and annotations; opening a link is not sidebar
-promotion. Workspace file refs, including Plugin workspace-path Review chips
-such as a Vasco change spec, likewise open their Markdown reader or Code
-Review as a tab of the session's focused pane without splitting the stage.
+promotion. Plugin Review chips (both external URI and workspace-path recognizers such as a
+Vasco change spec directory or file) resolve through the Controller's generic
+resource-pin flow to open or reuse the canonical document review in place
+without splitting, falling back to an existing direct delegated child pin when
+absent from the current worktree; ordinary workspace file refs likewise open
+their Markdown reader or Code Review as a tab of the session's focused pane
+without splitting the stage.
 Mobile's review sheet retains its existing route.
 
 - Verified-by: `test:web/src/desktop/docReview/docReviewCommands.test.ts::the actual doc commands register without conflicts against workspace paths and review regions`

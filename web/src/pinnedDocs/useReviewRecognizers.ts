@@ -1,11 +1,13 @@
 import { useEffect, useState } from "react";
 import {
+  fetchDelegatedReviews,
   fetchReviewRecognizers,
   fetchSessionPinnedDocs,
+  PinnedDocRequestError,
   type AdvertisedRecognizersResponse,
 } from "../api/pinnedDocsApi";
-import { pinDocument } from "./library";
-import { matchingResourcePin } from "./model";
+import { pinDocument, rememberPinnedDoc } from "./library";
+import { activeSessionDocs, matchingResourcePin } from "./model";
 
 const cache = new Map<string, { value: AdvertisedRecognizersResponse; readAt: number }>();
 const inflight = new Map<string, Promise<AdvertisedRecognizersResponse>>();
@@ -48,6 +50,19 @@ export function useReviewRecognizers(
     : null;
 }
 
+async function findDelegatedResourcePin(sessionId: string, uri: string) {
+  const response = await fetchDelegatedReviews(sessionId).catch(() => null);
+  if (!response) return undefined;
+  const docs = activeSessionDocs({
+    docs: response.children.flatMap((child) => child.docs),
+    active_spec_id: null,
+  });
+  const exact = docs.filter((doc) => doc.resource_uri === uri || doc.workspace_path === uri);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return undefined;
+  return matchingResourcePin({ docs, active_spec_id: null }, uri);
+}
+
 const pendingPins = new Map<string, Promise<string>>();
 
 export function openResourcePinId(sessionId: string, uri: string): Promise<string> {
@@ -55,11 +70,28 @@ export function openResourcePinId(sessionId: string, uri: string): Promise<strin
   const pending = pendingPins.get(key);
   if (pending) return pending;
   const request = fetchSessionPinnedDocs(sessionId)
-    .then(
-      async (pins) =>
-        matchingResourcePin(pins, uri)?.id ??
-        (await pinDocument(sessionId, { source: { kind: "resource", uri } })).doc.id,
-    )
+    .then(async (pins) => {
+      const existing = matchingResourcePin(pins, uri);
+      if (existing) return existing.id;
+      try {
+        return (await pinDocument(sessionId, { source: { kind: "resource", uri } })).doc.id;
+      } catch (error) {
+        if (error instanceof PinnedDocRequestError && error.status === 404) {
+          const delegated = await findDelegatedResourcePin(sessionId, uri);
+          if (delegated) {
+            rememberPinnedDoc(delegated);
+            return delegated.id;
+          }
+          if (!uri.includes("://")) {
+            throw new PinnedDocRequestError(
+              `${uri} was not found in this session's worktree.`,
+              404,
+            );
+          }
+        }
+        throw error;
+      }
+    })
     .finally(() => pendingPins.delete(key));
   pendingPins.set(key, request);
   return request;

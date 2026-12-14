@@ -99,6 +99,18 @@ const CHIP_PIN = pinnedDoc({
 });
 const QUOTED_DIGEST = "sha256:" + CHIP_PIN.snapshot_sha;
 const RESOURCE_URI = "https://github.com/fixture/repo/pull/42";
+const CHIP_SPEC_DIR = "specs/changes/chg-m4n5p6-chip";
+const CHIP_SPEC_PIN = pinnedDoc({
+  id: "doc-chspec12",
+  source_kind: "vasco_spec",
+  title: "Chip Vasco spec",
+  change_id: "chg-m4n5p6",
+  message_id: null,
+  workspace_path: `${CHIP_SPEC_DIR}/spec.md`,
+  spec_digest: "sha256:" + "d".repeat(64),
+  promoted_to_sidebar: false,
+  sidebar_folder_id: "",
+});
 const RESOURCE_PIN = pinnedDoc({
   id: "doc-a9b8c7d6",
   title: "Plugin resource review",
@@ -125,6 +137,18 @@ const RECOGNIZERS: AdvertisedRecognizersResponse = {
           value,
         })),
         { type: "var", name: "id", class: "uint" },
+      ],
+      companion_token: "sha256_hex64",
+    },
+    {
+      id: "vasco-change-dir",
+      plugin_id: "vasco",
+      label: "Vasco change spec",
+      kind: "workspace_path",
+      segments: [
+        { type: "literal", value: "specs" },
+        { type: "literal", value: "changes" },
+        { type: "var", name: "change_dir", class: "slug", prefix: "chg-" },
       ],
       companion_token: "sha256_hex64",
     },
@@ -206,7 +230,9 @@ const TIMELINE: Envelope[] = [
           QUOTED_DIGEST +
           ").\n\nResource: `" +
           RESOURCE_URI +
-          "`.",
+          "`.\n\nSpec dir: `" +
+          CHIP_SPEC_DIR +
+          "/`.",
       },
     },
   },
@@ -332,8 +358,14 @@ function fixtureTransport(fallback: typeof fetch) {
       if (method === "POST") {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         creates.push(body);
+        const resourceUri =
+          (body.source as { kind?: string; uri?: string } | undefined)?.kind === "resource"
+            ? (body.source as { uri?: string }).uri
+            : undefined;
         const doc =
-          (body.source as { kind?: string } | undefined)?.kind === "resource"
+          resourceUri === CHIP_SPEC_DIR
+            ? CHIP_SPEC_PIN
+            : resourceUri
             ? RESOURCE_PIN
             : body.source_kind === "vasco_spec"
             ? PINNED_SPEC
@@ -648,7 +680,29 @@ async function checkPluginResource(mock: ReturnType<typeof fixtureTransport>) {
   );
   check(created() === 1, "Plugin resource opened a duplicate pin");
   await backToTranscript();
-  return "Plugin resource Review chip resolves or reuses a pin and opens the same session review";
+  check(
+    chipRow()?.textContent?.includes("Review Vasco change spec"),
+    "Workspace-path plugin Review chip missing",
+  );
+  clickText("Review Vasco change spec", chipRow()!);
+  await until(
+    () => sessionReview(CHIP_SPEC_PIN.id),
+    "Workspace-path plugin chip did not open the Doc reader in the session",
+  );
+  const specCreated = () =>
+    mock.creates.filter(
+      (body) => (body.source as { uri?: string } | undefined)?.uri === CHIP_SPEC_DIR,
+    ).length;
+  check(specCreated() === 1, "Workspace-path plugin chip did not resolve its canonical pin");
+  await backToTranscript();
+  clickText("Review Vasco change spec", chipRow()!);
+  await until(
+    () => sessionReview(CHIP_SPEC_PIN.id),
+    "Existing workspace-path spec pin did not reopen in the session",
+  );
+  check(specCreated() === 1, "Workspace-path plugin chip opened a duplicate pin");
+  await backToTranscript();
+  return "Plugin resource Review chips (URI and workspace-path directory) resolve or reuse a pin and open the Doc reader in the session";
 }
 
 async function checkDesktop(mock: ReturnType<typeof fixtureTransport>) {

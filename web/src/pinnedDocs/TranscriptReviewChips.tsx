@@ -57,7 +57,7 @@ export function TranscriptReviewChips({
             onClick={() => {
               if (ref.kind === "pinned_doc") {
                 host.open({ kind: "pinned_doc", doc_id: ref.value });
-              } else if (sessionId && ref.value.startsWith("https://")) {
+              } else if (sessionId) {
                 void openResourcePinId(sessionId, ref.value)
                   .then((id) => {
                     if (live.current.host === host && live.current.sessionId === sessionId)
