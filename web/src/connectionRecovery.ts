@@ -4,8 +4,11 @@
 const WEBSOCKET_CONNECTING = 0;
 const WEBSOCKET_OPEN = 1;
 
+export const WS_GOING_AWAY_CLOSE_CODE = 1001;
 export const WS_AUTH_REQUIRED_CLOSE_CODE = 4001;
 export const WS_CAPACITY_REQUIRED_CLOSE_CODE = 4429;
+const GOING_AWAY_RECONNECT_MAX_MS = 2_000;
+const GOING_AWAY_STABLE_MS = 60_000;
 
 export type SocketCloseAction =
   | { kind: "pause_for_auth" }
@@ -27,6 +30,43 @@ export function classifySocketClose(
     };
   }
   return { kind: "check_admission" };
+}
+
+/** A clean Going Away (1001) close on an admitted socket typically signals a
+ *  proxy reload or graceful restart. Cap the first rapid retry when online so
+ *  prior transient network flaps do not stall recovery for 15+ s, while
+ *  preserving exponential backoff across consecutive rapid 1001 closes. */
+export function nextGoingAwayCloseStreak(
+  previous: number,
+  event: { code: number; wasClean: boolean } | undefined,
+  socketLifetimeMs: number,
+): number {
+  if (event?.wasClean === true && event.code === WS_GOING_AWAY_CLOSE_CODE) {
+    return socketLifetimeMs >= GOING_AWAY_STABLE_MS ? 1 : previous + 1;
+  }
+  return 0;
+}
+
+export function reconnectDelayAfterClose(
+  backoffDelayMs: number,
+  options: {
+    code?: number | undefined;
+    wasClean?: boolean | undefined;
+    admitted: boolean;
+    online: boolean;
+    consecutiveGoingAway: number;
+  },
+): number {
+  if (
+    options.admitted &&
+    options.online &&
+    options.wasClean === true &&
+    options.code === WS_GOING_AWAY_CLOSE_CODE &&
+    options.consecutiveGoingAway === 1
+  ) {
+    return Math.min(backoffDelayMs, GOING_AWAY_RECONNECT_MAX_MS);
+  }
+  return backoffDelayMs;
 }
 
 /** An admitted connection can retry through the authenticated WebSocket

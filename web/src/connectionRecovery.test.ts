@@ -5,6 +5,8 @@ import {
   classifySocketClose,
   ForegroundProbe,
   isAppleTouchWebView,
+  nextGoingAwayCloseStreak,
+  reconnectDelayAfterClose,
   shouldReconnectOnForeground,
   shouldStartImmediateReconnect,
 } from "./connectionRecovery.ts";
@@ -207,5 +209,46 @@ test("socket close codes map to pause, capacity wait, or admission", () => {
   assertEquals(classifySocketClose(4429, 12_000), { kind: "wait_for_capacity", delayMs: 12_000 });
   for (const code of [1000, 1001, 1006, 1011, 4000]) {
     assertEquals(classifySocketClose(code, 12_000), { kind: "check_admission" });
+  }
+});
+
+test("clean Going Away (1001) caps first reload backoff without defeating crash-loop backoff", () => {
+  let streak = nextGoingAwayCloseStreak(0, { code: 1006, wasClean: false }, 15_000);
+  assertEquals(streak, 0);
+  streak = nextGoingAwayCloseStreak(streak, { code: 1001, wasClean: true }, 19_000);
+  assertEquals(streak, 1);
+  assertEquals(
+    reconnectDelayAfterClose(14_919, {
+      code: 1001,
+      wasClean: true,
+      admitted: true,
+      online: true,
+      consecutiveGoingAway: streak,
+    }),
+    2_000,
+  );
+  streak = nextGoingAwayCloseStreak(streak, { code: 1001, wasClean: true }, 5_000);
+  assertEquals(streak, 2);
+  assertEquals(
+    reconnectDelayAfterClose(14_919, {
+      code: 1001,
+      wasClean: true,
+      admitted: true,
+      online: true,
+      consecutiveGoingAway: streak,
+    }),
+    14_919,
+  );
+  streak = nextGoingAwayCloseStreak(streak, { code: 1001, wasClean: true }, 60_000);
+  assertEquals(streak, 1);
+  for (
+    const options of [
+      { code: 1001, wasClean: false, admitted: true, online: true, consecutiveGoingAway: 1 },
+      { code: 1001, wasClean: true, admitted: false, online: true, consecutiveGoingAway: 1 },
+      { code: 1001, wasClean: true, admitted: true, online: false, consecutiveGoingAway: 1 },
+      { code: 1006, wasClean: true, admitted: true, online: true, consecutiveGoingAway: 1 },
+    ]
+  ) {
+    assertEquals(reconnectDelayAfterClose(14_919, options), 14_919);
   }
 });

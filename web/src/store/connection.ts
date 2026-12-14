@@ -9,7 +9,13 @@ import { acknowledgedCommand } from "../acknowledgedCommand";
 import { createBootstrapPresentation } from "../bootstrapPresentation";
 import { browserDeviceProtocol, clearBrowserDeviceChallengeCooldown, resetBrowserDeviceChallenge } from "../browserDevice";
 import { conn } from "../clientConnection";
-import { checkReconnectAdmission, classifySocketClose, shouldStartImmediateReconnect } from "../connectionRecovery.ts";
+import {
+  checkReconnectAdmission,
+  classifySocketClose,
+  nextGoingAwayCloseStreak,
+  reconnectDelayAfterClose,
+  shouldStartImmediateReconnect,
+} from "../connectionRecovery.ts";
 import { clearDeliveryOptionsCache } from "../deliveryPolicy";
 import { retryDraftRestore } from "../draftStore";
 import { legacyRecordsAnnouncement } from "../legacyRecordsNotice";
@@ -37,6 +43,7 @@ import { handle } from "./inbound";
 // A failed admission's asynchronous dataset/auth check owns the next retry
 // until it settles. Automatic recovery hints cannot start a competing socket.
 let reconnectAdmission: object | undefined;
+let consecutiveGoingAwayCloses = 0;
 
 function clearReconnectWork(): void {
   reconnect.cancel();
@@ -112,10 +119,16 @@ function startLiveness(ws: WebSocket): void {
   liveness.start({
     isOpen: () => rt.socket === ws && ws.readyState === WebSocket.OPEN,
     onStale: () => {
+      // Background tabs throttle timers and socket delivery; tearing down an
+      // OPEN socket while hidden causes false half_open_recovery churn. Let
+      // visibilitychange/pageshow probe the socket when the user returns.
+      if (globalThis.document?.visibilityState === "hidden") {
+        publishSyncStatus();
+        return;
+      }
       // Frozen watchdog timers can run just before visibilitychange on resume.
       // Let the foreground probe own recovery instead of replacing its socket.
-      if (globalThis.document?.visibilityState === "visible") recoverSocket("liveness_stale");
-      else reconnectNow("liveness_stale");
+      recoverSocket("liveness_stale");
     },
     onCheck: publishSyncStatus, // silence may have crossed the degraded threshold
   });
@@ -510,13 +523,23 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent
     markQueueEditHoldsUnconfirmed();
     reconcileStallWatchdogsForEverySession();
     outage.begin();
+    const socketLifetimeMs = (() => {
+      const t = ctx.openedAt();
+      return t === undefined ? 0 : Math.max(0, performance.now() - t);
+    })();
+    consecutiveGoingAwayCloses = nextGoingAwayCloseStreak(
+      consecutiveGoingAwayCloses,
+      event,
+      socketLifetimeMs,
+    );
+    const goingAwayStreak = consecutiveGoingAwayCloses;
     if (event) {
       networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "close", status: event.code, clean: event.wasClean }, "info");
       if (!event.wasClean) networkDiagnostic(rt.openedSessionId, "anomaly.ws_close_abnormal", { status: event.code }, "anomaly");
       reportClientLog("warn", "websocket_close", "Matrix WebSocket disconnected", {
         code: event.code,
         clean: event.wasClean,
-        socket_lifetime_ms: (() => { const t = ctx.openedAt(); return t === undefined ? 0 : Math.max(0, performance.now() - t); })(),
+        socket_lifetime_ms: socketLifetimeMs,
         visibility: document.visibilityState,
         network_online: navigator.onLine,
       });
@@ -552,7 +575,13 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event?: Pick<CloseEvent
         return;
       }
       // 200 reconnects; 5xx / network / 404 keep the cookie and retry.
-      scheduleReconnect(conn.connectionLost());
+      scheduleReconnect(reconnectDelayAfterClose(conn.connectionLost(), {
+        code: event?.code,
+        wasClean: event?.wasClean,
+        admitted: ctx.isReady(),
+        online: globalThis.navigator?.onLine !== false,
+        consecutiveGoingAway: goingAwayStreak,
+      }));
     })();
   
 }

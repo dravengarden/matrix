@@ -62,9 +62,15 @@ impl Watches {
             // A removed directory has already lost its kernel watch.
             let _ = self.watcher.unwatch(path);
         }
-        // Re-arm even an unchanged pathname: its directory inode may have been
-        // deleted and recreated while events were coalesced.
+        // Linux inotify binds to directory inodes, so re-arm unchanged paths
+        // in case a directory was deleted and recreated between notifications.
+        // macOS FSEvents watches by pathname and survives recreation; calling
+        // `watch` on an already-installed path recreates the FSEventStream and
+        // triggers `FSEventsPurgeEventsForDeviceUpToEventId` spin loops.
         for path in &desired {
+            if cfg!(target_os = "macos") && self.installed.contains(path) {
+                continue;
+            }
             self.watcher
                 .watch(path, RecursiveMode::NonRecursive)
                 .with_context(|| format!("watching credential directory {}", path.display()))?;

@@ -13,46 +13,7 @@ import * as realDevice from "./browserDevice.ts";
 import * as observability from "./observability.ts";
 import { FakeIndexedDb } from "./idbPersistence.fixture.ts";
 import { bindProductSyncPrincipal, productSyncPrincipal } from "./productSyncIdentity.ts";
-
-class FakeSocket extends EventTarget {
-  static CONNECTING = 0;
-  static OPEN = 1;
-  static CLOSING = 2;
-  static CLOSED = 3;
-  static all: FakeSocket[] = [];
-  readyState = FakeSocket.CONNECTING;
-  protocol = "";
-  sent: string[] = [];
-  onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onclose: ((event: CloseEvent) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-  constructor(public url: string, public protocols: string[]) {
-    super();
-    FakeSocket.all.push(this);
-  }
-  send(data: string): void {
-    this.sent.push(data);
-  }
-  close(): void {
-    this.readyState = FakeSocket.CLOSED;
-  }
-  /** The server accepts the upgrade with the product sync subprotocol. */
-  accept(): void {
-    this.readyState = FakeSocket.OPEN;
-    this.protocol = realDatabase.PRODUCT_SYNC_SUBPROTOCOL;
-    this.onopen?.(new Event("open"));
-  }
-  /** The server sends one Outbound frame. */
-  receive(frame: unknown): void {
-    this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
-  }
-  /** The server ends this socket. */
-  drop(code = 1006): void {
-    this.readyState = FakeSocket.CLOSED;
-    this.onclose?.({ code, wasClean: false, reason: "" } as CloseEvent);
-  }
-}
+import { FakeSocket } from "./storeConnection.fixture.ts";
 
 const dataset: realDatabase.SyncDataset = {
   schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -781,6 +742,40 @@ test("a failed foreground liveness probe and a stuck upgrade both back off", asy
   expect([stuck.readyState, FakeSocket.all.length]).toEqual([FakeSocket.CLOSED, before + 1]);
   stuck.drop();
   await fireScheduledRetry(before + 1);
+}, 15_000);
+
+// Hidden tabs throttle timers; silence while hidden must not tear down an open socket.
+test("hidden tab silence defers liveness teardown and clean 1001 caps accumulated backoff", async () => {
+  const live = FakeSocket.all.at(-1)!;
+  live.accept();
+  live.receive({ type: "bootstrap_complete" });
+  await until(() => store.getSyncStatus().phase === "live");
+  const doc = globals.document as { visibilityState: string; hidden: boolean };
+  doc.visibilityState = "hidden";
+  doc.hidden = true;
+  const before = FakeSocket.all.length;
+  try {
+    await settle(90_000);
+    expect([live.readyState, FakeSocket.all.length]).toEqual([FakeSocket.OPEN, before]);
+  } finally {
+    doc.visibilityState = "visible";
+    doc.hidden = false;
+  }
+  // Drive backoff high with brief abnormal drops, then verify clean 1001 caps to <= 2s.
+  let current = live;
+  for (let i = 0; i < 4; i++) {
+    const count = FakeSocket.all.length;
+    current.drop(1006, false);
+    current = await fireScheduledRetry(count);
+    current.accept();
+    current.receive({ type: "bootstrap_complete" });
+    await until(() => store.getSyncStatus().phase === "live");
+  }
+  const beforeReload = FakeSocket.all.length;
+  current.drop(1001, true);
+  await until(() => store.getSyncStatus().retryAt !== undefined);
+  expect(store.getSyncStatus().retryAt! - virtualNow).toBeLessThanOrEqual(2_000);
+  await fireScheduledRetry(beforeReload);
 }, 15_000);
 
 // Last: an auth-required close pauses until the sign-in cookie changes.

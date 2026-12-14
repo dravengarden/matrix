@@ -4,7 +4,9 @@ mod connection_extensions;
 mod handshake_frames;
 #[cfg(test)]
 use handshake_frames::send_frame_with_timeout;
-use handshake_frames::{receive_frame, send_frame, send_resident_hello};
+use handshake_frames::{
+    collect_hello_snapshot, receive_handshake_frame, send_frame, send_resident_hello,
+};
 mod post_edit;
 mod transport_headers;
 mod wrap_up_hint;
@@ -1229,9 +1231,11 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     endpoint.set_query(None);
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     let mut request = endpoint.as_str().into_client_request()?;
-    let resume_probe =
-        transport_headers::probe_effective_managed_resume(&config.components, &config.providers)
-            .await;
+    let (resume_probe, pre_dial) = tokio::join!(
+        transport_headers::probe_effective_managed_resume(&config.components, &config.providers),
+        collect_hello_snapshot(config),
+    );
+    let pre_dial = pre_dial?;
     transport_headers::attach(
         &mut request,
         resume_probe == crate::machine_broker::ManagedResumeProbe::Supported,
@@ -1272,7 +1276,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         .flatten()
         .filter(|_| chunked);
     let post_edit_client = post_edit::negotiate_client(&lane_endpoint, &response);
-    let challenge = receive_frame(&mut socket).await?;
+    let challenge = receive_handshake_frame(&mut socket, "challenge").await?;
     let MachineFrame::Challenge {
         challenge_id,
         nonce,
@@ -1305,9 +1309,8 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         challenge_id: Some(challenge_id.clone()),
         challenge_signature: None,
         encryption_public_key: Some(config.providers.encryption_public_key().to_owned()),
-        components: collect_inventory(&config.components, config.zed_adapter_socket.as_deref())
-            .await,
-        plugins: config.providers.inventory_for_hello().await?,
+        components: pre_dial.components,
+        plugins: pre_dial.plugins,
         provider_contracts: Some(cowboy_provider_sdk::ProviderContractInventory::current_machine()),
         plugin_contracts: Some(cowboy_plugin_sdk::PluginContractInventory::current_machine(
             crate::plugin_host::PLUGIN_HOST_SCHEMA_VERSION,
@@ -1317,7 +1320,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         workspace_revision: workspace_snapshot.revision,
         workspace_owner: Some(workspace_snapshot.owner),
         capacity: config.capacity.clone(),
-        browser: config.browsers.hello_capability_async().await,
+        browser: pre_dial.browser,
         background_commands: Some(config.background_commands.capability()),
     };
     let proof = command_sessions::compute_challenge_proof(
@@ -1334,7 +1337,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         heartbeat_interval_ms,
         desired_components,
         ..
-    } = receive_frame(&mut socket).await?
+    } = receive_handshake_frame(&mut socket, "welcome").await?
     else {
         bail!("controller rejected Machine hello");
     };
