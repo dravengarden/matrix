@@ -1,3 +1,4 @@
+import { styleMutationAffectsLayer } from "./commands/desktopLayerState";
 import { useSyncExternalStore } from "react";
 import {
   type DomFocusLayer,
@@ -316,7 +317,15 @@ export function relevantLayerMutation(
   record: MutationRecord,
 ): boolean {
   if (record.type === "childList") {
-    return [...record.addedNodes, ...record.removedNodes].some(containsLayer);
+    // Editor composition spans and streaming prose cannot host Desktop layers.
+    if (
+      record.target instanceof Element &&
+      record.target.closest(".cm-content, [data-transcript-message-body]")
+    )
+      return false;
+    for (const node of record.addedNodes) if (containsLayer(node)) return true;
+    for (const node of record.removedNodes) if (containsLayer(node)) return true;
+    return false;
   }
   const target = record.target as Element;
   const attribute = record.attributeName;
@@ -327,6 +336,8 @@ export function relevantLayerMutation(
     (target === doc.documentElement || target === doc.body) &&
     (attribute === "class" || attribute === "style")
   )
+    return false;
+  if (attribute === "style" && record.oldValue !== undefined && !styleMutationAffectsLayer(record))
     return false;
   return (
     target.matches(LAYER_SELECTOR + ", " + LEADER_MENU_SELECTOR) ||
@@ -361,6 +372,7 @@ function observeDomLayers(doc: Document): () => void {
     subtree: true,
     childList: true,
     attributes: true,
+    attributeOldValue: true,
     attributeFilter: [
       FOCUS_LAYER_ATTRIBUTE,
       MODAL_FOCUS_HOST_ATTRIBUTE,

@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useContext,
+  useSyncExternalStore,
   useMemo,
   useLayoutEffect,
   useRef,
@@ -32,7 +33,8 @@ import { DesktopEditorFormatRow } from "./DesktopEditorFormatRow";
 import type { DesktopSessionActions } from "./useDesktopSessionActions";
 import { usePromptSessionActions } from "./prompt/usePromptSessionActions";
 import { PromptSessionConfirm } from "./prompt/PromptSessionConfirm";
-import { usePromptToolbarCommands } from "./prompt/usePromptToolbarCommands";
+import type { V4NewPromptCallbacks } from "./prompt/usePromptBufferActions";
+import { type ToolbarCommands, usePromptToolbarCommands } from "./prompt/usePromptToolbarCommands";
 import { guardToolbarClick, PromptChip } from "./prompt/PromptChip";
 import { shortcutKey } from "./commands/imeShortcut";
 import { activePaneSurface } from "./stage/tilingStore";
@@ -47,6 +49,7 @@ export interface DesktopComposerToolbarProps {
   sendButtonRef: RefObject<HTMLButtonElement | null>;
   canInsert: boolean;
   sendable: boolean;
+  livePrompt?: V4NewPromptCallbacks | undefined;
   canSave?: boolean;
   canJumpFront: boolean;
   /** Delivery stays available whenever a sendable, non-save buffer is ready. */
@@ -162,32 +165,56 @@ function usePinnedDeliveryEdge() {
   return { bar, start, end };
 }
 
+const idleSubscribe = () => () => {};
+
 /** The delivery strip has fixed owners; there are no secondary choices to
  * fold into a menu. Only an exceptionally narrow (or font-scaled) pane
  * scrolls the whole strip, starting at the Send edge. Measure the real
  * controls instead of reserving a fixed-width slot for unknown cache data. */
 function PromptDeliveryRow({
-  props,
-  ready,
+  props: toolbar,
+  editing,
   onSave,
-  saveReady,
   saveTitle,
   scoped,
   stopInScope,
   dockVisible,
 }: {
   props: ToolbarViewProps;
-  ready: boolean;
+  editing: Pick<ToolbarCommands, "slash" | "reference" | "file" | "format" | "formatMenu">;
   onSave: (() => void) | undefined;
-  saveReady: boolean;
   saveTitle: string;
   scoped: boolean;
   stopInScope: boolean;
   dockVisible: boolean;
 }) {
+  const live = toolbar.livePrompt;
+  const read = () => live?.sendable ?? toolbar.sendable;
+  const sendable = useSyncExternalStore(live?.subscribeReadiness ?? idleSubscribe, read, read);
+  const props = live ? { ...toolbar, sendable, canSave: !!live.onDeliver && sendable } : toolbar;
+  const ready = props.sendable && !props.pending;
+  const saveReady = Boolean(onSave && props.canSave && !props.pending);
   const { bar, start, end } = usePinnedDeliveryEdge();
   const opensDelivery = promptSubmitUsesPicker(props);
   const { session } = props;
+  usePromptToolbarCommands({
+    ready,
+    opensDelivery,
+    saveReady,
+    saveTitle,
+    canInsert: props.canInsert,
+    canJumpFront: ready && props.canJumpFront,
+    canForce: ready && props.primaryAction !== "save",
+    canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
+    submit: primarySubmit(props),
+    steer: () => props.onCurrentTurn?.(),
+    save: () => onSave?.(),
+    hasSave: Boolean(onSave),
+    ...editing,
+    attach: props.onAttach,
+    front: props.onJumpFront,
+    delivery: props.onForce,
+  });
   return (
     <Box
       data-composer-delivery
@@ -362,9 +389,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const [formatAnchor, setFormatAnchor] = useState<HTMLElement | null>(null);
   const [fileAnchor, setFileAnchor] = useState<HTMLElement | null>(null);
   const scoped = !overlayOwnsKeys && workspace.focusedRegion === "prompt.composer";
-  const ready = props.sendable && !props.pending;
   const canInsert = props.canInsert;
-  const saveReady = Boolean(onSave && props.canSave && !props.pending);
   const openFile = (): void =>
     setFileAnchor(
       toolbarRef.current?.querySelector<HTMLElement>('[data-composer-action="attach"]') ??
@@ -377,28 +402,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   };
   const slash = (): void => props.editorRef.current?.insertTrigger("/");
   const reference = (): void => props.editorRef.current?.insertTrigger("@");
-  usePromptToolbarCommands({
-    ready,
-    opensDelivery: promptSubmitUsesPicker(props),
-    saveReady,
-    saveTitle,
-    canInsert,
-    canJumpFront: ready && props.canJumpFront,
-    canForce: ready && props.primaryAction !== "save",
-    canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
-    submit: primarySubmit(props),
-    steer: () => props.onCurrentTurn?.(),
-    save: () => onSave?.(),
-    hasSave: Boolean(onSave),
-    slash,
-    reference,
-    file: openFile,
-    attach: props.onAttach,
-    front: props.onJumpFront,
-    delivery: props.onForce,
-    formatMenu: () => setFormatAnchor(formatRef.current),
-    format,
-  });
   return (
     <KeyScope focused={scoped}>
       <Box
@@ -437,9 +440,11 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
         />
         <PromptDeliveryRow
           props={props}
-          ready={ready}
+          editing={{
+            slash, reference, file: openFile, format,
+            formatMenu: () => setFormatAnchor(formatRef.current),
+          }}
           onSave={onSave}
-          saveReady={saveReady}
           saveTitle={saveTitle}
           scoped={scoped}
           stopInScope={!overlayOwnsKeys}

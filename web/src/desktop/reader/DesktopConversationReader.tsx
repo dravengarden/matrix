@@ -165,6 +165,7 @@ export function DesktopConversationReader({
             onCompositionStart={reader.resetPrefix}
             sx={{
               position: "relative",
+              contain: "layout style",
               display: "flex",
               flex: 1,
               minHeight: 0,

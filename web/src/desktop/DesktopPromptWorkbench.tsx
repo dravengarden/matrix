@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import { type ComponentProps, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import type { ComposerEditorHandle } from "../ComposerEditor";
 import type { AvailableCommand, Status } from "../protocol";
 import type { SessionContext } from "../sessionContext";
@@ -154,13 +154,11 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
   const pendingSlot = <PendingCompanionContents props={props} ctrl={ctrl} visibleQueue={visibleQueue} />;
   const editing = state.activeBuffer.kind !== "new";
   const browsing = !editing && companion.tab !== null;
-  const hasUnsentPrompt =
-    browsing &&
-    (newPrompt.hasUnsentPrompt ?? (newPrompt.sendable || newPrompt.getText().trim().length > 0));
   return (
     <>
       {beforeCanvas}
-      <DesktopPromptCompanionLayout
+      <PromptLayout
+        prompt={browsing ? newPrompt : undefined}
         sessionId={sessionId}
         containerRef={workbenchRef}
         planSlot={planSlot}
@@ -170,7 +168,6 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
           if (!editing) companion.toggle(kind);
         }}
         editing={editing}
-        hasUnsentPrompt={hasUnsentPrompt}
         onReturnToCompose={companion.returnToCompose}
         planCount={planCount}
         paused={paused}
@@ -208,7 +205,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
             onCanvasKeyDownCapture={onCanvasKeyDownCapture}
           />
         </DesktopPromptDeliveryContext.Provider>
-      </DesktopPromptCompanionLayout>
+      </PromptLayout>
       <InlineImageActions {...images} />
       {actions.discardOpen && (
         <PromptConfirmModal
@@ -259,4 +256,17 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
       </DesktopPromptDeliveryContext.Provider>
     </>
   );
+}
+
+const idleSubscribe = () => () => {};
+
+// The canvas and pending slot remain the same React elements when the
+// browsing indicator changes. Compose mode has no readiness subscription.
+function PromptLayout({ prompt, ...props }: Omit<
+  ComponentProps<typeof DesktopPromptCompanionLayout>, "hasUnsentPrompt"
+> & { prompt: V4NewPromptCallbacks | undefined }) {
+  const read = () => !!prompt &&
+    (prompt.hasUnsentPrompt ?? (prompt.sendable || prompt.getText().trim().length > 0));
+  const unsent = useSyncExternalStore(prompt?.subscribeReadiness ?? idleSubscribe, read, read);
+  return <DesktopPromptCompanionLayout {...props} hasUnsentPrompt={unsent} />;
 }

@@ -1,3 +1,6 @@
+import { isStallActivityBusy } from "./stallContext";
+import { isUiTelemetryBusy } from "./uiTelemetry";
+
 // Last-screen snapshot for an instant, progressive open
 // (docs/offline-first-sync.md §Boot presentation).
 //
@@ -150,6 +153,13 @@ const BOXED_NODES = new Set([
 ]);
 
 function restingScreen(root: HTMLElement): boolean {
+  // Reject activity before scanning the entire document for open surfaces.
+  if (isUiTelemetryBusy() || isStallActivityBusy()) return false;
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && (
+    focused.isContentEditable || focused.tagName === "TEXTAREA" || focused.tagName === "INPUT" ||
+    focused.hasAttribute("data-vim-command-sink")
+  )) return false;
   // Sheets, dialogs and menus portal to <body>; their presence means open.
   if (
     document.querySelector(
@@ -168,9 +178,7 @@ function restingScreen(root: HTMLElement): boolean {
         "[data-mobile-product='review'], [data-review-all-stream]",
     )
   ) return false;
-  const focused = document.activeElement;
-  return !(focused instanceof HTMLElement &&
-    (focused.isContentEditable || focused.tagName === "TEXTAREA" || focused.tagName === "INPUT"));
+  return true;
 }
 
 function pinBox(copy: HTMLElement, box: DOMRect): void {
@@ -266,10 +274,10 @@ function sanitize(node: Element, used: Set<string>): void {
   for (const name of node.classList) used.add(name);
 }
 
-function* staticCopy(root: HTMLElement): Generator<void, { html: string; used: Set<string> }> {
+function* staticCopy(root: HTMLElement): Generator<void, { clone: HTMLElement; used: Set<string> }> {
   const used = new Set<string>([...document.documentElement.classList, ...document.body.classList]);
   const clone = (yield* freeze(root, { left: 0, top: 0, right: globalThis.innerWidth, bottom: globalThis.innerHeight }, used)) as HTMLElement;
-  return { html: clone.innerHTML, used };
+  return { clone, used };
 }
 
 function ruleHeader(rule: CSSRule): string {
@@ -344,6 +352,11 @@ function* usedStyles(used: ReadonlySet<string>): Generator<void, { css: string; 
   return { css: css.join("\n"), fontCss: fonts.join("\n") };
 }
 
+// Leave a frame for input and paint between slices, including on WebKit
+// without requestIdleCallback. Serialization itself cannot be interrupted.
+const FRAME_DELAY_MS = 16;
+const yieldPhase = () => new Promise<void>((resolve) => setTimeout(resolve, FRAME_DELAY_MS));
+
 // A newer capture or sign-out invalidates any suspended background capture.
 let captureGeneration = 0;
 
@@ -366,7 +379,6 @@ export async function captureBootSnapshot(context: BootSnapshotContext, options:
       !options.signal?.aborted && (options.stillCurrent?.() ?? true) &&
       document.visibilityState === visibility && root.isConnected &&
       !document.documentElement.hasAttribute("data-cb-theme-preview") && restingScreen(root);
-    const yieldPhase = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
     if (options.cooperative && !valid()) return false;
     const drainSync = <T>(steps: Generator<void, T>): T => {
       let step = steps.next();
@@ -378,14 +390,20 @@ export async function captureBootSnapshot(context: BootSnapshotContext, options:
       for (;;) {
         const step = steps.next();
         if (step.done) return step.value;
-        if (options.cooperative && performance.now() - start >= 8) {
+        if (options.cooperative && performance.now() - start >= 4) {
           await yieldPhase();
           if (!valid()) throw new Error("Capture superseded");
           start = performance.now();
         }
       }
     };
-    const { html, used } = options.cooperative ? await drain(staticCopy(root)) : drainSync(staticCopy(root));
+    const { clone, used } = options.cooperative ? await drain(staticCopy(root)) : drainSync(staticCopy(root));
+    if (options.cooperative) {
+      await yieldPhase();
+      if (!valid()) return false;
+    }
+    const html = clone.innerHTML;
+    if (html.length > BOOT_SNAPSHOT_MAX_CHARS) return false;
     if (options.cooperative) {
       await yieldPhase();
       if (!valid()) return false;
@@ -418,11 +436,13 @@ export async function captureBootSnapshot(context: BootSnapshotContext, options:
       if (!valid()) return false;
     }
     const cache = await caches.open(BOOT_SNAPSHOT_CACHE);
-    if (options.cooperative && !valid()) return false;
-    await cache.put(
-      BOOT_SNAPSHOT_URL,
-      new Response(JSON.stringify(snapshot), { headers: { "content-type": "application/json" } }),
-    );
+    if (!valid()) return false;
+    const response = new Response(JSON.stringify(snapshot), {
+      headers: { "content-type": "application/json" },
+    });
+    if (options.cooperative) await yieldPhase();
+    if (!valid()) return false;
+    await cache.put(BOOT_SNAPSHOT_URL, response);
     try {
       const { css: _css, fontCss: _fontCss, html: _html, ...hint } = snapshot;
       globalThis.localStorage?.setItem(BOOT_SNAPSHOT_HINT_KEY, JSON.stringify(hint));
@@ -509,7 +529,7 @@ export function scheduleBootSnapshot(context: () => BootSnapshotContext | null):
       return () => globalThis.cancelIdleCallback(id);
     })()
     : (() => {
-      const id = setTimeout(run, 0);
+      const id = setTimeout(run, FRAME_DELAY_MS);
       return () => clearTimeout(id);
     })();
   return () => {

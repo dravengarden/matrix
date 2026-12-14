@@ -209,3 +209,51 @@ test("native document scroll strays from its locked rest offset", () => {
   assertEquals(isStrayDocumentScroll(0, 0), false);
   assertEquals(isStrayDocumentScroll(0.2, -0.4), false);
 });
+
+test("[ci-count] keyboard-pointer Desktop installs no inset listeners, polls or layout reads", async () => {
+  const { installKeyboardInset } = await import("./keyboardInset");
+  const { classifySurface } = await import("./surface/profile");
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  let reads = 0;
+  let polls = 0;
+  let listeners = 0;
+  const events = {
+    addEventListener() { listeners++; },
+    removeEventListener() {},
+  };
+  const root = {
+    get clientHeight() { reads++; return 900; },
+    style: { removeProperty() {} },
+  };
+  const stubs = {
+    ...events,
+    document: { ...events, documentElement: root, getElementById: () => root, activeElement: {} },
+    visualViewport: { ...events, height: 900, offsetTop: 0 },
+    setInterval: () => ++polls,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+  const surface = (touchCapable: boolean) => classifySurface({
+    finePointer: true, hover: true, desktopHost: true, tabletWidth: true, touchCapable,
+  });
+  try {
+    for (const [key, value] of Object.entries(stubs)) {
+      originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    }
+    assertEquals(installKeyboardInset(surface(false).input), undefined);
+    assertEquals([polls, reads, listeners], [0, 0, 0]);
+    // Positive control: a touch laptop with a focused field still arms the poll.
+    const cleanup = installKeyboardInset(surface(true).input);
+    assertEquals(polls, 1);
+    cleanup?.();
+  } finally {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

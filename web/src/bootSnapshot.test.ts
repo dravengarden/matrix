@@ -192,7 +192,16 @@ test("the document declines old snapshots before showing stale editor text", asy
 });
 
 test("cooperative capture yields before styles and abandons a newly focused editor", async () => {
-  const { captureBootSnapshot } = await import("./bootSnapshot");
+  const { setUiTelemetryBusy } = await import("./uiTelemetry");
+  const { installStallActivity } = await import("./stallContext");
+  let busy = false;
+  const uninstall = installStallActivity({
+    busy: () => busy, activity() {}, stream() {}, message() {}, commit() {},
+  });
+  let serializations = 0;
+  const delays: number[] = [];
+  let onYield = () => {};
+  const { captureBootSnapshot, scheduleBootSnapshot } = await import("./bootSnapshot");
   const originals = new Map<string, PropertyDescriptor | undefined>();
   const install = (key: string, value: unknown) => {
     originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -229,7 +238,10 @@ test("cooperative capture yields before styles and abandons a newly focused edit
     clientWidth = 100;
     scrollTop = 0;
     scrollLeft = 0;
-    innerHTML = "<p>Visible transcript</p>";
+    get innerHTML() {
+      serializations++;
+      return "<p>Visible transcript</p>";
+    }
     cloneNode(deep?: boolean) { assertFalse(deep === true); return new FakeElement(); }
     querySelector() { return null; }
     querySelectorAll() { return []; }
@@ -267,6 +279,14 @@ test("cooperative capture yields before styles and abandons a newly focused edit
   root.childNodes.push(scroller);
   const writes: Record<string, unknown>[] = [];
   try {
+    install("setTimeout", (resume: () => void, delay: number) => {
+      delays.push(delay);
+      queueMicrotask(() => {
+        onYield();
+        resume();
+      });
+      return delays.length;
+    });
     install("document", documentStub);
     install("HTMLElement", FakeElement);
     install("getComputedStyle", () => ({ overflowX: "visible", overflowY: "auto" }));
@@ -286,7 +306,8 @@ test("cooperative capture yields before styles and abandons a newly focused edit
     const context = { user: "fixture", sessionId: null, themeMode: "system", busy: false };
     assert(await captureBootSnapshot(context));
     let clock = 0;
-    install("performance", { now: () => (clock += 9) });
+    let tick = 9;
+    install("performance", { now: () => (clock += tick) });
     let measured = false;
     const measure = outside.getBoundingClientRect;
     outside.getBoundingClientRect = () => {
@@ -314,11 +335,58 @@ test("cooperative capture yields before styles and abandons a newly focused edit
       assertFalse(await pending);
       documentStub.activeElement = null;
     }
+    tick = 0;
+    const before = serializations;
+    const sink = new FakeElement();
+    sink.hasAttribute = (name?: string) => name === "data-vim-command-sink";
+    for (const interrupt of [
+      () => setUiTelemetryBusy("ime", true),
+      () => setUiTelemetryBusy("scroll", true),
+      () => { busy = true; },
+      () => { documentStub.activeElement = sink; },
+    ]) {
+      measured = false;
+      onYield = interrupt;
+      assertFalse(await captureBootSnapshot(context, { cooperative: true }));
+      assert(measured);
+      assertEquals(serializations, before);
+      measured = false;
+      assertFalse(await captureBootSnapshot(context));
+      assertFalse(measured);
+      setUiTelemetryBusy("ime", false);
+      setUiTelemetryBusy("scroll", false);
+      busy = false;
+      documentStub.activeElement = null;
+    }
+    // A new interaction after response construction must still veto Cache.put.
+    let responses = 0;
+    install("Response", class extends Response {
+      constructor(body: string, init: ResponseInit) {
+        super(body, init);
+        responses++;
+      }
+    });
+    onYield = () => { busy = responses > 0; };
+    assertFalse(await captureBootSnapshot(context, { cooperative: true }));
+    assertEquals(responses, 1);
+    assert(busy);
+    busy = false;
+    onYield = () => {};
+    install("requestIdleCallback", undefined);
+    const beforeSchedule = delays.length;
+    const cancel = scheduleBootSnapshot(() => null);
+    await Promise.resolve();
+    cancel();
+    assertEquals(delays.length, beforeSchedule + 1);
+    assert(delays.length > 0 && delays.every((delay) => delay >= 16));
     const pending = captureBootSnapshot(context, { cooperative: true });
     documentStub.visibilityState = "hidden";
     assertFalse(await pending);
     assertEquals(writes.length, 3);
   } finally {
+    uninstall();
+    setUiTelemetryBusy("ime", false);
+    setUiTelemetryBusy("scroll", false);
     for (const [key, descriptor] of originals) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else Reflect.deleteProperty(globalThis, key);

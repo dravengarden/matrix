@@ -1,3 +1,4 @@
+import type { SurfaceInput } from "./surface/profile";
 import { useEffect, useRef, useState } from "react";
 import {
   inferKeyboardOpen,
@@ -31,38 +32,143 @@ export const KEYBOARD_INSET_CHANGED_EVENT = "cowboy:keyboard-inset-changed";
 //
 // Imperative (sets the CSS var, no React state) so the keyboard's open/close
 // animation doesn't re-render the tree every frame; a rAF coalesces bursts.
-export function useKeyboardInset(): void {
-  useEffect(() => {
-    // In the native shell the WebView itself is resized for the keyboard (the
-    // Capacitor resize:native model — CowboyNativeTweaks.mm shrinks the WKWebView
-    // frame), so the native side ALREADY lifts the composer clear of the keyboard.
-    // visualViewport ALSO reports the overlap inside WKWebView (it fires here,
-    // unlike `interactive-widget`), so publishing --kb-inset on top would lift the
-    // composer a SECOND time → a keyboard-height blank gap between the composer and
-    // the keyboard (observed on device). Native resize is the sole avoidance in the
-    // shell; --kb-inset stays 0 so `bottom/pb: var(--kb-inset, 0px)` collapse to the
-    // native-resized bottom. Browser surfaces continue to use visualViewport.
-    if (isNativeShell()) return pinNativeDocumentScroll();
-    const vv = globalThis.visualViewport;
-    if (!vv) return undefined;
-    const root = globalThis.document.documentElement;
-    const doc = globalThis.document;
-    let raf = 0;
-    let timers: number[] = [];
-    let poll = 0;
-    let lastInset = -1;
-    let lastVvHeight = -1;
-    let lastVvOffset = -1;
-    let pendingCoverBox = false;
-    // Field diagnostics for the iPad split-keyboard band (PITFALLS #22). The
-    // band outlives the 300ms poll and only clears on rotation, so the open
-    // question is whether apply() keeps bailing on an unreliable reading (the
-    // published value is then frozen) or keeps recomputing the SAME too-large
-    // overlap (the inputs are stably wrong). One sample per unreliable episode
-    // and a slow steady sample answer that without a per-tick log.
-    let unreliableReported = false;
-    let lastSteadySampleMs = 0;
-    const apply = (updateCoverBox: boolean): void => {
+export function useKeyboardInset(input?: SurfaceInput): void {
+  useEffect(() => installKeyboardInset(input), [input]);
+}
+
+export function installKeyboardInset(input?: SurfaceInput): (() => void) | undefined {
+  // Hybrid desktops and unprofiled mobile fixtures still need the touch path.
+  // Changing profiles runs the previous cleanup, restoring CSS defaults.
+  if (input === "keyboard-pointer") return undefined;
+  // In the native shell the WebView itself is resized for the keyboard (the
+  // Capacitor resize:native model — CowboyNativeTweaks.mm shrinks the WKWebView
+  // frame), so the native side ALREADY lifts the composer clear of the keyboard.
+  // visualViewport ALSO reports the overlap inside WKWebView (it fires here,
+  // unlike `interactive-widget`), so publishing --kb-inset on top would lift the
+  // composer a SECOND time → a keyboard-height blank gap between the composer and
+  // the keyboard (observed on device). Native resize is the sole avoidance in the
+  // shell; --kb-inset stays 0 so `bottom/pb: var(--kb-inset, 0px)` collapse to the
+  // native-resized bottom. Browser surfaces continue to use visualViewport.
+  if (isNativeShell()) return pinNativeDocumentScroll();
+  const vv = globalThis.visualViewport;
+  if (!vv) return undefined;
+  const root = globalThis.document.documentElement;
+  const doc = globalThis.document;
+  let raf = 0;
+  let timers: number[] = [];
+  let poll = 0;
+  let pendingCoverBox = false;
+  const measurement = keyboardMeasurement(doc, vv);
+  const { apply } = measurement;
+  const flush = (): void => {
+    const updateCoverBox = pendingCoverBox;
+    pendingCoverBox = false;
+    raf = 0;
+    apply(updateCoverBox);
+  };
+  const applyNow = (): void => {
+    pendingCoverBox = true;
+    if (raf === 0) raf = globalThis.requestAnimationFrame(flush);
+  };
+  const applyScroll = (): void => {
+    // Inner sheet scrolling pans visualViewport on iOS. Re-measure the
+    // keyboard inset, but keep the cover pinned so Title/actions do not
+    // fight the form scroller every frame.
+    if (raf === 0) raf = globalThis.requestAnimationFrame(flush);
+  };
+  const clearTimers = (): void => {
+    for (const t of timers) globalThis.clearTimeout(t);
+    timers = [];
+  };
+  // iOS fires visualViewport `resize` DURING the keyboard's open/close
+  // animation, but the FINAL settled frame is routinely missed — leaving
+  // --kb-inset at a mid-animation (often near-zero) value. A sheet that opens
+  // and focuses its field then renders its footer BEHIND the keyboard until the
+  // next event (the "float bar only appears once you start typing" bug). So on a
+  // keyboard-changing event re-measure NOW and again after the animation settles
+  // (~120/300/550ms). focusin/focusout also re-measure: focusing a field is what
+  // raises the keyboard, and its resize can land before the field settles.
+  const schedule = (): void => {
+    applyNow();
+    clearTimers();
+    timers = [120, 300, 550].map((d) =>
+      globalThis.setTimeout(() => apply(true), d)
+    );
+  };
+  // Poll WHILE a field is focused. iOS changes the keyboard's height — the
+  // IME candidate / predictive bar appearing or disappearing as you type, a
+  // layout switch — WITHOUT reliably firing a visualViewport `resize`, so
+  // --kb-inset goes stale (too big) and the cover sheet sits with a gap above the
+  // keyboard ("还是有一定概率出现"). A 300ms re-measure while focused self-corrects
+  // any untracked change; the change-guard above keeps idle ticks free.
+  const startPoll = (): void => {
+    if (poll === 0) poll = globalThis.setInterval(() => apply(true), 300);
+  };
+  const stopPoll = (): void => {
+    if (poll !== 0) {
+      globalThis.clearInterval(poll);
+      poll = 0;
+    }
+  };
+  const onFocusIn = (): void => {
+    schedule();
+    startPoll();
+  };
+  const onFocusOut = (): void => {
+    schedule();
+    stopPoll();
+  };
+  // Rotation re-lays out the keyboard, and on iPad it can also re-dock or
+  // re-merge a split one. useKeyboardOpen already listens to both of these;
+  // this hook listened to visualViewport alone, so it depended on that one
+  // event firing. Re-measuring is idempotent, so make the trigger symmetric.
+  const onOrientation = (): void => {
+    reportKeyboardInsetSample("orientation", { published_inset: measurement.inset() });
+    schedule();
+  };
+  vv.addEventListener("resize", schedule);
+  // `scroll` fires every scroll frame and never changes the keyboard height.
+  vv.addEventListener("scroll", applyScroll);
+  globalThis.addEventListener("resize", schedule);
+  globalThis.addEventListener("orientationchange", onOrientation);
+  doc.addEventListener("focusin", onFocusIn);
+  doc.addEventListener("focusout", onFocusOut);
+  schedule();
+  // A field may already be focused before this effect mounts (the sheet auto-
+  // focuses its editor on open).
+  if (doc.activeElement !== null && doc.activeElement !== doc.body) startPoll();
+  return () => {
+    vv.removeEventListener("resize", schedule);
+    vv.removeEventListener("scroll", applyScroll);
+    globalThis.removeEventListener("resize", schedule);
+    globalThis.removeEventListener("orientationchange", onOrientation);
+    doc.removeEventListener("focusin", onFocusIn);
+    doc.removeEventListener("focusout", onFocusOut);
+    clearTimers();
+    stopPoll();
+    if (raf !== 0) globalThis.cancelAnimationFrame(raf);
+    root.style.removeProperty("--kb-inset");
+    root.style.removeProperty("--vv-height");
+    root.style.removeProperty("--vv-offset");
+  };
+}
+
+function keyboardMeasurement(doc: Document, vv: VisualViewport) {
+  const root = doc.documentElement;
+  let lastInset = -1;
+  let lastVvHeight = -1;
+  let lastVvOffset = -1;
+  // Field diagnostics for the iPad split-keyboard band (PITFALLS #22). The
+  // band outlives the 300ms poll and only clears on rotation, so the open
+  // question is whether apply() keeps bailing on an unreliable reading (the
+  // published value is then frozen) or keeps recomputing the SAME too-large
+  // overlap (the inputs are stably wrong). One sample per unreliable episode
+  // and a slow steady sample answer that without a per-tick log.
+  let unreliableReported = false;
+  let lastSteadySampleMs = 0;
+  return {
+    inset: () => lastInset,
+    apply(updateCoverBox: boolean): void {
       // Keyboard overlap = how much of the painted page still sits *below*
       // the visual viewport. Subtract clamped offsetTop so a Safari pan to
       // keep the field on screen is not counted as cover; rubber-band
@@ -158,99 +264,8 @@ export function useKeyboardInset(): void {
           published_inset: overlap,
         });
       }
-    };
-    const flush = (): void => {
-      const updateCoverBox = pendingCoverBox;
-      pendingCoverBox = false;
-      raf = 0;
-      apply(updateCoverBox);
-    };
-    const applyNow = (): void => {
-      pendingCoverBox = true;
-      if (raf === 0) raf = globalThis.requestAnimationFrame(flush);
-    };
-    const applyScroll = (): void => {
-      // Inner sheet scrolling pans visualViewport on iOS. Re-measure the
-      // keyboard inset, but keep the cover pinned so Title/actions do not
-      // fight the form scroller every frame.
-      if (raf === 0) raf = globalThis.requestAnimationFrame(flush);
-    };
-    const clearTimers = (): void => {
-      for (const t of timers) globalThis.clearTimeout(t);
-      timers = [];
-    };
-    // iOS fires visualViewport `resize` DURING the keyboard's open/close
-    // animation, but the FINAL settled frame is routinely missed — leaving
-    // --kb-inset at a mid-animation (often near-zero) value. A sheet that opens
-    // and focuses its field then renders its footer BEHIND the keyboard until the
-    // next event (the "float bar only appears once you start typing" bug). So on a
-    // keyboard-changing event re-measure NOW and again after the animation settles
-    // (~120/300/550ms). focusin/focusout also re-measure: focusing a field is what
-    // raises the keyboard, and its resize can land before the field settles.
-    const schedule = (): void => {
-      applyNow();
-      clearTimers();
-      timers = [120, 300, 550].map((d) =>
-        globalThis.setTimeout(() => apply(true), d)
-      );
-    };
-    // Poll WHILE a field is focused. iOS changes the keyboard's height — the
-    // IME candidate / predictive bar appearing or disappearing as you type, a
-    // layout switch — WITHOUT reliably firing a visualViewport `resize`, so
-    // --kb-inset goes stale (too big) and the cover sheet sits with a gap above the
-    // keyboard ("还是有一定概率出现"). A 300ms re-measure while focused self-corrects
-    // any untracked change; the change-guard above keeps idle ticks free.
-    const startPoll = (): void => {
-      if (poll === 0) poll = globalThis.setInterval(() => apply(true), 300);
-    };
-    const stopPoll = (): void => {
-      if (poll !== 0) {
-        globalThis.clearInterval(poll);
-        poll = 0;
-      }
-    };
-    const onFocusIn = (): void => {
-      schedule();
-      startPoll();
-    };
-    const onFocusOut = (): void => {
-      schedule();
-      stopPoll();
-    };
-    // Rotation re-lays out the keyboard, and on iPad it can also re-dock or
-    // re-merge a split one. useKeyboardOpen already listens to both of these;
-    // this hook listened to visualViewport alone, so it depended on that one
-    // event firing. Re-measuring is idempotent, so make the trigger symmetric.
-    const onOrientation = (): void => {
-      reportKeyboardInsetSample("orientation", { published_inset: lastInset });
-      schedule();
-    };
-    vv.addEventListener("resize", schedule);
-    // `scroll` fires every scroll frame and never changes the keyboard height.
-    vv.addEventListener("scroll", applyScroll);
-    globalThis.addEventListener("resize", schedule);
-    globalThis.addEventListener("orientationchange", onOrientation);
-    doc.addEventListener("focusin", onFocusIn);
-    doc.addEventListener("focusout", onFocusOut);
-    schedule();
-    // A field may already be focused before this effect mounts (the sheet auto-
-    // focuses its editor on open).
-    if (doc.activeElement !== null && doc.activeElement !== doc.body) startPoll();
-    return () => {
-      vv.removeEventListener("resize", schedule);
-      vv.removeEventListener("scroll", applyScroll);
-      globalThis.removeEventListener("resize", schedule);
-      globalThis.removeEventListener("orientationchange", onOrientation);
-      doc.removeEventListener("focusin", onFocusIn);
-      doc.removeEventListener("focusout", onFocusOut);
-      clearTimers();
-      stopPoll();
-      if (raf !== 0) globalThis.cancelAnimationFrame(raf);
-      root.style.removeProperty("--kb-inset");
-      root.style.removeProperty("--vv-height");
-      root.style.removeProperty("--vv-offset");
-    };
-  }, []);
+    },
+  };
 }
 
 // The native shell's document never scrolls (html/body overflow:hidden; the

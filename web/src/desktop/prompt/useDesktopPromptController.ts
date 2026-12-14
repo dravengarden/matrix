@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
 import {
   useComposerQueue,
@@ -18,6 +18,7 @@ import {
 } from "../../sessionSettingsOpen";
 import { useVimSetting } from "../../vimSetting";
 import type { Status } from "../../protocol";
+import { createStageStore } from "../stage/deviceLocalStore";
 import type { PromptTargetStore } from "./promptSendCapture";
 import { usePromptSendController } from "./usePromptSendController";
 import type { V4NewPromptCallbacks } from "./usePromptBufferActions";
@@ -65,16 +66,43 @@ export function useDesktopPromptSelection(sessionId: string) {
   ]);
 }
 
+// The shared draft hook renders on empty/blank/content transitions. Keep that
+// state above the memo boundary and publish only committed readiness changes.
+// Attachment changes still replace the snapshot for the tray and editor.
+export function useDesktopDraft(
+  sessionId: string,
+  editorRef: React.RefObject<ComposerEditorHandle | null>,
+) {
+  const draft = useComposerDraftController(sessionId, editorRef, { mirrorTextInReact: false });
+  const snapshot = useMemo(() => {
+    const ready = createStageStore(draft.sendable);
+    return {
+      ...draft,
+      get text() {
+        return draft.readText();
+      },
+      get sendable() {
+        return ready.get();
+      },
+      readiness: ready,
+    };
+  }, [draft.attachments, draft.setText]);
+  useLayoutEffect(() => {
+    snapshot.readiness.update(() => draft.sendable);
+  }, [snapshot, draft.sendable]);
+  return snapshot;
+}
+
 export function useDesktopPromptController(
   sessionId: string,
   status: Status,
   selection: ReturnType<typeof useDesktopPromptSelection>,
+  editorRef: React.RefObject<ComposerEditorHandle | null>,
+  draft: ReturnType<typeof useDesktopDraft>,
   targetStore?: PromptTargetStore,
 ) {
-  const editorRef = useRef<ComposerEditorHandle>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const draft = useComposerDraftController(sessionId, editorRef, { mirrorTextInReact: false });
   const queue = useComposerQueue(sessionId);
   const binding = usePromptBinding(sessionId, editorRef, draft.attachments, targetStore);
   const send = usePromptSendController(sessionId, editorRef, draft, binding.store, binding.binding);
@@ -107,11 +135,12 @@ export function useDesktopPromptController(
   const preparing = status === "starting";
   const dead = status === "exited" || status === "crashed" || status === "interrupted";
   const newPrompt: V4NewPromptCallbacks = {
-    sendable: draft.sendable && binding.binding !== null,
+    subscribeReadiness: draft.readiness.subscribe,
+    get sendable() { return draft.sendable && binding.binding !== null; },
     canInsert: !dead && binding.binding !== null,
     canJumpFront: queue.some((row) => !row.currentTurn),
-    canForce: draft.sendable && binding.binding !== null && !send.pending,
-    hasUnsentPrompt: draft.text.trim().length > 0 || draft.attachments.length > 0,
+    get canForce() { return draft.sendable && binding.binding !== null && !send.pending; },
+    get hasUnsentPrompt() { return draft.sendable || draft.attachments.length > 0; },
     canCurrentTurn: currentTurnAvailable,
     pending: send.pending,
     progress: send.pending,
