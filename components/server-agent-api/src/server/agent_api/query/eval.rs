@@ -6,10 +6,12 @@ static KEY: LazyLock<CursorKey> = LazyLock::new(CursorKey::generate);
 type Set = BTreeSet<String>;
 #[derive(Default, Clone)]
 pub(super) struct Snapshot {
+    pub source_rev: String,
     pub cards: BTreeMap<String, Value>,
     pub tombstones: Set,
     pub evidence: BTreeMap<String, Value>,
     pub meta: Value,
+    incoming: BTreeMap<String, Set>,
     indexes: BTreeMap<String, BTreeMap<String, Set>>,
     pub stream_bounds: Option<(u64, u64)>,
     pub facets: BTreeMap<(String, String), Value>,
@@ -19,6 +21,38 @@ impl Snapshot {
         let id = v["ref"].as_str().unwrap();
         if !adapters::safe(id) {
             return;
+        }
+        if let Some(previous) = self.cards.get(id) {
+            for key in INDEX {
+                if let Some(set) = self
+                    .indexes
+                    .get_mut(*key)
+                    .and_then(|i| i.get_mut(previous[key].as_str()?))
+                {
+                    set.remove(id);
+                }
+            }
+            for target in previous["links"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some(set) = self.incoming.get_mut(target) {
+                    set.remove(id);
+                }
+            }
+        }
+        for target in v["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            self.incoming
+                .entry(target.into())
+                .or_default()
+                .insert(id.into());
         }
         for key in INDEX {
             self.indexes
@@ -41,7 +75,12 @@ impl Snapshot {
             if key == "link" {
                 let rel = pred["rel"].as_str().unwrap();
                 let related = self.matching(rel, &pred["where"]);
-                ids.retain(|id| links(&self.cards[id], rel).any(|r| related.contains(r)));
+                let hits = related
+                    .iter()
+                    .filter_map(|r| self.incoming.get(r))
+                    .flatten()
+                    .collect::<BTreeSet<_>>();
+                ids.retain(|id| hits.contains(id));
                 continue;
             }
             let Some(idx) = self.indexes.get(key) else {
@@ -270,8 +309,26 @@ fn difference(a: &Snapshot, b: &Snapshot, id: &str, p: &Plan) -> Option<Value> {
         _ => return None,
     };
     let mut v = json!({"ref":id,"change":change,"left":left,"right":right});
-    if p.q["diff"] == json!(["accepted", "live"]) {
-        v["cause"] = json!(cause(b.evidence.get(id).unwrap_or(&Value::Null)))
+    if change == "changed" {
+        let keys = v["left"]
+            .as_object()?
+            .keys()
+            .filter(|k| k.as_str() != "rev" && v["left"][*k] == v["right"][*k])
+            .cloned()
+            .collect::<Vec<_>>();
+        for side in ["left", "right"] {
+            for key in &keys {
+                v[side].as_object_mut()?.remove(key);
+            }
+        }
+    }
+    let live = match &p.q["diff"] {
+        pair if pair == &json!(["accepted", "live"]) => Some(b),
+        pair if pair == &json!(["live", "accepted"]) => Some(a),
+        _ => None,
+    };
+    if let Some(live) = live {
+        v["cause"] = json!(cause(live.evidence.get(id).unwrap_or(&Value::Null)))
     }
     Some(v)
 }
@@ -296,7 +353,7 @@ pub(super) fn execute(scope: &str, p: &Plan, data: &[Snapshot]) -> Result<Value>
             scope,
             p.hash,
             data.iter()
-                .map(|s| (&s.cards, &s.meta, &s.tombstones))
+                .map(|s| (&s.cards, &s.meta, &s.tombstones, &s.source_rev))
                 .collect::<Vec<_>>()
         ]));
         let start = resume(p, &binding)?.map_or(0, |v| v.0 as usize);
@@ -339,11 +396,13 @@ pub(super) fn execute(scope: &str, p: &Plan, data: &[Snapshot]) -> Result<Value>
         out["items"] = Value::Array(items);
         out
     };
-    if result.is_object() {
-        for side in data {
-            if !side.meta.is_null() {
-                result["main"] = side.meta.clone()
+    for side in data.iter().filter(|s| !s.meta.is_null()) {
+        if let Some(slots) = result.as_array_mut() {
+            for row in slots.iter_mut().filter(|v| v.get("error").is_none()) {
+                row["main"] = side.meta.clone();
             }
+        } else if result.get("error").is_none() {
+            result["main"] = side.meta.clone();
         }
     }
     if result.to_string().len() > p.cost.bytes {

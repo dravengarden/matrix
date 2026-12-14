@@ -119,6 +119,23 @@ impl Hub {
         self.session_list_filtered(|_| true)
     }
 
+    /// Bounded keys for Card admission. No session metadata, offers or
+    /// transcript objects are cloned while computing this reservation.
+    pub fn card_session_ids(&self, owner: &str) -> Vec<String> {
+        self.with_ordered_session_read(|sessions, _, _| {
+            sessions
+                .values()
+                .filter(|s| {
+                    !s.meta.system
+                        && !s.meta.closing
+                        && s.meta.owner_user_id.as_deref() == Some(owner)
+                })
+                .take(301)
+                .map(|s| s.meta.id.clone())
+                .collect()
+        })
+    }
+
     /// Session list after applying `keep` to each row's `owner_user_id`,
     /// retaining internal Provider behavior contracts for Controller callers.
     #[must_use]

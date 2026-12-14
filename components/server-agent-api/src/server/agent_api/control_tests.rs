@@ -138,6 +138,7 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
     ))
     .unwrap();
     for (handler, operation) in [
+        ("agent_api::query::product_query", "matrix.query"),
         ("list", "ci.fleet_state"),
         ("status", "ci.fleet_state"),
         ("fleet", "ci.fleet_state"),
@@ -240,6 +241,12 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
             let target = target.as_str().unwrap();
             assert!(
                 catalog::find(target).is_some()
+                    // Query has its own typed overloads and batches across the
+                    // private broker barrier. It is not a control.read verb.
+                    || (target == "matrix.query"
+                        && include_str!("blitz_sdk.js").contains("query: ast => pull(ast)")
+                        && include_str!("blitz_sdk.js").contains(r#"call("query.batch","#)
+                        && include_str!("../agent_api.rs").contains(r#""query.batch" => query::batch"#))
                     || crate::agent_api::READ_OPERATIONS.contains(&target)
                     || crate::agent_api::INVOKE_OPERATIONS.contains(&target)
                     || (target.starts_with("exception:") && target.len() > 50),

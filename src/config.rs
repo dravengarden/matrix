@@ -19,6 +19,7 @@
 
 pub mod cli;
 pub mod compat;
+pub mod device_report;
 mod experiments_spec;
 pub mod file_buffers;
 mod handle;

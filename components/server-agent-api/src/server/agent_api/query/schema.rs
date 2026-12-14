@@ -14,11 +14,15 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
         "placement" => matches!(path, "agent_mode" | "hosts_projects"),
         "projects" => matches!(path, "id" | "machine"),
         _ => path.rsplit_once('.').is_some_and(|(field, leaf)| {
-            matches!(leaf, "effective" | "persisted" | "activation")
+            (matches!(leaf, "effective" | "activation")
+                || k.name == "service" && leaf == "persisted")
                 && sections(k.name).any(|s| {
-                    s.key
-                        .split_once('.')
-                        .is_some_and(|(_, key)| key == format!("{f}.{field}"))
+                    s.key.split_once('.').is_some_and(|(_, key)| {
+                        key == format!("{f}.{field}")
+                            || f == "declared_budgets"
+                                && field.contains("budget")
+                                && key.ends_with(&format!(".{field}"))
+                    })
                 })
         }),
     }
@@ -26,7 +30,7 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
 fn title(k: &Kind) -> String {
     format!("{}{}", k.name[..1].to_uppercase(), &k.name[1..])
 }
-fn stubs(k: &Kind) -> String {
+fn stubs(k: &Kind, operator: bool) -> String {
     let n = title(k);
     let fields = k
         .facts
@@ -43,6 +47,7 @@ fn stubs(k: &Kind) -> String {
     let expand = k
         .links
         .iter()
+        .filter(|_| operator)
         .map(|(s, cap)| {
             format!(
                 "{s}?:{{select:{}Select[],take:{}}}",
@@ -55,20 +60,30 @@ fn stubs(k: &Kind) -> String {
         })
         .collect::<Vec<_>>()
         .join(";");
+    let link = if operator && !k.links.is_empty() {
+        format!("&{{link?:{{rel:keyof {n}Expand,where:{{[P in keyof {n}Index]?:Predicate}}}}}}")
+    } else {
+        String::new()
+    };
     let index = INDEX
         .iter()
         .map(|s| format!("{s}:string"))
         .collect::<Vec<_>>()
         .join(";");
     format!(
-        "type {n}Index={{{index}}}\ntype {n}Card={n}Index&{{api_rev:'{REV}',view_rev:string,live_rev?:string,facts:{{{fields}}},links:string[],facets:object,actions:string[]}}\ntype {n}Where={{[P in keyof {n}Index]?:Predicate}}\ntype {n}Select={paths}\ntype {n}Expand={{{expand}}}\n"
+        "type {n}Index={{{index}}}\ntype {n}Card={n}Index&{{api_rev:'{REV}',view_rev:string,live_rev?:string,facts:{{{fields}}},links:string[],facets:object,actions:string[]}}\ntype {n}Where={{[P in keyof {n}Index]?:Predicate}}{link}\ntype {n}Select={paths}\ntype {n}Expand={{{expand}}}\n"
     )
 }
-pub(super) fn describe(p: &Plan) -> Result<Value> {
+pub(super) fn describe(p: &Plan, operator: bool) -> Result<Value> {
     let k = p.kind;
     if p.q["describe"] == "domains" {
         return Ok(json!(
-            KINDS.iter().map(|k| k.name).collect::<Vec<_>>().join(" ")
+            KINDS
+                .iter()
+                .filter(|k| visible(k.name, operator))
+                .map(|k| k.name)
+                .collect::<Vec<_>>()
+                .join(" ")
         ));
     }
     let mut tree = json!({});
@@ -106,14 +121,14 @@ pub(super) fn describe(p: &Plan) -> Result<Value> {
             tree["facts"][*name] = json!(t)
         }
         let sources = if matches!(k.name, "agent" | "route") {
-            "live accepted main commit:<oid>"
+            "live accepted main proposal/<name> commit:<oid>"
         } else {
             "live"
         };
         (
             format!(
                 "{}// facets {}\n// sources {sources}\n// limits take 8/32, bulk 8, leaves 32, expand 1 hop, 8192 bytes",
-                stubs(k),
+                stubs(k, operator),
                 facets(k).into_iter().collect::<Vec<_>>().join(" ")
             ),
             1536,
@@ -129,12 +144,12 @@ pub(super) fn describe(p: &Plan) -> Result<Value> {
     }
     Ok(json!(text))
 }
-pub(super) fn declarations() -> String {
+pub(super) fn declarations(operator: bool) -> String {
     let mut d = String::from(include_str!("core.d.ts"));
     let mut methods = String::new();
     let mut types = String::new();
-    for k in KINDS {
-        d.push_str(&stubs(k));
+    for k in KINDS.iter().filter(|k| visible(k.name, operator)) {
+        d.push_str(&stubs(k, operator));
         let n = title(k);
         let key = k.name;
         d.push_str(&format!("type {n}Find=Page&{{where?:{n}Where,select?:(keyof {n}Index)[],expand?:{n}Expand}}\ntype {n}Get=Page&{{ref:string|string[],select?:{n}Select[],expand?:{n}Expand,facet?:string,since?:number,ifRev?:string}}\n"));

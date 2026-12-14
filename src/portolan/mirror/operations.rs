@@ -24,6 +24,20 @@ pub struct Review {
     registry: Option<i64>,
 }
 impl Review {
+    pub(in crate::portolan) fn proposal_owner(&self) -> &str {
+        &self.owner
+    }
+    pub(in crate::portolan) fn proposal_documents(&self) -> Option<Vec<serde_json::Value>> {
+        let candidate = compiler::validate(&self.files).ok()?;
+        Some(
+            candidate
+                .0
+                .into_values()
+                .map(|r| r.document)
+                .filter(|v| matches!(v["kind"].as_str(), Some("agents" | "routes")))
+                .collect(),
+        )
+    }
     pub fn registry_revision(&self) -> Option<i64> {
         self.registry
     }

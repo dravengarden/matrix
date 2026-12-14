@@ -50,18 +50,6 @@ impl Budget {
     ) -> std::result::Result<(), Value> {
         let mut guard = self.0.lock();
         let mut p = guard.clone();
-        let mut windows = WINDOWS.lock();
-        let now = Instant::now();
-        windows.retain(|_, w| {
-            while w
-                .front()
-                .is_some_and(|(t, _, _)| now.duration_since(*t).as_secs() >= 300)
-            {
-                w.pop_front();
-            }
-            !w.is_empty()
-        });
-        let w = windows.entry(session.to_owned()).or_default();
         let mut page_loop = false;
         p.count += plans.len();
         for plan in plans.iter().flatten() {
@@ -89,12 +77,8 @@ impl Budget {
             || c.cards > 16
             || c.expanded > 48
             || c.heavy > 2;
-        let delay = retry(w, now, plans.len(), if too_large { 0 } else { nodes });
-        if delay > 0 {
-            return Err(json!({"error":"rate_limited","status":429,"Retry-After":delay}));
-        }
+        reserve_window(session, plans.len(), if too_large { 0 } else { nodes })?;
         guard.count = p.count;
-        w.push_back((now, plans.len(), if too_large { 0 } else { nodes }));
         if page_loop {
             return Err(json!({"error":"E-PAGE-LOOP","hint":"narrow where using refine"}));
         }
@@ -104,4 +88,39 @@ impl Budget {
         *guard = p;
         Ok(())
     }
+}
+
+fn reserve_window(session: &str, count: usize, nodes: usize) -> std::result::Result<(), Value> {
+    let mut windows = WINDOWS.lock();
+    let now = Instant::now();
+    windows.retain(|_, w| {
+        while w
+            .front()
+            .is_some_and(|(t, _, _)| now.duration_since(*t).as_secs() >= 300)
+        {
+            w.pop_front();
+        }
+        !w.is_empty()
+    });
+    let w = windows.entry(session.to_owned()).or_default();
+
+    let delay = retry(w, now, count, nodes);
+    if delay > 0 {
+        return Err(json!({"error":"rate_limited","status":429,"Retry-After":delay}));
+    }
+    w.push_back((now, count, nodes));
+    Ok(())
+}
+
+/// Analytical aggregations are a single observation per output bucket.
+/// Reserve the page ceiling before even a cache hit or malformed request.
+pub(crate) fn analytical(session: &str, name: &str) -> std::result::Result<(), String> {
+    let nodes = match name {
+        "diagnostics.ui_anomalies" => 50,
+        "diagnostics.observability_overview" => 12,
+        "diagnostics.perf" | "diagnostics.upgrade_overview" => 300,
+        _ => return Ok(()),
+    };
+    reserve_window(session, 1, nodes)
+        .map_err(|e| format!("http_429: Retry-After {}", e["Retry-After"]))
 }

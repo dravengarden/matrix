@@ -24,6 +24,7 @@ pub struct MachineHandshake {
     pub protocol: u16,
     pub connection_mode: &'static str,
     pub plugins_reported: bool,
+    pub device_report: Option<serde_json::Value>,
 }
 
 /// The oldest Machine protocol this Controller admits. The wire crate's
@@ -40,14 +41,40 @@ pub async fn verified_machine_hello(
     socket: &mut WebSocket,
     store: &Store,
 ) -> Option<(crate::machine_protocol::MachineHello, String)> {
-    let (hello, _, challenge_id, _) = verified_machine_hello_with_presence(socket, store).await?;
+    let (hello, _, challenge_id, _, _) =
+        verified_machine_hello_with_presence(socket, store).await?;
     Some((hello, challenge_id))
+}
+
+type VerifiedHello = (
+    crate::machine_protocol::MachineHello,
+    String,
+    String,
+    bool,
+    Option<serde_json::Value>,
+);
+
+fn extensions(
+    raw: &str,
+    key: &str,
+    machine: &str,
+    challenge: &str,
+) -> (bool, Option<serde_json::Value>) {
+    let Ok(frame) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return (false, None);
+    };
+    let hello = &frame["hello"];
+    let plugins = hello["plugins"].is_array() || hello["providers"].is_array();
+    (
+        plugins,
+        crate::config::device_report::verified(key, machine, challenge, &frame["device_report"]),
+    )
 }
 
 async fn verified_machine_hello_with_presence(
     socket: &mut WebSocket,
     store: &Store,
-) -> Option<(crate::machine_protocol::MachineHello, String, String, bool)> {
+) -> Option<VerifiedHello> {
     let challenge_id = match random_machine_token() {
         Ok(value) => value,
         Err(error) => {
@@ -116,17 +143,6 @@ async fn verified_machine_hello_with_presence(
             return None;
         }
     };
-    let plugins_reported = serde_json::from_str::<serde_json::Value>(&incoming)
-        .ok()
-        .and_then(|frame| frame.get("hello").cloned())
-        .is_some_and(|raw_hello| {
-            raw_hello
-                .get("plugins")
-                .is_some_and(serde_json::Value::is_array)
-                || raw_hello
-                    .get("providers")
-                    .is_some_and(serde_json::Value::is_array)
-        });
     let crate::machine_protocol::MachineFrame::Hello { hello } =
         (match serde_json::from_str(&incoming) {
             Ok(frame) => frame,
@@ -183,7 +199,15 @@ async fn verified_machine_hello_with_presence(
         record_failure(SignalCode::CowboyMachineHandshakeFailed, "verify", cause);
         return None;
     }
-    Some((hello, public_key, challenge_id, plugins_reported))
+    let (plugins_reported, device_report) =
+        extensions(&incoming, &public_key, &hello.machine_id, &challenge_id);
+    Some((
+        hello,
+        public_key,
+        challenge_id,
+        plugins_reported,
+        device_report,
+    ))
 }
 
 /// Per-Machine async mutex ordering durable `machine_connected` epoch writes
@@ -222,7 +246,7 @@ pub async fn machine_handshake(
         .await;
         return None;
     };
-    let (hello, signing_public_key, challenge_id, plugins_reported) =
+    let (hello, signing_public_key, challenge_id, plugins_reported, device_report) =
         verified_machine_hello_with_presence(socket, &store).await?;
     if hello.max_protocol >= 3 {
         let Some(encryption_public_key) = hello.encryption_public_key.as_deref() else {
@@ -347,6 +371,7 @@ pub async fn machine_handshake(
         challenge_id,
         protocol,
         connection_mode,
+        device_report,
         plugins_reported,
     })
 }

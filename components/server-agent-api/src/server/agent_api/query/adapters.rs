@@ -60,18 +60,32 @@ fn attach(s: &mut Snapshot, v: &mut Value, f: &str, data: Value, rev: Option<&st
     v["facets"][f] = json!({"rev":rev.map_or_else(||short(&data),str::to_owned),"tokens":data.to_string().len().div_ceil(3)});
     s.facets.insert((key, f.into()), data);
 }
-async fn accounts(h: &SessionHost<'_>, s: &mut Snapshot) -> Result<()> {
+async fn accounts(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
     let owner = super::super::actions::account_owner(h.state, h.meta)
         .await
         .map_err(refusal("not_found"))?;
     let data = provider_accounts::read_value(&h.state.accounts, &owner)
         .await
         .map_err(refusal(UNAVAILABLE))?;
-    for row in data["registry"]["accounts"].as_array().ok_or(UNAVAILABLE)? {
+    let rows = data["registry"]["accounts"].as_array().ok_or(UNAVAILABLE)?;
+    if rows.len() > p.inputs.accounts {
+        return Err(UNAVAILABLE);
+    }
+    for row in rows {
         let id = row["id"].as_str().ok_or(UNAVAILABLE)?;
         let ready = row["enabled"] == true
             && row["revoking"] != true
-            && (row["identity_fingerprint"].is_string() || row["portable_credentials"] == true);
+            && if row["portable_credentials"] == true {
+                data["portable_credentials"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|status| {
+                        status["account_id"] == id && status["authentication_state"] == "ready"
+                    })
+            } else {
+                row["identity_fingerprint"].is_string()
+            };
         let eligible = ready && data["agent_initiated_use"][id] == "allow";
         let mut links = vec![];
         for (k, key, facts) in [
@@ -109,17 +123,44 @@ async fn accounts(h: &SessionHost<'_>, s: &mut Snapshot) -> Result<()> {
     }
     Ok(())
 }
-async fn machines(h: &SessionHost<'_>, s: &mut Snapshot) -> Result<()> {
+async fn machines(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
     let rows = h
         .state
         .machine_snapshots
         .load()
         .await
         .map_err(refusal(UNAVAILABLE))?;
+    let workspaces = p.cost.kinds.contains("workspace");
+    let count = rows.len()
+        + if workspaces {
+            rows.iter().map(|m| m.workspaces.len()).sum::<usize>()
+        } else {
+            0
+        };
+    if count > p.inputs.machines {
+        return Err(UNAVAILABLE);
+    }
     let placement = h.state.project_placement.snapshot();
     for m in rows {
         let id = &m.id;
-        s.insert(card("machine",id,&m.display_name,state(m.connected),json!({"connected":m.connected,"schedulable":m.schedulable,"sessions":m.active_sessions}),vec![]));
+        let mut machine = card(
+            "machine",
+            id,
+            &m.display_name,
+            state(m.connected),
+            json!({"connected":m.connected,"schedulable":m.schedulable,"sessions":m.active_sessions}),
+            vec![],
+        );
+        if m.connected
+            && let Ok(connection) = h.state.machine_control.operation_connection(id)
+            && let Some(report) = connection.device_observation()
+        {
+            device(s, &mut machine, report);
+        }
+        s.insert(machine);
+        if !workspaces {
+            continue;
+        }
         for w in &m.workspaces {
             if m.picker_hidden_workspaces.contains(&w.id) {
                 continue;
@@ -154,17 +195,34 @@ async fn machines(h: &SessionHost<'_>, s: &mut Snapshot) -> Result<()> {
     }
     Ok(())
 }
-fn safe_config(v: &crate::config::Value) -> Value {
-    use crate::config::Value as V;
-    match v {
-        V::Bool(b) => json!(b),
-        V::Integer(i) => json!(i),
-        V::Choice(c) => json!(c),
-        V::Duration(_) | V::Bytes(_) => json!(v.to_toml().trim_matches('"')),
-        V::Path(_) | V::Machine(_) | V::Patterns(_) => json!("[redacted]"),
+use crate::config::device_report::scalar as safe_config;
+
+fn device(s: &mut Snapshot, v: &mut Value, report: &Value) {
+    let mut sections = BTreeMap::new();
+    for surface in cowboy::portolan::cards::sections("machine") {
+        let Some((_, path)) = surface.key.split_once('.') else {
+            continue;
+        };
+        let Some((section, key)) = path.split_once('.') else {
+            continue;
+        };
+        let Some(value) = report.get(path) else {
+            return;
+        };
+        let field = json!({"effective":value,"activation":format!("{:?}", surface.activation)});
+        if key.contains("budget") {
+            sections
+                .entry("declared_budgets")
+                .or_insert_with(|| json!({}))[key] = field.clone();
+        }
+        sections.entry(section).or_insert_with(|| json!({}))[key] = field;
+    }
+    v["rev"] = json!(short(report));
+    for (key, data) in sections {
+        attach(s, v, key, data, None);
     }
 }
-async fn service(h: &SessionHost<'_>, s: &mut Snapshot) {
+async fn service(h: &Reader<'_>, s: &mut Snapshot) {
     let mut v = card(
         "service",
         "controller",
@@ -202,17 +260,15 @@ async fn service(h: &SessionHost<'_>, s: &mut Snapshot) {
     }
     s.insert(v)
 }
-async fn session_cards(h: &SessionHost<'_>, s: &mut Snapshot, p: &Plan, scope: &str) -> Result<()> {
+async fn session_cards(h: &Reader<'_>, s: &mut Snapshot, p: &Plan, scope: &str) -> Result<()> {
     let owner = h.meta.owner_user_id.as_deref();
-    for m in h.state.hub.session_list_filtered(|o| o == owner) {
-        if m.system || m.closing || m.owner_user_id.as_deref() != owner {
-            continue;
-        }
-        let Some(info) = h.state.hub.session_info(&m.id).filter(|i| {
+    for id in &p.inputs.keys["session"] {
+        let Some(info) = h.state.hub.session_info(id).filter(|i| {
             !i.meta.system && !i.meta.closing && i.meta.owner_user_id.as_deref() == owner
         }) else {
             continue;
         };
+        let m = &info.meta;
         let mut v = card(
             "session",
             &m.id,
@@ -260,8 +316,8 @@ async fn session_cards(h: &SessionHost<'_>, s: &mut Snapshot, p: &Plan, scope: &
     }
     Ok(())
 }
-async fn bindings(h: &SessionHost<'_>, s: &mut Snapshot, owner: &str) -> Result<()> {
-    let data = agents::card_candidates(h.state, owner)
+async fn bindings(h: &Reader<'_>, s: &mut Snapshot, owner: &str, ids: &[String]) -> Result<()> {
+    let data = agents::card_candidates(h.state, owner, ids)
         .await
         .map_err(refusal(UNAVAILABLE))?;
     let mut runtimes = BTreeMap::new();
@@ -345,6 +401,7 @@ fn history(
     if end == 0 {
         return Err(UNAVAILABLE);
     }
+    s.source_rev = end.to_string();
     let mut docs = BTreeMap::new();
     for row in rows.iter().take_while(|r| r.0 <= end) {
         let doc: Value = serde_json::from_str(&row.1).map_err(refusal(UNAVAILABLE))?;
@@ -352,6 +409,9 @@ fn history(
             docs.insert(doc["id"].as_str().ok_or(UNAVAILABLE)?.to_owned(), doc);
         }
     }
+    documents(k, s, docs)
+}
+fn documents(k: &str, s: &mut Snapshot, docs: BTreeMap<String, Value>) -> Result<()> {
     for (id, doc) in docs {
         if doc["deleted"] == true {
             s.tombstones.insert(format!("{k}:{id}"));
@@ -387,7 +447,16 @@ fn history(
     }
     Ok(())
 }
-async fn snapshot(h: &SessionHost<'_>, p: &Plan, scope: &str) -> Result<Snapshot> {
+pub(super) fn models() -> Result<&'static serde_json::Map<String, Value>> {
+    static MODELS: std::sync::LazyLock<Option<Value>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../../../../../models/models.json")).ok()
+    });
+    MODELS
+        .as_ref()
+        .and_then(|v| v["models"].as_object())
+        .ok_or(UNAVAILABLE)
+}
+async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str) -> Result<Snapshot> {
     let owner = h.meta.owner_user_id.as_deref().ok_or("not_found")?;
     let mut s = Snapshot::default();
     let kinds = &p.cost.kinds;
@@ -395,24 +464,22 @@ async fn snapshot(h: &SessionHost<'_>, p: &Plan, scope: &str) -> Result<Snapshot
         session_cards(h, &mut s, p, scope).await?
     }
     if kinds.contains("agent") || kinds.contains("runtime") {
-        bindings(h, &mut s, owner).await?
+        bindings(h, &mut s, owner, &p.inputs.keys["agent"]).await?
     }
     if kinds.contains("route") {
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
-        for id in db
-            .card_route_ids(owner)
-            .await
-            .map_err(refusal(UNAVAILABLE))?
-        {
-            let route = db
-                .agent_route(owner, &id)
+        for id in &p.inputs.keys["route"] {
+            let Some(route) = db
+                .agent_route(owner, id)
                 .await
                 .map_err(refusal(UNAVAILABLE))?
-                .ok_or(UNAVAILABLE)?;
+            else {
+                continue;
+            };
             let mut v = card(
                 "route",
-                &id,
-                &id,
+                id,
+                id,
                 "ok",
                 json!({"candidates":route.agent_ids.len()}),
                 route
@@ -429,16 +496,27 @@ async fn snapshot(h: &SessionHost<'_>, p: &Plan, scope: &str) -> Result<Snapshot
         service(h, &mut s).await
     }
     if kinds.contains("machine") || kinds.contains("workspace") {
-        machines(h, &mut s).await?
+        machines(h, &mut s, p).await?
     }
     if kinds
         .iter()
         .any(|k| matches!(*k, "identity" | "account" | "entitlement"))
     {
-        accounts(h, &mut s).await?
+        accounts(h, &mut s, p).await?
     }
     if kinds.contains("call") {
-        for r in h.ledger.list(None).await.map_err(refusal(UNAVAILABLE))? {
+        let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
+        for id in &p.inputs.keys["call"] {
+            let Some(r) = h.ledger.inspect(id).await.map_err(refusal(UNAVAILABLE))? else {
+                continue;
+            };
+            if db
+                .managed_call_dismissed(&h.meta.id, id)
+                .await
+                .map_err(refusal(UNAVAILABLE))?
+            {
+                continue;
+            }
             s.insert(card(
                 "call",
                 &r.call_id,
@@ -450,10 +528,7 @@ async fn snapshot(h: &SessionHost<'_>, p: &Plan, scope: &str) -> Result<Snapshot
         }
     }
     if kinds.contains("model") {
-        let data: Value =
-            serde_json::from_str(include_str!("../../../../../../models/models.json"))
-                .map_err(refusal(UNAVAILABLE))?;
-        for (id, m) in data["models"].as_object().ok_or(UNAVAILABLE)? {
+        for (id, m) in models()? {
             s.insert(card(
                 "model",
                 id,
@@ -466,18 +541,21 @@ async fn snapshot(h: &SessionHost<'_>, p: &Plan, scope: &str) -> Result<Snapshot
     }
     Ok(s)
 }
-pub(super) async fn load(h: &SessionHost<'_>, p: &Plan, scope: &str) -> Result<Vec<Snapshot>> {
+pub(super) async fn load(h: &Reader<'_>, p: &Plan, scope: &str) -> Result<Vec<Snapshot>> {
     let mut out: Vec<Snapshot> = vec![];
     let sources = p.q["diff"]
         .as_array()
         .map_or(std::slice::from_ref(&p.q["source"]), Vec::as_slice);
     let mut history_rows = vec![];
     let mut status = (false, false);
-    if sources.iter().any(|source| source != "live") {
+    if p.inputs.history > 0 {
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
         let owner = h.meta.owner_user_id.as_deref().ok_or("not_found")?;
         status = db.exporter_state();
-        history_rows = db.card_history(owner).await.map_err(refusal(UNAVAILABLE))?;
+        history_rows = db
+            .card_history(owner, p.inputs.history)
+            .await
+            .map_err(refusal(UNAVAILABLE))?;
         if history_rows.is_empty() {
             return Err(UNAVAILABLE);
         }
@@ -491,13 +569,30 @@ pub(super) async fn load(h: &SessionHost<'_>, p: &Plan, scope: &str) -> Result<V
             out.push(snapshot(h, p, scope).await?)
         } else {
             let mut view = Snapshot::default();
-            history(
-                &history_rows,
-                status,
-                source.as_str().ok_or(INVALID)?,
-                p.kind.name,
-                &mut view,
-            )?;
+            let source = source.as_str().ok_or(INVALID)?;
+            for &k in &p.cost.kinds {
+                if let Some(name) = source.strip_prefix("proposal/") {
+                    let grant = p.inputs.proposals.get(name).ok_or(UNAVAILABLE)?;
+                    if !grant.current(&h.state.hub) {
+                        return Err(UNAVAILABLE);
+                    }
+                    view.source_rev = grant.digest().to_owned();
+                    let docs = grant
+                        .documents()
+                        .iter()
+                        .filter(|d| d["kind"] == format!("{k}s"))
+                        .map(|doc| {
+                            Ok((
+                                doc["id"].as_str().ok_or(UNAVAILABLE)?.to_owned(),
+                                doc.clone(),
+                            ))
+                        })
+                        .collect::<Result<_>>()?;
+                    documents(k, &mut view, docs)?;
+                } else {
+                    history(&history_rows, status, source, k, &mut view)?;
+                }
+            }
             out.push(view);
         }
     }

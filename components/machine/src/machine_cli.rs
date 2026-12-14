@@ -1,6 +1,10 @@
 //! CLI for the stable Machine host.
 
 mod connection_extensions;
+mod handshake_frames;
+#[cfg(test)]
+use handshake_frames::send_frame_with_timeout;
+use handshake_frames::{receive_frame, send_frame, send_resident_hello};
 mod post_edit;
 mod transport_headers;
 mod wrap_up_hint;
@@ -1324,7 +1328,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         &hello,
     );
     hello.challenge_signature = Some(config.identity.sign(&proof)?);
-    send_frame(&mut socket, &MachineFrame::Hello { hello }).await?;
+    send_resident_hello(&mut socket, config, hello).await?;
     let MachineFrame::Welcome {
         protocol,
         heartbeat_interval_ms,
@@ -3847,46 +3851,6 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     wrap_up_hint::write_runtime_frames_with_hints(writer, frames, None, timeout).await
-}
-
-async fn send_frame<S>(socket: &mut S, frame: &MachineFrame) -> anyhow::Result<()>
-where
-    S: futures::Sink<Message> + Unpin,
-    S::Error: std::error::Error + Send + Sync + 'static,
-{
-    send_frame_with_timeout(socket, frame, MACHINE_FRAME_SEND_TIMEOUT).await
-}
-
-async fn send_frame_with_timeout<S>(
-    socket: &mut S,
-    frame: &MachineFrame,
-    timeout: Duration,
-) -> anyhow::Result<()>
-where
-    S: futures::Sink<Message> + Unpin,
-    S::Error: std::error::Error + Send + Sync + 'static,
-{
-    let text = serde_json::to_string(frame).context("serializing Machine frame")?;
-    tokio::time::timeout(timeout, socket.send(Message::Text(text.into())))
-        .await
-        .context("Machine frame send timed out")??;
-    Ok(())
-}
-
-async fn receive_frame<S>(socket: &mut S) -> anyhow::Result<MachineFrame>
-where
-    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
-{
-    loop {
-        match socket.next().await {
-            Some(Ok(Message::Text(text))) => {
-                return serde_json::from_str(&text).context("parsing Machine frame");
-            }
-            Some(Ok(Message::Close(_))) | None => bail!("Machine WebSocket closed"),
-            Some(Err(error)) => return Err(error).context("reading Machine WebSocket"),
-            Some(Ok(_)) => {}
-        }
-    }
 }
 
 #[cfg(test)]

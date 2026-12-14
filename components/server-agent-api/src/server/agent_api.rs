@@ -48,7 +48,7 @@ mod json_reads;
 mod manifest;
 mod observations;
 mod overflow;
-mod query;
+pub(super) mod query;
 mod result_window;
 mod subagent_actions;
 mod swarm_actions;
@@ -177,6 +177,10 @@ pub(super) async fn read(
 // Operations
 
 trait Host: Sync {
+    fn query_operator(&self) -> impl std::future::Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     fn call(
         &self,
         op: &str,
@@ -336,6 +340,10 @@ fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
 }
 
 impl Host for SessionHost<'_> {
+    async fn query_operator(&self) -> bool {
+        actions::account_owner(self.state, self.meta).await.is_ok()
+    }
+
     fn spill(&self, value: &Value) -> Option<Value> {
         let scope = overflow::principal(&self.state.service_id, self.meta, self.grant)?;
         overflow::spill(&scope, value)

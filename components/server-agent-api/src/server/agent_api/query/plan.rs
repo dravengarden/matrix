@@ -7,6 +7,34 @@ pub(super) struct Plan {
     pub take: usize,
     pub cost: Cost,
     pub hash: String,
+    pub inputs: admission::Inputs,
+}
+impl Plan {
+    /// Only root references can constrain a source. Related kinds have
+    /// independent keys, even when a caller also specifies a root filter.
+    pub fn direct(&self, name: &str) -> Option<Vec<String>> {
+        if self.kind.name != name {
+            return None;
+        }
+        let keys = if !self.refs.is_empty() {
+            self.refs.iter().map(String::as_str).collect::<Vec<_>>()
+        } else {
+            match &self.q["where"]["ref"] {
+                Value::String(r) => vec![r.as_str()],
+                Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+                _ => return None,
+            }
+        };
+        Some(
+            keys.into_iter()
+                .filter_map(|r| r.split_once(':'))
+                .filter(|(k, _)| *k == name)
+                .map(|(_, id)| id.to_owned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
+        )
+    }
 }
 fn source(v: &Value) -> bool {
     let Some(s) = v.as_str() else { return false };
@@ -232,7 +260,7 @@ pub(super) fn parse(mut q: Value) -> Result<Plan> {
     let unit = if card {
         if q.get("select").is_some() {
             640
-        } else if matches!(k.name, "service" | "route") {
+        } else if matches!(k.name, "service" | "route" | "machine") {
             2048
         } else {
             1000
@@ -259,10 +287,13 @@ pub(super) fn parse(mut q: Value) -> Result<Plan> {
         return Err(EXPENSIVE);
     }
     c.expanded = take * fan;
-    c.heavy = usize::from(facet.is_some());
+    c.heavy = usize::from(!describe && facet.is_some());
     c.cards = if card { take } else { 0 };
     c.rows = if refs.is_empty() { take * sides } else { 0 };
-    c.nodes = take * sides + c.expanded + c.heavy;
+    let matched = q["where"]["ref"]
+        .as_array()
+        .map_or(take, |a| a.len().max(take));
+    c.nodes = matched * sides + c.expanded + c.heavy;
     if !card && !describe {
         q["take"] = json!(take)
     }
@@ -283,5 +314,6 @@ pub(super) fn parse(mut q: Value) -> Result<Plan> {
         take,
         cost: c,
         hash,
+        inputs: Default::default(),
     })
 }

@@ -13,6 +13,7 @@ pub(super) struct ConnectionIdentity {
     pub(super) machine_id: String,
     pub(super) epoch: String,
     conn_epoch: u64,
+    device: std::sync::OnceLock<serde_json::Value>,
     retired: Arc<crate::machine_transport::RetirementFence>,
 }
 
@@ -21,9 +22,20 @@ impl ConnectionToken {
         Self(Arc::new(ConnectionIdentity {
             machine_id,
             epoch,
+            device: std::sync::OnceLock::new(),
             conn_epoch: NEXT_CONNECTION_EPOCH.fetch_add(1, Ordering::Relaxed),
             retired: crate::machine_transport::RetirementFence::new(),
         }))
+    }
+
+    pub fn observe_device(&self, values: serde_json::Value) {
+        self.0.device.get_or_init(|| values);
+    }
+    pub fn device_observation(&self) -> Option<&serde_json::Value> {
+        if self.is_retired() {
+            return None;
+        }
+        self.0.device.get()
     }
 
     pub(super) fn retire(&self) {

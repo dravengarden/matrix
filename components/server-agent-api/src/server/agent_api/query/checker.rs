@@ -18,11 +18,11 @@ struct Checker {
     profile: String,
 }
 impl Checker {
-    async fn start(tsgo: &str, strict: bool, profile: String) -> Option<Self> {
+    async fn start(tsgo: &str, strict: bool, profile: String, operator: bool) -> Option<Self> {
         let dir = tempfile::tempdir().ok()?;
         let config = json!({"compilerOptions":{"noLib":true,"noResolve":true,"types":[],"plugins":[],"strictNullChecks":strict,"noImplicitAny":false,"noUncheckedIndexedAccess":false,"noUnusedLocals":false,"noUnusedParameters":false,"target":"esnext","module":"esnext"},"files":["core.d.ts","program.ts"]});
         for (name, text) in [
-            ("core.d.ts", schema::declarations()),
+            ("core.d.ts", schema::declarations(operator)),
             ("tsconfig.json", config.to_string()),
             ("program.ts", String::new()),
         ] {
@@ -224,22 +224,28 @@ fn diagnostic(code: &str, d: &Value) -> Option<Value> {
     )
 }
 static WARM: Mutex<Option<Checker>> = Mutex::const_new(None);
-pub(crate) async fn precheck(code: &str) -> Option<Value> {
+pub(crate) async fn precheck(code: &str, host: &impl super::super::Host) -> Option<Value> {
     let tsgo = option_env!("MATRIX_TSGO")?;
     if !code.contains("matrix.") || code.contains("import") || code.contains("///") {
         return None;
     }
-    checked(tsgo, code, false, 150).await
+    checked(tsgo, code, false, 150, host.query_operator().await).await
 }
-async fn checked(tsgo: &str, code: &str, strict: bool, deadline_ms: u64) -> Option<Value> {
+async fn checked(
+    tsgo: &str,
+    code: &str,
+    strict: bool,
+    deadline_ms: u64,
+    operator: bool,
+) -> Option<Value> {
     let check = async {
-        let profile = digest(&json!([tsgo, strict, schema::declarations()]));
+        let profile = digest(&json!([tsgo, strict, schema::declarations(operator)]));
         let mut slot = WARM.lock().await;
         // Taking ownership means cancellation drops the child. A late
         // response can never be mistaken for the next program's result.
         let mut checker = match slot.take() {
             Some(c) if c.profile == profile => c,
-            _ => Checker::start(tsgo, strict, profile).await?,
+            _ => Checker::start(tsgo, strict, profile, operator).await?,
         };
         let errors = checker.check(code).await?;
         *slot = Some(checker);
@@ -256,13 +262,72 @@ async fn checked(tsgo: &str, code: &str, strict: bool, deadline_ms: u64) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn program(q: &Value, curried: bool) -> String {
+        if curried {
+            let mut opts = q.clone();
+            let fields = opts.as_object_mut().unwrap();
+            for (root, op) in [("from", "find"), ("kind", "diff"), ("describe", "describe")] {
+                if let Some(name) = fields.remove(root) {
+                    let name = name.as_str().unwrap();
+                    if super::super::kind(name).is_ok() {
+                        return format!("return await matrix.{name}.{op}({opts})");
+                    }
+                }
+            }
+            if let Some((name, _)) = q["ref"]
+                .as_str()
+                .or_else(|| q["ref"][0].as_str())
+                .and_then(|r| r.split_once(':'))
+            {
+                return format!("return await matrix.{name}.get({q})");
+            }
+        }
+        format!("return await matrix.query({q})")
+    }
+
+    #[tokio::test]
+    async fn valid_program_corpus() {
+        let Ok(tsgo) = std::env::var("TEST_TSGO") else {
+            return;
+        };
+        let tasks: Vec<Value> = serde_json::from_str(include_str!("tasks-v1.json")).unwrap();
+        let mut cells = 0;
+        for strict in [false, true] {
+            let mut checker = Checker::start(&tsgo, strict, String::new(), true)
+                .await
+                .unwrap();
+            for task in &tasks {
+                let q = &task["q"];
+                let result = super::super::tests::evaluate(q.clone(), "fixture")
+                    .unwrap_or_else(super::super::problem);
+                for curried in [false, true] {
+                    let code = program(q, curried);
+                    let diagnostics = checker.check(&code).await.unwrap();
+                    for enabled in [false, true] {
+                        cells += 1;
+                        if enabled && result.get("error").is_none() {
+                            assert_eq!(diagnostics, json!([]), "{code} strict={strict}");
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(cells, 320);
+        eprintln!("{cells} fixture cells, zero false blocks on valid programs");
+        assert!(
+            checked("/missing/tsgo", "return matrix.query({})", false, 150, true)
+                .await
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn hawk_tsgo() {
         let Ok(tsgo) = std::env::var("TEST_TSGO") else {
             return;
         };
         let t = std::time::Instant::now();
-        let mut c = Checker::start(&tsgo, false, String::new())
+        let mut c = Checker::start(&tsgo, false, String::new(), true)
             .await
             .expect("initialize");
         let sample = "const items = [await matrix.query({ref:'agent:a'})]; return items.map(x=>x.facts.rntime)";
@@ -308,7 +373,9 @@ mod tests {
         for _ in 0..3 {
             c.child.kill().await.unwrap();
             assert!(c.check("matrix.query({})").await.is_none());
-            c = Checker::start(&tsgo, false, String::new()).await.unwrap();
+            c = Checker::start(&tsgo, false, String::new(), true)
+                .await
+                .unwrap();
             assert_eq!(c.check(sample).await.unwrap(), v);
         }
         eprintln!(

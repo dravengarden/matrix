@@ -31,10 +31,10 @@ fn fixture(source: &str) -> Snapshot {
     );
     s
 }
-fn evaluate(q: Value, scope: &str) -> Result<Value> {
+pub(super) fn evaluate(q: Value, scope: &str) -> Result<Value> {
     let p = plan::parse(q)?;
     if p.q["describe"].is_string() {
-        return schema::describe(&p);
+        return schema::describe(&p, true);
     }
     let sides = p.q["diff"]
         .as_array()
@@ -221,6 +221,37 @@ async fn controller_cards(url: Option<&str>) {
         rows[2]["data"]["enabled"]["effective"].is_boolean(),
         "{rows}"
     );
+    let auth = crate::server::AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: meta.owner_user_id.clone().unwrap(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let ui = |body: &'static str| {
+        product_query(
+            axum::extract::State(state.clone()),
+            axum::extract::Extension(auth.clone()),
+            axum::extract::Path(meta.id.clone()),
+            body.into(),
+        )
+    };
+    let response = ui(r#"{"ref":"session:p4-parent"}"#).await;
+    assert_eq!(response.status(), 200);
+    let body = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), rows[0]);
+    assert_eq!(
+        ui(r#"{"ref":"session:p4-parent","ref":"session:absent"}"#)
+            .await
+            .status(),
+        400
+    );
     let etag = &rows[0]["etag"];
     let response = host
         .call(
@@ -240,4 +271,80 @@ async fn sqlite_controller_cards() {
 #[ignore = "isolated PostgreSQL gate"]
 async fn postgres_controller_cards() {
     controller_cards(Some(&std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap())).await
+}
+
+#[test]
+fn visible_profiles_and_narrowing() {
+    let basic = schema::declarations(false);
+    assert!(!basic.contains("AgentCard"));
+    assert!(!basic.contains("MachineSelect"));
+    assert!(basic.contains("SessionCard"));
+    assert!(schema::declarations(true).contains("MachineSelect"));
+    let dir = plan::parse(json!({"describe":"domains"})).unwrap();
+    assert_eq!(schema::describe(&dir, false).unwrap(), "session call model");
+    let original = json!({"from":"agent","where":{"state":"ok"},"select":["rntime"],"expand":{"account":{"select":["ref"],"take":1}}});
+    let suggested = narrow("unknown_field", &original)["suggested"].clone();
+    assert_eq!(suggested["where"], original["where"]);
+    assert_eq!(evaluate(suggested, "user").unwrap()["total"], 1);
+    let invalid = json!({"from":"agent","where":{"absent":"x"}});
+    assert_eq!(
+        narrow("unknown_field", &invalid)["suggested"],
+        json!({"describe":"agent"})
+    );
+}
+
+#[test]
+fn analytical_and_pull_share_a_rolling_window() {
+    let session = "mixed-admission";
+    for _ in 0..6 {
+        analytical(session, "diagnostics.perf").unwrap();
+    }
+    let mut p = plan::parse(json!({"from":"agent"})).unwrap();
+    p.cost.nodes = 200;
+    Budget::default().reserve(session, &[Ok(p)]).unwrap();
+    assert!(
+        analytical(session, "diagnostics.ui_anomalies")
+            .unwrap_err()
+            .starts_with("http_429: Retry-After ")
+    );
+    let error = Budget::default()
+        .reserve(session, &[plan::parse(json!({"ref":"session:s"}))])
+        .unwrap_err();
+    assert_eq!(error["status"], 429);
+    assert!(error["Retry-After"].as_u64().unwrap() > 60);
+}
+
+#[test]
+fn changed_fields_and_bulk_sync_are_scoped() {
+    for sources in [json!(["accepted", "live"]), json!(["live", "accepted"])] {
+        let result = evaluate(json!({"diff":sources,"kind":"agent"}), "caller").unwrap();
+        let item = &result["items"][0];
+        assert!(item["left"].get("kind").is_none());
+        assert!(item["left"]["name"].is_string());
+        assert!(item["right"]["rev"].is_string());
+        assert_eq!(item["cause"], "definition_drift");
+    }
+    let rows = evaluate(
+        json!({"ref":["agent:a","agent:hidden"],"source":"main"}),
+        "caller",
+    )
+    .unwrap();
+    assert_eq!(rows[0]["main"]["sync"], "export_pending");
+    assert_eq!(rows[1], problem("not_found"));
+}
+
+#[test]
+fn replacing_a_card_updates_every_index() {
+    let mut s = fixture("live");
+    s.insert(card("agent", "a", "Updated", "blocked", json!({}), vec![]));
+    for w in [
+        json!({"state":"ok"}),
+        json!({"link":{"rel":"account","where":{"name":"Public"}}}),
+    ] {
+        let p = plan::parse(json!({"from":"agent","where":w})).unwrap();
+        assert_eq!(
+            eval::execute("caller", &p, std::slice::from_ref(&s)).unwrap()["total"],
+            0
+        );
+    }
 }

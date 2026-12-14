@@ -1065,6 +1065,9 @@ async fn register_current_machine_connection(
         machine_command_tx,
         admission,
     );
+    if let Some(report) = &handshake.device_report {
+        connection.observe_device(report.clone());
+    }
     if hibernation_epoch {
         state
             .machine_control

@@ -58,10 +58,10 @@ fn response(result: Result<Value>) -> Response {
 }
 
 pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Value> {
-    read_projection(state, owner, id, false).await
+    read_projection(state, owner, id, None).await
 }
-pub async fn card_candidates(state: &AppState, owner: &str) -> Result<Value> {
-    let mut value = read_projection(state, owner, None, true).await?;
+pub async fn card_candidates(state: &AppState, owner: &str, ids: &[String]) -> Result<Value> {
+    let mut value = read_projection(state, owner, None, Some(ids)).await?;
     for_caller(&mut value, false);
     Ok(value)
 }
@@ -69,12 +69,23 @@ async fn read_projection(
     state: &AppState,
     owner: &str,
     id: Option<&str>,
-    cards: bool,
+    keys: Option<&[String]>,
 ) -> Result<Value> {
     let db = store(state)?;
     let registry = db.provider_accounts(owner).await?;
     let generated: BTreeSet<_> = db.generated_agent_ids(owner).await?.into_iter().collect();
-    let rows = db.agents(owner).await?;
+    let cards = keys.is_some();
+    let rows = if let Some(keys) = keys {
+        let mut rows = Vec::new();
+        for key in keys {
+            if let Some(agent) = db.agent(owner, key).await? {
+                rows.push((key.clone(), agent));
+            }
+        }
+        rows
+    } else {
+        db.agents(owner).await?
+    };
     let mut primary = BTreeMap::new();
     for (key, a) in &rows {
         let d = &a.definition;

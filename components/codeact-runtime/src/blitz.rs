@@ -1155,6 +1155,10 @@ async fn handle_broker_connection<H: Host>(
     };
     let args = req.get("args").cloned().unwrap_or(Value::Null);
     let operations = if op == "query.batch" {
+        if !unique::names(&body, &req) {
+            let _ = write_http_problem(&mut stream, 200, "invalid_query", Some(op)).await;
+            return;
+        }
         args["queries"]
             .as_array()
             .map_or(1, |batch| batch.len().max(1))
@@ -1319,3 +1323,5 @@ async fn write_http_problem(
 
 #[cfg(test)]
 mod broker_tests;
+
+mod unique;

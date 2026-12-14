@@ -1391,6 +1391,9 @@ pub(super) async fn read(
                 return Err("read_only".into());
             }
             let auth = identity(state, parent, false).await?;
+            if permitted(name, &auth.principal) {
+                query::analytical(&parent.id, name)?;
+            }
             let value = dispatch(
                 state,
                 parent,

@@ -5,4 +5,5 @@ pub mod compiler;
 #[cfg(test)]
 mod inventory;
 pub mod mirror;
+pub mod proposals;
 pub mod registry;

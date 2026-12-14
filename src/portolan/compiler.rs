@@ -2,7 +2,7 @@
 //! include attacker-controlled names, values or parser diagnostics.
 pub mod files;
 mod json;
-pub use json::canonical;
+pub use json::{canonical, parse as closed_json};
 mod nfc;
 use super::authority::{Decision, Effects, decide};
 use super::registry::{Bucket, lookup};

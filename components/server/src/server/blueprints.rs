@@ -16,6 +16,7 @@ use std::{
 };
 
 struct Pending {
+    _proposal: Option<Arc<cowboy::portolan::proposals::Proposal>>,
     owner: String,
     browser: String,
     permissions: crate::core::ProductPermissionObservation,
@@ -102,7 +103,14 @@ struct Document {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Share {
+    session: String,
+    name: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Input {
+    proposal: Option<Share>,
     base: i64,
     files: Vec<Document>,
 }
@@ -162,16 +170,33 @@ async fn plan(
     if pending.len() >= 16 {
         return Err((StatusCode::TOO_MANY_REQUESTS, "pending_plan_limit"));
     }
+    let expires = now + Duration::from_secs(300);
+    let proposal = input
+        .proposal
+        .map(|share| {
+            cowboy::portolan::proposals::grant(
+                &review,
+                &state.hub,
+                &auth.principal.username,
+                auth.permissions.clone().ok_or(DENIED)?,
+                &share.session,
+                &share.name,
+                expires,
+            )
+            .ok_or(DENIED)
+        })
+        .transpose()?;
     pending.insert(
         plan.digest.clone(),
         Arc::new(Pending {
+            _proposal: proposal,
             owner: owner.into(),
             browser: browser.into(),
             permissions: auth.permissions.clone().ok_or(DENIED)?,
             review,
             challenge,
             config: state.service_config.current(),
-            expires: now + Duration::from_secs(300),
+            expires,
         }),
     );
     Ok(Json(response))
