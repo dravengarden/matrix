@@ -1218,3 +1218,26 @@ fn unix_ms() -> i64 {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         })
 }
+
+fn browser_floor_permits(variant: Option<PolicyVariant>, network: Option<BrowserNetwork>) -> bool {
+    let guarded = variant == Some(PolicyVariant::Guarded);
+    guarded
+        || (!crate::machine_floor::configured() || ipv4_only(network))
+            && crate::machine_floor::browser_allowed(false)
+}
+#[cfg(test)]
+#[test]
+fn machine_floor_browser_requires_guard_or_verified_ipv4() {
+    crate::machine_floor::MISSING_POLICY.sync_scope((), || {
+        assert!(browser_floor_permits(Some(PolicyVariant::Guarded), None));
+        assert!(!browser_floor_permits(None, None));
+        assert!(!browser_floor_permits(
+            None,
+            Some(BrowserNetwork::Ipv4OnlyV1)
+        ));
+        assert_eq!(
+            confinement_labels(Some(BrowserNetwork::Ipv4OnlyV1)).1,
+            host::enforce_label(host::SEALED_IPV4_PROFILE)
+        );
+    });
+}

@@ -214,6 +214,20 @@ impl MachinePluginStore {
         })
     }
 
+    pub(crate) fn verify_worker_contract(
+        &self,
+        launch: &crate::runtime_wire::StartSession,
+    ) -> Result<()> {
+        let (package, _) =
+            self.package_for_generation(&launch.provider, &launch.provider_generation_digest)?;
+        crate::machine_floor::worker_contract(&package.manifest, launch)?;
+        ensure!(
+            self.account_worker_binding_matches(launch)?,
+            "machine_floor_worker_binding"
+        );
+        Ok(())
+    }
+
     pub(super) fn floor_network(
         &self,
         package: &ProviderPackage,
@@ -319,7 +333,10 @@ impl MachinePluginStore {
         Fut: std::future::Future<Output = Result<()>>,
     {
         for &provider in MACHINE_PINNED_CUSTODY_PROVIDERS {
-            if self.device_permits(provider) && !self.revoking.lock().contains(provider) {
+            if self.device_permits(provider)
+                && !crate::machine_floor::custody_denied(provider)
+                && !self.revoking.lock().contains(provider)
+            {
                 continue;
             }
             self.revoking.lock().insert(provider);
@@ -382,7 +399,16 @@ impl MachinePluginStore {
         self.enforce_custody(&drain).await?;
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
-            while changes.changed().await.is_ok() {
+            let mut denied = false;
+            loop {
+                tokio::select! {
+                    result = changes.changed() => if result.is_err(){return},
+                    () = tokio::time::sleep(std::time::Duration::from_secs(1)), if crate::machine_floor::configured() => {
+                        let current = MACHINE_PINNED_CUSTODY_PROVIDERS.iter().any(|id|crate::machine_floor::custody_denied(id));
+                        if current == denied {if weak.strong_count()==0{return;} continue;}
+                        denied=current;
+                    }
+                }
                 loop {
                     let Some(store) = weak.upgrade() else { return };
                     match store.enforce_custody(&drain).await {

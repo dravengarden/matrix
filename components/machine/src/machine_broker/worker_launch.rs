@@ -786,10 +786,23 @@ pub(super) fn snapshot_matches_retained_launch(
     incoming: Option<&StartSession>,
 ) -> bool {
     incoming.map_or_else(
-        || !super::mcp_launch::requires_launch(previous) && previous.delegation_launch.is_none(),
+        || {
+            !crate::machine_floor::required(&previous.provider)
+                && !super::mcp_launch::requires_launch(previous)
+                && previous.delegation_launch.is_none()
+        },
         |launch| {
             previous.agent_no.unwrap_or(1) == launch.agent_no.unwrap_or(1)
                 && previous.provider == launch.provider
+                && (!crate::machine_floor::required(&previous.provider)
+                    || (previous.provider_generation_digest == launch.provider_generation_digest
+                        && previous.provider_version == launch.provider_version
+                        && previous.account_scope == launch.account_scope
+                        && previous.provider_auth_generation == launch.provider_auth_generation
+                        && previous.provider_credential_auth_generation
+                            == launch.provider_credential_auth_generation
+                        && (previous.provider_behavior.is_none()
+                            || previous.provider_behavior == launch.provider_behavior)))
                 && previous.provider_account_id == launch.provider_account_id
                 && super::mcp_launch::binding_matches(previous, launch)
                 && previous.delegation_launch == launch.delegation_launch
@@ -2087,7 +2100,9 @@ impl Broker {
         };
         !crate::machine_floor::required(&launch.provider)
             || (peer.floor_confined
-                && !launch.provider_generation_digest.is_empty()
+                && peer.floor_binding.as_ref().is_some_and(|(id, digest)| {
+                    id == &launch.provider && digest == &launch.provider_generation_digest
+                })
                 && self
                     .args
                     .provider_store
@@ -2097,36 +2112,80 @@ impl Broker {
 }
 
 impl Broker {
-    pub(super) fn dispatch_prior_epoch_prompt(
-        &self,
-        workers: &std::collections::HashMap<String, super::WorkerPeer>,
-        session_id: &str,
-        prev_epoch: &str,
-        command_id: String,
-        command: WorkerCommand,
-    ) -> Option<(String, String)> {
-        if let Some(worker) = workers.get(session_id)
-            && worker.welcomed
-            && worker.epoch == prev_epoch
+    /// Deliver only to the exact live turn, never queue for a future worker.
+    /// Validate and enqueue under the worker-map lock: rollout admission also
+    /// takes workers before replacing, which records an actual Stop.
+    pub(super) fn route_current_turn(&self, session_id: &str, command: WorkerCommand) -> bool {
+        let workers = self.workers.lock();
+        let Some(worker) = workers.get(session_id) else {
+            return false;
+        };
+        let snapshot = &worker.snapshot;
+        if worker.crashed_drain_fenced
+            || !snapshot.draining_current_turn_supported()
+            || matches!(snapshot.state, WorkerState::Exited | WorkerState::Crashed)
+            || self.replacing.lock().contains_key(session_id)
+        {
+            return false;
+        }
+        let eligible = match &command {
+            WorkerCommand::CancelTurn { target, .. } => {
+                snapshot.delivery_controls.version > 0
+                    && snapshot.worker_epoch == target.worker_epoch
+                    && snapshot.current_turn_id.as_deref() == Some(target.turn_id.as_str())
+            }
+            WorkerCommand::Steer {
+                worker_epoch,
+                turn_id,
+                next_checkpoint,
+                ..
+            } => {
+                self.floor_prompt_allowed(worker)
+                    && snapshot.worker_epoch == *worker_epoch
+                    && snapshot.delivery_turn_id() == Some(turn_id.as_str())
+                    && snapshot.supports_current_turn
+                    && (!*next_checkpoint || snapshot.delivery_controls.next_checkpoint)
+            }
+            _ => unreachable!("not a current-turn command"),
+        };
+        eligible
             && worker
                 .tx
                 .send(Frame::WorkerCommand {
                     session_id: session_id.to_owned(),
-                    command: self.trace_worker_dispatch(session_id, command),
+                    command,
                 })
                 .is_ok()
-        {
-            None
-        } else {
-            Some((
-                command_id,
-                "delivery_ambiguous: original worker changed after prompt handoff".to_owned(),
-            ))
-        }
     }
-}
 
-impl Broker {
+    pub(super) fn verify_floor_snapshot(
+        &self,
+        snapshot: &WorkerSnapshot,
+        connection: u64,
+    ) -> Option<(String, String)> {
+        let launch = snapshot.launch.as_ref()?;
+        if !crate::machine_floor::required(&launch.provider) {
+            return None;
+        }
+        {
+            let workers = self.workers.lock();
+            let peer = workers.get(&snapshot.session_id)?;
+            if peer.connection_id != connection
+                || !peer.floor_confined
+                || peer.floor_binding.is_some()
+            {
+                return None;
+            }
+        }
+        self.args
+            .provider_store
+            .verify_worker_contract(launch)
+            .ok()?;
+        Some((
+            launch.provider.clone(),
+            launch.provider_generation_digest.clone(),
+        ))
+    }
     pub(super) fn floor_refusal(&self, worker: Option<&WorkerPeer>) -> Option<String> {
         worker
             .filter(|w| !self.floor_prompt_allowed(w))

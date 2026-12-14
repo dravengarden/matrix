@@ -15,9 +15,7 @@ impl BrowserManager {
             Ok(instance) => instance,
             Err(event) => return (*event).with_request(request_id),
         };
-        if !crate::machine_floor::browser_allowed(
-            instance.policy_variant == Some(PolicyVariant::Guarded),
-        ) {
+        if !browser_floor_permits(instance.policy_variant, instance.network) {
             return instance
                 .state(Some(request_id.into()))
                 .with_reason(Reason::HostRequirements);
@@ -388,9 +386,7 @@ impl BrowserManager {
         url: &str,
         attachment_id: Option<&str>,
     ) -> Result<(), Navigation> {
-        if !crate::machine_floor::browser_allowed(
-            instance.policy_variant == Some(PolicyVariant::Guarded),
-        ) {
+        if !browser_floor_permits(instance.policy_variant, instance.network) {
             return Err(Navigation::Violation(Reason::HostRequirements));
         }
         let held = |instance: &Instance| {

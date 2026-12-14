@@ -1236,3 +1236,41 @@ impl MachinePluginStore {
         systemd::confirm_cga_unit_inactive_with(&self.legacy_sandbox, unit)
     }
 }
+
+// systemd-run is only a client. Retain the service identity for cancellation
+// even when there is no serialized account lease (install probes, for example).
+pub(super) struct FloorUnit {
+    name: String,
+    cgroup: String,
+}
+impl FloorUnit {
+    pub(super) fn prepare(name: String) -> Result<Self> {
+        let cgroup =
+            systemd::expected_user_unit_cgroup_blocking(&LegacySandboxEnv::default(), &name)?
+                .context("helper cgroup unavailable")?;
+        Ok(Self { name, cgroup })
+    }
+    pub(super) fn bind(&self) -> Result<()> {
+        if let Some(lease) = crate::account_admission::current() {
+            lease.bind_helper(&self.name, &self.cgroup)?;
+        }
+        Ok(())
+    }
+    pub(super) fn helper(command: &mut tokio::process::Command) -> Result<Self> {
+        let unit = Self::prepare(crate::machine_floor::process::helper(command)?)?;
+        unit.bind()?;
+        Ok(unit)
+    }
+}
+impl Drop for FloorUnit {
+    fn drop(&mut self) {
+        if let Err(error) = systemd::confirm_user_unit_exited_blocking(
+            &LegacySandboxEnv::default(),
+            &self.name,
+            Some(&self.cgroup),
+            true,
+        ) {
+            tracing::error!(%error,"helper service exit unconfirmed");
+        }
+    }
+}

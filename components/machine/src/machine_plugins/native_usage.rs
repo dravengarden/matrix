@@ -269,11 +269,13 @@ impl MachinePluginStore {
             )
             .context("native_usage_collector_unavailable")?;
         verify_live_login(&active, profile, &resolved.environment)?;
-        crate::machine_floor::process::plugin(
+        resolved.floor_unit = crate::machine_floor::process::plugin(
             &profile.provider_id,
             &mut resolved.command,
             &mut resolved.environment,
-        )?;
+        )?
+        .map(FloorUnit::prepare)
+        .transpose()?;
         Ok(PreparedNativeUsage::Direct {
             active_digest,
             resolved: Box::new(resolved),
@@ -397,17 +399,13 @@ impl MachinePluginStore {
                 payload,
             } => (active_digest, *resolved, payload),
         };
-        let environment = resolved.environment;
         invocation.remaining()?;
-        let (program, arguments) = resolved
-            .command
-            .split_first()
-            .context("native_usage_collector_unavailable")?;
+        let (program, arguments) = resolved.bound_command()?;
         let output = crate::account_admission::run_plugin(
             program,
             arguments,
             &serde_json::to_vec(&payload)?,
-            &environment,
+            &resolved.environment,
             || {
                 if resolved.installation_revision.is_some() {
                     drop(lifecycle.take());
@@ -471,7 +469,9 @@ impl MachinePluginStore {
                     anyhow::anyhow!("native_usage_collector_failed")
                 }
             })
-            .and_then(|usage| verify_reported_identity(&environment, &usage).map(|()| usage))
+            .and_then(|usage| {
+                verify_reported_identity(&resolved.environment, &usage).map(|()| usage)
+            })
     }
 
     /// Spend one banked usage reset the owner confirmed, through the same
@@ -507,11 +507,13 @@ impl MachinePluginStore {
             )
             .context("native_usage_collector_unavailable")?;
         verify_live_login(&active, profile, &resolved.environment)?;
-        crate::machine_floor::process::plugin(
+        resolved.floor_unit = crate::machine_floor::process::plugin(
             &profile.provider_id,
             &mut resolved.command,
             &mut resolved.environment,
-        )?;
+        )?
+        .map(FloorUnit::prepare)
+        .transpose()?;
         Ok((resolved, payload))
     }
 
@@ -631,10 +633,7 @@ impl MachinePluginStore {
         };
         let _observation = observation;
         before_expiry(&invocation, dispatch)?;
-        let (program, arguments) = resolved
-            .command
-            .split_first()
-            .context("native_usage_collector_unavailable")?;
+        let (program, arguments) = resolved.bound_command()?;
         let output = crate::account_admission::run_plugin(
             program,
             arguments,
@@ -818,11 +817,7 @@ async fn run_unstarted(
     resolved: &ResolvedPluginHostInvocation,
     payload: &serde_json::Value,
 ) -> Result<(serde_json::Value, std::time::Instant)> {
-    let (program, arguments) = resolved
-        .command
-        .split_first()
-        .context("native_usage_collector_unavailable")?;
-    // Captured when the process actually spawned; the spacing runs from it.
+    let (program, arguments) = resolved.bound_command()?;
     let mut started = None;
     let output = crate::account_admission::run_plugin(
         program,
@@ -955,6 +950,19 @@ fn native_only_environment(environment: &BTreeMap<String, String>) -> Result<()>
         );
     }
     Ok(())
+}
+
+impl ResolvedPluginHostInvocation {
+    fn bound_command(&self) -> Result<(&String, &[String])> {
+        let command = self
+            .command
+            .split_first()
+            .context("native_usage_collector_unavailable")?;
+        if let Some(unit) = &self.floor_unit {
+            unit.bind()?;
+        }
+        Ok(command)
+    }
 }
 
 #[cfg(test)]

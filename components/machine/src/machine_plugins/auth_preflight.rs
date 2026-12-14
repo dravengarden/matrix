@@ -29,6 +29,13 @@ impl MachinePluginStore {
         Ok(replica)
     }
 
+    pub(super) fn prepared_identity(
+        package: &ProviderPackage,
+        envelope: &SealedProviderAuth,
+    ) -> Result<[u8; 32]> {
+        Ok(Sha256::digest(serde_json::to_vec(&(package, envelope))?).into())
+    }
+
     pub(super) fn prepare_auth_inner(
         &self,
         envelope: &SealedProviderAuth,
@@ -68,7 +75,10 @@ impl MachinePluginStore {
         let bundle: PortableCredentialBundle =
             serde_json::from_slice(&plaintext).context("decoding portable credential bundle")?;
         verify_replica(package, envelope, &bundle)?;
-        Ok(PreparedProviderAuth::Apply(bundle))
+        Ok(PreparedProviderAuth::Apply(
+            bundle,
+            Self::prepared_identity(package, envelope)?,
+        ))
     }
 
     fn offline_contract(&self, envelope: &SealedProviderAuth) -> Result<ProviderPackage> {
@@ -186,7 +196,7 @@ impl MachinePluginStore {
         }
         let prepared = self.prepare_auth_inner(envelope, Some(package))?;
         Ok(
-            if active.is_none() && matches!(prepared, PreparedProviderAuth::Apply(_)) {
+            if active.is_none() && matches!(prepared, PreparedProviderAuth::Apply(..)) {
                 PreparedProviderAuth::NotInstalled
             } else {
                 prepared

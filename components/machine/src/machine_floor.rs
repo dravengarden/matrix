@@ -95,19 +95,17 @@ pub fn configured() -> bool {
     if MISSING_POLICY.try_with(|_| ()).is_ok() {
         return true;
     }
-    FLOOR.get().is_some()
+    !cfg!(test) || FLOOR.get().is_some()
 }
 pub async fn install(path: Option<&Path>, key: &str) -> Result<()> {
-    if let Some(path) = path {
-        let value = Floor::load(path, key).ok();
-        if value.is_none() {
-            tracing::warn!("Machine floor unavailable, refusing vendor work");
-        }
-        ensure!(FLOOR.set(value).is_ok(), "duplicate machine floor");
-        // Survivor adoption runs before the first authenticated Controller connection.
-        if Floor::current().is_ok_and(|f| !f.policy.vendor.is_empty()) {
-            witness::prime().await;
-        }
+    let value = path.and_then(|path| Floor::load(path, key).ok());
+    if value.is_none() {
+        tracing::warn!("Machine floor unavailable, refusing vendor work");
+    }
+    ensure!(FLOOR.set(value).is_ok(), "duplicate machine floor");
+    // Survivor adoption runs before the first authenticated Controller connection.
+    if Floor::current().is_ok_and(|f| !f.policy.vendor.is_empty()) {
+        witness::prime().await;
     }
     Ok(())
 }
@@ -135,6 +133,34 @@ impl Floor {
         Ok(f)
     }
 }
+// Only a verified host policy can request destructive reconciliation.
+// Route, probe and read errors inhibit use but cannot erase custody.
+pub(crate) fn custody_denied(id: &str) -> bool {
+    #[cfg(test)]
+    if DENIED_POLICY.try_with(|_| ()).is_ok() {
+        return true;
+    }
+    let Some(vendor) = vendor(id) else {
+        return false;
+    };
+    let Some(Some(floor)) = FLOOR.get() else {
+        return false;
+    };
+    let denied = |p: &Policy| p.deny_vendors.contains(&vendor) || !p.vendor.contains_key(&vendor);
+    if denied(&floor.policy) {
+        return true;
+    }
+    let Ok(target) = immutable::immutable_target(&floor.path) else {
+        return false;
+    };
+    target != floor.target
+        && std::fs::read_to_string(target)
+            .ok()
+            .and_then(|s| Policy::parse(&s, &floor.policy.enrollment_key_sha256).ok())
+            .is_some_and(|p| denied(&p))
+}
+#[cfg(test)]
+tokio::task_local!(pub(crate) static DENIED_POLICY: ());
 fn vendor(id: &str) -> Option<Vendor> {
     match id {
         "claude-code"
@@ -190,6 +216,19 @@ fn supported_auth(
         Some("claude-code.anthropic") => pair == ("claude-code-auth-v1", "claude-config-v1"),
         _ => !reserved(pair.0) && !reserved(pair.1),
     }
+}
+pub(crate) fn worker_contract(
+    m: &ProviderManifest,
+    launch: &crate::runtime_wire::StartSession,
+) -> Result<()> {
+    ensure!(
+        m.id == launch.provider
+            && m.version == launch.provider_version
+            && Some(&m.runtime.behavior) == launch.provider_behavior.as_ref()
+            && classify(m)?.is_some(),
+        "machine_floor_invalid_generation"
+    );
+    Ok(())
 }
 fn classify(m: &ProviderManifest) -> Result<Option<Vendor>> {
     let id = m.id.as_str();

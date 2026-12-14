@@ -197,7 +197,7 @@ impl MachinePluginStore {
         else {
             return Ok(None);
         };
-        let root = std::env::temp_dir().join(format!(
+        let root = self.auth_base.join(format!(
             "cowboy-auth-identity-{:032x}",
             rand::random::<u128>()
         ));
@@ -231,9 +231,10 @@ impl RefreshProbe {
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
             .current_dir(&home);
-        if self.confined {
-            crate::machine_floor::process::helper(&mut command)?;
-        }
+        let _unit = self
+            .confined
+            .then(|| FloorUnit::helper(&mut command))
+            .transpose()?;
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -336,7 +337,7 @@ impl MachinePluginStore {
         } else {
             (runtime_command(&path, &native.command)?, spec.cli_auth_argv)
         };
-        let root = std::env::temp_dir().join(format!(
+        let root = self.auth_base.join(format!(
             "cowboy-auth-refresh-{:032x}",
             rand::random::<u128>()
         ));

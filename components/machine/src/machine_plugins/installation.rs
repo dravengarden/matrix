@@ -880,7 +880,7 @@ impl MachinePluginStore {
         crate::machine_floor::network(manifest)?;
         runtime_probe::INSTALL_PROVIDER
             .scope(
-                manifest.id.clone(),
+                (manifest.id.clone(), self.auth_base.clone()),
                 self.install_agent_plugin(
                     &plugin_package,
                     desired,

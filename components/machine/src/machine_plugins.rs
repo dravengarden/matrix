@@ -13,6 +13,7 @@
 )]
 
 mod account_sandbox;
+use account_sandbox::FloorUnit;
 mod antigravity_refresh;
 mod artifact_cache;
 mod auth_export;
@@ -141,6 +142,7 @@ impl From<anyhow::Error> for PluginHostInvocationFailure {
 
 struct PreparedUsageSidecars {
     children: Vec<tokio::process::Child>,
+    units: Vec<FloorUnit>,
     admissions: std::collections::HashMap<String, crate::account_admission::Lease>,
     targets: Vec<serde_json::Value>,
 }
@@ -150,6 +152,7 @@ impl PreparedUsageSidecars {
         for child in &mut self.children {
             let _ = child.kill().await;
         }
+        self.units.clear();
         for (_, lease) in self.admissions.drain() {
             if let Err(error) = lease.finish(store).await {
                 tracing::warn!(%error, "retaining serialized usage sidecar ownership");
@@ -163,10 +166,11 @@ impl PreparedUsageSidecars {
         target: &PluginUsageSidecar,
         plugin_id: &str,
         serialized: bool,
-        result: Result<(tokio::process::Child, String)>,
+        result: Result<(tokio::process::Child, String, Option<FloorUnit>)>,
     ) -> Result<()> {
         match result {
-            Ok((child, base_url)) => {
+            Ok((child, base_url, unit)) => {
+                self.units.extend(unit);
                 self.children.push(child);
                 self.targets.push(serde_json::json!({
                     "id": target.id,
@@ -211,6 +215,7 @@ impl PreparedUsageSidecars {
 }
 
 struct ResolvedPluginHostInvocation {
+    floor_unit: Option<FloorUnit>,
     command: Vec<String>,
     environment: BTreeMap<String, String>,
     collector_sidecars: Vec<PluginUsageSidecar>,
@@ -429,7 +434,7 @@ pub struct MachinePluginStore {
 enum PreparedProviderAuth {
     Wipe,
     NotInstalled,
-    Apply(PortableCredentialBundle),
+    Apply(PortableCredentialBundle, [u8; 32]),
 }
 
 #[derive(Debug)]
@@ -1266,6 +1271,7 @@ impl MachinePluginStore {
         } else {
             PreparedUsageSidecars {
                 children: Vec::new(),
+                units: Vec::new(),
                 admissions: std::collections::HashMap::new(),
                 targets: Vec::new(),
             }
@@ -1278,7 +1284,13 @@ impl MachinePluginStore {
             home
         });
         let mut command = resolved.command;
-        crate::machine_floor::process::plugin(&plugin_id, &mut command, &mut environment)?;
+        let floor_unit =
+            crate::machine_floor::process::plugin(&plugin_id, &mut command, &mut environment)?
+                .map(FloorUnit::prepare)
+                .transpose()?;
+        if let Some(unit) = &floor_unit {
+            unit.bind()?;
+        }
         let (program, command_args) = command
             .split_first()
             .context("Plugin host operation has no executable")
@@ -1319,6 +1331,7 @@ impl MachinePluginStore {
             on_started,
         )
         .await;
+        drop(floor_unit);
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
         prepared_sidecars.stop_and_settle(self).await;
         native_usage::remove_private_home(private, operation)?;
@@ -1485,6 +1498,7 @@ impl MachinePluginStore {
             launch_ms = launch_started.elapsed().as_millis(), "Plugin host resolution completed");
         let host_root = content.join("host").to_string_lossy().into_owned();
         Ok(ResolvedPluginHostInvocation {
+            floor_unit: None,
             command: command
                 .iter()
                 .map(|argument| argument.replace("${PLUGIN_DIR}", &host_root))
@@ -1617,6 +1631,7 @@ impl MachinePluginStore {
         let allowed = admission.and_then(native_usage::HostAdmission::sidecars);
         let mut prepared = PreparedUsageSidecars {
             children: Vec::new(),
+            units: Vec::new(),
             admissions: std::collections::HashMap::new(),
             targets: Vec::new(),
         };
@@ -2030,7 +2045,7 @@ impl MachinePluginStore {
 
         let prepared = self.preflight_auth(envelope, package.as_ref())?;
         let runtime_changed = match (&prepared, package.as_ref()) {
-            (PreparedProviderAuth::Apply(bundle), Some(package)) => {
+            (PreparedProviderAuth::Apply(bundle, _), Some(package)) => {
                 !self.runtime_projects_bundle_without_roll(package, bundle)
             }
             _ => true,
@@ -2119,8 +2134,14 @@ impl MachinePluginStore {
                 Ok(ProviderMaterializationState::NotInstalled)
             }
             PreparedProviderAuth::NotInstalled => Ok(ProviderMaterializationState::NotInstalled),
-            PreparedProviderAuth::Apply(bundle) => {
+            PreparedProviderAuth::Apply(bundle, identity) => {
                 let package = package.context("Provider disappeared before auth activation")?;
+                ensure!(
+                    identity == Self::prepared_identity(package, envelope)?,
+                    "prepared auth binding changed"
+                );
+                self.check_custody(envelope)?;
+                self.floor_network(package)?;
                 self.materialize_bundle_for_envelope(package, envelope, &bundle)?;
                 Ok(ProviderMaterializationState::Current)
             }
@@ -4566,7 +4587,7 @@ async fn start_usage_sidecar(
     context: &ProviderLaunchContext,
     (platform, architecture): (&Platform, &str),
     admission: Option<&native_usage::HostAdmission>,
-) -> Result<(tokio::process::Child, String)> {
+) -> Result<(tokio::process::Child, String, Option<FloorUnit>)> {
     // The admission's absolute deadline and connection bound the spawn and
     // every readiness poll; no fresh relative timer starts after spawn.
     let admitted = || admission.map_or(Ok(()), |admission| admission.remaining().map(drop));
@@ -4609,10 +4630,12 @@ async fn start_usage_sidecar(
         )
         .env_clear()
         .envs(usage_sidecar_environment(context, sidecar)?);
-    if crate::machine_floor::required(&package.manifest.id) {
+    let unit = if crate::machine_floor::required(&package.manifest.id) {
         crate::machine_floor::check(&package.manifest.id)?;
-        crate::machine_floor::process::helper(&mut command)?;
-    }
+        Some(FloorUnit::helper(&mut command)?)
+    } else {
+        None
+    };
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -4641,7 +4664,7 @@ async fn start_usage_sidecar(
             .await
             .is_ok_and(|response| response.status().is_success())
         {
-            return Ok((child, base_url));
+            return Ok((child, base_url, unit));
         }
         if Instant::now() >= deadline || admitted().is_err() {
             let _ = child.kill().await;
@@ -5277,6 +5300,7 @@ mod tests {
         };
         let mut prepared = PreparedUsageSidecars {
             children: Vec::new(),
+            units: Vec::new(),
             admissions,
             targets: Vec::new(),
         };
@@ -5292,7 +5316,7 @@ mod tests {
                 &target,
                 "first",
                 true,
-                Ok((child, "http://127.0.0.1:1".into())),
+                Ok((child, "http://127.0.0.1:1".into(), None)),
             )
             .await
             .unwrap();
@@ -6208,6 +6232,9 @@ mod tests {
         );
         let root = scoped.auth_provider_root(&envelope.provider_id);
         scoped.check_custody(&envelope).unwrap();
+        let prepared = scoped
+            .prepare_auth_inner(&envelope, Some(&package))
+            .unwrap();
         crate::machine_floor::MISSING_POLICY
             .scope((), async {
                 assert!(
@@ -6223,6 +6250,16 @@ mod tests {
                         .prepare_auth_inner(&envelope, Some(&package))
                         .is_err()
                 );
+                assert!(
+                    scoped
+                        .commit_prepared_auth(
+                            &envelope,
+                            Some(&package),
+                            prepared,
+                            &scoped.auth_candidates.lock()
+                        )
+                        .is_err()
+                );
                 assert!(!root.exists());
                 let mut wipe = envelope.clone();
                 wipe.action = ProviderAuthAction::Wipe;
@@ -6235,6 +6272,17 @@ mod tests {
                 store.apply_auth(&wipe).await.unwrap();
                 assert!(root.join("replica-current.json").exists());
                 assert!(scoped.require_custody("claude-deepseek").is_ok());
+                store
+                    .watch_custody(|_, _| async { panic!("missing evidence must not wipe") })
+                    .await
+                    .unwrap();
+                assert!(root.exists());
+            })
+            .await;
+        crate::machine_floor::DENIED_POLICY
+            .scope((), async {
+                store.watch_custody(|_, _| async { Ok(()) }).await.unwrap();
+                assert!(!root.exists());
             })
             .await;
     }

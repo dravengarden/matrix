@@ -10,15 +10,15 @@
 use super::*;
 use std::os::unix::process::CommandExt as _;
 
-tokio::task_local! {pub(super) static INSTALL_PROVIDER:String;}
-fn wrap_probe(command: &mut tokio::process::Command) -> Result<()> {
-    if let Ok(provider) = INSTALL_PROVIDER.try_with(Clone::clone)
+tokio::task_local! {pub(super) static INSTALL_PROVIDER:(String,PathBuf);}
+fn wrap_probe(command: &mut tokio::process::Command) -> Result<Option<FloorUnit>> {
+    if let Ok(provider) = INSTALL_PROVIDER.try_with(|p| p.0.clone())
         && crate::machine_floor::required(&provider)
     {
         crate::machine_floor::check(&provider)?;
-        crate::machine_floor::process::helper(command)?;
+        return FloorUnit::helper(command).map(Some);
     }
-    Ok(())
+    Ok(None)
 }
 /// Probe the staged launch command, except for an account-sandboxed Provider.
 /// Returns `true` when the platform confirmed every probe descendant exited
@@ -36,7 +36,7 @@ pub(super) async fn probe_provider_runtime(
     }
     let mut cmd = tokio::process::Command::new(command);
     cmd.arg("--version");
-    wrap_probe(&mut cmd)?;
+    let _unit = wrap_probe(&mut cmd)?;
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -71,12 +71,8 @@ pub(super) async fn probe_released_component(
     executable: &Path,
     artifact: &ReleasedPrivateComponent,
 ) -> Result<bool> {
-    let directory = std::env::temp_dir().join(format!(
-        "cowboy-component-probe-{:032x}",
-        rand::random::<u128>()
-    ));
-    fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    let home = StagedProbeHome(directory);
+    let home = component_probe_home()?;
+    let mut _unit = None;
     let mut child = None;
     let mut containment = None;
     for attempt in 0..=4 {
@@ -99,7 +95,7 @@ pub(super) async fn probe_released_component(
                 command.env(name, value);
             }
         }
-        wrap_probe(&mut command)?;
+        _unit = wrap_probe(&mut command)?;
         command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -151,6 +147,36 @@ pub(super) async fn probe_released_component(
         "staged Provider component probe exited {status}"
     );
     Ok(tree_exit_confirmed)
+}
+
+fn component_probe_home() -> Result<StagedProbeHome> {
+    let directory = INSTALL_PROVIDER
+        .try_with(|p| p.1.clone())
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join(format!(
+            "cowboy-component-probe-{:032x}",
+            rand::random::<u128>()
+        ));
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    let home = StagedProbeHome(directory);
+    Ok(home)
+}
+#[cfg(test)]
+#[test]
+fn machine_floor_private_probe_home_is_shared_and_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tempfile::tempdir().unwrap();
+    INSTALL_PROVIDER.sync_scope(("claude-code".into(), state.path().into()), || {
+        let home = component_probe_home().unwrap();
+        let path = home.0.clone();
+        assert_eq!(path.parent(), Some(state.path()));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        drop(home);
+        assert!(!path.exists());
+    });
 }
 
 #[cfg(test)]

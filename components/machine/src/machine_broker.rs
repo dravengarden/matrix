@@ -331,6 +331,7 @@ struct WorkerPeer {
     last_hinted_target: Option<crate::runtime_wire::DeliveryTarget>,
     crashed_drain_fenced: bool,
     floor_confined: bool,
+    floor_binding: Option<(String, String)>,
     peer_pid: Option<u32>,
     /// Highest `runtime_seq` reflected in `snapshot.pending_prompt_count` so
     /// replayed `TurnStarted` / `UndeliveredPrompt` events cannot double-subtract
@@ -820,51 +821,6 @@ impl Broker {
         post_edit::notify_orphaned(orphaned);
     }
 
-    /// Deliver only to the exact live turn, never queue for a future worker.
-    /// Validate and enqueue under the worker-map lock: rollout admission also
-    /// takes workers before replacing, which records an actual Stop.
-    fn route_current_turn(&self, session_id: &str, command: WorkerCommand) -> bool {
-        let workers = self.workers.lock();
-        let Some(worker) = workers.get(session_id) else {
-            return false;
-        };
-        let snapshot = &worker.snapshot;
-        if worker.crashed_drain_fenced
-            || !snapshot.draining_current_turn_supported()
-            || matches!(snapshot.state, WorkerState::Exited | WorkerState::Crashed)
-            || self.replacing.lock().contains_key(session_id)
-        {
-            return false;
-        }
-        let eligible = match &command {
-            WorkerCommand::CancelTurn { target, .. } => {
-                snapshot.delivery_controls.version > 0
-                    && snapshot.worker_epoch == target.worker_epoch
-                    && snapshot.current_turn_id.as_deref() == Some(target.turn_id.as_str())
-            }
-            WorkerCommand::Steer {
-                worker_epoch,
-                turn_id,
-                next_checkpoint,
-                ..
-            } => {
-                snapshot.worker_epoch == *worker_epoch
-                    && snapshot.delivery_turn_id() == Some(turn_id.as_str())
-                    && snapshot.supports_current_turn
-                    && (!*next_checkpoint || snapshot.delivery_controls.next_checkpoint)
-            }
-            _ => unreachable!("not a current-turn command"),
-        };
-        eligible
-            && worker
-                .tx
-                .send(Frame::WorkerCommand {
-                    session_id: session_id.to_owned(),
-                    command,
-                })
-                .is_ok()
-    }
-
     fn route_worker(&self, session_id: &str, command: WorkerCommand) {
         let is_drain = matches!(command, WorkerCommand::Drain);
         let terminal_stop = matches!(&command, WorkerCommand::Stop { .. });
@@ -1123,6 +1079,7 @@ impl Broker {
                 return false;
             }
         }
+        let binding = self.verify_floor_snapshot(&snapshot, connection_id);
         let mut state = snapshot.state;
         let launch = snapshot.launch.clone();
         // Keep declaration validation and replacement in one critical section.
@@ -1190,6 +1147,9 @@ impl Broker {
                 self.record_session_uncertain_effect(&session_id, effect);
             }
             worker.raw_wrap_up_steering = snapshot.wrap_up_steering;
+            if worker.floor_binding.is_none() {
+                worker.floor_binding = binding;
+            }
             worker.snapshot = snapshot;
             worker.last_seen = Instant::now();
             accepted = true;
@@ -5709,6 +5669,46 @@ mod tests {
             1,
         );
         (broker, launch, rx)
+    }
+
+    #[tokio::test]
+    async fn machine_floor_adoption_steer_cancellation_and_lost_ack() {
+        let (broker, mut launch, mut rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        let (tx, mut acks) = mpsc::unbounded_channel();
+        broker.install_controller(tx);
+        launch.provider = "matrix-pi-anthropic".into();
+        launch.provider_generation_digest = format!("sha256:{}", "a".repeat(64));
+        let snapshot = {
+            let mut workers = broker.workers.lock();
+            let peer = workers.get_mut("sess-1").unwrap();
+            peer.floor_confined = true;
+            peer.snapshot.launch = Some(launch.clone());
+            peer.snapshot.supports_current_turn = true;
+            peer.snapshot.delivery_controls.version =
+                crate::runtime_wire::DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION;
+            peer.snapshot.delivery_controls.next_checkpoint = true;
+            peer.snapshot.clone()
+        };
+        crate::machine_floor::MISSING_POLICY.scope((),async {
+            assert!(broker.verify_floor_snapshot(&snapshot,1).is_none());
+            let source:cowboy_provider_sdk::StandardProviderSource=serde_json::from_str(include_str!("../../../plugins/matrix-pi-anthropic/provider.json")).unwrap();
+            let mut manifest=cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap().manifest;
+            launch.provider_version=manifest.version.clone();
+            launch.provider_behavior=Some(manifest.runtime.behavior.clone());
+            crate::machine_floor::worker_contract(&manifest,&launch).unwrap();
+            manifest.authentication.portable_schema="anthropic-oauth-v9".into();
+            assert!(crate::machine_floor::worker_contract(&manifest,&launch).is_err());
+            let target=crate::runtime_wire::DeliveryTarget{worker_epoch:"epoch-1".into(),turn_id:"turn-1".into()};
+            assert_current_turn_routes(&broker,&mut rx,&mut acks,&target,[false,true]).await;
+            broker.dispatched_prompts.lock().record("sess-1","lost","epoch-1");
+            broker.route_prompt_guarded("sess-1",WorkerCommand::Prompt{
+                command_id:"lost".into(),turn_id:"turn-1".into(),content:vec![],cmid:None,trace:None,echo_artifacts:false,observe_subagents:false,expected_worker_epoch:None,acknowledged_uncertain_sequence:None,
+            });
+            assert!(matches!(acks.try_recv(),Ok(Frame::CommandAck{accepted:false, reason:Some(reason),..}) if reason.starts_with("delivery_ambiguous:")));
+            assert_eq!(broker.dispatched_prompts.lock().get("sess-1","lost"),Some("epoch-1"));
+            assert!(rx.try_recv().is_err());
+        }).await;
     }
 
     async fn assert_current_turn_routes(

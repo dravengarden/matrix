@@ -2,9 +2,15 @@
 //! environment, then rebuild that closed environment inside the restricted unit.
 use super::*;
 use std::time::Duration;
-pub fn unit_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<Vec<String>> {
+fn unit_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<(String, Vec<String>)> {
     ensure!(witness::capable(), "machine_floor_failed_confinement");
-    restricted_args(env, plugin)
+    let unit = format!(
+        "cowboy-auth-floor-{}.service",
+        uuid::Uuid::new_v4().simple()
+    );
+    let mut args = restricted_args(env, plugin)?;
+    args.insert(1, format!("--unit={unit}"));
+    Ok((unit, args))
 }
 fn restricted_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<Vec<String>> {
     env.retain(|name, _| {
@@ -23,6 +29,7 @@ fn restricted_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<V
     let mut args: Vec<_> = [
         "systemd-run",
         "--user",
+        "--slice=app.slice",
         "--quiet",
         "--wait",
         "--pipe",
@@ -63,17 +70,18 @@ pub fn plugin(
     id: &str,
     command: &mut Vec<String>,
     env: &mut BTreeMap<String, String>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if required(id) {
         check(id)?;
-        let mut wrapped = unit_args(env, true)?;
+        let (unit, mut wrapped) = unit_args(env, true)?;
         wrapped.append(command);
         *command = wrapped;
+        return Ok(Some(unit));
     }
-    Ok(())
+    Ok(None)
 }
 
-pub fn helper(command: &mut tokio::process::Command) -> Result<()> {
+pub fn helper(command: &mut tokio::process::Command) -> Result<String> {
     let original = command.as_std();
     let mut env = BTreeMap::new();
     for (key, value) in original.get_envs() {
@@ -87,7 +95,7 @@ pub fn helper(command: &mut tokio::process::Command) -> Result<()> {
             );
         }
     }
-    let args = unit_args(&mut env, false)?;
+    let (unit, args) = unit_args(&mut env, false)?;
     let mut wrapped = tokio::process::Command::new(&args[0]);
     if let Some(dir) = original.get_current_dir() {
         wrapped.current_dir(dir).arg("--same-dir");
@@ -99,7 +107,7 @@ pub fn helper(command: &mut tokio::process::Command) -> Result<()> {
         .env_clear()
         .envs(env);
     *command = wrapped;
-    Ok(())
+    Ok(unit)
 }
 
 pub async fn verify_unit(unit: &str, pid: Option<u32>) -> Result<()> {

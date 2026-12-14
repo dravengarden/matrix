@@ -151,10 +151,7 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
     .map(OsString::from)
     .collect();
     if launch.floor_confined {
-        arguments.extend([
-            crate::machine_floor::PROPERTY.into(),
-            crate::machine_floor::UNSET.into(),
-        ]);
+        arguments.push(crate::machine_floor::UNSET.into());
     }
     arguments.push(OsString::from("--"));
     arguments.push(launch.launcher.as_os_str().to_owned());
@@ -889,11 +886,13 @@ mod tests {
             arguments: vec!["run".into(), "--display".into(), ":7".into()],
         };
         launch.floor_confined = true;
+        let restricted = systemd_run_arguments(&launch);
         assert!(
-            systemd_run_arguments(&launch)
+            !restricted
                 .iter()
                 .any(|a| a == crate::machine_floor::PROPERTY)
         );
+        assert!(restricted.iter().any(|a| a == crate::machine_floor::UNSET));
         launch.floor_confined = false;
         let arguments: Vec<String> = systemd_run_arguments(&launch)
             .into_iter()

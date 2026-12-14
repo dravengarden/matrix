@@ -87,8 +87,14 @@ impl BrowserManager {
         // A Machine that enforces a policy on every unit (`browser.ipv4_only`)
         // runs this one with it whatever the open names; an existing unit
         // was started (or kept at adoption) only with it.
-        let network = self.enforced_network.or(network);
-        if !crate::machine_floor::browser_allowed(variant == PolicyVariant::Guarded) {
+        // The sealed IPv4 AppArmor profile survives the bootstrap transition.
+        // A systemd seccomp filter would set no_new_privs and prevent it.
+        let network = if crate::machine_floor::configured() && variant != PolicyVariant::Guarded {
+            Some(BrowserNetwork::Ipv4OnlyV1)
+        } else {
+            self.enforced_network.or(network)
+        };
+        if !browser_floor_permits(Some(variant), network) {
             return hibernated(Reason::HostRequirements);
         }
         // Browser instances are plain per-account tabs, independent of any
@@ -376,11 +382,6 @@ impl BrowserManager {
             let status = unit::wait_running(&unit_name, UNIT_START_TIMEOUT)
                 .await
                 .map_err(Failure::internal)?;
-            if launch.floor_confined {
-                crate::machine_floor::process::verify_unit(&unit_name, Some(status.main_pid))
-                    .await
-                    .map_err(Failure::internal)?;
-            }
             cgroup_dir = status.cgroup_dir();
             invocation_id = Some(status.invocation_id.clone()).filter(|id| !id.is_empty());
             capacity
