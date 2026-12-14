@@ -78,55 +78,8 @@ impl Mirror {
                     .await?;
             }
             if kind == "agents" {
-                let current = self
-                    .store
-                    .agent(caller.owner, id)
-                    .await?
-                    .context("unknown agent")?;
-                ensure!(!current.archived, "archived agent");
-                c.policy
-                    .insert(key.clone(), current.current_revision.try_into()?);
-                let fields = &r.document["fields"];
-                let before = &current.definition;
-                let receipt = self.admission(caller, before, &mut c).await?;
-                for (field, value) in [("effort", &before.effort), ("model", &before.model)] {
-                    ensure!(
-                        fields.get(field).is_none_or(|next| next == value),
-                        "unresolved execution effect"
-                    );
-                }
-                let mut previous = Effects::default();
-                let mut next = Effects::default();
-                for (field, items) in [("tools", &before.tools), ("skills", &before.skills)] {
-                    let selections: Vec<String> = fields
-                        .get(field)
-                        .map(|v| serde_json::from_value(v.clone()))
-                        .transpose()?
-                        .unwrap_or_else(|| items.clone());
-                    ensure!(
-                        selections.iter().all(|item| items.contains(item)),
-                        "unresolved agent reference"
-                    );
-                    previous
-                        .choices
-                        .extend(items.iter().map(|v| format!("{field}/{v}")));
-                    next.choices
-                        .extend(selections.iter().map(|v| format!("{field}/{v}")));
-                }
-                if fields["delete"] == true {
-                    next = Effects::default();
-                }
-                c.resolved.insert(
-                    key.clone(),
-                    Resolution {
-                        revision: candidate.revision(key).unwrap(),
-                        bounds: None,
-                        admissions: BTreeSet::from([receipt]),
-                        before: previous,
-                        after: next,
-                    },
-                );
-                c.writable.insert(key.clone());
+                self.agent_context(caller, key, id, &candidate, &mut c)
+                    .await?;
             }
             if kind == "notifications" {
                 let (rev, generation) = self
@@ -191,6 +144,65 @@ impl Mirror {
             }
         }
         Ok(c)
+    }
+    async fn agent_context(
+        &self,
+        caller: &Caller<'_>,
+        key: &str,
+        id: &str,
+        candidate: &compiler::Candidate,
+        c: &mut compiler::Context,
+    ) -> Result<()> {
+        let current = self
+            .store
+            .agent(caller.owner, id)
+            .await?
+            .context("unknown agent")?;
+        ensure!(!current.archived, "archived agent");
+        c.policy
+            .insert(key.to_owned(), current.current_revision.try_into()?);
+        let fields = &candidate.0[key].document["fields"];
+        let before = &current.definition;
+        let receipt = self.admission(caller, before, c).await?;
+        for (field, value) in [("effort", &before.effort), ("model", &before.model)] {
+            ensure!(
+                fields.get(field).is_none_or(|next| next == value),
+                "unresolved execution effect"
+            );
+        }
+        let mut previous = Effects::default();
+        let mut next = Effects::default();
+        for (field, items) in [("tools", &before.tools), ("skills", &before.skills)] {
+            let selections: Vec<String> = fields
+                .get(field)
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()?
+                .unwrap_or_else(|| items.clone());
+            ensure!(
+                selections.iter().all(|item| items.contains(item)),
+                "unresolved agent reference"
+            );
+            previous
+                .choices
+                .extend(items.iter().map(|v| format!("{field}/{v}")));
+            next.choices
+                .extend(selections.iter().map(|v| format!("{field}/{v}")));
+        }
+        if fields["delete"] == true {
+            next = Effects::default();
+        }
+        c.resolved.insert(
+            key.to_owned(),
+            Resolution {
+                revision: candidate.revision(key).unwrap(),
+                bounds: None,
+                admissions: BTreeSet::from([receipt]),
+                before: previous,
+                after: next,
+            },
+        );
+        c.writable.insert(key.to_owned());
+        Ok(())
     }
     async fn route_context(
         &self,
