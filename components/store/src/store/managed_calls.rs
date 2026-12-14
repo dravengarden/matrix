@@ -1,12 +1,22 @@
 //! Parent-scoped immutable admission and compare-and-set lifecycle persistence.
 
+mod approvals;
 mod notice_delivery;
+mod peer_approval_notices;
 mod wait_observation;
 use super::{PostgresStorage, SqliteStorage, StorageBackend, Store};
 use crate::managed_calls::Request;
 use crate::managed_calls::lifecycle::{Record, State};
 use crate::store::observed_sql as sql;
 use anyhow::{Result, ensure};
+pub use approvals::{
+    ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
+    ApprovalScopeKind, ApprovalState, DecideApprovalOutcome, DeferredDispatchState,
+    DeferredSettlement, ManagedCallApproval, NewApproval, PolicyApplyState, RecordApprovalOutcome,
+};
+pub(in crate::store) use approvals::{
+    expire_approvals_for_locked_pg, expire_approvals_for_locked_sqlite,
+};
 pub use notice_delivery::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
     NoticeDeliveryState, NoticeEchoEvidence, completion_id_for_call, is_completed_turn_stop_reason,
@@ -14,6 +24,12 @@ pub use notice_delivery::{
 pub(in crate::store) use notice_delivery::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite, project_events_pg,
     project_events_sqlite,
+};
+pub use peer_approval_notices::{
+    ApprovalNoticeOutcome, ApprovalNoticeRecord, IrrecoverableReason, NewPeerNotice,
+    NoticeDispatchProvenance, NoticeLedgerFields, PeerNoticeCommit, PeerNoticeKind,
+    PeerNoticeRecord, PeerWatchKey, PendingSnapshot, UnconfirmedNotice,
+    approval_notice_completion_id, rebind_prefix,
 };
 use sha2::{Digest as _, Sha256};
 pub use wait_observation::NoticeReconciliation;

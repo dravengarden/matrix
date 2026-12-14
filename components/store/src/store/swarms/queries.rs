@@ -600,6 +600,22 @@ macro_rules! swarms_impl {
                 req: EnsureSwarmRequest,
             ) -> Result<SwarmRecord> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "swarms::ensure_active_swarm").await?;
+                // Canonical lock order: the coordinator session row before
+                // `swarms`, refusing a trashed or deleted coordinator.
+                let live_sql = concat!(
+                    "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
+                    $deleted_col,
+                    " IS NULL",
+                    $for_update
+                );
+                let coordinator: Option<String> = sql::query_scalar(live_sql)
+                    .bind(&req.coordinator_session_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                if coordinator.is_none() {
+                    sql::rollback(tx).await?;
+                    anyhow::bail!("swarm coordinator session is trashed, deleted or missing");
+                }
                 let existing_sql = format!(
                     "SELECT {SWARM_COLS} FROM swarms \
                      WHERE coordinator_session_id = $1 AND state <> 'closed'{}",
@@ -800,7 +816,7 @@ macro_rules! swarms_impl {
                 }
                 // Global lock order step 3: sessions + Clear epoch + swarms row lock.
                 let coord_sql = concat!(
-                    "SELECT id FROM sessions WHERE id = $1 AND ",
+                    "SELECT id FROM sessions WHERE id = $1 AND trashed_at_ms IS NULL AND ",
                     $deleted_col,
                     " IS NULL",
                     $for_update

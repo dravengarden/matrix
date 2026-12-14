@@ -356,7 +356,7 @@ impl Hub {
         let duplicate;
         let notice_cmid = cmid
             .as_ref()
-            .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
+            .filter(|id| crate::agent_model::is_runtime_ledger_notice_cmid(id))
             .cloned();
         {
             let mut sessions = self.inner.sessions.lock();
@@ -538,7 +538,7 @@ impl Hub {
             let mut settled = Vec::new();
             s.queue.retain(|m| {
                 if m.cmid.as_deref() == Some(cmid) {
-                    if crate::agent_model::is_tracked_notice_cmid(cmid) {
+                    if crate::agent_model::is_runtime_ledger_notice_cmid(cmid) {
                         settled.push((cmid.to_owned(), "owner_withdrawn".to_owned()));
                     }
                     false
@@ -750,7 +750,7 @@ pub(super) fn extract_notice_settlements<'a>(
     items
         .into_iter()
         .filter_map(|m| m.cmid.as_deref())
-        .filter(|c| crate::agent_model::is_tracked_notice_cmid(c))
+        .filter(|c| crate::agent_model::is_runtime_ledger_notice_cmid(c))
         .map(|c| (c.to_owned(), "owner_withdrawn".to_owned()))
         .collect()
 }

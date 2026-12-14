@@ -7,7 +7,7 @@
 //! `upsert_event_batch_with_anchors` transaction.
 
 use super::super::AppState;
-use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, Status, is_tracked_notice_cmid};
+use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, Status, is_runtime_ledger_notice_cmid};
 use crate::core::Hub;
 use crate::store::{
     CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeDeliveryState,
@@ -65,7 +65,7 @@ async fn before_notice_dispatch_in(
     session_id: &str,
     cmid: Option<&str>,
 ) -> DispatchGate {
-    let Some(completion_id) = cmid.filter(|id| is_tracked_notice_cmid(id)) else {
+    let Some(completion_id) = cmid.filter(|id| is_runtime_ledger_notice_cmid(id)) else {
         return DispatchGate::Proceed(None);
     };
     let _commit_guard = hub.pending_commit_lock(session_id).await;
@@ -262,7 +262,9 @@ async fn adopt_legacy_queued_notice_before_dispatch(
             return DispatchGate::DropDuplicate;
         }
         Some(NoticeKind::Call) => {}
-        None => return DispatchGate::Proceed(None),
+        // Peer/approval notices keep the legacy queue path until their
+        // runtime ledger cutover.
+        Some(NoticeKind::Peer | NoticeKind::Approval) | None => return DispatchGate::Proceed(None),
     }
     let Some(call_id) = completion_id.strip_prefix(CALL_NOTICE_PREFIX) else {
         return DispatchGate::Proceed(None);
@@ -399,7 +401,7 @@ async fn after_notice_dispatch_error_in(
     cmid: Option<&str>,
     claim_token: Option<&NoticeDispatchToken>,
 ) {
-    let Some(completion_id) = cmid.filter(|id| is_tracked_notice_cmid(id)) else {
+    let Some(completion_id) = cmid.filter(|id| is_runtime_ledger_notice_cmid(id)) else {
         return;
     };
     hub.clear_notice_claim(session_id, completion_id);
@@ -446,21 +448,24 @@ pub async fn prune_settled_restored_notices(
         let mut retained = Vec::with_capacity(session.queue.len());
         let mut changed = false;
         for msg in session.queue.drain(..) {
-            let drop_settled =
-                if let Some(cmid) = msg.cmid.as_deref().filter(|id| is_tracked_notice_cmid(id)) {
-                    matches!(
-                        store
-                            .call_notice_by_parent_completion_id(&session.meta.id, cmid)
-                            .await,
-                        Ok(Some(delivery))
-                            if matches!(
-                                delivery.state,
-                                NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
-                            )
-                    )
-                } else {
-                    false
-                };
+            let drop_settled = if let Some(cmid) = msg
+                .cmid
+                .as_deref()
+                .filter(|id| is_runtime_ledger_notice_cmid(id))
+            {
+                matches!(
+                    store
+                        .call_notice_by_parent_completion_id(&session.meta.id, cmid)
+                        .await,
+                    Ok(Some(delivery))
+                        if matches!(
+                            delivery.state,
+                            NoticeDeliveryState::Consumed | NoticeDeliveryState::Unknown
+                        )
+                )
+            } else {
+                false
+            };
             if drop_settled {
                 changed = true;
             } else {
@@ -475,7 +480,7 @@ pub async fn prune_settled_restored_notices(
             if draft
                 .cmid
                 .as_deref()
-                .is_some_and(crate::agent_model::is_reserved_call_notice_cmid)
+                .is_some_and(crate::agent_model::is_runtime_reserved_notice_cmid)
             {
                 draft.cmid = None;
                 changed = true;

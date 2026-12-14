@@ -196,10 +196,12 @@ impl Store {
     }
 
     /// Delete `prompt_dispatches` belonging to soft-deleted sessions about to
-    /// be hard-purged. Scoped strictly to expired rows in `sessions` so a
-    /// brand-new session whose `StoreWrite::InsertSession` has not flushed yet
-    /// is never touched.
-    pub(super) async fn purge_prompt_dispatches_for_expired_sessions(
+    /// be hard-purged, under the same `session_work.blocks_purge` and Plugin
+    /// uninstall guards as the purge itself. Scoped strictly to expired rows
+    /// in `sessions` so a brand-new session whose `StoreWrite::InsertSession`
+    /// has not flushed yet is never touched. `Store::purge_deleted` deletes
+    /// dispatches inside its own transaction instead.
+    pub async fn purge_prompt_dispatches_for_expired_sessions(
         &self,
         retention_days: i64,
     ) -> Result<()> {
@@ -341,17 +343,13 @@ impl PostgresStorage {
         &self,
         retention_days: i64,
     ) -> Result<()> {
-        sql::query(
+        sql::query(&format!(
             "DELETE FROM prompt_dispatches WHERE session_id IN ( \
              SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
-             AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
-                 WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
-                 AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
-             AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-                 WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
-                 AND operation.phase NOT IN ('completed', 'compensated', 'aborted')))",
-        )
+             {})",
+            crate::store::session_work::work_purge_guards()
+        ))
         .bind(i32::try_from(retention_days).unwrap_or(3))
         .execute(&self.pool)
         .await
@@ -395,17 +393,13 @@ impl SqliteStorage {
         retention_days: i64,
     ) -> Result<()> {
         let retention_ms = retention_days.saturating_mul(86_400_000);
-        sql::query(
+        sql::query(&format!(
             "DELETE FROM prompt_dispatches WHERE session_id IN ( \
              SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 \
-             AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
-                 WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
-                 AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
-             AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-                 WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
-                 AND operation.phase NOT IN ('completed', 'compensated', 'aborted')))",
-        )
+             {})",
+            crate::store::session_work::work_purge_guards()
+        ))
         .bind(retention_ms)
         .bind(chrono::Utc::now().timestamp_millis())
         .execute(&self.pool)
@@ -520,6 +514,85 @@ async fn expired_dispatch_purge_waits_for_any_agent_provider_uninstall() {
 #[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
 async fn postgres_expired_dispatch_purge_waits_for_any_agent_provider_uninstall() {
     expired_dispatch_purge_waits_for_any_agent_provider_uninstall_contract(
+        &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
+    )
+    .await;
+}
+
+#[cfg(test)]
+async fn dispatch_count(store: &Store, session_id: &str) -> i64 {
+    let query = "SELECT COUNT(*) FROM prompt_dispatches WHERE session_id = $1";
+    match &store.backend {
+        StorageBackend::Postgres(db) => sql::query_scalar(query)
+            .bind(session_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        StorageBackend::Sqlite(db) => sql::query_scalar(query)
+            .bind(session_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+    }
+}
+
+#[cfg(test)]
+async fn expired_dispatch_purge_is_atomic_with_session_purge_contract(url: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::connect(url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    for id in ["purged", "blocked", "live"] {
+        store
+            .insert_session(&crate::store::fixtures::session(id))
+            .await
+            .unwrap();
+        store.execute_for_test(&format!("INSERT INTO prompt_dispatches(session_id,cmid,origin,trigger_origin,dispatched_at_ms) VALUES ('{id}','cmid','\"human\"','\"human\"',9000000000000)")).await.unwrap();
+    }
+    // Session-owned work (a pending wakeup) blocks hard purge, and with it
+    // the purge of that session's dispatch provenance.
+    store
+        .execute_for_test(
+            "INSERT INTO scheduled_wakeups (session_id, fire_at_ms, prompt) VALUES ('blocked', 1, 'w')",
+        )
+        .await
+        .unwrap();
+    store.delete_session("purged").await.unwrap();
+    store.delete_session("blocked").await.unwrap();
+    store
+        .purge_prompt_dispatches_for_expired_sessions(-1)
+        .await
+        .unwrap();
+    assert_eq!(dispatch_count(&store, "blocked").await, 1);
+    assert_eq!(dispatch_count(&store, "purged").await, 0);
+    store.execute_for_test("INSERT INTO prompt_dispatches(session_id,cmid,origin,trigger_origin,dispatched_at_ms) VALUES ('purged','cmid','\"human\"','\"human\"',9000000000000)").await.unwrap();
+    // `purge_deleted` deletes the exact purged set's dispatches in its own
+    // transaction (no pre-pass), leaving blocked and live sessions intact.
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    assert_eq!(dispatch_count(&store, "purged").await, 0);
+    assert_eq!(dispatch_count(&store, "blocked").await, 1);
+    assert_eq!(dispatch_count(&store, "live").await, 1);
+    store
+        .execute_for_test("DELETE FROM scheduled_wakeups WHERE session_id = 'blocked'")
+        .await
+        .unwrap();
+    assert_eq!(store.purge_deleted(-1).await.unwrap(), 1);
+    assert_eq!(dispatch_count(&store, "blocked").await, 0);
+    assert_eq!(dispatch_count(&store, "live").await, 1);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn expired_dispatch_purge_is_atomic_with_session_purge() {
+    expired_dispatch_purge_is_atomic_with_session_purge_contract("sqlite::memory:").await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_expired_dispatch_purge_is_atomic_with_session_purge() {
+    expired_dispatch_purge_is_atomic_with_session_purge_contract(
         &std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap(),
     )
     .await;

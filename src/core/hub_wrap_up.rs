@@ -383,7 +383,7 @@ impl Hub {
                         s.drafts[pos]
                             .cmid
                             .clone()
-                            .filter(|cid| !crate::agent_model::is_reserved_call_notice_cmid(cid))
+                            .filter(|cid| !crate::agent_model::is_runtime_reserved_notice_cmid(cid))
                     });
                     if let Some(op) = effective_cmid.as_deref()
                         && Self::prompt_already_accepted_excluding_draft(s, op, Some(pos))

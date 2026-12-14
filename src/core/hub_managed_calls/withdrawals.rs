@@ -503,7 +503,7 @@ impl Hub {
                 if let Some(cmid) = row
                     .cmid
                     .as_deref()
-                    .filter(|c| crate::agent_model::is_tracked_notice_cmid(c))
+                    .filter(|c| crate::agent_model::is_runtime_ledger_notice_cmid(c))
                 {
                     notices.push((id.clone(), cmid.to_owned()));
                 }
@@ -521,7 +521,7 @@ impl Hub {
             .queue
             .first()
             .and_then(|row| row.cmid.as_deref())
-            .filter(|cmid| crate::agent_model::is_tracked_notice_cmid(cmid))
+            .filter(|cmid| crate::agent_model::is_runtime_ledger_notice_cmid(cmid))
             .map(str::to_owned)
     }
 
@@ -538,7 +538,7 @@ impl Hub {
     ) {
         let Some(notice_cid) = cmid
             .as_deref()
-            .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
+            .filter(|id| crate::agent_model::is_runtime_ledger_notice_cmid(id))
             .map(str::to_owned)
         else {
             // A server-created recovery draft has no cmid. Its original operation

@@ -120,7 +120,7 @@ impl Store {
 }
 
 macro_rules! queries {
-    ($backend:ty, $database:ty, $begin:literal, $for_update:literal, $deleted:literal, $updated:literal, $time_column:literal, $time:literal) => {
+    ($backend:ty, $database:ty, $begin:literal, $for_update:literal, $deleted:literal, $updated:literal, $time_column:literal, $time:literal, $expire:path) => {
         impl $backend {
             async fn trash_idle_sessions(
                 &self, sessions: &[String], folders: &[String], pins: &[(String, Option<String>)], now: i64,
@@ -143,19 +143,14 @@ macro_rules! queries {
                         }
                     }
                 }
-                // PG takes fresh snapshots for these reads after the row lock
-                // waits. SQLite serializes all writers via BEGIN IMMEDIATE.
+                // Canonical lock order: the sorted session rows above, then
+                // the elapsed approvals they own. PG takes fresh snapshots for
+                // these reads after the row lock waits. SQLite serializes all
+                // writers via BEGIN IMMEDIATE.
+                $expire(&mut tx, sessions, now).await?;
                 for id in sessions {
-                    let active: bool = sql::query_scalar(
-                        "SELECT EXISTS(SELECT 1 FROM background_commands
-                           WHERE session_id = $1 AND state IN ('starting','running','stopping'))
-                         OR EXISTS(SELECT 1 FROM subagent_sessions
-                           WHERE parent_session_id = $1 AND state IN ('starting','running','stopping'))
-                         OR EXISTS(SELECT 1 FROM managed_agent_calls
-                           WHERE parent_session_id = $1 AND state IN ('queued','starting','running','waiting_input','stopping'))
-                         OR EXISTS(SELECT 1 FROM workflows WHERE parent_session_id = $1
-                           AND (state IN ('starting','running','cancelling') OR cleanup_state <> 'confirmed'))",
-                    ).bind(id).fetch_one(&mut *tx).await?;
+                    let active: bool = sql::query_scalar(super::session_work::BLOCKS_TRASH)
+                        .bind(id).fetch_one(&mut *tx).await?;
                     if active { return Ok(TrashIdleResult::SessionRefused(id.clone())); }
                 }
                 Self::write_trash_state(&mut tx, sessions, Some(now), cascade).await?;
@@ -221,7 +216,8 @@ queries!(
     "deleted_at",
     "updated_at = now()",
     "updated_at",
-    "now()"
+    "now()",
+    super::managed_calls::expire_approvals_for_locked_pg
 );
 queries!(
     SqliteStorage,
@@ -231,5 +227,6 @@ queries!(
     "deleted_at_ms",
     "updated_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)",
     "updated_at_ms",
-    "CAST(unixepoch('subsec') * 1000 AS INTEGER)"
+    "CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+    super::managed_calls::expire_approvals_for_locked_sqlite
 );

@@ -83,9 +83,15 @@ pub mod swarms;
 pub mod worker_tasks;
 pub mod workflows;
 pub use managed_calls::{
-    CallNoticeDelivery, DispatchClaim, LegacyAdoptionOutcome, NoticeClaimRelease,
-    NoticeDeliveryState, NoticeEchoEvidence, NoticeReconciliation, completion_id_for_call,
-    is_completed_turn_stop_reason,
+    ApprovalDecision, ApprovalDecisionInput, ApprovalLookup, ApprovalNoticeInput,
+    ApprovalNoticeOutcome, ApprovalNoticeRecord, ApprovalScopeKind, ApprovalState,
+    CallNoticeDelivery, DecideApprovalOutcome, DeferredDispatchState, DeferredSettlement,
+    DispatchClaim, IrrecoverableReason, LegacyAdoptionOutcome, ManagedCallApproval, NewApproval,
+    NewPeerNotice, NoticeClaimRelease, NoticeDeliveryState, NoticeDispatchProvenance,
+    NoticeEchoEvidence, NoticeLedgerFields, NoticeReconciliation, PeerNoticeCommit, PeerNoticeKind,
+    PeerNoticeRecord, PeerWatchKey, PendingSnapshot, PolicyApplyState, RecordApprovalOutcome,
+    UnconfirmedNotice, approval_notice_completion_id, completion_id_for_call,
+    is_completed_turn_stop_reason, rebind_prefix,
 };
 pub mod operation_probe;
 pub mod preferences;
@@ -97,6 +103,7 @@ pub mod session_lineage;
 mod session_metadata;
 pub mod session_mutation;
 pub mod session_pinned_docs;
+pub mod session_work;
 pub mod standalone_browsers;
 pub use native_conversation_purges::{
     NativeConversationPurgeConflictError, is_native_conversation_purge_conflict,
@@ -1820,15 +1827,6 @@ impl Store {
     ) -> Result<()> {
         self.update_pending_with_notice_ops(session_id, queue, drafts, &[], &[], &[])
             .await
-    }
-
-    pub async fn upsert_wakeup(
-        &self,
-        session_id: &str,
-        fire_at_ms: i64,
-        prompt: &str,
-    ) -> Result<()> {
-        dispatch_storage!(self, upsert_wakeup(session_id, fire_at_ms, prompt))
     }
 
     pub async fn delete_wakeup(&self, session_id: &str) -> Result<()> {
@@ -5972,29 +5970,6 @@ impl PostgresStorage {
             .execute(&self.pool)
             .await
             .with_context(|| format!("UPDATE session pending {session_id}"))?;
-        Ok(())
-    }
-
-    /// Upsert a session's pending `ScheduleWakeup` from the durable baseline.
-    ///
-    /// # Errors
-    /// If the query fails.
-    pub async fn upsert_wakeup(
-        &self,
-        session_id: &str,
-        fire_at_ms: i64,
-        prompt: &str,
-    ) -> Result<()> {
-        sql::query(
-            "INSERT INTO scheduled_wakeups (session_id, fire_at_ms, prompt) VALUES ($1, $2, $3) \
-             ON CONFLICT (session_id) DO UPDATE SET fire_at_ms = $2, prompt = $3",
-        )
-        .bind(session_id)
-        .bind(fire_at_ms)
-        .bind(prompt)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPSERT wakeup {session_id}"))?;
         Ok(())
     }
 

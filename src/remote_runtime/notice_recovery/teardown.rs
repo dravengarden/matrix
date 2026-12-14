@@ -4,7 +4,7 @@
 use super::{
     Arc, CoreCommand, NoticeRequeueRequest, Ordering, Shared, StartSession, Status,
     UndeliveredRequeue, WorkerSnapshot, WorkerState, canonical_notice_payload,
-    is_tracked_notice_cmid,
+    is_runtime_ledger_notice_cmid,
 };
 
 struct UnsentDisconnectNotice {
@@ -31,7 +31,7 @@ fn extract_unsent_notices_on_disconnect(shared: &Shared) -> Vec<UnsentDisconnect
                 match cmd {
                     CoreCommand::Prompt {
                         cmid: Some(cid), ..
-                    } if is_tracked_notice_cmid(cid) => Some(key.clone()),
+                    } if is_runtime_ledger_notice_cmid(cid) => Some(key.clone()),
                     _ => None,
                 }
             })
@@ -300,7 +300,7 @@ pub(in crate::remote_runtime) fn requeue_rejected_command(
         requeue_rejected_without_cid(shared, session_id, command, reason);
         return;
     };
-    if !is_tracked_notice_cmid(&cid) {
+    if !is_runtime_ledger_notice_cmid(&cid) {
         requeue_rejected_ordinary_prompt(shared, session_id, command_id, content, cid, reason);
         return;
     }
@@ -567,7 +567,7 @@ pub(in crate::remote_runtime) fn park_ambiguous_prompt_command(
     } = command
     {
         super::super::prompt_tracking::retire_command(shared, session_id, &command_id);
-        let is_call_notice = cmid.as_deref().is_some_and(is_tracked_notice_cmid);
+        let is_call_notice = cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid);
         if !is_call_notice {
             let (text, cleaned) =
                 strip_prompt_preamble_and_text(&shared.hub, session_id, cmid.as_deref(), content);
@@ -721,7 +721,7 @@ pub(in crate::remote_runtime) fn recover_pending_prompts_on_disconnect(shared: &
                 let CoreCommand::Prompt { cmid, .. } = cmd else {
                     return None;
                 };
-                if cmid.as_deref().is_some_and(is_tracked_notice_cmid) {
+                if cmid.as_deref().is_some_and(is_runtime_ledger_notice_cmid) {
                     return None;
                 }
                 Some((key.clone(), version, cmd.clone(), attempted.contains(key)))

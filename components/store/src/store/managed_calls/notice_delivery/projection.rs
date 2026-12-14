@@ -1,17 +1,21 @@
 //! Live transcript event and transcript-clear projection into `managed_call_notices`.
 
-use super::{Result, is_completed_turn_stop_reason, notice_table};
-use crate::agent_model::{Event, Status, is_tracked_notice_cmid};
+use super::{
+    Result, is_completed_turn_stop_reason, kind_key, kind_table, kind_trusted_dispatch,
+    notice_kind_or_call, notice_table,
+};
+use crate::agent_model::{Event, NoticeKind, Status, is_tracked_notice_cmid};
 use crate::model::Envelope;
 use crate::store::observed_sql as sql;
 
-const NOTICE_TABLES: [&str; 5] = [
-    "managed_call_notices",
-    "background_command_notices",
-    "subagent_notices",
-    "swarm_notices",
-    "workflow_notices",
-];
+/// `(table, unqualified delivery key, table-qualified delivery key)` of every
+/// durable notice ledger.
+fn notice_tables() -> impl Iterator<Item = (&'static str, String, String)> {
+    NoticeKind::ALL.into_iter().map(|kind| {
+        let table = kind_table(kind);
+        (table, kind_key(kind, None), kind_key(kind, Some(table)))
+    })
+}
 
 /// Archive old Calls on transcript clear while keeping visible any Call whose
 /// opted-in completion notice is unconfirmed OR any active Call whose typed
@@ -142,14 +146,14 @@ macro_rules! project_events_fn {
                 .as_deref()
                 .filter(|id| is_tracked_notice_cmid(id))
             {
-                for table in NOTICE_TABLES {
+                for (table, key, _) in notice_tables() {
                     let supersede_sql = format!(
                         "UPDATE {table} \
                          SET state = 'unknown', reason = 'superseded_by_user_turn', \
                              updated_at_ms = {}(updated_at_ms + 1, $4) \
                          WHERE parent_session_id = $1 AND state = 'accepted' \
                            AND echo_seq IS NOT NULL AND echo_seq < $2 \
-                           AND completion_id != $3",
+                           AND {key} != $3",
                         $max_fn
                     );
                     sql::query(&supersede_sql)
@@ -164,12 +168,17 @@ macro_rules! project_events_fn {
                 // `dispatch_unconfirmed` row; never resurrect cancelled,
                 // superseded, withdrawn, or cleared notices.
                 let target_table = notice_table(cmid);
+                let kind = notice_kind_or_call(cmid);
+                let target_key = kind_key(kind, None);
+                // S3 ledgers settle only an echo backed by an authoritative
+                // Cowboy dispatch record, never a prefix-matched client echo.
+                let trusted = kind_trusted_dispatch(kind, "$1", "$2");
                 let accept_sql = format!(
                     "UPDATE {target_table} \
                      SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \
                          reason = NULL, updated_at_ms = {}(updated_at_ms + 1, $4) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 \
-                       AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
+                     WHERE parent_session_id = $1 AND {target_key} = $2 \
+                       AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')){trusted}",
                     $max_fn
                 );
                 sql::query(&accept_sql)
@@ -180,7 +189,7 @@ macro_rules! project_events_fn {
                     .execute(&mut **tx)
                     .await?;
             } else if envelope.cmid.is_some() {
-                for table in NOTICE_TABLES {
+                for (table, _, _) in notice_tables() {
                     let sql = format!(
                         "UPDATE {table} \
                          SET state = 'unknown', reason = 'superseded_by_user_turn', \
@@ -200,7 +209,7 @@ macro_rules! project_events_fn {
                 // Contiguous untagged multi-block continuation chunks (such as a
                 // rollover preamble followed by the notice text) belong to the
                 // same turn and must not supersede their own notice.
-                for table in NOTICE_TABLES {
+                for (table, _, qualified_key) in notice_tables() {
                     let sql = format!(
                         "UPDATE {table} \
                          SET state = 'unknown', reason = 'superseded_by_user_turn', \
@@ -215,7 +224,7 @@ macro_rules! project_events_fn {
                                  AND NOT ( \
                                      {} = 'update' \
                                      AND {} = 'user_message_chunk' \
-                                     AND ({} IS NULL OR {} = {table}.completion_id) \
+                                     AND ({} IS NULL OR {} = {qualified_key}) \
                                      AND COALESCE({}, '') != 'current_turn' \
                                  ) \
                            )",
@@ -246,7 +255,7 @@ macro_rules! project_events_fn {
             } else {
                 ("unknown", "turn_not_completed")
             };
-            for table in NOTICE_TABLES {
+            for (table, _, _) in notice_tables() {
                 if table == "swarm_notices" && completed {
                     let settle_sql = format!(
                         "UPDATE swarm_notices \
@@ -317,9 +326,9 @@ macro_rules! project_events_fn {
                         AND COALESCE(", $p_delivery, ", '') != 'current_turn' \
                     ))))))"
             );
-            for table in NOTICE_TABLES {
+            for (table, key, _) in notice_tables() {
                 let candidates_sql = format!(
-                    "SELECT completion_id, echo_seq FROM {table} \
+                    "SELECT {key}, echo_seq FROM {table} \
                      WHERE parent_session_id = $1 AND state = 'unknown' \
                        AND reason IN ('worker_stopped', 'turn_unconfirmed') \
                        AND echo_seq IS NOT NULL AND echo_seq < $2"
@@ -333,7 +342,7 @@ macro_rules! project_events_fn {
                     "UPDATE {table} \
                      SET state = 'consumed', reason = 'turn_completed', \
                          updated_at_ms = {}(updated_at_ms + 1, $3) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed'",
+                     WHERE parent_session_id = $1 AND {key} = $2 AND state != 'consumed'",
                     $max_fn
                 );
                 for (completion_id, echo_seq) in candidates {
@@ -427,7 +436,7 @@ macro_rules! project_events_fn {
                         status: Status::Crashed | Status::Interrupted | Status::Exited,
                         ..
                     } => {
-                        for table in NOTICE_TABLES {
+                        for (table, _, _) in notice_tables() {
                             let stop_sql = format!(
                                 "UPDATE {table} \
                                  SET state = 'unknown', reason = 'worker_stopped', \

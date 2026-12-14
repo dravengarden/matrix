@@ -100,6 +100,16 @@ pub const SWARM_NOTICE_PREFIX: &str = "swarm-notice:";
 /// Durable Target-hosted workflow completion notice prefix (`workflow-notice:<workflow_id>`).
 pub const WORKFLOW_NOTICE_PREFIX: &str = "workflow-notice:";
 
+/// A Controller notice telling a session that the turn of a prompt it sent
+/// to another session ended (`session-notice:<target>:<prompt>`, waves,
+/// reminders and signal digests). Durable in `peer_notices` since S3.
+pub const PEER_NOTICE_PREFIX: &str = "session-notice:";
+/// A Controller notice telling a parent that a pre-admission deferred managed
+/// call was declined or failed to start
+/// (`approval-notice:<approval_id>:<declined|failed>`), durable in
+/// `approval_notices`.
+pub const APPROVAL_NOTICE_PREFIX: &str = "approval-notice:";
+
 /// Exhaustive classification of Controller-tracked durable completion notices.
 /// Using an enum ensures every notice-routing, recovery, and origin site
 /// handles all notice tables without missed prefix branches.
@@ -110,24 +120,27 @@ pub enum NoticeKind {
     Subagent,
     Swarm,
     Workflow,
+    Peer,
+    Approval,
 }
 
 impl NoticeKind {
+    /// Every durable notice ledger, in a stable order.
+    pub const ALL: [Self; 7] = [
+        Self::Call,
+        Self::BackgroundCommand,
+        Self::Subagent,
+        Self::Swarm,
+        Self::Workflow,
+        Self::Peer,
+        Self::Approval,
+    ];
+
     #[must_use]
     pub fn from_cmid(cmid: &str) -> Option<Self> {
-        if cmid.starts_with(CALL_NOTICE_PREFIX) {
-            Some(Self::Call)
-        } else if cmid.starts_with(BG_COMMAND_NOTICE_PREFIX) {
-            Some(Self::BackgroundCommand)
-        } else if cmid.starts_with(SUBAGENT_NOTICE_PREFIX) {
-            Some(Self::Subagent)
-        } else if cmid.starts_with(SWARM_NOTICE_PREFIX) {
-            Some(Self::Swarm)
-        } else if cmid.starts_with(WORKFLOW_NOTICE_PREFIX) {
-            Some(Self::Workflow)
-        } else {
-            None
-        }
+        Self::ALL
+            .into_iter()
+            .find(|kind| cmid.starts_with(kind.prefix()))
     }
 
     #[must_use]
@@ -138,6 +151,8 @@ impl NoticeKind {
             Self::Subagent => SUBAGENT_NOTICE_PREFIX,
             Self::Swarm => SWARM_NOTICE_PREFIX,
             Self::Workflow => WORKFLOW_NOTICE_PREFIX,
+            Self::Peer => PEER_NOTICE_PREFIX,
+            Self::Approval => APPROVAL_NOTICE_PREFIX,
         }
     }
 
@@ -149,27 +164,75 @@ impl NoticeKind {
             Self::Subagent => "subagent-notice:%",
             Self::Swarm => "swarm-notice:%",
             Self::Workflow => "workflow-notice:%",
+            Self::Peer => "session-notice:%",
+            Self::Approval => "approval-notice:%",
         }
+    }
+
+    /// The trusted `DeliveryOrigin::Cowboy { source }` values a dispatch of
+    /// this notice kind carries. Legacy adoption and echo settlement of the
+    /// S3 ledgers require one of these on an authoritative dispatch record.
+    #[must_use]
+    pub const fn cowboy_sources(self) -> &'static [&'static str] {
+        match self {
+            Self::Call => &["managed_call"],
+            Self::BackgroundCommand => &["background_command"],
+            Self::Subagent => &["subagent"],
+            Self::Swarm => &["swarm"],
+            Self::Workflow => &["workflow"],
+            Self::Peer => &["session_notice"],
+            Self::Approval => &["managed_call", "approval_notice"],
+        }
+    }
+
+    /// Whether the notice ledger keys delivery on
+    /// `COALESCE(delivery_cmid, completion_id)` and requires trusted Cowboy
+    /// dispatch provenance for echo settlement (the S3 ledgers).
+    #[must_use]
+    pub const fn rebindable(self) -> bool {
+        matches!(self, Self::Peer | Self::Approval)
+    }
+
+    /// Whether the Controller runtime delivers this kind through the durable
+    /// notice claim/recovery path. Peer and approval ledgers exist in the
+    /// store since S3 Wave 1; their runtime cutover lands separately, and
+    /// until then those notices keep the legacy queue path.
+    #[must_use]
+    pub const fn runtime_ledger(self) -> bool {
+        !self.rebindable()
     }
 }
 
 /// Returns true when `cmid` is a Controller-tracked durable completion notice
-/// (`call-notice:`, `bg-command-notice:`, or `subagent-notice:`).
+/// in any of the seven ledgers.
 #[must_use]
 pub fn is_tracked_notice_cmid(cmid: &str) -> bool {
     NoticeKind::from_cmid(cmid).is_some()
 }
 
+/// Returns true when the Controller runtime delivers `cmid` through the
+/// durable notice claim/recovery path ([`NoticeKind::runtime_ledger`]).
+#[must_use]
+pub fn is_runtime_ledger_notice_cmid(cmid: &str) -> bool {
+    NoticeKind::from_cmid(cmid).is_some_and(NoticeKind::runtime_ledger)
+}
+
 /// Returns true when a client-authored message or operation ID uses a
-/// reserved completion-notice namespace or embeds a NUL byte that persistence
-/// would strip (which could otherwise forge a tracked notice after storage).
+/// reserved completion-notice namespace (all seven ledgers, including
+/// `session-notice:` and `approval-notice:`) or embeds a NUL byte that
+/// persistence would strip (which could otherwise forge a tracked notice
+/// after storage).
 #[must_use]
 pub fn is_reserved_call_notice_cmid(raw: &str) -> bool {
     raw.contains('\0') || is_tracked_notice_cmid(raw)
 }
-/// A Controller notice telling a session that the turn of a prompt it sent
-/// to another session ended. Deduplicated like [`CALL_NOTICE_PREFIX`].
-pub const PEER_NOTICE_PREFIX: &str = "session-notice:";
+
+/// Internal-routing variant of [`is_reserved_call_notice_cmid`] limited to
+/// the ledgers the runtime already delivers durably.
+#[must_use]
+pub fn is_runtime_reserved_notice_cmid(raw: &str) -> bool {
+    raw.contains('\0') || is_runtime_ledger_notice_cmid(raw)
+}
 
 /// A peer watch advisory reminder. Its waiting evidence expires on restart.
 #[must_use]

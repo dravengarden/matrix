@@ -644,36 +644,44 @@ async fn gc_unreferenced_segments_pg(tx: &mut Transaction<'_, Postgres>) -> Resu
     Ok(())
 }
 
-const PG_PURGE_GUARDS_SQL: &str = "\
- AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
-     WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
-     AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
- AND NOT EXISTS (SELECT 1 FROM background_commands AS bg \
-     WHERE bg.session_id = sessions.id \
-     AND (bg.state IN ('starting', 'running', 'stopping') OR bg.cleanup_state <> 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM subagent_sessions AS ss \
-     WHERE (ss.parent_session_id = sessions.id OR ss.child_session_id = sessions.id) \
-     AND NOT (ss.state IN ('killed', 'failed') AND ss.cleanup_state = 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM swarms AS sw \
-     WHERE sw.coordinator_session_id = sessions.id \
-     AND (sw.state <> 'closed' \
-         OR EXISTS (SELECT 1 FROM swarm_members AS sm \
-             WHERE sm.swarm_id = sw.swarm_id \
-             AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
- AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
-     JOIN swarms AS sw ON sw.swarm_id = sm.swarm_id \
-     WHERE sm.session_id = sessions.id \
-     AND (sw.state <> 'closed' \
-         OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
- AND NOT EXISTS (SELECT 1 FROM workflows AS wf \
-     WHERE wf.parent_session_id = sessions.id \
-     AND (wf.state IN ('starting', 'running', 'cancelling') OR wf.cleanup_state <> 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM workflow_agents AS wa \
-     WHERE (wa.parent_session_id = sessions.id OR wa.session_id = sessions.id) \
-     AND NOT (wa.state IN ('killed', 'failed') AND wa.cleanup_state = 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-     WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
-     AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))";
+/// Canonical lock order: every expired candidate session row in ascending
+/// id order first, then the approvals they own, then the `session_work`
+/// recheck that yields the purge set.
+async fn lock_purge_candidates_pg<'a>(
+    store: &crate::store::Store,
+    storage: &'a PostgresStorage,
+    days: i32,
+    guards: &str,
+    now_ms: i64,
+) -> Result<(Transaction<'a, Postgres>, Vec<String>)> {
+    let select_sql = format!(
+        "SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
+         AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
+         {} ORDER BY id FOR UPDATE",
+        crate::store::session_work::NO_PENDING_PLUGIN_UNINSTALL
+    );
+    let (mut tx, candidates) = Box::pin(crate::store::eval_sources::pre_delete::begin_purge_pg(
+        store,
+        &storage.pool,
+        &select_sql,
+        days,
+    ))
+    .await?;
+    crate::store::managed_calls::expire_approvals_for_locked_pg(&mut tx, &candidates, now_ms)
+        .await?;
+    let purging = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        sql::query_scalar(&format!(
+            "SELECT id FROM sessions WHERE id = ANY($1::text[]) {guards} ORDER BY id"
+        ))
+        .bind(&candidates)
+        .fetch_all(&mut *tx)
+        .await
+        .context("recheck purge candidates against session_work")?
+    };
+    Ok((tx, purging))
+}
 
 /// Purge expired soft-deleted sessions while archiving referenced lineage
 /// prefixes for surviving descendants, revalidating retention protection at
@@ -685,18 +693,8 @@ pub(in crate::store) async fn purge_deleted_pg(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let days = i32::try_from(retention_days).unwrap_or(3);
-    let select_sql = format!(
-        "SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
-         AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
-         {PG_PURGE_GUARDS_SQL} FOR UPDATE"
-    );
-    let (mut tx, purging) = Box::pin(crate::store::eval_sources::pre_delete::begin_purge_pg(
-        store,
-        &storage.pool,
-        &select_sql,
-        days,
-    ))
-    .await?;
+    let guards = crate::store::session_work::work_purge_guards();
+    let (mut tx, purging) = lock_purge_candidates_pg(store, storage, days, &guards, now_ms).await?;
 
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
         Vec::new()
@@ -739,7 +737,7 @@ pub(in crate::store) async fn purge_deleted_pg(
             "DELETE FROM sessions WHERE id = ANY($1::text[]) \
              AND deleted_at IS NOT NULL \
              AND COALESCE(purge_after_at, deleted_at + make_interval(days => $2::int)) < now() \
-             {PG_PURGE_GUARDS_SQL} RETURNING id, owner_user_id, machine_id, execution_binding::text, {ISOLATED_WEB}"
+             {guards} RETURNING id, owner_user_id, machine_id, execution_binding::text, {ISOLATED_WEB}"
         );
         let rows = sql::query_as(&delete_sql)
             .bind(&purging)
@@ -762,16 +760,21 @@ pub(in crate::store) async fn purge_deleted_pg(
     let purged_count = u64::try_from(actually_purged.len()).unwrap_or(0);
 
     if !actually_purged.is_empty() {
+        let purged_ids = actually_purged
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        // Same snapshot as the session DELETE: exactly the purged set.
+        sql::query("DELETE FROM prompt_dispatches WHERE session_id = ANY($1::text[])")
+            .bind(&purged_ids)
+            .execute(&mut *tx)
+            .await
+            .context("purge prompt_dispatches of purged sessions")?;
         sql::query(
             "UPDATE session_duplicate_receipts SET state = 'deleted', updated_at_ms = $2 \
              WHERE destination_session_id = ANY($1::text[]) AND state <> 'deleted'",
         )
-        .bind(
-            actually_purged
-                .iter()
-                .map(|(id, _)| id.clone())
-                .collect::<Vec<_>>(),
-        )
+        .bind(purged_ids)
         .bind(now_ms)
         .execute(&mut *tx)
         .await

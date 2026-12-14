@@ -1573,7 +1573,8 @@
     "sql:delete_from:sessions": 1,
     "sql:insert_into:session_lineage_edges": 2,
     "sql:update:session_duplicate_receipts": 3,
-    "sql:update:session_lineage_edges": 3
+    "sql:update:session_lineage_edges": 3,
+    "sql:delete_from:prompt_dispatches": 1
   },
   "components/store/src/store/session_lineage/sqlite.rs": {
     "call:enqueue_purged_session_scope_sqlite": 1,
@@ -1583,7 +1584,8 @@
     "sql:delete_from:sessions": 1,
     "sql:insert_into:session_lineage_edges": 2,
     "sql:update:session_duplicate_receipts": 3,
-    "sql:update:session_lineage_edges": 3
+    "sql:update:session_lineage_edges": 3,
+    "sql:delete_from:prompt_dispatches": 1
   },
   "components/store/src/store/session_lineage/turns_and_receipts.rs": {
     "setting:SESSION_CONTINUED_FROM_PREFIX": 2,
@@ -2512,5 +2514,17 @@
   },
   "components/store/src/store/automations/agent_edit.rs": {
     "call:stage_revision_tx": 1
+  },
+  "components/store/src/store/managed_calls/approvals.rs": {
+    "call:bump_revision": 4,
+    "call:insert_approval_notice": 2,
+    "sql:delete_from:managed_call_approvals": 1,
+    "sql:insert_into:managed_call_approval_revisions": 1,
+    "sql:insert_into:managed_call_approvals": 1,
+    "sql:update:managed_call_approvals": 8
+  },
+  "components/store/src/store/managed_calls/peer_approval_notices.rs": {
+    "call:commit_peer_notice_and_retire_watches": 2,
+    "sql:update:sessions": 2
   }
 }

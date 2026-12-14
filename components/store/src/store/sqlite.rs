@@ -4759,26 +4759,6 @@ impl SqliteStorage {
         Ok(())
     }
 
-    pub(super) async fn upsert_wakeup(
-        &self,
-        session_id: &str,
-        fire_at_ms: i64,
-        prompt: &str,
-    ) -> Result<()> {
-        sql::query(
-            "INSERT INTO scheduled_wakeups(session_id, fire_at_ms, prompt) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (session_id) DO UPDATE SET fire_at_ms = excluded.fire_at_ms, \
-             prompt = excluded.prompt",
-        )
-        .bind(session_id)
-        .bind(fire_at_ms)
-        .bind(prompt)
-        .execute(&self.pool)
-        .await
-        .with_context(|| format!("UPSERT SQLite wakeup {session_id}"))?;
-        Ok(())
-    }
-
     pub(super) async fn delete_wakeup(&self, session_id: &str) -> Result<()> {
         sql::query("DELETE FROM scheduled_wakeups WHERE session_id = ?1")
             .bind(session_id)

@@ -16,9 +16,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 mod projection;
+mod tables;
 pub(in crate::store) use projection::{
     clear_calls_on_transcript_clear_pg, clear_calls_on_transcript_clear_sqlite, project_events_pg,
     project_events_sqlite,
+};
+use tables::{
+    EchoSql, SELECT_COLS, build_settle_notice_unknown_sql, notice_echo_like, notice_echo_table,
+    notice_key, notice_lookup, notice_select_cols, trusted_dispatch,
+};
+pub(in crate::store) use tables::{
+    kind_key, kind_table, kind_trusted_dispatch, notice_kind_or_call, notice_table,
 };
 
 pub const INSERT_ENQUEUED: &str = "INSERT INTO managed_call_notices \
@@ -193,140 +201,6 @@ impl NoticeRow {
             updated_at_ms: self.updated_at_ms,
         })
     }
-}
-
-const SELECT_COLS: &str = "completion_id, call_id, parent_session_id, state, \
-    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
-    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-const BG_SELECT_COLS: &str = "completion_id, command_id AS call_id, parent_session_id, state, \
-    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
-    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-const SUBAGENT_SELECT_COLS: &str = "completion_id, subagent_id AS call_id, parent_session_id, state, \
-    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
-    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-const SWARM_SELECT_COLS: &str = "completion_id, target_participant_id AS call_id, parent_session_id, state, \
-    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
-    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-const WORKFLOW_SELECT_COLS: &str = "completion_id, workflow_id AS call_id, parent_session_id, state, \
-    dispatch_started_at_ms, dispatch_command_id, dispatch_worker_epoch, \
-    echo_seq, reason, last_undelivered_key, created_at_ms, updated_at_ms";
-
-fn notice_kind_or_call(completion_id: &str) -> NoticeKind {
-    NoticeKind::from_cmid(completion_id).unwrap_or(NoticeKind::Call)
-}
-
-fn notice_table(completion_id: &str) -> &'static str {
-    match notice_kind_or_call(completion_id) {
-        NoticeKind::Call => "managed_call_notices",
-        NoticeKind::BackgroundCommand => "background_command_notices",
-        NoticeKind::Subagent => "subagent_notices",
-        NoticeKind::Swarm => "swarm_notices",
-        NoticeKind::Workflow => "workflow_notices",
-    }
-}
-
-fn notice_select_cols(completion_id: &str) -> &'static str {
-    match notice_kind_or_call(completion_id) {
-        NoticeKind::Call => SELECT_COLS,
-        NoticeKind::BackgroundCommand => BG_SELECT_COLS,
-        NoticeKind::Subagent => SUBAGENT_SELECT_COLS,
-        NoticeKind::Swarm => SWARM_SELECT_COLS,
-        NoticeKind::Workflow => WORKFLOW_SELECT_COLS,
-    }
-}
-
-fn notice_echo_like(completion_id: &str) -> &'static str {
-    notice_kind_or_call(completion_id).echo_like()
-}
-
-fn notice_echo_table(completion_id: &str, is_pg: bool) -> &'static str {
-    if is_pg {
-        return "events AS e";
-    }
-    match notice_kind_or_call(completion_id) {
-        NoticeKind::Call => "events AS e INDEXED BY events_call_notice_echo_idx",
-        NoticeKind::BackgroundCommand => "events AS e INDEXED BY events_bg_command_notice_echo_idx",
-        NoticeKind::Subagent => "events AS e INDEXED BY events_subagent_notice_echo_idx",
-        NoticeKind::Swarm => "events AS e INDEXED BY events_swarm_notice_echo_idx",
-        NoticeKind::Workflow => "events AS e INDEXED BY events_workflow_notice_echo_idx",
-    }
-}
-
-fn build_reconcile_only_sql(
-    table: &str,
-    echo_table: &str,
-    like: &str,
-    echo_kind: &str,
-    echo_update: &str,
-    echo_cmid: &str,
-    for_update: &str,
-) -> String {
-    format!(
-        "SELECT 1 FROM {table} \
-         WHERE parent_session_id = $1 AND completion_id = $2 \
-           AND state = 'enqueued' \
-           AND dispatch_started_at_ms IS NULL \
-           AND echo_seq IS NULL \
-           AND last_undelivered_key = $3 \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM {echo_table} \
-               WHERE e.session_id = $1 \
-                 AND {echo_kind} = 'update' \
-                 AND {echo_update} = 'user_message_chunk' \
-                 AND {echo_cmid} LIKE '{like}' \
-                 AND {echo_cmid} = $2 \
-           ){for_update}"
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_release_claim_sql(
-    table: &str,
-    echo_table: &str,
-    like: &str,
-    max_fn: &str,
-    echo_kind: &str,
-    echo_update: &str,
-    echo_cmid: &str,
-) -> String {
-    format!(
-        "UPDATE {table} \
-         SET state = 'enqueued', reason = NULL, \
-             dispatch_started_at_ms = NULL, \
-             dispatch_command_id = NULL, \
-             dispatch_worker_epoch = NULL, \
-             last_undelivered_key = $7, \
-             updated_at_ms = {max_fn}(updated_at_ms + 1, $8) \
-         WHERE parent_session_id = $1 AND completion_id = $2 \
-           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
-           AND echo_seq IS NULL \
-           AND dispatch_started_at_ms IS NOT NULL \
-           AND ($3 IS NULL OR dispatch_started_at_ms = $3) \
-           AND ($4 IS NULL OR dispatch_command_id = $4) \
-           AND ($5 = 0 OR dispatch_worker_epoch = $6) \
-           AND (last_undelivered_key IS NULL OR last_undelivered_key != $7) \
-           AND NOT EXISTS ( \
-               SELECT 1 FROM {echo_table} \
-               WHERE e.session_id = $1 \
-                 AND {echo_kind} = 'update' \
-                 AND {echo_update} = 'user_message_chunk' \
-                 AND {echo_cmid} LIKE '{like}' \
-                 AND {echo_cmid} = $2 \
-           )"
-    )
-}
-
-fn build_settle_notice_unknown_sql(table: &str, max_fn: &str) -> String {
-    format!(
-        "UPDATE {table} \
-         SET state = 'unknown', reason = $3, \
-             dispatch_started_at_ms = NULL, \
-             dispatch_command_id = NULL, \
-             dispatch_worker_epoch = NULL, \
-             updated_at_ms = {max_fn}(updated_at_ms + 1, $4) \
-         WHERE parent_session_id = $1 AND completion_id = $2 \
-           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
-    )
 }
 
 macro_rules! dispatch {
@@ -712,9 +586,10 @@ macro_rules! notice_impl {
             ) -> Result<Option<CallNoticeDelivery>> {
                 let table = notice_table(completion_id);
                 let cols = notice_select_cols(completion_id);
+                let lookup = notice_lookup(completion_id);
                 let sql = format!(
                     "SELECT {cols} FROM {table} \
-                     WHERE parent_session_id = $1 AND completion_id = $2"
+                     WHERE parent_session_id = $1 AND {lookup}"
                 );
                 sql::query_as::<_, NoticeRow>(&sql)
                     .bind(parent)
@@ -898,10 +773,11 @@ macro_rules! notice_impl {
                 // transcript settlement transaction so a retry never reads a
                 // stale pre-settlement `enqueued` tuple.
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 let lock_sql = format!(
                     "SELECT state, dispatch_started_at_ms, dispatch_command_id \
                      FROM {table} \
-                     WHERE parent_session_id = $1 AND completion_id = $2{}",
+                     WHERE parent_session_id = $1 AND {key} = $2{}",
                     $for_update
                 );
                 let locked: Option<(String, Option<i64>, Option<String>)> =
@@ -924,7 +800,7 @@ macro_rules! notice_impl {
                              dispatch_command_id = $4, \
                              dispatch_worker_epoch = NULL, \
                              updated_at_ms = {}(updated_at_ms + 1, $3) \
-                         WHERE parent_session_id = $1 AND completion_id = $2 \
+                         WHERE parent_session_id = $1 AND {key} = $2 \
                            AND state = 'enqueued' AND dispatch_started_at_ms IS NULL \
                          RETURNING dispatch_started_at_ms",
                         $max_fn, $max_fn
@@ -964,10 +840,11 @@ macro_rules! notice_impl {
                 worker_epoch: &str,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 let sql = format!(
                     "UPDATE {table} \
                      SET dispatch_worker_epoch = $4 \
-                     WHERE parent_session_id = $1 AND completion_id = $2 \
+                     WHERE parent_session_id = $1 AND {key} = $2 \
                        AND dispatch_command_id = $3 \
                        AND dispatch_worker_epoch IS NULL \
                        AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
@@ -991,13 +868,14 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 let sql = format!(
                     "UPDATE {table} \
                      SET dispatch_started_at_ms = NULL, \
                          dispatch_command_id = NULL, \
                          dispatch_worker_epoch = NULL, \
                          updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 \
+                     WHERE parent_session_id = $1 AND {key} = $2 \
                        AND state = 'enqueued' \
                        AND ($3 IS NULL OR dispatch_started_at_ms = $3) \
                        AND ($4 IS NULL OR dispatch_command_id = $4)",
@@ -1022,11 +900,12 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \
                          reason = NULL, updated_at_ms = {}(updated_at_ms + 1, $4) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 \
+                     WHERE parent_session_id = $1 AND {key} = $2 \
                        AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))",
                     $max_fn
                 );
@@ -1052,11 +931,12 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'accepted', echo_seq = COALESCE(echo_seq, $6), \
                          reason = NULL, updated_at_ms = {}(updated_at_ms + 1, $7) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 \
+                     WHERE parent_session_id = $1 AND {key} = $2 \
                        AND state = $3 \
                        AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')) \
                        AND dispatch_started_at_ms {} $4 \
@@ -1085,6 +965,7 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 if NoticeKind::from_cmid(completion_id) == Some(NoticeKind::Swarm)
                     && reason == "turn_completed"
                 {
@@ -1093,7 +974,7 @@ macro_rules! notice_impl {
                         "UPDATE {table} \
                          SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
                              reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                         WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed' \
+                         WHERE parent_session_id = $1 AND {key} = $2 AND state != 'consumed' \
                          RETURNING swarm_id, target_participant_id, covered_cursors_json",
                         $max_fn
                     );
@@ -1124,7 +1005,7 @@ macro_rules! notice_impl {
                     "UPDATE {table} \
                      SET state = 'consumed', echo_seq = COALESCE(echo_seq, $3), \
                          reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 AND state != 'consumed'",
+                     WHERE parent_session_id = $1 AND {key} = $2 AND state != 'consumed'",
                     $max_fn
                 );
                 let res = sql::query(&sql)
@@ -1174,11 +1055,12 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'unknown', echo_seq = COALESCE(echo_seq, $3), \
                          reason = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 AND state IN ('enqueued', 'accepted')",
+                     WHERE parent_session_id = $1 AND {key} = $2 AND state IN ('enqueued', 'accepted')",
                     $max_fn
                 );
                 let res = sql::query(&sql)
@@ -1205,11 +1087,12 @@ macro_rules! notice_impl {
                 now_ms: i64,
             ) -> Result<bool> {
                 let table = notice_table(completion_id);
+                let key = notice_key(completion_id);
                 let sql = format!(
                     "UPDATE {table} \
                      SET state = 'unknown', echo_seq = COALESCE(echo_seq, $6), \
                          reason = $7, updated_at_ms = {}(updated_at_ms + 1, $8) \
-                     WHERE parent_session_id = $1 AND completion_id = $2 \
+                     WHERE parent_session_id = $1 AND {key} = $2 \
                        AND state = $3 \
                        AND dispatch_started_at_ms {} $4 \
                        AND echo_seq {} $5",
@@ -1248,9 +1131,10 @@ macro_rules! notice_impl {
             ) -> Result<NoticeEchoEvidence> {
                 let echo_table = notice_echo_table(completion_id, $is_pg);
                 let like = notice_echo_like(completion_id);
+                let trusted = trusted_dispatch(completion_id, "e.session_id", "$2");
                 let echo_sql = format!(
                     "SELECT MIN(e.seq) FROM {echo_table} \
-                     WHERE e.session_id = $1 AND {} LIKE '{like}' AND {} = $2 \
+                     WHERE e.session_id = $1 AND {} LIKE '{like}' AND {} = $2{trusted} \
                        AND {} = 'update' AND {} = 'user_message_chunk' \
                        AND COALESCE({}, '') != 'current_turn'",
                     $echo_cmid, $echo_cmid, $echo_kind, $echo_update, $echo_delivery
@@ -1341,40 +1225,27 @@ macro_rules! notice_impl {
                 let mut tx = sql::labeled_begin(&self.pool, $begin_immediate, "notice_delivery::update_pending_with_notice_ops").await?;
                 let mut released_any = false;
                 for release in released_claims {
-                    let table = notice_table(&release.completion_id);
-                    let echo_table = notice_echo_table(&release.completion_id, $is_pg);
-                    let like = notice_echo_like(&release.completion_id);
+                    let echo = EchoSql::new(
+                        &release.completion_id,
+                        $is_pg,
+                        $echo_kind,
+                        $echo_update,
+                        $echo_cmid,
+                    );
                     if release.reconcile_only {
-                        let reconcile_sql = build_reconcile_only_sql(
-                            table,
-                            echo_table,
-                            like,
-                            $echo_kind,
-                            $echo_update,
-                            $echo_cmid,
-                            $for_update,
-                        );
-                        let still_reconcilable: Option<(i32,)> = sql::query_as(&reconcile_sql)
-                            .bind(session_id)
-                            .bind(&release.completion_id)
-                            .bind(&release.receipt_key)
-                            .fetch_optional(&mut *tx)
-                            .await?;
+                        let still_reconcilable: Option<(i32,)> =
+                            sql::query_as(&echo.reconcile_only($for_update))
+                                .bind(session_id)
+                                .bind(&release.completion_id)
+                                .bind(&release.receipt_key)
+                                .fetch_optional(&mut *tx)
+                                .await?;
                         if still_reconcilable.is_some() {
                             released_any = true;
                         }
                     } else {
-                        let release_sql = build_release_claim_sql(
-                            table,
-                            echo_table,
-                            like,
-                            $max_fn,
-                            $echo_kind,
-                            $echo_update,
-                            $echo_cmid,
-                        );
                         let require_epoch: i64 = i64::from(release.require_worker_epoch_match);
-                        let res = sql::query(&release_sql)
+                        let res = sql::query(&echo.unclaim_sql($max_fn))
                             .bind(session_id)
                             .bind(&release.completion_id)
                             .bind(release.expected_stamp)
@@ -1407,7 +1278,7 @@ macro_rules! notice_impl {
                     .await
                     .with_context(|| format!("UPDATE session pending {session_id}"))?;
                 for (completion_id, reason) in settled_notices {
-                    let settle_sql = build_settle_notice_unknown_sql(notice_table(completion_id), $max_fn);
+                    let settle_sql = build_settle_notice_unknown_sql(completion_id, $max_fn);
                     sql::query(&settle_sql)
                         .bind(session_id)
                         .bind(completion_id)

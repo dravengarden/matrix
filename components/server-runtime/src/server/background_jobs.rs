@@ -869,7 +869,10 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
             session_id,
             fire_at_ms,
             prompt,
-        } => store.upsert_wakeup(session_id, *fire_at_ms, prompt).await,
+        } => store
+            .upsert_wakeup(session_id, *fire_at_ms, prompt)
+            .await
+            .map(drop),
         StoreWrite::DeleteWakeup { session_id } => store.delete_wakeup(session_id).await,
         StoreWrite::PutSetting { key, value } => store.put_setting(key, value).await,
         StoreWrite::FreezeLineagePrefix { .. } | StoreWrite::Barrier { .. } => Ok(()),

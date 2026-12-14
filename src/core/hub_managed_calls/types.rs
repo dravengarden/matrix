@@ -213,7 +213,7 @@ pub(super) fn notice_settlements<'a>(
     items
         .into_iter()
         .filter_map(|m| m.cmid.as_deref())
-        .filter(|c| crate::agent_model::is_tracked_notice_cmid(c))
+        .filter(|c| crate::agent_model::is_runtime_ledger_notice_cmid(c))
         .map(|c| (c.to_owned(), "owner_withdrawn".to_owned()))
         .collect()
 }

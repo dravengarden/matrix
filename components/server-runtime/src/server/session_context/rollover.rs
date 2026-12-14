@@ -728,6 +728,9 @@ fn is_completion_notice(
     }
     match crate::agent_model::NoticeKind::from_cmid(cmid) {
         Some(crate::agent_model::NoticeKind::Swarm) => false,
+        Some(crate::agent_model::NoticeKind::Peer) => {
+            !crate::agent_model::is_peer_reminder_cmid(cmid)
+        }
         Some(_) => true,
         None => {
             cmid.starts_with(crate::agent_model::PEER_NOTICE_PREFIX)
@@ -755,7 +758,7 @@ fn allows_rollover(
     if cmid.starts_with(crate::agent_model::WAKEUP_PREFIX) {
         return false;
     }
-    if crate::agent_model::is_tracked_notice_cmid(cmid)
+    if crate::agent_model::is_runtime_ledger_notice_cmid(cmid)
         || cmid.starts_with(crate::agent_model::PEER_NOTICE_PREFIX)
     {
         return is_completion_notice(cmid, dispatch_origin);
@@ -878,7 +881,7 @@ pub async fn before_dispatch(
     }
     // The notice can arrive immediately after ledger settlement, ahead of
     // the task observer's next poll. Check the actual remaining work.
-    if crate::agent_model::is_tracked_notice_cmid(cmid)
+    if crate::agent_model::is_runtime_ledger_notice_cmid(cmid)
         && meta.background_tasks > 0
         && let Some(refreshed) =
             crate::server::session_tasks::refresh_session_projection(state, id).await

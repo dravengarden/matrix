@@ -238,7 +238,7 @@ fn confirmed_dispatch_model(hub: &crate::core::Hub, session_id: &str) -> Option<
 /// in-memory Hub cache or when handling a post-restart fallback for a reserved
 /// non-owner dispatch.
 pub(super) fn reserved_origin_for_cmid(cmid: &str) -> Option<DeliveryOrigin> {
-    if crate::agent_model::is_reserved_call_notice_cmid(cmid)
+    if crate::agent_model::is_runtime_reserved_notice_cmid(cmid)
         || cmid.starts_with(crate::core::MANAGED_CALL_CMID_PREFIX)
     {
         Some(DeliveryOrigin::cowboy("managed_call"))
@@ -696,7 +696,7 @@ async fn settle_untracked_undelivered_prompt(
             .broadcast_error(Some(pending.session_id), pending.error);
         return Ok(());
     }
-    if crate::agent_model::is_reserved_call_notice_cmid(&id) {
+    if crate::agent_model::is_runtime_reserved_notice_cmid(&id) {
         tracing::warn!(
             session = %pending.session_id,
             cmid = %id,
@@ -848,7 +848,7 @@ pub(super) fn handle_unverified_undelivered_prompt(
         hub.broadcast_error(Some(session_id.to_owned()), error);
         return;
     }
-    if crate::agent_model::is_reserved_call_notice_cmid(id) {
+    if crate::agent_model::is_runtime_reserved_notice_cmid(id) {
         tracing::warn!(
             session = %session_id,
             cmid = %id,

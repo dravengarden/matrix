@@ -11,7 +11,7 @@ use super::{
     Arc, CoreCommand, HashMap, Ordering, Result, RuntimeEvent, Shared, StartSession, Status,
     WorkerSnapshot, WorkerState,
 };
-use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_tracked_notice_cmid};
+use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_runtime_ledger_notice_cmid};
 use crate::core::{NoticeRequeueRequest, UndeliveredRequeue};
 use crate::store::NoticeDeliveryState;
 
@@ -416,7 +416,7 @@ pub(super) async fn record_dispatch_worker_epoch_if_notice(shared: &Shared, comm
     else {
         return;
     };
-    if !is_tracked_notice_cmid(cid) {
+    if !is_runtime_ledger_notice_cmid(cid) {
         return;
     }
     if shared.resetting.lock().contains(session_id) {
@@ -471,7 +471,7 @@ pub(super) fn spawn_record_snapshot_worker_epoch_if_notice(
                         command_id,
                         cmid: Some(cid),
                         ..
-                    } if owner == session_id && is_tracked_notice_cmid(cid) => {
+                    } if owner == session_id && is_runtime_ledger_notice_cmid(cid) => {
                         Some((cid.clone(), command_id.clone()))
                     }
                     _ => None,
@@ -545,7 +545,7 @@ pub(super) fn project_worker_outcome(
                 cmid: Some(cid),
                 content,
                 error,
-            } if is_tracked_notice_cmid(&cid) => {
+            } if is_runtime_ledger_notice_cmid(&cid) => {
                 super::prompt_tracking::retire_command(shared, session_id, &command_id);
                 let text = content
                     .iter()
@@ -609,7 +609,7 @@ pub(super) fn suppressed_undelivered(
     else {
         return None;
     };
-    if !is_tracked_notice_cmid(cid) {
+    if !is_runtime_ledger_notice_cmid(cid) {
         return None;
     }
     let text = content
@@ -637,66 +637,59 @@ pub(super) async fn canonical_notice_payload(
     session_id: &str,
     cmid: &str,
 ) -> Result<Option<(String, Vec<serde_json::Value>)>> {
-    match NoticeKind::from_cmid(cmid) {
-        Some(NoticeKind::BackgroundCommand) => {
-            let Some(notice) = store.background_command_notice(session_id, cmid).await? else {
-                return Ok(None);
-            };
-            if notice.state == NoticeDeliveryState::Consumed {
-                return Ok(None);
-            }
-            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
-            Ok(Some((notice.notice_text, content)))
-        }
-        Some(NoticeKind::Subagent) => {
-            let Some(notice) = store.subagent_notice(session_id, cmid).await? else {
-                return Ok(None);
-            };
-            if notice.state == NoticeDeliveryState::Consumed {
-                return Ok(None);
-            }
-            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
-            Ok(Some((notice.notice_text, content)))
-        }
-        Some(NoticeKind::Swarm) => {
-            let Some(notice) = store.swarm_notice(session_id, cmid).await? else {
-                return Ok(None);
-            };
-            if notice.state == NoticeDeliveryState::Consumed {
-                return Ok(None);
-            }
-            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
-            Ok(Some((notice.notice_text, content)))
-        }
-        Some(NoticeKind::Workflow) => {
-            let Some(notice) = store.workflow_notice(session_id, cmid).await? else {
-                return Ok(None);
-            };
-            if matches!(
-                notice.state,
+    // Ledger-backed notices replay their stored text unless settled.
+    let stored = match NoticeKind::from_cmid(cmid) {
+        Some(NoticeKind::BackgroundCommand) => store
+            .background_command_notice(session_id, cmid)
+            .await?
+            .map(|n| (n.state, n.notice_text)),
+        Some(NoticeKind::Subagent) => store
+            .subagent_notice(session_id, cmid)
+            .await?
+            .map(|n| (n.state, n.notice_text)),
+        Some(NoticeKind::Swarm) => store
+            .swarm_notice(session_id, cmid)
+            .await?
+            .map(|n| (n.state, n.notice_text)),
+        Some(NoticeKind::Workflow) => store
+            .workflow_notice(session_id, cmid)
+            .await?
+            .map(|n| (n.state, n.notice_text)),
+        Some(NoticeKind::Peer) => store
+            .peer_notice(session_id, cmid)
+            .await?
+            .map(|n| (n.ledger.state, n.ledger.notice_text)),
+        Some(NoticeKind::Approval) => store
+            .approval_notice(session_id, cmid)
+            .await?
+            .map(|n| (n.ledger.state, n.ledger.notice_text)),
+        Some(NoticeKind::Call) | None => None,
+    };
+    if NoticeKind::from_cmid(cmid).is_some_and(|kind| kind != NoticeKind::Call) {
+        return Ok(stored.and_then(|(state, text)| {
+            // A workflow notice still awaiting Target sync is not deliverable.
+            (!matches!(
+                state,
                 NoticeDeliveryState::Consumed | NoticeDeliveryState::PendingSync
-            ) {
-                return Ok(None);
-            }
-            let content = vec![serde_json::json!({ "type": "text", "text": notice.notice_text })];
-            Ok(Some((notice.notice_text, content)))
-        }
-        Some(NoticeKind::Call) => {
-            let Some(call_id) = cmid.strip_prefix(CALL_NOTICE_PREFIX) else {
-                return Ok(None);
-            };
-            let Some(record) = store.managed_call(session_id, call_id).await? else {
-                return Ok(None);
-            };
-            if !record.state.terminal() || !crate::managed_calls::notice::wants_notice(&record) {
-                return Ok(None);
-            }
-            let text = crate::managed_calls::notice::call_notice(&record);
-            let content = vec![serde_json::json!({ "type": "text", "text": text })];
-            Ok(Some((text, content)))
-        }
-        None => Ok(None),
+            ))
+            .then(|| {
+                let content = vec![serde_json::json!({ "type": "text", "text": text })];
+                (text, content)
+            })
+        }));
     }
+    let Some(call_id) = cmid.strip_prefix(CALL_NOTICE_PREFIX) else {
+        return Ok(None);
+    };
+    let Some(record) = store.managed_call(session_id, call_id).await? else {
+        return Ok(None);
+    };
+    if !record.state.terminal() || !crate::managed_calls::notice::wants_notice(&record) {
+        return Ok(None);
+    }
+    let text = crate::managed_calls::notice::call_notice(&record);
+    let content = vec![serde_json::json!({ "type": "text", "text": text })];
+    Ok(Some((text, content)))
 }
 
 async fn reconcile_already_committed_undelivered(
@@ -1234,7 +1227,7 @@ async fn abort_failed_execution_recovery(
     for (command_id, text, content, cmid) in post_recovery_prompts {
         if let Some(cid) = cmid
             .as_deref()
-            .filter(|id| is_tracked_notice_cmid(id))
+            .filter(|id| is_runtime_ledger_notice_cmid(id))
             .map(str::to_owned)
         {
             let _commit_guard = shared.hub.pending_commit_lock(session_id).await;
@@ -1310,7 +1303,10 @@ fn snapshot_pre_recovery_pending(
                 cmid.as_deref(),
                 content.clone(),
             );
-            if let Some(cid) = cmid.as_deref().filter(|id| is_tracked_notice_cmid(id)) {
+            if let Some(cid) = cmid
+                .as_deref()
+                .filter(|id| is_runtime_ledger_notice_cmid(id))
+            {
                 notices.push((text, cleaned, cid.to_owned()));
             } else {
                 others.push((text, cleaned, cmid.clone()));

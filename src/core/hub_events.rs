@@ -673,7 +673,7 @@ impl Hub {
             && let Some(cmid) = envelope
                 .cmid
                 .as_deref()
-                .filter(|id| crate::agent_model::is_tracked_notice_cmid(id))
+                .filter(|id| crate::agent_model::is_runtime_ledger_notice_cmid(id))
         {
             self.clear_notice_claim(session_id, cmid);
         }

@@ -1112,7 +1112,7 @@ impl Hub {
                 s.drafts[pos]
                     .cmid
                     .clone()
-                    .filter(|cid| !crate::agent_model::is_reserved_call_notice_cmid(cid))
+                    .filter(|cid| !crate::agent_model::is_runtime_reserved_notice_cmid(cid))
             });
             if let Some(op) = effective_cmid.as_deref()
                 && Self::prompt_already_accepted_excluding_draft(s, op, Some(pos))
@@ -1310,7 +1310,7 @@ impl Hub {
                 let cmid = draft
                     .cmid
                     .clone()
-                    .filter(|id| !crate::agent_model::is_reserved_call_notice_cmid(id));
+                    .filter(|id| !crate::agent_model::is_runtime_reserved_notice_cmid(id));
                 if is_recovery_draft(draft)
                     || s.activating_recovery_drafts.contains(&draft.id)
                     || s.steer_reservations.values().any(|r| r.row_id == draft.id)

@@ -18,7 +18,107 @@ pub struct PeerWatch {
     pub reminders: String,
 }
 
+/// Whether a peer watch may be admitted while its target is in Trash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerWatchAdmissionMode {
+    /// A new live watch: the target must be neither trashed nor deleted.
+    Live,
+    /// Re-admission of an existing obligation (restart recovery): the target
+    /// only has to exist and not be soft-deleted.
+    Recovery,
+}
+
+/// Typed outcome of [`Store::admit_peer_watch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerWatchAdmission {
+    /// Recorded (or already present) with both exact session births.
+    Admitted,
+    /// The sender is missing, trashed or soft-deleted.
+    SenderUnavailable,
+    /// The target is missing or soft-deleted (or trashed for live admission).
+    TargetUnavailable,
+}
+
 impl Store {
+    /// Admit a watch under the `[sender, target]` session row locks taken in
+    /// ascending id order (`FOR UPDATE` on PostgreSQL, `BEGIN IMMEDIATE` on
+    /// SQLite), the same order Trash uses, binding both exact creation times
+    /// read under those locks.
+    pub async fn admit_peer_watch(
+        &self,
+        watch: &PeerWatch,
+        mode: PeerWatchAdmissionMode,
+    ) -> Result<PeerWatchAdmission> {
+        let mut ids = vec![watch.sender.as_str(), watch.target.as_str()];
+        ids.sort_unstable();
+        ids.dedup();
+        macro_rules! admit {
+            ($pool:expr, $begin:literal, $for_update:literal, $birth:literal, $deleted:literal) => {{
+                let mut tx = sql::labeled_begin($pool, $begin, "peer_watches::admit").await?;
+                let mut births = std::collections::HashMap::new();
+                for id in &ids {
+                    let row: Option<(i64, i64, i64)> = sql::query_as(concat!(
+                        "SELECT ", $birth, ", CAST(CASE WHEN trashed_at_ms IS NULL THEN 0 ELSE 1 END AS BIGINT), ",
+                        "CAST(CASE WHEN ", $deleted, " IS NULL THEN 0 ELSE 1 END AS BIGINT) ",
+                        "FROM sessions WHERE id = $1", $for_update
+                    ))
+                    .bind(*id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    births.insert(*id, row);
+                }
+                let available = |id: &str, allow_trashed: bool| {
+                    births.get(id).copied().flatten().and_then(|(birth, trashed, deleted)| {
+                        (deleted == 0 && (allow_trashed || trashed == 0)).then_some(birth)
+                    })
+                };
+                let Some(sender_birth) = available(&watch.sender, false) else {
+                    sql::rollback(tx).await?;
+                    return Ok(PeerWatchAdmission::SenderUnavailable);
+                };
+                let Some(target_birth) =
+                    available(&watch.target, mode == PeerWatchAdmissionMode::Recovery)
+                else {
+                    sql::rollback(tx).await?;
+                    return Ok(PeerWatchAdmission::TargetUnavailable);
+                };
+                sql::query(
+                    "INSERT INTO peer_watches (sender,target,prompt,owner,kind,started_at_ms,generation,sender_created_at_ms,target_created_at_ms) \
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING",
+                )
+                .bind(&watch.sender)
+                .bind(&watch.target)
+                .bind(&watch.prompt)
+                .bind(&watch.owner)
+                .bind(&watch.kind)
+                .bind(watch.started_at_ms)
+                .bind(&watch.generation)
+                .bind(sender_birth)
+                .bind(target_birth)
+                .execute(&mut *tx)
+                .await?;
+                sql::commit(tx).await?;
+                Ok(PeerWatchAdmission::Admitted)
+            }};
+        }
+        match &self.backend {
+            StorageBackend::Postgres(db) => admit!(
+                &db.pool,
+                "BEGIN",
+                " FOR UPDATE",
+                "round(extract(epoch FROM created_at) * 1000)::bigint",
+                "deleted_at"
+            ),
+            StorageBackend::Sqlite(db) => admit!(
+                &db.pool,
+                "BEGIN IMMEDIATE",
+                "",
+                "created_at_ms",
+                "deleted_at_ms"
+            ),
+        }
+    }
+
     pub async fn insert_peer_watch(&self, watch: &PeerWatch) -> Result<()> {
         // Bind both identities in the INSERT itself, before a retry or an
         // independent read could sample a replacement session.

@@ -145,9 +145,10 @@ pre_delete!(
 );
 
 impl Store {
+    /// Hard-purge expired soft-deleted sessions. Their `prompt_dispatches`
+    /// rows are deleted inside the same purge transaction for exactly the
+    /// purged set, so no cross-statement snapshot can strand or drop them.
     pub async fn purge_deleted(&self, retention_days: i64) -> Result<u64> {
-        self.purge_prompt_dispatches_for_expired_sessions(retention_days)
-            .await?;
         let purged = match &self.backend {
             crate::store::StorageBackend::Postgres(backend) => {
                 crate::store::session_lineage::purge_deleted_pg(self, backend, retention_days)

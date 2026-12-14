@@ -621,36 +621,45 @@ async fn gc_unreferenced_segments_sqlite(tx: &mut Transaction<'_, Sqlite>) -> Re
     Ok(())
 }
 
-const SQLITE_PURGE_GUARDS_SQL: &str = "\
- AND NOT EXISTS (SELECT 1 FROM managed_agent_calls AS call \
-     WHERE (call.parent_session_id = sessions.id OR call.child_session_id = sessions.id) \
-     AND call.state NOT IN ('completed', 'failed', 'cancelled')) \
- AND NOT EXISTS (SELECT 1 FROM background_commands AS bg \
-     WHERE bg.session_id = sessions.id \
-     AND (bg.state IN ('starting', 'running', 'stopping') OR bg.cleanup_state <> 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM subagent_sessions AS ss \
-     WHERE (ss.parent_session_id = sessions.id OR ss.child_session_id = sessions.id) \
-     AND NOT (ss.state IN ('killed', 'failed') AND ss.cleanup_state = 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM swarms AS sw \
-     WHERE sw.coordinator_session_id = sessions.id \
-     AND (sw.state <> 'closed' \
-         OR EXISTS (SELECT 1 FROM swarm_members AS sm \
-             WHERE sm.swarm_id = sw.swarm_id \
-             AND NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed')))) \
- AND NOT EXISTS (SELECT 1 FROM swarm_members AS sm \
-     JOIN swarms AS sw ON sw.swarm_id = sm.swarm_id \
-     WHERE sm.session_id = sessions.id \
-     AND (sw.state <> 'closed' \
-         OR NOT (sm.state IN ('killed', 'failed') AND sm.cleanup_state = 'confirmed'))) \
- AND NOT EXISTS (SELECT 1 FROM workflows AS wf \
-     WHERE wf.parent_session_id = sessions.id \
-     AND (wf.state IN ('starting', 'running', 'cancelling') OR wf.cleanup_state <> 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM workflow_agents AS wa \
-     WHERE (wa.parent_session_id = sessions.id OR wa.session_id = sessions.id) \
-     AND NOT (wa.state IN ('killed', 'failed') AND wa.cleanup_state = 'confirmed')) \
- AND NOT EXISTS (SELECT 1 FROM plugin_uninstall_operations AS operation \
-     WHERE operation.machine_id = sessions.machine_id AND (operation.plugin_id = sessions.provider OR EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id=sessions.id AND a.provider=operation.plugin_id)) \
-     AND operation.phase NOT IN ('completed', 'compensated', 'aborted'))";
+/// Canonical lock order (BEGIN IMMEDIATE): expired candidate sessions in
+/// ascending id order, then the approvals they own, then the `session_work`
+/// recheck that yields the purge set.
+async fn lock_purge_candidates_sqlite<'a>(
+    store: &crate::store::Store,
+    storage: &'a SqliteStorage,
+    retention_ms: i64,
+    guards: &str,
+    now_ms: i64,
+) -> Result<(sqlx::Transaction<'a, sqlx::Sqlite>, Vec<String>)> {
+    let select_sql = format!(
+        "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
+         AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 {} ORDER BY id",
+        crate::store::session_work::NO_PENDING_PLUGIN_UNINSTALL
+    );
+    let (mut tx, candidates) =
+        Box::pin(crate::store::eval_sources::pre_delete::begin_purge_sqlite(
+            store,
+            &storage.pool,
+            &select_sql,
+            retention_ms,
+            now_ms,
+        ))
+        .await?;
+    crate::store::managed_calls::expire_approvals_for_locked_sqlite(&mut tx, &candidates, now_ms)
+        .await?;
+    let purging = if candidates.is_empty() {
+        Vec::new()
+    } else {
+        sql::query_scalar(&format!(
+            "SELECT id FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) {guards} ORDER BY id"
+        ))
+        .bind(serde_json::to_string(&candidates)?)
+        .fetch_all(&mut *tx)
+        .await
+        .context("recheck SQLite purge candidates against session_work")?
+    };
+    Ok((tx, purging))
+}
 
 /// See `purge_deleted_pg`. Uses `BEGIN IMMEDIATE` so WAL write upgrades never
 /// fail with `SQLITE_BUSY_SNAPSHOT` under ordinary concurrent writes.
@@ -661,18 +670,9 @@ pub(in crate::store) async fn purge_deleted_sqlite(
 ) -> Result<u64> {
     let now_ms = Utc::now().timestamp_millis();
     let retention_ms = retention_days.saturating_mul(86_400_000);
-    let select_sql = format!(
-        "SELECT id FROM sessions WHERE deleted_at_ms IS NOT NULL \
-         AND COALESCE(purge_after_at_ms, deleted_at_ms + ?1) <= ?2 {SQLITE_PURGE_GUARDS_SQL}"
-    );
-    let (mut tx, purging) = Box::pin(crate::store::eval_sources::pre_delete::begin_purge_sqlite(
-        store,
-        &storage.pool,
-        &select_sql,
-        retention_ms,
-        now_ms,
-    ))
-    .await?;
+    let guards = crate::store::session_work::work_purge_guards();
+    let (mut tx, purging) =
+        lock_purge_candidates_sqlite(store, storage, retention_ms, &guards, now_ms).await?;
 
     let purging_json = serde_json::to_string(&purging)?;
     let to_archive: Vec<(String, i64)> = if purging.is_empty() {
@@ -718,7 +718,7 @@ pub(in crate::store) async fn purge_deleted_sqlite(
             "DELETE FROM sessions WHERE id IN (SELECT value FROM json_each(?1)) \
              AND deleted_at_ms IS NOT NULL \
              AND COALESCE(purge_after_at_ms, deleted_at_ms + ?2) <= ?3 \
-             {SQLITE_PURGE_GUARDS_SQL} RETURNING id, owner_user_id, machine_id, execution_binding, {ISOLATED_WEB}"
+             {guards} RETURNING id, owner_user_id, machine_id, execution_binding, {ISOLATED_WEB}"
         );
         let rows = sql::query_as(&delete_sql)
             .bind(&purging_json)
@@ -728,6 +728,16 @@ pub(in crate::store) async fn purge_deleted_sqlite(
             .await
             .context("purge soft-deleted SQLite sessions")?;
         let actually_purged = super::worktree_deletions::archive_sqlite(&mut tx, rows).await?;
+        // Same transaction as the session DELETE: exactly the purged set.
+        let purged_json =
+            serde_json::to_string(&actually_purged.iter().map(|(id, _)| id).collect::<Vec<_>>())?;
+        sql::query(
+            "DELETE FROM prompt_dispatches WHERE session_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(&purged_json)
+        .execute(&mut *tx)
+        .await
+        .context("purge SQLite prompt_dispatches of purged sessions")?;
         crate::store::session_pinned_docs::purge_session_pins_sqlite(
             &mut tx,
             &actually_purged,
