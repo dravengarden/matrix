@@ -83,6 +83,19 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.254.0 records `cowboy.provider-runtime` 1.3.112:
+`@deepseek-ai/dsh` 0.3.0-rc.2 (with `web-deepseek-api` fetch overlay updated
+to `fetchApiKeyEnv` / `fetchBaseURL`) for `deepseek-harness` 1.0.139;
+`codex-deepseek-gateway` 0.3.2 (Columbus `7fa8ad16`, DeepSeek Codex setup
+1.7.0 `codex-models.json` for DeepSeek-V4.1-Flash-1214), native Codex 0.177.4
+and Codex ACP 2.15.0 (all ten deltas rebased onto v2.15.0; see the
+[Codex runtime notes](../plugins/codex/runtime/README.md)) for `codex-deepseek`
+3.1.182 and `codex` 3.7.13. The eight other Plugins pinning `provider-runtime`
+advance one patch version with unchanged runtime pins (`antigravity` 0.2.126,
+`claude-code` 3.20.171, `claude-deepseek` 3.1.183, `grok` 3.2.124,
+`matrix-pi-anthropic` 0.1.9, `matrix-pi-deepseek` 0.1.29, `matrix-pi-gemini`
+0.1.13, `matrix-pi-openai` 0.1.25).
+
 Component release 3.248.0 records provider-runtime 1.3.107 and
 cowboy-antigravity-acp 1.0.79. Antigravity 0.2.121 automatically continues
 up to twice after an INVALID_ARGUMENT interruption on an accepted SSE stream.

@@ -31,8 +31,8 @@ export const COWBOY_PATCH = `# Written by Matrix at every launch; local edits ar
     fetchProvider: deepseek-fetch-api
 - id: web-deepseek-api
   config:
-    apiKeyEnv: DEEPSEEK_API_KEY
-    baseURL: !!js process.env.DEEPSEEK_WEB_BASE_URL
+    fetchApiKeyEnv: DEEPSEEK_API_KEY
+    fetchBaseURL: !!js process.env.DEEPSEEK_WEB_BASE_URL
 `;
 
 function record(value) {

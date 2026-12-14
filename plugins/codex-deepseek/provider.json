@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "codex-deepseek",
-  "version": "3.1.181",
+  "version": "3.1.182",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -227,23 +227,23 @@
     "dependencies": [
       {
         "id": "codex-acp",
-        "version": "2.14.0",
-        "source": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.14.0.tgz",
-        "integrity": "sha512-vajSRFzLUWGQQwM2DmI2whw16/J9d8EtsqmGq46AYP+WjxHudMQxtwO9D9lFoVrAuvrE5PZrX4ARIBZGiEVVdQ==",
+        "version": "2.15.0",
+        "source": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.15.0.tgz",
+        "integrity": "sha512-OVSf/4r1x0C9qPABdJTxmcMk18JlkabAAvYFGo5T9/zXqKEtcqwbwDc07XtUJVRstfj/+U8jHLmj4a1DlV3uIg==",
         "private": true
       },
       {
         "id": "openai-codex",
-        "version": "0.177.3",
-        "source": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3.tgz",
-        "integrity": "sha512-BsV11FZ+jcJCSurNPJjNBellFaer9zdc9V4U5JWDnxWuwxIyk7BiC3oVY8GSk4qF0Byewn3qf55TEDUqb98LPw==",
+        "version": "0.177.4",
+        "source": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4.tgz",
+        "integrity": "sha512-lfogbYX9uDPAxBbIsVx1RbkYqwmi3Ir8EtY5O/yc3C2/lw0wFT91gNxh52Pv3jAymVjG67t5xByWEms3IX7rpw==",
         "private": true
       },
       {
         "id": "codex-deepseek-gateway",
-        "version": "0.3.1",
-        "source": "git+ssh://git@github.com/dravengarden/columbus.git#0a5e25d5d4aadae833991afdea54e816ecbce5a1:projects/codex-deepseek",
-        "integrity": "sha256:d993d4e362d572f14c732dec1a8b9c57d43bb38584ff6191f57f571cf98d2acf",
+        "version": "0.3.2",
+        "source": "git+ssh://git@github.com/dravengarden/columbus.git#7fa8ad161c177c21eab3605e60adefb4d8d77800:projects/codex-deepseek",
+        "integrity": "sha256:25dff86aec5a447ac42bfea8f5dc9f0cc81bbd83d6838b38401697cb6d587500",
         "private": true
       },
       {
