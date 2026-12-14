@@ -158,6 +158,46 @@ async fn identity_and_policy(store: &Store) {
     );
 }
 
+async fn pending_policy_past_ttl_preserves_conflict(store: &Store) {
+    record(store, &new("p-ttl", "parent", "req-p-ttl", "fp-p", false)).await;
+    assert_eq!(
+        decided(
+            store,
+            "parent",
+            &[decide("p-ttl", ApprovalDecision::Session)]
+        )
+        .await,
+        ["apr-p-ttl"]
+    );
+    assert!(
+        store
+            .expire_approvals(2_000 + TTL + 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        store
+            .check_approval(
+                "parent",
+                "req-p-ttl",
+                ApprovalScopeKind::Policy,
+                "codex",
+                "fp-other",
+                2_000 + TTL + 1
+            )
+            .await
+            .unwrap(),
+        ApprovalLookup::Conflict(ref conflict) if conflict.approval_id == "apr-p-ttl"
+    ));
+    assert!(
+        store
+            .mark_approval_policy_applied("parent", "apr-p-ttl", 2_000 + TTL + 2)
+            .await
+            .unwrap()
+    );
+}
+
 #[allow(clippy::too_many_lines)] // One deferred-launch walk-through per backend.
 async fn deferred_calls(store: &Store) {
     record(store, &new("d1", "parent", "req-d1", "fp", true)).await;
@@ -383,6 +423,7 @@ async fn contract(url: &str) {
     }
     identity_and_policy(&store).await;
     deferred_calls(&store).await;
+    pending_policy_past_ttl_preserves_conflict(&store).await;
     admission_guards(&store).await;
     unavailable_parent(&store).await;
 }

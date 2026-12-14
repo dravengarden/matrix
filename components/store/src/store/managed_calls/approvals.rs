@@ -653,7 +653,8 @@ macro_rules! approvals_impl {
                     "SELECT {COLS} FROM managed_call_approvals \
                      WHERE parent_session_id = $1 AND request_id = $2 AND scope_kind = $3 \
                        AND scope_value = $4 AND state IN ('waiting', 'decided') \
-                       AND (expires_at_ms > $5 OR deferred_dispatch_state = 'pending')"
+                       AND (expires_at_ms > $5 OR deferred_dispatch_state = 'pending' \
+                            OR policy_apply_state = 'pending')"
                 );
                 sql::query_as::<_, Row>(&sql)
                     .bind(parent)
@@ -724,6 +725,7 @@ macro_rules! approvals_impl {
                     $max_fn
                 );
                 let mut decided = Vec::new();
+                let mut decline_notices = Vec::new();
                 for input in decisions {
                     let Some(row) = sql::query_as::<_, Row>(&sql)
                         .bind(parent)
@@ -742,16 +744,19 @@ macro_rules! approvals_impl {
                             sql::rollback(tx).await?;
                             bail!("declining a deferred call requires its outcome notice");
                         };
-                        Self::insert_approval_notice(
-                            &mut tx,
-                            &row,
-                            ApprovalNoticeOutcome::Declined,
-                            notice,
-                            now_ms,
-                        )
-                        .await?;
+                        decline_notices.push((decided.len(), notice));
                     }
                     decided.push(row);
+                }
+                for (index, notice) in decline_notices {
+                    Self::insert_approval_notice(
+                        &mut tx,
+                        &decided[index],
+                        ApprovalNoticeOutcome::Declined,
+                        notice,
+                        now_ms,
+                    )
+                    .await?;
                 }
                 changed |= !decided.is_empty();
                 let prompt_revision = if changed {
@@ -772,17 +777,16 @@ macro_rules! approvals_impl {
                 approval_id: &str,
                 now_ms: i64,
             ) -> Result<bool> {
-                Ok(sql::query(
+                self.locked_update(
+                    parent,
+                    false,
+                    false,
                     "UPDATE managed_call_approvals SET seen_at_ms = COALESCE(seen_at_ms, $3) \
                      WHERE parent_session_id = $1 AND approval_id = $2 AND state = 'waiting'",
+                    &[approval_id],
+                    now_ms,
                 )
-                .bind(parent)
-                .bind(approval_id)
-                .bind(now_ms)
-                .execute(&self.pool)
-                .await?
-                .rows_affected()
-                    == 1)
+                .await
             }
 
             /// Run one conditional approval UPDATE under the canonical
@@ -1013,24 +1017,52 @@ macro_rules! approvals_impl {
             }
 
             async fn prune_terminal_approvals(&self, before_ms: i64) -> Result<u64> {
-                Ok(sql::query(
-                    "DELETE FROM managed_call_approvals \
+                let mut parents: Vec<String> = sql::query_scalar(
+                    "SELECT DISTINCT parent_session_id FROM managed_call_approvals \
                      WHERE state IN ('admitted', 'expired', 'discarded') \
                        AND updated_at_ms < $1 \
                        AND COALESCE(policy_apply_state, '') <> 'pending' \
-                       AND COALESCE(deferred_dispatch_state, '') <> 'pending' \
-                       AND NOT EXISTS (SELECT 1 FROM approval_notices AS n \
-                           WHERE n.approval_id = managed_call_approvals.approval_id \
-                             AND (n.state IN ('enqueued', 'accepted') \
-                                  OR (n.state = 'unknown' AND n.reason = 'dispatch_unconfirmed') \
-                                  OR (n.state = 'unknown' \
-                                      AND n.reason IN ('worker_stopped', 'turn_unconfirmed') \
-                                      AND n.echo_seq IS NOT NULL)))",
+                       AND COALESCE(deferred_dispatch_state, '') <> 'pending'",
                 )
                 .bind(before_ms)
-                .execute(&self.pool)
-                .await?
-                .rows_affected())
+                .fetch_all(&self.pool)
+                .await?;
+                if parents.is_empty() {
+                    return Ok(0);
+                }
+                parents.sort_unstable();
+                let mut tx = sql::labeled_begin(&self.pool, $begin, "approvals::prune").await?;
+                let mut locked = Vec::with_capacity(parents.len());
+                for parent in &parents {
+                    if Self::lock_parent_and_revision(&mut tx, parent, false).await? {
+                        locked.push(parent);
+                    }
+                }
+                let mut deleted = 0u64;
+                for parent in locked {
+                    deleted += sql::query(
+                        "DELETE FROM managed_call_approvals \
+                         WHERE parent_session_id = $1 \
+                           AND state IN ('admitted', 'expired', 'discarded') \
+                           AND updated_at_ms < $2 \
+                           AND COALESCE(policy_apply_state, '') <> 'pending' \
+                           AND COALESCE(deferred_dispatch_state, '') <> 'pending' \
+                           AND NOT EXISTS (SELECT 1 FROM approval_notices AS n \
+                               WHERE n.approval_id = managed_call_approvals.approval_id \
+                                 AND (n.state IN ('enqueued', 'accepted') \
+                                      OR (n.state = 'unknown' AND n.reason = 'dispatch_unconfirmed') \
+                                      OR (n.state = 'unknown' \
+                                          AND n.reason IN ('worker_stopped', 'turn_unconfirmed') \
+                                          AND n.echo_seq IS NOT NULL)))",
+                    )
+                    .bind(parent)
+                    .bind(before_ms)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected();
+                }
+                sql::commit(tx).await?;
+                Ok(deleted)
             }
         }
     };
