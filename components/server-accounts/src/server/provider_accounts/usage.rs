@@ -7,6 +7,7 @@ use crate::store::provider_accounts::logins::NativeCompletion;
 use crate::usage::native::Scope;
 
 mod eval_snapshots;
+mod passive;
 pub(crate) mod portable;
 pub use portable::renewal::launch_hold;
 mod snapshot;
@@ -122,6 +123,9 @@ async fn target_for(
     };
     if !account.available() {
         return Err("account_disabled");
+    }
+    if passive::supported(&account.provider_id) {
+        return Err("account_usage_unsupported");
     }
     // A vault account's sessions run from its Service replica on any
     // Machine, whatever native login it may also have.
@@ -564,15 +568,19 @@ async fn read_one_with(
     snapshot: &mut UsageReadSnapshot,
 ) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    let provider_id = snapshot
+    let (provider_id, available) = snapshot
         .registry(store, owner)
         .await?
         .accounts
         .iter()
         .find(|account| &account.id == id)
-        .map(|account| account.provider_id.clone())
+        .map(|account| (account.provider_id.clone(), account.available()))
         .ok_or("account_unavailable")?;
     let mut value = json!({"account_id":id,"provider_id":provider_id,"refreshing":false});
+    if available && passive::supported(&provider_id) {
+        passive::attach(&mut value, store, owner, &provider_id, id).await;
+        return Ok(value);
+    }
     // The owner's pending schedule, also while a reset is unavailable: it
     // can still be cancelled, and the timer withdraws it if it cannot run.
     if let Ok(Some(schedule)) = store.account_reset_schedule(owner, id.as_str()).await {
@@ -742,7 +750,7 @@ pub fn refresh_owner_accounts(state: &Arc<AppState>, owner: &str) {
         for account in registry
             .accounts
             .iter()
-            .filter(|account| account.available())
+            .filter(|account| account.available() && !passive::supported(&account.provider_id))
         {
             let _ = refresh_one(&state, &owner, &account.id).await;
         }
@@ -1128,11 +1136,9 @@ pub async fn run(state: Arc<AppState>) {
         {
             for user in users.iter().filter(|user| user.disabled_at_ms.is_none()) {
                 if let Ok(registry) = store.provider_accounts(&user.id).await {
-                    for account in registry
-                        .accounts
-                        .iter()
-                        .filter(|account| account.available())
-                    {
+                    for account in registry.accounts.iter().filter(|account| {
+                        account.available() && !passive::supported(&account.provider_id)
+                    }) {
                         candidates.push((user.id.clone(), account.id.clone()));
                     }
                 }

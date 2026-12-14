@@ -28,6 +28,7 @@ import {
 } from "../DesktopSettingsPrimitives";
 import { Action, Keycap, Notice, Stack, StatusGlyph, Text, useUiTokens } from "../../ui/primitives";
 import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
+import { passiveReading } from "./passiveUsage";
 import { UsageQuotaAccountActions } from "./UsageQuotaAccountActions";
 import { matchingSettingsRows, usageSettingsAccountRows } from "./settingsSearch";
 
@@ -111,12 +112,13 @@ export function UsageMeter({
 }
 
 export function accountUsageReading(account: UsageAccountCard, now: number, historical = false) {
-  const limits = usageLimits(account.usage);
+  const passive = passiveReading(account);
+  const limits = passive ? [] : usageLimits(account.usage);
   const tightest = limits.reduce<UsageLimit | undefined>(
     (min, limit) => (!min || limit.remaining < min.remaining ? limit : min),
     undefined,
   );
-  const metered = usageBalanceForAccount(account.usage);
+  const metered = passive ? undefined : usageBalanceForAccount(account.usage);
   const balance =
     metered &&
     new Intl.NumberFormat(undefined, {
@@ -125,13 +127,17 @@ export function accountUsageReading(account: UsageAccountCard, now: number, hist
       maximumFractionDigits: Math.abs(metered.balance) < 0.01 ? 3 : undefined,
     }).format(metered.balance);
   const refreshing = !!account.native?.refreshing;
-  const freshness = receivedUsageFreshness(account.usage, now, refreshing, historical);
-  return { limits, tightest, balance, refreshing, freshness };
+  const freshness = passive
+    ? undefined
+    : receivedUsageFreshness(account.usage, now, refreshing, historical);
+  return { passive, limits, tightest, balance, refreshing, freshness };
 }
 
 type AccountReading = ReturnType<typeof accountUsageReading>;
 
 function missingReading(account: UsageAccountCard, reading: AccountReading): string {
+  if (reading.passive)
+    return [reading.passive.summary, reading.passive.remaining].filter(Boolean).join(" · ");
   if (reading.refreshing) return "Refreshing…";
   const status = account.usage.status !== "available" ? account.statusLabel : undefined;
   return status ? status[0]!.toUpperCase() + status.slice(1).toLowerCase() : "Not reported";
@@ -145,6 +151,7 @@ function AccountStatus({
   reading: AccountReading;
 }) {
   const tokens = useUiTokens();
+  if (reading.passive) return null;
   if (reading.refreshing)
     return <StatusGlyph status="running" label="Refreshing usage" size={13} />;
   const tightest = reading.tightest;
@@ -243,7 +250,18 @@ export function UsageAccountRow({
         <Text role="body" weight={UI_WEIGHT.medium} truncate sx={{ flex: 1 }}>
           {account.title}
         </Text>
-        {reading.tightest ? (
+        {reading.passive ? (
+          <Stack gap={0} sx={{ maxWidth: "62%", textAlign: "right" }}>
+            <Text role="caption" tabular tone={reading.passive.failed ? "warning" : "secondary"}>
+              {reading.passive.summary}
+            </Text>
+            {reading.passive.remaining && (
+              <Text role="micro" tone="muted">
+                {reading.passive.remaining}
+              </Text>
+            )}
+          </Stack>
+        ) : reading.tightest ? (
           <UsageMeter limit={reading.tightest} />
         ) : reading.balance !== undefined ? (
           <Text role="mono" tabular tone="secondary" sx={{ whiteSpace: "nowrap" }}>
@@ -349,6 +367,21 @@ export function UsageAccountFacts({
   reading: AccountReading;
   now: number;
 }) {
+  if (reading.passive)
+    return (
+      <Stack gap="xs">
+        {!reading.passive.failed && (
+          <Text role="caption" tone="muted">
+            {reading.passive.api
+              ? "Observed turns · Estimated USD at standard list prices. Actual charges may differ."
+              : "Observed subscription turns"}
+          </Text>
+        )}
+        {reading.passive.facts.map((fact, i) => (
+          <Fact key={fact.label + i} {...fact} />
+        ))}
+      </Stack>
+    );
   const facts = accountUsageCreditFacts(account, reading.balance);
   const planType = record(account.usage.account?.account)?.planType;
   const plan = typeof planType === "string" ? displayPlan(account.usage, planType) : undefined;
