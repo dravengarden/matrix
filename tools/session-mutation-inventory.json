@@ -811,7 +811,7 @@
     "call:clear_epoch": 2
   },
   "components/server-runtime/src/server/preferences.rs": {
-    "call:update_preferences": 1
+    "call:update_preferences_as": 1
   },
   "components/server-runtime/src/server/projects.rs": {
     "ordering:sessions": 1
@@ -2551,7 +2551,7 @@
     "call:mutate_row": 2
   },
   "components/store/src/store/agents.rs": {
-    "call:write_agent": 3,
+    "call:write_agent": 4,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },
@@ -2576,5 +2576,24 @@
   "components/store/src/store/managed_calls/peer_approval_notices.rs": {
     "call:commit_peer_notice_and_retire_watches": 2,
     "sql:update:sessions": 2
+  },
+  "components/store/src/store/portolan.rs": {
+    "call:upsert_automation_push_settings": 1
+  },
+  "components/store/src/store/preferences/portable.rs": {
+    "call:trash_retention_days": 1
+  },
+  "components/store/src/store/preferences.rs": {
+    "call:update_preferences_as": 1
+  },
+  "src/portolan/mirror/operations.rs": {
+    "call:trash_retention_days": 1,
+    "call:update_preferences_as": 1
+  },
+  "components/server/src/server/blueprints.rs": {
+    "call:observe_product_permissions": 1
+  },
+  "components/store/src/store/portolan/defaults.rs": {
+    "sql:insert_into:settings": 2
   }
 }

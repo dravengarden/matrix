@@ -204,6 +204,51 @@ pub fn session_document(hub: &crate::core::Hub, session: &str) -> Option<Value> 
     Some(merge_budget(merge(document, effort), budget, &digest))
 }
 
+/// A captured save durably commits all three keys before publishing the
+/// corresponding in-memory snapshot. The legacy queue must not rewrite it.
+pub async fn save_owner_defaults(
+    state: &super::AppState,
+    owner: &str,
+    agent: &str,
+    document: Option<Value>,
+) -> anyhow::Result<()> {
+    let hub = &state.hub;
+    if let Some(store) = state.store.as_ref()
+        && store.capture_active().await
+    {
+        anyhow::ensure!(
+            cowboy::portolan::compiler::files::slug(agent),
+            "invalid agent identifier"
+        );
+        let expected = store.defaults_revisions(agent).await?;
+        let key = format!("{AGENT_TOOLS_PREFIX}{agent}");
+        let previous = hub.setting(&key);
+        let (document, effort) = document.map_or((Value::Null, Value::Null), split);
+        let (document, budget) = split_budget(document, previous.as_ref());
+        let operation = cowboy::model::short_id::mint_l("op");
+        let values = [document, effort, budget];
+        store
+            .revise_defaults(
+                crate::store::portolan::defaults::Defaults {
+                    agent,
+                    owner,
+                    operation: &operation,
+                    commit: None,
+                    expected,
+                    values,
+                },
+                |pairs| {
+                    let _turn = SAVES.lock();
+                    hub.with_settings_mut(|settings| settings.extend(pairs));
+                },
+            )
+            .await?;
+    } else {
+        store_agent(hub, agent, document);
+    }
+    Ok(())
+}
+
 pub fn store_agent(hub: &crate::core::Hub, agent: &str, document: Option<Value>) {
     let _turn = SAVES.lock();
     let key = format!("{AGENT_TOOLS_PREFIX}{agent}");

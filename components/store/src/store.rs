@@ -94,6 +94,7 @@ pub use managed_calls::{
     is_completed_turn_stop_reason, rebind_prefix,
 };
 pub mod operation_probe;
+pub mod portolan;
 pub mod preferences;
 pub mod provider_accounts;
 pub mod reader_floor;
@@ -504,6 +505,7 @@ pub struct LoadedSession {
 
 #[derive(Clone)]
 pub struct Store {
+    portolan: std::sync::Arc<portolan::Barrier>,
     ci: std::sync::Arc<tokio::sync::OnceCell<ci::Stores>>,
     backend: StorageBackend,
     passkey_storage: std::sync::Arc<crate::core_passkeys::PasskeyBinding>,
@@ -5681,7 +5683,7 @@ impl PostgresStorage {
         }
         sql::query(
             "INSERT INTO settings(key, value, updated_at) VALUES ($1, $2, now()) \
-             ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()",
+             ON CONFLICT (key) DO UPDATE SET revision = settings.revision + 1, value = $2, updated_at = now()",
         )
         .bind(key)
         .bind(&value)
@@ -5715,7 +5717,7 @@ impl PostgresStorage {
         let result = sql::query(
             "INSERT INTO settings(key, value, updated_at) \
              SELECT $1, $2, now() WHERE $3::jsonb IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = $1) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at \
+             ON CONFLICT (key) DO UPDATE SET revision = settings.revision + 1, value = excluded.value, updated_at = excluded.updated_at \
              WHERE settings.value = $3",
         )
         .bind(key)

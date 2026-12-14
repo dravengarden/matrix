@@ -568,6 +568,23 @@ fn checked_in_examples_match_the_schema() {
             path.display(),
             scope.as_str()
         );
+        let name = scope.as_str();
+        let header = format!(
+            "# Matrix {name} configuration (`matrix-{name}.toml`; legacy `cowboy-{name}.toml` remains supported during Phase B transition).\n# Canonical service origin: https://matrix.stormbird.xyz (legacy https://cowboy.stormbird.xyz accepted during transition).\n# Control-plane environment variables prefer `MATRIX_*` and fall back to `COWBOY_*` when unset{}\n",
+            if name == "service" {
+                ";\n# Zion memory backend variables (`ZION_*`) stay separate."
+            } else {
+                "."
+            }
+        );
+        let canonical =
+            std::fs::read_to_string(path.with_file_name(format!("matrix-{name}.example.toml")))
+                .unwrap();
+        assert_eq!(
+            canonical,
+            header + example(scope).split_once('\n').unwrap().1
+        );
+        assert!(check_text(scope, &canonical, None).is_valid());
         assert!(check_text(scope, &checked_in, None).is_valid());
     }
 }

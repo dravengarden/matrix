@@ -1,0 +1,598 @@
+device-cache AppErrorBoundary.tsx | if (updateSwapInFlight(globalThis.localStorage)) {
+device-cache SessionFolderUi.tsx | cowboy-session-folder
+device-cache SessionFolderUi.tsx | cowboy:session-folder-created
+device-cache SessionFolderUi.tsx | cowboy:session-folders:collapsed
+device-cache SessionFolderUi.tsx | globalThis.localStorage.getItem(COLLAPSED_KEY) ?? "[]",
+device-cache SessionFolderUi.tsx | globalThis.localStorage.setItem(COLLAPSED_KEY,
+device-cache SessionTrash.tsx | const parsed: unknown = JSON.parse(globalThis.localStorage.getItem(EXPANDED_KEY) ?? "[]");
+device-cache SessionTrash.tsx | cowboy-folder-chevron
+device-cache SessionTrash.tsx | cowboy-folder-chevron
+device-cache SessionTrash.tsx | cowboy-session-actions
+device-cache SessionTrash.tsx | cowboy-session-actions
+device-cache SessionTrash.tsx | cowboy-session-grip
+device-cache SessionTrash.tsx | cowboy-session-grip
+device-cache SessionTrash.tsx | cowboy:sessions-trash:expanded
+device-cache SessionTrash.tsx | globalThis.localStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]));
+device-cache TriggerSessions.tsx | cowboy-folder-chevron
+device-cache TriggerSessions.tsx | cowboy-session-actions
+device-cache TriggerSessions.tsx | cowboy-session-actions
+device-cache TriggerSessions.tsx | cowboy-session-grip
+device-cache TriggerSessions.tsx | cowboy-session-grip
+device-cache TriggerSessions.tsx | cowboy-session-grip-slot
+device-cache TriggerSessions.tsx | cowboy:sessions-triggers:expanded
+device-cache TriggerSessions.tsx | globalThis.localStorage.setItem(EXPANDED_KEY, open ? "true" : "false");
+device-cache TriggerSessions.tsx | return globalThis.localStorage.getItem(EXPANDED_KEY) === "true";
+device-cache WorkspacePicker.tsx | cowboy.projectHierarchy
+device-cache WorkspacePicker.tsx | cowboy.workspaceHierarchy
+device-cache WorkspacePicker.tsx | localStorage.setItem(preferenceKey, String(checked));
+device-cache WorkspacePicker.tsx | return localStorage.getItem(preferenceKey) !== "false";
+device-cache app/AppWorkspacePrimitives.tsx | markUpdateSwapping(globalThis.localStorage, "unknown", Date.now());
+device-cache app/useAppWorkspaceState.ts | cowboy:transcript-save-viewport
+device-cache attachments.ts | cowboy-att:
+device-cache auth/ProductAuthGate.tsx | cowboy-passkey-setup-dismissed:
+device-cache auth/ProductAuthGate.tsx | globalThis.localStorage.setItem(dismissalKey, "1");
+device-cache auth/ProductAuthGate.tsx | return globalThis.localStorage.getItem(dismissalKey) === "1";
+device-cache auth/authStatus.ts | const raw = storage.getItem(AUTH_STATUS_CACHE_KEY);
+device-cache auth/authStatus.ts | cowboy:auth-status-cache
+device-cache auth/authStatus.ts | cowboy:product-auth-lost
+device-cache auth/authStatus.ts | return globalThis.localStorage;
+device-cache auth/authStatus.ts | storage.removeItem(AUTH_STATUS_CACHE_KEY);
+device-cache auth/authStatus.ts | storage.setItem(AUTH_STATUS_CACHE_KEY, JSON.stringify(record));
+device-cache auth/authStatus.ts | storage?.removeItem(AUTH_STATUS_CACHE_KEY);
+device-cache auth/deviceAuthorization.ts | JSON.parse(storage.getItem(DEVICE_AUTH_STORAGE_KEY) ?? "null"),
+device-cache auth/deviceAuthorization.ts | cowboy:pending-device-authorization
+device-cache auth/deviceAuthorization.ts | storage.removeItem(DEVICE_AUTH_STORAGE_KEY);
+device-cache auth/deviceAuthorization.ts | storage.setItem(DEVICE_AUTH_STORAGE_KEY, JSON.stringify(request));
+device-cache auth/deviceAuthorization.ts | } else storage.removeItem(DEVICE_AUTH_STORAGE_KEY);
+device-cache auth/signInBrowserConformance.tsx | check(location.hash === handoff && !sessionStorage.getItem(SUBSCRIPTION_SIGN_IN_RETURN), "product callback failed to restore the subscription once");
+device-cache auth/signInBrowserConformance.tsx | check(sessionStorage.getItem(SUBSCRIPTION_SIGN_IN_RETURN) === handoff, "product redirect lost the subscription reference");
+device-cache auth/signInBrowserConformance.tsx | const originalReturn = sessionStorage.getItem(SUBSCRIPTION_SIGN_IN_RETURN);
+device-cache auth/signInBrowserConformance.tsx | else sessionStorage.setItem(SUBSCRIPTION_SIGN_IN_RETURN, originalReturn);
+device-cache auth/signInBrowserConformance.tsx | if (originalReturn === null) sessionStorage.removeItem(SUBSCRIPTION_SIGN_IN_RETURN);
+device-cache backgroundTaskAcknowledgements.ts | const acknowledgements = persisted<string[]>("cowboy:background-tasks:ack", [], {
+device-cache backgroundTaskAcknowledgements.ts | cowboy:background-tasks:ack
+device-cache bootSnapshot.ts | cowboy-boot-snapshot-v1
+device-cache bootSnapshot.ts | cowboy:boot-snapshot
+device-cache bootSnapshot.ts | cowboy:boot-surface
+device-cache bootSnapshot.ts | cowboy:boot-theme
+device-cache bootSnapshot.ts | globalThis.localStorage?.removeItem(BOOT_SNAPSHOT_HINT_KEY);
+device-cache bootSnapshot.ts | globalThis.localStorage?.setItem(BOOT_SNAPSHOT_HINT_KEY, JSON.stringify(hint));
+device-cache bootSnapshot.ts | globalThis.localStorage?.setItem(BOOT_SURFACE_KEY, desktop ? "desktop" : "touch");
+device-cache bootSnapshot.ts | globalThis.localStorage?.setItem(BOOT_THEME_KEY, JSON.stringify(colours));
+device-cache bootSnapshotBrowserConformance.ts | !liveText?.includes(text) || localStorage.getItem(draftKey) !== draft
+device-cache bootSnapshotBrowserConformance.ts | cowboy:composer-draft:fixture-session
+device-cache bootSnapshotBrowserConformance.ts | localStorage.removeItem(draftKey);
+device-cache bootSnapshotBrowserConformance.ts | localStorage.setItem(draftKey, draft);
+device-cache bundleRecovery.ts | cowboy.module-recovery-at
+device-cache bundleRecovery.ts | globalThis.sessionStorage.setItem(MODULE_RECOVERY_KEY, String(now));
+device-cache bundleRecovery.ts | previous = Number(globalThis.sessionStorage.getItem(MODULE_RECOVERY_KEY) ?? 0);
+device-cache clientRuntimeMetrics.ts | const value = storage.getItem(key) ?? "";
+device-cache clientRuntimeMetrics.ts | cowboy:composer-draft:
+device-cache clientRuntimeMetrics.ts | return globalThis.localStorage;
+device-cache clientUpdatePreferences.ts | const delay = persisted("cowboy:client-update-delay-seconds", 3, {
+device-cache clientUpdatePreferences.ts | const mode = persisted<ClientUpdateMode>("cowboy:client-update-mode", "automatic", {
+device-cache clientUpdatePreferences.ts | cowboy:client-update-delay-seconds
+device-cache clientUpdatePreferences.ts | cowboy:client-update-mode
+device-cache composerDebugSetting.ts | const composerDebug = persisted("cowboy:debug", false, {
+device-cache composerDebugSetting.ts | cowboy:debug
+device-cache composerExpand.ts | const expanded = persisted("cowboy:composer-expanded", false, {
+device-cache composerExpand.ts | const height = persisted("cowboy:composer-height", 0, {
+device-cache composerExpand.ts | cowboy:composer-expanded
+device-cache composerExpand.ts | cowboy:composer-height
+device-cache composerSourceMode.ts | const sourceMode = persisted("cowboy:source-mode", false, {
+device-cache composerSourceMode.ts | cowboy:source-mode
+device-cache composerStackAccordion.ts | const expandedPanel = persisted<ComposerStackPanel | null>("cowboy:composer-stack-expanded",
+device-cache composerStackAccordion.ts | cowboy:composer-stack-expanded
+device-cache composerSurfacesBrowserConformance.tsx | cowboy-sync-v1
+device-cache composerSurfacesBrowserConformance.tsx | cowboy:active
+device-cache composerSurfacesBrowserConformance.tsx | localStorage.setItem("cowboy:active", SESSION);
+device-cache composerToolbarConfig.ts | const store = persisted<string[]>("cowboy:composer-toolbar",
+device-cache composerToolbarConfig.ts | cowboy:composer-toolbar
+device-cache controlPlane.ts | const activeSessionStore = persisted<string | null>("cowboy:active-session", null, {
+device-cache controlPlane.ts | cowboy:active-session
+device-cache desktop/artifacts/useArtifactNotes.ts | const old = JSON.parse(localStorage.getItem(key) ?? "{}") as Record<
+device-cache desktop/artifacts/useArtifactNotes.ts | cowboy:artifact-notes:v1:
+device-cache desktop/artifacts/useArtifactNotes.ts | if (localStorage.getItem(target) !== null || !Array.isArray(value.notes)) continue;
+device-cache desktop/attention/attentionReturn.ts | /** Device-local Editor & Keys preference. Works without localStorage too. */
+device-cache desktop/attention/attentionReturn.ts | cowboy:attention-return
+device-cache desktop/attention/attentionReturn.ts | return stageStorage()?.getItem(RETURN_KEY) === "stay" ? "stay" : "return";
+device-cache desktop/attention/attentionReturn.ts | stageStorage()?.setItem(RETURN_KEY, value);
+device-cache desktop/commands/commandPaletteModel.ts | const raw = storage?.getItem(PALETTE_RECENT_STORAGE_KEY);
+device-cache desktop/commands/commandPaletteModel.ts | cowboy:desktop-palette-recent-v1
+device-cache desktop/commands/commandPaletteModel.ts | storage: Pick<Storage, "getItem"> | null | undefined = globalThis.localStorage,
+device-cache desktop/commands/commandPaletteModel.ts | storage: Pick<Storage, "setItem"> | null | undefined = globalThis.localStorage,
+device-cache desktop/commands/commandPaletteModel.ts | storage?.setItem(PALETTE_RECENT_STORAGE_KEY,
+device-cache desktop/commands/paletteBrowserChecks.ts | const usage = JSON.parse(localStorage.getItem("cowboy:picker-frecency") ?? "{}");
+device-cache desktop/commands/paletteBrowserChecks.ts | cowboy:picker-frecency
+device-cache desktop/docReview/annotations.ts | const key = localStorage.key(i);
+device-cache desktop/docReview/annotations.ts | const key = localStorage.key(i);
+device-cache desktop/docReview/annotations.ts | const raw: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+device-cache desktop/docReview/annotations.ts | const value: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+device-cache desktop/docReview/annotations.ts | cowboy:doc-review:changed
+device-cache desktop/docReview/annotations.ts | cowboy:doc-review:v1:
+device-cache desktop/docReview/annotations.ts | cowboy:doc-review:v1:
+device-cache desktop/docReview/annotations.ts | cowboy:doc-review:v2:
+device-cache desktop/docReview/annotations.ts | cowboy:doc-review:v3:doc:
+device-cache desktop/docReview/annotations.ts | for (let i = 0; i < localStorage.length; i++) {
+device-cache desktop/docReview/annotations.ts | for (let i = 0; i < localStorage.length; i++) {
+device-cache desktop/docReview/annotations.ts | if (docId || localStorage.getItem(key) !== null) return readAnnotations(key);
+device-cache desktop/docReview/annotations.ts | if (legacy.length) localStorage.setItem(source, "[]");
+device-cache desktop/docReview/annotations.ts | localStorage.setItem(destination, JSON.stringify([...merged.values()]));
+device-cache desktop/docReview/annotations.ts | localStorage.setItem(key, JSON.stringify(notes));
+device-cache desktop/docReview/specReviewBrowserConformance.tsx | () => Boolean(localStorage.getItem(annotationKey(SESSION, PATH))?.includes("请澄清")),
+device-cache desktop/docReview/specReviewBrowserConformance.tsx | cowboy.widget
+device-cache desktop/docReview/specReviewBrowserConformance.tsx | localStorage.getItem(annotationKey(SESSION, PATH))?.includes("canonical EN passage"),
+device-cache desktop/docReview/useAnnotations.ts | if (localStorage.getItem(key) !== null) current = readDocumentNotes(sessionId, path, docId);
+device-cache desktop/docReview/useAnnotations.ts | if (localStorage.getItem(key) === null) {
+device-cache desktop/review/ReviewNavigatorSplitter.tsx | const value = Number(globalThis.localStorage?.getItem(STORAGE_KEY));
+device-cache desktop/review/ReviewNavigatorSplitter.tsx | cowboy.desktop.reviewNavigatorWidth.v1
+device-cache desktop/review/ReviewNavigatorSplitter.tsx | globalThis.localStorage?.setItem(STORAGE_KEY, String(Math.round(next)));
+device-cache desktop/review/desktopReviewBrowserFixture.tsx | cowboy.desktop.reviewContext.v1
+device-cache desktop/review/desktopReviewBrowserFixture.tsx | cowboy.desktop.reviewTabs.v1:
+device-cache desktop/review/desktopReviewBrowserFixture.tsx | cowboy.desktop.workView.v1
+device-cache desktop/review/desktopReviewBrowserFixture.tsx | for (const key of Object.keys(localStorage)) {
+device-cache desktop/review/desktopReviewBrowserFixture.tsx | if (key.startsWith("cowboy.desktop.reviewTabs.v1:")) localStorage.removeItem(key);
+device-cache desktop/review/desktopReviewBrowserFixture.tsx | localStorage.removeItem("cowboy.desktop.reviewContext.v1");
+device-cache desktop/review/desktopReviewBrowserFixture.tsx | localStorage.removeItem("cowboy.desktop.workView.v1");
+device-cache desktop/review/desktopReviewContextChoice.ts | const parsed: unknown = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "{}");
+device-cache desktop/review/desktopReviewContextChoice.ts | cowboy.desktop.reviewContext.v1
+device-cache desktop/review/desktopReviewContextChoice.ts | globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(cache));
+device-cache desktop/review/desktopReviewTabs.ts | const raw = globalThis.localStorage?.getItem(STORAGE_PREFIX + context);
+device-cache desktop/review/desktopReviewTabs.ts | cowboy.desktop.reviewTabs.v1:
+device-cache desktop/review/desktopReviewTabs.ts | else globalThis.localStorage?.setItem(STORAGE_PREFIX + context, JSON.stringify(state));
+device-cache desktop/review/desktopReviewTabs.ts | if (state.tabs.length === 0) globalThis.localStorage?.removeItem(STORAGE_PREFIX + context);
+device-cache desktop/review/desktopWorkView.ts | cowboy.desktop.workView.v1
+device-cache desktop/review/desktopWorkView.ts | cowboy:desktop-review-reveal
+device-cache desktop/review/desktopWorkView.ts | cowboy:desktop-work-view
+device-cache desktop/review/desktopWorkView.ts | globalThis.localStorage?.getItem(STORAGE_KEY) ?? "[]",
+device-cache desktop/review/desktopWorkView.ts | globalThis.localStorage?.setItem(STORAGE_KEY,
+device-cache desktop/review/reviewCommentsStore.ts | const raw = handle.store.getItem(`${STORAGE_PREFIX}${sessionId}`);
+device-cache desktop/review/reviewCommentsStore.ts | cowboy.desktop.review-comments.v1:
+device-cache desktop/review/reviewCommentsStore.ts | else handle.store.setItem(`${STORAGE_PREFIX}${sessionId}`, serializeForStorage(normalized));
+device-cache desktop/review/reviewCommentsStore.ts | handle.store.removeItem(`${STORAGE_PREFIX}${sessionId}`);
+device-cache desktop/review/reviewCommentsStore.ts | if (normalized.length === 0) handle.store.removeItem(`${STORAGE_PREFIX}${sessionId}`);
+device-cache desktop/review/reviewDelegations.ts | cache = parseDelegations(JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "{}"));
+device-cache desktop/review/reviewDelegations.ts | cowboy.desktop.reviewDelegations.v1
+device-cache desktop/review/reviewDelegations.ts | globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(cache));
+device-cache desktop/review/reviewDiffLayout.ts | cowboy.desktop.reviewDiffContext.v1
+device-cache desktop/review/reviewDiffLayout.ts | cowboy.desktop.reviewDiffLayout.v1
+device-cache desktop/review/reviewDiffLayout.ts | globalThis.localStorage?.setItem(storageKey, value);
+device-cache desktop/review/reviewDiffLayout.ts | value = globalThis.localStorage?.getItem(storageKey) === other ? other : initial;
+device-cache desktop/sessionVisits.ts | cowboy.desktop.visits.v1
+device-cache desktop/sessionVisits.ts | let visits: readonly DesktopVisit[] = parse(storage()?.getItem(STORAGE_KEY) ?? null);
+device-cache desktop/sessionVisits.ts | return globalThis.localStorage ?? null;
+device-cache desktop/sessionVisits.ts | storage()?.setItem(STORAGE_KEY, JSON.stringify(visits));
+device-cache desktop/stage/deviceLocalStore.ts | const raw = persistence.storage.getItem(persistence.key);
+device-cache desktop/stage/deviceLocalStore.ts | persistence.storage.setItem(persistence.key, encoded);
+device-cache desktop/stage/deviceLocalStore.ts | return globalThis.localStorage ?? null;
+device-cache desktop/stage/promptTargetStore.ts | cowboy.desktop.prompt-target.v1:
+device-cache desktop/stage/tilingStore.ts | cowboy.desktop.shellGeometry.v1
+device-cache desktop/stage/tilingStore.ts | cowboy.desktop.tiling.v1:
+device-cache desktop/stage/tilingStore.ts | return storage?.getItem(key) ?? null;
+device-cache desktop/workspaceTabs.ts | cowboy.desktop.tabs.v1
+device-cache desktop/workspaceTabs.ts | let current: DesktopTabs = parseDesktopTabs(storage()?.getItem(STORAGE_KEY) ?? null);
+device-cache desktop/workspaceTabs.ts | return globalThis.localStorage ?? null;
+device-cache desktop/workspaceTabs.ts | storage()?.setItem(STORAGE_KEY, JSON.stringify(current));
+device-cache desktopLayout.ts | cowboy:composer-col-width
+device-cache desktopLayout.ts | cowboy:desktop-collapsed-panes
+device-cache desktopLayout.ts | cowboy:desktop-prompt-ratio-sessions-collapsed
+device-cache desktopLayout.ts | cowboy:desktop-sessions-drawer-toggle
+device-cache desktopLayout.ts | export const collapsedSessionsPromptRatioStore = persisted<number>("cowboy:desktop-prompt-ratio-sessions-collapsed",
+device-cache desktopLayout.ts | export const composerColWidthStore = persisted<number>("cowboy:composer-col-width",
+device-cache desktopLayout.ts | export const desktopCollapsedPanesStore = persisted<DesktopCollapsedPanes>("cowboy:desktop-collapsed-panes",
+device-cache desktopPerfBrowserFixture.tsx | cowboy-sync-v1
+device-cache desktopPerfBrowserFixture.tsx | cowboy-theme-mode
+device-cache desktopPerfBrowserFixture.tsx | cowboy:active
+device-cache desktopPerfBrowserFixture.tsx | localStorage.setItem("cowboy:active", sessions[0]!.id);
+device-cache desktopPerfBrowserFixture.tsx | themeMode={localStorage.getItem("cowboy-theme-mode") === "dark"
+device-cache desktopSplitters.tsx | cowboy:sidebar-width
+device-cache desktopSplitters.tsx | export const sidebarWidthStore = persisted("cowboy:sidebar-width", SIDEBAR_DEFAULT, {
+device-cache desktopViewportBrowserConformance.tsx | const readSaved = () => sessionStorage.getItem("cowboy:transcript-viewports:v1");
+device-cache desktopViewportBrowserConformance.tsx | cowboy-sync-v1
+device-cache desktopViewportBrowserConformance.tsx | cowboy-theme-mode
+device-cache desktopViewportBrowserConformance.tsx | cowboy:active
+device-cache desktopViewportBrowserConformance.tsx | cowboy:desktop-transcript-nav
+device-cache desktopViewportBrowserConformance.tsx | cowboy:transcript-viewports:v1
+device-cache desktopViewportBrowserConformance.tsx | localStorage.setItem("cowboy:active", session.id);
+device-cache desktopViewportBrowserConformance.tsx | themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
+device-cache diagnosticLogs.ts | const stored = storage.getItem(DIAGNOSTIC_LOG_FILTERS_KEY);
+device-cache diagnosticLogs.ts | cowboy.diagnostic.logs.filters
+device-cache diagnosticLogs.ts | localStorageOrUndefined()?.setItem(DIAGNOSTIC_LOG_FILTERS_KEY,
+device-cache diagnosticLogs.ts | return globalThis.localStorage;
+device-cache documents/navigation.ts | const id = localStorage.getItem(key);
+device-cache documents/navigation.ts | cowboy.workspaceDocument.
+device-cache documents/navigation.ts | else localStorage.removeItem(key);
+device-cache documents/navigation.ts | if (id) localStorage.setItem(key, id);
+device-cache draftDocumentsBrowserConformance.tsx | cowboy-editor-plugin
+device-cache draftDocumentsBrowserConformance.tsx | cowboy-sync-v1
+device-cache draftDocumentsBrowserConformance.tsx | cowboy:mobile-product
+device-cache draftDocumentsBrowserConformance.tsx | localStorage.setItem("cowboy:mobile-product", "review");
+device-cache draftStore.ts | /** Strict localStorage-first persistence for durable transfers:
+device-cache draftStore.ts | const ls = globalThis.localStorage;
+device-cache draftStore.ts | const ls = globalThis.localStorage;
+device-cache draftStore.ts | const ls = globalThis.localStorage;
+device-cache draftStore.ts | const ls = globalThis.localStorage;
+device-cache draftStore.ts | const raw = ls.getItem(k);
+device-cache draftStore.ts | cowboy:composer-draft:
+device-cache draftStore.ts | cowboy:product-sign-out
+device-cache draftStore.ts | for (const k of stale) ls.removeItem(k);
+device-cache draftStore.ts | globalThis.localStorage?.removeItem(KEY_PREFIX + id);
+device-cache draftStore.ts | globalThis.localStorage?.removeItem(KEY_PREFIX + sessionId);
+device-cache draftStore.ts | ls.removeItem(key);
+device-cache draftStore.ts | ls.setItem(key,
+device-cache draftStore.ts | ls.setItem(key, JSON.stringify(draft));
+device-cache draftStore.ts | ls.setItem(key, JSON.stringify(draft));
+device-cache draftStore.ts | ls.setItem(key, JSON.stringify(mirror));
+device-cache draftStore.ts | ls.setItem(key, JSON.stringify(mirror));
+device-cache draftStore.ts | ls.setItem(key, JSON.stringify(mirror));
+device-cache editorExtensions/EditorExtensionsDialog.tsx | const value = JSON.parse(localStorage.getItem(settingsKey()) ?? "null") as
+device-cache editorExtensions/EditorExtensionsDialog.tsx | cowboy-templates
+device-cache editorExtensions/EditorExtensionsDialog.tsx | cowboy:editor-extensions-changed
+device-cache editorExtensions/EditorExtensionsDialog.tsx | cowboy:editor-extensions-changed
+device-cache editorExtensions/EditorExtensionsDialog.tsx | cowboy:editor-extensions-changed
+device-cache editorExtensions/EditorExtensionsDialog.tsx | cowboy:editor-extensions:
+device-cache editorExtensions/EditorExtensionsDialog.tsx | localStorage.setItem(settingsKey(), JSON.stringify(next));
+device-cache explore/exploreStore.ts | const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Record<
+device-cache explore/exploreStore.ts | cowboy:transcript-projections:v1
+device-cache explore/exploreStore.ts | if (typeof localStorage === "undefined") return;
+device-cache explore/exploreStore.ts | if (typeof localStorage === "undefined") return;
+device-cache explore/exploreStore.ts | localStorage.setItem(STORAGE_KEY,
+device-cache extensions/WorkspaceExtensions.tsx | onBack={() => setItem(null)}
+device-cache extensions/WorkspaceExtensions.tsx | setItem(null);
+device-cache extensions/WorkspaceExtensions.tsx | setItem(null);
+device-cache fonts.ts | /** Stable id persisted in localStorage. */
+device-cache legacyRecordsNotice.ts | cowboy:legacy-records-announced
+device-cache legacyRecordsNotice.ts | getItem(key: string): string | null;
+device-cache legacyRecordsNotice.ts | if (memory.getItem(ANNOUNCED_KEY) !== ANNOUNCED_VALUE) {
+device-cache legacyRecordsNotice.ts | if (memory.getItem(ANNOUNCED_KEY) === ANNOUNCED_VALUE) {
+device-cache legacyRecordsNotice.ts | memory.setItem(ANNOUNCED_KEY, ANNOUNCED_VALUE);
+device-cache legacyRecordsNotice.ts | memory?.removeItem(ANNOUNCED_KEY);
+device-cache legacyRecordsNotice.ts | removeItem(key: string): void;
+device-cache legacyRecordsNotice.ts | return globalThis.localStorage;
+device-cache legacyRecordsNotice.ts | setItem(key: string, value: string): void;
+device-cache machineBrowser/DesktopBrowserModal.tsx | return globalThis.localStorage;
+device-cache machineBrowser/desktopBrowserLayout.ts | cowboy:machine-browser:maximized
+device-cache machineBrowser/desktopBrowserLayout.ts | getItem(key: string): string | null;
+device-cache machineBrowser/desktopBrowserLayout.ts | return storage?.getItem(MAXIMIZED_KEY) === "1";
+device-cache machineBrowser/desktopBrowserLayout.ts | setItem(key: string, value: string): void;
+device-cache machineBrowser/desktopBrowserLayout.ts | storage?.setItem(MAXIMIZED_KEY, maximized ? "1" : "0");
+device-cache main.tsx | () => clearUpdateAttempt(globalThis.localStorage),
+device-cache main.tsx | cowboy-update
+device-cache main.tsx | cowboy-update
+device-cache main.tsx | cowboy.cache-failure
+device-cache main.tsx | cowboy:native-resume
+device-cache mobile/MobileConnectionBanner.tsx | markUpdateSwapping(globalThis.localStorage, readyVersion ?? "unknown", Date.now());
+device-cache mobile/review/reviewMode.ts | const parsed = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? "{}");
+device-cache mobile/review/reviewMode.ts | cowboy:code-review-mode:v1
+device-cache mobile/review/reviewMode.ts | return globalThis.localStorage;
+device-cache mobile/review/reviewMode.ts | target.setItem(STORAGE_KEY,
+device-cache mobile/review/reviewTabs.ts | const all = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? "{}") as Record<
+device-cache mobile/review/reviewTabs.ts | const all = JSON.parse(target.getItem(STORAGE_KEY) ?? "{}") as Record<
+device-cache mobile/review/reviewTabs.ts | cowboy:code-review-tabs:v1
+device-cache mobile/review/reviewTabs.ts | return globalThis.localStorage;
+device-cache mobile/review/reviewTabs.ts | target.setItem(STORAGE_KEY, JSON.stringify(all));
+device-cache mobile/shell/MobileProductShell.tsx | cowboy:mobile-product
+device-cache mobile/shell/MobileProductShell.tsx | cowboy:transcript-direct-manipulation-end
+device-cache mobile/shell/MobileProductShell.tsx | cowboy:transcript-direct-manipulation-end
+device-cache mobile/shell/MobileProductShell.tsx | cowboy:transcript-direct-manipulation-start
+device-cache mobile/shell/MobileProductShell.tsx | return globalThis.localStorage?.getItem(PRODUCT_STORAGE_KEY) === "review"
+device-cache mobile/shell/MobileProductShell.tsx | try { globalThis.localStorage?.setItem(PRODUCT_STORAGE_KEY, next); } catch { /* quota/privacy */ }
+device-cache newSessionProjectPreference.ts | cowboy:new-session-default-project
+device-cache newSessionProjectPreference.ts | export const newSessionProjectPreference = persisted("cowboy:new-session-default-project",
+device-cache notificationPresence.ts | const stored = globalThis.localStorage?.getItem(DEVICE_KEY);
+device-cache notificationPresence.ts | cowboy:notification-device
+device-cache notificationPresence.ts | globalThis.localStorage?.setItem(DEVICE_KEY, id);
+device-cache observability.ts | const existing = globalThis.localStorage.getItem(key);
+device-cache observability.ts | const raw = globalThis.sessionStorage.getItem(RELOAD_INTENT_KEY);
+device-cache observability.ts | cowboy:observability-client-id
+device-cache observability.ts | cowboy:observability-reload-intent
+device-cache observability.ts | cowboy:product-sign-out
+device-cache observability.ts | cowboy:product-sign-out
+device-cache observability.ts | cowboy:product-sign-out
+device-cache observability.ts | globalThis.localStorage.setItem(key, created);
+device-cache observability.ts | globalThis.sessionStorage.removeItem(RELOAD_INTENT_KEY);
+device-cache observability.ts | globalThis.sessionStorage.setItem(RELOAD_INTENT_KEY, JSON.stringify({
+device-cache pendingEditMirror.ts | const raw = local.getItem(key);
+device-cache pendingEditMirror.ts | const raw = pendingEditStorage()?.getItem(PENDING_EDIT_KEY_PREFIX + key);
+device-cache pendingEditMirror.ts | cowboy:pending-edit:
+device-cache pendingEditMirror.ts | for (const storageKey of stale) local.removeItem(storageKey);
+device-cache pendingEditMirror.ts | local.setItem(storageKey,
+device-cache pendingEditMirror.ts | local.setItem(storageKey, JSON.stringify(record));
+device-cache pendingEditMirror.ts | pendingEditStorage()?.removeItem(PENDING_EDIT_KEY_PREFIX + key);
+device-cache pendingEditMirror.ts | return globalThis.localStorage ?? null;
+device-cache pendingEditRecord.ts | /** Whether any tab still mirrors the edit in `slot` (its localStorage key is
+device-cache pendingEditRecord.ts | return local === null || local.getItem(keyOf(kind, slot.slice(separator + 1))) !== null;
+device-cache pendingEditStore.ts | local?.setItem(storageKey,
+device-cache pendingEditStore.ts | return local.getItem(KEY_PREFIX + key) === null;
+device-cache productSocketClient.ts | const existing = globalThis.localStorage.getItem(key);
+device-cache productSocketClient.ts | cowboy:interactive-client-id
+device-cache productSocketClient.ts | globalThis.localStorage.setItem(key, created);
+device-cache productSyncDatabase.ts | const raw = storage()?.getItem(DATASET_CACHE_PREFIX + user);
+device-cache productSyncDatabase.ts | cowboy-sync-v1
+device-cache productSyncDatabase.ts | cowboy:dataset:
+device-cache productSyncDatabase.ts | cowboy:sync-dataset:
+device-cache productSyncDatabase.ts | cowboy:sync:
+device-cache productSyncDatabase.ts | cowboy:sync:
+device-cache productSyncDatabase.ts | cowboy:sync:
+device-cache productSyncDatabase.ts | cowboy:sync:
+device-cache productSyncDatabase.ts | return globalThis.localStorage;
+device-cache productSyncDatabase.ts | storage()?.removeItem(DATASET_CACHE_PREFIX + user);
+device-cache productSyncDatabase.ts | storage()?.setItem(DATASET_CACHE_PREFIX + dataset.user_id, JSON.stringify(dataset));
+device-cache protocol.ts | cowboy.dev
+durable-local readingSettings.ts | : source.getItem(FONT_SCALE_MIGRATION_V4_KEY) === "1"
+durable-local readingSettings.ts | const fontVariantStore = persisted(VARIANT_KEY, DEFAULT_FONT_ID, {
+durable-local readingSettings.ts | const raw = source.getItem(LEGACY_FONT_KEY);
+durable-local readingSettings.ts | const source = storage ?? globalThis.localStorage;
+durable-local readingSettings.ts | cowboy:font-scale
+durable-local readingSettings.ts | cowboy:font-scale-display-v1
+durable-local readingSettings.ts | cowboy:font-scale-migrated-v3
+durable-local readingSettings.ts | cowboy:font-scale-migrated-v4
+durable-local readingSettings.ts | cowboy:font-variant
+durable-local readingSettings.ts | cowboy:reading-pad
+durable-local readingSettings.ts | cowboy:vim
+durable-local readingSettings.ts | if (source.getItem(FONT_KEY) === null) {
+durable-local readingSettings.ts | if (storage.getItem(FONT_KEY) === String(scale)) {
+durable-local readingSettings.ts | return persisted(key, def, {
+durable-local readingSettings.ts | return persisted<number>(FONT_KEY, FONT_SCALE_DEFAULT, {
+durable-local readingSettings.ts | source.getItem(FONT_SCALE_MIGRATION_V3_KEY) === "1",
+durable-local readingSettings.ts | source.setItem(FONT_KEY, String(scale));
+durable-local readingSettings.ts | storage.setItem(FONT_SCALE_MIGRATION_V4_KEY, "1");
+durable-local readingSettings.ts | storage.setItem(LEGACY_FONT_KEY, String(scale));
+device-cache removedSessionFence.ts | const raw = ls.getItem(key);
+device-cache removedSessionFence.ts | cowboy:removed-sessions
+device-cache removedSessionFence.ts | cowboy:removed-sessions:
+device-cache removedSessionFence.ts | ls.setItem(key, raw);
+device-cache removedSessionFence.ts | return globalThis.localStorage ?? null;
+device-cache rename/renameBrowserChecks.ts | cowboy:sidebar-peek
+device-cache rename/renameBrowserChecks.ts | preference: localStorage.getItem("cowboy:sidebar-peek"),
+device-cache rename/renameBrowserFixture.tsx | cowboy-sync-v1
+device-cache rename/renameBrowserFixture.tsx | cowboy.desktop.shellGeometry.v1
+device-cache rename/renameBrowserFixture.tsx | cowboy:active
+device-cache rename/renameBrowserFixture.tsx | cowboy:session-children:expanded
+device-cache rename/renameBrowserFixture.tsx | cowboy:vim
+device-cache rename/renameBrowserFixture.tsx | localStorage.setItem("cowboy.desktop.shellGeometry.v1", JSON.stringify({ sidebarWidth: 240 }));
+device-cache rename/renameBrowserFixture.tsx | localStorage.setItem("cowboy:active", SESSION);
+device-cache rename/renameBrowserFixture.tsx | localStorage.setItem("cowboy:session-children:expanded", JSON.stringify([SESSION]));
+device-cache rename/renameBrowserFixture.tsx | localStorage.setItem("cowboy:vim", "1");
+device-cache review/reviewProgress.ts | const parsed = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? "{}");
+device-cache review/reviewProgress.ts | cowboy:code-review-progress:v1
+device-cache review/reviewProgress.ts | return globalThis.localStorage;
+device-cache review/reviewProgress.ts | target.setItem(STORAGE_KEY, JSON.stringify(all));
+device-cache review/reviewSettings.ts | const reviewSettingsStore = persisted<ReviewSettings>("cowboy:review-settings",
+device-cache review/reviewSettings.ts | cowboy:review-settings
+device-cache reviewContextBrowserConformance.tsx | const previousProduct = globalThis.localStorage?.getItem("cowboy:mobile-product") ?? null;
+device-cache reviewContextBrowserConformance.tsx | cowboy-loading-dash
+device-cache reviewContextBrowserConformance.tsx | cowboy-sync-v1
+device-cache reviewContextBrowserConformance.tsx | cowboy.desktop.workView.v1
+device-cache reviewContextBrowserConformance.tsx | cowboy:mobile-product
+device-cache reviewContextBrowserConformance.tsx | cowboy:mobile-product
+device-cache reviewContextBrowserConformance.tsx | cowboy:mobile-product
+device-cache reviewContextBrowserConformance.tsx | cowboy:mobile-product
+device-cache reviewContextBrowserConformance.tsx | else globalThis.localStorage?.setItem("cowboy:mobile-product", previousProduct);
+device-cache reviewContextBrowserConformance.tsx | globalThis.localStorage?.setItem("cowboy:mobile-product", "review");
+device-cache reviewContextBrowserConformance.tsx | if (previousProduct === null) globalThis.localStorage?.removeItem("cowboy:mobile-product");
+device-cache reviewContextBrowserConformance.tsx | localStorage.removeItem("cowboy.desktop.workView.v1");
+device-cache sessionFocusLifecycle.ts | cowboy:stall-reloaded
+device-cache sessionFocusLifecycle.ts | globalThis.sessionStorage.removeItem(KEY);
+device-cache sessionFocusLifecycle.ts | globalThis.sessionStorage.setItem(KEY, "1");
+device-cache sessionFocusLifecycle.ts | if (!globalThis.sessionStorage.getItem(KEY)) {
+device-cache sessionFoldBrowserConformance.tsx | const previousStorage = localStorage.getItem(storageKey);
+device-cache sessionFoldBrowserConformance.tsx | const previousStorage = localStorage.getItem(storageKey);
+device-cache sessionFoldBrowserConformance.tsx | cowboy-session-folder
+device-cache sessionFoldBrowserConformance.tsx | cowboy:reveal-delegated-inputs
+device-cache sessionFoldBrowserConformance.tsx | cowboy:reveal-delegated-inputs
+device-cache sessionFoldBrowserConformance.tsx | cowboy:session-children:expanded
+device-cache sessionFoldBrowserConformance.tsx | cowboy:session-children:expanded
+device-cache sessionFoldBrowserConformance.tsx | else localStorage.setItem(storageKey, previousStorage);
+device-cache sessionFoldBrowserConformance.tsx | else localStorage.setItem(storageKey, previousStorage);
+device-cache sessionFoldBrowserConformance.tsx | if (previousStorage === null) localStorage.removeItem(storageKey);
+device-cache sessionFoldBrowserConformance.tsx | if (previousStorage === null) localStorage.removeItem(storageKey);
+device-cache sessionFoldBrowserConformance.tsx | localStorage.removeItem(storageKey);
+device-cache sessionFoldBrowserConformance.tsx | localStorage.removeItem(storageKey);
+device-cache sessionPickRequest.ts | cowboy:pick-session
+device-cache sessions/desktopSidebarPeekConformance.tsx | check(localStorage.getItem("cowboy:sidebar-peek") === "1", "peek was not persisted");
+device-cache sessions/desktopSidebarPeekConformance.tsx | cowboy:sidebar-peek
+device-cache sessions/desktopSidebarPreviewBrowserConformance.tsx | const previousFold = localStorage.getItem(foldKey);
+device-cache sessions/desktopSidebarPreviewBrowserConformance.tsx | cowboy:session-children:expanded
+device-cache sessions/desktopSidebarPreviewBrowserConformance.tsx | else localStorage.setItem(foldKey, previousFold);
+device-cache sessions/desktopSidebarPreviewBrowserConformance.tsx | if (previousFold === null) localStorage.removeItem(foldKey);
+device-cache sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage.removeItem(foldKey);
+device-cache sessions/sidebarPeek.ts | cowboy:sidebar-peek
+device-cache sessions/sidebarPeek.ts | export const sidebarPeekMode = persisted("cowboy:sidebar-peek", false, {
+device-cache sessions/useSessionChildFold.ts | const value: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+device-cache sessions/useSessionChildFold.ts | cowboy:session-children:expanded
+device-cache sessions/useSessionChildFold.ts | localStorage.setItem(KEY, JSON.stringify([...expandedParentIds]));
+device-cache settings/v4/leaderPanelPlacement.ts | const value = localStorage.getItem(KEY);
+device-cache settings/v4/leaderPanelPlacement.ts | cowboy:leader-panel-placement
+device-cache settings/v4/leaderPanelPlacement.ts | localStorage.setItem(KEY, value);
+device-cache store/inbound.ts | Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+device-cache store/inbound.ts | const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+device-cache store/inbound.ts | cowboy:account-usage-changed
+device-cache store/inbound.ts | cowboy:account-usage-changed
+device-cache store/inbound.ts | cowboy:peer-watches-updated
+device-cache store/inbound.ts | cowboy:preferences-changed
+device-cache store/inbound.ts | cowboy:session-task-output-available
+device-cache store/inbound.ts | cowboy:session-tasks-updated
+device-cache store/inbound.ts | cowboy:swarm-updated
+device-cache store/inbound.ts | cowboy:workflow-updated
+device-cache store/inbound.ts | else Reflect.deleteProperty(globalThis, "localStorage");
+device-cache store/inbound.ts | if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+device-cache store/inbound.ts | test("[ci-count] unchanged sessions and additions perform zero localStorage.key scans", () => {
+device-cache store/types.ts | cowboy:product-auth-lost
+device-cache subscriptionLoginController.ts | const raw = ports.storage.getItem(key);
+device-cache subscriptionLoginController.ts | const saved = ports.storage.getItem(key);
+device-cache subscriptionLoginController.ts | cowboy:subscription-login:
+device-cache subscriptionLoginController.ts | if (previous && sameAttempt(previous, pending)) ports.storage.removeItem(key);
+device-cache subscriptionLoginController.ts | ports.storage.setItem(key, JSON.stringify(pending));
+device-cache subscriptionLoginController.ts | ports.storage.setItem(key, JSON.stringify(submitted));
+device-cache subscriptionLoginIsolationBrowser.tsx | JSON.parse(sessionStorage.getItem(keys[0]!)!).codeState === undefined, "a definite rejection restores the code input without restarting or affecting the other account");
+device-cache subscriptionLoginIsolationBrowser.tsx | check(!input("lynx") && !container.querySelector("a") && writes.length === 0 && sessionStorage.getItem(keys[0]!) === "broken-json",
+device-cache subscriptionLoginIsolationBrowser.tsx | check(JSON.parse(sessionStorage.getItem(keys[0]!)!).request === "lynx-request" &&
+device-cache subscriptionLoginIsolationBrowser.tsx | cowboy:subscription-login:subscription-fixture:
+device-cache subscriptionLoginIsolationBrowser.tsx | for (const key of keys) sessionStorage.removeItem(key);
+device-cache subscriptionLoginIsolationBrowser.tsx | for (const key of keys) sessionStorage.removeItem(key);
+device-cache subscriptionLoginIsolationBrowser.tsx | for (const key of keys) sessionStorage.removeItem(key);
+device-cache subscriptionLoginIsolationBrowser.tsx | for (const key of keys) sessionStorage.removeItem(key);
+device-cache subscriptionLoginIsolationBrowser.tsx | keys.every((key) => !sessionStorage.getItem(key)!.includes("lynx-code") && !sessionStorage.getItem(key)!.includes("otter-code")),
+device-cache subscriptionLoginIsolationBrowser.tsx | sessionStorage.removeItem(keys[0]!);
+device-cache subscriptionLoginIsolationBrowser.tsx | sessionStorage.setItem(keys[0]!, "broken-json");
+device-cache subscriptionLoginIsolationBrowser.tsx | writes.length === 2 && !sessionStorage.getItem(keys[0]!) && Boolean(sessionStorage.getItem(keys[1]!)),
+device-cache subscriptionSignInLink.ts | (storage ?? sessionStorage).removeItem(SUBSCRIPTION_SIGN_IN_RETURN);
+device-cache subscriptionSignInLink.ts | const saved = (storage ?? sessionStorage).getItem(SUBSCRIPTION_SIGN_IN_RETURN);
+device-cache subscriptionSignInLink.ts | cowboy:subscription-sign-in-return
+device-cache subscriptionSignInLink.ts | if (subscriptionSignInLink(hash)) (storage ?? sessionStorage).setItem(SUBSCRIPTION_SIGN_IN_RETURN, hash);
+device-cache subscriptionSignInLink.ts | try { sessionStorage.removeItem(SUBSCRIPTION_SIGN_IN_RETURN); } catch { /* Reference only. */ }
+device-cache subscriptionsBrowserConformance.tsx | await until(() => writes.length === 2 && !sessionStorage.getItem(key));
+device-cache subscriptionsBrowserConformance.tsx | await until(() => writes.length === 3 && !sessionStorage.getItem(key) && !button("Enable")!.disabled);
+device-cache subscriptionsBrowserConformance.tsx | check(!sessionStorage.getItem(handoffKey) && restartEffects.filter((effect) => effect === "POST").length === 1,
+device-cache subscriptionsBrowserConformance.tsx | check(!sessionStorage.getItem(loginKey)!.includes("private"), "authorization link stays out of persisted recovery metadata");
+device-cache subscriptionsBrowserConformance.tsx | check(!sessionStorage.getItem(revokeKey) && !dialogButton("Retry same revocation"), "concurrent revocation adopts the original cleanup without retrying a rejected plan");
+device-cache subscriptionsBrowserConformance.tsx | check(Boolean(handoffInput) && !sessionStorage.getItem(handoffKey)!.includes("private-handoff"), "handoff keeps authorization material out of recovery storage");
+device-cache subscriptionsBrowserConformance.tsx | check(Boolean(sessionStorage.getItem(key)), "uncertain write is retained before dispatch");
+device-cache subscriptionsBrowserConformance.tsx | check(Boolean(sessionStorage.getItem(revokeKey)), "lost revocation reply retains its operation");
+device-cache subscriptionsBrowserConformance.tsx | check(handoffWrites.length === 1 && !sessionStorage.getItem(handoffKey)!.includes("private-code"), "handoff submits the code directly to the original request");
+device-cache subscriptionsBrowserConformance.tsx | check(restartEffects.join(",") === "DELETE" && !sessionStorage.getItem(handoffKey),
+device-cache subscriptionsBrowserConformance.tsx | check(restartEffects.join(",") === "DELETE,POST" && JSON.parse(sessionStorage.getItem(handoffKey)!).operation && history.length === previousHistoryLength,
+device-cache subscriptionsBrowserConformance.tsx | check(retryable && JSON.parse(sessionStorage.getItem(handoffKey)!).operation === "recoverable-operation",
+device-cache subscriptionsBrowserConformance.tsx | cowboy:subscription-login:subscription-fixture:
+device-cache subscriptionsBrowserConformance.tsx | cowboy:subscription-login:subscription-fixture:account
+device-cache subscriptionsBrowserConformance.tsx | cowboy:subscription-revocation:subscription-fixture:account
+device-cache subscriptionsBrowserConformance.tsx | cowboy:subscription-write:subscription-fixture
+device-cache subscriptionsBrowserConformance.tsx | reads: handoffReads.slice(before), preserved: sessionStorage.getItem(handoffKey) === pending,
+device-cache subscriptionsBrowserConformance.tsx | root.unmount(); root = createRoot(container); sessionStorage.removeItem(handoffKey);
+device-cache subscriptionsBrowserConformance.tsx | root.unmount(); root = createRoot(container); sessionStorage.removeItem(handoffKey);
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.removeItem(key);
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.removeItem(loginKey); sessionStorage.removeItem(revokeKey);
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.removeItem(revokeKey);
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.setItem(handoffKey, JSON.stringify({ owner: "subscription-fixture", dataset: "fixture", account: handoffAccount,
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.setItem(handoffKey, JSON.stringify({ owner: "subscription-fixture", dataset: "fixture", account: handoffAccount,
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.setItem(handoffKey, JSON.stringify({ owner: "subscription-fixture", dataset: "fixture", account: handoffAccount,
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.setItem(handoffKey, pending);
+device-cache subscriptionsBrowserConformance.tsx | sessionStorage.setItem(loginKey, JSON.stringify({ owner: "subscription-fixture", dataset: "fixture", account: "account", provider: "claude-code",
+device-cache subscriptionsBrowserConformance.tsx | } finally { root.unmount(); container.remove(); resetProviderCatalog(); for (const item of [key, loginKey, revokeKey, handoffKey]) sessionStorage.removeItem(item); globalThis.fetch = realFetch; document.documentElement.classList.toggle(COARSE_POINTER_ROOT_CLASS, coarse); document.documentElement.style.fontSize = fontSize; }
+device-cache superagentBrowserConformance.tsx | cowboy-theme-mode
+device-cache superagentBrowserConformance.tsx | themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
+device-cache systemNotifications.ts | const preferences = persisted<SystemNotificationPreferences>("cowboy:system-notifications",
+device-cache systemNotifications.ts | cowboy.session-notification
+device-cache systemNotifications.ts | cowboy:system-notifications
+durable-local themeDefault.ts | const target = storage ?? globalThis.localStorage;
+durable-local themeDefault.ts | cowboy-theme-mode
+durable-local themeDefault.ts | cowboy:theme-system-default-v1
+durable-local themeDefault.ts | if (target.getItem(SYSTEM_DEFAULT_MIGRATION_KEY) === "1") return;
+durable-local themeDefault.ts | if (target.getItem(THEME_STORAGE_KEY) === "light") {
+durable-local themeDefault.ts | target.setItem(SYSTEM_DEFAULT_MIGRATION_KEY, "1");
+durable-local themeDefault.ts | target.setItem(THEME_STORAGE_KEY, "system");
+device-cache tools/lineWrapPreference.ts | cowboy.toolLineWrap
+device-cache tools/lineWrapPreference.ts | globalThis.localStorage.setItem(STORAGE_KEY, String(next));
+device-cache tools/lineWrapPreference.ts | return globalThis.localStorage.getItem(STORAGE_KEY) === "true";
+device-cache transcriptFontScaleBrowserConformance.ts | (localStorage.getItem("cowboy:font-scale") ?? String(FONT_SCALE_DEFAULT)) ===
+device-cache transcriptFontScaleBrowserConformance.ts | cowboy:font-scale
+device-cache transcriptFontScaleBrowserConformance.ts | cowboy:open-app-settings
+device-cache transcriptViewportStore.ts | const stored = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]") as TranscriptViewport[];
+device-cache transcriptViewportStore.ts | cowboy:transcript-viewports:v1
+device-cache transcriptViewportStore.ts | sessionStorage.removeItem(STORAGE_KEY);
+device-cache transcriptViewportStore.ts | sessionStorage.setItem(STORAGE_KEY,
+device-cache turnNotify.ts | const notify = persisted("cowboy:notify", true, {
+device-cache turnNotify.ts | const vibrate = persisted("cowboy:notify-vibrate", true, {
+device-cache turnNotify.ts | cowboy:notify
+device-cache turnNotify.ts | cowboy:notify-vibrate
+durable-local ui/themes/runtime.ts | const preview = persisted<string | null>("theme-preview", null, {
+durable-local ui/themes/runtime.ts | const settings = normalizeSettings({ mode: storage.getItem(LEGACY_MODE_KEY) });
+durable-local ui/themes/runtime.ts | const settings = persisted(THEME_SETTINGS_KEY, initialSettings(storage), {
+durable-local ui/themes/runtime.ts | cowboy-theme-mode
+durable-local ui/themes/runtime.ts | cowboy:theme-settings
+durable-local ui/themes/runtime.ts | if (storage && storage.getItem(THEME_SETTINGS_KEY) === null) {
+durable-local ui/themes/runtime.ts | return globalThis.localStorage ?? null;
+durable-local ui/themes/runtime.ts | storage.setItem(THEME_SETTINGS_KEY, JSON.stringify(settings));
+durable-local ui/themes/runtime.ts | storage?.setItem(LEGACY_MODE_KEY, next);
+device-cache ui/toast/toastPlacement.ts | cowboy.desktop.toastPlacement.v1
+device-cache ui/toast/toastPlacement.ts | return persisted<DesktopToastPlacement>(TOAST_PLACEMENT_KEY, DEFAULT_DESKTOP_TOAST_PLACEMENT, {
+device-cache ui/workbench/fuzzyPickerSearch.ts | const raw = globalThis.localStorage?.getItem(FRECENCY_KEY);
+device-cache ui/workbench/fuzzyPickerSearch.ts | cowboy:picker-frecency
+device-cache ui/workbench/fuzzyPickerSearch.ts | globalThis.localStorage?.setItem(FRECENCY_KEY, JSON.stringify(next));
+device-cache uiSignalFence.ts | const saved = store.getItem(SIGNAL_SPOOL_EPOCH_KEY);
+device-cache uiSignalFence.ts | cowboy:signal-spool-epoch
+device-cache uiSignalFence.ts | if (store.getItem(SIGNAL_SPOOL_EPOCH_KEY) === next) epoch = next;
+device-cache uiSignalFence.ts | return storage()?.getItem(SIGNAL_SPOOL_EPOCH_KEY) === epoch;
+device-cache uiSignalFence.ts | storage()?.setItem(SIGNAL_SPOOL_EPOCH_KEY, next);
+device-cache uiSignalFence.ts | storage: () => EpochStorage | undefined = () => globalThis.localStorage,
+device-cache uiSignalFence.ts | store.setItem(SIGNAL_SPOOL_EPOCH_KEY, next);
+device-cache uiSignalLifecycle.ts | cowboy:product-sign-out
+device-cache uiSignalLifecycle.ts | cowboy:signal-spool-lifetime
+device-cache uiSignalLifecycle.ts | cowboy:signals:
+device-cache uiTelemetry.ts | const count = Number(globalThis.sessionStorage?.getItem(key) ?? 0);
+device-cache uiTelemetry.ts | cowboy:signal-loss:
+device-cache uiTelemetry.ts | cowboy:signal-loss:
+device-cache uiTelemetry.ts | cowboy:signal-loss:
+device-cache uiTelemetry.ts | else globalThis.sessionStorage?.removeItem(key);
+device-cache uiTelemetry.ts | globalThis.sessionStorage?.removeItem(`cowboy:signal-loss:${this.owner}`);
+device-cache uiTelemetry.ts | globalThis.sessionStorage?.removeItem(key);
+device-cache uiTelemetry.ts | if (lost > 0) globalThis.sessionStorage?.setItem(key, String(lost));
+device-cache undoHistory.ts | const stored = parseUndoEntries(storage()?.getItem(STORAGE_KEY) ?? null);
+device-cache undoHistory.ts | cowboy.undoHistory.v1
+device-cache undoHistory.ts | return globalThis.localStorage;
+device-cache undoHistory.ts | storage()?.removeItem(STORAGE_KEY);
+device-cache undoHistory.ts | storage()?.setItem(STORAGE_KEY, serializeUndoEntries(entries));
+device-cache undoHistoryBrowserChecks.tsx | cowboy.undoHistory.v1
+device-cache undoHistoryBrowserChecks.tsx | cowboy.undoHistory.v1
+device-cache undoHistoryBrowserChecks.tsx | globalThis.localStorage.getItem("cowboy.undoHistory.v1")?.includes("1 call cleared"),
+device-cache undoHistoryBrowserChecks.tsx | globalThis.localStorage.removeItem("cowboy.undoHistory.v1");
+device-cache updateAttempt.ts | cowboy-rolled-back
+device-cache updateAttempt.ts | cowboy.rollback-shell
+device-cache updateAttempt.ts | cowboy:update-attempt
+device-cache updateAttempt.ts | getItem(key: string): string | null;
+device-cache updateAttempt.ts | removeItem(key: string): void;
+device-cache updateAttempt.ts | return readAttempt(storage?.getItem(UPDATE_ATTEMPT_KEY) ?? null) !== undefined;
+device-cache updateAttempt.ts | setItem(key: string, value: string): void;
+device-cache updateAttempt.ts | storage?.removeItem(UPDATE_ATTEMPT_KEY);
+device-cache updateAttempt.ts | storage?.setItem(UPDATE_ATTEMPT_KEY, JSON.stringify({ to, at: now, phase: "swapping" }));
+device-cache updateReloadGuard.ts | const attempt = JSON.parse(storage?.getItem(KEY) ?? "null");
+device-cache updateReloadGuard.ts | cowboy-update
+device-cache updateReloadGuard.ts | cowboy:client-update-navigation
+device-cache updateReloadGuard.ts | storage?.setItem(KEY, JSON.stringify({ from, to }));
+device-cache usage/providerUsageActivityModel.ts | const stored = window.localStorage.getItem(key);
+device-cache usage/providerUsageActivityModel.ts | const stored = window.localStorage.getItem(providerActivityStorageKey(provider, "window"),
+device-cache usage/providerUsageActivityModel.ts | cowboy.provider-activity.
+device-cache usage/providerUsageActivityModel.ts | window.localStorage.setItem(key, JSON.stringify(value));
+device-cache useSubscriptionLoginFormController.ts | cowboy:account-usage-changed
+device-cache useSubscriptionLoginFormController.ts | cowboy:account-usage-changed
+device-cache useSubscriptionLoginFormController.ts | getItem: (key) => sessionStorage.getItem(key),
+device-cache useSubscriptionLoginFormController.ts | removeItem: (key) => sessionStorage.removeItem(key),
+device-cache useSubscriptionLoginFormController.ts | setItem: (key, value) => sessionStorage.setItem(key, value),
+device-cache useSubscriptionManagementController.ts | const saved = sessionStorage.getItem(journalKey);
+device-cache useSubscriptionManagementController.ts | cowboy:subscription-write:
+device-cache useSubscriptionManagementController.ts | sessionStorage.removeItem(journalKey);
+device-cache useSubscriptionManagementController.ts | sessionStorage.removeItem(journalKey);
+device-cache useSubscriptionManagementController.ts | sessionStorage.removeItem(journalKey);
+device-cache useSubscriptionManagementController.ts | sessionStorage.removeItem(journalKey);
+device-cache useSubscriptionManagementController.ts | sessionStorage.setItem(journalKey, JSON.stringify(input));
+device-cache useSubscriptionRevocationController.ts | const saved = sessionStorage.getItem(key);
+device-cache useSubscriptionRevocationController.ts | cowboy:subscription-revocation:
+device-cache useSubscriptionRevocationController.ts | sessionStorage.removeItem(key);
+device-cache useSubscriptionRevocationController.ts | sessionStorage.removeItem(key);
+device-cache useSubscriptionRevocationController.ts | sessionStorage.setItem(key, JSON.stringify(input));
+durable-local vimSetting.ts | const vimConfig = persisted("cowboy:vim-config", DEFAULT_VIM_CONFIG_SOURCE, {
+durable-local vimSetting.ts | cowboy:vim
+durable-local vimSetting.ts | cowboy:vim-config
+durable-local vimSetting.ts | return persisted<boolean>("cowboy:vim", VIM_DEFAULT, {
+device-cache widgets/apps/appMessages.ts | const key = localStorage.key(index);
+device-cache widgets/apps/appMessages.ts | const value = JSON.parse(localStorage.getItem(key) ?? "null") as PendingAppMessage | null;
+device-cache widgets/apps/appMessages.ts | cowboy:app-outbox:
+device-cache widgets/apps/appMessages.ts | for (let index = 0; index < localStorage.length; index += 1) {
+device-cache widgets/apps/appMessages.ts | localStorage.removeItem(OUTBOX + pending.occurrence);
+device-cache widgets/apps/appMessages.ts | localStorage.setItem(OUTBOX + pending.occurrence, JSON.stringify(pending));
+device-cache workspacePickerBrowserConformance.tsx | cowboy.projectHierarchy
+device-cache workspacePickerBrowserConformance.tsx | cowboy.projectHierarchy
+device-cache workspacePickerBrowserConformance.tsx | cowboy.sessionDirectoryHierarchy
+device-cache workspacePickerBrowserConformance.tsx | cowboy.sessionDirectoryHierarchy
+device-cache workspacePickerBrowserConformance.tsx | cowboy.sessionDirectoryHierarchy
+device-cache workspacePickerBrowserConformance.tsx | cowboy.workspaceHierarchy
+device-cache workspacePickerBrowserConformance.tsx | cowboy.workspaceHierarchy
+device-cache workspacePickerBrowserConformance.tsx | cowboy.workspaceHierarchy
+device-cache workspacePickerBrowserConformance.tsx | localStorage.getItem("cowboy.workspaceHierarchy") === "false",
+device-cache workspacePickerBrowserConformance.tsx | localStorage.removeItem("cowboy.projectHierarchy");
+device-cache workspacePickerBrowserConformance.tsx | localStorage.removeItem("cowboy.projectHierarchy");
+device-cache workspacePickerBrowserConformance.tsx | localStorage.removeItem("cowboy.sessionDirectoryHierarchy");
+device-cache workspacePickerBrowserConformance.tsx | localStorage.removeItem("cowboy.sessionDirectoryHierarchy");
+device-cache workspacePickerBrowserConformance.tsx | localStorage.removeItem("cowboy.workspaceHierarchy");
+device-cache workspacePickerBrowserConformance.tsx | localStorage.removeItem("cowboy.workspaceHierarchy");

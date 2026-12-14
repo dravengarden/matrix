@@ -5,6 +5,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub mod doc_translation;
+pub mod portable;
 pub mod skills;
 mod superagent;
 pub use doc_translation::{DOC_TRANSLATION_SCOPE, DocTranslationPreferences};
@@ -113,7 +114,7 @@ pub fn person_only_scope(scope: &str) -> bool {
     )
 }
 
-fn valid(change: &PreferenceChange) -> bool {
+pub fn valid(change: &PreferenceChange) -> bool {
     if change.scope == SKILLS_SCOPE {
         return change.expected_revision >= 0 && skills::valid_patch(&change.changes);
     }
@@ -248,6 +249,31 @@ impl Store {
         operation: &str,
         change: &PreferenceChange,
     ) -> Result<PreferenceResult> {
+        self.update_preferences_as(owner, operation, change, None, None)
+            .await
+    }
+    pub async fn update_preferences_as(
+        &self,
+        owner: &str,
+        operation: &str,
+        change: &PreferenceChange,
+        agent_session: Option<&str>,
+        commit: Option<super::portolan::BlueprintCommit<'_>>,
+    ) -> Result<PreferenceResult> {
+        let base = commit.map(|c| c.base);
+        let barrier = self.portolan.admit().await?;
+        if base.is_some()
+            && (!barrier.enabled
+                || !matches!(
+                    change.scope.as_str(),
+                    "about" | "trash" | "context_rollover" | SKILLS_SCOPE | DOC_TRANSLATION_SCOPE
+                ))
+        {
+            return Ok(PreferenceResult::Invalid("blueprint_unavailable"));
+        }
+        if agent_session.is_some() && person_only_scope(&change.scope) {
+            return Ok(PreferenceResult::Invalid("owner_only_preference"));
+        }
         if !crate::managed_calls::valid_id(operation) {
             return Ok(PreferenceResult::Invalid("invalid_preferences"));
         }
@@ -260,6 +286,12 @@ impl Store {
             let receipt: Option<(String,String)> = sql::query_as("SELECT request_hash,result FROM user_preference_operations WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
             if let Some((old_hash, result)) = receipt {
+                if let Some(c)=commit {
+                    let prior:Option<(String,String)>=sql::query_as("SELECT digest,actor FROM portolan_audit WHERE owner_id=$1 AND operation_id=$2")
+                        .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
+                    let actor=crate::digest::hex_sha256(&serde_json::to_vec(&(owner,agent_session))?);
+                    if prior!=Some((c.digest.into(),actor)){return Ok(PreferenceResult::Invalid("operation_reused"));}
+                }
                 return Ok(if hash == old_hash { PreferenceResult::Applied(serde_json::from_str(&result)?) }
                     else { PreferenceResult::Invalid("operation_reused") });
             }
@@ -279,6 +311,10 @@ impl Store {
                 return Ok(PreferenceResult::Invalid("preferences_unavailable"));
             }
             if next.revision != change.expected_revision { return Ok(PreferenceResult::Conflict(next)); }
+            let privileged=base.is_some() && !portable::narrowing(&next,&change.changes);
+            if privileged && (change.scope!="trash"||agent_session.is_some()){
+                return Ok(PreferenceResult::Invalid("step_up_required"));
+            }
             if change.scope == SKILLS_SCOPE {
                 match skills::patch(&next, &change.changes) {
                     Ok(values) => next.values = values,
@@ -298,7 +334,14 @@ impl Store {
                 .bind(owner).bind(&change.scope).bind(&encoded).execute(&mut *tx).await?;
             sql::query("INSERT INTO user_preference_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(&encoded).execute(&mut *tx).await?;
+            if barrier.enabled && let Some(projection)=super::portolan::project(&next)?{
+                if privileged {
+                    $db.confirm_retention(&mut tx,owner,commit.ok_or_else(||anyhow::anyhow!("missing confirmation"))?).await?;
+                }
+                $db.append_portolan(&mut tx,super::portolan::Edit{owner,operation,digest:commit.map_or(hash.as_str(),|c|c.digest),agent_session,base,projection,privileged}).await?;
+            }
             sql::commit(tx).await?;
+            if barrier.enabled { self.portolan.notify.notify_one(); }
             PreferenceResult::Applied(next)
         }}; }
         Ok(match &self.backend {

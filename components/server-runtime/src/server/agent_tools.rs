@@ -1445,11 +1445,17 @@ pub async fn configure_agent(
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    effort_store::store_agent(
-        &state.hub,
+    if let Err(cause) = effort_store::save_owner_defaults(
+        &state,
+        &authenticated.principal.user_id,
         &agent,
         settings.as_ref().map(|settings| json!(settings)),
-    );
+    )
+    .await
+    {
+        tracing::warn!(%cause,"owner defaults save failed");
+        return StatusCode::CONFLICT.into_response();
+    }
     let (settings, customized) = agent_defaults(&state, &agent);
     Json(json!({"schema": SCHEMA, "agent": agent, "settings": settings, "customized": customized}))
         .into_response()

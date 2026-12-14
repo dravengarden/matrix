@@ -158,7 +158,7 @@ pub async fn update_value(
         .store
         .as_ref()
         .ok_or("unavailable")?
-        .update_preferences(owner, operation, change)
+        .update_preferences_as(owner, operation, change, actor.map(|a| a.id.as_str()), None)
         .await
         .map_err(|_| "outcome_unknown")?
     {

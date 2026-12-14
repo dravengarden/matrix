@@ -7,7 +7,7 @@
 schema = 1
 
 [memory]
-# The Machine that hosts the Zion memory backend. Sessions on every other Machine
+# The Machine that hosts the memory backend. Sessions on every other Machine
 # reach it over their Machine connection, with no network path or credential
 # of their own. Empty: those sessions run without memory.
 # array of at most 1 distinct lowercase slug identifiers; applies live.
@@ -132,6 +132,9 @@ schema = 1
 # revocation_retry_interval = "1m"
 
 [browsers]
+# Preferred Machine for new standalone browsers and unplaced account browsers. Empty leaves the choice to normal placement. Does not override identity restrictions.
+# Machine id or an empty string; applies live.
+# default_machine = ""
 # Allow owners to create and open standalone Machine browsers (not tied to any account).
 # Requires the machine_browser Plugin and its host policy on the Machine. Pages can reach
 # the Machine's network. Disabling refuses create and open and closes viewer streams;
@@ -356,3 +359,9 @@ schema = 1
 # upstream translation calls while still serving cached blocks.
 # integer from 0 to 50000000; applies live.
 # daily_token_budget = 500000
+# Machines tried first, in order, for automatic Codex document translation on
+# the owner's named account; other qualifying Machines follow by Machine ID. A
+# batch moves to the next Machine at most once (offline, busy or replica
+# pending). An owner's pinned Machine ignores this list.
+# array of at most 16 distinct lowercase slug identifiers; applies live.
+# machine_order = ["ovh"]

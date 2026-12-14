@@ -1,0 +1,262 @@
+//! Bare loose-object Git database. No process, checkout filters, hooks,
+//! credentials, repository configuration or alternates participate in writes.
+use crate::store::portolan::Revision;
+use anyhow::{Context, Result, ensure};
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+use ring::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+const HEAD: &str = "ref: refs/heads/main\n";
+const MAIN: &str = "refs/heads/main";
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn oid(s: &str) -> bool {
+    s.len() == 40
+        && s.bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+fn sync(path: &Path) -> Result<()> {
+    File::open(path)?.sync_all()?;
+    Ok(())
+}
+fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    sync(path.parent().unwrap())
+}
+fn check(root: &Path, dir: &Path) -> Result<()> {
+    for e in fs::read_dir(dir)? {
+        let path = e?.path();
+        let meta = path.symlink_metadata()?;
+        let rel = path
+            .strip_prefix(root)?
+            .to_str()
+            .context("invalid mirror name")?;
+        if meta.is_dir() {
+            ensure!(
+                matches!(rel, "objects" | "refs" | "refs/heads")
+                    || rel
+                        .strip_prefix("objects/")
+                        .is_some_and(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+                "unknown mirror directory"
+            );
+            check(root, &path)?;
+        } else {
+            ensure!(meta.is_file() && meta.nlink() == 1, "unsafe mirror entry");
+            ensure!(
+                matches!(rel, "HEAD" | MAIN | "refs/heads/portolan.lock")
+                    || rel
+                        .strip_prefix("objects/")
+                        .is_some_and(
+                            |s| s.as_bytes().get(2) == Some(&b'/') && oid(&s.replace('/', ""))
+                        ),
+                "unknown mirror file"
+            );
+        }
+    }
+    Ok(())
+}
+pub struct Git {
+    root: PathBuf,
+    _lock: File,
+    pub(super) serial: std::sync::Mutex<()>,
+}
+impl Git {
+    pub fn open(root: &Path) -> Result<Self> {
+        ensure!(
+            root.canonicalize()? == root,
+            "pinned absolute directory required"
+        );
+        let lock = File::open(root)?;
+        lock.try_lock().context("portolan locked")?;
+        if fs::read_dir(root)?.next().is_none() {
+            for name in ["refs", "refs/heads", "objects"] {
+                fs::create_dir(root.join(name))?;
+            }
+            write(&root.join("HEAD"), HEAD.as_bytes())?;
+            sync(&root.join("refs"))?;
+        }
+        check(root, root)?;
+        ensure!(
+            fs::read_to_string(root.join("HEAD"))? == HEAD,
+            "unexpected HEAD"
+        );
+        Ok(Self {
+            root: root.into(),
+            _lock: lock,
+            serial: std::sync::Mutex::new(()),
+        })
+    }
+    pub fn head(&self) -> Result<Option<String>> {
+        let path = self.root.join(MAIN);
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let value = fs::read_to_string(path)?;
+        let value = value.strip_suffix('\n').context("corrupt ref")?;
+        ensure!(oid(value), "invalid ref");
+        Ok(Some(value.into()))
+    }
+    fn object(&self, kind: &str, data: &[u8], publish: bool) -> Result<Vec<u8>> {
+        let mut raw = format!("{kind} {}\0", data.len()).into_bytes();
+        raw.extend(data);
+        let hash = digest(&SHA1_FOR_LEGACY_USE_ONLY, &raw).as_ref().to_vec();
+        let key = hex(&hash);
+        let dir = self.root.join("objects").join(&key[..2]);
+        let path = dir.join(&key[2..]);
+        if path.try_exists()? {
+            let f = File::open(&path)?;
+            let mut existing = Vec::new();
+            ZlibDecoder::new(&f)
+                .take(raw.len() as u64 + 1)
+                .read_to_end(&mut existing)?;
+            ensure!(raw == existing, "object mismatch");
+            f.sync_all()?;
+        } else {
+            ensure!(publish, "missing committed object");
+            if !dir.try_exists()? {
+                fs::create_dir(&dir)?;
+            }
+            let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+            z.write_all(&raw)?;
+            write(&path, &z.finish()?)?;
+        }
+        sync(&dir)?;
+        Ok(hash)
+    }
+    pub fn commit(
+        &self,
+        tree: &BTreeMap<String, String>,
+        range: &[Revision],
+        parent: Option<&str>,
+        publish: bool,
+    ) -> Result<String> {
+        let first = &range[0];
+        let last = range.last().unwrap();
+        let mut root = Tree::default();
+        for (path, value) in tree {
+            let mut dir = &mut root;
+            let (parents, file) = path.rsplit_once('/').context("invalid Git path")?;
+            for part in parents.split('/') {
+                dir = dir.dirs.entry(part).or_default();
+            }
+            dir.files.insert(file, value);
+        }
+        let tree = hex(&root.store(self, publish)?);
+        let parent = parent.map(|p| format!("parent {p}\n")).unwrap_or_default();
+        let who = format!(
+            "Matrix <portolan@localhost> {} +0000",
+            last.accepted_ms / 1000
+        );
+        ensure!(
+            first.actor.len() == 64 && first.actor.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid attribution"
+        );
+        let msg = format!(
+            "tree {tree}\n{parent}author {who}\ncommitter {who}\n\nUpdate Blueprints\n\nMatrix-Revisions: {}..{}\nMatrix-Actors: {}\n",
+            first.revision, last.revision, first.actor
+        );
+        Ok(hex(&self.object("commit", msg.as_bytes(), publish)?))
+    }
+    pub fn publish(&self, previous: Option<&str>, next: &str) -> Result<()> {
+        check(&self.root, &self.root)?;
+        let head = self.head()?;
+        ensure!(
+            head.as_deref() == previous || head.as_deref() == Some(next),
+            "history mismatch"
+        );
+        let lock = self.root.join("refs/heads/portolan.lock");
+        let path = self.root.join(MAIN);
+        let bytes = format!("{next}\n");
+        if lock.try_exists()? {
+            ensure!(
+                fs::read(&lock)? == bytes.as_bytes() && head.as_deref() == previous,
+                "ambiguous lock"
+            );
+            sync(&lock)?;
+        } else if head.as_deref() != Some(next) {
+            write(&lock, bytes.as_bytes())?;
+        }
+        sync(&self.root.join("objects"))?;
+        if head.as_deref() != Some(next) {
+            fs::rename(&lock, &path)?;
+        }
+        for name in [MAIN, "refs/heads", "refs", ""] {
+            sync(&self.root.join(name))?;
+        }
+        Ok(())
+    }
+    pub fn locked(&self) -> bool {
+        self.root.join("refs/heads/portolan.lock").exists()
+    }
+}
+impl Git {
+    pub fn pending_end(&self, first: i64) -> Result<Option<i64>> {
+        let lock = self.root.join("refs/heads/portolan.lock");
+        let hash = if lock.try_exists()? {
+            let s = fs::read_to_string(lock)?;
+            let id = s.strip_suffix('\n').context("invalid lock")?;
+            ensure!(oid(id), "ambiguous lock");
+            id.into()
+        } else if let Some(head) = self.head()? {
+            head
+        } else {
+            return Ok(None);
+        };
+        let path = self.root.join("objects").join(&hash[..2]).join(&hash[2..]);
+        let mut raw = Vec::new();
+        ZlibDecoder::new(File::open(path)?)
+            .take(4096)
+            .read_to_end(&mut raw)?;
+        let text = std::str::from_utf8(&raw)?;
+        let prefix = format!("Matrix-Revisions: {first}..");
+        let end = text
+            .lines()
+            .find_map(|s| s.strip_prefix(&prefix))
+            .context("invalid range")?;
+        Ok(Some(end.parse()?))
+    }
+}
+impl Git {
+    pub(super) fn checked_root(&self) -> Result<&Path> {
+        check(&self.root, &self.root)?;
+        Ok(&self.root)
+    }
+}
+
+#[derive(Default)]
+struct Tree<'a> {
+    dirs: BTreeMap<&'a str, Tree<'a>>,
+    files: BTreeMap<&'a str, &'a str>,
+}
+impl Tree<'_> {
+    fn store(&self, git: &Git, publish: bool) -> Result<Vec<u8>> {
+        let mut entries = BTreeMap::new();
+        for (name, value) in &self.files {
+            entries.insert(
+                name.to_string(),
+                ("100644", git.object("blob", value.as_bytes(), publish)?),
+            );
+        }
+        for (name, dir) in &self.dirs {
+            entries.insert(format!("{name}/"), ("40000", dir.store(git, publish)?));
+        }
+        let mut raw = Vec::new();
+        for (name, (mode, hash)) in entries {
+            raw.extend(format!("{mode} {}\0", name.trim_end_matches('/')).as_bytes());
+            raw.extend(hash);
+        }
+        git.object("tree", &raw, publish)
+    }
+}

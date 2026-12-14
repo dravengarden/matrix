@@ -466,7 +466,8 @@ impl Store {
         failed: Option<bool>,
         now_ms: i64,
     ) -> Result<i64> {
-        dispatch!(
+        let guard = self.portolan.admit().await?;
+        let result = dispatch!(
             self,
             upsert_automation_push_settings(
                 endpoint_sha256,
@@ -475,9 +476,15 @@ impl Store {
                 completed,
                 needs_attention,
                 failed,
-                now_ms
+                now_ms,
+                guard.enabled,
+                None
             )
-        )
+        );
+        if guard.enabled {
+            self.portolan.notify.notify_one();
+        }
+        result
     }
 }
 

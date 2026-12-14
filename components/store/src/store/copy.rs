@@ -180,6 +180,9 @@ const TABLES: &[&str] = &[
     "automation_notification_deliveries",
     "web_push_subscription_capabilities",
     "automation_notification_prefs",
+    "portolan_audit",
+    "portolan_outbox",
+    "portolan_watermark",
 ];
 
 const EVAL_LEDGER_TABLES: &[&str] = &[
@@ -762,7 +765,7 @@ mod tests {
             "INSERT INTO account_metadata VALUES ('o','12345678-1234-1234-1234-123456789abc','openai','api_key','key-v1','portable','unset',1,'codex',NULL,'allow')",
             "INSERT INTO agents VALUES ('o','a','Agent',FALSE,1,NULL)",
             REVISION,
-            r#"INSERT INTO routes VALUES ('o','route','review','routine',1,'["a"]')"#,
+            r#"INSERT INTO routes VALUES ('o','route','review','routine',1,'["a"]',1,NULL)"#,
             r#"INSERT INTO binding_snapshots VALUES ('o','snap','a',1,1,'{"schema":1,"agent_id":"a","agent_revision":1,"placement":{},"owner_user_id":"o","automation_id":"auto","revision_id":"rev"}','sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')"#,
             "INSERT INTO automations(id,owner_user_id,slug,title,state,created_at_ms,updated_at_ms) VALUES ('auto','o','foo','foo','pending_approval',0,0)",
             "INSERT INTO automation_revisions(id,automation_id,owner_user_id,revision_seq,approval_status,definition_digest,context_tree_digest,bundle_bytes,canonical_config_json,prompt_text,context_files_json,pinned_files_json,execution_machine_id,runtime_machine_id,execution_profile,provider_id,created_at_ms) VALUES ('rev','auto','o',1,'pending','d','t',1,'{}','p','{}','{}','e','r','read_only_offline','codex',0)",

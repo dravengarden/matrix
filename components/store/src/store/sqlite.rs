@@ -4478,7 +4478,7 @@ impl SqliteStorage {
         }
         sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value, \
+             ON CONFLICT (key) DO UPDATE SET revision = settings.revision + 1, value = excluded.value, \
              updated_at_ms = excluded.updated_at_ms",
         )
         .bind(key)
@@ -4510,7 +4510,7 @@ impl SqliteStorage {
         let result = sql::query(
             "INSERT INTO settings(key, value, updated_at_ms) \
              SELECT ?1, ?2, ?3 WHERE ?4 IS NULL OR EXISTS (SELECT 1 FROM settings WHERE key = ?1) \
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms \
+             ON CONFLICT (key) DO UPDATE SET revision = settings.revision + 1, value = excluded.value, updated_at_ms = excluded.updated_at_ms \
              WHERE settings.value = ?4",
         )
         .bind(key)

@@ -1,0 +1,390 @@
+//! Callers supply authenticated identity, never a repository path. The
+//! operation input is snapshotted before review and never read from Git.
+use super::*;
+use crate::portolan::authority::Effects;
+use crate::store::{
+    portolan::NotificationUpdate,
+    preferences::{PreferenceChange, PreferenceResult},
+};
+use compiler::{Plan, Resolution, files::Files};
+use std::collections::BTreeSet;
+
+pub struct Caller<'a> {
+    pub owner: &'a str,
+    pub defaults_hub: Option<&'a crate::core::Hub>,
+    pub agent_session: Option<&'a str>,
+}
+pub struct Review {
+    files: Files,
+    base: i64,
+    owner: String,
+    session: Option<String>,
+    plan: Plan,
+}
+impl Review {
+    pub fn base(&self) -> i64 {
+        self.base
+    }
+    pub fn plan(&self) -> &Plan {
+        &self.plan
+    }
+}
+fn retention(days: u64) -> Effects {
+    Effects {
+        choices: BTreeSet::new(),
+        limits: BTreeMap::from([("earliest_deletion".into(), 365 - days)]),
+    }
+}
+impl Mirror {
+    async fn context(&self, caller: &Caller<'_>, files: &Files) -> Result<compiler::Context> {
+        let (base, existing) = self.checkout(caller.owner).await?;
+        let current = compiler::validate(&existing)?;
+        let candidate = compiler::validate(files)?;
+        let mut c = compiler::Context {
+            owner: caller.owner.into(),
+            base: base.try_into()?,
+            human: caller.agent_session.is_none(),
+            ..Default::default()
+        };
+        for key in current.0.keys() {
+            c.current
+                .insert(key.clone(), current.revision(key).unwrap());
+        }
+        for (key, r) in &candidate.0 {
+            let (kind, id) = key.split_once('/').context("invalid identity")?;
+            if kind == "defaults" {
+                ensure!(caller.agent_session.is_none(), "person_only");
+                self.defaults_context(
+                    caller.defaults_hub.context("owner required")?,
+                    key,
+                    id,
+                    &candidate,
+                    &mut c,
+                )
+                .await?;
+            }
+            if kind == "routes" {
+                self.route_context(caller.owner, key, id, &candidate, &mut c)
+                    .await?;
+            }
+            if kind == "agents" {
+                let current = self
+                    .store
+                    .agent(caller.owner, id)
+                    .await?
+                    .context("unknown agent")?;
+                ensure!(!current.archived, "archived agent");
+                c.policy
+                    .insert(key.clone(), current.current_revision.try_into()?);
+                let fields = &r.document["fields"];
+                let before = &current.definition;
+                for (field, value) in [("effort", &before.effort), ("model", &before.model)] {
+                    ensure!(
+                        fields.get(field).is_none_or(|next| next == value),
+                        "unresolved execution effect"
+                    );
+                }
+                let mut previous = Effects::default();
+                let mut next = Effects::default();
+                for (field, items) in [("tools", &before.tools), ("skills", &before.skills)] {
+                    let selections: Vec<String> = fields
+                        .get(field)
+                        .map(|v| serde_json::from_value(v.clone()))
+                        .transpose()?
+                        .unwrap_or_else(|| items.clone());
+                    ensure!(
+                        selections.iter().all(|item| items.contains(item)),
+                        "unresolved agent reference"
+                    );
+                    previous
+                        .choices
+                        .extend(items.iter().map(|v| format!("{field}/{v}")));
+                    next.choices
+                        .extend(selections.iter().map(|v| format!("{field}/{v}")));
+                }
+                c.resolved.insert(
+                    key.clone(),
+                    Resolution {
+                        revision: candidate.revision(key).unwrap(),
+                        bounds: std::array::from_fn(|_| previous.clone()),
+                        before: previous,
+                        after: next,
+                    },
+                );
+                c.writable.insert(key.clone());
+            }
+            if kind == "notifications" {
+                let rev = self
+                    .store
+                    .notification_revision(caller.owner, id)
+                    .await?
+                    .context("unknown binding")?;
+                c.policy.insert(key.clone(), rev.try_into()?);
+                c.writable.insert(key.clone());
+            }
+            if kind == "preferences" {
+                let scope = id.replace('-', "_");
+                let prefs = self
+                    .store
+                    .preferences(caller.owner, &scope)
+                    .await?
+                    .context("unknown preference")?;
+                c.policy.insert(key.clone(), prefs.revision.try_into()?);
+                if matches!(
+                    scope.as_str(),
+                    "skills" | "doc_translation" | "context_rollover"
+                ) && crate::store::preferences::portable::narrowing(
+                    &prefs,
+                    &r.document["fields"],
+                ) {
+                    // The owner comparator proved every changed dimension
+                    // monotone, including omitted and computed defaults.
+                    c.resolved.insert(
+                        key.clone(),
+                        Resolution {
+                            revision: candidate.revision(key).unwrap(),
+                            before: Effects::default(),
+                            after: Effects::default(),
+                            bounds: std::array::from_fn(|_| Effects::default()),
+                        },
+                    );
+                    c.writable.insert(key.clone());
+                }
+                if scope == "about" {
+                    c.writable.insert(key.clone());
+                }
+                if scope == "trash" {
+                    let before = crate::store::preferences::trash_retention_days(Some(&prefs));
+                    let after = r.document["fields"]["retention_days"]
+                        .as_u64()
+                        .context("invalid retention")?;
+                    c.resolved.insert(
+                        key.clone(),
+                        Resolution {
+                            revision: candidate.revision(key).unwrap(),
+                            before: retention(before.try_into()?),
+                            after: retention(after),
+                            bounds: [retention(1), retention(1), retention(1)],
+                        },
+                    );
+                    c.writable.insert(key.clone());
+                }
+            }
+        }
+        Ok(c)
+    }
+    async fn route_context(
+        &self,
+        owner: &str,
+        key: &str,
+        id: &str,
+        candidate: &compiler::Candidate,
+        c: &mut compiler::Context,
+    ) -> Result<()> {
+        let route = self
+            .store
+            .agent_route(owner, id)
+            .await?
+            .context("unknown route")?;
+        let ids: Vec<String> =
+            serde_json::from_value(candidate.0[key].document["fields"]["agent_ids"].clone())?;
+        ensure!(
+            crate::store::portolan::routes::narrowing(&route.agent_ids, &ids),
+            "route widening"
+        );
+        for member in &ids {
+            let agent = self
+                .store
+                .agent(owner, member)
+                .await?
+                .context("unknown agent")?;
+            ensure!(!agent.archived, "archived route member");
+            c.policy.insert(
+                format!("agents/{member}"),
+                agent.current_revision.try_into()?,
+            );
+        }
+        c.policy.insert(
+            key.into(),
+            self.store.route_revision(owner, id).await?.try_into()?,
+        );
+        let before = Effects {
+            choices: route.agent_ids.into_iter().collect(),
+            ..Effects::default()
+        };
+        let after = Effects {
+            choices: ids.into_iter().collect(),
+            ..Effects::default()
+        };
+        c.resolved.insert(
+            key.into(),
+            Resolution {
+                revision: candidate.revision(key).unwrap(),
+                bounds: std::array::from_fn(|_| before.clone()),
+                before,
+                after,
+            },
+        );
+        c.writable.insert(key.into());
+        Ok(())
+    }
+    pub async fn plan(&self, caller: &Caller<'_>, files: Files) -> Result<Review> {
+        let c = self.context(caller, &files).await?;
+        let plan = compiler::plan(&files, &c)?;
+        ensure!(plan.impact.len() == 1, "expected one owner mutation");
+        Ok(Review {
+            files,
+            owner: caller.owner.into(),
+            session: caller.agent_session.map(String::from),
+            base: c.base.try_into()?,
+            plan,
+        })
+    }
+    pub async fn apply(&self, caller: &Caller<'_>, review: &Review, operation: &str) -> Result<()> {
+        self.apply_confirmed(caller, review, operation, None).await
+    }
+    pub async fn apply_confirmed(
+        &self,
+        caller: &Caller<'_>,
+        review: &Review,
+        operation: &str,
+        confirmation: Option<crate::store::portolan::Confirmation<'_>>,
+    ) -> Result<()> {
+        ensure!(
+            caller.owner == review.owner && caller.agent_session == review.session.as_deref(),
+            "caller_changed"
+        );
+        if self
+            .store
+            .blueprint_replay(
+                caller.owner,
+                caller.agent_session,
+                operation,
+                &review.plan.digest,
+            )
+            .await?
+        {
+            return Ok(());
+        }
+        let c = self.context(caller, &review.files).await?;
+        ensure!(c.base == review.base as u64, "stale_base");
+        let plan = compiler::recheck(&review.files, &c, &review.plan.digest)?;
+        ensure!(
+            !plan.requires_step_up || confirmation.is_some() && caller.agent_session.is_none(),
+            "fresh_cardea_step_up_required"
+        );
+        let key = plan.impact.keys().next().context("empty impact")?;
+        let candidate = compiler::validate(&review.files)?;
+        let fields = &candidate.0[key].document["fields"];
+        let (kind, id) = key.split_once('/').context("invalid identity")?;
+        let expected_revision = i64::try_from(c.policy[key])?;
+        match kind {
+            "defaults" => {
+                self.defaults_apply(
+                    caller.defaults_hub.context("owner required")?,
+                    super::defaults::DefaultsRequest {
+                        id,
+                        operation,
+                        fields,
+                        context: &c,
+                        commit: crate::store::portolan::BlueprintCommit {
+                            confirmation: None,
+                            base: review.base,
+                            digest: &plan.digest,
+                        },
+                    },
+                )
+                .await?
+            }
+            "routes" => {
+                let ids: Vec<String> = serde_json::from_value(fields["agent_ids"].clone())?;
+                self.store
+                    .revise_route(
+                        caller.owner,
+                        crate::store::portolan::routes::Change {
+                            id,
+                            operation,
+                            session: caller.agent_session,
+                            expected: expected_revision,
+                            pins: &c.policy,
+                            selected: &ids,
+                            commit: crate::store::portolan::BlueprintCommit {
+                                confirmation,
+                                base: review.base,
+                                digest: &plan.digest,
+                            },
+                        },
+                    )
+                    .await?;
+            }
+            "agents" => {
+                self.store
+                    .revise_agent_blueprint(
+                        caller.owner,
+                        crate::store::agents::AgentChange {
+                            id,
+                            expected: expected_revision,
+                            fields,
+                            operation,
+                            session: caller.agent_session,
+                            commit: crate::store::portolan::BlueprintCommit {
+                                confirmation,
+                                base: review.base,
+                                digest: &plan.digest,
+                            },
+                        },
+                    )
+                    .await?
+            }
+            "preferences" => {
+                let change = PreferenceChange {
+                    scope: id.replace('-', "_"),
+                    expected_revision,
+                    changes: fields.clone(),
+                };
+                let result = self
+                    .store
+                    .update_preferences_as(
+                        caller.owner,
+                        operation,
+                        &change,
+                        caller.agent_session,
+                        Some(crate::store::portolan::BlueprintCommit {
+                            confirmation,
+                            base: review.base,
+                            digest: &plan.digest,
+                        }),
+                    )
+                    .await?;
+                ensure!(
+                    matches!(result, PreferenceResult::Applied(_)),
+                    "preference conflict"
+                );
+            }
+            "notifications" => {
+                self.store
+                    .revise_notification(
+                        caller.owner,
+                        &NotificationUpdate {
+                            binding: id.into(),
+                            digest: plan.digest.clone(),
+                            operation: operation.into(),
+                            agent_session: caller.agent_session.map(String::from),
+                            base: review.base,
+                            expected_revision,
+                            completed: fields["completed"].as_bool(),
+                            needs_attention: fields["needs_attention"].as_bool(),
+                            failed: fields["failed"].as_bool(),
+                        },
+                    )
+                    .await?
+            }
+            _ => anyhow::bail!("writer unavailable"),
+        }
+        if plan.requires_step_up {
+            let _guard = self.store.config_barrier(false).await;
+            self.flush_locked(true).await?;
+        }
+        Ok(())
+    }
+}

@@ -74,6 +74,7 @@ impl Store {
             backend,
             ci: std::sync::Arc::default(),
             passkey_storage: std::sync::Arc::default(),
+            portolan: std::sync::Arc::default(),
             observed_storage_metrics: std::sync::Arc::default(),
         })
     }

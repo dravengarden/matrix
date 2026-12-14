@@ -5,6 +5,8 @@
 //! `serve()`, and `agent_api` compile in parallel via Cargo pipelining.
 
 pub use cowboy_server_runtime::server::*;
+mod blueprints;
+use cowboy::portolan::mirror::Mirror;
 
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
@@ -140,12 +142,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             crate::machine_convergence::PluginDesiredSource::new(&args.data_dir),
         );
         let log_directory = start_controller_logging(&args, &mut log_guard)?;
-        let code_cache = crate::code_cache::CodeCache::open(
-            args.data_dir.join("code-cache"),
-            args.code_cache_bytes,
-        )
-        .map_err(anyhow::Error::msg)
-        .context("opening code content cache")?;
+        let code_cache = open_code_cache(&args)?;
         let web_push = WebPushService::open(&args.data_dir).context("opening Web Push service")?;
         let provider_catalog = Arc::new(crate::provider_catalog::ProviderCatalog::open(
             &args.data_dir,
@@ -175,6 +172,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         )
         .await?;
         let mut store = automation_store(store, Arc::clone(&runtime_restrictions));
+        let (mirror, portolan) = start_portolan(&args, &store, &shutdown_rx).await?;
         let plugin_storage = match store.as_ref() {
             Some(store) => store.plugin_storage(plugin_dir.clone()),
             None => crate::plugin_storage::PluginStorage::sqlite_files(plugin_dir.clone()),
@@ -358,6 +356,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             args.data_dir.clone(),
             state,
             shutdown_tx,
+            mirror,
             intake_config,
             &mut lifetime,
         )
@@ -368,6 +367,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         {
             return result;
         }
+        finish_portolan(portolan, result.is_err()).await;
         code_holdings_task.abort();
         let _ = code_holdings_task.await;
         // Persistence closes below; events consumed after this point would be
@@ -411,6 +411,7 @@ async fn serve_axum(
     data_dir: PathBuf,
     state: Arc<AppState>,
     shutdown_tx: watch::Sender<bool>,
+    mirror: Option<Mirror>,
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
@@ -462,6 +463,7 @@ async fn serve_axum(
     };
 
     let app = Router::new()
+        .merge(blueprints::routes(mirror))
         .merge(cowboy_server_routes::platform_routes(&state))
         .merge(cowboy_server_routes::provider_routes(&state))
         .merge(cowboy_server_routes::machine_routes(&state))
@@ -663,4 +665,45 @@ async fn static_web_compression_uses_fast_brotli_and_gzip() {
     }
     server.abort();
     let _ = server.await;
+}
+
+type ExportTask = tokio::task::JoinHandle<anyhow::Result<()>>;
+async fn start_portolan(
+    args: &ServeArgs,
+    store: &Option<crate::store::Store>,
+    shutdown_rx: &watch::Receiver<bool>,
+) -> anyhow::Result<(Option<Mirror>, Option<ExportTask>)> {
+    let portolan = if let Some(root) = args.config_dir.as_deref() {
+        Some(
+            cowboy::portolan::mirror::Mirror::start(
+                root,
+                args.config_remote.as_deref(),
+                store
+                    .clone()
+                    .context("portolan requires persistent storage")?,
+                shutdown_rx.clone(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    Ok(portolan.unzip())
+}
+async fn finish_portolan(portolan: Option<ExportTask>, failed: bool) {
+    if let Some(task) = portolan {
+        if !task.is_finished() && failed {
+            task.abort();
+        }
+        if !matches!(task.await, Ok(Ok(()))) {
+            tracing::error!("portolan shutdown incomplete");
+        }
+    }
+}
+fn open_code_cache(args: &ServeArgs) -> anyhow::Result<crate::code_cache::CodeCache> {
+    let code_cache =
+        crate::code_cache::CodeCache::open(args.data_dir.join("code-cache"), args.code_cache_bytes)
+            .map_err(anyhow::Error::msg)
+            .context("opening code content cache")?;
+    Ok(code_cache)
 }

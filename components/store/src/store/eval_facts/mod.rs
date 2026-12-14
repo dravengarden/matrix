@@ -276,6 +276,7 @@ impl Store {
             backend,
             ci: Arc::default(),
             passkey_storage: Arc::default(),
+            portolan: std::sync::Arc::default(),
             observed_storage_metrics: Arc::new(StoreObservation {
                 eval_ledger: Some(eval_ledger),
                 ..StoreObservation::default()

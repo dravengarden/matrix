@@ -205,10 +205,10 @@ impl Store {
     }
 
     pub async fn agent_route(&self, owner: &str, id: &str) -> Result<Option<Route>> {
-        let Some((role, class, version, json)) = one!(
+        let Some((role, class, version, json, pins)) = one!(
             self,
-            (String, String, i64, String),
-            "SELECT role,class,schema_version,agent_ids FROM routes WHERE owner_user_id=$1 AND id=$2",
+            (String, String, i64, String, Option<String>),
+            "SELECT role,class,schema_version,agent_ids,pinned_revisions FROM routes WHERE owner_user_id=$1 AND id=$2",
             owner,
             id
         ) else {
@@ -223,10 +223,21 @@ impl Store {
                 && valid_list(&agent_ids),
             "invalid route"
         );
+        let pins: Option<std::collections::BTreeMap<String, i64>> =
+            pins.as_deref().map(serde_json::from_str).transpose()?;
         for agent in &agent_ids {
-            self.agent(owner, agent)
+            let member = self
+                .agent(owner, agent)
                 .await?
                 .context("dangling route member")?;
+            if let Some(pins) = &pins {
+                ensure!(
+                    !member.archived
+                        && pins.len() == agent_ids.len()
+                        && pins.get(agent) == Some(&member.current_revision),
+                    "stale route pin"
+                );
+            }
         }
         Ok(Some(Route {
             role,

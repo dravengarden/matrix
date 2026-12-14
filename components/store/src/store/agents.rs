@@ -17,7 +17,16 @@ macro_rules! both {
     };
 }
 
+pub struct AgentChange<'a> {
+    pub id: &'a str,
+    pub expected: i64,
+    pub operation: &'a str,
+    pub session: Option<&'a str>,
+    pub commit: super::portolan::BlueprintCommit<'a>,
+    pub fields: &'a serde_json::Value,
+}
 enum Write<'a> {
+    Blueprint(AgentChange<'a>),
     Create(Option<&'a str>),
     Edit(i64, bool, Option<&'a [Restage]>),
 }
@@ -194,6 +203,42 @@ impl Store {
             .0)
     }
 
+    /// A Blueprint can remove existing tool/skill selections or rename
+    /// the head. No mutable credential, placement or role binding is copied.
+    pub async fn revise_agent_blueprint(&self, owner: &str, change: AgentChange<'_>) -> Result<()> {
+        let current = self
+            .agent(owner, change.id)
+            .await?
+            .context("unknown agent")?;
+        ensure!(
+            !current.archived && current.current_revision == change.expected,
+            "agent_conflict"
+        );
+        let mut next = current.definition;
+        let mut name = current.name;
+        let fields = change.fields.as_object().context("invalid agent fields")?;
+        for (key, value) in fields {
+            match key.as_str() {
+                "name" => name = value.as_str().context("invalid name")?.into(),
+                "model" if value == &next.model => {}
+                "effort" if value == &next.effort => {}
+                "tools" | "skills" => {
+                    let list = if key == "tools" {
+                        &mut next.tools
+                    } else {
+                        &mut next.skills
+                    };
+                    let after: Vec<String> = serde_json::from_value(value.clone())?;
+                    ensure!(after.iter().all(|v| list.contains(v)), "agent widening");
+                    *list = after;
+                }
+                _ => anyhow::bail!("unresolved agent effect"),
+            }
+        }
+        self.write_agent(owner, change.id, &name, &next, Write::Blueprint(change))
+            .await?;
+        Ok(())
+    }
     async fn write_agent(
         &self,
         owner: &str,
@@ -202,7 +247,13 @@ impl Store {
         definition: &AgentRevision,
         write: Write<'_>,
     ) -> Result<(i64, Vec<String>)> {
+        let mut blueprint = None;
         let (edit, source, plans) = match write {
+            Write::Blueprint(change) => {
+                let expected = change.expected;
+                blueprint = Some(change);
+                (Some((expected, false)), None, Some(&[] as &[Restage]))
+            }
             Write::Create(key) => (None, key, None),
             Write::Edit(expected, archive, plans) => (Some((expected, archive)), None, plans),
         };
@@ -217,6 +268,8 @@ impl Store {
             .checked_add(1)
             .context("revision exhausted")?;
         ensure!(revision < 4_503_599_627_370_496, "revision exhausted");
+        let barrier = self.portolan.admit().await?;
+        ensure!(blueprint.is_none() || barrier.enabled, "capture required");
         let staged = both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if let Some(plans) = plans {
@@ -235,7 +288,32 @@ impl Store {
             let staged = db
                 .restage_tx(&mut tx, id, revision, plans.unwrap_or_default())
                 .await?;
+            if barrier.enabled {
+                let projection = super::portolan::agent_projection(id, name, definition)?;
+                let operation = format!("agent-{id}-{revision}");
+                let digest = crate::digest::hex_sha256(projection.as_bytes());
+                db.append_portolan(
+                    &mut tx,
+                    super::portolan::Edit {
+                        owner,
+                        operation: blueprint
+                            .as_ref()
+                            .map_or(operation.as_str(), |b| b.operation),
+                        digest: blueprint
+                            .as_ref()
+                            .map_or(digest.as_str(), |b| b.commit.digest),
+                        agent_session: blueprint.as_ref().and_then(|b| b.session),
+                        base: blueprint.as_ref().map(|b| b.commit.base),
+                        projection,
+                        privileged: false,
+                    },
+                )
+                .await?;
+            }
             sql::commit(tx).await?;
+            if barrier.enabled {
+                self.portolan.notify.notify_one();
+            }
             staged
         });
         Ok((revision, staged))
