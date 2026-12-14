@@ -47,6 +47,8 @@ operations! {
     "folders.defaults", false, "{folder:string}";
     "folders.create", true, "{body:{name:string,parent?:string|null,defaults?:Record<string,string|null>}}; defaults keys: project,machine,runtime_machine,provider,preset,review_directory,language_servers (on|off),mcp_bindings (JSON list of {name,plugin_id,tools,sources})";
     "folders.defaults_set", true, "{folder:string,body:{values:Record<string,string|null>,inherit?:string[]}}; keys: project,machine,runtime_machine,provider,preset,review_directory,language_servers (on|off),mcp_bindings (JSON list of {name,plugin_id,tools,sources}); null blocks inheritance; inherit removes override";
+    "tools.resources", false, "{}; owner-scoped Skill, MCP Server and Policy Profile heads and immutable Agent bindings";
+    "tools.resource_revision", true, "{body:{definition:{skill:{catalog_id,summary,triggers,runtimes,agents,requires}}|{mcp:{name,transport,placement,tools,sources}},expected?:{id,revision},archive?:boolean}}; owner only, creates metadata without adoption or launch";
     "tools.defaults", false, "{}; agents[].profiles lists pinned restrictions, latest head and affected Agents";
     "tools.profile_narrow", true, "{profile:string,body:{expected_revision:number,concurrency:number,private_agent?:{id:string,revision:number}}}; owner only, lower a positive concurrency limit, private_agent applies a private edit atomically, shared revisions require per-Agent adoption";
     "tools.profile_adopt", true, "{agent:string,body:{expected_revision:number,profile:{id:string,revision:number}}}; owner only, adopt a newer revision of the same profile for one Agent";

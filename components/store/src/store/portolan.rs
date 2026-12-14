@@ -104,14 +104,17 @@ pub fn agent_projection(
     name: &str,
     agent: &super::reader_floor::AgentRevision,
 ) -> Result<String> {
-    agent_index_projection(
+    let mut doc: serde_json::Value = serde_json::from_str(&agent_index_projection(
         id,
         name,
         &agent.tools,
         &agent.skills,
         &agent.model,
         &agent.effort,
-    )
+    )?)?;
+    doc["fields"]["concurrency"] = json!(agent.concurrency);
+    doc["fields"]["mcp_bindings"] = json!(agent.mcp_bindings);
+    Ok(doc.to_string())
 }
 
 pub fn agent_index_projection(
@@ -234,7 +237,19 @@ macro_rules! journal {
                      WHERE a.archived=FALSE ORDER BY a.owner_user_id,a.id"
                 ).fetch_all(&mut *tx).await?;
                 for (owner,id,name,raw) in agents {
-                    documents.push((owner,agent_projection(&id,&name,&serde_json::from_str(&raw)?)?));
+                    let doc=self.policy_projection(&mut tx,&owner,&id,&name,&serde_json::from_str(&raw)?).await?;
+                    documents.push((owner,doc));
+                }
+                let mut registered=std::collections::BTreeSet::new();
+                for (owner,raw) in &history{
+                    let doc:serde_json::Value=serde_json::from_str(raw)?;
+                    if doc["kind"]=="resources" {registered.insert((owner.clone(),doc["id"].as_str().unwrap_or_default().to_owned()));}
+                }
+                for (owner,id) in registered {
+                    let table=match id.split('-').next(){Some("skl")=>"skills",Some("pol")=>"policy_profiles",Some("mcp")=>"mcp_servers",_=>anyhow::bail!("unknown resource")};
+                    let (n,archived,data):(i64,bool,String)=sql::query_as(&format!("SELECT revision,archived,payload FROM {table} WHERE owner_user_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1")).bind(&owner).bind(&id).fetch_one(&mut *tx).await?;
+                    let (1,resource)=serde_json::from_str::<(u8,super::policy_profiles::registry::Resource)>(&data)? else {anyhow::bail!("unknown resource schema")};
+                    documents.push((owner,super::policy_profiles::registry::resource_document(&id,n,archived,&resource)?));
                 }
                 let routes:Vec<(String,String,String,Option<String>)>=sql::query_as(
                     "SELECT owner_user_id,id,agent_ids,overlay FROM routes ORDER BY owner_user_id,id"

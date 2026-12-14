@@ -97,10 +97,11 @@ fn session_machine_workspace(
 }
 
 /// The identity a Machine may act for: its own, memory-enabled session.
-fn identity(
+async fn identity(
     state: &AppState,
     machine_id: &str,
     meta: Option<&SessionMeta>,
+    tools: bool,
 ) -> Result<Identity, &'static str> {
     let meta = meta.ok_or("unknown session")?;
     if meta.machine_id != machine_id {
@@ -109,8 +110,12 @@ fn identity(
     if meta.system {
         return Err("system sessions have no memory");
     }
-    let switches = super::launch_extensions(&state.hub, meta);
-    if !switches.memory_tools && !switches.memory_recall {
+    let switches = super::agent_tools::admitted_tools(state, meta).await.memory;
+    if !(if tools {
+        switches.tools
+    } else {
+        switches.recall
+    }) {
         return Err("memory is off for this session");
     }
     let (machine, workspace) = session_machine_workspace(meta)?;
@@ -350,7 +355,7 @@ async fn relay(
     mut request: Request,
 ) -> Result<(Response, Option<SessionExperimentAssignmentRecord>, String), &'static str> {
     request.validate().map_err(|_| "invalid request")?;
-    let mut identity = identity(state, machine_id, meta)?;
+    let mut identity = identity(state, machine_id, meta, request.path != "/v1/context").await?;
     let _agent_no = meta
         .and_then(|meta| i32::try_from(meta.active_agent_no).ok())
         .ok_or("invalid agent number")?;

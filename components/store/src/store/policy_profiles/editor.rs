@@ -101,29 +101,28 @@ impl Store {
         expected: i64,
         profile: Selection,
     ) -> Result<i64> {
-        const QUERY: &str = "SELECT resource_id,resource_revision,constraints FROM agent_skills WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3 UNION ALL SELECT resource_id,resource_revision,constraints FROM agent_mcp_servers WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3";
-        macro_rules! read {
-            ($db:expr) => {
-                sql::query_as(QUERY)
-                    .bind(owner)
-                    .bind(agent)
-                    .bind(expected)
-                    .fetch_all(&$db.pool)
-                    .await?
-            };
-        }
-        let rows: Vec<(String, i64, Option<String>)> = match &self.backend {
-            StorageBackend::Postgres(db) => read!(db),
-            StorageBackend::Sqlite(db) => read!(db),
-        };
-        let mut set = vec![profile];
-        for (id, revision, raw) in rows {
-            set.push(Selection {
-                id,
-                revision,
-                constraints: raw.as_deref().map(serde_json::from_str).transpose()?,
-            });
-        }
+        let mut set = self
+            .agent_resources(owner, agent, expected)
+            .await?
+            .into_iter()
+            .map(|b| b.selection)
+            .collect::<Vec<_>>();
+        let sole = set.iter().filter(|p| p.id.starts_with("pol-")).count() == 1;
+        let selected = set
+            .iter_mut()
+            .find(|p| p.id == profile.id || sole && p.id.starts_with("pol-"))
+            .context("profile_missing")?;
+        ensure!(
+            profile.id.starts_with("pol-")
+                && (profile.id != selected.id || profile.revision > selected.revision)
+                && profile
+                    .constraints
+                    .as_ref()
+                    .is_none_or(|c| Some(c) == selected.constraints.as_ref()),
+            "resource_conflict"
+        );
+        selected.id = profile.id;
+        selected.revision = profile.revision;
         self.adopt_resources(owner, agent, expected, &set).await
     }
 }

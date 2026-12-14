@@ -48,8 +48,9 @@ pub(super) async fn read(
     // Even static reads on the Controller require the current parent grant;
     // native SEP-2640 discovery uses its own trusted launch descriptors.
     let owner = cowboy_skills::resolve_skills_owner(state, meta).await?;
+    let pins = crate::server::agents::resources::skills(state, &owner, meta).await?;
     let mut live = false;
-    let (value, id, skill_op) = match op {
+    let (mut value, id, skill_op) = match op {
         "skills.list" => {
             only_keys(args, &[])?;
             (catalog::list(), "other", "list")
@@ -110,6 +111,9 @@ pub(super) async fn read(
         }
         _ => return Err("unknown_operation".into()),
     };
+    if let Some(pins) = pins {
+        project_pins(&mut value, &pins, op, id)?;
+    }
     if live && cowboy_skills::resolve_skills_owner(state, meta).await? != owner {
         return Err("permission_denied".into());
     }
@@ -125,11 +129,60 @@ pub(super) async fn read(
     Ok(value)
 }
 
+fn project_pins(
+    value: &mut Value,
+    pins: &std::collections::BTreeMap<String, Value>,
+    op: &str,
+    id: &str,
+) -> Result<(), String> {
+    if op == "skills.list" {
+        if let Some(items) = value["skills"].as_array_mut() {
+            items.retain_mut(|item| {
+                let Some(pin) = item["frontmatter"]["name"]
+                    .as_str()
+                    .and_then(|key| pins.get(key))
+                else {
+                    return false;
+                };
+                item["resource"] = pin.clone();
+                true
+            });
+        }
+        if let Some(items) = value["prompts"].as_array_mut() {
+            items.retain(|item| {
+                item["name"]
+                    .as_str()
+                    .is_some_and(|key| pins.contains_key(key))
+            });
+        }
+    } else if op != "skills.config" {
+        let pin = pins.get(id).ok_or("skill_not_found")?;
+        value["resource"] = pin.clone();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
     use crate::store::preferences::{PreferenceChange, SKILLS_SCOPE};
+
+    #[test]
+    fn policy_profiles_skills_only_expose_admitted_revisions() {
+        let pin = json!({"id":"skl-pinned","revision":3});
+        let pins = std::collections::BTreeMap::from([("review".into(), pin.clone())]);
+        let mut list = catalog::list();
+        project_pins(&mut list, &pins, "skills.list", "other").unwrap();
+        assert_eq!(list["skills"].as_array().unwrap().len(), 1);
+        assert_eq!(list["skills"][0]["resource"], pin);
+        for op in ["skills.get", "skills.read", "skills.load", "skills.prompt"] {
+            let mut value = json!({});
+            assert!(project_pins(&mut value, &pins, op, "delegation").is_err());
+            project_pins(&mut value, &pins, op, "review").unwrap();
+            assert_eq!(value["resource"], pin);
+        }
+    }
 
     #[tokio::test]
     async fn skills_reads_share_the_static_catalog_and_live_owner_snapshot() {

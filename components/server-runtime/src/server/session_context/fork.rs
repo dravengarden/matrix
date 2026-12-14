@@ -396,8 +396,12 @@ async fn resume_native_fork(
             reserved_id: Some(destination.to_owned()),
             retained_auth_generation: source.provider_auth_generation,
         };
-        let response =
-            api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)).await;
+        let response = crate::server::agents::policy::CONTINUATION
+            .scope(
+                id.to_owned(),
+                api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)),
+            )
+            .await;
         if !response.status().is_success() {
             return Err(creation_error(response).await.into());
         }
@@ -696,8 +700,12 @@ async fn create_and_finish_native_fork(
         reserved_id: Some(destination.clone()),
         retained_auth_generation: source.provider_auth_generation,
     };
-    let response =
-        api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)).await;
+    let response = crate::server::agents::policy::CONTINUATION
+        .scope(
+            id.to_owned(),
+            api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)),
+        )
+        .await;
     if !response.status().is_success() {
         state.hub.unstage_fork(&destination);
         return Err(creation_error(response).await.into());

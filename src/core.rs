@@ -1689,6 +1689,7 @@ struct HubInner {
     residency_metrics: session_residency::Metrics,
     reserved_session_ids: Mutex<HashSet<String>>,
     context_edits: Mutex<HashSet<String>>,
+    memory_ceilings: Mutex<HashMap<String, (u32, bool, bool)>>,
     agent_advance_reservations: Mutex<session_agent_advance::LifecycleReservations>,
     agent_advance_gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// User Clears begun per session ([`Hub::clear_epoch`]).
@@ -1891,6 +1892,7 @@ impl Hub {
                 settings: Mutex::new(HashMap::new()),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
+                memory_ceilings: Mutex::default(),
                 agent_advance_reservations: Mutex::new(Default::default()),
                 agent_advance_gates: Mutex::new(HashMap::new()),
                 clear_epochs: Mutex::new(HashMap::new()),
@@ -2023,6 +2025,19 @@ impl Hub {
             })
     }
 
+    pub fn set_memory_ceiling(&self, id: &str, agent: u32, tools: bool, recall: bool) {
+        self.inner
+            .memory_ceilings
+            .lock()
+            .insert(id.to_owned(), (agent, tools, recall));
+    }
+    pub fn memory_ceiling(&self, id: &str, agent: u32) -> Option<(bool, bool)> {
+        self.inner
+            .memory_ceilings
+            .lock()
+            .get(id)
+            .map(|(n, t, r)| (*n == agent && *t, *n == agent && *r))
+    }
     #[must_use]
     pub fn memory_stats(&self) -> HubMemoryStats {
         let sessions = self.inner.sessions.lock();

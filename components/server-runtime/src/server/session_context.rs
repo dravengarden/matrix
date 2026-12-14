@@ -847,8 +847,12 @@ async fn prepare_target(
             reserved_id: Some(target_id.clone()),
             retained_auth_generation: None,
         };
-        let response =
-            api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)).await;
+        let response = crate::server::agents::policy::CONTINUATION
+            .scope(
+                id.to_owned(),
+                api_new_session(State(state.clone()), Extension(auth.clone()), Json(create)),
+            )
+            .await;
         if !response.status().is_success() {
             return Err(creation_error(response).await);
         }

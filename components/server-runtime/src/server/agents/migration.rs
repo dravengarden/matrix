@@ -420,6 +420,17 @@ pub async fn startup(state: &AppState) {
     let Some(db) = state.store.as_ref() else {
         return;
     };
+    for meta in state.hub.session_list() {
+        match db.frozen_policy(&meta.id).await {
+            Ok(Some(snapshot)) => {
+                policy::cache_memory(state, &meta.id, meta.active_agent_no, &snapshot.maximum)
+            }
+            Err(_) => state
+                .hub
+                .set_memory_ceiling(&meta.id, meta.active_agent_no, false, false),
+            Ok(None) => {}
+        }
+    }
     defaults::observe(&state.accounts);
     match db.agent_owners().await {
         Err(error) => tracing::warn!(%error,"Agent owner scan failed"),

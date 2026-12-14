@@ -61,3 +61,43 @@ fn policy_profiles_shadow_legacy_sessions() {
         }
     }
 }
+
+#[test]
+fn policy_profiles_dispatch_bounds_and_memory_cache() {
+    let mut agent:AgentRevision=serde_json::from_value(json!({
+ "runtime":"codex","backend_id":"codex.openai","account_id":"account","model":"m","effort":"low","override_policy":{},"placement":{"runtime_machine_id":"hawk","execution_machine_id":["runner"]},"tools":["skills.load"],"mcp_bindings":[],"skills":[],"budgets":{},"concurrency":1,"roles":[],"unattended_eligible":false
+ })).unwrap();
+    let mut maximum = EffectivePolicy {
+        tools: Some(agent.tools.iter().cloned().collect()),
+        ..Default::default()
+    };
+    assert!(agent_bounds(&mut maximum, &agent, "hawk", "runner", None).is_ok());
+    assert!(agent_bounds(&mut maximum, &agent, "hawk", "other", None).is_err());
+    assert!(maximum.permits_tool("skills.load"));
+    assert!(!maximum.permits_tool("calls.start"));
+    for limit in [0, 1000] {
+        agent.budgets.insert("spend_micros".into(), json!(limit));
+        assert!(agent_bounds(&mut maximum, &agent, "hawk", "runner", None).is_err());
+    }
+    let hub = crate::core::Hub::new();
+    let meta =
+        crate::server::capability_exposure::test_support::register(&hub, "memory", "codex", true);
+    hub.set_memory_ceiling(&meta.id, meta.active_agent_no, false, false);
+    let launch = agent_tools::launch_extensions(&hub, &meta);
+    assert!(!launch.memory_tools && !launch.memory_recall);
+    assert_eq!(
+        hub.memory_ceiling(&meta.id, meta.active_agent_no + 1),
+        Some((false, false))
+    );
+}
+
+#[tokio::test]
+async fn policy_profiles_continuation_is_scoped_to_creation() {
+    assert!(CONTINUATION.try_with(Clone::clone).is_err());
+    CONTINUATION
+        .scope("source".into(), async {
+            assert_eq!(CONTINUATION.with(Clone::clone), "source");
+        })
+        .await;
+    assert!(CONTINUATION.try_with(Clone::clone).is_err());
+}

@@ -897,7 +897,10 @@ pub fn effective(state: &AppState, session: &crate::core::SessionMeta) -> AgentT
 pub async fn admitted_calls(state: &AppState, meta: &crate::core::SessionMeta) -> CallsPolicy {
     admitted_tools(state, meta).await.calls
 }
-async fn admitted_tools(state: &AppState, meta: &crate::core::SessionMeta) -> AgentTools {
+pub(super) async fn admitted_tools(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+) -> AgentTools {
     let mut tools = effective(state, meta);
     let calls = &mut tools.calls;
     match Box::pin(super::agents::policy::current(state, &meta.id)).await {
@@ -1135,7 +1138,11 @@ pub fn launch_extensions(
     hub: &crate::core::Hub,
     session: &crate::core::SessionMeta,
 ) -> crate::runtime_wire::SessionExtensions {
-    let memory = hub_effective(hub, session).memory;
+    let mut memory = hub_effective(hub, session).memory;
+    if let Some((tools, recall)) = hub.memory_ceiling(&session.id, session.active_agent_no) {
+        memory.tools &= tools;
+        memory.recall &= recall;
+    }
     crate::runtime_wire::SessionExtensions {
         schema: crate::runtime_wire::SESSION_EXTENSIONS_SCHEMA,
         memory_tools: memory.tools,
@@ -1442,7 +1449,18 @@ pub async fn list(
                         );
                     }
                 }
-                Some((cards, heads, latest))
+                let mut limits = std::collections::BTreeMap::new();
+                for (id, head) in &heads {
+                    if cards.iter().any(|c| c.affected_agents.contains(id)) {
+                        let Ok(limit) =
+                            super::agents::resources::preview(&state, owner, id, head).await
+                        else {
+                            return StatusCode::CONFLICT.into_response();
+                        };
+                        limits.insert(id.clone(), limit);
+                    }
+                }
+                Some((cards, heads, latest, limits))
             }
             _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
@@ -1454,13 +1472,13 @@ pub async fn list(
         .map(|agent| {
             let (settings, customized) = agent_defaults(&state, &agent);
             let backend = cowboy_provider_sdk::backend::legacy_backend(&agent);
-            let sources = profiles.as_ref().map(|(cards,heads,latest)|{
+            let sources = profiles.as_ref().map(|(cards,heads,latest,limits)|{
                 cards.iter().filter_map(|card|{
                     let crate::store::policy_profiles::registry::Resource::Profile(policy)=&card.resource else {return None};
                     let visible=heads.iter().any(|(id,head)|backend==Some(head.definition.backend_id.as_str()) && card.affected_agents.contains(id));
                     if !visible{return None;}
                     let agents:Vec<_>=heads.iter().filter(|(id,_)|card.affected_agents.contains(id))
-                        .map(|(id,head)|json!({"id":id,"name":head.name,"revision":head.current_revision,"effective_concurrency":head.definition.concurrency.min(u32::from(settings.calls.max_concurrent))})).collect();
+                        .map(|(id,head)|json!({"id":id,"name":head.name,"revision":head.current_revision,"effective_concurrency":limits.get(id)})).collect();
                     let consumers:Vec<_>=heads.iter().filter(|(id,_)|cards.iter().any(|c|c.id==card.id && c.affected_agents.contains(id))).map(|(_,head)|&head.name).collect();
                     Some(json!({"id":card.id,"head":latest.get(&card.id),"revision":card.revision,"affected_agents":agents,"shared":card.shared,"consumers":consumers,"concurrency":policy.concurrency,"tool_count":policy.tools.as_ref().map(BTreeSet::len)}))
                 }).collect::<Vec<_>>()
@@ -1468,7 +1486,18 @@ pub async fn list(
             json!({"agent": agent, "settings": settings, "customized": customized,"profiles":sources})
         })
         .collect();
-    Json(json!({"schema": SCHEMA, "agents": agents, "catalog": catalog(&state, None)}))
+    let mut profiles = std::collections::BTreeMap::new();
+    for profile in agents
+        .iter()
+        .filter_map(|row| row["profiles"].as_array())
+        .flatten()
+    {
+        profiles.insert(
+            (profile["id"].as_str(), profile["revision"].as_i64()),
+            profile,
+        );
+    }
+    Json(json!({"schema": SCHEMA, "agents": agents, "profiles":profiles.into_values().collect::<Vec<_>>(),"catalog": catalog(&state, None)}))
         .into_response()
 }
 

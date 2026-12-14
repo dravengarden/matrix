@@ -1,7 +1,13 @@
 //! Registration has already resolved the provider/account and the execution
 //! target. Recheck those decisions before reserving the durable binding.
 use super::*;
+mod advance;
+pub use advance::install;
 mod live;
+tokio::task_local! {
+ pub(in crate::server) static CONTINUATION: String;
+}
+
 #[cfg(test)]
 mod parity;
 use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
@@ -74,7 +80,7 @@ pub(in crate::server) fn tool_policy(tools: &agent_tools::AgentTools) -> Effecti
         ..EffectivePolicy::default()
     }
 }
-fn compatible_profile(rows: &[Floor], d: &AgentRevision) -> Result<EffectivePolicy> {
+pub(super) fn compatible_profile(rows: &[Floor], d: &AgentRevision) -> Result<EffectivePolicy> {
     let mut maximum = EffectivePolicy::default();
     for row in rows {
         maximum.restrict(&row.policy);
@@ -132,13 +138,7 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
     let profiles = db.pinned_profiles(owner, agent, revision).await?;
     rows.extend(live::machine_floors(state, runtime, execution).await?);
     let mut legacy = compatible_profile(&profiles, &d)?;
-    for (key, value) in &d.budgets {
-        match key.as_str() {
-            "spend_micros" => legacy.spend_micros = Some(value.as_u64().context("invalid spend")?),
-            "delegation" => legacy.delegation = Some(serde_json::from_value(value.clone())?),
-            _ => anyhow::bail!("unsupported budget"),
-        }
-    }
+    agent_bounds(&mut legacy, &d, runtime, execution, workspace)?;
     rows.extend(profiles);
     let mut runtime_policy = placement(runtime);
     if manifest.runtime.isolation.is_some() {
@@ -173,16 +173,47 @@ pub(in crate::server) async fn reserve(
     state: &AppState,
     registration: &crate::core::SessionRegistration,
     binding: Option<&Binding>,
-    parent: Option<&str>,
+    lineage: Option<(&str, bool)>,
     caller: CallerKind,
     directory: Option<(&crate::product_auth::ProductPrincipal, Option<&str>)>,
 ) -> Result<(), String> {
-    let Some(b) = binding else { return Ok(()) };
+    if state.store.is_none() && !state.product_auth_enabled && binding.is_none() {
+        return Ok(());
+    }
+    let source = CONTINUATION.try_with(Clone::clone).ok();
+    let parent = source.as_deref().or_else(|| lineage.map(|(id, _)| id));
+    let inherit_mcp = lineage.is_some_and(|(_, delegated)| delegated);
+
     let owner = registration
         .owner_user_id
         .as_deref()
         .ok_or("account_owner_required")?;
     let db = state.store.as_ref().ok_or("unavailable")?;
+    let implicit;
+    let b = if let Some(b) = binding {
+        b
+    } else {
+        let provider = &registration.provider;
+        let preset = catalog::manifest(state, provider)
+            .map_err(refusal("provider_unavailable"))?
+            .configuration
+            .presets
+            .into_iter()
+            .find(|v| v.is_default)
+            .map(|v| v.id);
+        implicit = legacy(
+            state,
+            owner,
+            provider,
+            Some(registration.provider_account_id.as_str()),
+            preset.as_deref(),
+        )
+        .await?;
+        &implicit
+    };
+    if b.account != registration.provider_account_id || b.provider != registration.provider {
+        return Err("policy_target_mismatch".into());
+    }
     let runtime = &registration.machine_id;
     let execution = registration.execution_binding.as_ref().and_then(|v| {
         v.decode()
@@ -230,32 +261,25 @@ pub(in crate::server) async fn reserve(
             placement(runtime),
         ));
     }
-    if let Some(id) = parent
-        && let Some(snapshot) = db
-            .frozen_policy(id)
-            .await
-            .map_err(refusal("parent_unavailable"))?
-    {
-        if snapshot.scope().owner != owner {
-            return Err("parent_scope_mismatch".into());
-        }
-        let inherited = Box::pin(current(state, id))
-            .await
-            .map_err(refusal("parent_unavailable"))?
-            .ok_or("missing_parent_policy")?;
-        floors.push(floor(Input::Parent, id, 1, inherited));
+    if let Some(id) = parent {
+        floors.push(
+            Box::pin(parent_floor(state, owner, id, 1, None))
+                .await
+                .map_err(refusal("parent_unavailable"))?,
+        );
     }
-    let bindings = if let Some((principal, folder)) = directory {
+    let (bindings, required) = if let Some((principal, folder)) = directory {
         mcp_bindings::defaults::selection(
             state,
             execution.as_ref().unwrap_or(runtime),
             principal,
             folder,
-            parent,
+            parent.filter(|_| inherit_mcp),
+            registration.execution_binding.is_some() && !registration.system,
         )
         .await?
     } else {
-        Vec::new()
+        (Vec::new(), true)
     };
     if directory.is_none() {
         floors.push(floor(
@@ -268,21 +292,83 @@ pub(in crate::server) async fn reserve(
             },
         ));
     }
-    let signed = Floor::signed(format!("{:032x}", rand::random::<u128>()), bindings)
+    let mut signed = Floor::signed(format!("{:032x}", rand::random::<u128>()), bindings)
         .map_err(|reason| format!("invalid_signed_policy: {reason:?}"))?;
+    if !required {
+        signed.revision = 2;
+        // Directory defaults are suggestions. Discard unavailable authority
+        // before freezing them, without relaxing an explicit Agent pin.
+        let mut optional = signed.policy.clone();
+        for row in &floors {
+            optional.restrict(&row.policy);
+        }
+        signed.policy.mcp = optional.mcp;
+    }
     floors.push(signed);
+    let ceiling = EffectivePolicy::resolve(&floors)
+        .map_err(|reason| format!("policy_refused: {reason:?}"))?;
+    cache_memory(state, &registration.id, 1, &ceiling);
     db.reserve_session_policy(&registration.id, owner, &b.id, b.revision, &floors)
         .await
         .map_err(refusal("policy_refused"))?;
     Ok(())
 }
 
-pub(in crate::server) async fn current(
-    state: &AppState,
-    session: &str,
-) -> Result<Option<EffectivePolicy>> {
-    current_at(state, session, 0).await
+pub async fn current(state: &AppState, session: &str) -> Result<Option<EffectivePolicy>> {
+    let result = current_at(state, session, 0).await;
+    if let Some(info) = state.hub.session_info(session) {
+        match &result {
+            Ok(Some(policy)) => cache_memory(state, session, info.meta.active_agent_no, policy),
+            Err(_) => {
+                state
+                    .hub
+                    .set_memory_ceiling(session, info.meta.active_agent_no, false, false)
+            }
+            Ok(None) => {}
+        }
+    }
+    result
 }
+pub(super) fn cache_memory(state: &AppState, id: &str, no: u32, p: &EffectivePolicy) {
+    state.hub.set_memory_ceiling(
+        id,
+        no,
+        !p.denials.contains("memory_tools"),
+        !p.denials.contains("memory_recall"),
+    );
+}
+// A legacy parent still bounds new descendants. Pin the reader generation so
+// a missing post-cutover parent can never be mistaken for a legacy one.
+async fn parent_floor(
+    state: &AppState,
+    owner: &str,
+    id: &str,
+    depth: usize,
+    generation: Option<u64>,
+) -> Result<Floor> {
+    let meta = state.hub.session_info(id).context("parent_missing")?.meta;
+    ensure!(
+        meta.owner_user_id.as_deref() == Some(owner),
+        "parent_scope_mismatch"
+    );
+    let (revision, policy) = match current_at(state, id, depth).await? {
+        Some(policy) => (1, policy),
+        None => {
+            let mut legacy = tool_policy(&agent_tools::effective(state, &meta));
+            legacy.mcp = Some(
+                mcp_bindings::defaults::bindings_from_session(&state.hub, &meta)
+                    .map_err(anyhow::Error::msg)?,
+            );
+            (2, legacy)
+        }
+    };
+    ensure!(
+        generation.is_none_or(|g| g == revision),
+        "parent_generation_changed"
+    );
+    Ok(floor(Input::Parent, id, revision, policy))
+}
+
 async fn current_at(
     state: &AppState,
     session: &str,
@@ -331,10 +417,16 @@ async fn current_at(
     )
     .await?;
     if let Some(parent) = snapshot.input_id(Input::Parent) {
-        let inherited = Box::pin(current_at(state, parent, depth + 1))
-            .await?
-            .context("missing_parent_policy")?;
-        floors.push(floor(Input::Parent, parent, 1, inherited));
+        floors.push(
+            Box::pin(parent_floor(
+                state,
+                &scope.owner,
+                parent,
+                depth + 1,
+                snapshot.input_revision(Input::Parent),
+            ))
+            .await?,
+        );
     }
     live::refresh(state, &snapshot, &info.meta, &mut floors).await?;
     let policy = snapshot
@@ -350,6 +442,7 @@ async fn current_at(
                 .actions
                 .as_ref()
                 .is_none_or(|v| v.contains("dispatch"))
+            && policy.spend_micros.is_none()
             && policy.approvals.is_empty(),
         "dispatch_refused"
     );
@@ -364,6 +457,7 @@ pub(in crate::server) fn child_refusal(reason: &str) -> &'static str {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adoption {
+    step_up: Option<preferences::step_up::StepUp>,
     expected_revision: i64,
     #[serde(default)]
     resources: Option<Vec<crate::store::policy_profiles::registry::Selection>>,
@@ -377,11 +471,60 @@ pub async fn adopt(
     State(state): Server,
     Extension(auth): Auth,
     Path(id): Path<String>,
+    challenges: Option<Extension<Arc<preferences::Challenges>>>,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     Json(body): Json<Adoption>,
 ) -> Response {
     if auth.principal.role != crate::admin::AdminRole::Owner {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let approved = if let Some(step) = body.step_up.as_ref() {
+        let Some(set) = body
+            .resources
+            .as_ref()
+            .filter(|_| auth.is_person() && body.profile.is_none())
+        else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let owner = &auth.principal.user_id;
+        let digest = crate::store::policy_profiles::registry::adoption_digest(
+            owner,
+            &id,
+            body.expected_revision,
+            set,
+        );
+        let Some(Extension(challenges)) = challenges else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        let mut approval =
+            match replace::approval(&state, &auth, &challenges, peer, &digest, step).await {
+                Ok(proof) => proof,
+                Err(reply) => return *reply,
+            };
+        let result: Result<_> = async {
+            let db = store(&state)?;
+            let agent = db.agent(owner, &id).await?.context("agent_not_found")?;
+            let registry = db.provider_accounts(owner).await?;
+            let account = registry
+                .accounts
+                .iter()
+                .find(|a| a.available() && a.id.as_str() == agent.definition.account_id)
+                .context("account_unavailable")?;
+            Ok(PatchApproval {
+                digest,
+                registry: registry.revision,
+                admission: account.admission_revision.unwrap_or(registry.revision),
+            })
+        }
+        .await;
+        match result {
+            Ok(scope) => scope.bind(&mut approval),
+            Err(e) => return response(Err(e)),
+        }
+        Some(approval)
+    } else {
+        None
+    };
     let result = async {
         let db = store(&state)?;
         let owner = &auth.principal.user_id;
@@ -392,10 +535,10 @@ pub async fn adopt(
                 .await?;
             ensure!(
                 profile.constraints.is_none()
-                    && existing.len() == 1
-                    && existing[0].id == profile.id
                     && profile.revision > 0
-                    && profile.revision.cast_unsigned() > existing[0].revision,
+                    && existing.iter().any(
+                        |p| p.id == profile.id && profile.revision.cast_unsigned() > p.revision
+                    ),
                 "profile_change_denied"
             );
         }
@@ -411,9 +554,19 @@ pub async fn adopt(
             _ => anyhow::bail!("invalid_resource_set"),
         };
         Ok(json!({"id":id,"revision":revision}))
+    };
+    let outcome = if let Some(approval) = approved {
+        crate::store::portolan::authorization::authorized(approval, result).await
+    } else {
+        result.await
+    };
+    if outcome
+        .as_ref()
+        .is_err_and(|err| err.to_string() == "step_up_required")
+    {
+        return StatusCode::PRECONDITION_REQUIRED.into_response();
     }
-    .await;
-    response(result)
+    response(outcome)
 }
 
 #[derive(Deserialize)]
@@ -602,5 +755,38 @@ pub(in crate::server) async fn insert_automation(
             .await?;
     }
     db.insert_session(meta).await?;
+    Ok(())
+}
+
+fn agent_bounds(
+    legacy: &mut EffectivePolicy,
+    d: &AgentRevision,
+    runtime: &str,
+    execution: &str,
+    workspace: Option<&str>,
+) -> Result<()> {
+    for (key, value) in &d.placement {
+        let target = match key.as_str() {
+            "machine_id" | "runtime_machine_id" => runtime,
+            "execution_machine_id" | "workspace_machine_id" => execution,
+            "workspace_id" => workspace.context("workspace_required")?,
+            _ => anyhow::bail!("unsupported placement"),
+        };
+        ensure!(
+            value == target
+                || value.as_array().is_some_and(
+                    |ids| ids.iter().all(Value::is_string) && ids.iter().any(|id| id == target)
+                ),
+            "placement_denied"
+        );
+        legacy.placements = placement(runtime).placements;
+    }
+    for (key, value) in &d.budgets {
+        match key.as_str() {
+            "spend_micros" => anyhow::bail!("spend_ceiling_unavailable"),
+            "delegation" => legacy.delegation = Some(serde_json::from_value(value.clone())?),
+            _ => anyhow::bail!("unsupported budget"),
+        }
+    }
     Ok(())
 }

@@ -415,6 +415,7 @@ async fn serve_axum(
     intake_config: external_intake::Config,
     lifetime: &mut PersistenceLifetime,
 ) -> anyhow::Result<()> {
+    agents::policy::install(&state);
     agents::startup(&state).await;
     provider_accounts::browser::install_observer(&state.accounts);
     standalone_browsers::start(&state.accounts);

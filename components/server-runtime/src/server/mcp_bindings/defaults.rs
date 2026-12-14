@@ -61,14 +61,30 @@ pub async fn resolve_at_creation(
     if let Some(db) = &state.store {
         match db.frozen_policy(session).await {
             Ok(Some(snapshot)) => {
-                if let Some(bindings) = snapshot.maximum.mcp.filter(|b| !b.is_empty()) {
+                let required = snapshot.required_mcp();
+                if let Some(bindings) = snapshot
+                    .maximum
+                    .mcp
+                    .as_ref()
+                    .filter(|b| !b.is_empty())
+                    .cloned()
+                {
                     record(
                         &state.hub,
                         session,
                         &Outcome::Pending {
                             bindings,
-                            required: true,
+                            required,
                             reason: None,
+                        },
+                    );
+                } else {
+                    record(
+                        &state.hub,
+                        session,
+                        &Outcome::Applied {
+                            epoch: snapshot.signed_epoch().unwrap_or_default().to_owned(),
+                            bindings: Vec::new(),
                         },
                     );
                 }
@@ -97,11 +113,14 @@ pub async fn resolve_at_creation(
 
 /// An explicit current policy takes precedence over the recorded directory
 /// outcome. In particular, an empty policy must not resurrect an old binding.
-fn bindings_from_session(hub: &Hub, source: &SessionMeta) -> Result<Vec<Binding>, &'static str> {
-    if let Some(raw) = hub
-        .setting(&super::key(&source.id))
-        .filter(|raw| !raw.is_null())
-    {
+pub(in crate::server) fn bindings_from_session(
+    hub: &Hub,
+    source: &SessionMeta,
+) -> Result<Vec<Binding>, &'static str> {
+    if let Some(raw) = hub.setting(&super::key(&source.id)) {
+        if raw.is_null() {
+            return Ok(Vec::new());
+        }
         let policy = Stored::decode(raw).ok_or("invalid_stored_policy")?;
         if !policy.bindings.is_empty()
             && (Placement::from_meta(source).ok().as_ref() != Some(&policy.placement)
@@ -133,15 +152,15 @@ pub(in crate::server) fn inherit_from_session(
     source: &SessionMeta,
     target: &SessionMeta,
 ) -> Result<(), String> {
-    let bindings = bindings_from_session(hub, source)?;
-    if bindings.is_empty() || hub.setting(&super::key(&target.id)).is_some() {
+    // A directory decision owns its required flag, including an optional
+    // pending installation or a skipped selection. Never promote it here.
+    if hub.setting(&super::key(&target.id)).is_some() || load(hub, &target.id).is_some() {
         return Ok(());
     }
-    let bindings = match load(hub, &target.id) {
-        Some(Outcome::Pending { bindings, .. }) => bindings,
-        Some(Outcome::Applied { .. }) => return Ok(()),
-        _ => bindings,
-    };
+    let bindings = bindings_from_session(hub, source)?;
+    if bindings.is_empty() {
+        return Ok(());
+    }
     let placement = execution_machine(hub, &target.id);
     record(
         hub,
@@ -208,21 +227,35 @@ pub(in crate::server) async fn selection(
     principal: &crate::product_auth::ProductPrincipal,
     folder: Option<&str>,
     parent: Option<&str>,
-) -> Result<Vec<Binding>, String> {
+    supported: bool,
+) -> Result<(Vec<Binding>, bool), String> {
     let defaults = super::super::folder_defaults::resolve(state, principal, folder)?;
-    if let Some(Some(value)) = defaults.values.get(&DefaultKey::McpBindings)
-        && let Ok(bindings) = pin_on(state, machine, value).await
-    {
-        return Ok(bindings);
+    let capable = supported
+        && state
+            .machine_control
+            .connection_protocol(machine)
+            .is_some_and(|(_, v)| {
+                v >= crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION
+            });
+    if let Some(value) = defaults.values.get(&DefaultKey::McpBindings) {
+        let optional = match value {
+            Some(raw) if capable => pin_on(state, machine, raw).await.unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        return Ok((optional, false));
     }
     if let Some(id) = parent {
         let source = state.hub.session_info(id).ok_or("parent_unavailable")?.meta;
         if source.owner_user_id.as_deref() != Some(&principal.user_id) {
             return Err("parent_unavailable".into());
         }
-        return bindings_from_session(&state.hub, &source).map_err(String::from);
+        let selected = bindings_from_session(&state.hub, &source)?;
+        if !selected.is_empty() && !capable {
+            return Err("unsupported_mcp_placement".into());
+        }
+        return Ok((selected, true));
     }
-    Ok(Vec::new())
+    Ok((Vec::new(), false))
 }
 
 async fn pin_on(state: &AppState, machine: &str, value: &str) -> Result<Vec<Binding>, String> {
@@ -470,6 +503,9 @@ pub(in crate::server) async fn verify_required(
     else {
         return Ok(());
     };
+    if !snapshot.required_mcp() {
+        return Ok(());
+    }
     let Some(bindings) = snapshot.maximum.mcp.as_ref().filter(|bs| !bs.is_empty()) else {
         return Ok(());
     };
@@ -669,6 +705,14 @@ mod tests {
             assert!(hub.project_persisted_session(target.clone()));
             target
         };
+        let denied = target("denied");
+        let empty = Outcome::Applied {
+            epoch: "a".repeat(32),
+            bindings: Vec::new(),
+        };
+        record(&hub, &denied.id, &empty);
+        inherit_from_session(&hub, &source, &denied).unwrap();
+        assert_eq!(load(&hub, &denied.id), Some(empty));
         let inherited = target("inherited");
         assert!(requires_bound_execution(&hub, &source).unwrap());
         inherit_from_session(&hub, &source, &inherited).unwrap();
@@ -701,7 +745,7 @@ mod tests {
             load(&hub, &folder_target.id),
             Some(Outcome::Pending {
                 bindings: folder_bindings,
-                required: true,
+                required: false,
                 reason: None
             })
         );

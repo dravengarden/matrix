@@ -129,9 +129,23 @@ impl Store {
             "agent_conflict"
         );
         let mut definition = agent.definition;
+        let previous = self.agent_resources(owner, id, expected).await?;
+        ensure!(
+            set.len() != previous.len() || !previous.iter().all(|b| set.contains(&b.selection)),
+            "resource_conflict"
+        );
         let mut combined = super::policy_profiles::EffectivePolicy::default();
         for pin in set.iter().filter(|p| p.id.starts_with("pol-")) {
-            let (head, mut policy) = self.profile_head(owner, &pin.id).await?;
+            let (head, mut policy) = if let Some(old) =
+                previous.iter().find(|b| b.selection == *pin)
+            {
+                let super::policy_profiles::registry::Resource::Profile(p) = &old.definition else {
+                    anyhow::bail!("invalid_profile")
+                };
+                (pin.revision, p.clone())
+            } else {
+                self.profile_head(owner, &pin.id).await?
+            };
             ensure!(pin.revision == head, "resource_conflict");
             if let Some(limits) = &pin.constraints {
                 policy.restrict(limits);
@@ -393,7 +407,7 @@ impl Store {
         id: &str,
         definition: &AgentRevision,
         edit: Option<(i64, bool)>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if let Some((expected, _)) = edit {
             let prior = self
                 .agent_revision(owner, id, expected)
@@ -403,8 +417,9 @@ impl Store {
                 prior.runtime == definition.runtime && prior.account_id == definition.account_id,
                 "agent_identity_fixed"
             );
+            return Ok(prior.required_policy_schema.is_some());
         }
-        Ok(())
+        Ok(false)
     }
     async fn write_agent(
         &self,
@@ -424,18 +439,16 @@ impl Store {
         } = write.prepare();
         validate_name(owner, name)?;
         definition.validate()?;
-        self.check_edit(owner, id, definition, edit).await?;
-        let payload = serde_json::to_string(definition)?;
+        let guarded = self.check_edit(owner, id, definition, edit).await?;
+        let payload = revision_payload(definition, guarded, selections)?;
         let revision = next_revision(edit)?;
-        let approval = super::portolan::authorization::request().filter(|r| {
-            matches!(
-                r.purpose,
-                super::portolan::authorization::Purpose::AgentPatch { .. }
-            )
-        });
+        let approval = patch_authorization();
         let operation = format!("agent-{id}-{revision}");
         let barrier = self.portolan.admit().await?;
         ensure!(blueprint.is_none() || barrier.enabled, "capture required");
+        if selections.is_some() && approval.is_some() {
+            ensure!(barrier.enabled, "capture required");
+        }
         let staged = both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
             if let Some(request) = &approval {
@@ -477,7 +490,8 @@ impl Store {
                 let projection = if edit.is_some_and(|(_, archive)| archive) {
                     super::portolan::tombstone("agents", id)
                 } else {
-                    super::portolan::agent_projection(id, name, definition)?
+                    db.policy_projection(&mut tx, owner, id, name, definition)
+                        .await?
                 };
 
                 let digest = crate::digest::hex_sha256(projection.as_bytes());
@@ -682,4 +696,25 @@ impl Store {
         ensure!(changed == 1, "session_agent_conflict");
         Ok(())
     }
+}
+
+fn patch_authorization() -> Option<std::sync::Arc<super::portolan::authorization::Request>> {
+    super::portolan::authorization::request().filter(|r| {
+        matches!(
+            r.purpose,
+            super::portolan::authorization::Purpose::AgentPatch { .. }
+        )
+    })
+}
+
+fn revision_payload(
+    definition: &AgentRevision,
+    guarded: bool,
+    selections: Option<&[super::policy_profiles::registry::Selection]>,
+) -> Result<String> {
+    let mut persisted = definition.clone();
+    if guarded || selections.is_some_and(|pins| pins.iter().any(|p| !p.id.starts_with("pol-"))) {
+        persisted.required_policy_schema = Some(1);
+    }
+    Ok(serde_json::to_string(&persisted)?)
 }

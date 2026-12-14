@@ -104,7 +104,11 @@ impl Fixture {
 
     async fn record(&mut self, turn: Option<i64>) {
         self.calls += 1;
-        let id = format!("call-{}", self.calls);
+        self.record_number(turn, self.calls).await;
+    }
+
+    async fn record_number(&self, turn: Option<i64>, number: usize) {
+        let id = format!("call-{number}");
         let request = crate::managed_calls::Request::parse(
             format!(
                 r#"{{"schema":1,"request_id":"{id}","purpose":"review","instruction":"Review","context":{{"scope":"current-worktree"}},"access":"read-only","conversation":{{"mode":"fresh"}}}}"#
@@ -535,4 +539,28 @@ async fn a_send_across_a_durable_page_boundary_is_one_anchor() {
         durable_turn(&fixture.store, PARENT, 450, Some(249)).await,
         Ok(OWNER_TURN_NONE)
     );
+}
+
+#[tokio::test]
+async fn policy_profiles_serialized_admission_protects_last_slot() {
+    for (per_turn, active, reason) in [(8, 1, "concurrency_limit"), (1, 8, "call_limit")] {
+        let mut fixture = Fixture::new(per_turn).await;
+        fixture.policy.max_concurrent = active;
+        let coordinator = super::super::Coordinator::default();
+        let attempt = |n| {
+            let fixture = &fixture;
+            let coordinator = &coordinator;
+            async move {
+                let _serial = coordinator.admission.lock().await;
+                let turn =
+                    admit(&fixture.hub, Some(&fixture.store), PARENT, &fixture.policy).await?;
+                tokio::task::yield_now().await;
+                fixture.record_number(Some(turn), n).await;
+                Ok(turn)
+            }
+        };
+        let (a, b) = tokio::join!(attempt(1), attempt(2));
+        assert_ne!(a.is_ok(), b.is_ok());
+        assert_eq!(refused(if a.is_err() { a } else { b }).0, reason);
+    }
 }

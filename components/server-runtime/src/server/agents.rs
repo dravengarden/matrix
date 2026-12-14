@@ -16,6 +16,7 @@ mod catalog;
 pub mod initiated;
 pub mod policy;
 mod resolve;
+pub mod resources;
 pub use initiated::{CallerKind, Refusal, agent_initiated_allowed, creation_refusal};
 pub use resolve::{Binding, legacy, resolve, resolve_pinned};
 pub(super) use resolve::{persist, prepare_session, stage_target, staged_binding};
@@ -30,6 +31,10 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/agent-routes/{id}", axum::routing::put(routes::save))
         .route("/api/agents", get(list).post(create))
+        .route(
+            "/api/agent-resources",
+            get(resources::cards).post(resources::append),
+        )
         .route("/api/agents/options", get(options))
         .route("/api/agents/migration-report", get(report))
         .route("/api/agents/{id}", get(one).patch(patch))
@@ -144,10 +149,15 @@ pub async fn card_candidates(
             continue;
         };
         let mut row = view(state, owner, registry, id, &agent).await;
-        row["definition"] = serde_json::from_str(&crate::store::portolan::agent_projection(
+        // Query and point reads hash the same bounded, public Card fields.
+        let d = &agent.definition;
+        row["definition"] = serde_json::from_str(&crate::store::portolan::agent_index_projection(
             id,
             &agent.name,
-            &agent.definition,
+            &d.tools,
+            &d.skills,
+            &d.model,
+            &d.effort,
         )?)?;
         if !registry
             .accounts

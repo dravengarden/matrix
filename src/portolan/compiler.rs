@@ -112,11 +112,27 @@ fn schema(kind: &str, id: &str, v: &Value) -> Result<()> {
                     .as_str()
                     .is_some_and(|s| !s.is_empty() && s.len() <= 1024)
         }
+        "resources" => {
+            fields.len() == 3
+                && v["fields"]["revision"].as_i64().is_some_and(|n| n > 0)
+                && v["fields"]["archived"].is_boolean()
+                && serde_json::from_value::<crate::store::policy_profiles::registry::Resource>(
+                    v["fields"]["definition"].clone(),
+                )
+                .is_ok()
+        }
         "agents" if fields.get("delete") == Some(&Value::Bool(true)) => fields.len() == 1,
         "agents" => fields.iter().all(|(k, v)| match k.as_str() {
             "name" => v.is_string(),
             "model" | "effort" => v.is_string() || v.is_null(),
-            "tools" | "skills" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
+            "concurrency" => v.as_u64().is_some_and(|n| n > 0),
+            "bindings" => {
+                serde_json::from_value::<Vec<crate::store::policy_profiles::pins::Bound>>(v.clone())
+                    .is_ok_and(|pins| !pins.is_empty())
+            }
+            "tools" | "skills" | "mcp_bindings" => {
+                v.as_array().is_some_and(|a| a.iter().all(Value::is_string))
+            }
             _ => false,
         }),
         "routes" => {

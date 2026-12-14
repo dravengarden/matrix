@@ -68,6 +68,11 @@ impl EffectivePolicy {
     }
 }
 impl Snapshot {
+    /// Version one was mandatory. Version two marks an optional directory
+    /// suggestion. An explicit Agent binding always takes precedence.
+    pub fn required_mcp(&self) -> bool {
+        self.input_revision(Input::Signed) != Some(2) || self.pins.iter().any(|p| p.epoch.is_some())
+    }
     pub fn signed_epoch(&self) -> Option<&str> {
         self.inputs
             .iter()

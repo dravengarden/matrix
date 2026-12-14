@@ -56,9 +56,8 @@ function ConfigEditors({
   const bindings = (group: keyof SkillConfigs) => {
     const ids = data.bound_agent_ids?.[group] ?? [];
     const rows =
-      profiles.value?.agents
-        .flatMap((a) => a.profiles ?? [])
-        .filter((p) => p.affected_agents.some((a) => ids.includes(a.id))) ?? [];
+      profiles.value?.profiles?.filter((p) => p.affected_agents.some((a) => ids.includes(a.id))) ??
+      [];
     if (!ids.length) return null;
     return (
       <>
@@ -71,7 +70,7 @@ function ConfigEditors({
           </Alert>
         )}
         <PolicyProfiles
-          profiles={[...new Map(rows.map((p) => [p.id + "-" + p.revision, p])).values()]}
+          profiles={rows}
           disabled={disabled || profiles.saving}
           onNarrow={(p, n) => profiles.save(() => narrowProfile(p, n))}
           onAdopt={(a, p) => profiles.save(() => adoptProfile(a, p))}

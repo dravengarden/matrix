@@ -236,7 +236,7 @@ fn build() -> Registry {
         ("accounts", "mcp_servers.grant", C, Sovereign, Live),
         (
             "agents",
-            "policy_profiles mcp_servers agent_policy_profiles agent_skills agent_mcp_servers",
+            "policy_profiles mcp_servers agent_policy_profiles agent_skills agent_mcp_servers resources.revision resources.definition resources.archived agents.bindings agents.mcp_bindings agents.concurrency",
             B,
             Bounded,
             NextExecution,

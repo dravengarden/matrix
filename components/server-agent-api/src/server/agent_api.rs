@@ -367,6 +367,7 @@ impl Host for SessionHost<'_> {
         if !skills_reads::is_skills_read(op, &args) {
             actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
         }
+        authorize_tool(self.state, self.meta, op).await?;
         automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
         if self.meta.swarm_member_id.is_some() {
             let allowed = match op {
@@ -599,6 +600,7 @@ impl Host for SessionHost<'_> {
         remaining: Duration,
         budget: &cowboy_codeact_runtime::CallBudget<'_>,
     ) -> Result<Value, String> {
+        authorize_tool(self.state, self.meta, op).await?;
         automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
         if op == "calls.result" {
             actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
@@ -613,6 +615,7 @@ impl Host for SessionHost<'_> {
         args: &Value,
         reply: &Value,
     ) -> Result<(), String> {
+        authorize_tool(self.state, self.meta, op).await?;
         automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if skills_reads::is_skills_read(op, args) && reply.get("ok").is_some() {
             super::cowboy_skills::resolve_skills_owner(self.state, self.meta).await?;
@@ -823,6 +826,7 @@ impl SessionHost<'_> {
     }
 
     async fn discovery(&self, op: &str, args: &Value) -> Result<Option<Value>, String> {
+        authorize_tool(self.state, self.meta, op).await?;
         automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if super::superagent::restricted(self.state, self.meta).await?
             && !matches!(
@@ -1475,6 +1479,18 @@ fn finish(done: bool, mut frame: Value, spill: impl FnOnce(&Value) -> Option<Val
         value["logs"] = json!(logs);
     }
     value
+}
+
+async fn authorize_tool(
+    state: &AppState,
+    meta: &SessionMeta,
+    op: &str,
+) -> Result<(), &'static str> {
+    match Box::pin(crate::server::agents::policy::current(state, &meta.id)).await {
+        Ok(None) => Ok(()),
+        Ok(Some(policy)) if policy.permits_tool(op) => Ok(()),
+        _ => Err("mandatory_policy_denied"),
+    }
 }
 
 #[cfg(test)]

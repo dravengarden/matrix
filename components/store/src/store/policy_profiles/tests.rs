@@ -149,6 +149,17 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     });
     db.reserve_session_policy(&meta.id, "root", &agent, 1, &inputs)
         .await?;
+    assert!(db.frozen_policy(&meta.id).await.is_err());
+    assert!(db.reconcile_session_agents().await.is_err());
+    db.reserve_session_policy(&meta.id, "root", &agent, 1, &inputs)
+        .await?;
+    let mut conflict = inputs.clone();
+    conflict[0].revision += 1;
+    assert!(
+        db.reserve_session_policy(&meta.id, "root", &agent, 1, &conflict)
+            .await
+            .is_err()
+    );
     db.insert_session(&meta).await?;
     let frozen = db.frozen_policy(&meta.id).await?.unwrap();
     db.revise_agent("root", &agent, 1, "Next", &d, false)
@@ -161,6 +172,8 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     assert_eq!(db.profile_cards("root").await?[0].revision, 2);
     assert_eq!(db.frozen_policy(&meta.id).await?.unwrap(), frozen);
     check_adoption(&db, &agent, &d).await?;
+    switch_and_reactivate(&db, &frozen).await?;
+    multiple_profiles(&db, d.clone()).await?;
     shared_narrowing(&db, d.clone()).await?;
     private_and_mcp(&db, d).await?;
     if url.starts_with("postgres") {
@@ -479,6 +492,11 @@ async fn private_and_mcp(
         },
     ];
     db.adopt_resources("root", &id, 2, &pins).await?;
+    let mut wider = pins.clone();
+    wider[1].constraints = None;
+    assert!(db.adopt_resources("root", &id, 3, &wider).await.is_err());
+    preserve_mcp_pin(db, &id, &pins[1]).await?;
+    assert!(db.resource_heads("other").await?.is_empty());
     let mut rows = floors();
     rows.retain(|f| f.kind != Input::Profile);
     rows.extend(db.pinned_profiles("root", &id, 3).await?);
@@ -528,4 +546,156 @@ fn predecessor_without_source_denials_cannot_admit_the_shadow() {
         EffectivePolicy::resolve_shadowed(&rows).unwrap().sources,
         Some(Names::new())
     );
+}
+
+async fn multiple_profiles(
+    db: &crate::store::Store,
+    mut d: crate::store::reader_floor::AgentRevision,
+) -> anyhow::Result<()> {
+    use registry::{Resource, Selection};
+    d.concurrency = 5;
+    let id = db.create_agent("root", "Multiple", &d, None).await?;
+    let pins = db.pinned_profiles("root", &id, 1).await?;
+    let resource = Resource::Profile(pins[0].policy.clone());
+    let (second, revision) = db
+        .append_resource_revision("root", &resource, None, false)
+        .await?;
+    let original = Selection {
+        id: pins[0].id.clone(),
+        revision: 1,
+        constraints: None,
+    };
+    let mut moved = Selection {
+        id: second,
+        revision,
+        constraints: None,
+    };
+    db.adopt_resources("root", &id, 1, &[original.clone(), moved.clone()])
+        .await?;
+    db.narrow_profile("root", &original.id, 1, 2).await?;
+    moved.revision = db.narrow_profile("root", &moved.id, 1, 4).await?;
+    db.adopt_profile("root", &id, 2, moved.clone()).await?;
+    let next = db.agent_resources("root", &id, 3).await?;
+    assert_eq!(next.len(), 2);
+    assert!(next.iter().any(|b| b.selection == original));
+    assert!(next.iter().any(|b| b.selection == moved));
+    assert!(db.adopt_profile("root", &id, 2, moved).await.is_err());
+    Ok(())
+}
+
+async fn switch_and_reactivate(
+    db: &crate::store::Store,
+    original: &Snapshot,
+) -> anyhow::Result<()> {
+    use crate::session_agent_key::SessionAgentKey;
+    use crate::store::session_agents::advance::{AgentRef, ExitProof, Target};
+    let scope = original.scope();
+    let account = db
+        .agent_revision(&scope.owner, &scope.agent, scope.revision)
+        .await?
+        .unwrap()
+        .account_id;
+    let identity = |agent_no| AgentRef {
+        agent_no,
+        provider: "codex".into(),
+        provider_account_id: account.clone(),
+    };
+    db.install_advance_policy(Box::new(|active, to, prior| {
+        Box::pin(async move {
+            if let Some(retained) = prior {
+                return Ok(retained);
+            }
+            let mut scope = active.scope().clone();
+            scope.agent_no = i32::try_from(to.identity.agent_no)?;
+            Snapshot::admit(scope, active.pins, active.inputs)
+        })
+    }));
+    for (from, to, op) in [(1, 2, "switch"), (2, 1, "reactivate")] {
+        let key = SessionAgentKey::new(&scope.session, from);
+        let target = Target {
+            identity: identity(to),
+            version: "fixture".into(),
+            digest: "fixture".into(),
+            auth_generation: None,
+            behavior: None,
+            preferences: serde_json::json!({}),
+            binding: None,
+            native: None,
+        };
+        db.plan_agent_advance_target(&key, op, &identity(from), &target)
+            .await?;
+        db.phase_agent_advance(&key, op, "planned", "stop_requested", None)
+            .await?;
+        db.phase_agent_advance(
+            &key,
+            op,
+            "stop_requested",
+            "machine_advanced",
+            Some(&ExitProof {
+                tree_exited: true,
+                stops_settled: true,
+                admission_released: true,
+            }),
+        )
+        .await?;
+        db.commit_agent_advance(&key, op, &target).await?;
+        let snapshot = db.frozen_policy(&scope.session).await?.unwrap();
+        assert_eq!(snapshot.scope().agent_no, i32::try_from(to)?);
+        assert_eq!(snapshot.maximum, original.maximum);
+    }
+    assert_eq!(
+        db.frozen_policy(&scope.session).await?.as_ref(),
+        Some(original)
+    );
+    Ok(())
+}
+
+#[test]
+fn policy_profiles_preview_uses_consumer_limits() {
+    for (provider, limit, expected) in [("alpha", 2, 2), ("beta", 9, 4)] {
+        let rows = [
+            (Input::Global, provider, limit),
+            (Input::Agent, "agent", 8),
+            (Input::Profile, "first", 6),
+            (Input::Profile, "second", 4),
+        ]
+        .map(|(kind, id, limit)| Floor {
+            kind,
+            id: id.into(),
+            revision: 1,
+            policy: EffectivePolicy {
+                concurrency: Some(limit),
+                ..Default::default()
+            },
+        });
+        assert_eq!(EffectivePolicy::preview_concurrency(&rows), Ok(expected));
+        assert_eq!(EffectivePolicy::resolve(&rows), Err(Refusal::MissingFloor));
+        assert!(EffectivePolicy::preview_concurrency(&rows[1..]).is_err());
+    }
+}
+
+async fn preserve_mcp_pin(
+    db: &crate::store::Store,
+    id: &str,
+    pin: &registry::Selection,
+) -> anyhow::Result<()> {
+    let mut edited = db.agent_revision("root", id, 3).await?.unwrap();
+    assert_eq!(edited.required_policy_schema, Some(1));
+    edited.required_policy_schema = None;
+    edited.mcp_bindings.insert(0, "another".into());
+    db.revise_agent("root", id, 3, "Bound", &edited, false)
+        .await?;
+    assert!(
+        db.agent_revision("root", id, 4)
+            .await?
+            .unwrap()
+            .required_policy_schema
+            == Some(1)
+            && db
+                .agent_resources("root", id, 4)
+                .await?
+                .iter()
+                .any(|b| &b.selection == pin)
+    );
+    Ok(())
 }

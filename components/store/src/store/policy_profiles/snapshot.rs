@@ -70,7 +70,7 @@ pub struct Scope {
 pub struct Snapshot {
     schema: u8,
     scope: Scope,
-    pins: BTreeSet<Pin>,
+    pub(super) pins: BTreeSet<Pin>,
     pub(super) inputs: Vec<Floor>,
     pub maximum: EffectivePolicy,
 }
@@ -123,6 +123,17 @@ impl Snapshot {
         let (hash, bytes) = expected.encode()?;
         ensure!(digest == hash && json == bytes, "policy mismatch");
         Ok(expected)
+    }
+    pub fn has_pin(&self, id: &str, n: i64) -> bool {
+        self.pins
+            .iter()
+            .any(|pin| pin.id == id && pin.revision == n)
+    }
+    pub fn skill_count(&self) -> usize {
+        self.pins
+            .iter()
+            .filter(|p| p.id.starts_with("skl-"))
+            .count()
     }
     pub fn input_revision(&self, kind: Input) -> Option<u64> {
         self.inputs

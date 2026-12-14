@@ -56,6 +56,7 @@ mod signal_risk;
 pub use astra_gate::owner_approved_restricted_effort;
 pub(in crate::server) use review_routing::resolve_route_models;
 pub use review_routing::{resolve_models, shadow_route};
+mod limits;
 pub(super) mod risk_profile;
 mod turn_budget;
 pub use observation::touch as touch_code_observation;
@@ -86,6 +87,8 @@ mod grant_tests;
 
 #[derive(Default)]
 pub struct Coordinator {
+    // The controller owns the call ledger. Hold through the durable insert only.
+    admission: tokio::sync::Mutex<()>,
     observations: observation::Observations,
     grants: Mutex<HashMap<String, GrantEntry>>,
     installing: Mutex<HashSet<String>>,
@@ -939,20 +942,10 @@ async fn start(
     // A repeated request id observes the original call, even if the Provider
     // has since become unavailable or the policy changed; conflicting inputs
     // are refused.
-    match ledger.observe(&request.request_id).await {
-        Ok(Some(original)) => {
-            return replay(
-                state,
-                ledger,
-                &original,
-                (requested, preset),
-                &request,
-                deadline,
-            )
-            .await;
-        }
-        Ok(None) => {}
-        Err(_) => return error("capacity", "not_submitted"),
+    if let Some(reply) =
+        limits::existing(state, ledger, (requested, preset, &request, deadline)).await
+    {
+        return reply;
     }
     // A new call on a selected Agent's Account needs the owner's allow. This
     // follows the receipt lookup so retrying an already accepted call still
@@ -967,6 +960,10 @@ async fn start(
     // against it, not against the agent a continuation resolves below.
     let submitted = requested;
     let policy = agent_tools::admitted_calls(state, meta).await;
+    let mandatory = match Box::pin(crate::server::agents::policy::current(state, &meta.id)).await {
+        Ok(policy) => policy.is_some(),
+        Err(_) => return error("policy_unavailable", "not_submitted"),
+    };
     // Before any approval: a person changes this in Tools, and neither Allow
     // once nor Allow for session may override it.
     if let Some(code) = agent_tools::capability_refusal(&policy, request.purpose.is_image()) {
@@ -993,6 +990,9 @@ async fn start(
     {
         agent_tools::Choice::Candidates { targets, selection } => (targets, selection),
         agent_tools::Choice::Refused(code @ ("calls_disabled" | "policy_denied")) => {
+            if mandatory {
+                return error("mandatory_policy_denied", "not_submitted");
+            }
             let agents = (submitted, requested);
             match await_approval(state, meta, &policy, agents, preset, &request, code).await {
                 Ok(admitted) => admitted,
@@ -1023,7 +1023,7 @@ async fn start(
             Ok(config) => config,
             Err(refusal) => return replay::or_refuse(state, ledger, retry, refusal).await,
         };
-    // Soft budgets: concurrent admissions may pass them together.
+    // Recount under the admission lock after all asynchronous target checks.
     let owner_turn =
         match turn_budget::admit(&state.hub, state.store.as_ref(), &meta.id, &policy).await {
             Ok(turn) => turn,
@@ -1056,6 +1056,20 @@ async fn start(
     }
     let call_id = &admission_ctx.call_id;
     let child_id = state.supervisor.reserve_session_id();
+    let serial = match limits::reserve(
+        state,
+        meta,
+        ledger,
+        retry,
+        &target.agent,
+        owner_turn,
+        mandatory,
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(reply) => return reply,
+    };
     let choice = crate::managed_calls::service::Choice {
         preset: target.recorded_preset(),
         selection,
@@ -1079,6 +1093,7 @@ async fn start(
     // The inserted call now protects its child; never hold the fence while
     // waiting for the call to start or replaying a racing admission.
     drop(fence);
+    drop(serial);
     let record = match admission {
         Ok(record) => record,
         Err(preflight::AdmitError::Preflight(refusal)) => {

@@ -5,6 +5,9 @@ use crate::session_agent_key::SessionAgentKey;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+mod policy;
+pub use policy::Resolver;
+use policy::Verified;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentRef {
@@ -41,9 +44,13 @@ impl ExitProof {
 
 macro_rules! journal {
     ($plan:ident, $phase:ident, $commit:ident, $db:ty, $event_stamp:literal, $event_time:literal, $capture:path) => {
-        async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef, target: Option<&Target>) -> Result<()> {
+        async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef, target: Option<&Target>,policy:Option<&Verified>) -> Result<()> {
             let required:Option<i64>=sql::query_scalar("SELECT required_policy_schema FROM sessions WHERE id=$1").bind(key.session_id()).fetch_one(&mut **tx).await?;
-            ensure!(required.is_none(),"advance requires a new policy snapshot");
+            ensure!(required==policy.map(|_|1),"advance policy required");
+            if let Some(proof)=policy{
+                let (digest,raw):(String,String)=sql::query_as("SELECT policy_digest,policy_snapshot FROM session_agents WHERE session_id=$1 AND agent_no=$2 AND state='active'").bind(key.session_id()).bind(i32::try_from(key.agent_no())?).fetch_one(&mut **tx).await?;
+                ensure!((digest,raw)==proof.source,"active policy changed");
+            }
             ensure!(key.agent_no()==from.agent_no && from.agent_no!=to.agent_no && to.agent_no>0, "advance identity mismatch");
             let active_uninstalls = sql::query_scalar::<_, String>("SELECT p.plugin_id FROM plugin_uninstall_operations p JOIN sessions s ON s.machine_id=p.machine_id WHERE s.id=$1 AND p.phase NOT IN ('completed','compensated','aborted')").bind(key.session_id()).fetch_all(&mut **tx).await?;
             ensure!(!active_uninstalls.iter().any(|p| p==&from.provider || p==&to.provider), "Plugin uninstall pending");
@@ -64,6 +71,7 @@ macro_rules! journal {
                 }
             }
             let mut to_json = serde_json::to_value(to)?;
+            if let Some(proof)=policy{to_json["policy"]=serde_json::json!(proof.destination.0);}
             if let Some(target) = target {
                 ensure!(target.identity == *to, "advance target identity mismatch");
                 let retained:Option<(String,String,String,Option<String>,Option<i64>)> = sql::query_as("SELECT state,provider,provider_account_id,agent_session_id,uninstalled_at_ms FROM session_agents WHERE session_id=$1 AND agent_no=$2")
@@ -98,14 +106,19 @@ macro_rules! journal {
             ensure!(result.rows_affected()==1, "advance phase changed");
             Ok(())
         }
-        async fn $commit(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op:&str, target:&Target) -> Result<()> {
+        async fn $commit(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op:&str, target:&Target,policy:Option<&Verified>) -> Result<()> {
             let required:Option<i64>=sql::query_scalar("SELECT required_policy_schema FROM sessions WHERE id=$1").bind(key.session_id()).fetch_one(&mut **tx).await?;
-            ensure!(required.is_none(),"advance requires a new policy snapshot");
+            ensure!(required==policy.map(|_|1),"advance policy required");
+            if let Some(proof)=policy{
+                let (digest,raw):(String,String)=sql::query_as("SELECT policy_digest,policy_snapshot FROM session_agents WHERE session_id=$1 AND agent_no=$2 AND state='active'").bind(key.session_id()).bind(i32::try_from(key.agent_no())?).fetch_one(&mut **tx).await?;
+                ensure!((digest,raw)==proof.source,"active policy changed");
+            }
             let (from,to,phase,receipt): (Value,Value,String,Option<Value>)=sql::query_as("SELECT from_agent,to_agent,phase,receipt FROM session_agent_advances WHERE session_id=$1 AND operation_id=$2").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
             let from: AgentRef=serde_json::from_value(from)?;
             if let Some(persisted)=to.get("target") {
                 ensure!(serde_json::from_value::<Target>(persisted.clone())? == *target,"advance target projection changed");
             }
+            if let Some(proof)=policy{ensure!(to["policy"]==proof.destination.0,"advance policy changed");}
             let to: AgentRef=serde_json::from_value(to)?;
             ensure!(from.agent_no==key.agent_no() && to==target.identity, "advance identity mismatch");
             if phase=="committed" { return Ok(()); }
@@ -152,6 +165,11 @@ macro_rules! journal {
             let inserted=sql::query("INSERT INTO session_agents(session_id,agent_no,state,provider,provider_account_id,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,config_preferences,execution_binding,agent_session_id,created_at_ms) VALUES ($1,$2,'active',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT(session_id,agent_no) DO UPDATE SET state='active',retired_at_ms=NULL,exit_evidence=NULL,provider_version=excluded.provider_version,provider_generation_digest=excluded.provider_generation_digest,provider_auth_generation=excluded.provider_auth_generation,provider_behavior=excluded.provider_behavior,config_preferences=excluded.config_preferences,execution_binding=excluded.execution_binding,agent_session_id=excluded.agent_session_id WHERE session_agents.state='retired' AND session_agents.uninstalled_at_ms IS NULL AND session_agents.provider=excluded.provider AND session_agents.provider_account_id=excluded.provider_account_id")
                 .bind(key.session_id()).bind(i32::try_from(to.agent_no)?).bind(&to.provider).bind(&to.provider_account_id).bind(&target.version).bind(&target.digest).bind(target.auth_generation).bind(&target.behavior).bind(&target.preferences).bind(&target.binding).bind(&native).bind(stamp).execute(&mut **tx).await?;
             ensure!(inserted.rows_affected()==1,"advance target changed");
+            if let Some(proof)=policy{
+                let written=sql::query("UPDATE session_agents SET agent_id=$3,agent_revision=$4,backend_id=$5,policy_digest=$6,policy_snapshot=$7 WHERE session_id=$1 AND agent_no=$2 AND state='active' AND ((policy_digest IS NULL AND policy_snapshot IS NULL AND agent_id IS NULL) OR (policy_digest=$6 AND policy_snapshot=$7 AND agent_id=$3 AND agent_revision=$4))")
+                .bind(key.session_id()).bind(number).bind(&proof.agent).bind(proof.revision).bind(&proof.backend).bind(&proof.destination.0).bind(&proof.destination.1).execute(&mut **tx).await?;
+                ensure!(written.rows_affected()==1,"destination policy changed");
+            }
             sql::query("UPDATE sessions SET provider=$2,provider_account_id=$3,provider_version=$4,provider_generation_digest=$5,provider_auth_generation=$6,provider_behavior=$7,config_preferences=$8,execution_binding=$9,agent_session_id=$10 WHERE id=$1")
                 .bind(key.session_id()).bind(&to.provider).bind(&to.provider_account_id).bind(&target.version).bind(&target.digest).bind(target.auth_generation).bind(&target.behavior).bind(&target.preferences).bind(&target.binding).bind(&native).execute(&mut **tx).await?;
             sql::query("INSERT INTO session_agent_segments(session_id,start_seq,agent_no) VALUES ($1,$2,$3)").bind(key.session_id()).bind(seq).bind(i32::try_from(to.agent_no)?).execute(&mut **tx).await?;
@@ -184,7 +202,7 @@ journal!(
 macro_rules! write {
     ($name:ident, $pg:ident, $sqlite:ident, $($arg:ident: $ty:ty),*) => {
         impl Store {
-            pub async fn $name(&self, $($arg:$ty),*) -> Result<()> {
+            async fn $name(&self, $($arg:$ty),*) -> Result<()> {
                 match &self.backend {
                     StorageBackend::Postgres(db) => {
                         let mut tx=sql::begin(&db.pool).await?;
@@ -204,9 +222,9 @@ macro_rules! write {
         }
     }
 }
-write!(plan_agent_advance_inner,plan_pg,plan_sqlite,key:&SessionAgentKey,op:&str,from:&AgentRef,to:&AgentRef,target:Option<&Target>);
+write!(plan_agent_advance_inner,plan_pg,plan_sqlite,key:&SessionAgentKey,op:&str,from:&AgentRef,to:&AgentRef,target:Option<&Target>,policy:Option<&Verified>);
 write!(phase_agent_advance_inner,phase_pg,phase_sqlite,key:&SessionAgentKey,op:&str,from:&str,to:&str,receipt:Option<&ExitProof>,machine_receipt:Option<&Value>);
-write!(commit_agent_advance,commit_pg,commit_sqlite,key:&SessionAgentKey,op:&str,target:&Target);
+write!(commit_verified,commit_pg,commit_sqlite,key:&SessionAgentKey,op:&str,target:&Target,policy:Option<&Verified>);
 
 #[derive(Debug, Clone)]
 pub struct AdvanceRecord {
@@ -224,7 +242,8 @@ impl Store {
         from: &AgentRef,
         to: &AgentRef,
     ) -> Result<()> {
-        self.plan_agent_advance_inner(key, op, from, to, None).await
+        self.plan_agent_advance_inner(key, op, from, to, None, None)
+            .await
     }
 
     pub async fn plan_agent_advance_target(
@@ -234,8 +253,16 @@ impl Store {
         from: &AgentRef,
         target: &Target,
     ) -> Result<()> {
-        self.plan_agent_advance_inner(key, op, from, &target.identity, Some(target))
-            .await
+        let proof = self.verify_advance(key, target).await?;
+        self.plan_agent_advance_inner(
+            key,
+            op,
+            from,
+            &target.identity,
+            Some(target),
+            proof.as_ref(),
+        )
+        .await
     }
 
     pub async fn phase_agent_advance(

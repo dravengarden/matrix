@@ -109,6 +109,17 @@ pub(super) async fn refresh(
             );
         }
     }
+    if snapshot.signed_epoch().is_some() {
+        let bindings = mcp_bindings::defaults::bindings_from_session(&state.hub, meta)
+            .map_err(anyhow::Error::msg)?;
+        rows.push(
+            Floor::signed(
+                snapshot.signed_epoch().context("missing_epoch")?.to_owned(),
+                bindings,
+            )
+            .map_err(|reason| anyhow::anyhow!("invalid_selection: {reason:?}"))?,
+        );
+    }
     let tools = agent_tools::effective(state, meta);
     let revision = revision_of(&json!(tools))?;
     let mut overlay = tool_policy(&tools);
@@ -144,6 +155,10 @@ pub(in crate::server) async fn resume_child(
     if let Some(policy) = parent_policy {
         if policy.denials.contains("calls")
             || policy
+                .actions
+                .as_ref()
+                .is_some_and(|a| !a.contains("calls"))
+            || policy
                 .targets
                 .as_ref()
                 .is_some_and(|t| !t.contains(&record.provider))
@@ -155,7 +170,12 @@ pub(in crate::server) async fn resume_child(
         if matches!(
             record.purpose,
             crate::managed_calls::Purpose::ImageGenerate | crate::managed_calls::Purpose::ImageEdit
-        ) && policy.denials.contains("images")
+        ) && (policy.denials.contains("images")
+            || (policy.denials.contains("self_images")
+                && state
+                    .hub
+                    .session_info(parent)
+                    .is_none_or(|info| info.meta.provider == record.provider)))
         {
             return false;
         }

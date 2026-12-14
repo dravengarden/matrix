@@ -509,6 +509,7 @@ pub struct LoadedSession {
 
 #[derive(Clone)]
 pub struct Store {
+    advance_policy: std::sync::Arc<std::sync::OnceLock<session_agents::advance::Resolver>>,
     portolan: std::sync::Arc<portolan::Barrier>,
     ci: std::sync::Arc<tokio::sync::OnceCell<ci::Stores>>,
     backend: StorageBackend,

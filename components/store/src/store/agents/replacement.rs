@@ -168,7 +168,10 @@ impl Store {
             }
             let mut projections = vec![];
             if !r.adopt {
-                projections.push(portolan::agent_projection(r.id, r.name, d)?);
+                projections.push(
+                    db.policy_projection(&mut tx, owner, r.id, r.name, d)
+                        .await?,
+                );
             }
             for key in &r.selected.routes {
                 let rev = current.routes.get(key).context("agent_conflict")?;

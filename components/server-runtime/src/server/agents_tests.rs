@@ -1171,3 +1171,41 @@ async fn staged_inherited_alias_survives_serialization_and_session_creation() ->
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn policy_profiles_product_owner_can_publish_without_admin_session() -> Result<()> {
+    use crate::store::policy_profiles::{EffectivePolicy, registry::Resource};
+    use tower::ServiceExt as _;
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let (id, revision) = db
+        .append_resource_revision(
+            OWNER_ID,
+            &Resource::Profile(EffectivePolicy {
+                concurrency: Some(4),
+                ..Default::default()
+            }),
+            None,
+            false,
+        )
+        .await?;
+    let client = routes().with_state(state.clone()).layer(Extension(caller(
+        crate::prompt_origin::RequestCaller::Person,
+    )));
+    let path = format!("/api/policy-profiles/{id}/revisions");
+    for status in [StatusCode::OK, StatusCode::CONFLICT] {
+        let req = axum::http::Request::post(&path)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                json!({"expected_revision":revision,"concurrency":2}).to_string(),
+            ))?;
+        let res = client.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), status);
+    }
+    assert_eq!(db.profile_head(OWNER_ID, &id).await?.1.concurrency, Some(2));
+    let req=axum::http::Request::post("/api/agent-resources").header("content-type","application/json")
+        .body(axum::body::Body::from(json!({"definition":{"skill":{"catalog_id":"review","summary":"Review","triggers":[],"runtimes":["codex"],"requires":[]}}}).to_string()))?;
+    assert_eq!(client.oneshot(req).await.unwrap().status(), StatusCode::OK);
+    Ok(())
+}

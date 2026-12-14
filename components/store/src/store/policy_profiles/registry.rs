@@ -131,6 +131,7 @@ macro_rules! registry {
                 d: &AgentRevision,
                 set: &[Selection],
             ) -> Result<()> {
+                let previous=self.bound_resources(tx,owner,agent,number-1).await?;
                 let mut remaining = projection(d);
                 let Resource::Profile(legacy)=remaining.remove(0) else {anyhow::bail!("missing_profile")};
                 let mut combined=EffectivePolicy::default();
@@ -141,7 +142,7 @@ macro_rules! registry {
                         Some("mcp") => "mcp_servers",
                         _ => anyhow::bail!("invalid_resource"),
                     };
-                    let (payload,digest):(String,String)=sql::query_as(&format!("SELECT payload,digest FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 AND archived=FALSE AND NOT EXISTS(SELECT 1 FROM {table} newer WHERE newer.owner_user_id=$1 AND newer.id=$2 AND newer.revision>$3)")).bind(owner).bind(&pin.id).bind(pin.revision).fetch_optional(&mut **tx).await?.context("resource_conflict")?;
+                    let (payload,digest):(String,String)=sql::query_as(&format!("SELECT payload,digest FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 AND ($4 OR (archived=FALSE AND NOT EXISTS(SELECT 1 FROM {table} newer WHERE newer.owner_user_id=$1 AND newer.id=$2 AND newer.revision>$3)))")).bind(owner).bind(&pin.id).bind(pin.revision).bind(previous.iter().any(|b|b.selection==*pin)).fetch_optional(&mut **tx).await?.context("resource_conflict")?;
                     let (version, resource): (u8, Resource) = serde_json::from_str(&payload)?;
                     ensure!(
                         version == 1
@@ -155,6 +156,12 @@ macro_rules! registry {
                     }else{
                         if let Resource::Skill(skill)=&resource{
                             ensure!(skill.compatible(&d.runtime,agent,&d.tools.iter().cloned().collect()),"incompatible_skill");
+                        }
+                        let old=previous.iter().find(|b|b.definition.identity()==resource.identity()).context("missing_resource")?;
+                        if !old.allows(&resource,pin){
+                            let req=crate::store::portolan::authorization::request().context("step_up_required")?;
+                            req.check(owner,true)?;
+                            ensure!(matches!(req.purpose,crate::store::portolan::authorization::Purpose::AgentPatch{..}) && req.digest==adoption_digest(owner,agent,number-1,set),"step_up_required");
                         }
                         let index=remaining.iter().position(|wanted|matches_projection(wanted,resource.clone(),pin.constraints.as_ref())).context("rollback_mismatch")?;
                         remaining.swap_remove(index);
@@ -178,17 +185,13 @@ macro_rules! registry {
                     return self.adopt_set(tx, owner, agent, number, d, set).await;
                 }
                 let mut carry=std::collections::BTreeSet::new();
+                let mut previous_pins=Vec::new();
                 if number>1 && number<4_503_599_627_370_496{
                     let previous:Option<String>=sql::query_scalar("SELECT payload FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3").bind(owner).bind(agent).bind(number-1).fetch_optional(&mut **tx).await?;
                     if let Some(payload)=previous{
                         let old:AgentRevision=serde_json::from_str(&payload)?;
-                        for (table,unchanged,count) in [("skills",old.skills==d.skills,d.skills.len()),("mcp_servers",old.mcp_bindings==d.mcp_bindings,d.mcp_bindings.len())]{
-                            if unchanged && count>0{
-                                let copied=sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) SELECT owner_user_id,agent_id,$4,resource_id,resource_revision,constraints FROM agent_{table} WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3")).bind(owner).bind(agent).bind(number-1).bind(number).execute(&mut **tx).await?;
-                                ensure!(copied.rows_affected()==u64::try_from(count)?,"missing_resource");
-                                carry.insert(table);
-                            }
-                        }
+                        previous_pins=self.bound_resources(tx,owner,agent,number-1).await?;
+                        ensure!(previous_pins.iter().filter(|b|b.definition.identity().is_some()).count()==old.skills.len()+old.mcp_bindings.len(),"missing_resource");
                         let shared:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_policy_profiles b WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND (b.constraints IS NOT NULL OR EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id) OR EXISTS(SELECT 1 FROM policy_profiles h WHERE h.owner_user_id=b.owner_user_id AND h.id=b.resource_id AND h.revision>b.resource_revision))) OR (SELECT COUNT(*) FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3)>1").bind(owner).bind(agent).bind(number-1).fetch_one(&mut **tx).await?;
                         if shared{
                             ensure!(old.tools==d.tools && old.concurrency==d.concurrency && old.budgets==d.budgets,"explicit_profile_adoption_required");
@@ -200,6 +203,15 @@ macro_rules! registry {
                 for resource in projection(d) {
                     if carry.contains(resource.table().0){continue;}
                     let (table, _) = resource.table();
+                    if let Some(identity)=resource.identity()
+                      && let Some(old)=previous_pins.iter().find(|b|b.definition.identity()==Some(identity)){
+                        let pin=&old.selection;
+                        if let Resource::Skill(skill)=&old.definition{
+                            ensure!(skill.compatible(&d.runtime,agent,&d.tools.iter().cloned().collect()),"incompatible_skill");
+                        }
+                        sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
+                        continue;
+                    }
                     let prior: Option<(String, i64)> = if number > 1
                         && number < 4_503_599_627_370_496
                         && table == "policy_profiles"
@@ -280,13 +292,32 @@ impl Store {
             ),
             _ => anyhow::bail!("unresolved_resource"),
         }
+        let barrier = self.portolan.admit().await?;
         macro_rules! append {
             ($db:expr) => {{
                 let mut tx = sql::begin(&$db.pool).await?;
                 let pin = $db
                     .append_resource(&mut tx, owner, resource, expected, archive)
                     .await?;
+                if barrier.enabled {
+                    let projection = resource_document(&pin.0, pin.1, archive, resource)?;
+                    let digest = crate::digest::hex_sha256(projection.as_bytes());
+                    $db.append_portolan(
+                        &mut tx,
+                        crate::store::portolan::Edit {
+                            owner,
+                            operation: &format!("resource-{}-{}", pin.0, pin.1),
+                            digest: &digest,
+                            agent_session: None,
+                            base: None,
+                            projection,
+                            privileged: false,
+                        },
+                    )
+                    .await?;
+                }
                 sql::commit(tx).await?;
+                self.portolan.notify.notify_one();
                 Ok(pin)
             }};
         }
@@ -408,4 +439,30 @@ impl Store {
             })
             .collect()
     }
+}
+
+pub fn adoption_digest(owner: &str, agent: &str, expected: i64, set: &[Selection]) -> String {
+    crate::managed_calls::canonical_digest(&serde_json::json!([
+        "adopt-resources",
+        owner,
+        agent,
+        expected,
+        set
+    ]))
+}
+
+pub(in crate::store) fn resource_document(
+    id: &str,
+    revision: i64,
+    archived: bool,
+    r: &Resource,
+) -> Result<String> {
+    ensure!(
+        matches!(
+            r,
+            Resource::Profile(_) | Resource::Mcp(_) | Resource::Skill(_)
+        ),
+        "unsupported registry projection"
+    );
+    Ok(serde_json::json!({"version":1,"kind":"resources","id":id,"fields":{"revision":revision,"archived":archived,"definition":r}}).to_string())
 }

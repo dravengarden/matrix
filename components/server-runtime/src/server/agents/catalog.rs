@@ -73,6 +73,7 @@ pub(super) fn account_definition(
         policy.insert("allow_session_override".into(), Value::Bool(true));
     }
     Ok(AgentRevision {
+        required_policy_schema: None,
         runtime: f.runtime.clone(),
         backend_id: f.backend.clone(),
         account_id: f.account_id.clone(),

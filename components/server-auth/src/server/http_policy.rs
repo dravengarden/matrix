@@ -167,7 +167,11 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     {
         return RouteAuth::Product;
     }
-    if path == "/api/agents" || path.starts_with("/api/agents/") {
+    if path.starts_with("/api/policy-profiles/")
+        || path == "/api/agent-resources"
+        || path == "/api/agents"
+        || path.starts_with("/api/agents/")
+    {
         return RouteAuth::ProductOperator;
     }
     if path == "/api/provider-accounts" || path.starts_with("/api/provider-accounts/") {
@@ -1359,5 +1363,18 @@ mod observability_policy_tests {
         }
         server.abort();
         let _ = server.await;
+    }
+}
+
+#[test]
+fn profile_revision_requires_product_operator() {
+    for path in [
+        "/api/policy-profiles/pol-123/revisions",
+        "/api/agent-resources",
+    ] {
+        assert_eq!(
+            classify_route(&Method::POST, path),
+            RouteAuth::ProductOperator
+        );
     }
 }

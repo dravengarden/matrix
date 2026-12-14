@@ -158,7 +158,7 @@ async fn durable_turn(
 }
 
 /// Refuse a call past the parent's limits, or name the owner turn it counts
-/// against. Both limits are soft: concurrent admissions may pass them together.
+/// against. The final count runs under the ledger admission lock.
 /// Nothing is recorded by a refusal (`admission: not_submitted`).
 pub async fn admit(
     hub: &Hub,

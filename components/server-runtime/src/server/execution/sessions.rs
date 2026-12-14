@@ -570,7 +570,7 @@ async fn create_checked(
         state,
         &registration,
         request.binding.as_ref(),
-        inheritance.map(|i| i.source_session_id.as_str()),
+        inheritance.map(|i| (i.source_session_id.as_str(), i.delegated)),
         crate::server::agents::CallerKind::of(authenticated),
         Some((&authenticated.principal, request.folder_id.as_deref())),
     )

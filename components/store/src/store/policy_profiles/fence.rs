@@ -43,7 +43,19 @@ macro_rules! evidence {
 }
 pub(in crate::store) use evidence;
 impl Store {
+    async fn pending_intent(&self, id: Option<&str>) -> Result<bool> {
+        const SQL: &str = "SELECT EXISTS(SELECT 1 FROM session_policy_intents WHERE CAST($1 AS TEXT) IS NULL OR session_id=$1)";
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_scalar(SQL).bind(id).fetch_one(&db.pool).await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_scalar(SQL).bind(id).fetch_one(&db.pool).await?
+            }
+        })
+    }
     pub(in crate::store) async fn verify_policy_index(&self) -> Result<()> {
+        ensure!(!self.pending_intent(None).await?, "pending_policy_intent");
         let rows = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_as::<_, Evidence>(evidence!(
@@ -66,6 +78,10 @@ impl Store {
         Ok(())
     }
     pub async fn frozen_policy(&self, session: &str) -> Result<Option<Snapshot>> {
+        ensure!(
+            !self.pending_intent(Some(session)).await?,
+            "pending_policy_intent"
+        );
         let row = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_as::<_, Evidence>(evidence!(
@@ -153,6 +169,24 @@ impl Store {
         revision: i64,
         inputs: &[Floor],
     ) -> Result<()> {
+        self.policy_bundle(Some(session), owner, agent, revision, inputs)
+            .await
+            .map(drop)
+    }
+    pub async fn destination_policy(&self, scope: Scope, inputs: &[Floor]) -> Result<Snapshot> {
+        let (pins, rows) = self
+            .policy_bundle(None, &scope.owner, &scope.agent, scope.revision, inputs)
+            .await?;
+        Snapshot::admit(scope, pins, rows)
+    }
+    async fn policy_bundle(
+        &self,
+        session: Option<&str>,
+        owner: &str,
+        agent: &str,
+        revision: i64,
+        inputs: &[Floor],
+    ) -> Result<(std::collections::BTreeSet<super::snapshot::Pin>, Vec<Floor>)> {
         use super::snapshot::{Pin, canonical};
         let definition = self
             .agent_revision(owner, agent, revision)
@@ -215,16 +249,21 @@ impl Store {
                 if let Some(signed)=inputs.iter().find(|f|f.kind==super::Input::Signed){
                     ensure!(signed.policy.mcp.iter().flatten().all(|b|admitted.admits_binding(b,None)),"signed selection exceeds policy");
                 }
-                let data = canonical(&(pins, inputs))?;
-                let result=sql::query("INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,required_policy_schema,inputs) SELECT $1,$2,$3,$4,1,$5 WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1) ON CONFLICT(session_id) DO NOTHING").bind(session).bind(owner).bind(agent).bind(revision).bind(data).execute(&mut *tx).await?;
-                ensure!(result.rows_affected() == 1, "policy intent conflict");
+                if let Some(session)=session {
+                let data = canonical(&(&pins, &inputs))?;
+                let result=sql::query("INSERT INTO session_policy_intents(session_id,owner_user_id,agent_id,agent_revision,required_policy_schema,inputs) SELECT $1,$2,$3,$4,1,$5 WHERE NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1) ON CONFLICT(session_id) DO NOTHING").bind(session).bind(owner).bind(agent).bind(revision).bind(&data).execute(&mut *tx).await?;
+                if result.rows_affected()!=1{
+                    let previous:Option<String>=sql::query_scalar("SELECT inputs FROM session_policy_intents WHERE session_id=$1 AND owner_user_id=$2 AND agent_id=$3 AND agent_revision=$4 AND required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1)").bind(session).bind(owner).bind(agent).bind(revision).fetch_optional(&mut *tx).await?;
+                    ensure!(same_reservation(previous.as_deref(),&data)?,"policy intent conflict");
+                }
+                }
                 sql::commit(tx).await?;
+                Ok((pins,inputs))
  }}}
         match &self.backend {
             StorageBackend::Postgres(db) => reserve!(db),
             StorageBackend::Sqlite(db) => reserve!(db),
         }
-        Ok(())
     }
 }
 
@@ -295,4 +334,33 @@ fn authorize_server(
     }
     active.validate()?;
     Ok(grant.id.clone())
+}
+
+// Retry keeps the first randomly generated epoch. Every authority, revision,
+// constraint and signed selection must otherwise be identical.
+fn same_reservation(previous: Option<&str>, candidate: &str) -> Result<bool> {
+    use super::snapshot::Pin;
+    type Data = (std::collections::BTreeSet<Pin>, Vec<Floor>);
+    let Some(raw) = previous else {
+        return Ok(false);
+    };
+    let previous: Data = serde_json::from_str(raw)?;
+    let (pins, mut rows): Data = serde_json::from_str(candidate)?;
+    let old = previous.1.iter().find(|f| f.kind == super::Input::Signed);
+    if let Some(old) = old
+        && let Some(new) = rows.iter_mut().find(|f| f.kind == super::Input::Signed)
+    {
+        let epoch = std::mem::replace(&mut new.id, old.id.clone());
+        let pins = pins
+            .into_iter()
+            .map(|mut pin| {
+                if pin.epoch.as_deref() == Some(&epoch) {
+                    pin.epoch = Some(old.id.clone());
+                }
+                pin
+            })
+            .collect();
+        return Ok(previous == (pins, rows));
+    }
+    Ok(previous == (pins, rows))
 }

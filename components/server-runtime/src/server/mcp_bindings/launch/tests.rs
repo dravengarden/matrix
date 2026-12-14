@@ -107,6 +107,7 @@ impl Fixture {
     }
     fn context(&self) -> Context<'_> {
         Context {
+            app: None,
             hub: &self.hub,
             policies: &self.policies,
             control: &self.control,
@@ -255,6 +256,7 @@ async fn colocated_launch_refuses_pending_or_mismatched_records_before_preparati
         assert!(hub.project_persisted_session(meta));
         hub.load_settings(vec![(super::super::key(&f.meta.id), json!(stored))]);
         let context = Context {
+            app: None,
             hub: &hub,
             ..f.context()
         };

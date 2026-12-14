@@ -170,3 +170,22 @@ fn agent_admission_is_independent_of_previous_selections() {
     c.policy.insert("registry".into(), 2);
     assert_eq!(recheck(&files, &c, &approved.digest), Err(Error(10)));
 }
+
+#[test]
+fn policy_profiles_require_complete_registry_projections() {
+    let mut v = serde_json::json!({"kind":"resources","version":1,"id":"skl-one","fields":{"definition":{"catalog_ref":"review"},"archived":false,"revision":2}});
+    assert!(schema("resources", "skl-one", &v).is_ok());
+    for key in ["revision", "definition", "archived"] {
+        let mut bad = v.clone();
+        let fields = bad["fields"].as_object_mut().unwrap();
+        fields.remove(key);
+        fields.insert("unknown".into(), Value::Null);
+        assert!(schema("resources", "skl-one", &bad).is_err());
+        assert_eq!(
+            lookup(&format!("resources.{key}")).unwrap().bucket,
+            Bucket::B
+        );
+    }
+    v["fields"]["revision"] = Value::from(0);
+    assert!(schema("resources", "skl-one", &v).is_err());
+}

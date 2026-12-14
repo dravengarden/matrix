@@ -9,6 +9,7 @@ pub fn layout(kind: &str) -> Option<(&'static str, Option<&'static str>)> {
         "skills" => ("skill.json", Some("SKILL.md")),
         "automations" => ("automation.json", Some("intent.md")),
         "overlays" => ("overlay.json", Some("instructions.md")),
+        "resources" => ("resource.json", None),
         "agents" => ("agent.json", None),
         "routes" => ("route.json", None),
         "preferences" => ("preference.json", None),

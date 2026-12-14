@@ -40,6 +40,8 @@ macro_rules! projection_queries {
         ) -> Result<u64> {
             if session.is_none() {
                 use super::policy_profiles::fence::{Evidence,evidence};
+                let pending:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_policy_intents)").fetch_one(&mut **tx).await?;
+                anyhow::ensure!(!pending,"pending_policy_intent");
                 for row in sql::query_as::<_,Evidence>(evidence!($created)).bind(session).fetch_all(&mut **tx).await? {
                     row.verify()?;
                 }

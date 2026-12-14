@@ -133,7 +133,11 @@ fn route_permission(
         // dispatch like the Web handler does.
         _ if matches!(
             name,
-            "tools.defaults_set" | "tools.profile_narrow" | "tools.profile_adopt"
+            "tools.resources"
+                | "tools.resource_revision"
+                | "tools.defaults_set"
+                | "tools.profile_narrow"
+                | "tools.profile_adopt"
         ) =>
         {
             principal.role == AdminRole::Owner
@@ -597,6 +601,16 @@ fn session_settings_route(
     name: &str,
 ) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
     Some(match name {
+        "tools.resources" => (
+            "GET",
+            "/api/agent-resources",
+            get(web::agents::resources::cards),
+        ),
+        "tools.resource_revision" => (
+            "POST",
+            "/api/agent-resources",
+            post(web::agents::resources::append),
+        ),
         "tools.profile_narrow" => (
             "POST",
             "/api/policy-profiles/{profile}/revisions",

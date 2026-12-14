@@ -667,6 +667,9 @@ pub(in crate::server) async fn invoke(
     invocation: super::super::agent_api_bridge::Invocation,
 ) -> Value {
     let started = tokio::time::Instant::now();
+    if let Err(reason) = super::authorize_tool(state, meta, action).await {
+        return action_error(action, reason.into());
+    }
     // Active safety fence check (C3): fail closed on safety-fenced Cowboy MCP experiments
     // while still permitting `receipts.get` for reconciling in-flight uncertain writes.
     let mut active_assignment: Option<

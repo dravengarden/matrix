@@ -32,6 +32,10 @@ pub struct AccountMetadata {
 #[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AgentRevision {
+    /// Strict predecessor decoders reject unknown fields. This marker is
+    /// sticky across edits, including saves through the legacy editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_policy_schema: Option<u8>,
     pub runtime: String,
     pub backend_id: String,
     pub account_id: String,
@@ -138,7 +142,8 @@ fn valid_list(items: &[String]) -> bool {
 impl AgentRevision {
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
-            valid_backend(&self.backend_id)
+            self.required_policy_schema.is_none_or(|v| v == 1)
+                && valid_backend(&self.backend_id)
                 && self
                     .backend_id
                     .split_once('.')

@@ -1,5 +1,6 @@
 mod catalog;
 mod defaults;
+pub mod pins;
 pub use defaults::project as legacy_defaults_policy;
 mod editor;
 mod signed;
@@ -111,6 +112,11 @@ fn lower<T: Ord + Copy>(left: &mut Option<T>, right: Option<T>) {
     }
 }
 impl EffectivePolicy {
+    pub fn permits_tool(&self, op: &str) -> bool {
+        self.tools.as_ref().is_none_or(|tools| tools.contains(op))
+            && !self.denials.contains(op)
+            && self.spend_micros.is_none()
+    }
     pub fn restrict(&mut self, rhs: &Self) {
         self.restrict_signed(rhs);
         intersect(&mut self.actions, rhs.actions.as_ref());
@@ -127,6 +133,15 @@ impl EffectivePolicy {
         lower(&mut self.delegation, rhs.delegation);
     }
     pub fn resolve(inputs: &[Floor]) -> Result<Self, Refusal> {
+        Self::resolve_with(inputs, REQUIRED)
+    }
+    /// Account editor only. Dispatch and admission always require every floor.
+    pub fn preview_concurrency(inputs: &[Floor]) -> Result<u32, Refusal> {
+        Self::resolve_with(inputs, &[Input::Global, Input::Agent, Input::Profile])?
+            .concurrency
+            .ok_or(Refusal::MissingFloor)
+    }
+    fn resolve_with(inputs: &[Floor], required: &[Input]) -> Result<Self, Refusal> {
         let mut seen = BTreeMap::new();
         let mut result = Self::default();
         for f in inputs {
@@ -152,7 +167,7 @@ impl EffectivePolicy {
                 result.restrict(&f.policy);
             }
         }
-        if !REQUIRED.iter().all(|k| inputs.iter().any(|f| f.kind == *k)) {
+        if !required.iter().all(|k| inputs.iter().any(|f| f.kind == *k)) {
             return Err(Refusal::MissingFloor);
         }
         let ceiling = result.clone();

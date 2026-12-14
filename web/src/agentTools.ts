@@ -182,6 +182,7 @@ export interface PolicySource {
 }
 
 export interface AgentToolsList {
+  profiles?: PolicySource[];
   agents: {
     agent: string;
     settings: AgentTools;

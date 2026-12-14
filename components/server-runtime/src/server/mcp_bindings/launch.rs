@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 struct Context<'a> {
+    app: Option<&'a AppState>,
     hub: &'a crate::core::Hub,
     policies: &'a super::Policies,
     control: &'a Arc<crate::machine_control::MachineControl>,
@@ -20,6 +21,7 @@ struct Context<'a> {
 impl<'a> From<&'a AppState> for Context<'a> {
     fn from(state: &'a AppState) -> Self {
         Self {
+            app: Some(state),
             hub: &state.hub,
             policies: &state.extensions.bindings,
             control: &state.machine_control,
@@ -172,6 +174,14 @@ impl Entry {
 
 impl Launches {
     pub async fn prepare(&self, state: &AppState, session: &str, epoch: &str) -> Result<()> {
+        self.prepare_context(&Context::from(state), session, epoch)
+            .await
+    }
+    async fn verify(state: &Context<'_>, session: &str, epoch: &str) -> Result<()> {
+        let Some(state) = state.app else {
+            anyhow::ensure!(cfg!(test), "missing policy context");
+            return Ok(());
+        };
         if let Some(policy) =
             Box::pin(crate::server::agents::policy::current(state, session)).await?
         {
@@ -181,8 +191,7 @@ impl Launches {
                 "MCP policy denied"
             );
         }
-        self.prepare_context(&Context::from(state), session, epoch)
-            .await
+        Ok(())
     }
 
     fn ready_authority(
@@ -254,6 +263,7 @@ impl Launches {
     }
 
     async fn prepare_context(&self, state: &Context<'_>, session: &str, epoch: &str) -> Result<()> {
+        Self::verify(state, session, epoch).await?;
         let _preparation = self
             .preparation
             .try_lock()
@@ -341,6 +351,7 @@ impl Launches {
                 .current(state.policies, state.hub)
                 .map_err(anyhow::Error::msg)?;
         }
+        Self::verify(state, session, epoch).await?;
         let mut entries = self.entries.lock();
         scope.current(state)?;
         ensure!(

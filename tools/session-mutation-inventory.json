@@ -1616,7 +1616,7 @@
     "sql:insert_into:session_agent_segments": 1,
     "sql:insert_into:session_agents": 1,
     "sql:update:session_agent_advances": 2,
-    "sql:update:session_agents": 1,
+    "sql:update:session_agents": 2,
     "sql:update:sessions": 2
   },
   "components/store/src/store/session_lineage/pg.rs": {
@@ -2465,7 +2465,8 @@
     "call:apply_committed_agent_advance": 1,
     "call:record_machine_agent_advance": 1,
     "call:release_agent_advance": 3,
-    "call:restore_agent_advance_reservations": 1
+    "call:restore_agent_advance_reservations": 1,
+    "call:commit_agent_advance": 1
   },
   "src/remote_runtime/snapshot.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
@@ -2606,11 +2607,13 @@
     "call:edit_private_profile": 1,
     "call:insert_session": 1,
     "call:reserve_session_policy": 2,
-    "call:rollback_parity": 1
+    "call:rollback_parity": 1,
+    "call:set_memory_ceiling": 2
   },
   "components/server-runtime/src/server/agents/migration.rs": {
     "call:create_agent": 1,
-    "call:restore_session_folders": 1
+    "call:restore_session_folders": 1,
+    "call:set_memory_ceiling": 1
   },
   "components/server-runtime/src/server/agents/replace.rs": {
     "call:publish_agent_folders": 1,
@@ -2630,5 +2633,11 @@
   },
   "components/store/src/store/policy_profiles/mod.rs": {
     "call:rollback_parity": 1
+  },
+  "components/server-runtime/src/server/agents/policy/advance.rs": {
+    "call:install_advance_policy": 1
+  },
+  "components/server-runtime/src/server/session_api/local.rs": {
+    "call:set_status": 2
   }
 }

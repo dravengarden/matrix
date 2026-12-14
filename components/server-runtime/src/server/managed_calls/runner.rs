@@ -430,6 +430,9 @@ async fn prepare_existing_child(
     request: &Request,
     record: &Record,
 ) -> Result<Option<String>, &'static str> {
+    if !crate::server::agents::policy::resume_child(state, record).await {
+        return Err("policy_refused");
+    }
     let Some(existing) = existing else {
         return if matches!(request.conversation, Conversation::Continue { .. }) {
             Err("conversation_unavailable")
@@ -441,9 +444,7 @@ async fn prepare_existing_child(
         return Err("identity_mismatch");
     }
     let child = record.child_session_id.as_str();
-    if !crate::server::agents::policy::resume_child(state, record).await {
-        return Err("policy_refused");
-    }
+
     if let Some(code) = retirement::call_refusal(&state.accounts, child) {
         return Err(code);
     }
@@ -634,8 +635,9 @@ async fn launch(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
         advance(state, store, record, fail(error.code, error.detail)).await;
         return Step::Again;
     }
-    let Some(cursor) = state.hub.last_event_seq(child) else {
-        return Step::Wait(Duration::from_secs(1));
+    let cursor = match delivery_cursor(state, store, record, &request).await {
+        Ok(cursor) => cursor,
+        Err(step) => return step,
     };
     // Record the cursor before the prompt: recovery then either observes the
     // prompt or resubmits it under the same idempotent message id.
@@ -646,6 +648,7 @@ async fn launch(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
         next.input_files.clone_from(&prepared.files);
     })
     .await
+        && crate::server::agents::policy::resume_child(state, record).await
     {
         state
             .hub
@@ -1136,7 +1139,7 @@ async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<
         state,
         &registration,
         crate::server::agents::calls::active().as_ref(),
-        Some(&record.placement.parent_session_id),
+        Some((&record.placement.parent_session_id, false)),
         crate::server::agents::CallerKind::AgentInitiated,
         None,
     )
@@ -1436,7 +1439,12 @@ async fn reconfirm(
                 if current.revision == record.revision
                     && current.cancel_requested_at_ms.is_none() =>
             {
-                Ok(())
+                if crate::server::agents::policy::resume_child(state, record).await {
+                    Ok(())
+                } else {
+                    advance(state, store, record, fail("policy_refused", None)).await;
+                    Err(Step::Again)
+                }
             }
             Err(_) => Err(Step::Wait(POLL)),
             _ => Err(Step::Again),
@@ -1466,6 +1474,23 @@ fn settle(state: &AppState, record: &Record) {
     if state.supervisor.has_live_worker(&record.child_session_id) {
         let _ = state.supervisor.hibernate_session(&record.child_session_id);
     }
+}
+
+async fn delivery_cursor(
+    state: &Arc<AppState>,
+    store: &Store,
+    record: &Record,
+    request: &Request,
+) -> Result<u64, Step> {
+    if !crate::server::agents::policy::resume_child(state, record).await {
+        release_refused_child(state, record, request);
+        advance(state, store, record, fail("policy_refused", None)).await;
+        return Err(Step::Again);
+    }
+    state
+        .hub
+        .last_event_seq(&record.child_session_id)
+        .ok_or(Step::Wait(Duration::from_secs(1)))
 }
 
 #[cfg(test)]
