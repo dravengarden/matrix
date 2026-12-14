@@ -18,7 +18,8 @@ pub(super) fn store_write_ack_id(write: &StoreWrite) -> Option<u64> {
         | StoreWrite::ReloadProviderWithRollback { ack_id, .. }
         | StoreWrite::MarkReloadStopAttempted { ack_id, .. }
         | StoreWrite::RollbackProvider { ack_id, .. }
-        | StoreWrite::UpdatePendingInFlight { ack_id, .. } => *ack_id,
+        | StoreWrite::UpdatePendingInFlight { ack_id, .. }
+        | StoreWrite::UpsertWakeup { ack_id, .. } => *ack_id,
         _ => None,
     }
 }

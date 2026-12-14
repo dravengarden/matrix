@@ -437,7 +437,8 @@
     "store_write:ReloadProviderWithRollback": 1,
     "store_write:RollbackProvider": 1,
     "store_write:UpdatePending": 1,
-    "store_write:UpdatePendingInFlight": 2
+    "store_write:UpdatePendingInFlight": 2,
+    "store_write:UpsertWakeup": 1
   },
   "components/server-runtime/src/server/background_jobs/provider_reload_writes.rs": {
     "call:mark_reload_stop_attempted": 1,

@@ -128,7 +128,7 @@ pub(in crate::server) async fn stage(
             membership_available: spec.kind != PeerNoticeKind::SignalDigest,
             member_keys: spec.member_keys.clone(),
             startup_failure_json: spec.startup_failure_json.clone(),
-            clear_generation: 0,
+            clear_generation: store.session_widget_generation(sender).await.unwrap_or(0),
             notice_text: text.clone(),
             now_ms: now_ms(),
         };

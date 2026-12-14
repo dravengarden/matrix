@@ -2261,4 +2261,74 @@ mod rollback {
         ctrl.stop().await;
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[tokio::test]
+    async fn approval_notice_dispatches_and_recovers_after_queue_loss() {
+        let (store, root) = setup_store("approval-notice-seam").await;
+        insert_parent(&store, ROLLBACK_PARENT, "exited").await;
+        let ctrl = TestController::start(&store).await;
+        ctrl.hub.set_paused(ROLLBACK_PARENT, true);
+
+        let approval_id = "apr-seam-1";
+        let now = now_ms();
+        store
+            .record_pending_approval(&crate::store::NewApproval {
+                approval_id: approval_id.into(),
+                parent_session_id: ROLLBACK_PARENT.into(),
+                request_id: "req-seam-1".into(),
+                scope_kind: crate::store::ApprovalScopeKind::Preset,
+                scope_value: "astra-max".into(),
+                request_fingerprint: "fp-seam-1".into(),
+                agent: "codex".into(),
+                purpose_json: "\"review\"".into(),
+                summary: "seam test".into(),
+                reason: "astra_max_approval_required".into(),
+                preset: Some("astra-max".into()),
+                deferred_call_json: Some("{}".into()),
+                expires_at_ms: now + 60_000,
+                now_ms: now,
+            })
+            .await
+            .unwrap();
+        let input = crate::store::ApprovalDecisionInput {
+            approval_id: approval_id.into(),
+            decision: crate::store::ApprovalDecision::Decline,
+            decline_notice: Some(crate::store::ApprovalNoticeInput {
+                notice_text: "[Matrix] Owner declined astra-max.".into(),
+                clear_generation: 0,
+            }),
+        };
+        store
+            .decide_approval_batch(ROLLBACK_PARENT, &[input], 60_000, now)
+            .await
+            .unwrap();
+
+        let cmid = format!("approval-notice:{approval_id}:declined");
+        assert_eq!(queued(&ctrl.hub, &cmid), 0);
+
+        // Startup recovery re-enqueues the lost approval notice copy once.
+        recover_in(&ctrl.hub, &store).await;
+        ctrl.hub.store_barrier().unwrap().await.unwrap().unwrap();
+        assert_eq!(queued(&ctrl.hub, &cmid), 1);
+
+        // Runtime dispatch claims it through NoticeKind::Approval and rejects duplicates.
+        let DispatchGate::Proceed(Some(_token)) =
+            before_notice_dispatch_in(&ctrl.hub, Some(&store), ROLLBACK_PARENT, Some(&cmid)).await
+        else {
+            panic!("expected Proceed(Some(token)) for approval notice");
+        };
+        assert_eq!(
+            before_notice_dispatch_in(&ctrl.hub, Some(&store), ROLLBACK_PARENT, Some(&cmid)).await,
+            DispatchGate::DropDuplicate
+        );
+        let claimed = store
+            .approval_notice(ROLLBACK_PARENT, &cmid)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(claimed.ledger.dispatch_started_at_ms.is_some());
+
+        ctrl.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

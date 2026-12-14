@@ -89,7 +89,10 @@ pub(super) async fn adopt_peer_before_dispatch(
         membership_available: matches!(kind, PeerNoticeKind::Single | PeerNoticeKind::Reminder),
         member_keys: Vec::new(),
         startup_failure_json: None,
-        clear_generation: 0,
+        clear_generation: store
+            .session_widget_generation(session_id)
+            .await
+            .unwrap_or(0),
         notice_text: row.text.clone(),
         now_ms: stamp,
     };
@@ -363,24 +366,20 @@ fn dispatch_epoch_dead(state: &AppState, parent: &str, epoch: Option<&str>) -> O
     if state.hub.session_runtime_reconciliation_pending(parent) {
         return None;
     }
-    let machine_id = meta
-        .execution_binding
-        .as_ref()
-        .and_then(|binding| binding.decode().ok())
-        .map_or(meta.machine_id.clone(), |binding| {
-            binding.environment.machine_id
-        });
+    // Workers live on the session's runtime Machine (`meta.machine_id`),
+    // never the split execution Machine (`binding.environment.machine_id`).
+    let machine_id = &meta.machine_id;
     if !crate::server::startup_tasks::runtime_machine_settled(
         &state.machine_control,
         &state.runtime_router,
-        &machine_id,
+        machine_id,
         false,
     ) {
         return None;
     }
     let live = state
         .runtime_router
-        .runtime(&machine_id)
+        .runtime(machine_id)
         .is_some_and(|runtime| runtime.dispatch_epoch_is_live(parent, epoch));
     Some(!live)
 }
