@@ -4,6 +4,35 @@ import {
   VERSION as PI_VERSION
 } from "@earendil-works/pi-coding-agent";
 
+// packages/protocol/src/headers.ts
+var GATEWAY_HEADERS_ENV = "ANTHROPIC_CUSTOM_HEADERS";
+function parseHeaderLines(raw) {
+  const headers = {};
+  for (const line of (raw ?? "").split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim();
+    const value = line.slice(colon + 1).trim();
+    if (name !== "" && value !== "") headers[name] = value;
+  }
+  return headers;
+}
+function isRateLimitHeader(provider, name, value) {
+  if (typeof value !== "string" || value.length > 128) return false;
+  const pattern = provider === "anthropic" ? /^anthropic-ratelimit-(?:requests|(?:input-|output-)?tokens)-(?:limit|remaining|reset)$/ : /^x-ratelimit-(?:limit|remaining|reset)-[a-z0-9-]{1,64}$/;
+  if (name !== "retry-after" && !pattern.test(name)) return false;
+  return /^\d+(?:\.\d+)?$/.test(value) || /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value) || /^(?:\d+(?:\.\d+)?(?:ms|[dhms]))+$/.test(value) || /^\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d GMT$/.test(value);
+}
+function rateLimit(provider, status, entries) {
+  const headers = {};
+  for (const [raw, value] of entries) {
+    const name = raw.toLowerCase();
+    if (isRateLimitHeader(provider, name, value)) headers[name] = value;
+  }
+  if (Object.keys(headers).length)
+    return { provider, status, observed_at: (/* @__PURE__ */ new Date()).toISOString(), headers };
+}
+
 // packages/protocol/src/execution.ts
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,20 +143,6 @@ function parseConfig(raw) {
     protectedRoots: absoluteList(value.protectedRoots, "protectedRoots", true),
     ...value.privateRoots === void 0 ? {} : { privateRoots: absoluteList(value.privateRoots, "privateRoots", true) }
   };
-}
-
-// packages/protocol/src/headers.ts
-var GATEWAY_HEADERS_ENV = "ANTHROPIC_CUSTOM_HEADERS";
-function parseHeaderLines(raw) {
-  const headers = {};
-  for (const line of (raw ?? "").split("\n")) {
-    const colon = line.indexOf(":");
-    if (colon <= 0) continue;
-    const name = line.slice(0, colon).trim();
-    const value = line.slice(colon + 1).trim();
-    if (name !== "" && value !== "") headers[name] = value;
-  }
-  return headers;
 }
 
 // packages/protocol/src/index.ts
@@ -251,6 +266,12 @@ function validateToolBody(body) {
       break;
   }
 }
+function isRateLimit(snapshot, provider) {
+  if (!isRecord2(snapshot) || !onlyKeys(snapshot, ["provider", "status", "observed_at", "headers"]) || snapshot.provider !== provider || provider !== "openai" && provider !== "anthropic")
+    return false;
+  const { status, observed_at, headers } = snapshot;
+  return typeof status === "number" && Number.isInteger(status) && status >= 100 && status <= 599 && typeof observed_at === "string" && Number.isFinite(Date.parse(observed_at)) && new Date(observed_at).toISOString() === observed_at && isRecord2(headers) && Object.keys(headers).length > 0 && Object.entries(headers).every(([name, value]) => isRateLimitHeader(provider, name, value));
+}
 function parseFrame(line) {
   if (Buffer.byteLength(line) > EXECUTION_FRAME_BYTES)
     throw new ProtocolError("frame exceeds size limit");
@@ -283,6 +304,15 @@ function parseFrame(line) {
     (block) => isRecord2(block) && Number.isSafeInteger(block.start) && typeof block.text === "string"
   )))
     throw new ProtocolError("invalid prompt report");
+  if (body.kind === "model_request") {
+    const short = body.cache_write_5m_tokens;
+    const long = body.cache_write_1h_tokens;
+    if ((short !== void 0 || long !== void 0) && (body.provider !== "anthropic" || typeof short !== "number" || typeof long !== "number" || !Number.isSafeInteger(short) || !Number.isSafeInteger(long) || short < 0 || long < 0 || short + long !== body.cacheWrite))
+      throw new ProtocolError("invalid cache write split");
+    const snapshot = body.rate_limit;
+    if (snapshot !== void 0 && !isRateLimit(snapshot, body.provider))
+      throw new ProtocolError("invalid rate limit snapshot");
+  }
   validateToolBody(body);
   return value;
 }
@@ -355,6 +385,33 @@ var FrameEncoder = class {
       body
     };
     return encodeFrame(frame);
+  }
+};
+
+// packages/extension/src/usage.ts
+function record(value) {
+  return typeof value === "object" && value !== null ? value : {};
+}
+var CacheCreation = class {
+  #short;
+  #long;
+  observe(data) {
+    const event = record(data);
+    if (event.type !== "message_start" && event.type !== "message_delta") return;
+    if (event.type === "message_start") this.#short = this.#long = void 0;
+    const usage = record(
+      event.type === "message_start" ? record(event.message).usage : event.usage
+    );
+    const split = record(usage.cache_creation);
+    const short = split.ephemeral_5m_input_tokens;
+    const long = split.ephemeral_1h_input_tokens;
+    if (typeof short === "number" && Number.isSafeInteger(short) && short >= 0) this.#short = short;
+    if (typeof long === "number" && Number.isSafeInteger(long) && long >= 0) this.#long = long;
+  }
+  buckets(total, normalizedLong, ttl) {
+    const reported = this.#long ?? (this.#short !== void 0 ? total - this.#short : normalizedLong || void 0);
+    const long = reported !== void 0 && reported >= 0 && reported <= total ? reported : ttl === "1h" ? total : 0;
+    return { cache_write_5m_tokens: total - long, cache_write_1h_tokens: long };
   }
 };
 
@@ -823,19 +880,19 @@ function freezePrompt(event, target) {
   const blocks = [];
   if (target) {
     let cursor = 0;
-    const record = (text) => {
+    const record2 = (text) => {
       const start = stable.indexOf(text, cursor);
       if (start < 0) throw new Error("matrix-pi: target prompt rendering changed");
       blocks.push({ start, text });
       cursor = start + text.length;
     };
     if (options.customPrompt) {
-      record(stable === options.customPrompt.trimEnd() ? stable : options.customPrompt);
+      record2(stable === options.customPrompt.trimEnd() ? stable : options.customPrompt);
     }
     if (options.appendSystemPrompt)
-      record("<addendum>\n" + options.appendSystemPrompt + "\n</addendum>");
+      record2("<addendum>\n" + options.appendSystemPrompt + "\n</addendum>");
     for (const { path, content } of options.contextFiles) {
-      record(`<project_instructions path="${path}">
+      record2(`<project_instructions path="${path}">
 ${content}
 </project_instructions>`);
     }
@@ -845,7 +902,7 @@ ${content}
     ) ?? (readers.some((name) => options.selectedTools.includes(name)) ? "indirect" : void 0);
     if (reader && options.skills.length) {
       const skills = formatSkillsForPrompt(options.skills, reader).trim();
-      if (skills) record("<skills>\n" + skills + "\n</skills>");
+      if (skills) record2("<skills>\n" + skills + "\n</skills>");
     }
   }
   return {
@@ -863,6 +920,7 @@ Project-relative resource paths resolve against the workspace root.
       `Shell: ${target.shell}`,
       ...target.osVersion === void 0 ? [] : [`OS version: ${target.osVersion}`],
       ...target.hostname === void 0 ? [] : [`Hostname: ${target.hostname}`],
+      `Session start date (UTC): ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}`,
       "Git status at session start:",
       target.gitStatus,
       "</environment>",
@@ -930,15 +988,15 @@ function upgradeEphemeralCache(value, cacheControl) {
     return changed ? mapped : value;
   }
   if (typeof value !== "object" || value === null) return value;
-  const record = value;
+  const record2 = value;
   let next;
-  const existing = record.cache_control;
+  const existing = record2.cache_control;
   if (typeof existing === "object" && existing !== null && existing.type === "ephemeral") {
-    next = { ...record, cache_control: { ...cacheControl } };
+    next = { ...record2, cache_control: { ...cacheControl } };
   }
-  if (Array.isArray(record.content)) {
-    const content = upgradeEphemeralCache(record.content, cacheControl);
-    if (content !== record.content) next = { ...next ?? record, content };
+  if (Array.isArray(record2.content)) {
+    const content = upgradeEphemeralCache(record2.content, cacheControl);
+    if (content !== record2.content) next = { ...next ?? record2, content };
   }
   return next ?? value;
 }
@@ -1533,12 +1591,18 @@ async function matrixPi(pi) {
   const ledger = new ContextLedger();
   let frozen;
   let request;
-  let runPrompt;
+  let snapshot;
+  let creation = new CacheCreation();
   const promptEntry = target === void 0 ? "matrix-pi:frozen-prompt" : "matrix-pi:target-prompt";
   let requestsSeen = false;
+  const resetRequest = () => {
+    request = void 0;
+    snapshot = void 0;
+    creation = new CacheCreation();
+  };
   const resync = (ctx) => {
     tracker.reset();
-    request = void 0;
+    resetRequest();
     ledger.rebuild(retainedUserTexts(ctx));
   };
   pi.on("session_start", (_event, ctx) => {
@@ -1630,17 +1694,9 @@ async function matrixPi(pi) {
         ...target === void 0 ? {} : { cwd: target.cwd, version: TARGET_PROMPT_VERSION }
       });
     }
-    runPrompt = target === void 0 ? frozen : {
-      ...frozen,
-      session: frozen.session.replace(
-        /<\/session>$/,
-        `Current date (UTC): ${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}
-</session>`
-      )
-    };
-    const systemPrompt = fullPrompt(runPrompt);
+    const systemPrompt = fullPrompt(frozen);
     if (allowed.has("anthropic"))
-      channel.reportPrompt({ prompt: systemPrompt, blocks: runPrompt.blocks ?? [] });
+      channel.reportPrompt({ prompt: systemPrompt, blocks: frozen.blocks ?? [] });
     return { systemPrompt };
   });
   pi.on("before_provider_request", (event, ctx) => {
@@ -1649,7 +1705,7 @@ async function matrixPi(pi) {
       channel.refusal(reason);
       return void 0;
     }
-    const payload = ctx.model?.api === "openai-responses" && runPrompt !== void 0 ? explicitCache(event.payload, runPrompt, config.promptCacheKey) : ctx.model?.provider === "anthropic" && runPrompt !== void 0 ? anthropicCache(event.payload, runPrompt, config.anthropicCacheTtl) : event.payload;
+    const payload = ctx.model?.api === "openai-responses" && frozen !== void 0 ? explicitCache(event.payload, frozen, config.promptCacheKey) : ctx.model?.provider === "anthropic" && frozen !== void 0 ? anthropicCache(event.payload, frozen, config.anthropicCacheTtl) : event.payload;
     requestsSeen = true;
     const observation = tracker.observe(payload, frozen?.stable);
     request = {
@@ -1664,6 +1720,14 @@ async function matrixPi(pi) {
     channel.prefix(request);
     return payload === event.payload ? void 0 : payload;
   });
+  pi.on("after_provider_response", (event, ctx) => {
+    if (ctx.model?.provider === "openai") {
+      snapshot = rateLimit("openai", event.status, Object.entries(event.headers)) ?? snapshot;
+    }
+  });
+  pi.on("provider_stream_event", (event) => {
+    if (event.provider === "anthropic") creation.observe(event.data);
+  });
   pi.on("message_end", (event) => {
     const message = event.message;
     if (message.role !== "assistant") return;
@@ -1677,14 +1741,20 @@ async function matrixPi(pi) {
       input: message.usage.input,
       cachedRead: message.usage.cacheRead,
       cacheWrite: message.usage.cacheWrite,
+      ...message.provider === "anthropic" ? creation.buckets(
+        message.usage.cacheWrite,
+        message.usage.cacheWrite1h,
+        config.anthropicCacheTtl
+      ) : {},
+      ...message.provider === "openai" && snapshot ? { rate_limit: snapshot } : {},
       output: message.usage.output,
       ...message.usage.reasoning === void 0 ? {} : { reasoning: message.usage.reasoning },
       ...request === void 0 ? {} : { prefix: request }
     });
-    request = void 0;
+    resetRequest();
   });
   pi.on("agent_settled", () => {
-    request = void 0;
+    resetRequest();
     channel.turnSettled();
   });
   const gatewayHeaders = parseHeaderLines(process.env[GATEWAY_HEADERS_ENV]);
