@@ -15,4 +15,11 @@ export default defineSpecChange({
     at: "2026-12-14T04:51:10.244Z",
     by: "owner",
   },
+  amendments: [
+    {
+      reason: "Address R1 high-risk design review findings #1-#5 (post-hello attestation outside retained-worker boundary, narrowing-only egress_facts trust model, OVH standalone browser confinement, kernel process confinement + pre-P3 Claude worker drain, admission freeze barrier) and live OVH G1 audit",
+      at: "2026-12-14T04:58:07.010Z",
+      priorDigest: "sha256:1387b7e5ce393eb9d1ef57653f938a76013448203e134e15c78057ff277063cc",
+    },
+  ],
 });
