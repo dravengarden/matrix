@@ -575,6 +575,7 @@
           ./apps/native-shell
           ./apps/macos-installer/Resources/Cowboy.icns
           ./components/plugin-api/types.ts
+          ./components/provider-runtime/packages/antigravity-acp/proxy.mjs
           ./components/server/src/server.rs
           ./components/server-plugins/src/server/routes.rs
           ./components/server-runtime/src/server/startup_tasks.rs
