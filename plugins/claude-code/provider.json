@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.169",
+  "version": "3.20.170",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -310,7 +310,14 @@
       },
       "COWBOY_CLAUDE_ACP_V2": "1"
     },
-    "remove_environment": [],
+    "remove_environment": [
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+      "FTP_PROXY",
+      "NODE_TLS_REJECT_UNAUTHORIZED"
+    ],
     "remove_environment_prefixes": [
       "ANTHROPIC_",
       "CLAUDE_"

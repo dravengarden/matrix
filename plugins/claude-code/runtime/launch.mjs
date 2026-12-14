@@ -55,8 +55,10 @@ import {
   ZionClient,
   memoryConfiguration,
   memoryToolNames,
+  scrubNativeEnvironment,
   sessionExtensions,
 } from "./memory.mjs";
+export { scrubNativeEnvironment };
 
 const privateCli = "COWBOY_PRIVATE_CLAUDE_EXECUTABLE";
 export const POST_EDIT_DIAGNOSTICS_CAPABILITY = "cowboy.dev/postEditDiagnostics";
@@ -1869,12 +1871,7 @@ async function native(args) {
     // telemetry/error-reporting/update switches disabled while allowing the
     // private execution socket. Never change the user's persisted settings.
     delete environment.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC;
-    delete environment.COWBOY_EXECUTION_DESCRIPTOR;
-    delete environment[privateCli];
-    delete environment[MANAGED_PROFILE_ENV];
-    delete environment[EXECUTOR_PROFILE_ENV];
-    delete environment[STARTUP_TRACE];
-    delete environment[TURN_NONCE_FILE_ENV];
+    scrubNativeEnvironment(environment, { keepContext: true, bound: true });
     const ordinaryArgv = nativeArguments(
       args,
       plugin,
@@ -1948,11 +1945,7 @@ export async function main(args) {
     // The ACP adapter probes account status concurrently with session startup.
     // Native authentication belongs to OVH and must not occupy the one target
     // execution connection (or be mistaken for an Agent tool invocation).
-    const environment = { ...process.env };
-    delete environment.COWBOY_EXECUTION_DESCRIPTOR;
-    delete environment[privateCli];
-    delete environment[STARTUP_TRACE];
-    delete environment[TURN_NONCE_FILE_ENV];
+    const environment = scrubNativeEnvironment({ ...process.env }, { bound: true });
     const child = spawn(executable, inspect, {
       env: environment,
       stdio: "inherit",

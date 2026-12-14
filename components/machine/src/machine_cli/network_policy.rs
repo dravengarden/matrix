@@ -93,13 +93,11 @@ pub(super) fn authentication_process_with_network(
             "--property=Restart=no",
             "--property=TimeoutStopSec=5s",
             "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK",
+            crate::machine_floor::UNSET,
             "--slice=app.slice",
             &format!("--unit={unit}"),
             &format!("--working-directory={}", home.display()),
         ]);
-        if crate::machine_floor::configured() {
-            process.arg(crate::machine_floor::UNSET);
-        }
         let mut unit_env = BTreeMap::new();
         for name in [
             "PATH",
@@ -109,14 +107,6 @@ pub(super) fn authentication_process_with_network(
             "SSL_CERT_FILE",
             "SSL_CERT_DIR",
             "NIX_SSL_CERT_FILE",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-            "no_proxy",
         ] {
             if let Ok(value) = std::env::var(name) {
                 unit_env.insert(name.to_owned(), value);

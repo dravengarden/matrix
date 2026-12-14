@@ -22,6 +22,7 @@ import {
   nativeArguments,
   nativeCommand,
   nativeRuntimeEnvironment,
+  scrubNativeEnvironment,
   STARTUP_TRACE,
   startupPhase,
   startupTrace,
@@ -279,6 +280,69 @@ test("native Claude checks for garbage often unless the user chose otherwise", (
   });
   assert.deepEqual(nativeRuntimeEnvironment({ BUN_GC_TIMER_INTERVAL: "1000" }), {
     BUN_GC_TIMER_INTERVAL: "1000",
+  });
+});
+
+test("scrubNativeEnvironment removes proxy, TLS override, and harness metadata", () => {
+  const boundEnv = scrubNativeEnvironment(
+    {
+      HOME: "/account/home",
+      PATH: "/usr/bin",
+      CLAUDE_SECURESTORAGE_CONFIG_DIR: "/account/home/.claude",
+      DISABLE_TELEMETRY: "1",
+      COWBOY_CLAUDE_CONTEXT: "/stage/context.json",
+      COWBOY_LOGS_MACHINE_ID: "ovh",
+      COWBOY_LOGS_DIR: "/state/logs",
+      COWBOY_ACP_GROK_ARGS: "--rules ...",
+      COWBOY_PROVIDER_PACKAGE_PATH: "/state/pkg",
+      CODEX_PATH: "/nix/store/codex",
+      CLAUDE_CODE_EXECUTABLE: "/state/bin/cowboy-configured-cli",
+      CLAUDE_AGENT_ACP_PROTOCOL: "auto",
+      HTTP_PROXY: "http://127.0.0.1:7890",
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      ALL_PROXY: "socks5://127.0.0.1:7891",
+      NO_PROXY: "localhost",
+      http_proxy: "http://127.0.0.1:7890",
+      https_proxy: "http://127.0.0.1:7890",
+      CLAUDE_CODE_HTTPS_PROXY: "http://127.0.0.1:7890",
+      NPM_CONFIG_PROXY: "http://127.0.0.1:7890",
+      NODE_TLS_REJECT_UNAUTHORIZED: "0",
+      ANTHROPIC_BASE_URL: "http://127.0.0.1:8000",
+      ANTHROPIC_CUSTOM_HEADERS: "X-Test: 1",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      GPG_AGENT_INFO: "/run/user/1000/gnupg/S.gpg-agent:0:1",
+      SSH_AUTH_SOCK: "/run/user/1000/openssh_agent",
+    },
+    { keepContext: true, bound: true },
+  );
+  assert.deepEqual(boundEnv, {
+    HOME: "/account/home",
+    PATH: "/usr/bin",
+    CLAUDE_SECURESTORAGE_CONFIG_DIR: "/account/home/.claude",
+    DISABLE_TELEMETRY: "1",
+    COWBOY_CLAUDE_CONTEXT: "/stage/context.json",
+  });
+
+  const probeEnv = scrubNativeEnvironment(
+    {
+      HOME: "/account/home",
+      COWBOY_CLAUDE_CONTEXT: "/stage/context.json",
+      HTTPS_PROXY: "http://127.0.0.1:7890",
+      SSH_AUTH_SOCK: "/run/user/1000/openssh_agent",
+    },
+    { keepContext: false, bound: true },
+  );
+  assert.deepEqual(probeEnv, { HOME: "/account/home" });
+
+  const localEnv = scrubNativeEnvironment({
+    HOME: "/local/home",
+    COWBOY_LOGS_MACHINE_ID: "hawk",
+    HTTPS_PROXY: "http://127.0.0.1:7890",
+    SSH_AUTH_SOCK: "/run/user/1000/openssh_agent",
+  });
+  assert.deepEqual(localEnv, {
+    HOME: "/local/home",
+    SSH_AUTH_SOCK: "/run/user/1000/openssh_agent",
   });
 });
 

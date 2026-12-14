@@ -20,8 +20,7 @@ use std::{
 pub(crate) use witness::Witness;
 
 pub const PROPERTY: &str = "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK";
-pub const UNSET: &str =
-    "--property=UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy";
+pub const UNSET: &str = "--property=UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy FTP_PROXY ftp_proxy CLAUDE_CODE_HTTP_PROXY CLAUDE_CODE_HTTPS_PROXY ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS NODE_TLS_REJECT_UNAUTHORIZED";
 #[derive(Deserialize, Copy, Clone, PartialEq, Eq, Ord, PartialOrd)]
 #[serde(rename_all = "lowercase")]
 enum Vendor {

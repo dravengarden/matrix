@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-anthropic",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -199,7 +199,13 @@
       "XDG_CACHE_HOME",
       "XDG_DATA_HOME",
       "XDG_CONFIG_DIRS",
-      "XDG_DATA_DIRS"
+      "XDG_DATA_DIRS",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+      "FTP_PROXY",
+      "NODE_TLS_REJECT_UNAUTHORIZED"
     ],
     "remove_environment_prefixes": [
       "ANTHROPIC_",
