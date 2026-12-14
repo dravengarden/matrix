@@ -45,6 +45,9 @@ pub use account_reset_schedules::AccountResetSchedule;
 pub mod agent_api_operations;
 pub mod agents;
 mod auth_generation_retention;
+pub mod mcp_servers;
+pub mod policy_profiles;
+pub mod skills;
 pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGeneration};
 pub mod automations;
 pub mod background_commands;
@@ -1375,6 +1378,8 @@ impl Store {
         self.init_ci().await?;
         self.migrate_eval_ledger().await?;
         self.reconcile_session_agents().await?;
+        self.index_agent_resources().await?;
+        self.index_catalog().await?;
         memory_settings_migration::run(self).await
     }
 

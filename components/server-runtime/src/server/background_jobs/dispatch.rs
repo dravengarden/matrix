@@ -83,6 +83,23 @@ pub async fn dispatch_one(state: Arc<AppState>, req: DispatchReq) {
         );
         return;
     }
+    if agents::policy::current(&state, &req.session_id)
+        .await
+        .is_err()
+    {
+        retain_failed_dispatch(
+            &state.hub,
+            req.session_id,
+            req.text,
+            req.content,
+            req.cmid,
+            req.origin,
+            req.initiator,
+            "Session policy unavailable",
+            req.explicit,
+        );
+        return;
+    }
     if req.ownership.supervision().is_some() {
         superagent::dispatch(state, req).await;
         return;

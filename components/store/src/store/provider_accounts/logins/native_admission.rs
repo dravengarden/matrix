@@ -284,7 +284,7 @@ fn verify_compatible_native_donor(
 macro_rules! insert_enrolled_native_session {
     ($usage:expr, $profile:expr, $tx:ident, $enroll_fn:path, $created_column:literal, $created_expr:literal, $mirror:path) => {
         if let BindingUse::Insert(m, enrollment, enrolled_out) = $usage {
-            sql::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
+            sql::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ",required_policy_schema) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ",(SELECT required_policy_schema FROM session_policy_intents WHERE session_id=$1))"))
                 .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
                 .bind(i64::try_from($profile.generation)?)
                 .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)

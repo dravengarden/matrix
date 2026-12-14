@@ -418,6 +418,7 @@ impl Store {
         session: &str,
         number: i32,
     ) -> Result<Option<SessionScope>> {
+        self.frozen_policy(session).await?;
         let row = one!(
             self,
             SessionScope,

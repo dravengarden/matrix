@@ -1134,7 +1134,7 @@ pub(in crate::server) async fn resolve_route_models(
     let placement = ledger.placement();
     root = routing_root(state, placement, workspace, root).await?;
     let profile = super::risk_profile::inspect(&state.machine_control, placement, root, base).await;
-    let policy = agent_tools::effective(state, meta).calls;
+    let policy = agent_tools::admitted_calls(state, meta).await;
     let skills = super::super::super::cowboy_skills::read_session(state, meta).await?;
     let caller_configuration = state.supervisor.observed_configuration(&meta.id);
     let mut providers = Vec::new();

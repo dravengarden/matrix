@@ -170,8 +170,21 @@ export interface SessionToolsView {
   catalog: ToolsCatalog;
 }
 
+export interface PolicySource {
+  id: string;
+  revision: number;
+  concurrency: number | null;
+  tool_count: number | null;
+  affected_agents: { id: string; name: string; revision: number }[];
+}
+
 export interface AgentToolsList {
-  agents: { agent: string; settings: AgentTools; customized: boolean }[];
+  agents: {
+    agent: string;
+    settings: AgentTools;
+    customized: boolean;
+    profiles?: PolicySource[] | null;
+  }[];
   catalog: ToolsCatalog;
 }
 
@@ -390,6 +403,24 @@ export async function saveSessionTools(
 
 export async function fetchAgentTools(): Promise<AgentToolsList> {
   return await json(await apiFetch("/api/agent-tools"), "Agent tools unavailable");
+}
+
+export async function adoptProfile(
+  agent: PolicySource["affected_agents"][number],
+  profile: PolicySource,
+): Promise<AgentToolsList> {
+  await json(
+    await apiFetch(`/api/agents/${encodeURIComponent(agent.id)}/resources`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: agent.revision,
+        resources: [{ id: profile.id, revision: profile.revision, constraints: null }],
+      }),
+    }),
+    "Could not adopt this revision. Reload and check the Agent's restrictions.",
+  );
+  return fetchAgentTools();
 }
 
 export async function saveAgentTools(

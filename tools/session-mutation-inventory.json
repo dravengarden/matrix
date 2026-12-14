@@ -1592,10 +1592,20 @@
     "sql:delete_from:session_active_spec": 1,
     "sql:insert_into:session_active_spec": 1
   },
+  "components/store/src/store/policy_profiles/catalog.rs": {
+    "setting:SESSION_MCP_BINDINGS_PREFIX": 1
+  },
+  "components/store/src/store/policy_profiles/registry.rs": {
+    "call:rollback_parity": 1
+  },
+  "components/store/src/store/policy_profiles/fence.rs": {
+    "sql:insert_into:session_policy_intents": 1
+  },
   "components/store/src/store/session_agents.rs": {
     "sql:insert_into:session_agent_segments": 1,
     "sql:insert_into:session_agents": 1,
-    "sql:update:session_agents": 1
+    "sql:update:session_agents": 2,
+    "sql:delete_from:session_policy_intents": 1
   },
   "components/store/src/store/session_agents/advance.rs": {
     "sql:insert_into:events": 1,
@@ -2588,6 +2598,10 @@
   "components/server-runtime/src/server/agents.rs": {
     "call:create_stable_agent": 2
   },
+  "components/server-runtime/src/server/agents/policy.rs": {
+    "call:reserve_session_policy": 1,
+    "call:rollback_parity": 1
+  },
   "components/server-runtime/src/server/agents/migration.rs": {
     "call:create_agent": 1,
     "call:restore_session_folders": 1
@@ -2597,7 +2611,7 @@
     "call:replace_agent": 1
   },
   "components/store/src/store/agents.rs": {
-    "call:write_agent": 5,
+    "call:write_agent": 6,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1
   },

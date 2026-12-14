@@ -29,6 +29,7 @@ pub struct AgentChange<'a> {
     pub defaults: &'a AgentRevision,
 }
 enum Write<'a> {
+    Adopt(i64, &'a [super::policy_profiles::registry::Selection]),
     Blueprint(AgentChange<'a>),
     Stable(String),
     Rename(i64, String),
@@ -59,18 +60,33 @@ fn validate_name(owner: &str, name: &str) -> Result<()> {
     Ok(())
 }
 
+fn next_revision(edit: Option<(i64, bool)>) -> Result<i64> {
+    let revision = edit
+        .map_or(0, |e| e.0)
+        .checked_add(1)
+        .context("revision exhausted")?;
+    ensure!(revision < 4_503_599_627_370_496, "revision exhausted");
+    Ok(revision)
+}
+
 struct Prepared<'a> {
     edit: Option<(i64, bool)>,
     source: Option<&'a str>,
     plans: Option<&'a [Restage]>,
     slug: Option<String>,
     blueprint: Option<AgentChange<'a>>,
+    selections: Option<&'a [super::policy_profiles::registry::Selection]>,
 }
 impl<'a> Write<'a> {
     fn prepare(self) -> Prepared<'a> {
         let mut blueprint = None;
+        let mut selections = None;
         let mut slug = None;
         let (edit, source, plans) = match self {
+            Write::Adopt(expected, set) => {
+                selections = Some(set);
+                (Some((expected, false)), None, None)
+            }
             Write::Blueprint(change) => {
                 let expected = change.expected;
                 let archive = change.fields["delete"] == true;
@@ -94,10 +110,36 @@ impl<'a> Write<'a> {
             plans,
             slug,
             blueprint,
+            selections,
         }
     }
 }
 impl Store {
+    /// Adopt only a complete set whose legacy projection is unchanged.
+    /// An incompatible selection must first go through the Agent edit gates.
+    pub async fn adopt_resources(
+        &self,
+        owner: &str,
+        id: &str,
+        expected: i64,
+        set: &[super::policy_profiles::registry::Selection],
+    ) -> Result<i64> {
+        let agent = self.agent(owner, id).await?.context("agent_not_found")?;
+        ensure!(
+            expected == agent.current_revision && !agent.archived,
+            "agent_conflict"
+        );
+        Ok(self
+            .write_agent(
+                owner,
+                id,
+                &agent.name,
+                &agent.definition,
+                Write::Adopt(expected, set),
+            )
+            .await?
+            .0)
+    }
     pub async fn revise_agent_with_automations(
         &self,
         owner: &str,
@@ -362,17 +404,14 @@ impl Store {
             source,
             plans,
             slug,
+            selections,
             blueprint,
         } = write.prepare();
         validate_name(owner, name)?;
         definition.validate()?;
         self.check_edit(owner, id, definition, edit).await?;
         let payload = serde_json::to_string(definition)?;
-        let revision = edit
-            .map_or(0, |e| e.0)
-            .checked_add(1)
-            .context("revision exhausted")?;
-        ensure!(revision < 4_503_599_627_370_496, "revision exhausted");
+        let revision = next_revision(edit)?;
         let approval = super::portolan::authorization::request().filter(|r| {
             matches!(
                 r.purpose,
@@ -414,6 +453,8 @@ impl Store {
             ensure!(changed == 1, "agent_conflict");
             sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
                 .bind(owner).bind(id).bind(revision).bind(&payload).execute(&mut *tx).await?;
+            db.index_resources(&mut tx, owner, id, revision, definition, selections)
+                .await?;
             let staged = db
                 .restage_tx(&mut tx, id, revision, plans.unwrap_or_default())
                 .await?;
@@ -597,12 +638,20 @@ impl Store {
             cowboy_provider_sdk::backend::legacy_backend(provider) == Some(&d.backend_id),
             "backend_mismatch"
         );
+        if let Some(snapshot) = self.frozen_policy(session).await? {
+            let scope = snapshot.scope();
+            ensure!(
+                scope.owner == owner && scope.agent == id && scope.revision == revision,
+                "session_agent_conflict"
+            );
+            return Ok(());
+        }
         let changed = both!(self, db, {
             sql::query(
                 "UPDATE session_agents SET agent_id=$3,agent_revision=$4,backend_id=$5
                 WHERE session_id=$1 AND state='active' AND provider=$6 AND provider_account_id=$7
                 AND (agent_id IS NULL OR (agent_id=$3 AND agent_revision=$4))
-                AND EXISTS (SELECT 1 FROM sessions WHERE id=$1 AND owner_user_id=$2)",
+                AND EXISTS (SELECT 1 FROM sessions WHERE id=$1 AND owner_user_id=$2 AND required_policy_schema IS NULL)",
             )
             .bind(session)
             .bind(owner)

@@ -11,18 +11,37 @@ macro_rules! projection_queries {
             tx: &mut sqlx::Transaction<'_, $db>,
             session: &str,
         ) -> Result<()> {
+            Box::pin(async {
+            let intent = sql::query_as::<_,super::policy_profiles::fence::Intent>(concat!(
+                "SELECT i.owner_user_id AS owner,i.agent_id AS agent,i.agent_revision AS revision,i.inputs,s.provider,s.provider_account_id AS account,s.machine_id AS placement,r.payload,",$created,
+                " AS incarnation FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id AND s.owner_user_id=i.owner_user_id JOIN agent_revisions r ON r.owner_user_id=i.owner_user_id AND r.agent_id=i.agent_id AND r.revision=i.agent_revision WHERE i.session_id=$1 AND s.required_policy_schema=1 AND r.schema_version=1"
+            )).bind(session).fetch_optional(&mut **tx).await?;
             $reconcile(tx, Some(session)).await?;
+            if let Some(intent)=intent {
+                let (agent,revision,backend,digest,json)=intent.binding(session)?;
+                let changed=sql::query("UPDATE session_agents SET agent_id=$2,agent_revision=$3,backend_id=$4,policy_digest=$5,policy_snapshot=$6 WHERE session_id=$1 AND agent_no=1 AND agent_id IS NULL AND policy_snapshot IS NULL AND policy_digest IS NULL")
+                .bind(session).bind(agent).bind(revision).bind(backend).bind(digest).bind(json).execute(&mut **tx).await?;
+                anyhow::ensure!(changed.rows_affected()==1,"policy binding conflict");
+                sql::query("DELETE FROM session_policy_intents WHERE session_id=$1").bind(session).execute(&mut **tx).await?;
+            }
             Ok(())
+            }).await
         }
 
         async fn $reconcile(
             tx: &mut sqlx::Transaction<'_, $db>,
             session: Option<&str>,
         ) -> Result<u64> {
+            if session.is_none() {
+                use super::policy_profiles::fence::{Evidence,evidence};
+                for row in sql::query_as::<_,Evidence>(evidence!($created)).bind(session).fetch_all(&mut **tx).await? {
+                    row.verify()?;
+                }
+            }
             let inserted = sql::query(concat!(
                 "INSERT INTO session_agents(session_id, agent_no, state, provider, provider_account_id, provider_version, provider_generation_digest, provider_auth_generation, provider_behavior, config_preferences, execution_binding, agent_session_id, created_at_ms) ",
                 "SELECT s.id, 1, 'active', s.provider, s.provider_account_id, s.provider_version, s.provider_generation_digest, s.provider_auth_generation, s.provider_behavior, s.config_preferences, s.execution_binding, s.agent_session_id, ", $created,
-                " FROM sessions s WHERE (CAST($1 AS TEXT) IS NULL OR s.id = $1) AND NOT EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id = s.id) ON CONFLICT DO NOTHING"
+                " FROM sessions s WHERE (s.required_policy_schema IS NULL OR EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id=s.id AND i.owner_user_id=s.owner_user_id)) AND (CAST($1 AS TEXT) IS NULL OR s.id = $1) AND NOT EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id = s.id) ON CONFLICT DO NOTHING"
             )).bind(session).execute(&mut **tx).await?.rows_affected();
             let segments = sql::query(
                 "INSERT INTO session_agent_segments(session_id, start_seq, agent_no) SELECT a.session_id, 0, 1 FROM session_agents a WHERE a.agent_no=1 AND (CAST($1 AS TEXT) IS NULL OR a.session_id=$1) ON CONFLICT DO NOTHING"

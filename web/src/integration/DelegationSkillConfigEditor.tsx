@@ -1,13 +1,17 @@
-import { MenuItem, Stack, TextField } from "@mui/material";
+import { MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { SkillCandidateListEditor, SkillNumber, SkillStrings } from "./SkillCandidateListEditor";
 import type { DelegationConfig, SkillChoices } from "./cowboySkillsModel";
 
 export function DelegationSkillConfigEditor({
+  source,
+  revision,
   value,
   defaults,
   choices,
   onChange,
 }: {
+  source: string;
+  revision: number;
   value: DelegationConfig;
   defaults: DelegationConfig;
   choices: SkillChoices;
@@ -15,6 +19,10 @@ export function DelegationSkillConfigEditor({
 }) {
   return (
     <Stack spacing={2}>
+      <Typography variant="caption" color="text.secondary">
+        {source} · revision {revision} · {value.default_max_parallel} parallel tasks by default.{" "}
+        Applies to Agents using this routing configuration.
+      </Typography>
       {(["simple", "standard", "complex"] as const).map((tier) => (
         <SkillCandidateListEditor
           key={tier}

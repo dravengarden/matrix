@@ -1190,6 +1190,16 @@ pub(super) async fn create_machine_session(
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
     };
     let _publication = state.hub.defer_session_publication(&session_id);
+    if let Err(error) = agents::policy::reserve(
+        state,
+        &registration,
+        req.binding.as_ref(),
+        inheritance.map(|i| i.source_session_id.as_str()),
+    )
+    .await
+    {
+        return (StatusCode::CONFLICT, error).into_response();
+    }
     if let Err(error) = register(&state.accounts, registration, scheduling_generation).await {
         return (StatusCode::CONFLICT, error).into_response();
     }

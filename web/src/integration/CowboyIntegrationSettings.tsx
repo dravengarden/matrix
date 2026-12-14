@@ -61,6 +61,8 @@ function ConfigEditors({
     >
       <Typography variant="h6">Review Skill Config</Typography>
       <ReviewSkillConfigEditor
+        source={data.routing_source.review === "legacy_tools" ? "Legacy Tools" : "Skill Config"}
+        revision={data.revision}
         value={review}
         defaults={data.defaults.review}
         choices={data.choices}
@@ -74,6 +76,8 @@ function ConfigEditors({
       </Stack>
       <Typography variant="h6">Delegation Skill Config</Typography>
       <DelegationSkillConfigEditor
+        source={"Skill Config"}
+        revision={data.revision}
         value={delegation}
         defaults={data.defaults.delegation}
         choices={data.choices}

@@ -220,6 +220,7 @@ macro_rules! grants {
                 ensure!(number>=4_503_599_627_370_496 && source<4_503_599_627_370_496,"revision exhausted");
                 sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
                     .bind(owner).bind(id).bind(number).bind(serde_json::to_string(&projected)?).execute(&mut **tx).await?;
+                self.index_resources(tx,owner,id,number,&projected,None).await?;
                 let mut result=snapshot(input,automation,revision,id,number)?;
                 result.source=source;
                 Ok(result)

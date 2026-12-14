@@ -3,11 +3,15 @@ import { SkillCandidateListEditor, SkillNumber, SkillStrings } from "./SkillCand
 import type { ReviewConfig, SkillChoices } from "./cowboySkillsModel";
 
 export function ReviewSkillConfigEditor({
+  source,
+  revision,
   value,
   defaults,
   choices,
   onChange,
 }: {
+  source: string;
+  revision: number;
   value: ReviewConfig;
   defaults: ReviewConfig;
   choices: SkillChoices;
@@ -15,6 +19,10 @@ export function ReviewSkillConfigEditor({
 }) {
   return (
     <Stack spacing={2}>
+      <Typography variant="caption" color="text.secondary">
+        {source} · revision {revision} · Up to {value.rounds.high_max} high-risk rounds. Applies to
+        Agents using this routing configuration.
+      </Typography>
       {(["routine", "high", "design", "analysis"] as const).map((tier) => (
         <SkillCandidateListEditor
           key={tier}

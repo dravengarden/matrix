@@ -155,6 +155,7 @@ impl Store {
  .bind(owner).bind(r.id).bind(r.name).bind(r.slug).bind(d.model.as_str()).execute(&mut *tx).await?.rows_affected();
                 ensure!(count == 1, "agent_conflict");
                 sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,1,1,$3)").bind(owner).bind(r.id).bind(serde_json::to_string(d)?).execute(&mut *tx).await?;
+                db.index_resources(&mut tx, owner, r.id, 1, d, None).await?;
             }
             for key in &r.selected.folders {
                 let rev = current.folders.get(key).context("agent_conflict")?;

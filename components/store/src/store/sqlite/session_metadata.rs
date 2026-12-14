@@ -228,8 +228,8 @@ impl SqliteStorage {
         let result = sql::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
-             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id, created_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, ?17, ?18, COALESCE(?19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)) \
+             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id, created_at_ms,required_policy_schema) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, ?17, ?18, COALESCE(?19, CAST(strftime('%s', 'now') AS INTEGER) * 1000),(SELECT required_policy_schema FROM session_policy_intents WHERE session_id=?1)) \
              ON CONFLICT (id) DO NOTHING",
         )
         .bind(&meta.id)

@@ -14,6 +14,7 @@ mod card_index;
 pub use card_index::card_decisions;
 mod catalog;
 pub mod initiated;
+pub(super) mod policy;
 mod resolve;
 pub use initiated::{CallerKind, Refusal, agent_initiated_allowed, creation_refusal};
 pub use resolve::{Binding, legacy, resolve, resolve_pinned};
@@ -32,6 +33,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/agents/options", get(options))
         .route("/api/agents/migration-report", get(report))
         .route("/api/agents/{id}", get(one).patch(patch))
+        .route("/api/agents/{id}/resources", post(policy::adopt))
         .route("/api/agents/{id}/duplicate", post(duplicate))
         .route("/api/agents/{id}/archive", post(archive))
         .route("/api/agents/{id}/slug", post(stable::rename))

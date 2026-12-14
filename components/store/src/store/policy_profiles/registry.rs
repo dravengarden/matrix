@@ -1,0 +1,362 @@
+//! Append-only owner registries. Only closed enum variants select SQL identifiers.
+use super::{EffectivePolicy, snapshot::canonical};
+use crate::store::{
+    PostgresStorage, SqliteStorage, StorageBackend, Store, mcp_servers::Server,
+    observed_sql as sql, reader_floor::AgentRevision, skills::Skill,
+};
+use anyhow::{Context as _, Result, ensure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Resource {
+    Profile(EffectivePolicy),
+    Skill(Skill),
+    Mcp(Server),
+    Explicit {
+        epoch: String,
+        binding: crate::mcp_binding::Binding,
+    },
+    // An unresolved legacy reference carries no executable authority.
+    CatalogRef(String),
+    McpRef(String),
+}
+impl Resource {
+    pub(super) fn table(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Profile(_) => ("policy_profiles", "pol"),
+            Self::Skill(_) | Self::CatalogRef(_) => ("skills", "skl"),
+            Self::Explicit { .. } | Self::Mcp(_) | Self::McpRef(_) => ("mcp_servers", "mcp"),
+        }
+    }
+    pub(super) fn payload(&self) -> Result<(String, String)> {
+        let payload = canonical(&(1, self))?;
+        Ok((crate::digest::hex_sha256(payload.as_bytes()), payload))
+    }
+}
+fn projection(d: &AgentRevision) -> Vec<Resource> {
+    let mut result = vec![Resource::Profile(EffectivePolicy {
+        tools: Some(d.tools.iter().cloned().collect()),
+        concurrency: Some(d.concurrency),
+        ..Default::default()
+    })];
+    result.extend(
+        d.skills
+            .iter()
+            .map(|name| super::catalog::skill(name, &d.runtime)),
+    );
+    result.extend(d.mcp_bindings.iter().cloned().map(Resource::McpRef));
+    result
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Card {
+    pub id: String,
+    pub revision: i64,
+    pub resource: Resource,
+    pub affected_agents: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub id: String,
+    pub revision: i64,
+    pub constraints: Option<EffectivePolicy>,
+}
+fn matches_projection(
+    wanted: &Resource,
+    stored: Resource,
+    limits: Option<&EffectivePolicy>,
+) -> bool {
+    match (wanted, stored) {
+        (Resource::Profile(wanted), Resource::Profile(mut policy)) => {
+            if let Some(limits) = limits {
+                policy.restrict(limits);
+            }
+            policy.rollback_parity(wanted).is_ok()
+        }
+        (wanted, stored) => limits.is_none() && *wanted == stored,
+    }
+}
+macro_rules! registry {
+ ($storage:ty,$backend:ty)=>{
+        impl $storage {
+            async fn append_resource(
+                &self,
+                tx: &mut sqlx::Transaction<'_, $backend>,
+                owner: &str,
+                resource: &Resource,
+                head: Option<(&str, i64)>,
+                archive: bool,
+            ) -> Result<(String, i64)> {
+                let (table, prefix) = resource.table();
+                let (id, expected) = head.map_or_else(
+                    || (crate::model::short_id::mint_m(prefix), 0),
+                    |(id, n)| (id.to_owned(), n),
+                );
+                let revision = expected.checked_add(1).context("revision exhausted")?;
+                let (digest, payload) = resource.payload()?;
+                let changed=sql::query(&format!("INSERT INTO {table}(owner_user_id,id,revision,schema_version,payload,digest,archived)
+         SELECT $1,$2,$3,1,$4,$5,$6 WHERE $7=COALESCE((SELECT MAX(revision) FROM {table} WHERE owner_user_id=$1 AND id=$2),0)
+         AND NOT EXISTS(SELECT 1 FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=$7 AND archived=TRUE)
+         ON CONFLICT DO NOTHING")).bind(owner).bind(&id).bind(revision).bind(payload).bind(digest).bind(archive).bind(expected).execute(&mut **tx).await?;
+                ensure!(changed.rows_affected() == 1, "resource_conflict");
+                Ok((id, revision))
+            }
+            async fn adopt_set(
+                &self,
+                tx: &mut sqlx::Transaction<'_, $backend>,
+                owner: &str,
+                agent: &str,
+                number: i64,
+                d: &AgentRevision,
+                set: &[Selection],
+            ) -> Result<()> {
+                let mut remaining = projection(d);
+                ensure!(set.len() == remaining.len(), "incomplete_resource_set");
+                for pin in set {
+                    let table = match pin.id.split_once('-').map(|p| p.0) {
+                        Some("pol") => "policy_profiles",
+                        Some("skl") => "skills",
+                        Some("mcp") => "mcp_servers",
+                        _ => anyhow::bail!("invalid_resource"),
+                    };
+                    let (payload,digest):(String,String)=sql::query_as(&format!("SELECT payload,digest FROM {table} WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 AND archived=FALSE AND NOT EXISTS(SELECT 1 FROM {table} newer WHERE newer.owner_user_id=$1 AND newer.id=$2 AND newer.revision>$3)")).bind(owner).bind(&pin.id).bind(pin.revision).fetch_optional(&mut **tx).await?.context("resource_conflict")?;
+                    let (version, resource): (u8, Resource) = serde_json::from_str(&payload)?;
+                    ensure!(
+                        version == 1
+                            && resource.table().0 == table
+                            && resource.payload()? == (digest, payload),
+                        "invalid_resource"
+                    );
+                    let index = remaining
+                        .iter()
+                        .position(|wanted| {
+                            matches_projection(wanted, resource.clone(), pin.constraints.as_ref())
+                        })
+                        .context("rollback_mismatch")?;
+                    remaining.swap_remove(index);
+                    sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
+                }
+                Ok(())
+            }
+            pub(in crate::store) async fn index_resources(
+                &self,
+                tx: &mut sqlx::Transaction<'_, $backend>,
+                owner: &str,
+                agent: &str,
+                number: i64,
+                d: &AgentRevision,
+                selections: Option<&[Selection]>,
+            ) -> Result<()> {
+                if let Some(set) = selections {
+                    return self.adopt_set(tx, owner, agent, number, d, set).await;
+                }
+                for resource in projection(d) {
+                    let (table, _) = resource.table();
+                    let prior: Option<(String, i64)> = if number > 1
+                        && number < 4_503_599_627_370_496
+                        && table == "policy_profiles"
+                    {
+                        sql::query_as("SELECT b.resource_id,b.resource_revision FROM agent_policy_profiles b WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND b.constraints IS NULL AND NOT EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id)").bind(owner).bind(agent).bind(number-1).fetch_optional(&mut **tx).await?
+                    } else {
+                        None
+                    };
+                    let (id, revision) = self
+                        .append_resource(
+                            tx,
+                            owner,
+                            &resource,
+                            prior.as_ref().map(|(id, n)| (id.as_str(), *n)),
+                            false,
+                        )
+                        .await?;
+                    sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision) VALUES($1,$2,$3,$4,$5)")).bind(owner).bind(agent).bind(number).bind(id).bind(revision).execute(&mut **tx).await?;
+                }
+                Ok(())
+            }
+            async fn backfill_resources(&self) -> Result<()> {
+                let rows:Vec<(String,String,i64,String)>=sql::query_as("SELECT owner_user_id,agent_id,revision,payload FROM agent_revisions r WHERE schema_version=1 AND NOT EXISTS(SELECT 1 FROM agent_policy_profiles b WHERE b.owner_user_id=r.owner_user_id AND b.agent_id=r.agent_id AND b.agent_revision=r.revision) ORDER BY owner_user_id,agent_id,revision").fetch_all(&self.pool).await?;
+                for (owner, agent, revision, payload) in rows {
+                    let Ok(d) = serde_json::from_str::<AgentRevision>(&payload) else {
+                        continue;
+                    };
+                    if d.validate().is_err() {
+                        continue;
+                    }
+                    let mut tx = sql::begin(&self.pool).await?;
+                    let missing:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_revisions r WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3 AND payload=$4 AND NOT EXISTS(SELECT 1 FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3))").bind(&owner).bind(&agent).bind(revision).bind(payload).fetch_one(&mut *tx).await?;
+                    if missing {
+                        self.index_resources(&mut tx, &owner, &agent, revision, &d, None)
+                            .await?;
+                    }
+                    sql::commit(tx).await?;
+                }
+                Ok(())
+            }
+        }
+
+ };
+}
+registry!(PostgresStorage, sqlx::Postgres);
+registry!(SqliteStorage, sqlx::Sqlite);
+impl Store {
+    /// Resource changes never move a consumer. The adoption CAS validates the
+    /// entire set and rollback projection again under the Agent write lock.
+    pub async fn append_resource_revision(
+        &self,
+        owner: &str,
+        resource: &Resource,
+        expected: Option<(&str, i64)>,
+        archive: bool,
+    ) -> Result<(String, i64)> {
+        ensure!(
+            !owner.is_empty()
+                && expected.is_none_or(
+                    |(id, n)| n > 0 && id.starts_with(&format!("{}-", resource.table().1))
+                )
+                && (!archive || expected.is_some()),
+            "invalid_resource"
+        );
+        match resource {
+            Resource::Profile(p) => ensure!(
+                p.sandboxes.as_ref().is_none_or(|s| !s.is_empty()),
+                "invalid_profile"
+            ),
+            Resource::Skill(s) => ensure!(
+                !s.runtimes.is_empty() && !s.catalog_id.is_empty(),
+                "invalid_skill"
+            ),
+            Resource::Mcp(m) => ensure!(
+                m.supported() && !m.tools.is_empty() && !m.name.is_empty(),
+                "invalid_mcp"
+            ),
+            _ => anyhow::bail!("unresolved_resource"),
+        }
+        macro_rules! append {
+            ($db:expr) => {{
+                let mut tx = sql::begin(&$db.pool).await?;
+                let pin = $db
+                    .append_resource(&mut tx, owner, resource, expected, archive)
+                    .await?;
+                sql::commit(tx).await?;
+                Ok(pin)
+            }};
+        }
+        match &self.backend {
+            StorageBackend::Postgres(db) => append!(db),
+            StorageBackend::Sqlite(db) => append!(db),
+        }
+    }
+    pub(in crate::store) async fn index_agent_resources(&self) -> Result<()> {
+        match &self.backend {
+            StorageBackend::Postgres(db) => db.backfill_resources().await,
+            StorageBackend::Sqlite(db) => db.backfill_resources().await,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ProfileRow {
+    id: String,
+    revision: i64,
+    payload: String,
+    digest: String,
+    agent_id: String,
+}
+impl Store {
+    /// One card per pinned revision. A newer head does not change a consumer's view.
+    pub async fn profile_cards(&self, owner: &str) -> Result<Vec<Card>> {
+        const QUERY: &str = "SELECT p.id,p.revision,p.payload,p.digest,b.agent_id FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE p.owner_user_id=$1 AND a.archived=FALSE ORDER BY p.id,p.revision,b.agent_id";
+        let rows = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_as::<_, ProfileRow>(QUERY)
+                    .bind(owner)
+                    .fetch_all(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_as::<_, ProfileRow>(QUERY)
+                    .bind(owner)
+                    .fetch_all(&db.pool)
+                    .await?
+            }
+        };
+        let mut cards = Vec::<Card>::new();
+        for row in rows {
+            if let Some(card) = cards
+                .last_mut()
+                .filter(|c| c.id == row.id && c.revision == row.revision)
+            {
+                card.affected_agents.push(row.agent_id);
+                continue;
+            }
+            let (schema, resource): (u8, Resource) = serde_json::from_str(&row.payload)?;
+            ensure!(
+                schema == 1
+                    && matches!(resource, Resource::Profile(_))
+                    && resource.payload()? == (row.digest, row.payload),
+                "invalid profile"
+            );
+            cards.push(Card {
+                id: row.id,
+                revision: row.revision,
+                resource,
+                affected_agents: vec![row.agent_id],
+            });
+        }
+        Ok(cards)
+    }
+}
+
+impl Store {
+    pub async fn pinned_profiles(
+        &self,
+        owner: &str,
+        agent: &str,
+        revision: i64,
+    ) -> Result<Vec<super::Floor>> {
+        const QUERY: &str = "SELECT p.id,p.revision,p.payload,p.digest,b.constraints FROM policy_profiles p JOIN agent_policy_profiles b ON b.owner_user_id=p.owner_user_id AND b.resource_id=p.id AND b.resource_revision=p.revision WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 ORDER BY p.id";
+        type Row = (String, i64, String, String, Option<String>);
+        let rows: Vec<Row> = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_as(QUERY)
+                    .bind(owner)
+                    .bind(agent)
+                    .bind(revision)
+                    .fetch_all(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_as(QUERY)
+                    .bind(owner)
+                    .bind(agent)
+                    .bind(revision)
+                    .fetch_all(&db.pool)
+                    .await?
+            }
+        };
+        ensure!(!rows.is_empty(), "missing_policy_profile");
+        rows.into_iter()
+            .map(|(id, n, payload, digest, limits)| {
+                let (schema, resource): (u8, Resource) = serde_json::from_str(&payload)?;
+                ensure!(
+                    schema == 1 && resource.payload()? == (digest, payload),
+                    "invalid_profile"
+                );
+                let Resource::Profile(mut policy) = resource else {
+                    anyhow::bail!("invalid_profile")
+                };
+                if let Some(limits) = limits {
+                    policy.restrict(&serde_json::from_str(&limits)?);
+                }
+                Ok(super::Floor {
+                    kind: super::Input::Profile,
+                    id,
+                    revision: u64::try_from(n)?,
+                    policy,
+                })
+            })
+            .collect()
+    }
+}

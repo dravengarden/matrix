@@ -1,16 +1,10 @@
 import React, { useState } from "react";
 import { ContextRolloverPreferencesSection } from "./ContextRolloverPreferencesSection";
-import {
-  Box,
-  Button,
-  MenuItem,
-  Select,
-  Stack,
-  Switch,
-  Typography,
-} from "@mui/material";
+import { Box, Button, MenuItem, Select, Stack, Switch, Typography } from "@mui/material";
 import {
   type AgentTools,
+  type PolicySource,
+  adoptProfile,
   CONCURRENCY_CHOICES,
   agentLabel,
   AUTO,
@@ -32,12 +26,7 @@ import {
 } from "./agentTools";
 import { useProviderLabels } from "./providerDisplayName";
 
-import {
-  CallTargetCard,
-  Heading,
-  Row,
-  choices,
-} from "./agentTools/AgentToolsPrimitives";
+import { CallTargetCard, Heading, Row, choices } from "./agentTools/AgentToolsPrimitives";
 export {
   CallTargetCard,
   Heading,
@@ -46,16 +35,81 @@ export {
   SectionLabel,
 } from "./agentTools/AgentToolsPrimitives";
 
-export function AgentToolsEditor(
-  { caller, value, catalog, disabled, onChange }: {
-    /** The agent kind these settings belong to; it never calls itself. */
-    caller: string;
-    value: AgentTools;
-    catalog: ToolsCatalog;
-    disabled: boolean;
-    onChange: (next: AgentTools) => void;
-  },
-): React.JSX.Element {
+function ProfileSummary({
+  caller,
+  calls,
+  profiles,
+  onAdopt,
+  disabled,
+}: {
+  caller: string;
+  calls: AgentTools["calls"];
+  profiles: PolicySource[] | null | undefined;
+  onAdopt:
+    | ((agent: PolicySource["affected_agents"][number], profile: PolicySource) => void)
+    | undefined;
+  disabled: boolean;
+}) {
+  return (
+    <>
+      {" "}
+      <Typography variant="caption" color="text.secondary" component="div">
+        {agentLabel(caller)} ·{" "}
+        {calls.enabled
+          ? `${calls.max_concurrent} concurrent calls · ${calls.max_per_turn} per turn`
+          : "Calls disabled"}
+      </Typography>
+      {profiles?.map((profile) => (
+        <Box key={`${profile.id}-${profile.revision}`}>
+          <Typography variant="caption" component="div">
+            {profile.id} · revision {profile.revision} ·{" "}
+            {profile.affected_agents.map((a) => a.name).join(", ")}
+            {profile.concurrency !== null && ` · concurrency ${profile.concurrency}`}
+            {profile.tool_count !== null && ` · ${profile.tool_count} selected tools`}
+          </Typography>
+          {onAdopt &&
+            profiles
+              .filter(
+                (candidate) => candidate.id === profile.id && candidate.revision > profile.revision,
+              )
+              .sort((a, b) => b.revision - a.revision)
+              .slice(0, 1)
+              .map((candidate) =>
+                profile.affected_agents.map((agent) => (
+                  <Button
+                    size="small"
+                    disabled={disabled}
+                    key={agent.id}
+                    onClick={() => onAdopt(agent, candidate)}
+                  >
+                    Adopt revision {candidate.revision} for {agent.name}
+                  </Button>
+                )),
+              )}
+        </Box>
+      ))}
+    </>
+  );
+}
+
+export function AgentToolsEditor({
+  caller,
+  value,
+  catalog,
+  disabled,
+  onChange,
+  profiles,
+  onAdopt,
+}: {
+  onAdopt?: (agent: PolicySource["affected_agents"][number], profile: PolicySource) => void;
+  profiles?: PolicySource[] | null;
+  /** The agent kind these settings belong to; it never calls itself. */
+  caller: string;
+  value: AgentTools;
+  catalog: ToolsCatalog;
+  disabled: boolean;
+  onChange: (next: AgentTools) => void;
+}): React.JSX.Element {
   useProviderLabels();
   const calls = value.calls;
   const setCalls = (next: Partial<AgentTools["calls"]>): void => {
@@ -66,12 +120,20 @@ export function AgentToolsEditor(
     });
   };
   const targets = callableTargets(caller, catalog);
-  const allowed = calls.targets.map((target) => target.agent)
+  const allowed = calls.targets
+    .map((target) => target.agent)
     .filter((agent) => targetAllowedForCaller(agent, caller));
   const names = targets.map((target) => agentLabel(target.agent));
   return (
     <Box data-agent-tools-editor sx={{ color: "text.primary" }}>
       <Heading>Agent calls</Heading>
+      <ProfileSummary
+        caller={caller}
+        calls={calls}
+        profiles={profiles}
+        onAdopt={onAdopt}
+        disabled={disabled}
+      />
       <Row
         label="Allow calls"
         description={`Let this agent ask ${
@@ -86,16 +148,12 @@ export function AgentToolsEditor(
         />
       </Row>
       {targets.length > 1 && (
-        <Row
-          label="Default agent"
-          description="Auto tries the allowed agents in order"
-        >
+        <Row label="Default agent" description="Auto tries the allowed agents in order">
           <Select
             size="small"
             value={normalizedDefault(calls)}
             disabled={disabled || !calls.enabled}
-            onChange={(event): void =>
-              setCalls({ default: String(event.target.value) })}
+            onChange={(event): void => setCalls({ default: String(event.target.value) })}
             inputProps={{ "aria-label": "Default called agent" }}
             sx={{ minWidth: 128 }}
           >
@@ -110,9 +168,7 @@ export function AgentToolsEditor(
       )}
       <Stack spacing={1} sx={{ py: 0.75 }} data-call-targets>
         {targets.map(({ agent, presets, options = [] }) => {
-          const target = calls.targets.find((candidate) =>
-            candidate.agent === agent
-          );
+          const target = calls.targets.find((candidate) => candidate.agent === agent);
           return (
             <CallTargetCard
               key={agent}
@@ -124,35 +180,30 @@ export function AgentToolsEditor(
               disabled={disabled || !calls.enabled}
               onAllowed={(allowedNow): void =>
                 setCalls({
-                  targets: withTarget(
-                    calls.targets,
-                    agent,
-                    allowedNow,
-                    target,
-                  ),
-                })}
+                  targets: withTarget(calls.targets, agent, allowedNow, target),
+                })
+              }
               onChoice={(choice): void =>
                 setCalls({
                   targets: withTarget(calls.targets, agent, true, choice),
-                })}
+                })
+              }
             />
           );
         })}
       </Stack>
-      <Row
-        label="Concurrent calls"
-        description="Running at once from one session"
-      >
+      <Row label="Concurrent calls" description="Running at once from one session">
         <Select
           size="small"
           value={calls.max_concurrent}
           disabled={disabled || !calls.enabled}
-          onChange={(event): void =>
-            setCalls({ max_concurrent: Number(event.target.value) })}
+          onChange={(event): void => setCalls({ max_concurrent: Number(event.target.value) })}
           inputProps={{ "aria-label": "Concurrent call limit" }}
         >
           {choices(CONCURRENCY_CHOICES, calls.max_concurrent).map((limit) => (
-            <MenuItem key={limit} value={limit}>{limit}</MenuItem>
+            <MenuItem key={limit} value={limit}>
+              {limit}
+            </MenuItem>
           ))}
         </Select>
       </Row>
@@ -164,13 +215,14 @@ export function AgentToolsEditor(
           size="small"
           value={calls.max_per_turn}
           disabled={disabled || !calls.enabled}
-          onChange={(event): void =>
-            setCalls({ max_per_turn: Number(event.target.value) })}
+          onChange={(event): void => setCalls({ max_per_turn: Number(event.target.value) })}
           inputProps={{ "aria-label": "Calls per turn" }}
         >
-          {choices(TURN_LIMIT_CHOICES, calls.max_per_turn).map((
-            limit,
-          ) => <MenuItem key={limit} value={limit}>{limit}</MenuItem>)}
+          {choices(TURN_LIMIT_CHOICES, calls.max_per_turn).map((limit) => (
+            <MenuItem key={limit} value={limit}>
+              {limit}
+            </MenuItem>
+          ))}
         </Select>
       </Row>
       {calls.images !== undefined && (
@@ -202,14 +254,12 @@ export function AgentToolsEditor(
           checked={value.memory.tools}
           disabled={disabled}
           onChange={(_, checked): void =>
-            onChange({ ...value, memory: { ...value.memory, tools: checked } })}
+            onChange({ ...value, memory: { ...value.memory, tools: checked } })
+          }
           slotProps={{ input: { "aria-label": "Memory tools" } }}
         />
       </Row>
-      <Row
-        label="Automatic recall"
-        description="Relevant memory before each turn"
-      >
+      <Row label="Automatic recall" description="Relevant memory before each turn">
         <Switch
           checked={value.memory.recall}
           disabled={disabled}
@@ -217,31 +267,30 @@ export function AgentToolsEditor(
             onChange({
               ...value,
               memory: { ...value.memory, recall: checked },
-            })}
+            })
+          }
           slotProps={{ input: { "aria-label": "Memory automatic recall" } }}
         />
       </Row>
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        sx={{ display: "block", pb: 1 }}
-      >
-        The memory backend is the Plugin installed on the session's runtime
-        Machine. Changes apply when the session's agent next starts.
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", pb: 1 }}>
+        The memory backend is the Plugin installed on the session's runtime Machine. Changes apply
+        when the session's agent next starts.
       </Typography>
     </Box>
   );
 }
 
 /** A session's tools: its agent kind's defaults with this session's changes. */
-export function SessionToolsSection(
-  { sessionId, disabled = false, heading = true }: {
-    sessionId: string;
-    disabled?: boolean;
-    /** False when the surrounding layout already titles this section. */
-    heading?: boolean;
-  },
-): React.JSX.Element {
+export function SessionToolsSection({
+  sessionId,
+  disabled = false,
+  heading = true,
+}: {
+  sessionId: string;
+  disabled?: boolean;
+  /** False when the surrounding layout already titles this section. */
+  heading?: boolean;
+}): React.JSX.Element {
   useProviderLabels();
   const sharedSaving = useSessionToolsSaving(sessionId);
   const { value, error, saving, save } = useRemoteDocument(
@@ -252,34 +301,29 @@ export function SessionToolsSection(
   return (
     <Box data-session-tools sx={{ py: heading ? 1.5 : 0 }}>
       <Stack direction="row" alignItems="center" justifyContent="space-between">
-        <Typography
-          variant="overline"
-          color="text.secondary"
-          sx={{ letterSpacing: 0.8 }}
-        >
+        <Typography variant="overline" color="text.secondary" sx={{ letterSpacing: 0.8 }}>
           {heading ? "Tools" : ""}
         </Typography>
-        {value && (
-          overridden(value.override)
-            ? (
-              <Button
-                size="small"
-                disabled={saving || sharedSaving || disabled}
-                onClick={(): void =>
-                  save(() => saveSessionTools(sessionId, { schema: 1 }))}
-              >
-                Use {agentLabel(value.agent)} defaults
-              </Button>
-            )
-            : (
-              <Typography variant="caption" color="text.secondary">
-                {agentLabel(value.agent)} defaults
-              </Typography>
-            )
-        )}
+        {value &&
+          (overridden(value.override) ? (
+            <Button
+              size="small"
+              disabled={saving || sharedSaving || disabled}
+              onClick={(): void => save(() => saveSessionTools(sessionId, { schema: 1 }))}
+            >
+              Use {agentLabel(value.agent)} defaults
+            </Button>
+          ) : (
+            <Typography variant="caption" color="text.secondary">
+              {agentLabel(value.agent)} defaults
+            </Typography>
+          ))}
       </Stack>
-      {error && <Typography variant="caption" color="error">{error}
-      </Typography>}
+      {error && (
+        <Typography variant="caption" color="error">
+          {error}
+        </Typography>
+      )}
       {value && (
         <AgentToolsEditor
           caller={value.agent}
@@ -288,10 +332,11 @@ export function SessionToolsSection(
           disabled={saving || sharedSaving || disabled}
           onChange={(next): void => {
             const override = overrideFor(value.defaults, next);
-            save(
-              () => saveSessionTools(sessionId, override),
-              { ...value, effective: next, override },
-            );
+            save(() => saveSessionTools(sessionId, override), {
+              ...value,
+              effective: next,
+              override,
+            });
           }}
         />
       )}
@@ -302,33 +347,27 @@ export function SessionToolsSection(
 /** Defaults per agent kind; every session of that kind inherits them. */
 export function AgentToolsSettings(): React.JSX.Element {
   useProviderLabels();
-  const { value, error, saving, save } = useRemoteDocument(
-    fetchAgentTools,
-    "agent-tools",
-  );
+  const { value, error, saving, save } = useRemoteDocument(fetchAgentTools, "agent-tools");
   const [selected, setSelected] = useState<string | null>(null);
   const agents = value?.agents ?? [];
   const current = agents.find((entry) => entry.agent === selected) ?? agents[0];
   return (
     <Box data-agent-tools-settings sx={{ px: 1.5, pb: 1 }}>
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        sx={{ display: "block", pt: 1 }}
-      >
-        Defaults for every session of an agent kind. A session can change them
-        in its Tools.
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", pt: 1 }}>
+        Defaults for every session of an agent kind. A session can change them in its Tools.
       </Typography>
-      {error && <Typography variant="caption" color="error">{error}
-      </Typography>}
+      {error && (
+        <Typography variant="caption" color="error">
+          {error}
+        </Typography>
+      )}
       {current && value && (
         <>
           <Row label="Agent">
             <Select
               size="small"
               value={current.agent}
-              onChange={(event): void =>
-                setSelected(String(event.target.value))}
+              onChange={(event): void => setSelected(String(event.target.value))}
               inputProps={{ "aria-label": "Agent kind" }}
               sx={{ minWidth: 168 }}
             >
@@ -348,10 +387,11 @@ export function AgentToolsSettings(): React.JSX.Element {
                     return {
                       ...value,
                       agents: agents.map((entry) =>
-                        entry.agent === saved.agent ? saved : entry
+                        entry.agent === saved.agent ? { ...entry, ...saved } : entry,
                       ),
                     };
-                  })}
+                  })
+                }
               >
                 Reset
               </Button>
@@ -359,6 +399,8 @@ export function AgentToolsSettings(): React.JSX.Element {
           </Row>
           <AgentToolsEditor
             caller={current.agent}
+            profiles={current.profiles ?? null}
+            onAdopt={(agent, profile) => save(() => adoptProfile(agent, profile))}
             value={current.settings}
             catalog={value.catalog}
             disabled={saving}
@@ -368,7 +410,7 @@ export function AgentToolsSettings(): React.JSX.Element {
                 agents: agents.map((entry) =>
                   entry.agent === current.agent
                     ? { ...entry, settings: next, customized: true }
-                    : entry
+                    : entry,
                 ),
               };
               save(async () => {
@@ -376,7 +418,7 @@ export function AgentToolsSettings(): React.JSX.Element {
                 return {
                   ...value,
                   agents: agents.map((entry) =>
-                    entry.agent === saved.agent ? saved : entry
+                    entry.agent === saved.agent ? { ...entry, ...saved } : entry,
                   ),
                 };
               }, optimistic);

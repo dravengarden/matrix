@@ -628,7 +628,7 @@ pub async fn image_capabilities(
     if !profile.capabilities().contains(&capability) {
         return error("unsupported_capability", "not_submitted");
     }
-    let policy = agent_tools::effective(state, meta).calls;
+    let policy = agent_tools::admitted_calls(state, meta).await;
     let mut providers = Vec::new();
     for provider in agent_tools::CALL_TARGETS
         .into_iter()
@@ -731,7 +731,7 @@ fn provider_capability_entry(
 
 async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger: &Ledger) -> Value {
     let placement = ledger.placement();
-    let policy = agent_tools::effective(state, meta).calls;
+    let policy = agent_tools::admitted_calls(state, meta).await;
     let skills = match super::super::cowboy_skills::read_session(state, meta).await {
         Ok(skills) => skills,
         Err(code) => return error(code, "not_submitted"),
@@ -966,7 +966,7 @@ async fn start(
     // What the caller submitted: the replay of a repeated request id matches
     // against it, not against the agent a continuation resolves below.
     let submitted = requested;
-    let policy = agent_tools::effective(state, meta).calls;
+    let policy = agent_tools::admitted_calls(state, meta).await;
     // Before any approval: a person changes this in Tools, and neither Allow
     // once nor Allow for session may override it.
     if let Some(code) = agent_tools::capability_refusal(&policy, request.purpose.is_image()) {

@@ -892,6 +892,48 @@ pub fn effective(state: &AppState, session: &crate::core::SessionMeta) -> AgentT
     hub_effective(&state.hub, session)
 }
 
+/// Call preview and submission have the same frozen upper bound. A policy
+/// read failure must not turn an unavailable session into a legacy session.
+pub(super) async fn admitted_calls(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+) -> CallsPolicy {
+    let mut calls = effective(state, meta).calls;
+    match Box::pin(super::agents::policy::current(state, &meta.id)).await {
+        Ok(None) => return calls,
+        Ok(Some(policy)) => {
+            if let Some(targets) = policy.targets {
+                calls
+                    .targets
+                    .retain(|target| targets.contains(&target.agent));
+                if !valid_default(&calls.default, &calls.targets) {
+                    calls.default = AUTO.to_owned();
+                }
+            }
+            if let Some(limit) = policy.concurrency.and_then(|v| u16::try_from(v).ok()) {
+                calls.max_concurrent = calls.max_concurrent.min(limit);
+            }
+            if let Some(limit) = policy.delegation.and_then(|v| u16::try_from(v).ok()) {
+                calls.max_per_turn = calls.max_per_turn.min(limit);
+            }
+            calls.enabled &= calls.max_concurrent > 0
+                && calls.max_per_turn > 0
+                && !policy.denials.contains("calls")
+                && policy.actions.as_ref().is_none_or(|a| a.contains("calls"));
+            calls.images &= !policy.denials.contains("images");
+            calls.self_images &= !policy.denials.contains("self_images");
+        }
+        Err(cause) => {
+            tracing::debug!(%cause,"Session policy unavailable for managed calls");
+            calls.enabled = false;
+            calls.images = false;
+            calls.self_images = false;
+            calls.targets.clear();
+        }
+    }
+    calls
+}
+
 /// A delegated session takes the planner's effective switches, not just the
 /// preferences that differ from the planner's Provider defaults. Keep only
 /// call targets compatible with the executor's family, without changing the
@@ -1377,13 +1419,31 @@ fn catalog(state: &AppState, caller: Option<&str>) -> serde_json::Value {
 
 pub async fn list(
     State(state): State<Arc<AppState>>,
-    Extension(_authenticated): Extension<AuthenticatedProductRequest>,
+    Extension(authenticated): Extension<AuthenticatedProductRequest>,
 ) -> Response {
+    let owner = &authenticated.principal.user_id;
+    let profiles = if let Some(db) = &state.store {
+        match (db.profile_cards(owner).await, db.agents(owner).await) {
+            (Ok(cards), Ok(heads)) => Some((cards, heads)),
+            _ => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    } else {
+        None
+    };
     let agents: Vec<_> = agents_listing(&state)
         .into_iter()
         .map(|agent| {
             let (settings, customized) = agent_defaults(&state, &agent);
-            json!({"agent": agent, "settings": settings, "customized": customized})
+            let backend = cowboy_provider_sdk::backend::legacy_backend(&agent);
+            let sources = profiles.as_ref().map(|(cards,heads)|{
+                cards.iter().filter_map(|card|{
+                    let crate::store::policy_profiles::registry::Resource::Profile(policy)=&card.resource else {return None};
+                    let agents:Vec<_>=heads.iter().filter(|(id,head)|backend==Some(head.definition.backend_id.as_str()) && card.affected_agents.contains(id))
+                        .map(|(id,head)|json!({"id":id,"name":head.name,"revision":head.current_revision})).collect();
+                    (!agents.is_empty()).then(||json!({"id":card.id,"revision":card.revision,"affected_agents":agents,"concurrency":policy.concurrency,"tool_count":policy.tools.as_ref().map(BTreeSet::len)}))
+                }).collect::<Vec<_>>()
+            });
+            json!({"agent": agent, "settings": settings, "customized": customized,"profiles":sources})
         })
         .collect();
     Json(json!({"schema": SCHEMA, "agents": agents, "catalog": catalog(&state, None)}))

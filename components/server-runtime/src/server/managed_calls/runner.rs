@@ -1129,6 +1129,14 @@ async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<
             owner,
         )
         .map_err(|_| "provider_unavailable")?;
+    crate::server::agents::policy::reserve(
+        state,
+        &registration,
+        crate::server::agents::calls::active().as_ref(),
+        Some(&record.placement.parent_session_id),
+    )
+    .await
+    .map_err(|reason| crate::server::agents::policy::child_refusal(&reason))?;
     super::super::provider_accounts::registration::register(
         &state.accounts,
         registration,

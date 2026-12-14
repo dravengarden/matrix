@@ -149,13 +149,11 @@ pub(super) const TABLES: [(&str, &str); 3] = [
     ("sqlite", include_str!("sqlite.txt")),
     ("evals_sqlite", include_str!("evals_sqlite.txt")),
 ];
-fn build() -> Registry {
-    let mut map = Registry::new();
-    documents(&mut map);
+fn card_fields(map: &mut Registry) {
     for kind in super::cards::KINDS {
         for (field, ty) in kind.facts {
             add(
-                &mut map,
+                map,
                 entry(
                     &format!("card.{}.facts.{field}", kind.name),
                     ty,
@@ -167,6 +165,11 @@ fn build() -> Registry {
             );
         }
     }
+}
+fn build() -> Registry {
+    let mut map = Registry::new();
+    documents(&mut map);
+    card_fields(&mut map);
     tables(&mut map);
     for key in include_str!("settings.txt").lines() {
         let (bucket, authority, activation) = match key {
@@ -223,7 +226,28 @@ fn build() -> Registry {
             Sovereign,
             Restart,
         ),
-        ("custody", "credential_material", S, Neutral, Live),
+        (
+            "custody",
+            "credential_material mcp_servers.secret",
+            S,
+            Neutral,
+            Live,
+        ),
+        ("accounts", "mcp_servers.grant", C, Sovereign, Live),
+        (
+            "agents",
+            "policy_profiles mcp_servers agent_policy_profiles agent_skills agent_mcp_servers",
+            B,
+            Bounded,
+            NextExecution,
+        ),
+        (
+            "store",
+            "session_agents.policy_snapshot session_agents.policy_digest sessions.required_policy_schema",
+            X,
+            Neutral,
+            NextExecution,
+        ),
         ("analytics", "telemetry", X, Neutral, Live),
         (
             "agents",

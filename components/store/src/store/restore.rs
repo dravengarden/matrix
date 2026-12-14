@@ -169,6 +169,7 @@ impl Store {
     /// Read session metadata independently of any transcript payload. This
     /// startup API assumes the Controller's normal quiescent restore window.
     pub async fn load_restore_index(&self) -> Result<Vec<RestoreIndexRow>> {
+        self.verify_policy_index().await?;
         match &self.backend {
             StorageBackend::Postgres(backend) => backend.load_restore_index().await,
             StorageBackend::Sqlite(backend) => backend.load_restore_index().await,
@@ -178,6 +179,7 @@ impl Store {
     /// Read the tail matching an index row. The caller must fence writes and
     /// deletion/reset between reading the index and installing this tail.
     pub async fn load_restore_tail(&self, id: &str, event_count: u64) -> Result<RestoreTail> {
+        self.frozen_policy(id).await?;
         match &self.backend {
             StorageBackend::Postgres(backend) => backend.load_restore_tail(id, event_count).await,
             StorageBackend::Sqlite(backend) => backend.load_restore_tail(id, event_count).await,

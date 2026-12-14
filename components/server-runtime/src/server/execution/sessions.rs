@@ -566,6 +566,13 @@ async fn create_checked(
         inheritance.is_some() || authenticated.caller.is_person(),
     )?;
     let _publication = state.hub.defer_session_publication(&session_id);
+    crate::server::agents::policy::reserve(
+        state,
+        &registration,
+        request.binding.as_ref(),
+        inheritance.map(|i| i.source_session_id.as_str()),
+    )
+    .await?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
     crate::server::agents::persist(

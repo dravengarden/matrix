@@ -167,6 +167,13 @@ const TABLES: &[&str] = &[
     "provider_accounts",
     "agents",
     "agent_revisions",
+    "skills",
+    "agent_skills",
+    "mcp_servers",
+    "agent_mcp_servers",
+    "policy_profiles",
+    "agent_policy_profiles",
+    "session_policy_intents",
     "routes",
     "agent_replacements",
     "binding_snapshots",
@@ -580,6 +587,38 @@ fn require_tables(
     Ok(())
 }
 
+const POLICY_TABLES: &[&str] = &[
+    "skills",
+    "agent_skills",
+    "mcp_servers",
+    "agent_mcp_servers",
+    "policy_profiles",
+    "agent_policy_profiles",
+    "session_policy_intents",
+];
+
+async fn check_source(snapshot: &mut PgConnection) -> Result<bool> {
+    let available = postgres_tables(snapshot).await?;
+    let legacy = POLICY_TABLES.iter().all(|name| !available.contains(*name))
+        && !postgres_columns(snapshot, "sessions")
+            .await?
+            .contains_key("required_policy_schema")
+        && !postgres_columns(snapshot, "session_agents")
+            .await?
+            .keys()
+            .any(|key| matches!(key.as_str(), "policy_digest" | "policy_snapshot"));
+    require_tables(
+        &available,
+        TABLES
+            .iter()
+            .chain(EVAL_LEDGER_TABLES)
+            .copied()
+            .filter(|name| !legacy || !POLICY_TABLES.contains(name)),
+        "PostgreSQL",
+    )?;
+    Ok(legacy)
+}
+
 async fn copy_snapshot(
     source: &mut PgConnection,
     main: &mut SqliteConnection,
@@ -593,11 +632,7 @@ async fn copy_snapshot(
         .execute(&mut *snapshot)
         .await
         .context("configuring source snapshot")?;
-    require_tables(
-        &postgres_tables(&mut snapshot).await?,
-        TABLES.iter().chain(EVAL_LEDGER_TABLES).copied(),
-        "PostgreSQL",
-    )?;
+    let legacy = check_source(&mut snapshot).await?;
     require_tables(
         &sqlite_tables(main).await?,
         TABLES.iter().copied(),
@@ -640,6 +675,10 @@ async fn copy_snapshot(
         (&mut *evals_tx, EVAL_LEDGER_TABLES),
     ] {
         for &table in tables {
+            if legacy && POLICY_TABLES.contains(&table) {
+                copied.insert(table.to_owned(), 0);
+                continue;
+            }
             if table == "eval_session_rollup_dirty" {
                 // Copy the source queue verbatim after the hourly dirty
                 // trigger has marked the hours copied from the source.
@@ -649,7 +688,7 @@ async fn copy_snapshot(
             }
             copied.insert(
                 table.to_owned(),
-                copy_table(&mut snapshot, destination, table).await?,
+                copy_table(&mut snapshot, destination, table, legacy).await?,
             );
         }
         verify_copy_counts(destination, tables, &copied).await?;
@@ -693,10 +732,20 @@ async fn copy_table(
     source: &mut PgConnection,
     destination: &mut SqliteConnection,
     table: &str,
+    legacy: bool,
 ) -> Result<u64> {
     eprintln!("copying {table}...");
     let source_columns = postgres_columns(source, table).await?;
-    let destination_columns = sqlite_columns(destination, table).await?;
+    let mut destination_columns = sqlite_columns(destination, table).await?;
+    if legacy {
+        destination_columns.retain(|c| {
+            !matches!(
+                (table, c.as_str()),
+                ("sessions", "required_policy_schema")
+                    | ("session_agents", "policy_snapshot" | "policy_digest")
+            )
+        });
+    }
     ensure_column_contract(table, &source_columns, &destination_columns)?;
     let (select_sql, insert_sql) = copy_statements(table, &source_columns, &destination_columns)?;
     let mut rows = sql::query_scalar::<_, String>(&select_sql).fetch(source);

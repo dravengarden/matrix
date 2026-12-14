@@ -1,0 +1,310 @@
+use super::{snapshot::*, *};
+fn policy(bits: u32) -> EffectivePolicy {
+    let set: Names = (0..5)
+        .filter(|i| bits & (1 << i) != 0)
+        .map(|i| i.to_string())
+        .collect();
+    EffectivePolicy {
+        actions: Some(set.clone()),
+        tools: Some(set.clone()),
+        methods: Some(set.clone()),
+        targets: Some(set.clone()),
+        placements: Some(set.clone()),
+        sources: Some(set),
+        spend_micros: Some(u64::from(bits)),
+        concurrency: Some(bits),
+        delegation: Some(bits),
+        sandboxes: Some(if bits > 16 {
+            [Sandbox::ReadOnly, Sandbox::WorkspaceWrite].into()
+        } else {
+            [Sandbox::ReadOnly].into()
+        }),
+        ..Default::default()
+    }
+}
+fn floors() -> Vec<Floor> {
+    REQUIRED
+        .iter()
+        .copied()
+        .chain([
+            Input::Route,
+            Input::Parent,
+            Input::Trigger,
+            Input::Profile,
+            Input::Call,
+            Input::Caller,
+            Input::Session,
+            Input::Frozen,
+        ])
+        .map(|kind| Floor {
+            kind,
+            id: "a".into(),
+            revision: 1,
+            policy: EffectivePolicy::default(),
+        })
+        .collect()
+}
+#[test]
+fn every_input_narrows() {
+    let mut inputs = floors();
+    for index in 0..inputs.len() {
+        for bits in 0..32 {
+            for mask in 0..32 {
+                inputs[index].policy = policy(bits);
+                let before = EffectivePolicy::resolve(&inputs).unwrap();
+                let mut subset = policy(bits & mask);
+                subset.approvals.insert("review".into());
+                subset.denials.insert("4".into());
+                inputs[index].policy = subset;
+                let after = EffectivePolicy::resolve(&inputs).unwrap();
+                let mut expected = after.clone();
+                expected.restrict(&before);
+                assert_eq!(expected, after);
+                assert!(after.approvals.contains("review"));
+                assert!(!after.actions.unwrap().contains("4"));
+            }
+        }
+        inputs[index].policy = EffectivePolicy::default();
+    }
+}
+#[test]
+fn empty_conflict_and_rollback() {
+    let mut inputs = floors();
+    assert_eq!(
+        EffectivePolicy::resolve(&inputs[1..]),
+        Err(Refusal::MissingFloor)
+    );
+    inputs[0].policy = policy(0);
+    let empty = EffectivePolicy::resolve(&inputs).unwrap();
+    assert_eq!(empty.sources, Some(Names::new()));
+    assert!(empty.rollback_parity(&empty).is_ok());
+    assert!(empty.rollback_parity(&EffectivePolicy::default()).is_err());
+    inputs[1].policy.sandboxes = Some([Sandbox::Unrestricted].into());
+    assert_eq!(
+        EffectivePolicy::resolve(&inputs),
+        Err(Refusal::SandboxConflict)
+    );
+    inputs[1].policy = EffectivePolicy::default();
+    inputs
+        .iter_mut()
+        .find(|f| f.kind == Input::Caller)
+        .unwrap()
+        .policy = policy(1);
+    assert_eq!(EffectivePolicy::resolve(&inputs), Err(Refusal::Escalation));
+}
+#[test]
+fn canonical_snapshot_checks_scope_and_maximum() {
+    let mut inputs = floors();
+    inputs[0].policy = policy(7);
+    let mut scope = Scope {
+        owner: "root".into(),
+        session: "s".into(),
+        incarnation: 100,
+        agent_no: 1,
+        agent: "agent".into(),
+        revision: 1,
+        placement: "0".into(),
+    };
+    let snapshot = Snapshot::admit(scope.clone(), BTreeSet::new(), inputs.clone()).unwrap();
+    inputs.reverse();
+    inputs.push(inputs[0].clone());
+    let again = Snapshot::admit(scope.clone(), BTreeSet::new(), inputs).unwrap();
+    let (digest, json) = snapshot.encode().unwrap();
+    assert_eq!(again.encode().unwrap(), (digest.clone(), json.clone()));
+    assert_eq!(Snapshot::verify(&scope, &digest, &json).unwrap(), snapshot);
+    assert!(Snapshot::verify(&scope, &digest, &format!("{json} ")).is_err());
+    scope.incarnation += 1;
+    assert!(Snapshot::verify(&scope, &digest, &json).is_err());
+    assert_eq!(snapshot.enforce(floors()).unwrap(), snapshot.maximum);
+}
+
+async fn projection_contract(url: &str) -> anyhow::Result<()> {
+    use crate::store::{Store, fixtures::session, reader_floor::AgentRevision};
+    let dir = tempfile::tempdir()?;
+    let db = Store::connect(url, dir.path().join("artifacts")).await?;
+    db.migrate().await?;
+    db.execute_for_test("INSERT INTO users(id,username,password_algo,password_hash) VALUES ('root','policy-fixture','fixture','fixture')").await?;
+    let mut meta = session("policy-session");
+    meta.owner_user_id = Some("root".into());
+    let d: AgentRevision = serde_json::from_value(serde_json::json!({
+    "runtime":"codex","backend_id":"codex.openai","account_id":meta.provider_account_id.as_str(),"model":"m","effort":"low",
+    "override_policy":{},"placement":{},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{},"concurrency":1,"roles":[],"unattended_eligible":false
+    }))?;
+    let agent = db.create_agent("root", "Test", &d, None).await?;
+    db.index_agent_resources().await?;
+    let cards = db.profile_cards("root").await?;
+    assert_eq!(cards.len(), 1);
+    assert!(db.profile_cards("other").await?.is_empty());
+    let card = &cards[0];
+    let registry::Resource::Profile(policy) = &card.resource else {
+        unreachable!()
+    };
+    let mut inputs = floors();
+    inputs.retain(|floor| floor.kind != Input::Profile);
+    inputs.push(Floor {
+        kind: Input::Profile,
+        id: card.id.clone(),
+        revision: 1,
+        policy: policy.clone(),
+    });
+    db.reserve_session_policy(&meta.id, "root", &agent, 1, &inputs)
+        .await?;
+    db.insert_session(&meta).await?;
+    let frozen = db.frozen_policy(&meta.id).await?.unwrap();
+    db.revise_agent("root", &agent, 1, "Next", &d, false)
+        .await?;
+    assert!(
+        db.revise_agent("root", &agent, 1, "Stale", &d, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(db.profile_cards("root").await?[0].revision, 2);
+    assert_eq!(db.frozen_policy(&meta.id).await?.unwrap(), frozen);
+    check_adoption(&db, &agent, &d).await?;
+    db.reconcile_session_agents().await?;
+    db.execute_for_test(
+        "UPDATE session_agents SET policy_digest='corrupt' WHERE session_id='policy-session'",
+    )
+    .await?;
+    assert!(db.reconcile_session_agents().await.is_err());
+    db.execute_for_test("DELETE FROM session_agents WHERE session_id='policy-session'")
+        .await?;
+    assert!(db.reconcile_session_agents().await.is_err());
+    assert!(db.frozen_policy(&meta.id).await.is_err());
+    Ok(())
+}
+#[tokio::test]
+async fn sqlite_projection_contract() -> anyhow::Result<()> {
+    projection_contract("sqlite::memory:").await
+}
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL fixture; just test-postgres"]
+async fn postgres_projection_contract() -> anyhow::Result<()> {
+    projection_contract(&std::env::var("COWBOY_TEST_POSTGRES_URL")?).await
+}
+
+async fn check_adoption(
+    db: &crate::store::Store,
+    agent: &str,
+    d: &crate::store::reader_floor::AgentRevision,
+) -> anyhow::Result<()> {
+    use registry::{Resource, Selection};
+    let other = db.create_agent("root", "Other", d, None).await?;
+    let profile = Resource::Profile(db.pinned_profiles("root", agent, 2).await?.remove(0).policy);
+    let (id, revision) = db
+        .append_resource_revision("root", &profile, None, false)
+        .await?;
+    let set = [Selection {
+        id: id.clone(),
+        revision,
+        constraints: None,
+    }];
+    assert!(db.adopt_resources("root", agent, 2, &[]).await.is_err());
+    assert!(db.adopt_resources("other", agent, 2, &set).await.is_err());
+    db.adopt_resources("root", agent, 2, &set).await?;
+    db.adopt_resources("root", &other, 1, &set).await?;
+    assert_eq!(db.profile_cards("root").await?[0].affected_agents.len(), 2);
+    let restrictions = Resource::Profile(policy(0));
+    let (_, next) = db
+        .append_resource_revision("root", &restrictions, Some((&id, 1)), false)
+        .await?;
+    assert!(
+        db.append_resource_revision("root", &profile, Some((&id, 1)), false)
+            .await
+            .is_err()
+    );
+    assert!(db.adopt_resources("root", agent, 3, &set).await.is_err());
+    let new = [Selection {
+        id: id.clone(),
+        revision: next,
+        constraints: None,
+    }];
+    assert!(db.adopt_resources("root", agent, 3, &new).await.is_err());
+    assert_eq!(db.pinned_profiles("root", agent, 3).await?[0].revision, 1);
+    assert_eq!(db.pinned_profiles("root", &other, 2).await?[0].revision, 1);
+    db.append_resource_revision("root", &profile, Some((&id, next)), true)
+        .await?;
+    assert!(
+        db.adopt_resources(
+            "root",
+            agent,
+            3,
+            &[Selection {
+                id,
+                revision: next + 1,
+                constraints: None
+            }]
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn skill_requirements_and_mcp_selections_do_not_grant_access() {
+    use crate::store::{
+        mcp_servers::{Placement, Server, Transport},
+        skills::Skill,
+    };
+    let skill = Skill {
+        catalog_id: "review".into(),
+        summary: String::new(),
+        triggers: Names::new(),
+        runtimes: ["codex".into()].into(),
+        agents: Some(["agent".into()].into()),
+        requires: ["review".into()].into(),
+    };
+    let capabilities = skill.requires.clone();
+    assert!(skill.compatible("codex", "agent", &capabilities));
+    assert!(!skill.compatible("codex", "agent", &Names::new()));
+    assert!(!skill.compatible("codex", "other", &capabilities));
+    assert!(!skill.compatible("other", "agent", &capabilities));
+    let mut selected = Server {
+        name: "reports".into(),
+        transport: Transport::Stdio,
+        placement: Placement::Workspace,
+        tools: ["list".into()].into(),
+        sources: Names::new(),
+    };
+    let signed = selected.clone();
+    let allowed = selected.admission(&signed, true, true).unwrap();
+    assert_eq!(allowed.sources, Some(Names::new()));
+    assert!(selected.admission(&signed, false, true).is_none());
+    assert!(selected.admission(&signed, true, false).is_none());
+    selected.sources.insert("private".into());
+    assert!(selected.admission(&signed, true, true).is_none());
+    selected.transport = Transport::Http;
+    assert!(!selected.supported());
+    selected.placement = Placement::AuthorizedEndpoint;
+    assert!(selected.supported());
+}
+
+#[test]
+fn binding_epoch_and_empty_source_denial_survive_snapshot_round_trip() {
+    let mut inputs = floors();
+    inputs[0].policy.tools = Some(["list".into()].into());
+    inputs[0].policy.sources = Some(Names::new());
+    let scope = Scope {
+        owner: "root".into(),
+        session: "s".into(),
+        incarnation: 100,
+        agent_no: 1,
+        agent: "agent".into(),
+        revision: 1,
+        placement: "hawk".into(),
+    };
+    let pin = Pin {
+        id: "reports".into(),
+        revision: 2,
+        epoch: Some("epoch".into()),
+    };
+    let snapshot = Snapshot::admit(scope.clone(), [pin].into(), inputs).unwrap();
+    let (digest, json) = snapshot.encode().unwrap();
+    let restored = Snapshot::verify(&scope, &digest, &json).unwrap();
+    let tools = ["list".into()];
+    assert!(restored.admits_mcp("reports", "epoch", &tools, &[], None));
+    assert!(!restored.admits_mcp("reports", "epoch", &tools, &["private".into()], None));
+    assert!(!restored.admits_mcp("reports", "stale", &tools, &[], None));
+    assert!(!restored.admits_mcp("reports", "epoch", &["write".into()], &[], None));
+}

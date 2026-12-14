@@ -42,6 +42,8 @@ impl ExitProof {
 macro_rules! journal {
     ($plan:ident, $phase:ident, $commit:ident, $db:ty, $event_stamp:literal, $event_time:literal, $capture:path) => {
         async fn $plan(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op: &str, from: &AgentRef, to: &AgentRef, target: Option<&Target>) -> Result<()> {
+            let required:Option<i64>=sql::query_scalar("SELECT required_policy_schema FROM sessions WHERE id=$1").bind(key.session_id()).fetch_one(&mut **tx).await?;
+            ensure!(required.is_none(),"advance requires a new policy snapshot");
             ensure!(key.agent_no()==from.agent_no && from.agent_no!=to.agent_no && to.agent_no>0, "advance identity mismatch");
             let active_uninstalls = sql::query_scalar::<_, String>("SELECT p.plugin_id FROM plugin_uninstall_operations p JOIN sessions s ON s.machine_id=p.machine_id WHERE s.id=$1 AND p.phase NOT IN ('completed','compensated','aborted')").bind(key.session_id()).fetch_all(&mut **tx).await?;
             ensure!(!active_uninstalls.iter().any(|p| p==&from.provider || p==&to.provider), "Plugin uninstall pending");
@@ -97,6 +99,8 @@ macro_rules! journal {
             Ok(())
         }
         async fn $commit(tx: &mut sqlx::Transaction<'_, $db>, key: &SessionAgentKey, op:&str, target:&Target) -> Result<()> {
+            let required:Option<i64>=sql::query_scalar("SELECT required_policy_schema FROM sessions WHERE id=$1").bind(key.session_id()).fetch_one(&mut **tx).await?;
+            ensure!(required.is_none(),"advance requires a new policy snapshot");
             let (from,to,phase,receipt): (Value,Value,String,Option<Value>)=sql::query_as("SELECT from_agent,to_agent,phase,receipt FROM session_agent_advances WHERE session_id=$1 AND operation_id=$2").bind(key.session_id()).bind(op).fetch_one(&mut **tx).await?;
             let from: AgentRef=serde_json::from_value(from)?;
             if let Some(persisted)=to.get("target") {

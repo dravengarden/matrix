@@ -2,8 +2,11 @@ account_metadata
 active_client_leases
 admin_passkeys
 agent_api_operations
+agent_mcp_servers
+agent_policy_profiles
 agent_replacements
 agent_revisions
+agent_skills
 agents
 approval_notices
 archived_lineage_events
@@ -71,6 +74,7 @@ managed_call_approvals
 managed_call_notices
 managed_review_inputs
 managed_review_sources
+mcp_servers
 native_conversation_purges
 notification_deliveries
 notification_intents
@@ -81,6 +85,7 @@ plugin_install_operations
 plugin_install_staging_resolutions
 plugin_uninstall_operations
 plugin_uninstall_resolutions
+policy_profiles
 portolan_approvals
 portolan_audit
 portolan_outbox
@@ -129,6 +134,7 @@ session_lineage_edges
 session_mutation_receipts
 session_native_conversations
 session_pinned_docs
+session_policy_intents
 session_turn_completions
 session_widget_clears
 session_widget_html_stage_begins
@@ -140,6 +146,7 @@ session_widgets
 session_worker_task_observations
 sessions
 settings
+skills
 standalone_browser_operations
 standalone_browsers
 subagent_definitions

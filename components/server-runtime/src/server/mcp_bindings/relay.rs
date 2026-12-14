@@ -169,6 +169,42 @@ fn envelope(value: Value) -> Value {
     }
 }
 
+async fn policy_current(
+    state: &AppState,
+    profile: &crate::mcp_binding::ProcessProfile,
+    method: Option<&str>,
+) -> bool {
+    let Some(db) = &state.store else { return true };
+    match db.frozen_policy(&profile.session_id).await {
+        Ok(None) => true,
+        Err(_) => false,
+        Ok(Some(snapshot)) => {
+            let Ok(Some(current)) = Box::pin(crate::server::agents::policy::current(
+                state,
+                &profile.session_id,
+            ))
+            .await
+            else {
+                return false;
+            };
+            current
+                .sources
+                .as_ref()
+                .is_some_and(|allowed| profile.binding.sources.iter().all(|s| allowed.contains(s)))
+                && current.tools.as_ref().is_some_and(|allowed| {
+                    profile.binding.tools.iter().all(|t| allowed.contains(t))
+                })
+                && snapshot.admits_mcp(
+                    &profile.binding.name,
+                    &profile.epoch,
+                    &profile.binding.tools,
+                    &profile.binding.sources,
+                    method,
+                )
+        }
+    }
+}
+
 async fn handle_inner(
     state: &Arc<AppState>,
     connection: &ConnectionToken,
@@ -197,6 +233,12 @@ async fn handle_inner(
             let RelayAction::Request { message, .. } = &request.action else {
                 unreachable!()
             };
+            let profile = session.admission.lock().profile(&state.service_id);
+            let method = message.get("method").and_then(Value::as_str);
+            if !policy_current(state, &profile, method).await || session.current(state).is_err() {
+                retire(state, handle, &session);
+                return failure("mcp_authority_ended");
+            }
             let mut flight = InFlight {
                 state: Arc::downgrade(state),
                 session: Arc::clone(&session),
@@ -216,6 +258,10 @@ async fn handle_inner(
             if let Err(code) = session.current(state) {
                 retire(state, handle, &session);
                 return failure(code);
+            }
+            if !policy_current(state, &profile, method).await || session.current(state).is_err() {
+                retire(state, handle, &session);
+                return failure("mcp_authority_ended");
             }
             match response {
                 Ok(value) if value.get("response").is_some() => {
@@ -272,6 +318,9 @@ async fn open_admitted(
     permit: OwnedSemaphorePermit,
 ) -> Result<(String, Arc<Session>), &'static str> {
     let profile = admission.profile(&state.service_id);
+    if !policy_current(state, &profile, None).await {
+        return Err("mcp_not_admitted");
+    }
     if profile.execution_machine != connection.machine_id() {
         return Err("mcp_wrong_execution_machine");
     }
