@@ -9,6 +9,7 @@ mod dispatch;
 mod in_flight_writes;
 mod provider_reload_writes;
 mod store_writer;
+mod wakeup_writes;
 
 use super::*;
 #[cfg(test)]
@@ -472,6 +473,9 @@ async fn apply_non_event_write(
     write: &StoreWrite,
     acks: Option<&crate::core::StoreAckSink>,
 ) -> NonEventWriteOutcome {
+    if let StoreWrite::UpsertWakeup { ack_id, .. } = write {
+        return apply_wakeup_write(store, write, ack_id.zip(acks)).await;
+    }
     if let StoreWrite::SetAgentSessionId {
         session_id,
         agent_session_id: Some(id),
@@ -609,6 +613,19 @@ async fn apply_non_event_write(
         );
     }
     outcome
+}
+
+async fn apply_wakeup_write(
+    store: &Store,
+    write: &StoreWrite,
+    ack: Option<(u64, &crate::core::StoreAckSink)>,
+) -> NonEventWriteOutcome {
+    match wakeup_writes::apply(store, write, ack).await {
+        Ok(()) => NonEventWriteOutcome::Committed,
+        Err(wakeup_writes::Failure::Terminal) => NonEventWriteOutcome::TerminalFailure,
+        Err(wakeup_writes::Failure::ForeignKey) => NonEventWriteOutcome::ForeignKeyFailure,
+        Err(wakeup_writes::Failure::Retryable) => NonEventWriteOutcome::RetryableFailure,
+    }
 }
 
 async fn retry_conditional_pending_write(
@@ -869,6 +886,7 @@ pub async fn apply_store_write(store: &Store, write: &StoreWrite) -> anyhow::Res
             session_id,
             fire_at_ms,
             prompt,
+            ..
         } => store
             .upsert_wakeup(session_id, *fire_at_ms, prompt)
             .await

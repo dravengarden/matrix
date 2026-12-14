@@ -13,7 +13,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::super::super::{AppState, background_tasks::CallOrigin};
-use super::super::approval::{DeferredCall, Gate};
+use super::super::approval::{
+    CONFLICT_CODE, DeferredCall, Gate, check_preset_durable, conflict, gate_preset,
+};
 use super::error;
 use super::fable_gate::{
     contains_ascii_word, extract_prompt_text, has_conditional_rule_prefix, has_local_negation,
@@ -70,7 +72,8 @@ pub(super) async fn admit_review_astra_max(
         return Ok(());
     }
     if let Some(outcome) =
-        check_existing_authorization(state, meta, owner_turn, request, preset_id).await
+        check_existing_authorization(state, meta, owner_turn, request, (ctx.requested, preset_id))
+            .await
     {
         return outcome;
     }
@@ -80,14 +83,8 @@ pub(super) async fn admit_review_astra_max(
         .map_or("undeclared", String::as_str);
     let request_ui_approval = ctx.ask || matches!(ctx.origin, CallOrigin::Gateway);
     if request_ui_approval {
-        let outcome = await_preset_approval(state, meta, request, provider, preset_id, ctx);
-        let log_outcome = match &outcome {
-            Ok(()) => "approved",
-            Err(val) if val.get("approval").and_then(Value::as_str) == Some("pending") => {
-                "astra_max_approval_pending"
-            }
-            Err(_) => "calls_declined",
-        };
+        let outcome = await_preset_approval(state, meta, request, provider, preset_id, ctx).await;
+        let log_outcome = log_outcome(&outcome);
         super::super::selection::emit_routed(
             meta,
             Some(&ctx.call_id),
@@ -152,21 +149,16 @@ pub(super) async fn admit_analysis_astra_max(
         return Ok(());
     }
     if let Some(outcome) =
-        check_existing_authorization(state, meta, owner_turn, request, preset_id).await
+        check_existing_authorization(state, meta, owner_turn, request, (ctx.requested, preset_id))
+            .await
     {
         return outcome;
     }
     let context_ask = !request.context.sessions.is_empty();
     let request_ui_approval = ctx.ask || matches!(ctx.origin, CallOrigin::Gateway);
     if request_ui_approval {
-        let outcome = await_preset_approval(state, meta, request, provider, preset_id, ctx);
-        let log_outcome = match &outcome {
-            Ok(()) => "approved",
-            Err(val) if val.get("approval").and_then(Value::as_str) == Some("pending") => {
-                "astra_max_approval_pending"
-            }
-            Err(_) => "calls_declined",
-        };
+        let outcome = await_preset_approval(state, meta, request, provider, preset_id, ctx).await;
+        let log_outcome = log_outcome(&outcome);
         tracing::info!(
             event_name = signal_codes::SignalCode::CowboyAnalysisRouted.as_str(),
             request_id = %request.request_id,
@@ -192,21 +184,34 @@ pub(super) async fn admit_analysis_astra_max(
     Err(refused)
 }
 
+fn log_outcome(outcome: &Result<(), Value>) -> &'static str {
+    match outcome {
+        Ok(()) => "approved",
+        Err(val) if val.get("approval").and_then(Value::as_str) == Some("pending") => {
+            "astra_max_approval_pending"
+        }
+        Err(val) if val.pointer("/error/code").and_then(Value::as_str) == Some(CONFLICT_CODE) => {
+            CONFLICT_CODE
+        }
+        Err(_) => "calls_declined",
+    }
+}
+
 async fn check_existing_authorization(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     owner_turn: i64,
     request: &Request,
-    preset_id: &str,
+    (requested, preset_id): (&str, &str),
 ) -> Option<Result<(), Value>> {
-    match state
-        .managed_calls
-        .approvals
-        .check_preset(&meta.id, &request.request_id, preset_id)
-    {
-        Some(Gate::Approved) => return Some(Ok(())),
-        Some(Gate::Declined) => return Some(Err(error("calls_declined", "not_submitted"))),
-        Some(Gate::Pending) | None => {}
+    match check_preset_durable(state, &meta.id, request, requested, preset_id).await {
+        // An unreadable approval ledger grants nothing; the owner's own
+        // request below may still authorize the call.
+        Err(refusal) => tracing::warn!(?refusal, "restricted preset approval unreadable"),
+        Ok(Some(Gate::Pending) | None) => {}
+        Ok(Some(Gate::Approved)) => return Some(Ok(())),
+        Ok(Some(Gate::Declined)) => return Some(Err(error("calls_declined", "not_submitted"))),
+        Ok(Some(Gate::Conflict)) => return Some(Err(conflict(None))),
     }
     if owner_requested_or_approved_astra_max(&state.hub, state.store.as_ref(), &meta.id, owner_turn)
         .await
@@ -216,7 +221,7 @@ async fn check_existing_authorization(
     None
 }
 
-fn await_preset_approval(
+async fn await_preset_approval(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     request: &Request,
@@ -232,9 +237,11 @@ fn await_preset_approval(
         origin: ctx.origin.clone(),
     });
     let approvals = &state.managed_calls.approvals;
-    match approvals.refused_preset(&meta.id, request, provider, preset_id, deferred) {
+    let agents = (provider, ctx.requested);
+    match gate_preset(state, &meta.id, request, agents, preset_id, deferred).await? {
         (Gate::Approved, _) => Ok(()),
         (Gate::Declined, _) => Err(error("calls_declined", "not_submitted")),
+        (Gate::Conflict, approval_id) => Err(conflict(approval_id.as_deref())),
         (Gate::Pending, approval_id) => {
             state
                 .hub

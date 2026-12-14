@@ -1182,4 +1182,120 @@ mod tests {
             .expect("unpinned live worker can move to Trash");
         assert!(state.hub.session_is_trashed(session_id));
     }
+
+    /// `chg-0hf36e` req-s3wk02: a wakeup Trash refused durably never arms
+    /// the live scheduler, so it cannot fire after a Restore before its
+    /// deadline, while a replacement admitted after Restore arms and fires.
+    #[tokio::test]
+    async fn refused_wakeup_never_arms_live_scheduler_across_restore() {
+        use crate::core::{PersistenceHealth, StoreSink};
+        use crate::scheduler::ScheduleCmd;
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts"))
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let health = Arc::new(PersistenceHealth::default());
+        let (sink, rx) = StoreSink::channel(8192, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let writer = tokio::spawn(crate::server::background_jobs::run_store_writer_with_acks(
+            store.clone(),
+            rx,
+            health,
+            shutdown,
+            Some(hub.store_ack_sink()),
+        ));
+        // The live scheduler, behind a tap recording every arm it receives.
+        let (tap_tx, mut armed) = tokio::sync::mpsc::channel(16);
+        hub.set_scheduler_tx(tap_tx);
+        let (scheduler_tx, scheduler_rx) = tokio::sync::mpsc::channel(16);
+        let scheduler = tokio::spawn(crate::scheduler::run_scheduler(hub.clone(), scheduler_rx));
+        let flush = || async {
+            assert!(hub.store_barrier().unwrap().await.unwrap().unwrap());
+        };
+        let id = "sleeper";
+        let meta = crate::store::fixtures::session(id);
+        store.insert_session(&meta).await.unwrap();
+        assert!(hub.project_persisted_session(meta));
+
+        // Trash wins the race: its durable write commits before the wakeup's.
+        store
+            .set_sessions_trashed(&[id.to_owned()], Some(1))
+            .await
+            .unwrap();
+        hub.schedule_wakeup(id, 60, "refused wakeup".into());
+        flush().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(armed.try_recv().is_err(), "a refused wakeup never arms");
+        assert!(store.load_wakeups().await.unwrap().is_empty());
+        assert_eq!(hub.wakeup_generation(id), Some(1));
+
+        // Restore long before the refused wakeup's deadline, then the agent
+        // schedules a replacement.
+        store
+            .set_sessions_trashed(&[id.to_owned()], None)
+            .await
+            .unwrap();
+        hub.schedule_wakeup(id, 60, "replacement wakeup".into());
+        let Some(ScheduleCmd::Arm {
+            session_id,
+            fire_at_ms,
+            prompt,
+        }) = tokio::time::timeout(Duration::from_secs(5), armed.recv())
+            .await
+            .unwrap()
+        else {
+            panic!("the admitted replacement arms the scheduler");
+        };
+        assert_eq!(
+            (session_id.as_str(), prompt.as_str()),
+            (id, "replacement wakeup")
+        );
+        assert!(fire_at_ms > 1);
+        assert_eq!(hub.wakeup_generation(id), Some(2));
+        // A late admission of an older generation never replaces it.
+        assert!(!hub.arm_wakeup_if_current(id, 1, 0, "refused wakeup".into()));
+        assert!(armed.try_recv().is_err());
+        assert_eq!(store.load_wakeups().await.unwrap().len(), 1);
+
+        // Run the armed wakeup now instead of after its 60 s minimum delay.
+        scheduler_tx
+            .send(ScheduleCmd::Arm {
+                session_id,
+                fire_at_ms: 0,
+                prompt,
+            })
+            .await
+            .unwrap();
+        let mut texts = Vec::new();
+        for _ in 0..200 {
+            flush().await;
+            let loaded = store.load_all().await.unwrap();
+            texts = loaded
+                .iter()
+                .filter(|session| session.meta.id == id)
+                .flat_map(|session| session.queue.iter())
+                .filter(|queued| {
+                    queued
+                        .cmid
+                        .as_deref()
+                        .is_some_and(|cmid| cmid.starts_with(crate::scheduler::WAKEUP_PREFIX))
+                })
+                .map(|queued| queued.text.clone())
+                .collect::<Vec<_>>();
+            if !texts.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(texts, ["replacement wakeup"], "only the replacement fires");
+        assert!(store.load_wakeups().await.unwrap().is_empty());
+        drop(scheduler_tx);
+        scheduler.await.unwrap();
+        stop.send(true).unwrap();
+        writer.await.unwrap();
+    }
 }

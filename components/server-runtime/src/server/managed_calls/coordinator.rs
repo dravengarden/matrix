@@ -192,6 +192,7 @@ impl Coordinator {
         });
         super::runner::recover(state);
         super::wait_observation::spawn_reconciliation(state);
+        super::approval::spawn_recovery(state);
     }
 }
 
@@ -991,7 +992,7 @@ async fn start(
     {
         agent_tools::Choice::Candidates { targets, selection } => (targets, selection),
         agent_tools::Choice::Refused(code @ ("calls_disabled" | "policy_denied")) => {
-            match await_approval(state, meta, &policy, requested, &request, code) {
+            match await_approval(state, meta, &policy, requested, &request, code).await {
                 Ok(admitted) => admitted,
                 Err(refusal) => return refusal,
             }
@@ -1116,7 +1117,7 @@ async fn start(
 /// A policy refusal becomes a question for the session's person: the agent
 /// keeps resubmitting this request while it waits, and the parent's viewers
 /// see one prompt to allow it once, for the session, or decline it.
-fn await_approval(
+async fn await_approval(
     state: &AppState,
     meta: &crate::core::SessionMeta,
     policy: &agent_tools::CallsPolicy,
@@ -1125,8 +1126,11 @@ fn await_approval(
     code: &'static str,
 ) -> Result<(Vec<agent_tools::CallTarget>, &'static str), Value> {
     let approvals = &state.managed_calls.approvals;
-    match approvals.refused(&meta.id, request, requested, code) {
+    let (gate, id) =
+        super::approval::gate_policy(state, &meta.id, request, requested, code).await?;
+    match gate {
         super::approval::Gate::Declined => Err(error("calls_declined", "not_submitted")),
+        super::approval::Gate::Conflict => Err(super::approval::conflict(id.as_deref())),
         super::approval::Gate::Pending => {
             state
                 .hub

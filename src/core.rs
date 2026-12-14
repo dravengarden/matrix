@@ -46,6 +46,7 @@ pub use hub_dispatch_origin::RetainedOwnerPrompts;
 mod hub_in_flight;
 pub use hub_in_flight::{PendingPromptSalvage, PromptSalvageRequest, UndeliveredPromptSalvage};
 mod hub_subagents;
+mod hub_wakeup;
 mod hub_wrap_up;
 pub use hub_config::ConfigOptionFilter;
 use hub_config::ConfigPreviews;
@@ -711,6 +712,8 @@ struct Session {
     provider_generation_missing: bool,
     /// Mobile-only code-review workspace state. Desktop never consumes it.
     mobile_review: MobileReviewState,
+    /// Monotonic `ScheduleWakeup` admission generation ([`hub_wakeup`]).
+    wakeup_generation: u64,
 }
 
 fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
@@ -1486,6 +1489,10 @@ pub enum StoreWrite {
         session_id: String,
         fire_at_ms: i64,
         prompt: String,
+        /// The session's `wakeup_generation` this admission arms.
+        generation: u64,
+        /// Completed `Ok(admitted)`; the live timer arms only on `Ok(true)`.
+        ack_id: Option<u64>,
     },
     /// Drop a session's persisted wakeup once it has fired (or been dropped).
     DeleteWakeup {
@@ -2057,28 +2064,6 @@ impl Hub {
         });
     }
 
-    /// Arm (replace) a session's pending `ScheduleWakeup` — `acp.rs` calls this
-    /// when it intercepts the tool. `delay_seconds` is the agent-requested delay
-    /// (clamped by the scheduler); the wakeup fires `prompt` as its own turn.
-    /// Also persisted in the durable baseline so it survives a restart.
-    pub fn schedule_wakeup(&self, session_id: &str, delay_seconds: i64, prompt: String) {
-        let fire_at_ms = crate::scheduler::fire_at_from_delay(delay_seconds);
-        if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
-            let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
-                session_id: session_id.to_owned(),
-                fire_at_ms,
-                prompt: prompt.clone(),
-            });
-        }
-        if let Some(tx) = self.inner.store_tx.as_ref() {
-            let _ = tx.send(StoreWrite::UpsertWakeup {
-                session_id: session_id.to_owned(),
-                fire_at_ms,
-                prompt,
-            });
-        }
-    }
-
     /// Re-arm a persisted wakeup on startup (absolute `fire_at_ms`, no re-persist
     /// — it's already in the DB). An already-overdue one fires immediately
     /// (catch-up for time the daemon was down).
@@ -2450,6 +2435,7 @@ impl Hub {
                         provider_generation_missing: false,
                         lifecycle_epoch: 0,
                         mobile_review: MobileReviewState::from_stored(mobile_review_state),
+                        wakeup_generation: 0,
                     },
                 );
                 if let Some(folder_id) = folder_id {
@@ -3103,6 +3089,7 @@ impl Hub {
                     provider_generation_missing: false,
                     lifecycle_epoch: 0,
                     mobile_review: MobileReviewState::default(),
+                    wakeup_generation: 0,
                 },
             );
             order.push(id.clone());

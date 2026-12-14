@@ -250,39 +250,24 @@ pub async fn decide_approval(
         return StatusCode::BAD_REQUEST.into_response();
     }
     let approvals = &state.managed_calls.approvals;
-    // Nothing the person saw is still waiting (it expired, or the agent
-    // stopped asking): refresh every viewer instead of deciding later arrivals.
-    let Some(batch) = approvals.decide_batch(&parent, body.decision, body.presented.as_deref())
-    else {
-        state
-            .hub
-            .broadcast_call_approval(&parent, approvals.view(&parent, &info.meta.provider));
-        tracing::info!(
-            session = %parent,
-            prompt_revision = ?body.prompt_revision,
-            "call approval answered a prompt that no longer waits"
-        );
-        return StatusCode::CONFLICT.into_response();
-    };
-    if body.decision == approval::Decision::Session && !batch.policy_agents.is_empty() {
-        super::agent_tools::allow_session(&state, &info.meta, &batch.policy_agents);
-    }
+    let outcome =
+        approval::decide(&state, &info.meta, body.decision, body.presented.as_deref()).await;
     state
         .hub
         .broadcast_call_approval(&parent, approvals.view(&parent, &info.meta.provider));
-    if !batch.deferred.is_empty() {
-        handle_deferred_approvals(Arc::clone(&state), parent, body.decision, batch.deferred);
-    }
-    StatusCode::NO_CONTENT.into_response()
-}
-
-fn ensure_approval_notice(request: &mut crate::managed_calls::Request) {
-    let key = crate::managed_calls::review::NOTIFY;
-    if !request.labels.contains_key(key) && request.labels.len() < crate::managed_calls::MAX_LABELS
-    {
-        request.labels.insert(key.to_owned(), "parent".to_owned());
-        if !crate::managed_calls::valid_labels(&request.labels) {
-            request.labels.remove(key);
+    match outcome {
+        approval::DecideOutcome::Applied => StatusCode::NO_CONTENT.into_response(),
+        approval::DecideOutcome::Unavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        // Nothing the person saw is still waiting (it expired, or the agent
+        // stopped asking): every viewer was refreshed instead of deciding
+        // later arrivals.
+        approval::DecideOutcome::Stale => {
+            tracing::info!(
+                session = %parent,
+                prompt_revision = ?body.prompt_revision,
+                "call approval answered a prompt that no longer waits"
+            );
+            StatusCode::CONFLICT.into_response()
         }
     }
 }
@@ -300,106 +285,10 @@ fn approval_continuation_preserves_all_routing_labels() {
         "routing":{"paths":["src/lib.rs"]}
     })).unwrap()).unwrap();
     let original = request.labels.clone();
-    ensure_approval_notice(&mut request);
+    approval::ensure_approval_notice(&mut request);
     assert_eq!(request.labels.remove("notify").as_deref(), Some("parent"));
     assert_eq!(request.labels, original);
     assert!(request.validate().is_ok());
-}
-
-fn handle_deferred_approvals(
-    state: Arc<AppState>,
-    parent: String,
-    decision: approval::Decision,
-    deferred: Vec<approval::DeferredCall>,
-) {
-    if decision == approval::Decision::Decline {
-        for call in deferred {
-            let title = call
-                .request
-                .labels
-                .get("title")
-                .map(String::as_str)
-                .filter(|t| !t.is_empty())
-                .unwrap_or("restricted preset call");
-            let preset = call.preset.as_deref().unwrap_or("astra-max");
-            let text = format!(
-                "[Matrix] Owner declined {preset} approval for operation {} ({title}). Fall back to automatic routing (omit preset) instead of retrying {preset}.",
-                call.request.request_id
-            );
-            state.hub.submit_automatic(
-                &parent,
-                text,
-                format!("call-approval-declined:{}", call.approval_id),
-                "managed_call",
-            );
-        }
-        return;
-    }
-    tokio::spawn(async move {
-        for mut call in deferred {
-            let Some(info) = state.hub.session_info(&parent) else {
-                continue;
-            };
-            if info.meta.closing || info.meta.trashed_at_ms.is_some() {
-                continue;
-            }
-            let Some(store) = state.store.clone() else {
-                continue;
-            };
-            let Ok(ledger) = crate::managed_calls::service::Ledger::for_parent(
-                store,
-                &state.service_id,
-                &info.meta,
-            ) else {
-                continue;
-            };
-            let op_id = call.request.request_id.clone();
-            let preset_name = call.preset.clone().unwrap_or_else(|| "astra-max".into());
-            ensure_approval_notice(&mut call.request);
-            let action_preset = match call.request.conversation {
-                crate::managed_calls::Conversation::Continue { .. } => None,
-                crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
-            };
-            let action = crate::managed_calls::protocol::Action::Start {
-                provider: call.requested,
-                request: Box::new(call.request),
-                wait_ms: 0,
-                preset: action_preset,
-            };
-            let outcome = coordinator::dispatch_calls_with_options(
-                &state,
-                &info.meta,
-                &ledger,
-                action,
-                &call.origin,
-                false,
-            )
-            .await;
-            if outcome.get("call_id").is_none() && outcome["state"] == "error" {
-                let code = outcome
-                    .pointer("/error/code")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("unknown");
-                let hint = outcome
-                    .pointer("/error/hint")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("");
-                let detail = if hint.is_empty() {
-                    code.to_owned()
-                } else {
-                    format!("{code}: {hint}")
-                };
-                state.hub.submit_automatic(
-                    &parent,
-                    format!(
-                        "[Matrix] Owner approved {preset_name} for operation {op_id}, but the call could not start ({detail})."
-                    ),
-                    format!("call-approval-failed:{}", call.approval_id),
-                    "managed_call",
-                );
-            }
-        }
-    });
 }
 
 #[cfg(test)]

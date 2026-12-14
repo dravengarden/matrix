@@ -1038,6 +1038,8 @@ async fn store_writer_drops_terminal_validation_and_isolates_repeated_fk_poison(
         session_id: "sess-deleted".to_owned(),
         fire_at_ms: 12345,
         prompt: "orphan wakeup".to_owned(),
+        generation: 1,
+        ack_id: None,
     }));
     assert!(tx.send(StoreWrite::UpdateTitle {
         session_id: "sess-healthy".to_owned(),

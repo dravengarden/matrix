@@ -9,12 +9,22 @@
 //! presented requests still waiting: one that arrived after the person saw
 //! the prompt never inherits an earlier "once" and gets a refreshed prompt
 //! instead (docs/background-tasks.md §5). A request nobody resubmits drops out
-//! after `WAITING_TTL`, so the prompt disappears when the agent stops waiting,
-//! and a recorded decision older than `DECIDED_TTL` is not applied. Nothing
-//! here is durable: a Controller restart forgets pending prompts and the
-//! agents ask again.
+//! of the prompt after `WAITING_TTL`, and a recorded decision older than
+//! `DECIDED_TTL` is not applied.
+//!
+//! With a Store, `managed_call_approvals` is the authority (`chg-0hf36e`):
+//! every approval instance is bound to the canonical [`fingerprint`] of its
+//! call inputs and survives a Controller restart, and a `Decision::Session`
+//! policy widening or an approved pre-admission deferred call is recovered
+//! at start ([`spawn_recovery`]). The [`Approvals`] map below is then the
+//! live projection that prompts, overlays and synchronous checks read.
+//! Without a Store (unit tests) it is the whole state.
 
-use std::collections::{BTreeSet, HashMap};
+mod durable;
+mod launch;
+mod recovery;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -24,7 +34,18 @@ use serde_json::{Value, json};
 use super::super::background_tasks::CallOrigin;
 use crate::managed_calls::Request;
 
+pub use durable::{
+    Decided as DecideOutcome, check_preset_durable, conflict, decide, fingerprint, gate_policy,
+    gate_preset, note_admitted,
+};
+#[cfg(test)]
+pub use launch::ensure_approval_notice;
+pub use recovery::spawn as spawn_recovery;
+
 pub const PRESET_APPROVAL_REASON: &str = "preset_approval_required";
+/// A retry under a live approval key whose call inputs differ from the ones
+/// the approval was recorded for; it never inherits the earlier decision.
+pub const CONFLICT_CODE: &str = "approval_request_conflict";
 
 const WAITING_TTL: Duration = Duration::from_secs(15);
 const MCP_WAITING_TTL: Duration = Duration::from_secs(15 * 60);
@@ -42,12 +63,33 @@ pub enum Decision {
     Decline,
 }
 
+impl Decision {
+    const fn durable(self) -> crate::store::ApprovalDecision {
+        match self {
+            Self::Once => crate::store::ApprovalDecision::Once,
+            Self::Session => crate::store::ApprovalDecision::Session,
+            Self::Decline => crate::store::ApprovalDecision::Decline,
+        }
+    }
+
+    const fn from_durable(decision: crate::store::ApprovalDecision) -> Self {
+        match decision {
+            crate::store::ApprovalDecision::Once => Self::Once,
+            crate::store::ApprovalDecision::Session => Self::Session,
+            crate::store::ApprovalDecision::Decline => Self::Decline,
+        }
+    }
+}
+
 /// What a refused request may do now.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Gate {
     Approved,
     Declined,
     Pending,
+    /// The live approval of this key was recorded for other call inputs
+    /// (`approval_request_conflict`).
+    Conflict,
 }
 
 /// Separate approval scopes so a `calls_disabled`/`policy_denied` approval
@@ -56,6 +98,22 @@ pub enum Gate {
 enum ApprovalScope {
     Policy,
     Preset(String),
+}
+
+impl ApprovalScope {
+    fn durable(&self) -> (crate::store::ApprovalScopeKind, &str) {
+        match self {
+            Self::Policy => (crate::store::ApprovalScopeKind::Policy, ""),
+            Self::Preset(preset) => (crate::store::ApprovalScopeKind::Preset, preset),
+        }
+    }
+
+    fn of(row: &crate::store::ManagedCallApproval) -> Self {
+        match row.scope_kind {
+            crate::store::ApprovalScopeKind::Policy => Self::Policy,
+            crate::store::ApprovalScopeKind::Preset => Self::Preset(row.scope_value.clone()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -84,8 +142,18 @@ pub struct DecidedBatch {
     pub deferred: Vec<DeferredCall>,
 }
 
-struct Waiting {
+/// One presented waiting request a decision targets.
+struct Target {
     approval_id: String,
+    request_id: String,
+    preset: Option<String>,
+    deferred: Option<DeferredCall>,
+}
+
+/// Fields of a waiting request, as recorded or rehydrated.
+struct Asked {
+    approval_id: String,
+    fingerprint: String,
     agent: String,
     purpose: Value,
     summary: String,
@@ -93,15 +161,28 @@ struct Waiting {
     preset: Option<String>,
     ttl: Duration,
     deferred: Option<DeferredCall>,
+}
+
+struct Waiting {
+    asked: Asked,
     seen: Instant,
+}
+
+struct DecidedEntry {
+    decision: Decision,
+    at: Instant,
+    approval_id: String,
+    fingerprint: String,
+    /// An approved pre-admission deferred launch: exempt from `DECIDED_TTL`
+    /// until its launch settles.
+    pinned: bool,
 }
 
 #[derive(Default)]
 struct Parent {
     waiting: HashMap<ApprovalKey, Waiting>,
     order: Vec<ApprovalKey>,
-    /// Decided key -> (decision, when, its approval request id).
-    decided: HashMap<ApprovalKey, (Decision, Instant, String)>,
+    decided: HashMap<ApprovalKey, DecidedEntry>,
     /// Advances whenever the waiting set changes.
     revision: u64,
 }
@@ -110,23 +191,69 @@ impl Parent {
     fn prune(&mut self, now: Instant) {
         let before = self.waiting.len();
         self.waiting
-            .retain(|_, waiting| now.duration_since(waiting.seen) < waiting.ttl);
+            .retain(|_, waiting| now.duration_since(waiting.seen) < waiting.asked.ttl);
         if self.waiting.len() != before {
             self.revision += 1;
         }
         self.order.retain(|key| self.waiting.contains_key(key));
         self.decided
-            .retain(|_, (_, at, _)| now.duration_since(*at) < DECIDED_TTL);
+            .retain(|_, entry| entry.pinned || now.duration_since(entry.at) < DECIDED_TTL);
     }
 
     fn is_empty(&self) -> bool {
         self.waiting.is_empty() && self.decided.is_empty()
+    }
+
+    /// The decided gate of a key, or a conflict with its waiting instance.
+    fn gate(&self, key: &ApprovalKey, fingerprint: &str) -> Option<(Gate, String)> {
+        if let Some(entry) = self.decided.get(key) {
+            let gate = if entry.fingerprint != fingerprint {
+                Gate::Conflict
+            } else if entry.decision == Decision::Decline {
+                Gate::Declined
+            } else {
+                Gate::Approved
+            };
+            return Some((gate, entry.approval_id.clone()));
+        }
+        self.waiting
+            .get(key)
+            .filter(|waiting| waiting.asked.fingerprint != fingerprint)
+            .map(|waiting| (Gate::Conflict, waiting.asked.approval_id.clone()))
+    }
+
+    /// Record or refresh a waiting request. A key whose durable instance was
+    /// replaced (it elapsed while the agent kept asking) takes the new id.
+    fn ask(&mut self, key: ApprovalKey, asked: Asked, now: Instant) {
+        if let Some(waiting) = self.waiting.get_mut(&key) {
+            waiting.seen = now;
+            waiting.asked.reason = asked.reason;
+            waiting.asked.ttl = waiting.asked.ttl.max(asked.ttl);
+            if waiting.asked.approval_id != asked.approval_id {
+                waiting.asked.approval_id = asked.approval_id;
+                waiting.asked.fingerprint = asked.fingerprint;
+                self.revision += 1;
+            }
+            if waiting.asked.deferred.is_none() {
+                waiting.asked.deferred = asked.deferred;
+            }
+            if let Some(deferred) = waiting.asked.deferred.as_mut() {
+                deferred.approval_id.clone_from(&waiting.asked.approval_id);
+            }
+            return;
+        }
+        self.decided.remove(&key);
+        self.order.push(key.clone());
+        self.revision += 1;
+        self.waiting.insert(key, Waiting { asked, seen: now });
     }
 }
 
 #[derive(Default)]
 pub struct Approvals {
     parents: Mutex<HashMap<String, Parent>>,
+    /// Approval ids whose deferred launch runs in this process now.
+    launching: Mutex<HashSet<String>>,
 }
 
 fn approval_id() -> String {
@@ -164,9 +291,46 @@ fn summary(request: &Request) -> String {
     short
 }
 
+/// The refusal reason a recorded approval carries, as the prompt constant.
+fn static_reason(reason: &str) -> &'static str {
+    match reason {
+        "calls_disabled" => "calls_disabled",
+        "policy_denied" => "policy_denied",
+        _ => PRESET_APPROVAL_REASON,
+    }
+}
+
+/// The waiting fields of a refused request (its id is assigned on record).
+fn asked(
+    request: &Request,
+    (agent, fingerprint): (&str, &str),
+    reason: &'static str,
+    preset: Option<String>,
+    deferred: Option<DeferredCall>,
+    approval_id: String,
+) -> Asked {
+    let ttl = if deferred.is_some() {
+        MCP_WAITING_TTL
+    } else {
+        WAITING_TTL
+    };
+    Asked {
+        approval_id,
+        fingerprint: fingerprint.to_owned(),
+        agent: agent.to_owned(),
+        purpose: serde_json::to_value(request.purpose).unwrap_or(Value::Null),
+        summary: summary(request),
+        reason,
+        preset,
+        ttl,
+        deferred,
+    }
+}
+
 impl Approvals {
     /// Record a policy-refused request (`calls_disabled` / `policy_denied`) and
-    /// report what a person decided for it.
+    /// report what a person decided for it. In-memory only; admission uses
+    /// the Store-backed [`gate_policy`].
     pub fn refused(
         &self,
         parent: &str,
@@ -174,16 +338,17 @@ impl Approvals {
         agent: &str,
         reason: &'static str,
     ) -> Gate {
-        self.refused_scoped(
-            parent,
+        let fingerprint = fingerprint(agent, None, request);
+        let asked = asked(
             request,
-            agent,
+            (agent, &fingerprint),
             reason,
-            ApprovalScope::Policy,
             None,
             None,
-        )
-        .0
+            String::new(),
+        );
+        self.refused_asked(parent, &request.request_id, ApprovalScope::Policy, asked)
+            .0
     }
 
     /// Check whether a person already decided a restricted-preset approval for
@@ -197,17 +362,15 @@ impl Approvals {
             request_id: request_id.to_owned(),
             scope: ApprovalScope::Preset(preset.to_owned()),
         };
-        entry
-            .decided
-            .get(&key)
-            .map(|(decision, _, _)| match decision {
-                Decision::Decline => Gate::Declined,
-                Decision::Once | Decision::Session => Gate::Approved,
-            })
+        entry.decided.get(&key).map(|entry| match entry.decision {
+            Decision::Decline => Gate::Declined,
+            Decision::Once | Decision::Session => Gate::Approved,
+        })
     }
 
     /// Record a restricted-preset request (`preset_approval_required`) and
     /// report what a person decided for it plus its `approval_request_id`.
+    /// In-memory only; admission uses the Store-backed [`gate_preset`].
     pub fn refused_preset(
         &self,
         parent: &str,
@@ -216,83 +379,48 @@ impl Approvals {
         preset: &str,
         deferred: Option<DeferredCall>,
     ) -> (Gate, Option<String>) {
-        self.refused_scoped(
-            parent,
+        let fingerprint = fingerprint(agent, Some(preset), request);
+        let asked = asked(
             request,
-            agent,
+            (agent, &fingerprint),
             PRESET_APPROVAL_REASON,
-            ApprovalScope::Preset(preset.to_owned()),
             Some(preset.to_owned()),
             deferred,
-        )
+            String::new(),
+        );
+        let scope = ApprovalScope::Preset(preset.to_owned());
+        self.refused_asked(parent, &request.request_id, scope, asked)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn refused_scoped(
+    /// In-memory admission of a refused request.
+    fn refused_asked(
         &self,
         parent: &str,
-        request: &Request,
-        agent: &str,
-        reason: &'static str,
+        request_id: &str,
         scope: ApprovalScope,
-        preset: Option<String>,
-        deferred: Option<DeferredCall>,
+        mut asked: Asked,
     ) -> (Gate, Option<String>) {
         let now = Instant::now();
-        let ttl = if deferred.is_some() {
-            MCP_WAITING_TTL
-        } else {
-            WAITING_TTL
-        };
         let key = ApprovalKey {
-            request_id: request.request_id.clone(),
+            request_id: request_id.to_owned(),
             scope,
         };
         let mut parents = self.parents.lock();
         let entry = parents.entry(parent.to_owned()).or_default();
         entry.prune(now);
-        match entry.decided.get(&key) {
-            Some((Decision::Decline, _, id)) => return (Gate::Declined, Some(id.clone())),
-            Some((_, _, id)) => return (Gate::Approved, Some(id.clone())),
-            None => {}
+        if let Some((gate, id)) = entry.gate(&key, &asked.fingerprint) {
+            return (gate, Some(id));
         }
-        if let Some(waiting) = entry.waiting.get_mut(&key) {
-            waiting.seen = now;
-            waiting.reason = reason;
-            waiting.ttl = waiting.ttl.max(ttl);
-            if waiting.deferred.is_none()
-                && let Some(mut deferred) = deferred
-            {
-                deferred.approval_id = waiting.approval_id.clone();
-                waiting.deferred = Some(deferred);
-            }
-            return (Gate::Pending, Some(waiting.approval_id.clone()));
+        asked.approval_id = match entry.waiting.get(&key) {
+            Some(waiting) => waiting.asked.approval_id.clone(),
+            None if entry.waiting.len() >= MAX_WAITING => return (Gate::Pending, None),
+            None => approval_id(),
+        };
+        if let Some(call) = asked.deferred.as_mut() {
+            call.approval_id.clone_from(&asked.approval_id);
         }
-        if entry.waiting.len() >= MAX_WAITING {
-            // Still pending for this agent, just not listed.
-            return (Gate::Pending, None);
-        }
-        let id = approval_id();
-        let deferred = deferred.map(|mut d| {
-            d.approval_id = id.clone();
-            d
-        });
-        entry.order.push(key.clone());
-        entry.revision += 1;
-        entry.waiting.insert(
-            key,
-            Waiting {
-                approval_id: id.clone(),
-                agent: agent.to_owned(),
-                purpose: serde_json::to_value(request.purpose).unwrap_or(Value::Null),
-                summary: summary(request),
-                reason,
-                preset,
-                ttl,
-                deferred,
-                seen: now,
-            },
-        );
+        let id = asked.approval_id.clone();
+        entry.ask(key, asked, now);
         (Gate::Pending, Some(id))
     }
 
@@ -300,22 +428,32 @@ impl Approvals {
     /// request id a person decided for it, if one did (preferring a preset
     /// approval id when both scopes were decided for the same request).
     pub fn admitted(&self, parent: &str, request_id: &str) -> Option<String> {
+        let consumed = self.consume(parent, request_id);
+        consumed
+            .iter()
+            .find(|(_, _, preset)| *preset)
+            .or_else(|| consumed.first())
+            .map(|(id, _, _)| id.clone())
+    }
+
+    /// Drop every decision and waiting entry of an admitted request; returns
+    /// the decided `(approval_id, fingerprint, is_preset)` instances.
+    fn consume(&self, parent: &str, request_id: &str) -> Vec<(String, String, bool)> {
         let mut parents = self.parents.lock();
-        let entry = parents.get_mut(parent)?;
-        let matching_decided: Vec<ApprovalKey> = entry
+        let Some(entry) = parents.get_mut(parent) else {
+            return Vec::new();
+        };
+        let matching: Vec<ApprovalKey> = entry
             .decided
             .keys()
             .filter(|key| key.request_id == request_id)
             .cloned()
             .collect();
-        let mut preset_id = None;
-        let mut policy_id = None;
-        for key in matching_decided {
-            if let Some((_, _, id)) = entry.decided.remove(&key) {
-                match key.scope {
-                    ApprovalScope::Preset(_) => preset_id = Some(id),
-                    ApprovalScope::Policy => policy_id = Some(id),
-                }
+        let mut consumed = Vec::new();
+        for key in matching {
+            if let Some(decided) = entry.decided.remove(&key) {
+                let preset = matches!(key.scope, ApprovalScope::Preset(_));
+                consumed.push((decided.approval_id, decided.fingerprint, preset));
             }
         }
         let before = entry.waiting.len();
@@ -327,58 +465,136 @@ impl Approvals {
         if entry.is_empty() {
             parents.remove(parent);
         }
-        preset_id.or(policy_id)
+        consumed
+    }
+
+    /// The presented requests still waiting (every waiting request without
+    /// `presented`), in prompt order.
+    fn targets(&self, parent: &str, presented: Option<&[String]>) -> Vec<Target> {
+        let now = Instant::now();
+        let mut parents = self.parents.lock();
+        let Some(entry) = parents.get_mut(parent) else {
+            return Vec::new();
+        };
+        entry.prune(now);
+        entry
+            .order
+            .iter()
+            .filter_map(|key| entry.waiting.get(key).map(|waiting| (key, waiting)))
+            .filter(|(_, waiting)| {
+                presented.is_none_or(|ids| ids.contains(&waiting.asked.approval_id))
+            })
+            .map(|(key, waiting)| Target {
+                approval_id: waiting.asked.approval_id.clone(),
+                request_id: key.request_id.clone(),
+                preset: waiting.asked.preset.clone(),
+                deferred: waiting.asked.deferred.clone(),
+            })
+            .collect()
     }
 
     /// Apply a decision. With `presented`, only the presented requests that
     /// are still waiting are decided; later arrivals stay pending. Without it
     /// (a Web client older than the binding) every waiting request is decided,
     /// as before. Returns the decided batch, or `None` when none of the
-    /// targeted requests is waiting any more.
+    /// targeted requests is waiting any more. In-memory only; the person's
+    /// answer goes through the Store-backed [`decide`].
     pub fn decide_batch(
         &self,
         parent: &str,
         decision: Decision,
         presented: Option<&[String]>,
     ) -> Option<DecidedBatch> {
+        let decided: Vec<(String, Decision, bool)> = self
+            .targets(parent, presented)
+            .into_iter()
+            .map(|target| (target.approval_id, decision, false))
+            .collect();
+        (!decided.is_empty()).then(|| self.apply_decided(parent, &decided))
+    }
+
+    /// Move the given waiting instances to decided (`pinned` for an approved
+    /// deferred launch).
+    fn apply_decided(&self, parent: &str, decided: &[(String, Decision, bool)]) -> DecidedBatch {
         let now = Instant::now();
         let mut parents = self.parents.lock();
-        let entry = parents.get_mut(parent)?;
-        entry.prune(now);
-        let targeted: Vec<ApprovalKey> = entry
-            .order
-            .iter()
-            .filter(|key| {
-                entry.waiting.get(*key).is_some_and(|waiting| {
-                    presented.is_none_or(|presented| presented.contains(&waiting.approval_id))
-                })
-            })
-            .cloned()
-            .collect();
-        if targeted.is_empty() {
-            return None;
-        }
+        let entry = parents.entry(parent.to_owned()).or_default();
         let mut policy_agents = BTreeSet::new();
         let mut deferred = Vec::new();
-        for key in targeted {
-            if let Some(waiting) = entry.waiting.remove(&key) {
-                if matches!(key.scope, ApprovalScope::Policy) {
-                    policy_agents.insert(waiting.agent);
-                }
-                if let Some(call) = waiting.deferred {
-                    deferred.push(call);
-                }
-                entry
-                    .decided
-                    .insert(key, (decision, now, waiting.approval_id));
+        for (id, decision, pinned) in decided {
+            let key = entry
+                .waiting
+                .iter()
+                .find(|(_, waiting)| waiting.asked.approval_id == *id)
+                .map(|(key, _)| key.clone());
+            let Some((key, waiting)) = key.and_then(|key| entry.waiting.remove_entry(&key)) else {
+                continue;
+            };
+            if matches!(key.scope, ApprovalScope::Policy) {
+                policy_agents.insert(waiting.asked.agent);
             }
+            if let Some(call) = waiting.asked.deferred {
+                deferred.push(call);
+            }
+            entry.decided.insert(
+                key,
+                DecidedEntry {
+                    decision: *decision,
+                    at: now,
+                    approval_id: id.clone(),
+                    fingerprint: waiting.asked.fingerprint,
+                    pinned: *pinned,
+                },
+            );
         }
         entry.order.retain(|key| entry.waiting.contains_key(key));
         entry.revision += 1;
-        Some(DecidedBatch {
+        DecidedBatch {
             policy_agents: policy_agents.into_iter().collect(),
             deferred,
+        }
+    }
+
+    /// Forget one approval instance (settled, expired or discarded).
+    fn forget(&self, parent: &str, approval_id: &str) {
+        let mut parents = self.parents.lock();
+        let Some(entry) = parents.get_mut(parent) else {
+            return;
+        };
+        let before = entry.waiting.len() + entry.decided.len();
+        entry
+            .waiting
+            .retain(|_, waiting| waiting.asked.approval_id != approval_id);
+        entry
+            .decided
+            .retain(|_, decided| decided.approval_id != approval_id);
+        if before != entry.waiting.len() + entry.decided.len() {
+            entry.revision += 1;
+            entry.order.retain(|key| entry.waiting.contains_key(key));
+        }
+        if entry.is_empty() {
+            parents.remove(parent);
+        }
+    }
+
+    /// Every approval id this projection holds for a parent.
+    fn ids(&self, parent: &str) -> Vec<String> {
+        let parents = self.parents.lock();
+        parents.get(parent).map_or_else(Vec::new, |entry| {
+            entry
+                .waiting
+                .values()
+                .map(|waiting| waiting.asked.approval_id.clone())
+                .chain(entry.decided.values().map(|d| d.approval_id.clone()))
+                .collect()
         })
+    }
+
+    /// Never show a revision below the durable one.
+    fn raise_revision(&self, parent: &str, revision: i64) {
+        if let Some(entry) = self.parents.lock().get_mut(parent) {
+            entry.revision = entry.revision.max(u64::try_from(revision).unwrap_or(0));
+        }
     }
 
     #[cfg(test)]
@@ -435,20 +651,21 @@ impl Approvals {
             .iter()
             .filter_map(|key| entry.waiting.get(key))
             .collect();
-        let agents: BTreeSet<&str> = waiting.iter().map(|item| item.agent.as_str()).collect();
+        let agents: BTreeSet<&str> = waiting.iter().map(|w| w.asked.agent.as_str()).collect();
         // Session-wide off outranks target policy denial, which outranks preset approval.
-        let reason = if waiting.iter().any(|item| item.reason == "calls_disabled") {
+        let reason = if waiting.iter().any(|w| w.asked.reason == "calls_disabled") {
             "calls_disabled"
-        } else if waiting.iter().any(|item| item.reason == "policy_denied") {
+        } else if waiting.iter().any(|w| w.asked.reason == "policy_denied") {
             "policy_denied"
         } else {
             PRESET_APPROVAL_REASON
         };
         let ttl_ms = waiting
             .iter()
-            .map(|item| {
-                item.ttl
-                    .saturating_sub(now.duration_since(item.seen))
+            .map(|w| {
+                w.asked
+                    .ttl
+                    .saturating_sub(now.duration_since(w.seen))
                     .as_millis() as u64
             })
             .max()
@@ -460,7 +677,8 @@ impl Approvals {
             "reason": reason,
             "requests": waiting.len(),
             "agents": agents,
-            "items": waiting.iter().take(MAX_SHOWN).map(|item| {
+            "items": waiting.iter().take(MAX_SHOWN).map(|w| {
+                let item = &w.asked;
                 let mut obj = json!({
                     "approval_request_id": item.approval_id,
                     "agent": item.agent,
@@ -474,7 +692,7 @@ impl Approvals {
             }).collect::<Vec<_>>(),
             // Every request this prompt presents, including those beyond the
             // shown items: a decision binds to exactly this set.
-            "request_ids": waiting.iter().map(|item| item.approval_id.as_str()).collect::<Vec<_>>(),
+            "request_ids": waiting.iter().map(|w| w.asked.approval_id.as_str()).collect::<Vec<_>>(),
             "prompt_revision": entry.revision,
             "ttl_ms": ttl_ms,
         }))
@@ -631,7 +849,7 @@ mod tests {
             let mut parents = approvals.parents.lock();
             let entry = parents.get_mut("p").unwrap();
             for decided in entry.decided.values_mut() {
-                decided.1 = Instant::now().checked_sub(DECIDED_TTL).unwrap();
+                decided.at = Instant::now().checked_sub(DECIDED_TTL).unwrap();
             }
         }
         assert_eq!(
@@ -700,5 +918,584 @@ mod tests {
             Some(apr_id.as_str())
         );
         assert_eq!(approvals.check_preset("p", "r-astra", "astra-max"), None);
+    }
+
+    // ---- Store-backed approvals (chg-0hf36e) ----
+
+    use crate::store::{
+        ApprovalDecision as Durable, ApprovalDecisionInput, ApprovalNoticeInput, ApprovalState,
+        DecideApprovalOutcome, DeferredDispatchState, ManagedCallApproval, NoticeDeliveryState,
+        PolicyApplyState, Store,
+    };
+    use durable::Decided;
+    use launch::Launch;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const PARENT: &str = "parent";
+
+    async fn durable_fixture() -> crate::server::capability_exposure::test_support::Fixture {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        fixture.add(PARENT, "claude-code", false).await;
+        fixture
+    }
+
+    fn store(state: &crate::server::AppState) -> &Store {
+        state.store.as_ref().unwrap()
+    }
+
+    fn meta(state: &crate::server::AppState) -> crate::core::SessionMeta {
+        state.hub.session_info(PARENT).unwrap().meta
+    }
+
+    /// A Controller restart loses the projection; only the Store remains.
+    fn forget_projection(state: &crate::server::AppState) {
+        state.managed_calls.approvals.parents.lock().clear();
+    }
+
+    async fn row(state: &crate::server::AppState, id: &str) -> ManagedCallApproval {
+        store(state)
+            .managed_call_approval(PARENT, id)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn deferred(req: &Request) -> DeferredCall {
+        DeferredCall {
+            approval_id: String::new(),
+            requested: "codex".into(),
+            request: req.clone(),
+            preset: Some("astra-max".into()),
+            origin: CallOrigin::Mcp {
+                action: "review.start".into(),
+                operation: req.request_id.clone(),
+            },
+        }
+    }
+
+    async fn ask_preset(state: &crate::server::AppState, req: &Request) -> String {
+        let asked = gate_preset(
+            state,
+            PARENT,
+            req,
+            ("codex", "codex"),
+            "astra-max",
+            Some(deferred(req)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(asked.0, Gate::Pending);
+        asked.1.unwrap()
+    }
+
+    /// The decision commits and the Controller stops before acting on it.
+    async fn decide_then_crash(state: &crate::server::AppState, id: &str, decision: Durable) {
+        let input = ApprovalDecisionInput {
+            approval_id: id.to_owned(),
+            decision,
+            decline_notice: (decision == Durable::Decline).then(|| ApprovalNoticeInput {
+                notice_text: "declined".into(),
+                clear_generation: 0,
+            }),
+        };
+        let outcome = store(state)
+            .decide_approval_batch(PARENT, &[input], 30 * 60 * 1000, durable::now_ms())
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, DecideApprovalOutcome::Decided { decided, .. } if decided.len() == 1)
+        );
+    }
+
+    async fn insert_call(store: &Store, call_id: &str, request_id: &str) {
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, \
+                 request_document, child_session_id, state, revision, document, document_sha256) \
+                 VALUES ('{call_id}', '{PARENT}', '{request_id}', '{{}}', 'child-{call_id}', \
+                 'running', 1, '{{}}', 'sha')"
+            ))
+            .await
+            .unwrap();
+    }
+
+    async fn never_dispatch(
+        _: Arc<crate::server::AppState>,
+        _: crate::core::SessionMeta,
+        _: DeferredCall,
+    ) -> Value {
+        panic!("nothing may launch here")
+    }
+
+    #[tokio::test]
+    async fn pending_approval_survives_restart() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        let req = request("r-restart");
+        let (gate, id) = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+            .await
+            .unwrap();
+        assert_eq!(gate, Gate::Pending);
+        let id = id.unwrap();
+        let before = state
+            .managed_calls
+            .approvals
+            .view(PARENT, "claude-code")
+            .unwrap();
+        assert_eq!(before["request_ids"], json!([id]));
+
+        forget_projection(state);
+        assert!(
+            state
+                .managed_calls
+                .approvals
+                .view(PARENT, "claude-code")
+                .is_none()
+        );
+        let launched = recovery::recover(state, store(state), never_dispatch).await;
+        assert!(launched.is_empty());
+        let after = state
+            .managed_calls
+            .approvals
+            .view(PARENT, "claude-code")
+            .expect("the waiting prompt is restored");
+        assert_eq!(
+            after["request_ids"],
+            json!([id]),
+            "the approval id is stable"
+        );
+        assert!(after["prompt_revision"].as_u64() >= before["prompt_revision"].as_u64());
+        // The agent's retry joins the same instance instead of asking anew.
+        let retried = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+            .await
+            .unwrap();
+        assert_eq!(retried, (Gate::Pending, Some(id.clone())));
+
+        let presented = [id.clone()];
+        assert!(matches!(
+            decide(state, &meta(state), Decision::Once, Some(&presented)).await,
+            Decided::Applied
+        ));
+        // A decision also survives a restart before the call is admitted.
+        forget_projection(state);
+        recovery::recover(state, store(state), never_dispatch).await;
+        let approved = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+            .await
+            .unwrap();
+        assert_eq!(approved, (Gate::Approved, Some(id.clone())));
+        assert_eq!(note_admitted(state, PARENT, "r-restart"), Some(id.clone()));
+        for _ in 0..200 {
+            if row(state, &id).await.state == ApprovalState::Admitted {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(row(state, &id).await.state, ApprovalState::Admitted);
+        // Admission consumed the once-approval.
+        let again = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+            .await
+            .unwrap();
+        assert_eq!(again.0, Gate::Pending);
+        assert_ne!(again.1, Some(id));
+    }
+
+    #[tokio::test]
+    async fn approval_fingerprint_rejects_mutated_retry_and_recovers_session_policy() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        let req = request("r-fp");
+        let (_, id) = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+            .await
+            .unwrap();
+        let id = id.unwrap();
+
+        // Mutated inputs under the same request id never join or inherit.
+        let mut instruction = req.clone();
+        instruction.instruction = "Review something else".into();
+        let mut schema = req.clone();
+        schema.output = crate::managed_calls::OutputFormat::JsonSchema {
+            schema: json!({"type": "object", "properties": {"x": {"type": "string"}}}),
+        };
+        for mutated in [&instruction, &schema] {
+            let (gate, conflicting) =
+                gate_policy(state, PARENT, mutated, "codex", "calls_disabled")
+                    .await
+                    .unwrap();
+            assert_eq!(gate, Gate::Conflict);
+            assert_eq!(conflicting.as_deref(), Some(id.as_str()));
+        }
+        let (gate, _) = gate_policy(state, PARENT, &req, "claude-code", "calls_disabled")
+            .await
+            .unwrap();
+        assert_eq!(
+            gate,
+            Gate::Conflict,
+            "another target agent is another input"
+        );
+        assert_eq!(conflict(Some(&id))["error"]["code"], CONFLICT_CODE);
+        assert_eq!(conflict(Some(&id))["error"]["admission"], "not_submitted");
+        // Only the transient notify label and the internal Auto-review
+        // schema flip are not authorization inputs.
+        let mut notify = req.clone();
+        ensure_approval_notice(&mut notify);
+        assert_eq!(
+            fingerprint("codex", None, &notify),
+            fingerprint("codex", None, &req)
+        );
+        let mut auto_schema = req.clone();
+        auto_schema.output = crate::managed_calls::OutputFormat::JsonSchema {
+            schema: crate::managed_calls::review::output_schema(),
+        };
+        assert_eq!(
+            fingerprint("auto", None, &auto_schema),
+            fingerprint("auto", None, &req)
+        );
+        assert_ne!(
+            fingerprint("codex", None, &auto_schema),
+            fingerprint("codex", None, &req)
+        );
+        assert_ne!(
+            fingerprint("auto", None, &schema),
+            fingerprint("auto", None, &req)
+        );
+
+        // Allow for session commits, then the Controller dies before the
+        // widened policy reaches the settings store.
+        decide_then_crash(state, &id, Durable::Session).await;
+        assert_eq!(
+            row(state, &id).await.policy_apply_state,
+            Some(PolicyApplyState::Pending)
+        );
+        assert_eq!(
+            crate::server::agent_tools::session_override(state, PARENT)
+                .calls
+                .enabled,
+            None
+        );
+        forget_projection(state);
+        recovery::recover(state, store(state), never_dispatch).await;
+        let calls = crate::server::agent_tools::effective(state, &meta(state)).calls;
+        assert!(calls.enabled);
+        assert!(calls.targets.iter().any(|target| target.agent == "codex"));
+        assert_eq!(
+            crate::server::agent_tools::session_override(state, PARENT)
+                .calls
+                .enabled,
+            Some(true)
+        );
+        assert_eq!(
+            row(state, &id).await.policy_apply_state,
+            Some(PolicyApplyState::Applied)
+        );
+        // The original inputs hold the decision; a mutated retry still cannot.
+        assert_eq!(
+            gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+                .await
+                .unwrap()
+                .0,
+            Gate::Approved
+        );
+        assert_eq!(
+            gate_policy(state, PARENT, &schema, "codex", "calls_disabled")
+                .await
+                .unwrap()
+                .0,
+            Gate::Conflict
+        );
+        // Consuming admission needs the exact instance and fingerprint.
+        let store = store(state);
+        assert!(
+            !store
+                .mark_approval_admitted(PARENT, &id, "other", durable::now_ms())
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .mark_approval_admitted(
+                    PARENT,
+                    &id,
+                    &fingerprint("codex", None, &req),
+                    durable::now_ms()
+                )
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn pre_admission_deferred_call_recovers_idempotently_beyond_ttl() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        let store = store(state).clone();
+        let first = request("r-deferred");
+        let second = request("r-replayed");
+        let first_id = ask_preset(state, &first).await;
+        let second_id = ask_preset(state, &second).await;
+        decide_then_crash(state, &first_id, Durable::Once).await;
+        decide_then_crash(state, &second_id, Durable::Once).await;
+        // The Controller stays down far beyond the 30 minute decided TTL.
+        store
+            .execute_for_test(
+                "UPDATE managed_call_approvals SET expires_at_ms = 1, decided_at_ms = 1, \
+                 created_at_ms = 1, updated_at_ms = 1",
+            )
+            .await
+            .unwrap();
+        store.expire_approvals(durable::now_ms()).await.unwrap();
+        for id in [&first_id, &second_id] {
+            let pending = row(state, id).await;
+            assert_eq!(pending.state, ApprovalState::Decided);
+            assert_eq!(
+                pending.deferred_dispatch_state,
+                Some(DeferredDispatchState::Pending)
+            );
+        }
+        forget_projection(state);
+
+        let starts = Arc::new(AtomicUsize::new(0));
+        // The managed-call ledger deduplicates on (parent, request_id).
+        let admitted = Arc::new(parking_lot::Mutex::new(HashSet::<String>::new()));
+        let dispatch = |state: Arc<crate::server::AppState>,
+                        _: crate::core::SessionMeta,
+                        call: DeferredCall| {
+            let starts = Arc::clone(&starts);
+            let admitted = Arc::clone(&admitted);
+            async move {
+                // The restored authorization admits exactly this call.
+                assert_eq!(
+                    state.managed_calls.approvals.check_preset(
+                        PARENT,
+                        &call.request.request_id,
+                        "astra-max"
+                    ),
+                    Some(Gate::Approved)
+                );
+                assert_eq!(
+                    check_preset_durable(
+                        &state,
+                        PARENT,
+                        &call.request,
+                        &call.requested,
+                        "astra-max"
+                    )
+                    .await
+                    .unwrap(),
+                    Some(Gate::Approved)
+                );
+                assert_eq!(
+                    call.request.labels.get("notify").map(String::as_str),
+                    Some("parent")
+                );
+                let rid = call.request.request_id.clone();
+                let call_id = format!("call-{rid}");
+                let exists = !admitted.lock().insert(rid.clone());
+                if !exists {
+                    starts.fetch_add(1, Ordering::SeqCst);
+                    insert_call(state.store.as_ref().unwrap(), &call_id, &rid).await;
+                }
+                // The replayed request crashed after admission, before settling.
+                if rid == "r-replayed" && !exists {
+                    return json!({"schema":1,"state":"error",
+                        "error":{"code":"capacity","admission":"not_submitted","retryable":true}});
+                }
+                json!({"schema":1,"state":"running","call_id":call_id,"request_id":rid})
+            }
+        };
+        let mut launched = recovery::recover(state, &store, &dispatch).await;
+        launched.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut expected = vec![
+            (
+                first_id.clone(),
+                Launch::Dispatched("call-r-deferred".into()),
+            ),
+            (second_id.clone(), Launch::Retry),
+        ];
+        expected.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(launched, expected);
+        assert_eq!(
+            row(state, &second_id).await.deferred_dispatch_state,
+            Some(DeferredDispatchState::Pending)
+        );
+        // The next sweep (or restart) replays the admitted call idempotently.
+        let swept = recovery::sweep(state, &store, true, &dispatch).await;
+        assert_eq!(
+            swept,
+            [(
+                second_id.clone(),
+                Launch::Dispatched("call-r-replayed".into())
+            )]
+        );
+        assert_eq!(starts.load(Ordering::SeqCst), 2, "each call started once");
+        for (id, call) in [
+            (&first_id, "call-r-deferred"),
+            (&second_id, "call-r-replayed"),
+        ] {
+            let settled = row(state, id).await;
+            assert_eq!(settled.state, ApprovalState::Admitted);
+            assert_eq!(
+                settled.deferred_dispatch_state,
+                Some(DeferredDispatchState::Dispatched)
+            );
+            assert_eq!(settled.deferred_call_id.as_deref(), Some(call));
+        }
+        forget_projection(state);
+        assert!(
+            recovery::recover(state, &store, never_dispatch)
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            state
+                .managed_calls
+                .approvals
+                .check_preset(PARENT, "r-deferred", "astra-max"),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_outcome_notice_is_durable() {
+        let fixture = durable_fixture().await;
+        let state = &fixture.state;
+        let store = store(state).clone();
+        let declined = request("r-declined");
+        let failing = request("r-failing");
+        let declined_id = ask_preset(state, &declined).await;
+        let failing_id = ask_preset(state, &failing).await;
+
+        // Declining a deferred call writes its notice in the decision.
+        let presented = [declined_id.clone()];
+        assert!(matches!(
+            decide(state, &meta(state), Decision::Decline, Some(&presented)).await,
+            Decided::Applied
+        ));
+        let cmid = format!("approval-notice:{declined_id}:declined");
+        let notice = store.approval_notice(PARENT, &cmid).await.unwrap().unwrap();
+        assert_eq!(notice.ledger.state, NoticeDeliveryState::Enqueued);
+        assert!(
+            notice
+                .ledger
+                .notice_text
+                .contains("Owner declined astra-max approval for operation r-declined")
+        );
+        assert_eq!(
+            row(state, &declined_id).await.deferred_dispatch_state,
+            Some(DeferredDispatchState::Notified)
+        );
+        assert_eq!(
+            state.hub.prompt_progress(PARENT, &cmid),
+            crate::core::PromptProgress::Queued
+        );
+        assert_eq!(
+            gate_preset(
+                state,
+                PARENT,
+                &declined,
+                ("codex", "codex"),
+                "astra-max",
+                None
+            )
+            .await
+            .unwrap()
+            .0,
+            Gate::Declined
+        );
+
+        // An approved call whose start fails terminally is told once.
+        decide_then_crash(state, &failing_id, Durable::Once).await;
+        let pending = row(state, &failing_id).await;
+        let refuse =
+            |_: Arc<crate::server::AppState>, _: crate::core::SessionMeta, _: DeferredCall| async {
+                json!({"schema":1,"state":"error",
+                "error":{"code":"provider_unavailable","admission":"not_submitted"}})
+            };
+        assert_eq!(
+            launch::launch(state, &store, &pending, refuse).await,
+            Launch::Failed
+        );
+        assert_eq!(
+            launch::launch(state, &store, &pending, refuse).await,
+            Launch::Settled
+        );
+        let cmid = format!("approval-notice:{failing_id}:failed");
+        let notice = store.approval_notice(PARENT, &cmid).await.unwrap().unwrap();
+        assert_eq!(notice.ledger.state, NoticeDeliveryState::Enqueued);
+        assert!(
+            notice
+                .ledger
+                .notice_text
+                .contains("could not start (provider_unavailable)")
+        );
+        assert_eq!(
+            state.hub.prompt_progress(PARENT, &cmid),
+            crate::core::PromptProgress::Queued
+        );
+        let settled = row(state, &failing_id).await;
+        assert_eq!(
+            settled.deferred_dispatch_state,
+            Some(DeferredDispatchState::Notified)
+        );
+        // Both outcome notices keep their approvals from being pruned.
+        assert_eq!(store.prune_terminal_approvals(i64::MAX).await.unwrap(), 0);
+
+        // A launch whose parent went to Trash is discarded without a notice.
+        fixture.add("other", "claude-code", false).await;
+        let trashed = request("r-trashed");
+        let (_, trashed_id) = gate_preset(
+            state,
+            "other",
+            &trashed,
+            ("codex", "codex"),
+            "astra-max",
+            Some(deferred(&trashed)),
+        )
+        .await
+        .unwrap();
+        let trashed_id = trashed_id.unwrap();
+        let input = ApprovalDecisionInput {
+            approval_id: trashed_id.clone(),
+            decision: Durable::Once,
+            decline_notice: None,
+        };
+        store
+            .decide_approval_batch("other", &[input], 30 * 60 * 1000, durable::now_ms())
+            .await
+            .unwrap();
+        let pending = store
+            .managed_call_approval("other", &trashed_id)
+            .await
+            .unwrap()
+            .unwrap();
+        state
+            .hub
+            .trash_items(
+                &crate::session_folders::FolderActor::local(),
+                &[],
+                &["other".into()],
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            launch::launch(state, &store, &pending, never_dispatch).await,
+            Launch::Discarded
+        );
+        let discarded = store
+            .managed_call_approval("other", &trashed_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            discarded.deferred_dispatch_state,
+            Some(DeferredDispatchState::Discarded)
+        );
+        assert!(
+            store
+                .approval_notice("other", &format!("approval-notice:{trashed_id}:failed"))
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

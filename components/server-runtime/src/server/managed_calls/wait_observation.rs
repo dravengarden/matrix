@@ -18,7 +18,7 @@ pub fn note_admission(
     request: &str,
     origin: &super::super::background_tasks::CallOrigin,
 ) {
-    let approval = state.managed_calls.approvals.admitted(parent, request);
+    let approval = super::approval::note_admitted(state, parent, request);
     super::super::background_tasks::push_call_anchor(
         &state.hub,
         parent,
