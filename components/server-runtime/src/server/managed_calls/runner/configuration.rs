@@ -77,6 +77,9 @@ pub async fn ready(
             .config_preferences(child)
             .ok_or("configuration_unavailable")?,
     };
+    if !crate::server::agents::policy::resume_child(state, record).await {
+        return Err("policy_refused".into());
+    }
     state
         .supervisor
         .start_registered_session_requiring_resume(child, expected_resume)

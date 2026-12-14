@@ -158,6 +158,16 @@ impl Store {
             "profile_widening"
         );
         definition.concurrency = concurrency;
+        if definition.tools.is_empty()
+            && combined
+                .tools
+                .as_ref()
+                .is_some_and(std::collections::BTreeSet::is_empty)
+        {
+            definition.explicit_empty_tools = true;
+        }
+        self.project_additions(owner, &mut definition, &previous, set)
+            .await?;
         Ok(self
             .write_agent(
                 owner,
@@ -481,7 +491,8 @@ impl Store {
             ensure!(changed == 1, "agent_conflict");
             sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,$3,1,$4)")
                 .bind(owner).bind(id).bind(revision).bind(&payload).execute(&mut *tx).await?;
-            db.index_resources(&mut tx, owner, id, revision, definition, selections)
+            let resources = db
+                .index_resources(&mut tx, owner, id, revision, definition, selections)
                 .await?;
             let staged = db
                 .restage_tx(&mut tx, id, revision, plans.unwrap_or_default())
@@ -495,8 +506,9 @@ impl Store {
                 };
 
                 let digest = crate::digest::hex_sha256(projection.as_bytes());
-                db.append_portolan(
+                db.append_agent_projections(
                     &mut tx,
+                    resources,
                     super::portolan::Edit {
                         owner,
                         operation: blueprint

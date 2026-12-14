@@ -1155,12 +1155,11 @@ async fn prepare_worker_session(
         )
         .map_err(|e| SwarmError::new("worker_registration_failed", e))?;
 
-    let scheduling_gen = coord_meta.provider_auth_generation;
-    super::super::provider_accounts::registration::register(
-        &state.accounts,
+    Box::pin(crate::server::agents::policy::register_child(
+        state,
         registration,
-        scheduling_gen,
-    )
+        coord_meta,
+    ))
     .await
     .map_err(|e| SwarmError::new("worker_registration_failed", e))?;
 

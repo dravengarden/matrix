@@ -292,6 +292,27 @@ mod tests {
     use crate::store::provider_accounts::{Change, Mutation, MutationResult};
     use crate::store::reader_floor::{Route, RouteOverlay};
 
+    fn assert_projection_batch(
+        rows: &[crate::store::portolan::Revision],
+        expected: &[&str],
+    ) -> Result<()> {
+        let docs = rows
+            .iter()
+            .map(|r| serde_json::from_str::<Value>(&r.projection))
+            .collect::<serde_json::Result<Vec<_>>>()?;
+        assert_eq!(
+            docs.iter()
+                .map(|d| d["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let pin = &docs[0]["fields"]["bindings"][0];
+        assert_eq!(pin["selection"]["id"], docs[1]["id"]);
+        assert_eq!(pin["selection"]["revision"], docs[1]["fields"]["revision"]);
+        assert_eq!(pin["definition"], docs[1]["fields"]["definition"]);
+        Ok(())
+    }
+
     async fn second_account(
         state: &AppState,
         db: &Store,
@@ -388,10 +409,10 @@ mod tests {
         assert_eq!(head.slug.as_deref(), Some("codex-pika"));
         assert_eq!(head.definition.account_id, second.as_str());
         assert_eq!(db.agent_revision(OWNER_ID, &id, 1).await?, Some(d.clone()));
-        assert_eq!(
-            db.portolan_history().await?.len(),
-            usize::try_from(base)? + 1
-        );
+        assert_projection_batch(
+            &db.portolan_history().await?[usize::try_from(base)?..],
+            &["agents", "resources"],
+        )?;
         assert_eq!(
             head.definition.model,
             if web.is_ok() { model } else { d.model }
@@ -638,6 +659,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn policy_profiles_authorized_standalone_additions_pin_both_heads() -> Result<()> {
+        use crate::store::{
+            policy_profiles::registry::{Resource, Selection as Pin, adoption_digest},
+            portolan::authorization::authorized,
+        };
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (id, account) = tests_support::seed(state, "codex").await?;
+        let db = store(state)?;
+        let mut set: Vec<_> = db
+            .agent_resources(OWNER_ID, &id, 1)
+            .await?
+            .into_iter()
+            .map(|b| b.selection)
+            .collect();
+        for definition in [
+            json!({"skill":{"catalog_id":"review","summary":"Review","triggers":[],"runtimes":["codex"],"requires":[]}}),
+            json!({"mcp":{"name":"reports","placement":"workspace","transport":"stdio","tools":["read"],"sources":[]}}),
+        ] {
+            let resource: Resource = serde_json::from_value(definition)?;
+            let (id, revision) = db
+                .append_resource_revision(OWNER_ID, &resource, None, false)
+                .await?;
+            set.push(Pin {
+                id,
+                revision,
+                constraints: None,
+            });
+        }
+        let mut proof = capture_fixture(db).await?;
+        let registry = db.provider_accounts(OWNER_ID).await?;
+        let member = registry
+            .accounts
+            .iter()
+            .find(|a| a.id.as_str() == account)
+            .unwrap();
+        let digest = adoption_digest(OWNER_ID, &id, 1, &set);
+        proof.digest = digest.clone();
+        PatchApproval {
+            digest,
+            registry: registry.revision,
+            admission: member.admission_revision.unwrap_or(registry.revision),
+        }
+        .bind(&mut proof);
+        assert_eq!(
+            authorized(proof, db.adopt_resources(OWNER_ID, &id, 1, &set)).await?,
+            2
+        );
+        let next = db.agent_revision(OWNER_ID, &id, 2).await?.unwrap();
+        assert_eq!(next.skills, ["review"]);
+        assert_eq!(next.mcp_bindings, ["reports"]);
+        assert_eq!(db.agent_resources(OWNER_ID, &id, 2).await?.len(), set.len());
+        assert!(db.adopt_resources(OWNER_ID, &id, 1, &set).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn patch_approval_is_invalidated_by_account_policy_change() -> Result<()> {
         use crate::store::portolan::authorization::authorized;
         let fixture = peer_notices::tests::fixture().await;
@@ -828,7 +906,7 @@ mod tests {
         )
         .await?;
         let history = db.portolan_history().await?;
-        assert_eq!(history.len(), before + 2);
+        assert_projection_batch(&history[before..], &["agents", "resources", "routes"])?;
         assert!(history[before..].iter().all(|r| r.privileged));
         assert_eq!(
             receipt,
@@ -841,6 +919,7 @@ mod tests {
             )
             .await?
         );
+        assert_eq!(db.portolan_history().await?.len(), history.len());
         assert!(
             db.replacement_receipt("other", "replace", "digest")
                 .await?

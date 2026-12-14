@@ -23,7 +23,7 @@ async fn destination(
 ) -> Result<Snapshot> {
     let mut scope = source.scope().clone();
     let db = store(state)?;
-    let mut maximum = Box::pin(current(state, &scope.session))
+    let maximum = Box::pin(current(state, &scope.session))
         .await?
         .context("missing source ceiling")?;
     let meta = state
@@ -78,10 +78,23 @@ async fn destination(
     }
     if let Some(snapshot) = prior {
         live::refresh(state, &snapshot, &meta, &mut rows).await?;
-        maximum.restrict(&snapshot.maximum);
+        // The plan owns its immutable maximum. Live policy may be narrower
+        // (e.g. a new concurrency default) without changing the plan bytes.
+        let mut live = snapshot
+            .enforce(rows)
+            .map_err(|r| anyhow::anyhow!("advance refused: {r:?}"))?;
+        live.restrict(&maximum);
         ensure!(
-            snapshot.enforce(rows).is_ok_and(|p| p == maximum),
-            "reactivation authority changed"
+            live.spend_micros.is_none()
+                && live.approvals.is_empty()
+                && !live.denials.contains("dispatch")
+                && live.actions.as_ref().is_none_or(|a| a.contains("dispatch"))
+                && live
+                    .placements
+                    .as_ref()
+                    .is_some_and(|p| p.contains(&scope.placement))
+                && live.sandboxes.as_ref().is_none_or(|s| !s.is_empty()),
+            "destination revoked"
         );
         return Ok(snapshot);
     }

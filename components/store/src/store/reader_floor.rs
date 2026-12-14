@@ -43,6 +43,10 @@ pub struct AgentRevision {
     pub effort: Value,
     pub override_policy: Map<String, Value>,
     pub placement: Map<String, Value>,
+    /// Legacy empty vectors mean implicit defaults. Explicit deny-all must
+    /// survive round trips and be unreadable to the predecessor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explicit_empty_tools: bool,
     pub tools: Vec<String>,
     pub mcp_bindings: Vec<String>,
     pub skills: Vec<String>,
@@ -140,6 +144,10 @@ fn valid_list(items: &[String]) -> bool {
 }
 
 impl AgentRevision {
+    pub fn tool_ceiling(&self) -> Option<BTreeSet<String>> {
+        (self.explicit_empty_tools || !self.tools.is_empty())
+            .then(|| self.tools.iter().cloned().collect())
+    }
     pub(super) fn validate(&self) -> Result<()> {
         ensure!(
             self.required_policy_schema.is_none_or(|v| v == 1)

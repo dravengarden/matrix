@@ -1,4 +1,4 @@
-mod catalog;
+pub(in crate::store) mod catalog;
 mod defaults;
 pub mod pins;
 pub use defaults::project as legacy_defaults_policy;
@@ -8,6 +8,7 @@ mod signed;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 pub(in crate::store) mod fence;
+pub use fence::Reservation;
 pub mod registry;
 pub mod snapshot;
 #[cfg(test)]
@@ -74,6 +75,10 @@ pub struct EffectivePolicy {
     pub methods: Option<Names>,
     pub sources: Option<Names>,
     pub targets: Option<Names>,
+    /// Qualified by purpose; a context exception does not confer a general
+    /// provider grant. Absent on pre-existing snapshots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_eligibility: Option<Names>,
     pub placements: Option<Names>,
     pub denials: Names,
     pub approvals: Names,
@@ -124,6 +129,7 @@ impl EffectivePolicy {
         intersect(&mut self.methods, rhs.methods.as_ref());
         intersect(&mut self.sources, rhs.sources.as_ref());
         intersect(&mut self.targets, rhs.targets.as_ref());
+        intersect(&mut self.call_eligibility, rhs.call_eligibility.as_ref());
         intersect(&mut self.placements, rhs.placements.as_ref());
         intersect(&mut self.sandboxes, rhs.sandboxes.as_ref());
         self.denials.extend(rhs.denials.iter().cloned());
@@ -186,6 +192,7 @@ impl EffectivePolicy {
                 methods,
                 sources,
                 targets,
+                call_eligibility,
                 placements,
                 spend_micros,
                 concurrency,

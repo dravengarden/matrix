@@ -153,3 +153,53 @@ impl Store {
         Ok(list)
     }
 }
+
+impl Store {
+    /// Build the compatible inline projection. The transaction re-reads each
+    /// immutable head and checks the exact selection digest and Cardea receipt
+    /// before the CAS can commit. An omitted existing pin still fails parity.
+    pub(in crate::store) async fn project_additions(
+        &self,
+        owner: &str,
+        d: &mut crate::store::reader_floor::AgentRevision,
+        previous: &[Bound],
+        set: &[Selection],
+    ) -> Result<()> {
+        let changed = set
+            .iter()
+            .filter(|p| !p.id.starts_with("pol-") && !previous.iter().any(|b| b.selection == **p))
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let heads = self.resource_heads(owner).await?;
+        for pin in changed {
+            let head = heads
+                .iter()
+                .find(|b| b.selection.id == pin.id && b.selection.revision == pin.revision)
+                .ok_or_else(|| anyhow::anyhow!("resource_conflict"))?;
+            match &head.definition {
+                Resource::Skill(skill) => {
+                    ensure!(
+                        crate::store::preferences::skills::catalog::by_id(&skill.catalog_id)
+                            .is_some(),
+                        "unknown_skill"
+                    );
+                    if !d.skills.iter().any(|id| {
+                        crate::store::preferences::skills::catalog::get(id)
+                            .is_some_and(|entry| entry.id == skill.catalog_id)
+                    }) {
+                        d.skills.push(skill.catalog_id.clone());
+                    }
+                }
+                Resource::Mcp(server) => {
+                    if !d.mcp_bindings.contains(&server.name) {
+                        d.mcp_bindings.push(server.name.clone());
+                    }
+                }
+                _ => anyhow::bail!("invalid_resource"),
+            }
+        }
+        Ok(())
+    }
+}

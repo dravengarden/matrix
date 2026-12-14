@@ -143,6 +143,15 @@ macro_rules! journal {
             ) -> Result<()> {
                 self.append_projection(tx,edit,true).await
             }
+            pub(super) async fn append_agent_projections(&self,tx:&mut sqlx::Transaction<'_,$db>,resources:Vec<String>,edit:Edit<'_>)->Result<()>{
+                let Edit{owner,operation,digest,agent_session,privileged,..}=edit;
+                self.append_projection(tx,edit,true).await?;
+                for (index,projection) in resources.into_iter().enumerate(){
+                    let operation=format!("agent-resource-{}-{index}",hex_sha256(operation.as_bytes()));
+                    self.append_projection(tx,Edit{owner,operation:&operation,digest,agent_session,base:None,projection,privileged},false).await?;
+                }
+                Ok(())
+            }
             pub(super) async fn append_replacement_batch(
                 &self, tx:&mut sqlx::Transaction<'_,$db>, owner:&str, operation:&str,digest:&str, projections:Vec<String>
             )->Result<()> {
@@ -240,16 +249,15 @@ macro_rules! journal {
                     let doc=self.policy_projection(&mut tx,&owner,&id,&name,&serde_json::from_str(&raw)?).await?;
                     documents.push((owner,doc));
                 }
-                let mut registered=std::collections::BTreeSet::new();
-                for (owner,raw) in &history{
-                    let doc:serde_json::Value=serde_json::from_str(raw)?;
-                    if doc["kind"]=="resources" {registered.insert((owner.clone(),doc["id"].as_str().unwrap_or_default().to_owned()));}
-                }
-                for (owner,id) in registered {
-                    let table=match id.split('-').next(){Some("skl")=>"skills",Some("pol")=>"policy_profiles",Some("mcp")=>"mcp_servers",_=>anyhow::bail!("unknown resource")};
-                    let (n,archived,data):(i64,bool,String)=sql::query_as(&format!("SELECT revision,archived,payload FROM {table} WHERE owner_user_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1")).bind(&owner).bind(&id).fetch_one(&mut *tx).await?;
-                    let (1,resource)=serde_json::from_str::<(u8,super::policy_profiles::registry::Resource)>(&data)? else {anyhow::bail!("unknown resource schema")};
-                    documents.push((owner,super::policy_profiles::registry::resource_document(&id,n,archived,&resource)?));
+                let mut derived=std::collections::BTreeSet::new();
+                for table in ["skills","mcp_servers","policy_profiles"]{
+                    let query=format!("SELECT r.owner_user_id,r.id,r.revision,r.archived,r.payload,r.digest,r.schema_version,
+                       (SELECT a.payload FROM agent_{table} b JOIN agent_revisions a ON a.owner_user_id=b.owner_user_id AND a.agent_id=b.agent_id AND a.revision=b.agent_revision
+                        WHERE b.owner_user_id=r.owner_user_id AND b.resource_id=r.id AND b.resource_revision=r.revision AND b.constraints IS NULL AND b.agent_revision>=4503599627370496 ORDER BY b.agent_revision LIMIT 1) AS automation
+                       FROM {table} r WHERE NOT EXISTS(SELECT 1 FROM {table} n WHERE n.owner_user_id=r.owner_user_id AND n.id=r.id AND n.revision>r.revision) ORDER BY r.owner_user_id,r.id");
+                    for row in sql::query_as::<_,baseline::RegistryHead>(&query).fetch_all(&mut *tx).await?{
+                        if let Some(doc)=row.document(table,&mut derived)?{documents.push(doc);}
+                    }
                 }
                 let routes:Vec<(String,String,String,Option<String>)>=sql::query_as(
                     "SELECT owner_user_id,id,agent_ids,overlay FROM routes ORDER BY owner_user_id,id"
@@ -279,7 +287,7 @@ macro_rules! journal {
                     for provider in providers{self.shadow_defaults(&mut tx,owner,provider).await?;}
                 }
                 documents.extend(baseline::defaults(settings,defaults_owner)?);
-                for (owner,projection) in baseline::changes(history,documents,inserted.rows_affected()==1 || reconcile)? {
+                for (owner,projection) in baseline::changes(history,documents,&derived,inserted.rows_affected()==1 || reconcile)? {
                     let digest=hex_sha256(projection.as_bytes());
                     self.append_portolan(&mut tx,Edit{
                         owner:&owner,operation:&crate::model::short_id::mint_l("baseline"),digest:&digest,

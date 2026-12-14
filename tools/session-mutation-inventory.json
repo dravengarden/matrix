@@ -72,6 +72,7 @@
     "call:record_portable_remote_wipe": 1
   },
   "components/server-accounts/src/server/provider_accounts/registration.rs": {
+    "call:cancel_session_policy": 1,
     "call:apply_session_experiment_assignments": 2,
     "call:create_session": 2,
     "call:insert_session_with_enrollment": 1,
@@ -1602,6 +1603,7 @@
     "call:rollback_parity": 1
   },
   "components/store/src/store/policy_profiles/fence.rs": {
+    "sql:delete_from:session_policy_intents": 2,
     "sql:insert_into:session_policy_intents": 1
   },
   "components/store/src/store/session_agents.rs": {
@@ -2603,7 +2605,11 @@
   "components/server-runtime/src/server/agents.rs": {
     "call:create_stable_agent": 2
   },
+  "components/server-runtime/src/server/agents/policy/parity.rs": {
+    "call:admit_managed_call": 1
+  },
   "components/server-runtime/src/server/agents/policy.rs": {
+    "call:cancel_session_policy": 1,
     "call:edit_private_profile": 1,
     "call:insert_session": 1,
     "call:reserve_session_policy": 2,
@@ -2620,6 +2626,7 @@
     "call:replace_agent": 1
   },
   "components/store/src/store/agents.rs": {
+    "call:project_additions": 1,
     "call:write_agent": 6,
     "sql:update:session_agents": 1,
     "sql:update:session_folders": 1

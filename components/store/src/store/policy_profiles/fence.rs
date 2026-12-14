@@ -42,9 +42,89 @@ macro_rules! evidence {
  ($stamp:literal)=>{concat!("SELECT s.required_policy_schema AS schema,s.owner_user_id AS owner,s.id AS session,s.machine_id AS placement,", $stamp," AS incarnation,a.agent_no,a.agent_id AS agent,a.agent_revision AS revision,a.policy_digest,a.policy_snapshot FROM sessions s LEFT JOIN session_agents a ON a.session_id=s.id AND a.state='active' WHERE s.required_policy_schema IS NOT NULL AND (CAST($1 AS TEXT) IS NULL OR s.id=$1)")};
 }
 pub(in crate::store) use evidence;
+/// An exact match is required for cleanup. A stale failure cannot cancel a
+/// replacement or touch an already committed session.
+#[derive(Clone, sqlx::FromRow)]
+pub struct Reservation {
+    session_id: String,
+    owner_user_id: String,
+    agent_id: String,
+    agent_revision: i64,
+    inputs: String,
+}
+tokio::task_local! {static REGISTERING:Reservation;}
+impl Reservation {
+    /// The session insert and projection must see the same reservation, even
+    /// when a concurrent failing retry has cancelled or replaced the intent.
+    pub async fn bind<T>(&self, work: impl Future<Output = T>) -> T {
+        REGISTERING.scope(self.clone(), work).await
+    }
+    pub(in crate::store) fn verify(session: &str, intent: Option<&Intent>) -> Result<()> {
+        if let Ok(matches) = REGISTERING.try_with(|r| {
+            r.session_id != session
+                || intent.is_some_and(|i| {
+                    i.owner == r.owner_user_id
+                        && i.agent == r.agent_id
+                        && i.revision == r.agent_revision
+                        && i.inputs == r.inputs
+                })
+        }) {
+            ensure!(matches, "registration intent changed");
+        }
+        Ok(())
+    }
+}
 impl Store {
+    pub async fn registration_intent(&self, session: &str, owner: &str) -> Result<Reservation> {
+        const SQL: &str = "SELECT session_id,owner_user_id,agent_id,agent_revision,inputs FROM session_policy_intents WHERE session_id=$1 AND owner_user_id=$2 AND required_policy_schema=1";
+        macro_rules! read {
+            ($db:expr) => {
+                sql::query_as(SQL)
+                    .bind(session)
+                    .bind(owner)
+                    .fetch_one(&$db.pool)
+                    .await?
+            };
+        }
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
+        })
+    }
+    pub async fn cancel_session_policy(&self, r: &Reservation) -> Result<()> {
+        const SQL: &str = "DELETE FROM session_policy_intents WHERE session_id=$1 AND owner_user_id=$2 AND agent_id=$3 AND agent_revision=$4 AND inputs=$5 AND required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE id=$1)";
+        macro_rules! cancel {
+            ($db:expr) => {
+                sql::query(SQL)
+                    .bind(&r.session_id)
+                    .bind(&r.owner_user_id)
+                    .bind(&r.agent_id)
+                    .bind(r.agent_revision)
+                    .bind(&r.inputs)
+                    .execute(&$db.pool)
+                    .await?
+                    .rows_affected()
+            };
+        }
+        match &self.backend {
+            StorageBackend::Postgres(db) => cancel!(db),
+            StorageBackend::Sqlite(db) => cancel!(db),
+        };
+        Ok(())
+    }
+    /// Only during quiescent Controller startup, before accepting any writers.
+    pub(in crate::store) async fn discard_abandoned_intents(&self) -> Result<()> {
+        const SQL: &str = "DELETE FROM session_policy_intents WHERE required_policy_schema=1 AND NOT EXISTS(SELECT 1 FROM sessions WHERE sessions.id=session_policy_intents.session_id)";
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query(SQL).execute(&db.pool).await?.rows_affected()
+            }
+            StorageBackend::Sqlite(db) => sql::query(SQL).execute(&db.pool).await?.rows_affected(),
+        };
+        Ok(())
+    }
     async fn pending_intent(&self, id: Option<&str>) -> Result<bool> {
-        const SQL: &str = "SELECT EXISTS(SELECT 1 FROM session_policy_intents WHERE CAST($1 AS TEXT) IS NULL OR session_id=$1)";
+        const SQL: &str = "SELECT EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id=$1 OR (CAST($1 AS TEXT) IS NULL AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=i.session_id)))";
         Ok(match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_scalar(SQL).bind(id).fetch_one(&db.pool).await?
@@ -55,6 +135,7 @@ impl Store {
         })
     }
     pub(in crate::store) async fn verify_policy_index(&self) -> Result<()> {
+        // Live Agent advance also reads this index. Leave concurrent registrations intact.
         ensure!(!self.pending_intent(None).await?, "pending_policy_intent");
         let rows = match &self.backend {
             StorageBackend::Postgres(db) => {
@@ -207,6 +288,14 @@ impl Store {
         let mut inputs = inputs.to_vec();
         macro_rules! reserve {($db:expr)=>{{
                 let mut tx = sql::begin(&$db.pool).await?;
+                if session.is_some() && colocated && inputs.iter().any(|f| f.kind==super::Input::RuntimeMachine && f.id=="local"){
+                    // The legacy local executor is not an enrolled Machine.
+                    // The sessions FK still needs a reserved, offline identity.
+                    sql::query("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES('local','Controller','local',$1,$2,'offline') ON CONFLICT(id) DO NOTHING")
+                        .bind(std::env::consts::OS).bind(std::env::consts::ARCH).execute(&mut *tx).await?;
+                    let compatible:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM machines WHERE id='local' AND connection_mode='local' AND public_key IS NULL)").fetch_one(&mut *tx).await?;
+                    ensure!(compatible,"invalid local machine");
+                }
                 let mut pins = std::collections::BTreeSet::new();
                 for table in ["policy_profiles", "skills", "mcp_servers"] {
                     let rows:Vec<(String,i64,String,String,Option<String>,bool)>=sql::query_as(&format!("SELECT b.resource_id,b.resource_revision,r.payload,r.digest,b.constraints,h.archived FROM agent_{table} b JOIN {table} r ON r.owner_user_id=b.owner_user_id AND r.id=b.resource_id AND r.revision=b.resource_revision JOIN {table} h ON h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision=(SELECT MAX(revision) FROM {table} WHERE owner_user_id=r.owner_user_id AND id=r.id) WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3")).bind(owner).bind(agent).bind(revision).fetch_all(&mut *tx).await?;

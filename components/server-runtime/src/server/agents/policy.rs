@@ -2,7 +2,9 @@
 //! target. Recheck those decisions before reserving the durable binding.
 use super::*;
 mod advance;
+mod eligibility;
 pub use advance::install;
+pub(in crate::server) use eligibility::allows_call;
 mod live;
 tokio::task_local! {
  pub(in crate::server) static CONTINUATION: String;
@@ -86,7 +88,7 @@ pub(super) fn compatible_profile(rows: &[Floor], d: &AgentRevision) -> Result<Ef
         maximum.restrict(&row.policy);
     }
     let legacy = EffectivePolicy {
-        tools: Some(d.tools.iter().cloned().collect()),
+        tools: d.tool_ceiling(),
         concurrency: Some(d.concurrency),
         ..EffectivePolicy::default()
     };
@@ -148,8 +150,10 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
         runtime_policy.denials.insert("ipv6".into());
     }
     let backend = manifest.id;
+    let mut defaults = db.global_floor(owner, &provider, global).await?;
+    eligibility::qualify(&mut defaults.policy, &provider);
     rows.extend([
-        db.global_floor(owner, &provider, global).await?,
+        defaults,
         floor(
             Input::Runtime,
             &backend,
@@ -169,10 +173,108 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
     Ok(rows)
 }
 
+async fn implicit_selector(
+    state: &AppState,
+    owner: &str,
+    provider: &str,
+    account: &str,
+    preset: Option<&str>,
+) -> Result<Binding, String> {
+    let (binding, expected) = match legacy(state, owner, provider, Some(account), preset).await {
+        Ok(b) => (b, preset.map(str::to_owned)),
+        // New accounts may have only the generated manifest default. Never
+        // substitute it for an explicit, inherited, or ambiguous selection.
+        Err("agent_not_found") if preset.is_none() => {
+            let default = catalog::manifest(state, provider)
+                .map_err(refusal("provider_unavailable"))?
+                .configuration
+                .presets
+                .into_iter()
+                .find(|p| p.is_default)
+                .ok_or("agent_not_found")?
+                .id;
+            (
+                legacy(state, owner, provider, Some(account), Some(&default)).await?,
+                Some(default),
+            )
+        }
+        Err(reason) => return Err(reason.into()),
+    };
+    verify_selector(&binding, expected.as_deref())?;
+    Ok(binding)
+}
+
+fn verify_selector(binding: &Binding, preset: Option<&str>) -> Result<(), String> {
+    let expected = preset.map(|value| {
+        if value.contains('/') {
+            value.to_owned()
+        } else {
+            format!("{}/{value}", binding.provider)
+        }
+    });
+    if binding.preset != expected {
+        return Err("policy_preset_mismatch".into());
+    }
+    Ok(())
+}
+
+/// Orchestrators use the parent's provider and account. Keep its immutable
+/// Agent revision even when a different default has since been selected.
+pub(in crate::server) async fn register_child(
+    state: &AppState,
+    registration: crate::core::SessionRegistration,
+    parent: &crate::core::SessionMeta,
+) -> Result<(), String> {
+    reserve_orchestrated(state, &registration, parent).await?;
+    provider_accounts::registration::register(
+        &state.accounts,
+        registration,
+        parent.provider_auth_generation,
+    )
+    .await
+}
+
+async fn reserve_orchestrated(
+    state: &AppState,
+    registration: &crate::core::SessionRegistration,
+    parent: &crate::core::SessionMeta,
+) -> Result<(), String> {
+    let db = state.store.as_ref().ok_or("unavailable")?;
+    let pinned = db
+        .frozen_policy(&parent.id)
+        .await
+        .map_err(refusal("parent_unavailable"))?
+        .map(|s| {
+            let scope = s.scope();
+            Binding {
+                id: scope.agent.clone(),
+                revision: scope.revision,
+                provider: parent.provider.clone(),
+                account: parent.provider_account_id.clone(),
+                pair: None,
+                alias: None,
+                route: None,
+                preset: None,
+                pin: None,
+            }
+        });
+    Box::pin(reserve(
+        state,
+        registration,
+        pinned.as_ref(),
+        None,
+        Some((&parent.id, false)),
+        CallerKind::AgentInitiated,
+        None,
+    ))
+    .await
+}
+
 pub(in crate::server) async fn reserve(
     state: &AppState,
     registration: &crate::core::SessionRegistration,
     binding: Option<&Binding>,
+    preset: Option<&str>,
     lineage: Option<(&str, bool)>,
     caller: CallerKind,
     directory: Option<(&crate::product_auth::ProductPrincipal, Option<&str>)>,
@@ -194,19 +296,13 @@ pub(in crate::server) async fn reserve(
         b
     } else {
         let provider = &registration.provider;
-        let preset = catalog::manifest(state, provider)
-            .map_err(refusal("provider_unavailable"))?
-            .configuration
-            .presets
-            .into_iter()
-            .find(|v| v.is_default)
-            .map(|v| v.id);
-        implicit = legacy(
+        let preset = preset.filter(|p| !p.is_empty());
+        implicit = implicit_selector(
             state,
             owner,
             provider,
-            Some(registration.provider_account_id.as_str()),
-            preset.as_deref(),
+            registration.provider_account_id.as_str(),
+            preset,
         )
         .await?;
         &implicit
@@ -355,6 +451,7 @@ async fn parent_floor(
         Some(policy) => (1, policy),
         None => {
             let mut legacy = tool_policy(&agent_tools::effective(state, &meta));
+            eligibility::qualify(&mut legacy, &meta.provider);
             legacy.mcp = Some(
                 mcp_bindings::defaults::bindings_from_session(&state.hub, &meta)
                     .map_err(anyhow::Error::msg)?,
@@ -688,6 +785,14 @@ async fn account_floors(
     ])
 }
 
+fn automation_preset(config: &Value) -> Result<Option<&str>> {
+    match &config["agent"]["preset"] {
+        Value::Null => Ok(None),
+        Value::String(id) if !id.is_empty() => Ok(Some(id.as_str())),
+        _ => anyhow::bail!("invalid automation preset"),
+    }
+}
+
 /// A legacy Automation definition has no immutable v2 grant. Resolve its
 /// original provider/account selector for each new run, never an unbound row.
 async fn automation_agent(
@@ -700,15 +805,18 @@ async fn automation_agent(
     let binding = db.automation_binding(owner, &revision.id).await?;
     if revision.definition_digest.starts_with("sha256:") {
         ensure!(binding.is_none(), "unexpected automation grant");
+        let config: Value = serde_json::from_str(&revision.canonical_config_json)?;
+        let preset = automation_preset(&config)?;
         let b = legacy(
             state,
             owner,
             &meta.provider,
             Some(meta.provider_account_id.as_str()),
-            None,
+            preset,
         )
         .await
         .map_err(anyhow::Error::msg)?;
+        verify_selector(&b, preset).map_err(anyhow::Error::msg)?;
         ensure!(
             b.provider == meta.provider && b.account == meta.provider_account_id,
             "automation target mismatch"
@@ -780,7 +888,11 @@ pub(in crate::server) async fn insert_automation(
     db.reserve_session_policy(&meta.id, owner, &agent, number, &rows)
         .await?;
     cache_memory(state, &meta.id, meta.active_agent_no, &ceiling);
-    db.insert_session(meta).await?;
+    let intent = db.registration_intent(&meta.id, owner).await?;
+    if let Err(error) = intent.bind(db.insert_session(meta)).await {
+        db.cancel_session_policy(&intent).await?;
+        return Err(error);
+    }
     Ok(())
 }
 

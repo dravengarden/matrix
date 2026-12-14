@@ -48,6 +48,27 @@ fn explicit(owner: &str, value: &Value) -> Option<Vec<Resource>> {
     )
 }
 
+fn seed_id(owner: &str, source: &str, digest: &str, prefix: &str) -> Result<String> {
+    let key = Sha256::digest(canonical(&(owner, source, &digest))?.as_bytes());
+    let id =
+        crate::model::short_id::mint_deterministic(prefix, &key, crate::model::short_id::TIER_L);
+    Ok(id)
+}
+
+pub(in crate::store) fn is_catalog_seed(owner: &str, id: &str, r: &Resource) -> Result<bool> {
+    let Resource::Skill(s) = r else {
+        return Ok(false);
+    };
+    let Some(def) = catalog::get(&s.catalog_id) else {
+        return Ok(false);
+    };
+    let Some(runtime) = s.runtimes.first() else {
+        return Ok(false);
+    };
+    Ok(&skill(def.id, runtime) == r
+        && id == seed_id(owner, &def.digest(), &r.payload()?.0, r.table().1)?)
+}
+
 impl Store {
     pub(in crate::store) async fn index_catalog(&self) -> Result<()> {
         macro_rules! backfill {($db:expr)=>{{
@@ -80,12 +101,7 @@ impl Store {
     async fn seed_resource(&self, owner: &str, resource: &Resource, source: &str) -> Result<()> {
         let (digest, payload) = resource.payload()?;
         let (table, prefix) = resource.table();
-        let key = Sha256::digest(canonical(&(owner, source, &digest))?.as_bytes());
-        let id = crate::model::short_id::mint_deterministic(
-            prefix,
-            &key,
-            crate::model::short_id::TIER_L,
-        );
+        let id = seed_id(owner, source, &digest, prefix)?;
         macro_rules! seed {($db:expr)=>{{
             let changed=sql::query(&format!("INSERT INTO {table}(owner_user_id,id,revision,schema_version,payload,digest,archived) VALUES($1,$2,1,1,$3,$4,FALSE) ON CONFLICT DO NOTHING")).bind(owner).bind(&id).bind(&payload).bind(&digest).execute(&$db.pool).await?;
             if changed.rows_affected()==0 {

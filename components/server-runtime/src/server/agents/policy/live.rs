@@ -9,6 +9,42 @@ pub(super) async fn machine_floors(
     execution: &str,
 ) -> Result<Vec<Floor>> {
     use crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION;
+    if runtime == "local" || execution == "local" {
+        ensure!(
+            runtime == "local" && execution == "local",
+            "invalid local placement"
+        );
+        if let Some(local) = store(state)?
+            .list_machines()
+            .await?
+            .into_iter()
+            .find(|m| m.id == "local")
+        {
+            ensure!(
+                !local.revoked && local.connection_mode == "local",
+                "invalid local machine"
+            );
+        }
+        // The in-process compatibility runtime has no enrolled peer, native
+        // binding confirmation protocol, or remote managed resume capability.
+        let revision = revision_of(&json!([
+            "local",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ]))?;
+        let mut local = placement("local");
+        local.mcp = Some(Vec::new());
+        local.denials.insert("managed_resume".into());
+        return Ok([
+            Input::RuntimeMachine,
+            Input::RuntimeCapabilities,
+            Input::WorkspaceMachine,
+            Input::WorkspaceCapabilities,
+        ]
+        .into_iter()
+        .map(|k| floor(k, "local", revision, local.clone()))
+        .collect());
+    }
     let machines = store(state)?.list_machines().await?;
     let mut rows = Vec::new();
     for (id, kind, capabilities) in [
@@ -123,6 +159,7 @@ pub(super) async fn refresh(
     let tools = agent_tools::effective(state, meta);
     let revision = revision_of(&json!(tools))?;
     let mut overlay = tool_policy(&tools);
+    eligibility::qualify(&mut overlay, &meta.provider);
     // A previously accepted partial override stays live under today's ceiling,
     // even if an unrelated floor was tightened after the override was saved.
     overlay.restrict(
@@ -153,29 +190,21 @@ pub(in crate::server) async fn resume_child(
         return false;
     };
     if let Some(policy) = parent_policy {
-        if policy.denials.contains("calls")
-            || policy
-                .actions
-                .as_ref()
-                .is_some_and(|a| !a.contains("calls"))
-            || policy
-                .targets
-                .as_ref()
-                .is_some_and(|t| !t.contains(&record.provider))
-            || policy.delegation == Some(0)
-            || policy.concurrency == Some(0)
-        {
+        let (Some(info), Some(db)) = (state.hub.session_info(parent), &state.store) else {
             return false;
-        }
-        if matches!(
-            record.purpose,
-            crate::managed_calls::Purpose::ImageGenerate | crate::managed_calls::Purpose::ImageEdit
-        ) && (policy.denials.contains("images")
-            || (policy.denials.contains("self_images")
-                && state
-                    .hub
-                    .session_info(parent)
-                    .is_none_or(|info| info.meta.provider == record.provider)))
+        };
+        let Ok(Some(request)) = db.managed_call_input(parent, &record.call_id).await else {
+            return false;
+        };
+        if request.purpose != record.purpose
+            || request.digest() != record.request_digest
+            || !allows_call(
+                &policy,
+                &info.meta.provider,
+                &record.provider,
+                &request,
+                &agent_tools::effective(state, &info.meta).calls,
+            )
         {
             return false;
         }

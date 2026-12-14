@@ -545,6 +545,9 @@ pub async fn dispatch_calls_with_options(
         Ok(true) => return error("superagent_scope_denied", "not_submitted"),
         Err(code) => return error(code, "not_submitted"),
     }
+    if let Err(refusal) = limits::authorize(state, meta, &action).await {
+        return refusal;
+    }
     match action {
         Action::Capabilities {} => capabilities(state, meta, ledger).await,
         // A task, never a native slash command: Claude's managed runtime ends

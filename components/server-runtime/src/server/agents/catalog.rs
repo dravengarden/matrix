@@ -74,6 +74,7 @@ pub(super) fn account_definition(
     }
     Ok(AgentRevision {
         required_policy_schema: None,
+        explicit_empty_tools: false,
         runtime: f.runtime.clone(),
         backend_id: f.backend.clone(),
         account_id: f.account_id.clone(),

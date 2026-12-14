@@ -287,11 +287,11 @@ pub(crate) async fn prepare_workflow_agent_session(
         )
         .map_err(|e| WorkflowError::new("worker_registration_failed", e))?;
 
-    super::super::provider_accounts::registration::register(
-        &state.accounts,
+    Box::pin(crate::server::agents::policy::register_child(
+        state,
         registration,
-        parent_meta.provider_auth_generation,
-    )
+        parent_meta,
+    ))
     .await
     .map_err(|e| WorkflowError::new("worker_registration_failed", e))?;
 

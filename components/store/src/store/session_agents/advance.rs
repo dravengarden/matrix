@@ -71,7 +71,7 @@ macro_rules! journal {
                 }
             }
             let mut to_json = serde_json::to_value(to)?;
-            if let Some(proof)=policy{to_json["policy"]=serde_json::json!(proof.destination.0);}
+            if let Some(proof)=policy{to_json["policy"]=serde_json::json!(proof.destination.0);to_json["policy_snapshot"]=serde_json::json!(proof.destination.1);}
             if let Some(target) = target {
                 ensure!(target.identity == *to, "advance target identity mismatch");
                 let retained:Option<(String,String,String,Option<String>,Option<i64>)> = sql::query_as("SELECT state,provider,provider_account_id,agent_session_id,uninstalled_at_ms FROM session_agents WHERE session_id=$1 AND agent_no=$2")
@@ -118,7 +118,7 @@ macro_rules! journal {
             if let Some(persisted)=to.get("target") {
                 ensure!(serde_json::from_value::<Target>(persisted.clone())? == *target,"advance target projection changed");
             }
-            if let Some(proof)=policy{ensure!(to["policy"]==proof.destination.0,"advance policy changed");}
+            if let Some(proof)=policy{ensure!(to["policy"]==proof.destination.0 && to["policy_snapshot"]==proof.destination.1,"advance policy changed");}
             let to: AgentRef=serde_json::from_value(to)?;
             ensure!(from.agent_no==key.agent_no() && to==target.identity, "advance identity mismatch");
             if phase=="committed" { return Ok(()); }
@@ -228,6 +228,7 @@ write!(commit_verified,commit_pg,commit_sqlite,key:&SessionAgentKey,op:&str,targ
 
 #[derive(Debug, Clone)]
 pub struct AdvanceRecord {
+    policy: Option<(String, String)>,
     pub from: AgentRef,
     pub target: Target,
     pub phase: String,
@@ -253,7 +254,18 @@ impl Store {
         from: &AgentRef,
         target: &Target,
     ) -> Result<()> {
-        let proof = self.verify_advance(key, target).await?;
+        let planned = if self.frozen_policy(key.session_id()).await?.is_some() {
+            self.load_agent_advance(key.session_id(), op)
+                .await?
+                .map(|p| {
+                    p.policy
+                        .ok_or_else(|| anyhow::anyhow!("missing planned policy"))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let proof = self.verify_advance(key, target, planned).await?;
         self.plan_agent_advance_inner(
             key,
             op,
@@ -376,6 +388,10 @@ impl Store {
             .get("target")
             .ok_or_else(|| anyhow::anyhow!("advance target projection missing"))?;
         Ok(Some(AdvanceRecord {
+            policy: to["policy"]
+                .as_str()
+                .zip(to["policy_snapshot"].as_str())
+                .map(|(digest, raw)| (digest.to_owned(), raw.to_owned())),
             from: serde_json::from_value(from)?,
             target: serde_json::from_value(target.clone())?,
             phase,

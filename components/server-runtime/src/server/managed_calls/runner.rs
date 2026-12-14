@@ -1139,6 +1139,7 @@ async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<
         state,
         &registration,
         crate::server::agents::calls::active().as_ref(),
+        record.preset.as_deref(),
         Some((&record.placement.parent_session_id, false)),
         crate::server::agents::CallerKind::AgentInitiated,
         None,

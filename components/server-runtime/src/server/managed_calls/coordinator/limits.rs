@@ -53,17 +53,68 @@ pub(super) async fn reserve<'a>(
         Ok(None) => {}
     }
     let latest = agent_tools::admitted_calls(state, meta).await;
-    if mandatory
-        && (!latest.enabled
-            || !latest.targets.iter().any(|v| v.agent == target)
-            || request.purpose.is_image()
-                && agent_tools::image_refusal(&latest, &meta.provider, target).is_some())
-    {
-        return Err(error("mandatory_policy_denied", "not_submitted"));
+    if mandatory {
+        let Ok(Some(policy)) =
+            Box::pin(crate::server::agents::policy::current(state, &meta.id)).await
+        else {
+            return Err(error("policy_unavailable", "not_submitted"));
+        };
+        if !crate::server::agents::policy::allows_call(
+            &policy,
+            &meta.provider,
+            target,
+            request,
+            &latest,
+        ) {
+            return Err(error("mandatory_policy_denied", "not_submitted"));
+        }
     }
     let actual = turn_budget::admit(&state.hub, state.store.as_ref(), &meta.id, &latest).await?;
     if actual != owner_turn {
         return Err(error("owner_turn_changed", "not_submitted"));
     }
     Ok(serial)
+}
+
+pub(super) async fn authorize(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    action: &Action,
+) -> Result<(), Value> {
+    let op = operation(action)?;
+    match Box::pin(crate::server::agents::policy::current(state, &meta.id)).await {
+        Ok(None) => Ok(()),
+        Ok(Some(p)) if p.permits_tool(op) => Ok(()),
+        Ok(Some(_)) => Err(error("mandatory_policy_denied", "not_submitted")),
+        Err(_) => Err(error("policy_unavailable", "not_submitted")),
+    }
+}
+
+fn operation(action: &Action) -> Result<&'static str, Value> {
+    let op = match action {
+        Action::Start { .. } => "calls.start",
+        Action::Capabilities {} => "calls.capabilities",
+        Action::Inspect { .. } => "calls.inspect",
+        Action::Observe { .. } => "calls.observe",
+        Action::Wait { .. } => "calls.wait",
+        Action::Result { .. } => "calls.result",
+        Action::Cancel { .. } => "calls.cancel",
+        _ => return Err(error("invalid_contract", "not_submitted")),
+    };
+    Ok(op)
+}
+
+#[test]
+fn policy_profiles_gateway_actions_use_the_matrix_tool_names() {
+    let start=serde_json::from_value(json!({
+        "kind":"start","provider":"codex","wait_ms":0,
+        "request":{"schema":1,"request_id":"op","purpose":"analysis","instruction":"Check","context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"}}
+    })).unwrap();
+    let p = crate::store::policy_profiles::EffectivePolicy {
+        tools: Some(["calls.capabilities".into()].into()),
+        ..Default::default()
+    };
+    assert!(p.permits_tool(operation(&Action::Capabilities {}).unwrap()));
+    assert_eq!(operation(&start).unwrap(), "calls.start");
+    assert!(!p.permits_tool(operation(&start).unwrap()));
 }

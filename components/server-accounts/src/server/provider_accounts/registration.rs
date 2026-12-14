@@ -315,6 +315,36 @@ pub async fn register(
     registration: crate::core::SessionRegistration,
     scheduling: Option<u64>,
 ) -> Result<(), String> {
+    let intent = match (&state.store, &registration.owner_user_id) {
+        (Some(db), Some(owner)) => Some((
+            db,
+            db.registration_intent(&registration.id, owner)
+                .await
+                .map_err(|e| format!("missing registration policy: {e}"))?,
+        )),
+        _ => None,
+    };
+    let registration = register_reserved(state, registration, scheduling);
+    let result = if let Some((_, r)) = &intent {
+        r.bind(registration).await
+    } else {
+        registration.await
+    };
+    if result.is_err()
+        && let Some((db, reservation)) = intent
+    {
+        db.cancel_session_policy(&reservation)
+            .await
+            .map_err(|e| format!("policy cleanup failed: {e}"))?;
+    }
+    result
+}
+
+async fn register_reserved(
+    state: &AppState,
+    registration: crate::core::SessionRegistration,
+    scheduling: Option<u64>,
+) -> Result<(), String> {
     if let Some(package) = state.provider_catalog.package(
         &registration.provider,
         &registration.provider_version,

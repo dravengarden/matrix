@@ -9,6 +9,7 @@ fn policy(bits: u32) -> EffectivePolicy {
         tools: Some(set.clone()),
         methods: Some(set.clone()),
         targets: Some(set.clone()),
+        call_eligibility: Some(set.clone()),
         placements: Some(set.clone()),
         sources: Some(set),
         spend_micros: Some(u64::from(bits)),
@@ -139,6 +140,7 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     let registry::Resource::Profile(policy) = &card.resource else {
         unreachable!()
     };
+    assert!(policy.permits_tool("skills.list"));
     let mut inputs = floors();
     inputs.retain(|floor| floor.kind != Input::Profile);
     inputs.push(Floor {
@@ -150,7 +152,7 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     db.reserve_session_policy(&meta.id, "root", &agent, 1, &inputs)
         .await?;
     assert!(db.frozen_policy(&meta.id).await.is_err());
-    assert!(db.reconcile_session_agents().await.is_err());
+    abandoned_registration(&db, &meta.id, &agent, &inputs).await?;
     db.reserve_session_policy(&meta.id, "root", &agent, 1, &inputs)
         .await?;
     let mut conflict = inputs.clone();
@@ -174,6 +176,7 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     check_adoption(&db, &agent, &d).await?;
     switch_and_reactivate(&db, &frozen).await?;
     multiple_profiles(&db, d.clone()).await?;
+    additions(&db, d.clone()).await?;
     shared_narrowing(&db, d.clone()).await?;
     private_and_mcp(&db, d).await?;
     if url.starts_with("postgres") {
@@ -600,7 +603,13 @@ async fn switch_and_reactivate(
         provider: "codex".into(),
         provider_account_id: account.clone(),
     };
-    db.install_advance_policy(Box::new(|active, to, prior| {
+    let selected = std::sync::atomic::AtomicBool::new(false);
+    db.install_advance_policy(Box::new(move |active, to, prior| {
+        // The original selector disappears after planning. Neither plan retry
+        // nor commit may reselect it from the mutable Agent head.
+        if prior.is_none() {
+            assert!(!selected.swap(true, std::sync::atomic::Ordering::SeqCst));
+        }
         Box::pin(async move {
             if let Some(retained) = prior {
                 return Ok(retained);
@@ -622,6 +631,8 @@ async fn switch_and_reactivate(
             binding: None,
             native: None,
         };
+        db.plan_agent_advance_target(&key, op, &identity(from), &target)
+            .await?;
         db.plan_agent_advance_target(&key, op, &identity(from), &target)
             .await?;
         db.phase_agent_advance(&key, op, "planned", "stop_requested", None)
@@ -696,6 +707,92 @@ async fn preserve_mcp_pin(
                 .await?
                 .iter()
                 .any(|b| &b.selection == pin)
+    );
+    Ok(())
+}
+
+async fn abandoned_registration(
+    db: &crate::store::Store,
+    id: &str,
+    agent: &str,
+    inputs: &[Floor],
+) -> anyhow::Result<()> {
+    let reservation = db.registration_intent(id, "root").await?;
+    assert!(db.registration_intent(id, "other").await.is_err());
+    db.cancel_session_policy(&reservation).await?;
+    db.cancel_session_policy(&reservation).await?;
+    db.reconcile_session_agents().await?;
+    db.load_restore_index().await?;
+    let mut changed = inputs.to_vec();
+    changed[0].revision += 1;
+    db.reserve_session_policy(id, "root", agent, 1, &changed)
+        .await?;
+    db.cancel_session_policy(&reservation).await?;
+    assert!(db.frozen_policy(id).await.is_err());
+    db.reconcile_session_agents().await?;
+    assert!(db.frozen_policy(id).await?.is_none());
+    db.reserve_session_policy(id, "root", agent, 1, inputs)
+        .await?;
+    db.load_restore_index().await?;
+    assert!(db.frozen_policy(id).await.is_err());
+    db.cancel_session_policy(&reservation).await?;
+    let mut meta = crate::store::fixtures::session(id);
+    meta.owner_user_id = Some("root".into());
+    assert!(reservation.bind(db.insert_session(&meta)).await.is_err());
+    assert!(db.frozen_policy(id).await?.is_none());
+    Ok(())
+}
+
+async fn additions(
+    db: &crate::store::Store,
+    mut d: crate::store::reader_floor::AgentRevision,
+) -> anyhow::Result<()> {
+    use crate::store::mcp_servers::{Placement, Server, Transport};
+    use registry::{Resource, Selection};
+    let id = db.create_agent("root", "Additions", &d, None).await?;
+    let previous = db.agent_resources("root", &id, 1).await?;
+    let mut set = vec![previous[0].selection.clone()];
+    let server = Resource::Mcp(Server {
+        name: "reports".into(),
+        placement: Placement::Workspace,
+        transport: Transport::Stdio,
+        tools: ["list".into()].into(),
+        sources: Names::new(),
+    });
+    for resource in [catalog::skill("review", &d.runtime), server] {
+        let (id, revision) = db
+            .append_resource_revision("root", &resource, None, false)
+            .await?;
+        set.push(Selection {
+            id,
+            revision,
+            constraints: None,
+        });
+    }
+    db.project_additions("root", &mut d, &previous, &set)
+        .await?;
+    assert_eq!(d.skills, ["review"]);
+    assert_eq!(d.mcp_bindings, ["reports"]);
+    let failure = db.adopt_resources("root", &id, 1, &set).await.unwrap_err();
+    assert_eq!(failure.to_string(), "step_up_required");
+    assert_eq!(db.agent("root", &id).await?.unwrap().current_revision, 1);
+    let mut profile = set.remove(0);
+    profile.constraints = Some(EffectivePolicy {
+        tools: Some(Names::new()),
+        ..Default::default()
+    });
+    db.adopt_resources("root", &id, 1, &[profile]).await?;
+    assert_eq!(
+        db.agent_revision("root", &id, 2)
+            .await?
+            .unwrap()
+            .tool_ceiling(),
+        Some(Names::new())
+    );
+    assert!(
+        !db.pinned_profiles("root", &id, 2).await?[0]
+            .policy
+            .permits_tool("skills.list")
     );
     Ok(())
 }

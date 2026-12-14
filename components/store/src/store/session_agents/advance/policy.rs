@@ -28,6 +28,7 @@ impl Store {
         &self,
         key: &SessionAgentKey,
         target: &Target,
+        planned: Option<(String, String)>,
     ) -> Result<Option<Verified>> {
         const QUERY: &str = "SELECT agent_id,agent_revision,policy_digest,policy_snapshot FROM session_agents WHERE session_id=$1 AND agent_no=$2 AND state='retired'";
         let Some(active) = self.frozen_policy(key.session_id()).await? else {
@@ -61,6 +62,17 @@ impl Store {
             Some(Snapshot::verify(&destination, &digest, &raw)?)
         } else {
             None
+        };
+        let prior = if let Some((digest, raw)) = planned {
+            let parsed: Snapshot = serde_json::from_str(&raw)?;
+            let pinned = Snapshot::verify(parsed.scope(), &digest, &raw)?;
+            ensure!(
+                prior.as_ref().is_none_or(|old| old == &pinned),
+                "retired policy changed"
+            );
+            Some(pinned)
+        } else {
+            prior
         };
         let source = active.encode()?;
         let resolver = self
@@ -111,14 +123,22 @@ impl Store {
         if self.frozen_policy(key.session_id()).await?.is_none() {
             return self.commit_verified(key, op, target, None).await;
         }
-        if let Some(record) = self.load_agent_advance(key.session_id(), op).await?
-            && record.phase == "committed"
-        {
-            ensure!(&record.target == target, "advance target changed");
+        let record = self
+            .load_agent_advance(key.session_id(), op)
+            .await?
+            .context("missing advance plan")?;
+        ensure!(&record.target == target, "advance target changed");
+        if record.phase == "committed" {
             self.frozen_policy(key.session_id()).await?;
             return Ok(());
         }
-        let proof = self.verify_advance(key, target).await?;
+        let proof = self
+            .verify_advance(
+                key,
+                target,
+                Some(record.policy.context("missing planned policy")?),
+            )
+            .await?;
         self.commit_verified(key, op, target, proof.as_ref()).await
     }
 }

@@ -146,6 +146,7 @@ impl Store {
             ensure!(locked.rows_affected() == 1, "agent_conflict");
             let current = snapshot!(tx, owner, r.source, &d.account_id);
             ensure!(&current == r.inputs, "agent_conflict");
+            let mut projections = Vec::new();
             if r.adopt {
                 let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=1 AND generation_key IS NOT NULL AND archived=FALSE AND alias_of IS NULL AND slug=$3 AND name=$4")
                     .bind(owner).bind(r.id).bind(r.slug).bind(r.name).execute(&mut *tx).await?;
@@ -155,7 +156,7 @@ impl Store {
  .bind(owner).bind(r.id).bind(r.name).bind(r.slug).bind(d.model.as_str()).execute(&mut *tx).await?.rows_affected();
                 ensure!(count == 1, "agent_conflict");
                 sql::query("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) VALUES($1,$2,1,1,$3)").bind(owner).bind(r.id).bind(serde_json::to_string(d)?).execute(&mut *tx).await?;
-                db.index_resources(&mut tx, owner, r.id, 1, d, None).await?;
+                projections = db.index_resources(&mut tx, owner, r.id, 1, d, None).await?;
             }
             for key in &r.selected.folders {
                 let rev = current.folders.get(key).context("agent_conflict")?;
@@ -166,9 +167,9 @@ impl Store {
                 let n=sql::query("UPDATE session_folders SET defaults_json=$4 WHERE owner_user_id=$1 AND id=$2 AND folder_revision=$3").bind(owner).bind(key).bind(rev).bind(fields.to_string()).execute(&mut *tx).await?.rows_affected();
                 ensure!(n == 1, "agent_conflict");
             }
-            let mut projections = vec![];
             if !r.adopt {
-                projections.push(
+                projections.insert(
+                    0,
                     db.policy_projection(&mut tx, owner, r.id, r.name, d)
                         .await?,
                 );

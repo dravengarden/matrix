@@ -27,21 +27,21 @@ pub enum Resource {
     McpRef(String),
 }
 impl Resource {
-    pub(super) fn table(&self) -> (&'static str, &'static str) {
+    pub(in crate::store) fn table(&self) -> (&'static str, &'static str) {
         match self {
             Self::Profile(_) | Self::Defaults { .. } => ("policy_profiles", "pol"),
             Self::Skill(_) | Self::CatalogRef(_) => ("skills", "skl"),
             Self::Explicit { .. } | Self::Mcp(_) | Self::McpRef(_) => ("mcp_servers", "mcp"),
         }
     }
-    pub(super) fn payload(&self) -> Result<(String, String)> {
+    pub(in crate::store) fn payload(&self) -> Result<(String, String)> {
         let payload = canonical(&(1, self))?;
         Ok((crate::digest::hex_sha256(payload.as_bytes()), payload))
     }
 }
-fn projection(d: &AgentRevision) -> Vec<Resource> {
+pub(in crate::store) fn projection(d: &AgentRevision) -> Vec<Resource> {
     let mut result = vec![Resource::Profile(EffectivePolicy {
-        tools: Some(d.tools.iter().cloned().collect()),
+        tools: d.tool_ceiling(),
         concurrency: Some(d.concurrency),
         ..Default::default()
     })];
@@ -157,8 +157,8 @@ macro_rules! registry {
                         if let Resource::Skill(skill)=&resource{
                             ensure!(skill.compatible(&d.runtime,agent,&d.tools.iter().cloned().collect()),"incompatible_skill");
                         }
-                        let old=previous.iter().find(|b|b.definition.identity()==resource.identity()).context("missing_resource")?;
-                        if !old.allows(&resource,pin){
+                        let old=previous.iter().find(|b|b.definition.identity()==resource.identity());
+                        if !old.is_some_and(|b|b.allows(&resource,pin)){
                             let req=crate::store::portolan::authorization::request().context("step_up_required")?;
                             req.check(owner,true)?;
                             ensure!(matches!(req.purpose,crate::store::portolan::authorization::Purpose::AgentPatch{..}) && req.digest==adoption_digest(owner,agent,number-1,set),"step_up_required");
@@ -179,10 +179,12 @@ macro_rules! registry {
                 number: i64,
                 d: &AgentRevision,
                 selections: Option<&[Selection]>,
-            ) -> Result<()> {
+            ) -> Result<Vec<String>> {
                 Box::pin(async {
+                let mut projections=Vec::new();
                 if let Some(set) = selections {
-                    return self.adopt_set(tx, owner, agent, number, d, set).await;
+                    self.adopt_set(tx, owner, agent, number, d, set).await?;
+                    return Ok(projections);
                 }
                 let mut carry=std::collections::BTreeSet::new();
                 let mut previous_pins=Vec::new();
@@ -194,7 +196,7 @@ macro_rules! registry {
                         ensure!(previous_pins.iter().filter(|b|b.definition.identity().is_some()).count()==old.skills.len()+old.mcp_bindings.len(),"missing_resource");
                         let shared:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_policy_profiles b WHERE b.owner_user_id=$1 AND b.agent_id=$2 AND b.agent_revision=$3 AND (b.constraints IS NOT NULL OR EXISTS(SELECT 1 FROM agent_policy_profiles x WHERE x.owner_user_id=b.owner_user_id AND x.resource_id=b.resource_id AND x.agent_id<>b.agent_id) OR EXISTS(SELECT 1 FROM policy_profiles h WHERE h.owner_user_id=b.owner_user_id AND h.id=b.resource_id AND h.revision>b.resource_revision))) OR (SELECT COUNT(*) FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3)>1").bind(owner).bind(agent).bind(number-1).fetch_one(&mut **tx).await?;
                         if shared{
-                            ensure!(old.tools==d.tools && old.concurrency==d.concurrency && old.budgets==d.budgets,"explicit_profile_adoption_required");
+                            ensure!(old.tool_ceiling()==d.tool_ceiling() && old.concurrency==d.concurrency && old.budgets==d.budgets,"explicit_profile_adoption_required");
                             sql::query("INSERT INTO agent_policy_profiles(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) SELECT owner_user_id,agent_id,$4,resource_id,resource_revision,constraints FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3").bind(owner).bind(agent).bind(number-1).bind(number).execute(&mut **tx).await?;
                             carry.insert("policy_profiles");
                         }
@@ -229,9 +231,12 @@ macro_rules! registry {
                             false,
                         )
                         .await?;
+                    if matches!(resource,Resource::Profile(_)|Resource::Skill(_)|Resource::Mcp(_)){
+                        projections.push(resource_document(&id,revision,false,&resource)?);
+                    }
                     sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision) VALUES($1,$2,$3,$4,$5)")).bind(owner).bind(agent).bind(number).bind(id).bind(revision).execute(&mut **tx).await?;
                 }
-                Ok(())
+                Ok(projections)
                 }).await
             }
             async fn backfill_resources(&self) -> Result<()> {

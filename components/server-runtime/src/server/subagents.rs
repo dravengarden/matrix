@@ -903,10 +903,13 @@ async fn prepare_child_session(
         )
         .map_err(|e| SubagentError::new("child_registration_failed", e))?;
 
-    let scheduling_gen = parent_meta.provider_auth_generation;
-    super::provider_accounts::registration::register(&state.accounts, registration, scheduling_gen)
-        .await
-        .map_err(|e| SubagentError::new("child_registration_failed", e))?;
+    Box::pin(crate::server::agents::policy::register_child(
+        state,
+        registration,
+        parent_meta,
+    ))
+    .await
+    .map_err(|e| SubagentError::new("child_registration_failed", e))?;
 
     let policy = SubagentLaunchPolicy {
         parent_session_id: parent_meta.id.clone(),

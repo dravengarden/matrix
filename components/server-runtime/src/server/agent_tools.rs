@@ -908,10 +908,15 @@ pub(super) async fn admitted_tools(
         Ok(Some(policy)) => {
             tools.memory.tools &= !policy.denials.contains("memory_tools");
             tools.memory.recall &= !policy.denials.contains("memory_recall");
-            if let Some(targets) = policy.targets {
-                calls
-                    .targets
-                    .retain(|target| targets.contains(&target.agent));
+            calls.enabled &= policy.permits_tool("calls.start");
+            if let Some(targets) = &policy.targets {
+                calls.targets.retain(|target| {
+                    targets.contains(&target.agent)
+                        && policy
+                            .call_eligibility
+                            .as_ref()
+                            .is_none_or(|g| g.contains(&format!("configured:{}", target.agent)))
+                });
                 if !valid_default(&calls.default, &calls.targets) {
                     calls.default = AUTO.to_owned();
                 }
