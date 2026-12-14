@@ -688,9 +688,37 @@ async fn account_floors(
     ])
 }
 
-/// Automation sessions bypass ordinary registration. V2 grants select an
-/// immutable private Agent projection. A missing snapshot must never cause
-/// such a run to fall through to the predecessor's unbound writer.
+/// A legacy Automation definition has no immutable v2 grant. Resolve its
+/// original provider/account selector for each new run, never an unbound row.
+async fn automation_agent(
+    state: &AppState,
+    db: &crate::store::Store,
+    meta: &crate::core::SessionMeta,
+    revision: &crate::store::automations::AutomationRevisionRecord,
+) -> Result<(String, i64)> {
+    let owner = &revision.owner_user_id;
+    let binding = db.automation_binding(owner, &revision.id).await?;
+    if revision.definition_digest.starts_with("sha256:") {
+        ensure!(binding.is_none(), "unexpected automation grant");
+        let b = legacy(
+            state,
+            owner,
+            &meta.provider,
+            Some(meta.provider_account_id.as_str()),
+            None,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+        ensure!(
+            b.provider == meta.provider && b.account == meta.provider_account_id,
+            "automation target mismatch"
+        );
+        return Ok((b.id, b.revision));
+    }
+    let b = binding.context("missing automation grant")?;
+    Ok((b.agent_id, b.agent_revision))
+}
+
 pub(in crate::server) async fn insert_automation(
     state: &AppState,
     db: &crate::store::Store,
@@ -700,60 +728,58 @@ pub(in crate::server) async fn insert_automation(
     use crate::store::policy_profiles::Sandbox;
     use cowboy_provider_sdk::AutomationRuntimeProfile;
     let owner = &revision.owner_user_id;
-    let binding = db.automation_binding(owner, &revision.id).await?;
-    if revision.definition_digest.starts_with("sha256:") {
-        ensure!(binding.is_none(), "unexpected automation grant");
-    } else {
-        let b = binding.context("missing automation grant")?;
-        let run = meta
-            .execution_binding
-            .as_ref()
-            .and_then(|v| v.automation_run())
-            .context("missing automation placement")?;
-        ensure!(
-            run.session_id == meta.id
-                && run.revision_id == revision.id
-                && run.execution_machine_id == revision.execution_machine_id
-                && meta.owner_user_id.as_ref() == Some(owner),
-            "automation target mismatch"
-        );
-        let mut rows = inputs(
-            state,
-            Target {
-                owner,
-                agent: &b.agent_id,
-                revision: b.agent_revision,
-                runtime: &meta.machine_id,
-                execution: &run.execution_machine_id,
-                initiated: true,
-                credential: meta.provider_auth_generation,
-                workspace: meta.workspace_id.as_deref(),
-            },
-        )
-        .await?;
-        let mut profile = EffectivePolicy {
-            mcp: Some(Vec::new()),
-            ..Default::default()
-        };
-        match run.profile {
-            AutomationRuntimeProfile::ReadOnlyV1 => {
-                profile.sandboxes = Some([Sandbox::ReadOnly].into());
-                profile.denials.insert("network".into());
-            }
-            AutomationRuntimeProfile::WorkspaceWriteV1 => {
-                profile.sandboxes = Some([Sandbox::WorkspaceWrite].into())
-            }
-            AutomationRuntimeProfile::InteractiveV1 => {
-                profile.denials.insert("unattended".into());
-            }
-            AutomationRuntimeProfile::UnattendedV1 => {
-                profile.sandboxes = Some([Sandbox::Unrestricted].into())
-            }
+    let (agent, number) = automation_agent(state, db, meta, revision).await?;
+    let run = meta
+        .execution_binding
+        .as_ref()
+        .and_then(|v| v.automation_run())
+        .context("missing automation placement")?;
+    ensure!(
+        run.session_id == meta.id
+            && run.revision_id == revision.id
+            && run.execution_machine_id == revision.execution_machine_id
+            && meta.owner_user_id.as_ref() == Some(owner),
+        "automation target mismatch"
+    );
+    let mut rows = inputs(
+        state,
+        Target {
+            owner,
+            agent: &agent,
+            revision: number,
+            runtime: &meta.machine_id,
+            execution: &run.execution_machine_id,
+            initiated: true,
+            credential: meta.provider_auth_generation,
+            workspace: meta.workspace_id.as_deref(),
+        },
+    )
+    .await?;
+    let mut profile = EffectivePolicy {
+        mcp: Some(Vec::new()),
+        ..Default::default()
+    };
+    match run.profile {
+        AutomationRuntimeProfile::ReadOnlyV1 => {
+            profile.sandboxes = Some([Sandbox::ReadOnly].into());
+            profile.denials.insert("network".into());
         }
-        rows.push(floor(Input::Trigger, &run.revision_id, 1, profile));
-        db.reserve_session_policy(&meta.id, owner, &b.agent_id, b.agent_revision, &rows)
-            .await?;
+        AutomationRuntimeProfile::WorkspaceWriteV1 => {
+            profile.sandboxes = Some([Sandbox::WorkspaceWrite].into())
+        }
+        AutomationRuntimeProfile::InteractiveV1 => {
+            profile.denials.insert("unattended".into());
+        }
+        AutomationRuntimeProfile::UnattendedV1 => {
+            profile.sandboxes = Some([Sandbox::Unrestricted].into())
+        }
     }
+    rows.push(floor(Input::Trigger, &run.revision_id, 1, profile));
+    let ceiling = EffectivePolicy::resolve(&rows)
+        .map_err(|reason| anyhow::anyhow!("automation policy denied: {reason:?}"))?;
+    db.reserve_session_policy(&meta.id, owner, &agent, number, &rows)
+        .await?;
+    cache_memory(state, &meta.id, meta.active_agent_no, &ceiling);
     db.insert_session(meta).await?;
     Ok(())
 }
