@@ -292,11 +292,12 @@ pub(in crate::server) async fn current(
             && i32::try_from(info.meta.active_agent_no)? == scope.agent_no,
         "session_policy_mismatch"
     );
-    let execution = info
-        .meta
-        .execution_binding
-        .as_ref()
-        .and_then(|v| v.decode().ok().map(|b| b.environment.machine_id));
+    let execution = info.meta.execution_binding.as_ref().and_then(|v| {
+        v.decode()
+            .ok()
+            .map(|b| b.environment.machine_id)
+            .or_else(|| v.automation_run().map(|r| r.execution_machine_id))
+    });
     ensure!(
         snapshot.input_id(Input::Identity) == Some(info.meta.provider_account_id.as_str())
             && snapshot.input_id(Input::WorkspaceMachine)
@@ -311,7 +312,7 @@ pub(in crate::server) async fn current(
             revision: scope.revision,
             runtime: &scope.placement,
             execution: execution.as_ref().unwrap_or(&scope.placement),
-            initiated: snapshot.input_id(Input::Trigger) == Some("agent"),
+            initiated: snapshot.input_id(Input::Trigger) != Some("person"),
             credential: info.meta.provider_auth_generation,
         },
     )
@@ -484,4 +485,73 @@ async fn account_floors(
             EffectivePolicy::default(),
         ),
     ])
+}
+
+/// Automation sessions bypass ordinary registration. V2 grants select an
+/// immutable private Agent projection. A missing snapshot must never cause
+/// such a run to fall through to the predecessor's unbound writer.
+pub(in crate::server) async fn insert_automation(
+    state: &AppState,
+    db: &crate::store::Store,
+    meta: &crate::core::SessionMeta,
+    revision: &crate::store::automations::AutomationRevisionRecord,
+) -> Result<()> {
+    use crate::store::policy_profiles::Sandbox;
+    use cowboy_provider_sdk::AutomationRuntimeProfile;
+    let owner = &revision.owner_user_id;
+    let binding = db.automation_binding(owner, &revision.id).await?;
+    if revision.definition_digest.starts_with("sha256:") {
+        ensure!(binding.is_none(), "unexpected automation grant");
+    } else {
+        let b = binding.context("missing automation grant")?;
+        let run = meta
+            .execution_binding
+            .as_ref()
+            .and_then(|v| v.automation_run())
+            .context("missing automation placement")?;
+        ensure!(
+            run.session_id == meta.id
+                && run.revision_id == revision.id
+                && run.execution_machine_id == revision.execution_machine_id
+                && meta.owner_user_id.as_ref() == Some(owner),
+            "automation target mismatch"
+        );
+        let mut rows = inputs(
+            state,
+            Target {
+                owner,
+                agent: &b.agent_id,
+                revision: b.agent_revision,
+                runtime: &meta.machine_id,
+                execution: &run.execution_machine_id,
+                initiated: true,
+                credential: meta.provider_auth_generation,
+            },
+        )
+        .await?;
+        let mut profile = EffectivePolicy {
+            mcp: Some(Vec::new()),
+            ..Default::default()
+        };
+        match run.profile {
+            AutomationRuntimeProfile::ReadOnlyV1 => {
+                profile.sandboxes = Some([Sandbox::ReadOnly].into());
+                profile.denials.insert("network".into());
+            }
+            AutomationRuntimeProfile::WorkspaceWriteV1 => {
+                profile.sandboxes = Some([Sandbox::WorkspaceWrite].into())
+            }
+            AutomationRuntimeProfile::InteractiveV1 => {
+                profile.denials.insert("unattended".into());
+            }
+            AutomationRuntimeProfile::UnattendedV1 => {
+                profile.sandboxes = Some([Sandbox::Unrestricted].into())
+            }
+        }
+        rows.push(floor(Input::Trigger, &run.revision_id, 1, profile));
+        db.reserve_session_policy(&meta.id, owner, &b.agent_id, b.agent_revision, &rows)
+            .await?;
+    }
+    db.insert_session(meta).await?;
+    Ok(())
 }

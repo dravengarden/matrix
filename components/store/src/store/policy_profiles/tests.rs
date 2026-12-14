@@ -162,6 +162,33 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
     assert_eq!(db.frozen_policy(&meta.id).await?.unwrap(), frozen);
     check_adoption(&db, &agent, &d).await?;
     shared_narrowing(&db, d).await?;
+    if url.starts_with("postgres") {
+        // Copy after one of two consumers moved to the new head. Recovery
+        // must reproduce canonical bytes even though a newer profile exists.
+        let artifacts = dir.path().join("artifacts");
+        let target_url = format!(
+            "sqlite://{}",
+            dir.path().join("projection.sqlite").display()
+        );
+        let report = Box::pin(crate::store::postgres_to_sqlite(
+            url,
+            &target_url,
+            artifacts.clone(),
+        ))
+        .await?;
+        assert_eq!(serde_json::to_value(report)?["integrity_check"], "ok");
+        let target = Store::connect(&target_url, artifacts).await?;
+        target.migrate().await?;
+        assert_eq!(
+            target.profile_cards("root").await?,
+            db.profile_cards("root").await?
+        );
+        assert_eq!(
+            target.frozen_policy(&meta.id).await?.unwrap().encode()?,
+            frozen.encode()?
+        );
+        target.close_for_test().await;
+    }
     db.reconcile_session_agents().await?;
     db.execute_for_test(
         "UPDATE session_agents SET policy_digest='corrupt' WHERE session_id='policy-session'",
@@ -347,4 +374,46 @@ async fn shared_narrowing(
     );
     assert_eq!(db.pinned_profiles("root", &b, 2).await?[0].revision, 1);
     Ok(())
+}
+
+#[test]
+fn signed_sources_are_monotonic_per_server_and_generation() {
+    let binding = |name: &str, bits: u8| {
+        let sources: Vec<_> = (0..4)
+            .filter(|i| bits & (1 << i) != 0)
+            .map(|i| format!("source_{i}"))
+            .collect();
+        serde_json::from_value::<crate::mcp_binding::Binding>(serde_json::json!({
+            "name":name,"server":{"plugin_id":"suger","generation_digest":format!("sha256:{}", "a".repeat(64))},
+            "tools":["list"],"sources":sources
+        })).unwrap()
+    };
+    for mask in 0..16 {
+        for subset in 0..16 {
+            let original = Floor::signed(
+                "a".repeat(32),
+                vec![binding("first", mask), binding("second", 15)],
+            )
+            .unwrap();
+            let mut current = Floor::signed(
+                "b".repeat(32),
+                vec![binding("second", 15), binding("first", subset)],
+            )
+            .unwrap();
+            current.kind = Input::Frozen;
+            let mut rows = floors();
+            rows.extend([original, current]);
+            let result = EffectivePolicy::resolve(&rows).unwrap();
+            assert!(result.admits_binding(&binding("first", mask & subset), None));
+            assert!(result.admits_binding(&binding("second", 15), None));
+            for i in 0..4 {
+                assert_eq!(
+                    result.admits_binding(&binding("first", 1 << i), None),
+                    mask & subset & (1 << i) != 0
+                );
+            }
+            rows.reverse();
+            assert_eq!(EffectivePolicy::resolve(&rows).unwrap(), result);
+        }
+    }
 }

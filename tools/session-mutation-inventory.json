@@ -315,7 +315,6 @@
   },
   "components/server-runtime/src/server/automations/engine/launch.rs": {
     "call:clear_automation_dispatch_token": 1,
-    "call:insert_session": 1,
     "call:project_persisted_session": 1,
     "call:settle_automation_run_terminal": 1,
     "ordering:sessions": 1
@@ -2599,7 +2598,8 @@
     "call:create_stable_agent": 2
   },
   "components/server-runtime/src/server/agents/policy.rs": {
-    "call:reserve_session_policy": 1,
+    "call:insert_session": 1,
+    "call:reserve_session_policy": 2,
     "call:rollback_parity": 1
   },
   "components/server-runtime/src/server/agents/migration.rs": {

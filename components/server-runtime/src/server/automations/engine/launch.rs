@@ -904,7 +904,11 @@ async fn persist_and_bind_run_session(
         owner_username,
     });
     // F10: Commit the `sessions` row durably BEFORE FK-binding `automation_runs.session_id`.
-    if let Err(err) = store.insert_session(&meta).await {
+    if let Err(err) = Box::pin(crate::server::agents::policy::insert_automation(
+        state, store, &meta, revision,
+    ))
+    .await
+    {
         discard_and_fail(
             state,
             store,
@@ -1000,7 +1004,14 @@ async fn launch_and_observe(
     if !still_executable(state, revision).await {
         return;
     }
-    if !state.hub.project_persisted_session(meta) {
+    if !state.hub.project_persisted_session(meta)
+        || Box::pin(crate::server::agents::policy::current(
+            state,
+            &ids.session_id,
+        ))
+        .await
+        .is_err()
+    {
         discard_and_fail(
             state,
             store,
@@ -1009,8 +1020,8 @@ async fn launch_and_observe(
             run,
             prepared.base_state_version,
             policy,
-            "session_projection_collision",
-            "Session ID collision projecting persisted automation run session",
+            "session_projection_refused",
+            "Automation session projection or policy check failed",
         )
         .await;
         return;
