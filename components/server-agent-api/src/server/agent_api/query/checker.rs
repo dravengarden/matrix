@@ -8,7 +8,8 @@ use tokio::{
     sync::Mutex,
 };
 
-const URI: &str = "file:///project/program.ts";
+const URI_TS: &str = "file:///project/program.ts";
+const URI_JS: &str = "file:///project/program.js";
 struct Checker {
     child: Child,
     output: BufReader<ChildStdout>,
@@ -20,15 +21,16 @@ struct Checker {
 impl Checker {
     async fn start(tsgo: &str, strict: bool, profile: String, operator: Profile) -> Option<Self> {
         let dir = tempfile::tempdir().ok()?;
-        let config = json!({"compilerOptions":{"noLib":true,"noResolve":true,"types":[],"plugins":[],"strictNullChecks":strict,"noImplicitAny":false,"noUncheckedIndexedAccess":false,"noUnusedLocals":false,"noUnusedParameters":false,"target":"esnext","module":"esnext"},"files":["core.d.ts","program.ts"]});
+        let config = json!({"compilerOptions":{"noLib":true,"noResolve":true,"types":[],"plugins":[],"allowJs":true,"checkJs":true,"useUnknownInCatchVariables":false,"strictNullChecks":strict,"noImplicitAny":false,"noUncheckedIndexedAccess":false,"noUnusedLocals":false,"noUnusedParameters":false,"target":"esnext","module":"esnext"},"files":["core.d.ts","program.js","program.ts"]});
         for (name, text) in [
             ("core.d.ts", schema::declarations(operator)),
             ("tsconfig.json", config.to_string()),
+            ("program.js", String::new()),
             ("program.ts", String::new()),
         ] {
             tokio::fs::write(dir.path().join(name), text).await.ok()?;
         }
-        let mut child = Command::new("bwrap")
+        let mut child = Command::new(option_env!("COWBOY_AGENT_SANDBOX_BWRAP").unwrap_or("bwrap"))
             .env_clear()
             .env("GOMAXPROCS", "2")
             .args([
@@ -73,7 +75,13 @@ impl Checker {
         c.send("initialized", json!({}), None).await?;
         c.send(
             "textDocument/didOpen",
-            json!({"textDocument":{"uri":URI,"version":1,"languageId":"typescript","text":""}}),
+            json!({"textDocument":{"uri":URI_JS,"version":1,"languageId":"javascript","text":""}}),
+            None,
+        )
+        .await?;
+        c.send(
+            "textDocument/didOpen",
+            json!({"textDocument":{"uri":URI_TS,"version":1,"languageId":"typescript","text":""}}),
             None,
         )
         .await?;
@@ -140,24 +148,30 @@ impl Checker {
             }
         }
     }
-    async fn change(&mut self, text: &str) -> Option<()> {
+    async fn change(&mut self, uri: &str, text: &str) -> Option<()> {
         self.version += 1;
-        self.send("textDocument/didChange",json!({"textDocument":{"uri":URI,"version":self.version},"contentChanges":[{"text":text}]}),None).await
+        self.send("textDocument/didChange",json!({"textDocument":{"uri":uri,"version":self.version},"contentChanges":[{"text":text}]}),None).await
     }
-    async fn check(&mut self, code: &str) -> Option<Value> {
-        let key = digest(&json!([self.profile, code]));
+    async fn check(&mut self, code: &str, typescript: bool) -> Option<Value> {
+        let key = digest(&json!([self.profile, typescript, code]));
         if let Some(v) = self.cache.get(&key) {
             return Some(v.clone());
         }
-        self.change(&format!("async function program(){{\n{code}\n}}"))
+        let uri = if typescript { URI_TS } else { URI_JS };
+        let name = if typescript {
+            "program_ts"
+        } else {
+            "program_js"
+        };
+        self.change(uri, &format!("async function {name}(){{\n{code}\n}}"))
             .await?;
         let reply = self
             .request(
                 "textDocument/diagnostic",
-                json!({"textDocument":{"uri":URI}}),
+                json!({"textDocument":{"uri":uri}}),
             )
             .await?;
-        self.change("").await?;
+        self.change(uri, "").await?;
         let errors: Vec<_> = reply["items"]
             .as_array()?
             .iter()
@@ -215,7 +229,7 @@ fn diagnostic(code: &str, d: &Value) -> Option<Value> {
                         | "decodeURIComponent"
                 )
             })
-        || argument && matches!(n, 2345 | 2322 | 2554))
+        || argument && matches!(n, 2345 | 2322 | 2554 | 2820))
     {
         return None;
     }
@@ -226,6 +240,7 @@ fn diagnostic(code: &str, d: &Value) -> Option<Value> {
 static WARM: Mutex<Option<Checker>> = Mutex::const_new(None);
 pub(crate) async fn prepare(
     code: &str,
+    typescript: bool,
     host: &impl super::super::Host,
     remaining: u64,
 ) -> (Profile, Option<Value>) {
@@ -237,13 +252,21 @@ pub(crate) async fn prepare(
         let settings = winner.filter(|w| w.checker)?;
         let tsgo = option_env!("MATRIX_TSGO")?;
         if scope == Profile::OFF
-            || !code.contains("matrix.")
+            || (!code.contains("matrix.") && !code.contains("cowboy."))
             || code.contains("import")
             || code.contains("///")
         {
             return None;
         }
-        checked(tsgo, code, settings.strict_null_checks, deadline, scope).await
+        checked(
+            tsgo,
+            code,
+            typescript,
+            settings.strict_null_checks,
+            deadline,
+            scope,
+        )
+        .await
     };
     let diag = tokio::time::timeout(Duration::from_millis(remaining.min(deadline)), check)
         .await
@@ -254,6 +277,7 @@ pub(crate) async fn prepare(
 async fn checked(
     tsgo: &str,
     code: &str,
+    typescript: bool,
     strict: bool,
     deadline_ms: u64,
     operator: Profile,
@@ -267,7 +291,7 @@ async fn checked(
             Some(c) if c.profile == profile => c,
             _ => Checker::start(tsgo, strict, profile, operator).await?,
         };
-        let errors = checker.check(code).await?;
+        let errors = checker.check(code, typescript).await?;
         *slot = Some(checker);
         if errors.as_array()?.is_empty() {
             return None;
@@ -317,15 +341,73 @@ mod tests {
                 .await
                 .unwrap();
             for valid in [
+                "return await matrix.describe()",
+                "return await matrix.describe('agent', {pointer:'/facts/runtime'})",
                 "return (await matrix.query({ref:'session:a',facet:'stream',take:2})).take",
                 "const page = await matrix.session.get({ref:'s',facet:'stream'}); return [page.take,page.next]",
                 "return (await matrix.query({ref:'session:a',facet:'stream'})).data.map(x=>x.position)",
                 "return (await matrix.agent.get({ref:['a','b']})).map(x=>x.error ?? x.facts.runtime)",
+                "return (await matrix.agent.get({ref:'agent:a',expand:{account:{select:['name'],take:1}}})).expand?.account?.[0]?.name",
+                "return (await matrix.agent.find({source:'main'})).main?.pushRev",
+                "return (await matrix.agent.find({take:1})).refine.state",
                 "return (await matrix.query({ref:'agent:a',ifRev:'r'})).unchanged",
                 "return (await matrix.session.get({ref:'s',facet:'stream'})).error",
                 "return (await matrix.agent.get('a')).error",
             ] {
-                assert_eq!(checker.check(valid).await.unwrap(), json!([]), "{valid}");
+                assert_eq!(
+                    checker.check(valid, true).await.unwrap(),
+                    json!([]),
+                    "{valid}"
+                );
+                assert_eq!(
+                    checker.check(valid, false).await.unwrap(),
+                    json!([]),
+                    "js {valid}"
+                );
+            }
+            if !strict {
+                assert_eq!(
+                    checker
+                        .check(
+                            "const out = {}; try { await cowboy.machines.read(42); } catch (e) { out.argument = [e.code, e.message]; } return out;",
+                            false
+                        )
+                        .await
+                        .unwrap(),
+                    json!([])
+                );
+                for non_strict_valid in [
+                    "return (await matrix.agent.get({ref:'agent:a',expand:{account:{select:['name'],take:1}}})).expand.account[0].name",
+                    "return (await matrix.agent.find({source:'main'})).main.pushRev",
+                    "const refs = ['agent:b', 'agent:a']; return (await matrix.agent.get({ref:refs})).map(x=>x.ref)",
+                ] {
+                    assert_eq!(
+                        checker.check(non_strict_valid, false).await.unwrap(),
+                        json!([]),
+                        "{non_strict_valid}"
+                    );
+                }
+                for typo in [
+                    "return (await matrix.agent.get({ref:'agent:a',select:['facts.runtime']})).facts.rntime",
+                    "return await matrix.agent.get({ref:'agent:a',select:['facts.rntime']})",
+                    "return await matrix.agent.find({where:{'facts.runtime':'codex'}})",
+                    "return (await matrix.agent.find({})).itmes",
+                    "return await matrix.agent.get({ref:'agent:a',expand:{accounts:{select:['name'],take:1}}})",
+                    "return await matrix.agent.get({ref:'agent:a',expand:{account:{select:['name'],take:2}}})",
+                ] {
+                    for ts in [false, true] {
+                        assert!(
+                            !checker
+                                .check(typo, ts)
+                                .await
+                                .unwrap()
+                                .as_array()
+                                .unwrap()
+                                .is_empty(),
+                            "expected diagnostic for typo (ts={ts}): {typo}"
+                        );
+                    }
+                }
             }
             for task in &tasks {
                 let q = &task["q"];
@@ -333,7 +415,7 @@ mod tests {
                     .unwrap_or_else(super::super::problem);
                 for curried in [false, true] {
                     let code = program(q, curried);
-                    let diagnostics = checker.check(&code).await.unwrap();
+                    let diagnostics = checker.check(&code, false).await.unwrap();
                     for enabled in [false, true] {
                         cells += 1;
                         if enabled && result.get("error").is_none() {
@@ -349,6 +431,7 @@ mod tests {
             checked(
                 "/missing/tsgo",
                 "return matrix.query({})",
+                false,
                 false,
                 150,
                 Profile::ALL
@@ -368,20 +451,22 @@ mod tests {
             .await
             .expect("initialize");
         let sample = "const items = [await matrix.query({ref:'agent:a'})]; return items.map(x=>x.facts.rntime)";
-        let v = c.check(sample).await.expect("diagnostic");
+        let v = c.check(sample, false).await.expect("diagnostic");
         assert!(!v.as_array().unwrap().is_empty(), "{v}");
         assert!(matches!(v[0]["code"].as_u64(), Some(2339 | 2551)), "{v}");
         let cold = t.elapsed();
         let mut warm = vec![];
         for i in 0..100 {
             let t = std::time::Instant::now();
-            let v = c.check(&format!("{sample} // {i}")).await.unwrap();
+            let v = c.check(&format!("{sample} // {i}"), false).await.unwrap();
             assert!(!v.as_array().unwrap().is_empty());
             warm.push(t.elapsed());
         }
         warm.sort();
         assert_eq!(
-            c.check(&sample.replace("rntime", "runtime")).await.unwrap(),
+            c.check(&sample.replace("rntime", "runtime"), false)
+                .await
+                .unwrap(),
             json!([])
         );
         let shared = std::sync::Arc::new(Mutex::new(c));
@@ -393,7 +478,7 @@ mod tests {
                 let diagnostics = shared
                     .lock()
                     .await
-                    .check(&format!("{sample} // concurrent {i}"))
+                    .check(&format!("{sample} // concurrent {i}"), false)
                     .await
                     .unwrap();
                 assert!(!diagnostics.as_array().unwrap().is_empty());
@@ -409,11 +494,11 @@ mod tests {
         let mut c = std::sync::Arc::into_inner(shared).unwrap().into_inner();
         for _ in 0..3 {
             c.child.kill().await.unwrap();
-            assert!(c.check("matrix.query({})").await.is_none());
+            assert!(c.check("matrix.query({})", false).await.is_none());
             c = Checker::start(&tsgo, false, String::new(), Profile::ALL)
                 .await
                 .unwrap();
-            assert_eq!(c.check(sample).await.unwrap(), v);
+            assert_eq!(c.check(sample, false).await.unwrap(), v);
         }
         eprintln!(
             "cold {cold:?} p50 {:?} p95 {:?} restarts 3/3",

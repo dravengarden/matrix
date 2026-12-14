@@ -237,6 +237,7 @@ export default function createSdk(rawCall, kinds = /** @type {string[]} */ (/*qu
     Object.freeze({
       ...(kinds.length ? {
         query: ast => pull(ast),
+        describe: (first, options) => first === undefined ? pull({ describe: "domains" }) : cards.describe(first, options),
         ...Object.fromEntries(kinds.filter(k => k !== "session").map(k => [k, Object.freeze(bind(k))])),
         cards,
       } : {}),

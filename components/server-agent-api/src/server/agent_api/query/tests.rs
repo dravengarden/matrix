@@ -623,7 +623,7 @@ async fn profile_resolution_is_inside_the_precheck_deadline() {
     }
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(1),
-        checker::prepare("return matrix.agent.find()", &Slow, 5),
+        checker::prepare("return matrix.agent.find()", false, &Slow, 5),
     )
     .await
     .unwrap();
@@ -670,6 +670,12 @@ fn rollout_requires_a_winner_and_verified_kinds_and_masks_link_revisions() {
     for name in ["query", "cards", "query,cards"] {
         assert!(crate::agent_api::help(name, &disabled).is_none());
     }
+    let live = cowboy::portolan::cards::RELEASE;
+    let winner = live.winner.expect("frozen winner profile");
+    assert!(winner.curried);
+    assert!(winner.checker);
+    assert!(!winner.strict_null_checks);
+    assert_eq!(live.profile(), Profile::ALL);
 }
 
 #[test]

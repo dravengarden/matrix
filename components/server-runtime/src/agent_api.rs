@@ -607,7 +607,7 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
                 .is_some_and(|w| w.curried) =>
         {
             Some(
-                json!({"types":"Start with await matrix.cards.kinds(). For each visible kind use matrix[kind].describe({facet?,pointer?}), .find({where?,select?,take?,cursor?,expand?}), .get({ref,facet?,since?,take?,ifRev?}) or .diff({diff:[source,source]}). Indexed AND predicates only. Live by default. Up to 10 queries per program."}),
+                json!({"types":"Start with await matrix.describe() (or matrix.cards.kinds()). For each visible kind use matrix[kind].describe({facet?,pointer?}), .find({where?,select?,take?,cursor?,expand?}), .get({ref,facet?,since?,take?,ifRev?}) or .diff({diff:[source,source]}). Indexed AND predicates only. Live by default. Up to 10 queries per program."}),
             )
         }
         "query" => Some(

@@ -273,6 +273,7 @@ impl Sandbox {
         let start = tokio::time::Instant::now();
         let (profile, diag) = super::query::checker::prepare(
             if program.module { "" } else { &program.code },
+            program.typescript,
             host,
             program.timeout_ms,
         )

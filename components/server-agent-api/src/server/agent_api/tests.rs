@@ -1162,7 +1162,9 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
             cards.get({ref:["agent:a"],live:true}),
             cards.facet("session:s","stream","next"),
             cards.facet({ref:"session:s",facet:"stream",cursor:"next"}),
-            cards.resolve("route:r","w"),cards.resolve({route:"r",workspace:"w"})
+            cards.resolve("route:r","w"),cards.resolve({route:"r",workspace:"w"}),
+            matrix.describe(),cards.kinds(),
+            matrix.describe("agent",{pointer:"/facts/runtime"}),matrix.agent.describe({pointer:"/facts/runtime"})
           ]);
         "#
         .into(),
@@ -1173,8 +1175,8 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     let response = sandbox.execute(&aliases, &host).await;
     assert_eq!(response["state"], "ok", "{response}");
     let items = response["value"].as_array().unwrap();
-    assert_eq!(items.len(), 9);
-    for (i, j) in [(0, 1), (0, 2), (3, 4), (5, 6), (7, 8)] {
+    assert_eq!(items.len(), 13);
+    for (i, j) in [(0, 1), (0, 2), (3, 4), (5, 6), (7, 8), (9, 10), (11, 12)] {
         assert_eq!(items[i], items[j]);
     }
     assert_eq!(items[3]["source"], "live");

@@ -804,7 +804,7 @@
       };
       cowboy-sandbox-runtime = pkgs.symlinkJoin {
         name = "cowboy-sandbox-runtime";
-        paths = [ cowboy-workerd cowboy-sandbox-supervisor pkgs.esbuild pkgs.bubblewrap ];
+        paths = [ cowboy-workerd cowboy-sandbox-supervisor pkgs.esbuild pkgs.bubblewrap pkgs.typescript-go ];
       };
       # Pinned at build time; the Agent API runs only in the contained
       # workerd runtime, with no Bun or unsandboxed fallback.
@@ -813,6 +813,7 @@
         COWBOY_AGENT_SANDBOX_WORKERD = "${cowboy-sandbox-runtime}/bin/workerd";
         COWBOY_AGENT_SANDBOX_ESBUILD = "${cowboy-sandbox-runtime}/bin/esbuild";
         COWBOY_AGENT_SANDBOX_SUPERVISOR = "${cowboy-sandbox-runtime}/bin/cowboy-sandbox-supervisor";
+        MATRIX_TSGO = "${pkgs.typescript-go}/bin/tsgo";
       };
       # This derived digest must never become a stale worker-generation pin.
       # Enforce it inside the immutable worker build as well as the root gate.

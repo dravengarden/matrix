@@ -120,6 +120,24 @@ impl Release {
     }
 }
 pub const RELEASE: Release = Release {
-    winner: None,
-    verified: &[],
+    winner: Some(Winner {
+        curried: true,
+        checker: true,
+        strict_null_checks: false,
+        deadline_ms: 150,
+    }),
+    verified: &[
+        "agent",
+        "route",
+        "account",
+        "identity",
+        "entitlement",
+        "machine",
+        "service",
+        "session",
+        "call",
+        "runtime",
+        "model",
+        "workspace",
+    ],
 };
