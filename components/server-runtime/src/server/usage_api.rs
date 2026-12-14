@@ -389,3 +389,70 @@ pub fn usage_credentials_changed(
         tokio::spawn(async move { usage.credentials_changed(&provider_id).await });
     }
 }
+
+/// Read the current authorized membership. No collector or refresh admission.
+pub async fn api_identity_usage(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthenticatedProductRequest>,
+    Path(account): Path<String>,
+) -> Response {
+    let Some(store) = state.store.as_ref() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let owner = &auth.principal.user_id;
+    let Ok(registry) = store.provider_accounts(owner).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Ok(groups) = store
+        .account_groups(owner, &registry, |p| {
+            provider_accounts::metadata::group_method(&state.accounts, p)
+        })
+        .await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let root = |id: &str| {
+        groups
+            .get(id)
+            .map(|g| g.primary_identity_id.as_ref().unwrap_or(&g.identity_id))
+    };
+    let bindings = registry
+        .accounts
+        .iter()
+        .filter(|a| {
+            let id = a.id.as_str();
+            !a.revoking
+                && (id == account || (root(&account).is_some() && root(id) == root(&account)))
+        })
+        .flat_map(|a| {
+            // The same portable Credential may have served several Runtimes.
+            // Use signed schema membership, never a Vendor or label match.
+            let mut providers = if a.portable_credentials {
+                state
+                    .provider_catalog
+                    .portable_account_scope(&a.provider_id)
+            } else {
+                Vec::new()
+            };
+            providers.push(a.provider_id.clone());
+            providers
+                .into_iter()
+                .map(move |provider| (provider, a.id.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let credentials = bindings
+        .iter()
+        .map(|(p, id)| (p.as_str(), *id))
+        .collect::<Vec<_>>();
+    if !credentials.iter().any(|(_, id)| *id == account) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match store.identity_usage(owner, &credentials, now_ms()).await {
+        Ok(report) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(report),
+        )
+            .into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}

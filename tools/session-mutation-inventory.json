@@ -122,6 +122,9 @@
     "call:clear_native_login_renewal": 1,
     "call:record_native_login_renewal": 2
   },
+  "components/server-accounts/src/server/provider_accounts/usage/pools.rs": {
+    "call:record_verified_pool": 1
+  },
   "components/server-accounts/src/server/provider_accounts/usage/portable.rs": {
     "ordering:with_portable_account": 1
   },

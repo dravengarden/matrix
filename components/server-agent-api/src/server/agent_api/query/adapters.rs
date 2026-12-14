@@ -70,7 +70,23 @@ async fn accounts(
     let rows = provider_accounts::card_rows(&h.state.accounts, owner, registry)
         .await
         .map_err(refusal(UNAVAILABLE))?;
-    for row in rows {
+    let mut neighbors = std::collections::BTreeMap::<&str, Vec<String>>::new();
+    for row in &rows {
+        if let (Some(member), Some(primary)) = (
+            row["group"]["identity_id"].as_str(),
+            row["group"]["primary_identity_id"].as_str(),
+        ) {
+            neighbors
+                .entry(member)
+                .or_default()
+                .push(format!("identity:{primary}"));
+            neighbors
+                .entry(primary)
+                .or_default()
+                .push(format!("identity:{member}"));
+        }
+    }
+    for row in &rows {
         let id = row["id"].as_str().ok_or(UNAVAILABLE)?;
         let ready = row["ready"] == true;
         let eligible = row["eligible"] == true;
@@ -95,7 +111,13 @@ async fn accounts(
                         state(eligible)
                     },
                     facts,
-                    vec![format!("account:{id}")],
+                    {
+                        let mut refs = vec![format!("account:{id}")];
+                        if k == "identity" {
+                            refs.extend(neighbors.remove(group).unwrap_or_default());
+                        }
+                        refs
+                    },
                 ));
             }
         }

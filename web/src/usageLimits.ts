@@ -408,7 +408,9 @@ function parseGenericBuckets(usage: ProviderUsage): UsageLimit[] {
       .flatMap((value, index) => {
         if (!value) return [];
         const windowMinutes = num(value.windowDurationMins);
-        const used = Math.min(100, Math.max(0, num(value.usedPercent) ?? 0));
+        const percent=num(value.usedPercent);
+        if(percent===undefined)return [];
+        const used = Math.min(100, Math.max(0, percent));
         return [{
           id: `${id}-${String(index)}`,
           label: `${prefix ? `${prefix} · ` : ""}${windowLabel(windowMinutes)}`,

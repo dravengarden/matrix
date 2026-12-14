@@ -69,6 +69,8 @@ impl Default for BackfillState {
 #[derive(Debug)]
 struct SessionSnapshot {
     agent_no: i32,
+    agent_id: Option<String>,
+    agent_revision: Option<i64>,
     session_created_at_ms: i64,
     owner_user_id: Option<String>,
     provider: String,
@@ -441,9 +443,9 @@ macro_rules! impl_turn_cache_backend {
         ) -> Result<Option<SessionSnapshot>> {
             let snap_sql = concat!(
                 "SELECT ", $sess_created_expr, " AS session_created_at_ms, \
-                        owner_user_id, a.agent_no, a.provider, a.provider_account_id, a.provider_version, \
+                        owner_user_id, a.agent_no, a.agent_id, a.agent_revision, a.provider, a.provider_account_id, a.provider_version, \
                         a.provider_generation_digest, a.agent_session_id, last_usage, a.config_preferences, config_options \
-                 FROM sessions s JOIN (SELECT session_id,agent_no,provider,provider_account_id,provider_version,provider_generation_digest,agent_session_id,config_preferences FROM session_agents) a ON a.session_id=s.id AND a.agent_no=COALESCE((SELECT agent_no FROM session_agent_segments WHERE session_id=s.id AND start_seq <= $2 ORDER BY start_seq DESC LIMIT 1),1) WHERE s.id = $1"
+                 FROM sessions s JOIN (SELECT session_id,agent_no,agent_id,agent_revision,provider,provider_account_id,provider_version,provider_generation_digest,agent_session_id,config_preferences FROM session_agents) a ON a.session_id=s.id AND a.agent_no=COALESCE((SELECT agent_no FROM session_agent_segments WHERE session_id=s.id AND start_seq <= $2 ORDER BY start_seq DESC LIMIT 1),1) WHERE s.id = $1"
             );
             let row = sql::query(snap_sql)
             .bind(session_id)
@@ -462,6 +464,7 @@ macro_rules! impl_turn_cache_backend {
             let raw_digest: String = row.try_get("provider_generation_digest")?;
             Ok(Some(SessionSnapshot {
                 agent_no: row.try_get("agent_no")?,
+                agent_id: row.try_get("agent_id")?, agent_revision: row.try_get("agent_revision")?,
                 session_created_at_ms: row.try_get("session_created_at_ms")?,
                 owner_user_id: row.try_get("owner_user_id")?,
                 provider: row.try_get("provider")?,
@@ -686,15 +689,15 @@ macro_rules! impl_turn_cache_backend {
                         prev_turn_end_ms, idle_gap_ms, renewed, compacted, usage_observed, \
                         total_tokens, inclusive_input_tokens, cached_read_tokens, \
                         cache_write_tokens, other_uncached_input_tokens, output_tokens, \
-                        reasoning_tokens, accounting_source, agent_session_id, resume_cause, agent_no \
+                        reasoning_tokens, accounting_source, agent_session_id, resume_cause, agent_no, agent_id, agent_revision \
                      ) VALUES ( \
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26, $27 \
+                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26, $27, $28, $29 \
                      ) ON CONFLICT (session_id, session_created_at_ms, turn_end_seq) DO UPDATE SET \
                         occurred_at_ms = EXCLUDED.occurred_at_ms, \
                         owner_user_id = EXCLUDED.owner_user_id, \
                         provider = EXCLUDED.provider, \
-                        agent_no = EXCLUDED.agent_no, \
+                        agent_no = EXCLUDED.agent_no, agent_id = EXCLUDED.agent_id, agent_revision = EXCLUDED.agent_revision, \
                         provider_account_id = EXCLUDED.provider_account_id, \
                         stop_reason = EXCLUDED.stop_reason, \
                         prompt_origin = EXCLUDED.prompt_origin, \
@@ -719,10 +722,10 @@ macro_rules! impl_turn_cache_backend {
                         prev_turn_end_ms, idle_gap_ms, renewed, compacted, usage_observed, \
                         total_tokens, inclusive_input_tokens, cached_read_tokens, \
                         cache_write_tokens, other_uncached_input_tokens, output_tokens, \
-                        reasoning_tokens, accounting_source, agent_session_id, resume_cause, agent_no \
+                        reasoning_tokens, accounting_source, agent_session_id, resume_cause, agent_no, agent_id, agent_revision \
                      ) VALUES ( \
                         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26, $27 \
+                        $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, 'turn_end', $25, $26, $27, $28, $29 \
                      ) ON CONFLICT (session_id, session_created_at_ms, turn_end_seq) DO NOTHING"
                 }
             };
@@ -754,7 +757,7 @@ macro_rules! impl_turn_cache_backend {
                 .bind(normalized.and_then(|n| n.reasoning_tokens))
                 .bind(agent_session_id)
                 .bind(resume_cause)
-                .bind(session.agent_no)
+                .bind(session.agent_no).bind(&session.agent_id).bind(session.agent_revision)
                 .execute(&mut **tx)
                 .await
                 .with_context(|| format!("UPSERT turn_cache_facts {session_id}/{seq}"))?;

@@ -77,6 +77,7 @@ impl ModelRow {
 #[derive(sqlx::FromRow)]
 struct Fact {
     at_ms: i64,
+    agent_id: Option<String>,
     model: Option<String>,
     input: Option<i64>,
     output: Option<i64>,
@@ -185,7 +186,34 @@ impl Store {
         account: &str,
         now: i64,
     ) -> Result<Value> {
-        let query = "SELECT f.occurred_at_ms AS at_ms,f.model,f.inclusive_input_tokens AS input,
+        let mut report = self
+            .identity_usage(owner, &[(provider, account)], now)
+            .await?;
+        let mut result = report["all"].take();
+        result["source"] = json!("passive_observed");
+        result["rate_limit"] = report["credentials"][account]["rate_limit"].take();
+        result["last_429"] = report["credentials"][account]["last_429"].take();
+        Ok(result)
+    }
+
+    /// Both sides have a unique key on the complete turn/event incarnation.
+    /// A set of exact bindings keeps each fact in exactly one scan.
+    pub async fn identity_usage(
+        &self,
+        owner: &str,
+        credentials: &[(&str, &str)],
+        now: i64,
+    ) -> Result<Value> {
+        let mut windows = Windows::default();
+        let mut agents = std::collections::BTreeMap::<String, Windows>::new();
+        let mut unattributed = Windows::default();
+        let mut readings = std::collections::BTreeMap::<&str, limits::Latest>::new();
+        for (provider, account) in credentials
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            let query = "SELECT CASE WHEN f.agent_revision>0 THEN f.agent_id END AS agent_id,f.occurred_at_ms AS at_ms,f.model,f.inclusive_input_tokens AS input,
             f.output_tokens AS output,f.cached_read_tokens AS cached,f.cache_write_tokens AS writes,e.payload
             FROM turn_cache_facts f LEFT JOIN session_cache_events e ON
             e.session_id=f.session_id AND e.event_id='pi:' || CAST(f.session_created_at_ms AS TEXT) || ':' || CAST(f.turn_end_seq AS TEXT)
@@ -193,54 +221,82 @@ impl Store {
             AND e.provider=f.provider AND e.account_id=f.provider_account_id
             WHERE f.owner_user_id=$1 AND f.provider=$2 AND f.provider_account_id=$3
             AND f.occurred_at_ms BETWEEN $4 AND $5";
-        let mut windows = [Totals::default(), Totals::default(), Totals::default()];
-        let mut limits = limits::Latest::default();
-        macro_rules! scan {
-            ($pool:expr) => {{
-                let mut stream = sql::query_as::<_, Fact>(query)
-                    .bind(owner)
-                    .bind(provider)
-                    .bind(account)
-                    .bind(now - 30 * DAY)
-                    .bind(now)
-                    .fetch(&$pool);
-                while let Some(row) = stream.try_next().await? {
-                    let evidence = row
-                        .payload
-                        .as_deref()
-                        .map(serde_json::from_str::<Evidence>)
-                        .transpose()?
-                        .unwrap_or_default();
-                    if let Some(limit) = evidence.rate_limit {
-                        limits.observe(limit);
-                    }
-                    let turn = Turn::from_fact(provider, &row, evidence.models);
-                    // A model error may carry limits alone. It supplies no
-                    // observed tokens and must not erase a measured window.
-                    if turn.input.is_none() && turn.output.is_none() {
-                        continue;
-                    }
-                    for (window, start) in windows.iter_mut().zip([
-                        now - now.rem_euclid(DAY),
-                        now - 7 * DAY,
-                        now - 30 * DAY,
-                    ]) {
-                        if row.at_ms >= start {
-                            window.add(&turn);
+
+            let limits = readings.entry(account).or_default();
+            macro_rules! scan {
+                ($pool:expr) => {{
+                    let mut stream = sql::query_as::<_, Fact>(query)
+                        .bind(owner)
+                        .bind(provider)
+                        .bind(account)
+                        .bind(now - 30 * DAY)
+                        .bind(now)
+                        .fetch(&$pool);
+                    while let Some(row) = stream.try_next().await? {
+                        let evidence = row
+                            .payload
+                            .as_deref()
+                            .map(serde_json::from_str::<Evidence>)
+                            .transpose()?
+                            .unwrap_or_default();
+                        if let Some(limit) = evidence.rate_limit {
+                            limits.observe(limit);
+                        }
+                        let turn = Turn::from_fact(provider, &row, evidence.models);
+                        // A model error may carry limits alone. It supplies no
+                        // observed tokens and must not erase a measured window.
+                        if turn.input.is_none() && turn.output.is_none() {
+                            continue;
+                        }
+                        windows.add(&turn, row.at_ms, now);
+                        match row.agent_id {
+                            Some(id) => agents.entry(id).or_default().add(&turn, row.at_ms, now),
+                            None => unattributed.add(&turn, row.at_ms, now),
                         }
                     }
-                }
-            }};
+                }};
+            }
+            match &self.backend {
+                StorageBackend::Postgres(db) => scan!(db.pool),
+                StorageBackend::Sqlite(db) => scan!(db.pool),
+            }
         }
-        match &self.backend {
-            StorageBackend::Postgres(db) => scan!(db.pool),
-            StorageBackend::Sqlite(db) => scan!(db.pool),
-        }
-        let [today, week, month] = windows.map(Totals::value);
+        let readings = readings
+            .into_iter()
+            .map(|(id, limits)| {
+                (
+                    id.to_owned(),
+                    json!({"rate_limit":limits.latest,"last_429":limits.retry}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let by_agent = agents
+            .into_iter()
+            .map(|(id, w)| (id, w.value()))
+            .collect::<serde_json::Map<_, _>>();
         Ok(
-            json!({"source":"passive_observed","today":today,"days_7":week,"days_30":month,
-            "rate_limit":limits.latest,"last_429":limits.retry}),
+            json!({"all":windows.value(),"agents":by_agent,"unattributed":unattributed.value(),"credentials":readings}),
         )
+    }
+}
+
+#[derive(Default)]
+struct Windows([Totals; 3]);
+impl Windows {
+    fn add(&mut self, turn: &Turn, at: i64, now: i64) {
+        for (window, start) in
+            self.0
+                .iter_mut()
+                .zip([now - now.rem_euclid(DAY), now - 7 * DAY, now - 30 * DAY])
+        {
+            if at >= start {
+                window.add(turn);
+            }
+        }
+    }
+    fn value(self) -> Value {
+        let [today, week, month] = self.0.map(Totals::value);
+        json!({"today":today,"days_7":week,"days_30":month})
     }
 }
 

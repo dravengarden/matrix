@@ -1,3 +1,6 @@
+import { useVisibleClockMs } from "../cache/PromptCacheSections";
+import { vendorBadge } from "../IdentityCards";
+import { usageFreshness } from "../usageFreshness";
 import { useEffect, useMemo } from "react";
 import { DEFAULT_ABOUT_VALUES, useAboutPreferences } from "../aboutPreferences";
 import { useProviderCatalog } from "../providerCatalog";
@@ -24,6 +27,7 @@ function quotaWindow(window: UsageWidgetWindow) {
     windowLabel: window.periodLabel,
     remaining: window.remaining,
     resetIn: usageCountdown(window.resetsAt),
+    ...(window.resetsAt ? { resetAt: new Date(window.resetsAt * 1000).toLocaleString() } : {}),
   };
 }
 
@@ -58,17 +62,35 @@ export function compactQuotaAccountName(title: string, providerLabel: string): s
   return distinctive.join(" · ") || segments.at(-1) || providerLabel;
 }
 
-function quotaReadingFor(card: UsageAccountCard, widget: UsageWidgetProvider): QuotaAccountReading {
+function quotaReadingFor(
+  card: UsageAccountCard,
+  widget: UsageWidgetProvider,
+  now = Date.now(),
+): QuotaAccountReading {
   const providerLabel = accountProviderLabel(card.usage.provider);
   const tooltipName = [providerLabel, ...card.title.split("·")]
     .map((part) => part.trim())
     .filter(Boolean)
     .filter((part, index, parts) => part.toLowerCase() !== parts[index - 1]?.toLowerCase())
     .join(" · ");
+  const badge = card.identity && vendorBadge(card.identity.vendor);
+  const fresh = usageFreshness(card.usage, now, false);
   const identity = {
+    ...(badge
+      ? { badge, stale: !fresh || fresh.tone === "stale" || card.usage.refresh?.stale === true }
+      : {}),
     id: card.id,
-    accountName: compactQuotaAccountName(card.title, providerLabel),
-    tooltipName,
+    accountName: compactQuotaAccountName(card.identity?.name ?? card.title, providerLabel),
+    tooltipName: badge
+      ? [
+          badge.name,
+          tooltipName,
+          widget.label,
+          card.id,
+          card.usage.refresh?.stale || fresh?.tone === "stale" ? "Stale" : fresh?.label,
+          fresh?.exact ?? "Unknown freshness",
+        ].join(" · ")
+      : tooltipName,
   };
   if (usageWidgetHasBalance(widget)) {
     return { ...identity, balance: formatCompactCurrency(widget.balance, widget.currency) };
@@ -100,7 +122,11 @@ export function quotaReadings(cards: readonly UsageAccountCard[]): QuotaAccountR
 }
 
 /** Subscribe to the Controller-owned usage & catalog snapshots for the bottom status line. */
-export function useDesktopShellChromeController() {
+export function useDesktopShellChromeController(sessionId?: string) {
+  const now = useVisibleClockMs(30_000);
+  const current = useStoreSelector(
+    (state) => state.sessions.find((s) => s.id === sessionId)?.provider_account_id,
+  );
   const snapshot = useStoreSelector((state) => state.usage);
   const connected = useStoreSelector((state) => state.connected);
   const sessions = useStoreSelector((state) => state.sessions, sameSessionQuotaInputs);
@@ -118,8 +144,9 @@ export function useDesktopShellChromeController() {
       topBarWidgetProviders(
         registeredUsageAccounts(snapshot, accounts.data, sessions, native.accounts),
         layoutValues,
-      ).map(({ account, provider }) => quotaReadingFor(account, provider)),
-    [catalog, snapshot, accounts.data, sessions, native.accounts, layoutValues],
+        current,
+      ).map(({ account, provider }) => quotaReadingFor(account, provider, now)),
+    [catalog, snapshot, accounts.data, sessions, native.accounts, layoutValues, current, now],
   );
   return {
     quota,

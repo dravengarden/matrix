@@ -10,9 +10,12 @@ export interface AboutValues {
   machine_order: string[];
   /** Usage account IDs left out of the Desktop top-bar strip. */
   usage_top_bar_hidden: string[];
+  usage_windows?: string[];
 }
 export interface PreferenceSnapshot { scope: "about"; revision: number; values: AboutValues }
 export interface OrderChoice {
+  identity_id?: string;
+  identity_name?: string;
   id: string;
   name: string;
   /** Quota groups inside a usage account, toggled separately in the top bar. */
@@ -154,4 +157,11 @@ export function useAboutPreferences(connected: boolean) {
     retry: () => pending ? commit(pending) : reader.load(),
     discard: () => { setPending(undefined); setError(undefined); void reader.load(); },
   };
+}
+
+/** Existing Credential and group exclusions remain additive after grouping. */
+export function identityWindows(values:AboutValues,id:string,name:string){
+ const saved=values.usage_windows?.find(entry=>entry.startsWith(id+"::"))?.split("::");
+ const first=saved?.[2]??(/\b(lark|pika)\b/i.test(name)?"W":"5h");
+ return {meter:saved?.[1]??"auto",first};
 }

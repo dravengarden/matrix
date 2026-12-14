@@ -1,3 +1,4 @@
+import { IdentityChoices } from "./IdentityChoices";
 import { useMemo, useRef, useState } from "react";
 import { Alert, Box, Button, IconButton, Menu, MenuItem, Stack, Tooltip, Typography } from "@mui/material";
 import { DragIndicator, MoreVert, Visibility, VisibilityOff } from "@mui/icons-material";
@@ -91,6 +92,7 @@ export function AboutLayoutEditor({ choices, values, disabled, onChange, desktop
       <Box sx={{ display: "grid", gridTemplateColumns: desktop ? "repeat(2, minmax(0, 1fr))" : "minmax(0, 1fr)", gap: 2 }}>
         <OrderList title="Usage" choices={choices.usage_order} order={values.usage_order} disabled={disabled} onChange={(usage_order) => onChange({ usage_order })}
           visibility={{ label: "the Desktop top bar", hidden: values.usage_top_bar_hidden, onChange: (usage_top_bar_hidden) => onChange({ usage_top_bar_hidden }) }} />
+        <IdentityChoices choices={choices} values={values} disabled={disabled} onChange={onChange} />
         <OrderList title="Machines" choices={choices.machine_order} order={values.machine_order} disabled={disabled} onChange={(machine_order) => onChange({ machine_order })} />
       </Box>
       <Box><Button disabled={disabled} onClick={() => onChange({ usage_order: [], machine_order: [] })}>Restore default order</Button></Box>

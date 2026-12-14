@@ -151,6 +151,7 @@ export function useInfoContentController() {
               const groups = widget && !usageWidgetHasBalance(widget) ? widget.groups : undefined;
               return {
                 id: item.id,
+                ...(item.identity ? {identity_id:item.identity.id, identity_name:item.identity.name}:{}),
                 name: item.title,
                 ...(groups
                   ? { groups: groups.map((group) => ({ id: group.id, name: group.label })) }

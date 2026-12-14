@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 pub mod browser;
 pub mod controls;
+pub mod identity;
 pub mod lifecycle;
 pub mod login;
 pub mod metadata;
@@ -223,7 +224,7 @@ pub async fn card_rows(
         let eligible = ready && a.enabled && !a.revoking && admitted && allowed.as_str() == "allow";
         let group = groups
             .remove(id)
-            .map(|g| json!({"identity_id":g.identity_id,"entitlement_id":g.entitlement_id}));
+            .map(|g| json!({"identity_id":g.identity_id,"primary_identity_id":g.primary_identity_id,"entitlement_id":g.entitlement_id}));
         rows.push(json!({"id":id,"label":a.label,"provider_id":a.provider_id,"group":group,"ready":ready,"eligible":eligible}));
     }
     Ok(rows)
@@ -623,6 +624,9 @@ mod tests {
         ]});
         let old = registry.clone();
         let group = Group {
+            linkable: true,
+            revision: 1,
+            primary_identity_id: None,
             identity_id: "idn-00000001".into(),
             handle: None,
             vendor: "openai".into(),

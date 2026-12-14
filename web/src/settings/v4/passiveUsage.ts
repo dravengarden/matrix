@@ -77,8 +77,8 @@ function budgets(data: JsonRecord, facts: UsageCreditRow[]) {
   const retry = record(data.last_429);
   if (retry)
     facts.push({
-      label: "Last 429 · Retry-After",
-      value: `${retry.retry_after} · ${retry.observed_at}`,
+      label: retry.retry_after ? "Last 429 · Retry-After" : "Last 429",
+      value: retry.retry_after ? `${retry.retry_after} · ${retry.observed_at}` : String(retry.observed_at),
     });
   return headroom.length ? `Last observed remaining · ${headroom.join(" · ")}` : undefined;
 }

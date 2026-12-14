@@ -188,7 +188,7 @@ pub async fn ensure(
         .map_err(unavailable)
 }
 
-pub(super) fn group_method(
+pub fn group_method(
     state: &AccountsState,
     provider: &str,
 ) -> Option<crate::store::provider_accounts::identities::Method> {

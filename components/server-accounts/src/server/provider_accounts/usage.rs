@@ -8,6 +8,7 @@ use crate::usage::native::Scope;
 
 mod eval_snapshots;
 mod passive;
+mod pools;
 pub(crate) mod portable;
 pub use portable::renewal::launch_hold;
 mod snapshot;
@@ -715,6 +716,16 @@ pub async fn list_value(state: &AppState, owner: &str) -> Result<Value, &'static
                 }),
         );
     }
+    for row in &mut accounts {
+        if let (Some(id), Some(at)) = (
+            row["account_id"].as_str(),
+            row["usage"]["observed_at_ms"].as_i64(),
+        ) && let Ok(pools) = store.verified_pools(owner, id, at).await
+            && !pools.is_empty()
+        {
+            row["verified_pools"] = json!(pools);
+        }
+    }
     Ok(json!({"accounts":accounts}))
 }
 
@@ -831,7 +842,8 @@ async fn refresh_owned(
     }
     let attempt_started_at_ms = now_ms();
     state.hub.broadcast_account_usage_changed(owner);
-    let result = collect(state, owner, &target).await;
+    let mut result = collect(state, owner, &target).await;
+    pools::record(state, owner, id, &mut result).await;
     let outcome = collection_outcome(result.as_ref().err().copied());
     let succeeded = result.is_ok();
     let mut outcome = outcome;

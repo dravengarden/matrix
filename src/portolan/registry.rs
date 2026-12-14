@@ -204,7 +204,7 @@ fn build() -> Registry {
     for (writer, keys, bucket, authority, activation) in [
         (
             "accounts",
-            "AccountGrant User_ceiling agent_initiated_use",
+            "AccountGrant User_ceiling agent_initiated_use identity_links",
             C,
             Sovereign,
             Live,
@@ -224,7 +224,13 @@ fn build() -> Registry {
             Restart,
         ),
         ("custody", "credential_material", S, Neutral, Live),
-        ("analytics", "telemetry", X, Neutral, Live),
+        (
+            "analytics",
+            "telemetry turn_cache_facts quota_observation_pools",
+            X,
+            Neutral,
+            Live,
+        ),
         (
             "agents",
             "agents.slug agents.alias_of agents.model_override agents.replace",

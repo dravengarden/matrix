@@ -156,20 +156,26 @@ function widgetWindow(limit: UsageLimit): UsageWidgetWindow {
   };
 }
 
-function percentWidget(usage: ProviderUsage): UsageWidgetProvider | undefined {
-  const limits = topBarUsageLimits(usage);
+// Match the compact choices by duration before formatting. A rounded label
+// (or a longer period that also displays as Weekly) is not a window ID.
+function compactLimit(limit: UsageLimit): boolean {
+  return limit.windowMinutes === 300 || limit.windowMinutes === 10080;
+}
+
+function percentWidget(usage: ProviderUsage, compact: boolean): UsageWidgetProvider | undefined {
+  const limits = topBarUsageLimits(usage).filter((limit) => !compact || compactLimit(limit));
   const wanted = usageWidgetWindow(usage.provider);
   // A Provider that declares account windows (Claude, Codex) never falls back
   // to its model-scoped rows: a missing account bucket is a schema change and
   // must degrade to no segment, not to a model quota posing as the account.
   if (limits.length === 0) {
     return usageTopBarWindowMinutes(usage.provider) === undefined
-      ? groupedWidget(usage)
+      ? groupedWidget(usage, compact)
       : undefined;
   }
   const limit = wanted === undefined
     ? limits[0]
-    : limits.find((candidate) => candidate.windowMinutes === wanted);
+    : limits.find((candidate) => candidate.windowMinutes === wanted) ?? limits[0];
   if (!limit) return undefined;
   // A short window (Anthropic 5h) blocks long before the weekly one does, so
   // the strip shows every account window the provider actually reports. The
@@ -207,9 +213,10 @@ export function usageGroupId(label: string): string {
 /** Per-group quotas (Antigravity) when the account has no account-wide
  *  window. Groups keep the Provider's report order; each shows its binding
  *  window, so the strip spends one column per group rather than per window. */
-function groupedWidget(usage: ProviderUsage): UsageWidgetProvider | undefined {
+function groupedWidget(usage: ProviderUsage, compact: boolean): UsageWidgetProvider | undefined {
   const groups = new Map<string, { order: string; windows: UsageLimit[] }>();
   for (const limit of usageLimits(usage)) {
+    if (compact && !compactLimit(limit)) continue;
     const split = limit.label.lastIndexOf(" · ");
     if (split <= 0) continue;
     const label = limit.label.slice(0, split);
@@ -308,11 +315,12 @@ function balanceWidget(usage: ProviderUsage): UsageWidgetProvider | undefined {
 
 export function usageWidgetForAccount(
   usage: ProviderUsage | undefined,
+  compact = false,
 ): UsageWidgetProvider | undefined {
   if (!usage || usage.status !== "available") return undefined;
   const shape = usageWidgetShape(usage.provider);
   if (shape === "balance") return balanceWidget(usage);
-  if (shape === "percent") return percentWidget(usage);
+  if (shape === "percent") return percentWidget(usage, compact);
   return undefined;
 }
 

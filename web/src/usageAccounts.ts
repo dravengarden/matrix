@@ -7,6 +7,7 @@ import { accountBrowserManageUrl, accountManageUrl, accountProviderLabel, neares
 import type { UsageResetTarget } from "./usageApi";
 
 export interface UsageAccountCard {
+  identity?: { id:string; vendor:string; name:string; source:string };
   id: string;
   group: string;
   title: string;
@@ -101,6 +102,7 @@ export function registeredUsageAccounts(
     const control = collected && !record(collected.account?.account)?.planType ? accountControl(accounts, account.id) : undefined;
     const plan = control ? accountPlanLabel(control) : undefined;
     return {
+      ...(account.group?.revision ? {identity:{id:account.group.primary_identity_id ?? account.group.identity_id, vendor:account.group.vendor, source:account.group.identity_id,name:named.find(a=>a.group?.identity_id===(account.group?.primary_identity_id ?? account.group?.identity_id))?.label ?? account.label}}:{}),
       id: account.id, group: provider, title: account.label, providerId: account.provider_id,
       subtitle: `${accountProviderLabel(provider)}${defaultLabel}`,
       usage: usage ?? { provider, status: "unavailable", source: "", observed_at_ms: 0 },

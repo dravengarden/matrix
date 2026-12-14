@@ -2245,6 +2245,14 @@ async fn sqlite_break_segments_include_prior_outside_recent_limit() {
 }
 
 async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str) {
+    type Observed = (
+        i64,
+        i32,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+    );
     let dir = tempfile::tempdir().unwrap();
     let store = Store::connect(url, dir.path().join("artifacts"))
         .await
@@ -2283,8 +2291,13 @@ async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str)
         .upsert_event_batch(&[turn(4)], &HashMap::from([(id.into(), 5)]))
         .await
         .unwrap();
-    let query = "SELECT turn_end_seq,agent_no,provider,resume_cause FROM turn_cache_facts WHERE session_id=$1 ORDER BY turn_end_seq";
-    let rows: Vec<(i64, i32, String, Option<String>)> = match &store.backend {
+    store.execute_for_test("UPDATE session_agents SET agent_id='archived',agent_revision=7 WHERE session_id='switched-turns' AND agent_no=1").await.unwrap();
+    store
+        .upsert_event_batch(&[turn(6)], &HashMap::from([(id.into(), 7)]))
+        .await
+        .unwrap();
+    let query = "SELECT turn_end_seq,agent_no,provider,resume_cause,agent_id,agent_revision FROM turn_cache_facts WHERE session_id=$1 ORDER BY turn_end_seq";
+    let rows: Vec<Observed> = match &store.backend {
         crate::store::StorageBackend::Postgres(db) => sql::query_as(query)
             .bind(id)
             .fetch_all(&db.pool)
@@ -2299,9 +2312,17 @@ async fn resume_attribution_compares_turns_of_the_same_agent_contract(url: &str)
     assert_eq!(
         rows,
         vec![
-            (0, 1, "codex".into(), None),
-            (2, 2, "claude-code".into(), None),
-            (4, 1, "codex".into(), Some("agent_switch".into()))
+            (0, 1, "codex".into(), None, None, None),
+            (2, 2, "claude-code".into(), None, None, None),
+            (
+                4,
+                1,
+                "codex".into(),
+                Some("agent_switch".into()),
+                None,
+                None
+            ),
+            (6, 1, "codex".into(), None, Some("archived".into()), Some(7))
         ]
     );
 }

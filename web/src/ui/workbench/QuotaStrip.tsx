@@ -22,6 +22,7 @@ export interface QuotaWindowReading {
   readonly remaining: number;
   /** Compact reset countdown (`53m`, `5d3h`). */
   readonly resetIn?: string | undefined;
+  readonly resetAt?: string;
 }
 
 export interface QuotaGroupReading {
@@ -30,6 +31,8 @@ export interface QuotaGroupReading {
 }
 
 export interface QuotaAccountReading {
+  readonly badge?: { letter: string; name: string };
+  readonly stale?: boolean;
   readonly id: string;
   readonly accountName: string;
   readonly tooltipName?: string | undefined;
@@ -125,6 +128,7 @@ function quotaToneColor(remaining: number, tokens: CowboyUiTokens): string {
 function lowestRemaining(accounts: readonly QuotaAccountReading[]): number {
   let min = 100;
   for (const acc of accounts) {
+    if (acc.stale) continue;
     if (acc.summary) min = Math.min(min, acc.summary.remaining);
     for (const g of acc.groups ?? []) {
       for (const w of g.windows) min = Math.min(min, w.remaining);
@@ -686,7 +690,13 @@ function compactAccount(
         component="span"
         sx={{ fontSize: UI_TYPE.xs, fontWeight: UI_WEIGHT.strong, color: tokens.text.primary }}
       >
+        {acc.badge && (
+          <span role="img" aria-label={acc.badge.name}>
+            {acc.badge.letter}{" "}
+          </span>
+        )}
         {acc.accountName}
+        {acc.stale ? " · stale" : ""}
       </Box>
       {acc.balance ? (
         <Box
@@ -739,7 +749,13 @@ function compactAccount(
                   fontSize: UI_TYPE.xs,
                   fontWeight: UI_WEIGHT.heading,
                   fontVariantNumeric: "tabular-nums",
-                  color: quotaToneColor(w.remaining, tokens),
+                  minWidth: "4ch",
+                  textAlign: "right",
+                  textDecoration:
+                    !acc.stale && w === tightest(accountWindows(acc).map((item) => item.window))[0]
+                      ? "underline"
+                      : "none",
+                  color: acc.stale ? tokens.text.muted : quotaToneColor(w.remaining, tokens),
                 }}
               >
                 {`${String(w.remaining)}%`}

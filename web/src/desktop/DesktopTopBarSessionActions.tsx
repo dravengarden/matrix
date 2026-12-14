@@ -528,7 +528,7 @@ export function LegacyDesktopTopBarStrip({
   // The strip follows the About layout (Settings → Info → Customize layout).
   const layout = useAboutPreferences(connected);
   const layoutValues = layout.data?.preferences.values ?? DEFAULT_ABOUT_VALUES;
-  const widgetProviders = topBarWidgetProviders(usageAccounts, layoutValues);
+  const widgetProviders = topBarWidgetProviders(usageAccounts, layoutValues,session?.provider_account_id);
   const { stripRef, density, configMaxWidth, controlsMinWidth } = useTopBarStripLayout(
     showTopBarUsage,
     hasSnapshot,

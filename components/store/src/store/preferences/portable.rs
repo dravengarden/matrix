@@ -25,7 +25,10 @@ pub fn narrowing(current: &Preferences, changes: &Value) -> bool {
         && fields.iter().all(|(key, value)| {
             let prior = &current.values[key];
             match (current.scope.as_str(), key.as_str()) {
-                ("about", "usage_order" | "usage_top_bar_hidden" | "machine_order") => true,
+                (
+                    "about",
+                    "usage_order" | "usage_top_bar_hidden" | "usage_windows" | "machine_order",
+                ) => true,
                 ("trash", "retention_days") => value
                     .as_i64()
                     .is_some_and(|v| v >= super::trash_retention_days(Some(current))),

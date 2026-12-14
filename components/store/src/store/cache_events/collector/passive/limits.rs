@@ -20,13 +20,12 @@ pub(super) struct Latest {
 #[derive(Serialize)]
 pub(super) struct Retry {
     observed_at: DateTime<Utc>,
-    retry_after: String,
+    retry_after: Option<String>,
 }
 
 impl Latest {
     pub fn observe(&mut self, snapshot: Snapshot) {
         if snapshot.status == 429
-            && let Some(retry_after) = snapshot.headers.get("retry-after")
             && self
                 .retry
                 .as_ref()
@@ -34,7 +33,7 @@ impl Latest {
         {
             self.retry = Some(Retry {
                 observed_at: snapshot.observed_at,
-                retry_after: retry_after.clone(),
+                retry_after: snapshot.headers.get("retry-after").cloned(),
             });
         }
         if self
@@ -72,7 +71,7 @@ impl Snapshot {
                 headers.insert(name.clone(), v.to_owned());
             }
         }
-        (!headers.is_empty()).then(|| Self {
+        (status == 429 || !headers.is_empty()).then(|| Self {
             provider: provider.into(),
             status,
             observed_at: observed_at.to_utc(),

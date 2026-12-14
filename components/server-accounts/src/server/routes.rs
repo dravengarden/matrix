@@ -7,6 +7,10 @@ use axum::extract::DefaultBodyLimit;
 pub fn accounts_routes() -> Router<Arc<AccountsState>> {
     Router::new()
         .route(
+            "/api/provider-accounts/identity",
+            put(provider_accounts::identity::update).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/api/provider-accounts",
             get(provider_accounts::read)
                 .put(provider_accounts::update)

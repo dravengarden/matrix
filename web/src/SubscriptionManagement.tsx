@@ -1,3 +1,4 @@
+import { identityCards } from "./IdentityCards";
 import { AgentInitiatedUseToggle } from "./AgentInitiatedUseToggle";
 import { Alert, Button, MenuItem, Paper, Stack, TextField, Typography } from "@mui/material";
 import type { ReactNode } from "react";
@@ -280,7 +281,7 @@ function buildNamedSubscriptionCards(
           ),
         };
       }) ?? [];
-  return named;
+  return snapshot ? identityCards(named,snapshot,load,disabled) : named;
 }
 
 function SubscriptionAccountEditControls({

@@ -9,13 +9,13 @@ function accountMeters(account: QuotaAccountReading): TooltipMeterProps[] {
   const groups =
     account.groups ?? (account.summary ? [{ label: "", windows: [account.summary] }] : []);
   return groups.flatMap(({ label: group, windows }) =>
-    windows.map(({ windowLabel, remaining, resetIn }) => {
+    windows.map(({ windowLabel, remaining, resetIn, resetAt }) => {
       const window = /^(w|weekly)$/i.test(windowLabel) ? "Weekly" : windowLabel;
       return {
         label: [group, window].filter(Boolean).join(" · "),
         value: remaining,
         valueLabel: `${remaining}% left`,
-        detail: resetIn ? `Resets in ${resetIn}` : undefined,
+        detail: resetAt ? `Resets ${resetAt}` : resetIn ? `Resets in ${resetIn}` : undefined,
         tone: remaining <= 10 ? "error" : remaining <= 30 ? "warning" : "success",
       };
     }),

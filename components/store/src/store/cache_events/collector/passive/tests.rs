@@ -65,6 +65,7 @@ async fn contract(url: &str, artifacts: &std::path::Path) {
         .capture_passive_quota("pi-session", 1, &quota())
         .await
         .unwrap();
+    check_identity_usage(&store).await;
     let view = store
         .passive_usage("owner", ANTHROPIC, "a", NOW)
         .await
@@ -97,6 +98,32 @@ async fn contract(url: &str, artifacts: &std::path::Path) {
             .unwrap()["days_30"]["turns"],
         0
     );
+}
+
+async fn check_identity_usage(store: &Store) {
+    store.execute_for_test("UPDATE turn_cache_facts SET agent_id=CASE WHEN turn_end_seq=3 THEN 'archived' ELSE 'one' END,agent_revision=turn_end_seq WHERE turn_end_seq<=3").await.unwrap();
+    store.execute_for_test("INSERT INTO turn_cache_facts(session_id,session_created_at_ms,turn_end_seq,owner_user_id,provider,provider_account_id,occurred_at_ms,stop_reason,usage_observed,inclusive_input_tokens,output_tokens,agent_id,agent_revision)
+        SELECT session_id,12,turn_end_seq,owner_user_id,'sibling-runtime',provider_account_id,occurred_at_ms,stop_reason,TRUE,12,2,agent_id,8
+        FROM turn_cache_facts WHERE turn_end_seq=1").await.unwrap();
+    let report = store
+        .identity_usage(
+            "owner",
+            &[
+                (ANTHROPIC, "a"),
+                (ANTHROPIC, "b"),
+                (ANTHROPIC, "a"),
+                ("sibling-runtime", "a"),
+            ],
+            NOW,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report["all"]["days_30"]["turns"], 5);
+    assert_eq!(report["agents"]["one"]["days_30"]["turns"], 3);
+    assert_eq!(report["agents"]["archived"]["days_30"]["turns"], 1);
+    assert_eq!(report["unattributed"]["days_30"]["turns"], 1);
+    assert!(report["all"]["days_30"]["estimated_usd"].is_null());
+    assert_eq!(report["credentials"]["a"]["last_429"]["retry_after"], "60");
 }
 
 #[tokio::test]
@@ -140,6 +167,7 @@ fn passive_headers_validate_budget_provider_time_and_status() {
 #[test]
 fn passive_pricing_preserves_unknowns_and_zeros() {
     let mut row = Fact {
+        agent_id: None,
         at_ms: NOW,
         model: Some("openai/gpt-6.2-sol".into()),
         input: Some(1000),

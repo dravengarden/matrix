@@ -6,6 +6,7 @@ import { productSyncPrincipal } from "./productSyncIdentity";
 import { type AccountControls, validAccountControls } from "./accountControls";
 
 export interface SubscriptionAccount {
+  group?: {linkable:boolean;identity_id:string;primary_identity_id?:string|null;revision:number;vendor:string;handle?:string;entitlement_id:string;kind:string;quota_pool_ids:string[]};
   id: string;
   provider_id: string;
   label: string;
