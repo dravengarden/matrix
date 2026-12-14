@@ -469,6 +469,7 @@ fn direct_named_native_usage_command(
             "--property=RuntimeMaxSec=30s",
             "--property=TimeoutStopSec=5s",
             "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK",
+            "--property=UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy FTP_PROXY ftp_proxy CLAUDE_CODE_HTTP_PROXY CLAUDE_CODE_HTTPS_PROXY ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS NODE_TLS_REJECT_UNAUTHORIZED",
             "--slice=app.slice",
             &format!("--unit={unit}"),
             &format!("--working-directory={}", home.display()),
@@ -481,21 +482,9 @@ fn direct_named_native_usage_command(
         if let Ok(path) = std::env::var("PATH") {
             cmd.arg(format!("--setenv=PATH={path}"));
         }
-        for proxy_var in [
-            "SSL_CERT_FILE",
-            "SSL_CERT_DIR",
-            "NIX_SSL_CERT_FILE",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-            "no_proxy",
-        ] {
-            if let Ok(value) = std::env::var(proxy_var) {
-                cmd.arg(format!("--setenv={proxy_var}={value}"));
+        for cert_var in ["SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"] {
+            if let Ok(value) = std::env::var(cert_var) {
+                cmd.arg(format!("--setenv={cert_var}={value}"));
             }
         }
         cmd.arg("--").arg(command).args(args);
@@ -1168,5 +1157,36 @@ mod tests {
         assert!(err.contains("native_usage_busy"), "{err}");
         // Slot is now free for removal quiescence.
         assert!(store.try_lock_native_usage(&account).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_named_native_usage_unsets_proxy_environment() {
+        let home = tempfile::tempdir().unwrap();
+        let (cmd, mut guard) = direct_named_native_usage_command(
+            Path::new("/fixture/cli"),
+            &["--cowboy-usage".to_owned()],
+            home.path(),
+            Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
+        )
+        .unwrap();
+        guard.disarm();
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|arg| {
+            arg.starts_with("--property=UnsetEnvironment=")
+                && arg.contains("HTTPS_PROXY")
+                && arg.contains("ANTHROPIC_BASE_URL")
+        }));
+        assert!(!args.iter().any(|arg| {
+            arg.starts_with("--setenv=HTTP_PROXY=")
+                || arg.starts_with("--setenv=HTTPS_PROXY=")
+                || arg.starts_with("--setenv=ALL_PROXY=")
+                || arg.starts_with("--setenv=http_proxy=")
+                || arg.starts_with("--setenv=https_proxy=")
+        }));
     }
 }

@@ -17,6 +17,55 @@ export function localControlPlaneName(callContext) {
   return callContext ? "matrix" : undefined;
 }
 
+const PROXY_AND_TLS_ENV_KEYS = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "no_proxy",
+  "FTP_PROXY",
+  "ftp_proxy",
+  "CLAUDE_CODE_HTTP_PROXY",
+  "CLAUDE_CODE_HTTPS_PROXY",
+  "GLOBAL_AGENT_HTTP_PROXY",
+  "GLOBAL_AGENT_HTTPS_PROXY",
+  "NPM_CONFIG_PROXY",
+  "NPM_CONFIG_HTTPS_PROXY",
+  "npm_config_proxy",
+  "npm_config_https_proxy",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+];
+
+const HARNESS_ENV_KEYS = ["CODEX_PATH", "CLAUDE_CODE_EXECUTABLE", "CLAUDE_AGENT_ACP_PROTOCOL"];
+
+const BOUND_HOST_ENV_KEYS = [
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "GPG_AGENT_INFO",
+  "SSH_AUTH_SOCK",
+];
+
+// Strip proxy overrides and host/harness metadata before spawning the native
+// Claude executable. Bound sessions keep only COWBOY_CLAUDE_CONTEXT for the
+// private execution mod and MCP relay; all other COWBOY_* variables are dropped.
+export function scrubNativeEnvironment(environment, { keepContext = false, bound = false } = {}) {
+  for (const key of Object.keys(environment)) {
+    if (key.startsWith("COWBOY_") && !(keepContext && key === "COWBOY_CLAUDE_CONTEXT")) {
+      delete environment[key];
+    }
+  }
+  for (const key of PROXY_AND_TLS_ENV_KEYS) delete environment[key];
+  for (const key of HARNESS_ENV_KEYS) delete environment[key];
+  if (bound) {
+    for (const key of BOUND_HOST_ENV_KEYS) delete environment[key];
+  }
+  return environment;
+}
+
 const CONTROL_MCP = { command: "cowboy", args: ["mcp"] };
 
 function nativeOption(args, name) {
@@ -163,11 +212,12 @@ export async function localMemoryNative(executable, args) {
     throw error;
   }
   const bridge = Boolean(memory || core === "matrix");
+  const childEnv = scrubNativeEnvironment({
+    ...process.env,
+    ...(memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
+  });
   const child = spawn(executable, [...nativeArgs, "--mcp-config", mcp], {
-    env: {
-      ...process.env,
-      ...(memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" } : {}),
-    },
+    env: childEnv,
     stdio: bridge ? ["pipe", "pipe", "inherit"] : "inherit",
   });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "matrix-pi-anthropic",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "component_release": "3.253.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",

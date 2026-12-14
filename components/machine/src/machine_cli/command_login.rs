@@ -668,6 +668,20 @@ mod confinement_tests {
                 .get_args()
                 .any(|arg| arg == "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK")
         );
+        assert!(wrapped.as_std().get_args().any(|arg| {
+            arg.to_str().is_some_and(|s| {
+                s.starts_with("--property=UnsetEnvironment=") && s.contains("HTTPS_PROXY")
+            })
+        }));
+        assert!(!wrapped.as_std().get_args().any(|arg| {
+            arg.to_str().is_some_and(|s| {
+                s.starts_with("--setenv=HTTP_PROXY=")
+                    || s.starts_with("--setenv=HTTPS_PROXY=")
+                    || s.starts_with("--setenv=ALL_PROXY=")
+                    || s.starts_with("--setenv=http_proxy=")
+                    || s.starts_with("--setenv=https_proxy=")
+            })
+        }));
         assert!(unit.unit_binding().is_some());
         // No test ever starts or stops a real systemd unit.
         unit.disarm();
