@@ -343,6 +343,13 @@ mod tests {
             for valid in [
                 "return await matrix.describe()",
                 "return await matrix.describe('agent', {pointer:'/facts/runtime'})",
+                "return await matrix.describe({kind:'agent',pointer:'/facts/runtime'})",
+                "return (await matrix.agent.find({take:1})).take",
+                "return (await matrix.query({from:'agent',take:1})).take",
+                "return (await matrix.agent.find({explain:true})).cost.bytes",
+                "return (await matrix.query({from:'agent',explain:true})).cost.nodes",
+                "return (await matrix.agent.get({ref:'agent:a',explain:true})).index",
+                "return (await matrix.session.get({ref:'s',facet:'stream',select:['position']})).data",
                 "return (await matrix.query({ref:'session:a',facet:'stream',take:2})).take",
                 "const page = await matrix.session.get({ref:'s',facet:'stream'}); return [page.take,page.next]",
                 "return (await matrix.query({ref:'session:a',facet:'stream'})).data.map(x=>x.position)",

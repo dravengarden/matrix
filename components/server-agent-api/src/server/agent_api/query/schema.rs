@@ -171,7 +171,7 @@ pub(super) fn declarations(profile: Profile) -> String {
         d.push_str(&stubs(k, profile));
         let n = title(k);
         let key = k.name;
-        d.push_str(&format!("type {n}Find=Page&{{where?:{n}Where,select?:(keyof {n}Index)[],expand?:{n}Expand}}\ntype {n}Get=Page&{{ref:string|string[],select?:{n}Select[],expand?:{n}Expand,facet?:string,since?:number,ifRev?:string}}\n"));
+        d.push_str(&format!("type {n}Find=Page&{{where?:{n}Where,select?:(keyof {n}Index)[],expand?:{n}Expand}}\ntype {n}Get=Page&({{ref:string|string[],select?:{n}Select[],expand?:{n}Expand,ifRev?:string,facet?:never}}|{{ref:string,facet:string,select?:string[],since?:number}})\n"));
         let expanded_fields = k
             .links
             .iter()
@@ -187,8 +187,8 @@ pub(super) fn declarations(profile: Profile) -> String {
         types.push_str(&format!(
             "{key}:{{index:{find_item},card:{n}Card,find:{n}Find,get:{n}Get}};"
         ));
-        methods.push_str(&format!("{key}:{{find(q?:{n}Find):Promise<Items<{find_item}>>;get<Q extends {n}Get|string>(q:Q):Promise<GetResult<Q,{n}Card>>;diff(q:Diff):Promise<any>;describe(q?:Detail):Promise<string>;[key:string]:any}};"));
+        methods.push_str(&format!("{key}:{{find<Q extends {n}Find={{}}>(q?:Q):Promise<FindResult<Q,{find_item}>>;get<Q extends {n}Get|string>(q:Q):Promise<GetResult<Q,{n}Card>>;diff(q:Diff):Promise<any>;describe(q?:Detail):Promise<string>;[key:string]:any}};"));
     }
-    d.push_str(&format!("type Registry={{{types}}};declare const matrix:Queries&{{describe(kind?:Kind,options?:Detail|string):Promise<string>;{methods}[key:string]:any}};declare const cowboy:typeof matrix;"));
+    d.push_str(&format!("type Registry={{{types}}};declare const matrix:Queries&{{describe(kind?:Kind|(Detail&{{kind:Kind}}),options?:Detail|string):Promise<string>;{methods}[key:string]:any}};declare const cowboy:typeof matrix;"));
     d
 }
