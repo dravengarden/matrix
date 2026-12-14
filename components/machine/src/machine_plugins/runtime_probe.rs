@@ -9,14 +9,42 @@
 //! generation.
 use super::*;
 use std::os::unix::process::CommandExt as _;
+use std::sync::Arc;
+
+fn configure_home(command: &mut tokio::process::Command, home: &StagedProbeHome) {
+    command
+        .current_dir(&home.0)
+        .env_clear()
+        .env("HOME", &home.0)
+        .env("XDG_CONFIG_HOME", home.0.join(".config"))
+        .env("XDG_CACHE_HOME", home.0.join(".cache"))
+        .env("XDG_DATA_HOME", home.0.join(".local/share"))
+        .env("XDG_STATE_HOME", home.0.join(".local/state"))
+        .env("TMPDIR", &home.0);
+    for name in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+}
 
 tokio::task_local! {pub(super) static INSTALL_PROVIDER:(String,PathBuf);}
-fn wrap_probe(command: &mut tokio::process::Command) -> Result<Option<FloorUnit>> {
+fn wrap_probe(
+    command: &mut tokio::process::Command,
+    home: Option<&Arc<StagedProbeHome>>,
+) -> Result<Option<FloorUnit>> {
     if let Ok(provider) = INSTALL_PROVIDER.try_with(|p| p.0.clone())
         && crate::machine_floor::required(&provider)
     {
         crate::machine_floor::check(&provider)?;
-        return FloorUnit::helper(command).map(Some);
+        let home = if let Some(home) = home {
+            Arc::clone(home)
+        } else {
+            let home = Arc::new(component_probe_home()?);
+            configure_home(command, &home);
+            home
+        };
+        return Ok(Some(FloorUnit::helper(command)?.retain_home(home)));
     }
     Ok(None)
 }
@@ -36,7 +64,7 @@ pub(super) async fn probe_provider_runtime(
     }
     let mut cmd = tokio::process::Command::new(command);
     cmd.arg("--version");
-    let _unit = wrap_probe(&mut cmd)?;
+    let unit = wrap_probe(&mut cmd, None)?;
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -54,6 +82,7 @@ pub(super) async fn probe_provider_runtime(
         .context("Provider staged probe timed out")?
         .with_context(|| format!("waiting for Provider entrypoint {}", command.display()))?;
     drop(process_group);
+    FloorUnit::finish_optional(unit).await?;
     let tree_exit_confirmed = match containment {
         Some(group) => group.finish().await.is_ok(),
         None => false,
@@ -71,31 +100,15 @@ pub(super) async fn probe_released_component(
     executable: &Path,
     artifact: &ReleasedPrivateComponent,
 ) -> Result<bool> {
-    let home = component_probe_home()?;
-    let mut _unit = None;
+    let home = Arc::new(component_probe_home()?);
+    let mut unit = None;
     let mut child = None;
     let mut containment = None;
     for attempt in 0..=4 {
         let mut command = tokio::process::Command::new(executable);
-        command
-            .args(&artifact.probe.args)
-            .current_dir(&home.0)
-            .env_clear()
-            .env("HOME", &home.0)
-            .env("XDG_CONFIG_HOME", home.0.join(".config"))
-            .env("XDG_CACHE_HOME", home.0.join(".cache"))
-            .env("XDG_DATA_HOME", home.0.join(".local/share"))
-            .env("XDG_STATE_HOME", home.0.join(".local/state"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        for name in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        _unit = wrap_probe(&mut command)?;
+        command.args(&artifact.probe.args);
+        configure_home(&mut command, &home);
+        unit = wrap_probe(&mut command, Some(&home))?;
         command
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -111,6 +124,7 @@ pub(super) async fn probe_released_component(
                 break;
             }
             Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < 4 => {
+                FloorUnit::finish_optional(unit.take()).await?;
                 tokio::time::sleep(Duration::from_millis(5_u64 << attempt)).await;
             }
             Err(error) => {
@@ -138,6 +152,7 @@ pub(super) async fn probe_released_component(
         bail!("staged Provider component probe timed out");
     };
     drop(process_group);
+    FloorUnit::finish_optional(unit).await?;
     let tree_exit_confirmed = match containment {
         Some(group) => group.finish().await.is_ok(),
         None => false,

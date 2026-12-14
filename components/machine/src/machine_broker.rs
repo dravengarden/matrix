@@ -1080,7 +1080,7 @@ impl Broker {
             }
         }
         let binding = self.verify_floor_snapshot(&snapshot, connection_id);
-        let mut state = snapshot.state;
+        let state;
         let launch = snapshot.launch.clone();
         // Keep declaration validation and replacement in one critical section.
         // In particular, an old worker cannot undo a staged workspace reset.
@@ -1116,7 +1116,7 @@ impl Broker {
             }
             return false;
         }
-        let mut accepted = false;
+        let first_launch;
         if let Some(worker) = self.workers.lock().get_mut(&session_id)
             && worker.connection_id == connection_id
             && worker.epoch == snapshot.worker_epoch
@@ -1150,11 +1150,10 @@ impl Broker {
             if worker.floor_binding.is_none() {
                 worker.floor_binding = binding;
             }
+            first_launch = Self::awaiting_launch(worker) && snapshot.launch.is_some();
             worker.snapshot = snapshot;
             worker.last_seen = Instant::now();
-            accepted = true;
-        }
-        if !accepted {
+        } else {
             return false;
         }
         if cancelled.contains(&session_id) {
@@ -1186,8 +1185,13 @@ impl Broker {
             mcp_launch::declare(&mut sessions, &mut launch, true);
         }
         drop(sessions);
-        self.session_states.lock().insert(session_id, state);
+        self.session_states.lock().insert(session_id.clone(), state);
         drop(cancelled);
+        // Welcome can precede the first launch declaration. Re-enter normal
+        // dispatch only after publishing the binding and releasing all locks.
+        if first_launch {
+            self.flush_pending(&session_id);
+        }
         true
     }
 
@@ -5669,6 +5673,69 @@ mod tests {
             1,
         );
         (broker, launch, rx)
+    }
+
+    #[test]
+    fn machine_floor_cold_start_waits_for_launch_and_flushes_once() {
+        let prompt = |id: &str| WorkerCommand::Prompt {
+            command_id: id.into(),
+            turn_id: id.into(),
+            content: vec![],
+            cmid: None,
+            trace: None,
+            echo_artifacts: false,
+            observe_subagents: false,
+            expected_worker_epoch: None,
+            acknowledged_uncertain_sequence: None,
+        };
+        for protected in [false, true] {
+            let (mut broker, mut launch, _) = reconnecting_worker_fixture();
+            let dir = tempfile::tempdir().unwrap();
+            broker.args.provider_store = Arc::new(
+                crate::machine_plugins::MachinePluginStore::new(
+                    dir.path(),
+                    crate::machine_protocol::Platform::Linux,
+                    "x86_64".into(),
+                )
+                .unwrap(),
+            );
+            if protected {
+                broker
+                    .args
+                    .provider_store
+                    .install_floor_worker_fixture(&mut launch);
+            }
+            let id = "sess-1";
+            let mut snapshot = broker.workers.lock().remove(id).unwrap().snapshot;
+            snapshot.launch = Some(launch);
+            snapshot.state = WorkerState::Running;
+            snapshot.current_turn_id = None;
+            broker.sessions.lock().clear();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (ctrl, mut acks) = mpsc::unbounded_channel();
+            broker.install_controller(ctrl);
+            crate::machine_floor::TEST_ADMITTED_VENDOR.sync_scope("antigravity",||{
+                broker.route_prompt_guarded(id,prompt("queued"));
+                let mut peer=account_unit::new_registered_peer(id,"epoch-1","gen-1",None,2,tx,false,false);
+                peer.floor_confined=protected;
+                broker.workers.lock().insert(id.into(),peer);
+                broker.route_prompt_guarded(id,prompt("registering"));
+                broker.mark_worker_welcomed(id,2);
+                broker.flush_pending(id);
+                broker.route_prompt_guarded(id,prompt("welcomed"));
+                assert!(!broker.update_snapshot(snapshot.clone(),1));
+                assert!(rx.try_recv().is_err() && acks.try_recv().is_err());
+                assert_eq!(broker.pending_commands.lock()[id].len(),3);
+                assert!(broker.update_snapshot(snapshot.clone(),2));
+                assert_eq!(broker.workers.lock()[id].floor_binding.is_some(),protected);
+                assert!(broker.update_snapshot(snapshot,2));
+                for expected in ["queued","registering","welcomed"] {
+                    assert!(matches!(rx.try_recv(),Ok(Frame::WorkerCommand{command:WorkerCommand::Prompt{command_id,..},..}) if command_id==expected));
+                }
+                assert!(broker.pending_commands.lock().is_empty());
+                assert!(rx.try_recv().is_err() && acks.try_recv().is_err());
+            });
+        }
     }
 
     #[tokio::test]

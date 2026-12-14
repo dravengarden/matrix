@@ -2,13 +2,25 @@
 //! environment, then rebuild that closed environment inside the restricted unit.
 use super::*;
 use std::time::Duration;
+#[cfg(test)]
+tokio::task_local!(pub(crate) static TEST_RUNNER: String);
 fn unit_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<(String, Vec<String>)> {
-    ensure!(witness::capable(), "machine_floor_failed_confinement");
+    #[cfg(test)]
+    let runner = TEST_RUNNER.try_with(Clone::clone).ok();
+    #[cfg(not(test))]
+    let runner: Option<String> = None;
+    ensure!(
+        runner.is_some() || witness::capable(),
+        "machine_floor_failed_confinement"
+    );
     let unit = format!(
         "cowboy-auth-floor-{}.service",
         uuid::Uuid::new_v4().simple()
     );
     let mut args = restricted_args(env, plugin)?;
+    if let Some(path) = runner {
+        args[0] = path;
+    }
     args.insert(1, format!("--unit={unit}"));
     Ok((unit, args))
 }

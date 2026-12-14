@@ -359,7 +359,7 @@ impl MachinePluginStore {
             lifecycle = Some(owned_life);
             result?
         };
-        let (active_digest, resolved, payload) = match prepared {
+        let (active_digest, mut resolved, payload) = match prepared {
             PreparedNativeUsage::NamedNative {
                 active_digest,
                 installation_revision,
@@ -400,26 +400,21 @@ impl MachinePluginStore {
             } => (active_digest, *resolved, payload),
         };
         invocation.remaining()?;
-        let (program, arguments) = resolved.bound_command()?;
-        let output = crate::account_admission::run_plugin(
-            program,
-            arguments,
-            &serde_json::to_vec(&payload)?,
-            &resolved.environment,
-            || {
-                if resolved.installation_revision.is_some() {
+        let release_lifecycle = resolved.installation_revision.is_some();
+        let output = resolved
+            .run_bound(&serde_json::to_vec(&payload)?, || {
+                if release_lifecycle {
                     drop(lifecycle.take());
                 }
-            },
-        )
-        .await
-        .map_err(|failure| {
-            if failure.error.to_string() == "containment_unavailable" {
-                failure.error
-            } else {
-                failure.error.context("native_usage_collector_failed")
-            }
-        })?;
+            })
+            .await
+            .map_err(|failure| {
+                if failure.error.to_string() == "containment_unavailable" {
+                    failure.error
+                } else {
+                    failure.error.context("native_usage_collector_failed")
+                }
+            })?;
         if lifecycle.is_none() {
             lifecycle = Some(
                 tokio::time::timeout(invocation.remaining()?, self.lock_lifecycle_owned())
@@ -550,7 +545,7 @@ impl MachinePluginStore {
                 .context("native_usage_busy")?,
         );
         before_expiry(&invocation, dispatch)?;
-        let (checked, check) = {
+        let (mut checked, check) = {
             let store = self.clone();
             let profile_owned = profile.clone();
             let dispatch_owned = dispatch.clone();
@@ -578,7 +573,7 @@ impl MachinePluginStore {
             return refuse("native_reset_unsupported");
         }
         before_expiry(&invocation, dispatch)?;
-        let (report, identity_started) = run_unstarted(&checked, &check).await?;
+        let (report, identity_started) = run_unstarted(&mut checked, &check).await?;
         if let Some(lease) = crate::account_admission::current() {
             // The spend cannot start while the identity collector's tree is
             // still alive. Keep the account reservation between stages.
@@ -610,7 +605,7 @@ impl MachinePluginStore {
         }
         before_expiry(&invocation, dispatch)?;
         let initial_payload = serde_json::to_value(request).map_err(anyhow::Error::from)?;
-        let (resolved, payload) = {
+        let (mut resolved, payload) = {
             let store = self.clone();
             let profile_owned = profile.clone();
             let dispatch_owned = dispatch.clone();
@@ -633,26 +628,23 @@ impl MachinePluginStore {
         };
         let _observation = observation;
         before_expiry(&invocation, dispatch)?;
-        let (program, arguments) = resolved.bound_command()?;
-        let output = crate::account_admission::run_plugin(
-            program,
-            arguments,
-            &serde_json::to_vec(&payload).map_err(anyhow::Error::from)?,
-            &resolved.environment,
-            || {},
-        )
-        .await
-        .map_err(|failure| PluginHostInvocationFailure {
-            started: failure.started,
-            // A spend that provably never spawned is a pre-start refusal.
-            error: anyhow::anyhow!(if failure.started {
-                "native_reset_outcome_unknown"
-            } else if failure.error.to_string() == "containment_unavailable" {
-                "containment_unavailable"
-            } else {
-                "native_reset_preflight_failed"
-            }),
-        })?;
+        let output = resolved
+            .run_bound(
+                &serde_json::to_vec(&payload).map_err(anyhow::Error::from)?,
+                || {},
+            )
+            .await
+            .map_err(|failure| PluginHostInvocationFailure {
+                started: failure.started,
+                // A spend that provably never spawned is a pre-start refusal.
+                error: anyhow::anyhow!(if failure.started {
+                    "native_reset_outcome_unknown"
+                } else if failure.error.to_string() == "containment_unavailable" {
+                    "containment_unavailable"
+                } else {
+                    "native_reset_preflight_failed"
+                }),
+            })?;
         // Held through the spend, as Service resets do.
         drop(lifecycle);
         // The collector answers every reset, refused or not, on stdout. Only
@@ -814,26 +806,22 @@ pub(super) fn unix_ms() -> i64 {
 /// Run a read-only collector invocation that must not have reached anything
 /// yet from the caller's point of view: any failure is "not started".
 async fn run_unstarted(
-    resolved: &ResolvedPluginHostInvocation,
+    resolved: &mut ResolvedPluginHostInvocation,
     payload: &serde_json::Value,
 ) -> Result<(serde_json::Value, std::time::Instant)> {
-    let (program, arguments) = resolved.bound_command()?;
     let mut started = None;
-    let output = crate::account_admission::run_plugin(
-        program,
-        arguments,
-        &serde_json::to_vec(payload)?,
-        &resolved.environment,
-        || started = Some(std::time::Instant::now()),
-    )
-    .await
-    .map_err(|failure| {
-        anyhow::anyhow!(if failure.error.to_string() == "containment_unavailable" {
-            "containment_unavailable"
-        } else {
-            "native_reset_preflight_failed"
+    let output = resolved
+        .run_bound(&serde_json::to_vec(payload)?, || {
+            started = Some(std::time::Instant::now());
         })
-    })?;
+        .await
+        .map_err(|failure| {
+            anyhow::anyhow!(if failure.error.to_string() == "containment_unavailable" {
+                "containment_unavailable"
+            } else {
+                "native_reset_preflight_failed"
+            })
+        })?;
     let started = started.context("native_reset_preflight_failed")?;
     // An authentication failure keeps its category so the Service backs off.
     decode_host_response(&output)
@@ -953,15 +941,43 @@ fn native_only_environment(environment: &BTreeMap<String, String>) -> Result<()>
 }
 
 impl ResolvedPluginHostInvocation {
-    fn bound_command(&self) -> Result<(&String, &[String])> {
-        let command = self
+    async fn run_bound(
+        &mut self,
+        input: &[u8],
+        on_started: impl FnOnce(),
+    ) -> std::result::Result<
+        crate::plugin_process::PluginCommandOutput,
+        crate::plugin_process::PluginCommandFailure,
+    > {
+        let failure = |error| crate::plugin_process::PluginCommandFailure {
+            started: false,
+            timed_out: false,
+            error,
+        };
+        let (program, args) = self
             .command
             .split_first()
-            .context("native_usage_collector_unavailable")?;
+            .context("native_usage_collector_unavailable")
+            .map_err(failure)?;
         if let Some(unit) = &self.floor_unit {
-            unit.bind()?;
+            unit.bind().map_err(failure)?;
         }
-        Ok(command)
+        let result = crate::account_admission::run_plugin(
+            program,
+            args,
+            input,
+            &self.environment,
+            on_started,
+        )
+        .await;
+        FloorUnit::finish_optional(self.floor_unit.take())
+            .await
+            .map_err(|error| crate::plugin_process::PluginCommandFailure {
+                started: result.as_ref().map_or_else(|f| f.started, |_| true),
+                timed_out: false,
+                error,
+            })?;
+        result
     }
 }
 

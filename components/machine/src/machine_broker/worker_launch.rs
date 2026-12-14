@@ -2186,9 +2186,12 @@ impl Broker {
             launch.provider_generation_digest.clone(),
         ))
     }
+    pub(super) fn awaiting_launch(peer: &WorkerPeer) -> bool {
+        crate::machine_floor::configured() && peer.snapshot.launch.is_none()
+    }
     pub(super) fn floor_refusal(&self, worker: Option<&WorkerPeer>) -> Option<String> {
         worker
-            .filter(|w| !self.floor_prompt_allowed(w))
+            .filter(|w| !Self::awaiting_launch(w) && !self.floor_prompt_allowed(w))
             .map(|_| "unhanded: machine floor refused".into())
     }
 }

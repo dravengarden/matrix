@@ -90,7 +90,13 @@ static FLOOR: OnceLock<Option<Floor>> = OnceLock::new();
 // Simulate a configured but unreadable policy without mutating other tests' resident.
 #[cfg(test)]
 tokio::task_local!(pub(crate) static MISSING_POLICY: ());
+#[cfg(test)]
+tokio::task_local!(pub(crate) static TEST_ADMITTED_VENDOR: &'static str);
 pub fn configured() -> bool {
+    #[cfg(test)]
+    if TEST_ADMITTED_VENDOR.try_with(|_| ()).is_ok() {
+        return true;
+    }
     #[cfg(test)]
     if MISSING_POLICY.try_with(|_| ()).is_ok() {
         return true;
@@ -179,6 +185,13 @@ pub fn required(id: &str) -> bool {
     configured() && vendor(id).is_some()
 }
 pub fn check(id: &str) -> Result<()> {
+    #[cfg(test)]
+    if TEST_ADMITTED_VENDOR
+        .try_with(|allowed| *allowed == id)
+        .unwrap_or(false)
+    {
+        return Ok(());
+    }
     if configured()
         && let Some(v) = vendor(id)
     {

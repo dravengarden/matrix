@@ -1101,7 +1101,8 @@ impl super::Broker {
                     )
                 });
                 let hold = workers.get(session_id).is_some_and(|worker| {
-                    self.hold_prompt_for_rollout(session_id, worker, cannot_cutover)
+                    Self::awaiting_launch(worker)
+                        || self.hold_prompt_for_rollout(session_id, worker, cannot_cutover)
                 });
                 match workers.get(session_id) {
                     Some(_) if refusal.is_some() => {
@@ -1411,6 +1412,10 @@ impl super::Broker {
                             command_id.clone(),
                             "delivery_ambiguous: original prompt handoff unconfirmed".into(),
                         ));
+                        continue;
+                    }
+                    if Self::awaiting_launch(worker) {
+                        remaining.push_back(command);
                         continue;
                     }
                     if !self.floor_prompt_allowed(worker) {

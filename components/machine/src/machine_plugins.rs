@@ -148,16 +148,21 @@ struct PreparedUsageSidecars {
 }
 
 impl PreparedUsageSidecars {
-    async fn stop_and_settle(&mut self, store: &MachinePluginStore) {
+    async fn stop_and_settle(&mut self, store: &MachinePluginStore) -> Result<()> {
         for child in &mut self.children {
             let _ = child.kill().await;
         }
-        self.units.clear();
+        let mut exit = Ok(());
+        for unit in self.units.drain(..) {
+            exit = exit.and(unit.finish().await);
+        }
         for (_, lease) in self.admissions.drain() {
             if let Err(error) = lease.finish(store).await {
                 tracing::warn!(%error, "retaining serialized usage sidecar ownership");
+                exit = exit.and(Err(error));
             }
         }
+        exit
     }
 
     async fn accept_start(
@@ -177,10 +182,10 @@ impl PreparedUsageSidecars {
                     "url": format!("{base_url}{}", target.path),
                 }));
             }
-            Err(error) if serialized => {
+            Err(error) if serialized || crate::machine_floor::required(plugin_id) => {
                 // A partially started set owns process trees, not just
                 // futures. Settle them before returning the failed admission.
-                self.stop_and_settle(store).await;
+                self.stop_and_settle(store).await?;
                 return Err(error);
             }
             Err(error) => {
@@ -1299,7 +1304,7 @@ impl MachinePluginStore {
             .map_err(anyhow::Error::from)
             .map_err(PluginHostInvocationFailure::from)?;
         if let Some(Err(error)) = admission.map(native_usage::HostAdmission::remaining) {
-            prepared_sidecars.stop_and_settle(self).await;
+            prepared_sidecars.stop_and_settle(self).await?;
             return Err(error.into());
         }
         let preparation_ms = admitted_at.elapsed().as_millis();
@@ -1331,9 +1336,15 @@ impl MachinePluginStore {
             on_started,
         )
         .await;
-        drop(floor_unit);
+        let exit = FloorUnit::finish_optional(floor_unit).await;
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
-        prepared_sidecars.stop_and_settle(self).await;
+        exit.and(prepared_sidecars.stop_and_settle(self).await)
+            .map_err(|error| PluginHostInvocationFailure {
+                started: output
+                    .as_ref()
+                    .map_or_else(|failure| failure.started, |_| true),
+                error,
+            })?;
         native_usage::remove_private_home(private, operation)?;
         let output = output.map_err(|failure| PluginHostInvocationFailure {
             started: failure.started,

@@ -1237,22 +1237,45 @@ impl MachinePluginStore {
     }
 }
 
-// systemd-run is only a client. Retain the service identity for cancellation
-// even when there is no serialized account lease (install probes, for example).
-pub(super) struct FloorUnit {
+// The transient service is independent of its systemd-run client. Transfer
+// ownership (including any staged home) to the reaper on cancellation or
+// failed proof. Serialized accounts additionally retain the durable binding.
+#[cfg(test)]
+tokio::task_local!(static TEST_FLOOR_ENV: LegacySandboxEnv);
+pub(super) struct FloorUnit(Option<Box<FloorService>>);
+struct FloorService {
     name: String,
     cgroup: String,
+    env: LegacySandboxEnv,
+    home: Option<std::sync::Arc<StagedProbeHome>>,
+}
+impl FloorService {
+    fn stop_and_confirm(&self) -> Result<()> {
+        systemd::confirm_user_unit_exited_blocking(&self.env, &self.name, Some(&self.cgroup), true)
+    }
 }
 impl FloorUnit {
     pub(super) fn prepare(name: String) -> Result<Self> {
-        let cgroup =
-            systemd::expected_user_unit_cgroup_blocking(&LegacySandboxEnv::default(), &name)?
-                .context("helper cgroup unavailable")?;
-        Ok(Self { name, cgroup })
+        #[cfg(test)]
+        let env = TEST_FLOOR_ENV.try_with(Clone::clone).unwrap_or_default();
+        #[cfg(not(test))]
+        let env = LegacySandboxEnv::default();
+        Self::prepare_in(name, env)
+    }
+    pub(super) fn prepare_in(name: String, env: LegacySandboxEnv) -> Result<Self> {
+        let cgroup = systemd::expected_user_unit_cgroup_blocking(&env, &name)?
+            .context("helper cgroup unavailable")?;
+        Ok(Self(Some(Box::new(FloorService {
+            name,
+            cgroup,
+            env,
+            home: None,
+        }))))
     }
     pub(super) fn bind(&self) -> Result<()> {
         if let Some(lease) = crate::account_admission::current() {
-            lease.bind_helper(&self.name, &self.cgroup)?;
+            let service = self.0.as_ref().context("finished floor service")?;
+            lease.bind_helper(&service.name, &service.cgroup)?;
         }
         Ok(())
     }
@@ -1261,16 +1284,70 @@ impl FloorUnit {
         unit.bind()?;
         Ok(unit)
     }
+    pub(super) fn retain_home(mut self, home: std::sync::Arc<StagedProbeHome>) -> Self {
+        if let Some(service) = self.0.as_mut() {
+            service.home = Some(home);
+        }
+        self
+    }
+    pub(super) async fn finish(mut self) -> Result<()> {
+        tokio::task::spawn_blocking(move || {
+            self.0
+                .as_ref()
+                .context("finished floor service")?
+                .stop_and_confirm()?;
+            self.0.take();
+            Ok(())
+        })
+        .await?
+    }
+    pub(super) async fn finish_optional(unit: Option<Self>) -> Result<()> {
+        if let Some(unit) = unit {
+            unit.finish().await?;
+        }
+        Ok(())
+    }
 }
+// None means no worker. Take the current batch out of the lock during
+// systemctl calls so cancelling another probe never waits for an older one.
+static PENDING_FLOOR_EXITS: parking_lot::Mutex<Option<Vec<FloorService>>> =
+    parking_lot::Mutex::new(None);
+
+fn retry_floor_exits() {
+    let mut batch = Vec::new();
+    loop {
+        {
+            let mut pending = PENDING_FLOOR_EXITS.lock();
+            if let Some(queue) = pending.as_mut() {
+                batch.append(queue);
+            }
+            if batch.is_empty() {
+                *pending = None;
+                return;
+            }
+        }
+        batch.retain(|service| match service.stop_and_confirm() {
+            Ok(()) => false,
+            Err(error) => {
+                tracing::warn!(%error,"retrying helper service cleanup");
+                true
+            }
+        });
+        if !batch.is_empty() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+}
+
 impl Drop for FloorUnit {
     fn drop(&mut self) {
-        if let Err(error) = systemd::confirm_user_unit_exited_blocking(
-            &LegacySandboxEnv::default(),
-            &self.name,
-            Some(&self.cgroup),
-            true,
-        ) {
-            tracing::error!(%error,"helper service exit unconfirmed");
+        let Some(service) = self.0.take() else { return };
+        let mut pending = PENDING_FLOOR_EXITS.lock();
+        if let Some(queue) = pending.as_mut() {
+            queue.push(*service);
+        } else {
+            *pending = Some(vec![*service]);
+            std::thread::spawn(retry_floor_exits);
         }
     }
 }

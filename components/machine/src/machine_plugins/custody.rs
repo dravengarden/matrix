@@ -427,3 +427,22 @@ impl MachinePluginStore {
         Ok(())
     }
 }
+
+#[cfg(test)]
+impl MachinePluginStore {
+    pub(crate) fn install_floor_worker_fixture(
+        &self,
+        launch: &mut crate::runtime_wire::StartSession,
+    ) {
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        launch.provider_generation_digest =
+            super::native_profile::tests::install_test_antigravity_generation(self, &package, true);
+        launch.provider = package.manifest.id;
+        launch.provider_version = package.manifest.version;
+        launch.provider_behavior = Some(package.manifest.runtime.behavior);
+    }
+}
