@@ -371,6 +371,13 @@ async fn startup_failure_notice_waits_for_recipient_turn_and_survives_restart() 
     turn_end(&fixture.state.hub, "parent", "end_turn");
     session_trash::reap_startup_failures(&fixture.state, Some("parent")).await;
     assert!(!fixture.state.hub.session_is_trashed("child"));
+    super::tests::trust_notice_dispatch(
+        fixture.state.store.as_ref().unwrap(),
+        "parent",
+        &cmid,
+        DeliveryOrigin::cowboy("session_notice"),
+    )
+    .await;
     echo_notice(&fixture.state.hub, "parent", &cmid);
     turn_end(&fixture.state.hub, "parent", "cancelled");
     session_trash::reap_startup_failures(&fixture.state, Some("parent")).await;
@@ -585,17 +592,27 @@ async fn durable_startup_failure_contract(url: &str, root: &std::path::Path) {
     );
 
     let notice = "session-notice:legacy:initial:legacy";
+    // A client message reusing the prefix proves nothing...
     turn_end(&hub, "parent", "end_turn");
     echo_notice(&hub, "parent", notice);
+    flush(&hub).await;
+    turn_end(&hub, "parent", "end_turn");
     flush(&hub).await;
     assert!(
         !store
             .startup_notice_consumed("parent", notice)
             .await
-            .unwrap()
+            .unwrap(),
+        "an echo without an authoritative Cowboy dispatch is not a Controller notice"
     );
-    turn_end(&hub, "parent", "end_turn");
-    flush(&hub).await;
+    // ...until an authoritative Cowboy dispatch backs the cmid.
+    super::tests::trust_notice_dispatch(
+        &store,
+        "parent",
+        notice,
+        DeliveryOrigin::cowboy("session_notice"),
+    )
+    .await;
     assert!(
         store
             .startup_notice_consumed("parent", notice)

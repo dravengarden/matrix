@@ -194,12 +194,11 @@ impl NoticeKind {
     }
 
     /// Whether the Controller runtime delivers this kind through the durable
-    /// notice claim/recovery path. Peer and approval ledgers exist in the
-    /// store since S3 Wave 1; their runtime cutover lands separately, and
-    /// until then those notices keep the legacy queue path.
+    /// notice claim/recovery path. Every ledger does since the S3 runtime
+    /// cutover of peer and approval notices.
     #[must_use]
     pub const fn runtime_ledger(self) -> bool {
-        !self.rebindable()
+        true
     }
 }
 
@@ -227,8 +226,8 @@ pub fn is_reserved_call_notice_cmid(raw: &str) -> bool {
     raw.contains('\0') || is_tracked_notice_cmid(raw)
 }
 
-/// Internal-routing variant of [`is_reserved_call_notice_cmid`] limited to
-/// the ledgers the runtime already delivers durably.
+/// Internal-routing variant of [`is_reserved_call_notice_cmid`] (identical
+/// since every ledger is delivered durably by the runtime).
 #[must_use]
 pub fn is_runtime_reserved_notice_cmid(raw: &str) -> bool {
     raw.contains('\0') || is_runtime_ledger_notice_cmid(raw)

@@ -68,6 +68,15 @@ fn is_steering_echo(entry: &Envelope) -> bool {
     )
 }
 
+/// The trusted Cowboy origin source of a durable Controller notice.
+fn notice_source(cmid: &str) -> &'static str {
+    if cmid.starts_with(crate::agent_model::APPROVAL_NOTICE_PREFIX) {
+        "approval_notice"
+    } else {
+        "session_notice"
+    }
+}
+
 /// The receipt for a store write containing the exact peer notice queue row.
 pub struct PeerNoticeQueueWrite {
     pub row_id: String,
@@ -325,7 +334,7 @@ impl Hub {
             {
                 return None;
             }
-            let origin = crate::prompt_origin::DeliveryOrigin::cowboy("session_notice");
+            let origin = crate::prompt_origin::DeliveryOrigin::cowboy(notice_source(cmid));
             Some(QueuedMessage {
                 id: self.next_qid(),
                 text: text.to_owned(),
@@ -356,6 +365,73 @@ impl Hub {
         drop(sessions);
         self.publish_pending_snapshot(sender, &[]);
         Some(PeerNoticeQueueWrite { row_id, ack })
+    }
+
+    /// The recipient's current durable `(queue, drafts)` snapshot.
+    #[must_use]
+    pub fn durable_pending_snapshot(
+        &self,
+        session_id: &str,
+    ) -> Option<(Vec<QueuedMessage>, Vec<QueuedMessage>)> {
+        let sessions = self.inner.sessions.lock();
+        let session = sessions.get(session_id)?;
+        Some((
+            Self::durable_queue_snapshot(session),
+            session.drafts.clone(),
+        ))
+    }
+
+    /// The exact durable `(queue, drafts)` snapshot that would carry the peer
+    /// notice, WITHOUT writing or mutating anything: the Store persists it in
+    /// the same transaction as the notice ledger row (and the watches it
+    /// retires), then [`Self::queue_durable_peer_notice`] admits the live row.
+    /// Applies the same admission checks as the live write.
+    #[must_use]
+    pub fn prepare_durable_peer_notice(
+        &self,
+        sender: &str,
+        owner: Option<&str>,
+        cmid: &str,
+        text: &str,
+    ) -> Option<(Vec<QueuedMessage>, Vec<QueuedMessage>)> {
+        let sessions = self.inner.sessions.lock();
+        let session = sessions.get(sender)?;
+        if session.meta.closing || session.meta.owner_user_id.as_deref() != owner {
+            return None;
+        }
+        let claims = self.inner.notice_claims.lock();
+        if claims.in_flight_pending_commits.contains_key(sender)
+            || session
+                .log
+                .iter()
+                .any(|entry| entry.cmid.as_deref() == Some(cmid) && is_user_message_chunk(entry))
+        {
+            return None;
+        }
+        drop(claims);
+        let mut queue = Self::durable_queue_snapshot(session);
+        if !queue.iter().any(|row| row.cmid.as_deref() == Some(cmid)) {
+            if session.in_flight
+                && session
+                    .dispatched_cmids
+                    .iter()
+                    .any(|entry| entry.epoch == session.in_flight_epoch && entry.cmid == cmid)
+            {
+                return None;
+            }
+            let origin = crate::prompt_origin::DeliveryOrigin::cowboy("session_notice");
+            queue.push(QueuedMessage {
+                id: self.next_qid(),
+                text: text.to_owned(),
+                content: Vec::new(),
+                cmid: Some(cmid.to_owned()),
+                schedule: None,
+                origin: Some(origin.clone()),
+                initiator: Some(origin),
+                explicit: None,
+            });
+        }
+        Some((queue, session.drafts.clone()))
     }
 
     /// Older Controllers dropped a returned notice's memory wait after an

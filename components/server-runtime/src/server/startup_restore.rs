@@ -179,13 +179,58 @@ async fn restore_launch_policies(store: &Store, hub: &Hub) -> anyhow::Result<()>
 }
 
 /// A reminder's waiting condition was observed by the previous Controller.
-/// Withdraw saved queue copies before the Hub can dispatch them. Their watch
-/// records retain the reminder history for the resumed observer.
+/// Withdraw saved queue copies before the Hub can dispatch them. An unclaimed
+/// reminder retires its `peer_notices` row atomically with the queue copy
+/// that carried it; a claimed, accepted or echoed reminder (or one whose
+/// atomic retirement did not apply) stays queued for durable reconciliation.
+/// Their watch records retain the reminder history for the resumed observer.
 async fn withdraw_restored_peer_reminders(store: &Store, restored: &mut [RestoredSession]) {
     for session in restored {
-        let before = session.queue.len();
-        session.queue.retain(|row| !is_peer_reminder(row));
-        if before != session.queue.len()
+        let reminders: Vec<String> = session
+            .queue
+            .iter()
+            .filter(|row| is_peer_reminder(row))
+            .filter_map(|row| row.cmid.clone())
+            .collect();
+        let mut changed = false;
+        for cmid in reminders {
+            let ledger = match store.peer_notice(&session.meta.id, &cmid).await {
+                Ok(ledger) => ledger,
+                Err(error) => {
+                    tracing::warn!(session = %session.meta.id, %error, "could not read peer reminder ledger during restore");
+                    continue;
+                }
+            };
+            let Some(ledger) = ledger else {
+                // A pre-ledger reminder has no durable row to retire.
+                session
+                    .queue
+                    .retain(|row| row.cmid.as_deref() != Some(cmid.as_str()));
+                changed = true;
+                continue;
+            };
+            let mut next = session.queue.clone();
+            next.retain(|row| row.cmid.as_deref() != Some(cmid.as_str()));
+            let retired = store
+                .withdraw_unclaimed_peer_reminder(
+                    &session.meta.id,
+                    &ledger.ledger.completion_id,
+                    crate::store::PendingSnapshot {
+                        queue: &next,
+                        drafts: &session.drafts,
+                    },
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await;
+            match retired {
+                Ok(true) => session.queue = next,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(session = %session.meta.id, %error, "could not retire peer reminder during restore");
+                }
+            }
+        }
+        if changed
             && let Err(error) = store
                 .update_pending(&session.meta.id, &session.queue, &session.drafts)
                 .await

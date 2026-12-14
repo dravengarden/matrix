@@ -18,10 +18,13 @@ use serde_json::{Value, json};
 use super::sol_delegation::gate;
 use super::*;
 use crate::core::PromptProgress;
-use crate::store::agent_api_operations::peer_watches::PeerWatch;
+use crate::store::agent_api_operations::peer_watches::{PeerWatch, PeerWatchAdmission};
 use crate::store::agent_api_operations::prompt_evidence::DurablePromptBoundary;
 
 mod advisories;
+#[cfg(test)]
+mod cutover_tests;
+pub(in crate::server) mod durable;
 pub(super) mod goal_creation;
 mod inline;
 pub(in crate::server) mod pending;
@@ -565,15 +568,34 @@ async fn start_new_watch(
     mut receipt: Value,
 ) -> Value {
     let deadline = DeadlineClock::now() + MAX_WATCH;
+    // Admit under the `[sender, target]` session locks first: a watch is
+    // never started for a sender or target that Trash already took.
+    if let Some(store) = &state.store {
+        let refusal = match recovery::persist(store, &watch.record).await {
+            Some(PeerWatchAdmission::SenderUnavailable) => Some("sender_unavailable"),
+            Some(PeerWatchAdmission::TargetUnavailable) => Some("target_unavailable"),
+            Some(PeerWatchAdmission::Admitted) | None => None,
+        };
+        if let Some(code) = refusal {
+            if let Some(object) = receipt.as_object_mut() {
+                object.remove("watch");
+            }
+            receipt["notify"] = json!("unavailable");
+            receipt["notify_refusal"] = json!(code);
+            receipt["next"] = json!(format!(
+                "The prompt was queued but no completion notice will arrive ({code}). Check with: {}",
+                wait_command(&watch.record.target, &watch.record.prompt)
+            ));
+            drop(slot);
+            return receipt;
+        }
+    }
     let registration = gate::register(
         state,
         &watch.record,
         wait.take_delegation_reservation(),
         || registry::Registration::new(Arc::clone(state), slot, &watch),
     );
-    if let Some(store) = &state.store {
-        recovery::persist(store, &watch.record).await;
-    }
     let inline = wait.start(&mut receipt);
     spawn_watch(state, registration, watch, deadline, false, inline);
     receipt
@@ -662,7 +684,9 @@ async fn watch_prompt(
         };
         match outcome {
             Ok(outcome) => {
-                reminders.withdraw_all(&state.hub, &watch.record.sender);
+                reminders
+                    .withdraw_all(&state.hub, state.store.as_ref(), &watch.record.sender)
+                    .await;
                 return finish_watch(
                     state,
                     registration,
@@ -680,7 +704,14 @@ async fn watch_prompt(
             observed.idle = None;
         }
         cache_metrics_api::heartbeat::peer_progress(state, &watch.record, &progress);
-        reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
+        reminders
+            .withdraw_resolved(
+                &state.hub,
+                state.store.as_ref(),
+                &watch.record.sender,
+                &observed,
+            )
+            .await;
         let last_reminder = match reminders.next(&observed, now) {
             Some((kind @ (Reminder::Approval | Reminder::Question), ids)) => {
                 state.peer_watches.flush_for_sender(&watch.record.sender);
@@ -727,7 +758,9 @@ async fn watch_prompt(
             last_reminder,
         );
     }
-    reminders.withdraw_all(&state.hub, &watch.record.sender);
+    reminders
+        .withdraw_all(&state.hub, state.store.as_ref(), &watch.record.sender)
+        .await;
     Terminal::Discard.into()
 }
 
@@ -927,9 +960,30 @@ async fn send_advisory(
         return Ok(None);
     }
     cache_metrics_api::heartbeat::reminder(state, &watch.record, &cmid);
-    let admitted = state
-        .hub
-        .submit_peer_notice(&watch.record.sender, &key, text);
+    let admitted = match &state.store {
+        Some(store) => {
+            let spec = durable::Spec {
+                sender: &watch.record.sender,
+                owner: watch.record.owner.as_deref(),
+                cmid: &cmid,
+                kind: crate::store::PeerNoticeKind::Reminder,
+                member_keys: vec![durable::member_key(&watch.record)],
+                startup_failure_json: None,
+                text: &text,
+                watches: Vec::new(),
+            };
+            match durable::commit(state, store, &watch.record, spec).await {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(sender = %watch.record.sender, %error, "peer reminder was not durably queued");
+                    false
+                }
+            }
+        }
+        None => state
+            .hub
+            .submit_peer_notice(&watch.record.sender, &key, text),
+    };
     reminders.track(kind, ids, Some(cmid));
     Ok(admitted.then_some(kind))
 }
@@ -1132,23 +1186,34 @@ impl Reminders {
 
     /// Withdraw queued reminders whose condition no longer holds: every
     /// request they named was answered, or the idle turn showed activity.
-    fn withdraw_resolved(&mut self, hub: &crate::core::Hub, sender: &str, seen: &Observed) {
-        self.outstanding.retain(|(reminder, ids, cmid)| {
+    /// An unclaimed reminder retires its ledger row atomically with its
+    /// queue copy; a claimed or echoed one is left to reconciliation.
+    async fn withdraw_resolved(
+        &mut self,
+        hub: &crate::core::Hub,
+        store: Option<&Store>,
+        sender: &str,
+        seen: &Observed,
+    ) {
+        let mut kept = Vec::new();
+        for (reminder, ids, cmid) in std::mem::take(&mut self.outstanding) {
             let holds = match reminder {
                 Reminder::Approval => ids.iter().any(|id| seen.approvals.contains(id)),
                 Reminder::Question => ids.iter().any(|id| seen.questions.contains(id)),
                 Reminder::Idle => seen.idle.is_some_and(|idle| idle >= IDLE_REMINDER_AFTER),
             };
-            if !holds {
-                hub.remove_queued_by_cmid(sender, cmid);
+            if holds {
+                kept.push((reminder, ids, cmid));
+            } else {
+                durable::withdraw_reminder(hub, store, sender, &cmid).await;
             }
-            holds
-        });
+        }
+        self.outstanding = kept;
     }
 
-    fn withdraw_all(&mut self, hub: &crate::core::Hub, sender: &str) {
-        for (_, _, cmid) in self.outstanding.drain(..) {
-            hub.remove_queued_by_cmid(sender, &cmid);
+    async fn withdraw_all(&mut self, hub: &crate::core::Hub, store: Option<&Store>, sender: &str) {
+        for (_, _, cmid) in std::mem::take(&mut self.outstanding) {
+            durable::withdraw_reminder(hub, store, sender, &cmid).await;
         }
     }
 }
@@ -1599,6 +1664,57 @@ pub(super) mod tests {
         registry::Registration::new(state.clone(), reserve().unwrap().unwrap(), &watch)
     }
 
+    /// Give the fixture the real pending queue and Store acknowledgement path
+    /// (a Hub with a store sink plus its writer), as a running Controller has.
+    pub(in crate::server) fn attach_store_hub(
+        fixture: &mut Fixture,
+    ) -> (
+        tokio::sync::watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use crate::core::{PersistenceHealth, StoreSink};
+        let state = Arc::get_mut(&mut fixture.state).unwrap();
+        let health = Arc::new(PersistenceHealth::default());
+        let (sink, writes) = StoreSink::channel(1024, health.clone());
+        let hub = Hub::with_store(Some(sink));
+        for meta in state.hub.session_list() {
+            assert!(hub.project_persisted_session(meta));
+        }
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        state.hub = hub.clone();
+        state.shutdown = shutdown.clone();
+        let writer = tokio::spawn(crate::server::background_jobs::run_store_writer_with_acks(
+            state.store.as_ref().unwrap().clone(),
+            writes,
+            health,
+            shutdown,
+            Some(hub.store_ack_sink()),
+        ));
+        (stop, writer)
+    }
+
+    /// Record the authoritative Cowboy dispatch a real notice delivery leaves,
+    /// which the S3 echo rule requires before an echo proves a handoff.
+    pub(in crate::server) async fn trust_notice_dispatch(
+        store: &Store,
+        session: &str,
+        cmid: &str,
+        origin: crate::prompt_origin::DeliveryOrigin,
+    ) {
+        store
+            .record_prompt_dispatch(&crate::prompt_origin::PromptDispatchRecord {
+                session_id: session.into(),
+                cmid: cmid.into(),
+                origin: origin.clone(),
+                trigger: origin,
+                dispatched_at_ms: 1,
+                undelivered_retired: false,
+                dispatch_seq: 0,
+            })
+            .await
+            .unwrap();
+    }
+
     pub(super) const LONG_TOOL_COUNT: usize =
         cowboy::model::HOT_TAIL + cowboy::model::HOT_TAIL_TRIM_BATCH + 64;
 
@@ -1705,6 +1821,25 @@ pub(super) mod tests {
             fixture.state.hub.prompt_progress(target, "brief"),
             PromptProgress::Unknown
         );
+    }
+
+    /// Durable single notices and reminders: committed atomically with their
+    /// queue copy, unclaimed reminders retired and claimed ones kept by
+    /// startup restore, and the notice delivered exactly once across restarts.
+    #[tokio::test]
+    async fn peer_notice_and_reminders_are_delivered_once_after_restart() {
+        super::cutover_tests::delivered_once_after_restart().await;
+    }
+
+    /// Atomic waves (including a partially tagged S1 batch), legacy S1
+    /// queue adoption behind the trusted-provenance gate, signal digests and
+    /// delivery-cmid rebinding. The S3 -> S1 -> S3 roll-forward windows are
+    /// exercised by the recovery sweep tests in
+    /// `managed_calls/notice_delivery/tests.rs`
+    /// (`peer_s3_s1_s3_roll_forward_covers_every_rollback_window`).
+    #[tokio::test]
+    async fn peer_wave_legacy_signal_digest_and_rollback_cutover() {
+        super::cutover_tests::wave_legacy_digest_and_collisions().await;
     }
 
     #[tokio::test]
@@ -2337,9 +2472,10 @@ pub(super) mod tests {
             approvals: ids(&["p1"]),
             ..Observed::default()
         };
-        r.withdraw_resolved(&hub, "me", &still);
+        r.withdraw_resolved(&hub, None, "me", &still).await;
         assert_eq!(hub.queue_and_drafts("me", |_| true).unwrap().0.len(), 1);
-        r.withdraw_resolved(&hub, "me", &Observed::default());
+        r.withdraw_resolved(&hub, None, "me", &Observed::default())
+            .await;
         assert!(hub.queue_and_drafts("me", |_| true).unwrap().0.is_empty());
         assert!(r.outstanding.is_empty());
     }
