@@ -327,11 +327,21 @@ pub(crate) fn validate_signed_floor(
         {
             return Err(refuse(Refusal::InvalidEvidence));
         }
+        let schema_ok =
+            |schema: &str| ProviderAuthService::supported_backend_schema(&backend.id, schema);
+        if !auth_ok(&backend.projection)
+            || !schema_ok(&backend.projection.portable_schema)
+            || backend
+                .methods
+                .iter()
+                .any(|method| !schema_ok(&method.credential_schema))
+        {
+            return Err(refuse(Refusal::ForbiddenSchema));
+        }
         if (runtime, vendor) == FORBIDDEN_SCHEMA_RUNTIME
-            && (!auth_ok(&backend.projection)
-                || !matches!(backend.methods.as_slice(),[method] if method.kind==CredentialKind::ApiKey
+            && !matches!(backend.methods.as_slice(),[method] if method.kind==CredentialKind::ApiKey
                 && method.custody==Custody::Portable && method.id=="api-key"
-                && method.credential_schema==backend.projection.portable_schema))
+                && method.credential_schema==backend.projection.portable_schema)
         {
             return Err(refuse(Refusal::ForbiddenSchema));
         }

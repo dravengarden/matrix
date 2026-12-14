@@ -980,8 +980,7 @@ impl ProviderAuthService {
             .context("Provider is not authenticated at Cowboy Service scope")?;
         let plaintext = if stored.action == ProviderAuthAction::Apply {
             ensure!(allow_apply, "machine_not_permitted");
-            crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
-                .map_err(anyhow::Error::msg)?;
+            ensure!(!stored.retired(), "retired portable credential");
             if let Some((commitment, generation)) = admitted {
                 ensure!(
                     stored.promotion_commitment.as_deref() == Some(commitment)

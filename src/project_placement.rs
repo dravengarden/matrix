@@ -54,8 +54,13 @@ pub(crate) fn restriction_key(name: &str) -> &str {
 impl RuntimeRestrictions {
     pub fn parse(bindings: &[String]) -> anyhow::Result<Self> {
         let mut providers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut antigravity_aliases = BTreeSet::new();
         for binding in bindings {
             let (provider, machine) = runtime_binding(binding, "restriction")?;
+            if provider == "antigravity.google" {
+                antigravity_aliases.insert(machine.to_owned());
+                continue;
+            }
             let key = restriction_key(provider);
             let machines = providers.entry(key.into()).or_default();
             // A predecessor interprets repeated flags as a union after rollback.
@@ -66,6 +71,17 @@ impl RuntimeRestrictions {
                 );
             }
             machines.insert(machine.into());
+        }
+        // An alias may narrow the legacy allowlist, never establish a pin
+        // that the predecessor would not enforce after rollback.
+        if !antigravity_aliases.is_empty() {
+            ensure!(
+                providers
+                    .get("antigravity")
+                    .is_some_and(|pins| antigravity_aliases.is_subset(pins)),
+                "antigravity.google requires matching legacy antigravity pins"
+            );
+            providers.insert("antigravity".into(), antigravity_aliases);
         }
         Ok(Self(providers, None))
     }
@@ -576,6 +592,37 @@ mod tests {
                 assert!(RuntimeRestrictions::default().check(key, "ovh").is_err());
             }
             assert!(allowed.check("claude-code.deepseek", "other").is_ok());
+        }
+    }
+
+    #[test]
+    fn antigravity_alias_cannot_widen_legacy_pins() {
+        for bindings in [
+            vec!["antigravity=ovh", "antigravity.google=hawk"],
+            vec!["antigravity.google=hawk", "antigravity=ovh"],
+            vec!["antigravity.google=hawk"],
+        ] {
+            assert!(
+                RuntimeRestrictions::parse(
+                    &bindings.into_iter().map(String::from).collect::<Vec<_>>()
+                )
+                .is_err()
+            );
+        }
+        let mut bindings = ["ovh", "hawk", "falcon"]
+            .map(|id| format!("antigravity={id}"))
+            .to_vec();
+        let legacy = RuntimeRestrictions::parse(&bindings).unwrap();
+        bindings.push("antigravity.google=ovh".into());
+        let narrowed = RuntimeRestrictions::parse(&bindings).unwrap();
+        for provider in ["antigravity", "antigravity.google"] {
+            for machine in ["ovh", "hawk", "falcon"] {
+                assert!(legacy.allows_vendor_request(provider, machine));
+                assert_eq!(
+                    narrowed.allows_vendor_request(provider, machine),
+                    machine == "ovh"
+                );
+            }
         }
     }
 

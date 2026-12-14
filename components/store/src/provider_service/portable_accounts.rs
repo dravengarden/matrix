@@ -5,11 +5,30 @@
 
 use super::*;
 
-// Closed exception to FORBIDDEN_SCHEMA_RUNTIME. Unknown and future schemas
-// cannot silently inherit the API-key method's eligibility.
+// Reserved schema names can only narrow access. Only the exact signed
+// provider mapping and its known schema pair can authorize a protected scope.
+fn reserved_schema(schema: &str) -> bool {
+    schema
+        .split(['-', '_', '.'])
+        .any(|part| part == "anthropic")
+        || schema.starts_with("claude-code-auth")
+        || schema.starts_with("claude-config")
+}
+
+fn protected_schemas(backend: &str) -> Option<(&'static str, &'static str)> {
+    match backend {
+        "matrix-pi.anthropic" => Some(("anthropic-api-key-v1", "matrix-pi-anthropic-env-v1")),
+        "claude-code.anthropic" => Some(("claude-code-auth-v1", "claude-config-v1")),
+        _ => None,
+    }
+}
+
 fn supported_projection(provider: &str, schema: &str, projection: &str) -> bool {
-    provider != "matrix-pi-anthropic"
-        || (schema == "anthropic-api-key-v1" && projection == "matrix-pi-anthropic-env-v1")
+    use cowboy_provider_sdk::backend::legacy_backend;
+    match legacy_backend(provider).and_then(protected_schemas) {
+        Some(pair) => (schema, projection) == pair,
+        None => !reserved_schema(schema) && !reserved_schema(projection),
+    }
 }
 
 impl StoredProviderAuthentication {
@@ -70,18 +89,29 @@ impl StoredProviderAuthentication {
 
 impl ProviderAuthService {
     pub fn supported_authentication(provider: &str, auth: &AuthenticationContract) -> bool {
+        if !supported_projection(provider, &auth.portable_schema, &auth.projection_schema) {
+            return false;
+        }
         if provider != "matrix-pi-anthropic" {
             return true;
         }
         let [method] = auth.methods.as_slice() else {
             return false;
         };
-        supported_projection(provider, &auth.portable_schema, &auth.projection_schema)
-            && auth.required
+        auth.required
             && auth.refresh == RefreshOwnership::Service
             && method.id == "api-key"
             && method.flow == cowboy_provider_sdk::AuthFlow::SecretInput
             && matches!(&method.executor, cowboy_provider_sdk::AuthExecutor::SecretInputV1 { bundle_key, .. } if bundle_key == "api_key")
+    }
+
+    /// Backend method declarations cannot introduce another protected
+    /// scope behind a benign top-level authentication contract.
+    pub fn supported_backend_schema(backend: &str, schema: &str) -> bool {
+        match protected_schemas(backend) {
+            Some((expected, _)) => schema == expected,
+            None => !reserved_schema(schema),
+        }
     }
 
     /// Durable status for delivery and Plugin reconciliation, including wipes.
@@ -195,18 +225,149 @@ mod tests {
         }
     }
 
+    fn protected_package(provider: &str, schema: &str) -> ProviderPackage {
+        let mut source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/matrix-pi-anthropic/provider.json"),
+        )
+        .unwrap();
+        source.id = provider.into();
+        source.authentication.portable_schema = schema.into();
+        if provider == "fixture" {
+            source.authentication.projection_schema = "fixture-env-v1".into();
+        }
+        cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
+    }
+
+    // Reproduce a pre-fix record with authentic ciphertext, including the
+    // commitment in the authenticated data for operation-bound grants.
+    fn retained_apply(
+        scope: &ProviderAuthService,
+        package: &ProviderPackage,
+        commitment: Option<String>,
+    ) {
+        let provider = &package.manifest.id;
+        let fingerprint = &package.manifest.compatibility.auth_contract_fingerprint;
+        let bundle = key_bundle(std::slice::from_ref(package), "sk-ant-api03-fixture");
+        let plaintext = serde_json::to_vec(&bundle).unwrap();
+        let (nonce, ciphertext) = scope
+            .seal_vault(provider, 1, fingerprint, &plaintext, commitment.as_deref())
+            .unwrap();
+        let stored = StoredProviderAuthentication {
+            vault_schema: scope.vault_schema(),
+            provider_id: provider.clone(),
+            account_id: scope.account_id.clone(),
+            recipient_key: scope.recipient_key.clone(),
+            promotion_commitment: commitment,
+            auth_generation: 1,
+            authentication_state: ServiceAuthenticationState::Ready,
+            distribution_state: ServiceDistributionState::Pending,
+            auth_contract_fingerprint: fingerprint.clone(),
+            portable_schema: bundle.portable_schema,
+            projection_schema: package.manifest.authentication.projection_schema.clone(),
+            action: ProviderAuthAction::Apply,
+            nonce,
+            ciphertext,
+            account_label: None,
+            updated_at_ms: now_ms(),
+        };
+        scope
+            .replace_locked(&mut scope.providers.write(), stored)
+            .unwrap();
+    }
+
+    #[test]
+    fn unmapped_anthropic_scope_refuses_save_adoption_and_delivery() {
+        let root = tempfile::tempdir().unwrap();
+        let service = ProviderAuthService::open(root.path()).unwrap();
+        let id: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let account = service.account(&id).unwrap();
+        let pi = protected_package("matrix-pi-anthropic", "anthropic-api-key-v1");
+        let packages = [pi, protected_package("fixture", "anthropic-api-key-v1")];
+        let bundle = key_bundle(&packages, "sk-ant-api03-fixture");
+        let provider = "matrix-pi-anthropic";
+        assert!(
+            account
+                .commit_account(&packages, &bundle, provider, 0)
+                .is_err()
+        );
+        assert!(account.status("fixture").is_none());
+        account
+            .commit_account(&packages[..1], &bundle, provider, 0)
+            .unwrap();
+        assert!(account.adopt_shared_scope(&packages).unwrap().is_empty());
+        assert!(account.status("fixture").is_none());
+        retained_apply(&account, &packages[1], None);
+        let key = base64::engine::general_purpose::STANDARD.encode([7; 32]);
+        assert!(account.seal_for_delivery(provider, &key, true).is_ok());
+        assert!(account.seal_for_delivery("fixture", &key, true).is_err());
+        assert!(account.replica_status("fixture").is_none());
+        for schema in [
+            "anthropic-oauth-v99",
+            "anthropic.subscription",
+            "claude-code-auth-v1",
+        ] {
+            let mut auth = packages[1].manifest.authentication.clone();
+            auth.portable_schema = schema.into();
+            assert!(!ProviderAuthService::supported_authentication(
+                "fixture", &auth
+            ));
+        }
+    }
+
+    #[test]
+    fn pi_journal_grant_rejects_unsupported_schema_but_allows_wipe() {
+        use crate::store::provider_accounts::grants::{Phase, Receipt};
+        let root = tempfile::tempdir().unwrap();
+        let service = ProviderAuthService::open(root.path()).unwrap();
+        let id: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let key = base64::engine::general_purpose::STANDARD.encode([7; 32]);
+        let grant = service.account(&id).unwrap().machine_grant(&key).unwrap();
+        let provider = "matrix-pi-anthropic";
+        let package = protected_package(provider, "anthropic-oauth-v2");
+        let bundle = key_bundle(std::slice::from_ref(&package), "sk-ant-api03-fixture");
+        let identity_fingerprint = "a".repeat(64);
+        let intent = Receipt {
+            operation_id: "login".into(),
+            account_id: id,
+            provider_id: provider.into(),
+            machine_id: "ovh".into(),
+            recipient_fingerprint: crate::digest::hex_sha256(key.as_bytes()),
+            candidate_fingerprint: grants::candidate_fingerprint(
+                &package,
+                &bundle,
+                &identity_fingerprint,
+            )
+            .unwrap(),
+            identity_fingerprint,
+            expected_generation: 0,
+            registry_revision: 1,
+            phase: Phase::Prepared,
+        };
+        let error = grant
+            .commit_grant(&package, &bundle, &intent)
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "forbidden credential schema");
+        assert!(grant.status(provider).is_none());
+        let hash = intent.commitment().unwrap();
+        retained_apply(&grant, &package, Some(hash.clone()));
+        let error = grant
+            .seal_snapshot(provider, &key, Some((&hash, 1)), true)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "retired portable credential");
+        grant.logout(provider).unwrap();
+        let wipe = grant.seal_for_delivery(provider, &key, false).unwrap();
+        assert_eq!(wipe.action, ProviderAuthAction::Wipe);
+    }
+
     #[test]
     fn pi_refuses_oauth_before_save_and_before_sealing_legacy_state() {
         let root = tempfile::tempdir().unwrap();
         let service = ProviderAuthService::open(root.path()).unwrap();
         let id: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
         let account = service.account(&id).unwrap();
-        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../../../plugins/matrix-pi-anthropic/provider.json"),
-        )
-        .unwrap();
-        let mut packages = [cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()];
         let provider = "matrix-pi-anthropic";
+        let mut packages = [protected_package(provider, "anthropic-api-key-v1")];
         let commit = |packages: &[ProviderPackage]| {
             account.commit_shared(
                 packages,

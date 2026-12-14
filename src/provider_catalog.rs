@@ -215,14 +215,26 @@ mod service_catalog {
 
         #[cfg(any(test, feature = "test-support"))]
         pub fn install_fixture_package(&self, package: ProviderPackage) -> (String, String) {
+            let artifact = Self::fixture_artifact(package);
+            let provider = artifact.entry.provider_id.clone();
+            let version = artifact.entry.provider_version.clone();
+            let digest = artifact.entry.artifact_digest.clone().unwrap();
+            self.external
+                .write()
+                .insert((provider, version.clone(), digest.clone()), artifact);
+            (version, digest)
+        }
+
+        #[cfg(any(test, feature = "test-support"))]
+        fn fixture_artifact(package: ProviderPackage) -> CatalogArtifact {
             let provider = package.manifest.id.clone();
             let version = package.manifest.version.clone();
             let digest = ProviderPackage::artifact_digest(&package.canonical_bytes().unwrap());
             let entry = CatalogEntry {
-                provider_id: provider.clone(),
-                provider_version: version.clone(),
+                provider_id: provider,
+                provider_version: version,
                 package_digest: digest.clone(),
-                artifact_digest: Some(digest.clone()),
+                artifact_digest: Some(digest),
                 authentication_scope: package.manifest.authentication.portable_schema.clone(),
                 release_state: AgentPluginReleaseState::Ready,
                 release_detail: None,
@@ -241,11 +253,7 @@ mod service_catalog {
                 manifest: default_account_ui(&package),
                 compatibility_requirements: None,
             };
-            self.external.write().insert(
-                (provider, version.clone(), digest.clone()),
-                CatalogArtifact { entry, package },
-            );
-            (version, digest)
+            CatalogArtifact { entry, package }
         }
 
         pub fn package(
@@ -769,6 +777,37 @@ mod service_catalog {
             assert_eq!(
                 cowboy_provider_sdk::fingerprint_json(&first).unwrap(),
                 cowboy_provider_sdk::fingerprint_json(&second).unwrap(),
+            );
+        }
+
+        #[test]
+        fn unmapped_legacy_package_cannot_join_anthropic_scope() {
+            let root = tempfile::tempdir().unwrap();
+            let plugins =
+                Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
+            let catalog = ProviderCatalog::open(root.path(), plugins).unwrap();
+            let artifact = |id: &str| {
+                let mut source: StandardProviderSource = serde_json::from_str(include_str!(
+                    "../plugins/matrix-pi-anthropic/provider.json"
+                ))
+                .unwrap();
+                source.id = id.into();
+                let package = build_package(source.compile().unwrap()).unwrap();
+                assert!(package.manifest.backends.is_none());
+                ProviderCatalog::fixture_artifact(package)
+            };
+            insert_unique(
+                &mut catalog.external.write(),
+                artifact("matrix-pi-anthropic"),
+            )
+            .unwrap();
+            for provider in ["fixture", "matrix-pi-openai", "claude-code"] {
+                assert!(insert_unique(&mut catalog.external.write(), artifact(provider)).is_err());
+                assert!(catalog.portable_account_scope(provider).is_empty());
+            }
+            assert_eq!(
+                catalog.portable_account_scope("matrix-pi-anthropic"),
+                ["matrix-pi-anthropic"]
             );
         }
 

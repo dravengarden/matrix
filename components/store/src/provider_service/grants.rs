@@ -33,6 +33,13 @@ fn validate_candidate(
     bundle: &PortableCredentialBundle,
     intent: &Receipt,
 ) -> Result<()> {
+    ensure!(
+        ProviderAuthService::supported_authentication(
+            &package.manifest.id,
+            &package.manifest.authentication
+        ),
+        "forbidden credential schema"
+    );
     crate::provider_account::portable_credentials_allowed(&intent.account_id, &package.manifest.id)
         .map_err(anyhow::Error::msg)?;
     ensure!(
