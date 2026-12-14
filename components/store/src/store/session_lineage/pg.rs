@@ -103,11 +103,13 @@ async fn lock_lineage_ancestors_pg(
     lock_ids.push(parent_session_id.to_owned());
     lock_ids.sort();
     lock_ids.dedup();
-    sql::query("SELECT id FROM sessions WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE")
-        .bind(&lock_ids)
-        .fetch_all(&mut **tx)
-        .await
-        .context("lock ancestor session rows for PG lineage upsert")?;
+    sql::query(
+        "SELECT id FROM sessions WHERE id = ANY($1::text[]) ORDER BY id COLLATE \"C\" FOR UPDATE",
+    )
+    .bind(&lock_ids)
+    .fetch_all(&mut **tx)
+    .await
+    .context("lock ancestor session rows for PG lineage upsert")?;
     Ok(())
 }
 
@@ -657,7 +659,7 @@ async fn lock_purge_candidates_pg<'a>(
     let select_sql = format!(
         "SELECT id FROM sessions WHERE deleted_at IS NOT NULL \
          AND COALESCE(purge_after_at, deleted_at + make_interval(days => $1::int)) < now() \
-         {} ORDER BY id FOR UPDATE",
+         {} ORDER BY id COLLATE \"C\" FOR UPDATE",
         crate::store::session_work::NO_PENDING_PLUGIN_UNINSTALL
     );
     let (mut tx, candidates) = Box::pin(crate::store::eval_sources::pre_delete::begin_purge_pg(

@@ -169,9 +169,11 @@ const COLS: &str = "approval_id, parent_session_id, request_id, scope_kind, scop
     seen_at_ms, expires_at_ms, decided_at_ms, created_at_ms, updated_at_ms";
 
 /// Elapsed rows the expiry sweep retires: `waiting`, and `decided` rows that
-/// are not pinned by a pending pre-admission deferred launch.
+/// are pinned neither by a pending pre-admission deferred launch nor by a
+/// `Decision::Session` policy widening still awaiting (recovery) apply.
 const ELAPSED: &str = "expires_at_ms <= $2 AND (state = 'waiting' \
-    OR (state = 'decided' AND COALESCE(deferred_dispatch_state, '') <> 'pending'))";
+    OR (state = 'decided' AND COALESCE(deferred_dispatch_state, '') <> 'pending' \
+        AND COALESCE(policy_apply_state, '') <> 'pending'))";
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -334,8 +336,9 @@ impl Store {
         dispatch!(self, mark_approval_seen(parent, approval_id, now_ms))
     }
 
-    /// Consume the exact decided `(approval_id, request_fingerprint)` instance
-    /// by an admitted call.
+    /// Consume the exact decided, unexpired `(approval_id,
+    /// request_fingerprint)` instance by an admitted call, under the parent's
+    /// session lock (refused when the parent is trashed or deleted).
     pub async fn mark_approval_admitted(
         &self,
         parent: &str,
@@ -363,16 +366,20 @@ impl Store {
     }
 
     /// The deferred call started: `admitted / dispatched` with its call id.
+    /// Settles only the exact `(approval_id, request_fingerprint)` instance
+    /// and only when `call_id` is the parent's managed call admitted for the
+    /// approval's `request_id`.
     pub async fn settle_deferred_approval_dispatched(
         &self,
         parent: &str,
         approval_id: &str,
+        request_fingerprint: &str,
         call_id: &str,
         now_ms: i64,
     ) -> Result<bool> {
         dispatch!(
             self,
-            settle_deferred_dispatched(parent, approval_id, call_id, now_ms)
+            settle_deferred_dispatched(parent, approval_id, request_fingerprint, call_id, now_ms)
         )
     }
 
@@ -447,27 +454,49 @@ macro_rules! approvals_impl {
                  WHERE parent_session_id = $1 AND {ELAPSED}",
                 $max_fn
             );
-            let mut changed = Vec::new();
+            let probe = format!(
+                "SELECT COUNT(*) FROM managed_call_approvals WHERE parent_session_id = $1 AND {ELAPSED}"
+            );
+            let mut elapsed = Vec::new();
             for parent in parents {
-                let expired = sql::query(&sql)
+                let count: i64 = sql::query_scalar(&probe)
                     .bind(parent)
+                    .bind(now_ms)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                if count > 0 {
+                    elapsed.push(parent.clone());
+                }
+            }
+            // Canonical order: every revision row before any approval row.
+            for parent in &elapsed {
+                <$backend>::lock_revision(tx, parent).await?;
+            }
+            let mut changed = Vec::new();
+            for parent in elapsed {
+                let expired = sql::query(&sql)
+                    .bind(&parent)
                     .bind(now_ms)
                     .execute(&mut **tx)
                     .await?
                     .rows_affected();
                 if expired > 0 {
-                    <$backend>::bump_revision(tx, parent).await?;
-                    changed.push(parent.clone());
+                    <$backend>::bump_revision(tx, &parent).await?;
+                    changed.push(parent);
                 }
             }
             Ok(changed)
         }
 
         impl $backend {
-            /// Lock one parent and report whether it admits new work.
-            async fn lock_parent(
+            /// Canonical first two lock steps of every approval write: the
+            /// parent `sessions` row (which must admit work when
+            /// `require_available`, and otherwise only exist), then its
+            /// `managed_call_approval_revisions` row.
+            async fn lock_parent_and_revision(
                 tx: &mut sqlx::Transaction<'_, $db>,
                 parent: &str,
+                require_available: bool,
             ) -> Result<bool> {
                 let live: Option<i64> = sql::query_scalar(concat!(
                     "SELECT CAST(CASE WHEN trashed_at_ms IS NULL AND ", $deleted,
@@ -476,7 +505,26 @@ macro_rules! approvals_impl {
                 .bind(parent)
                 .fetch_optional(&mut **tx)
                 .await?;
-                Ok(live == Some(1))
+                let admitted = live.is_some_and(|live| live == 1 || !require_available);
+                if admitted {
+                    Self::lock_revision(tx, parent).await?;
+                }
+                Ok(admitted)
+            }
+
+            async fn lock_revision(
+                tx: &mut sqlx::Transaction<'_, $db>,
+                parent: &str,
+            ) -> Result<()> {
+                sql::query(
+                    "INSERT INTO managed_call_approval_revisions (parent_session_id, prompt_revision) \
+                     VALUES ($1, 0) ON CONFLICT (parent_session_id) DO UPDATE \
+                     SET prompt_revision = managed_call_approval_revisions.prompt_revision",
+                )
+                .bind(parent)
+                .execute(&mut **tx)
+                .await?;
+                Ok(())
             }
 
             async fn bump_revision(
@@ -546,7 +594,7 @@ macro_rules! approvals_impl {
             ) -> Result<RecordApprovalOutcome> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "approvals::record").await?;
                 let parent = &approval.parent_session_id;
-                if !Self::lock_parent(&mut tx, parent).await? {
+                if !Self::lock_parent_and_revision(&mut tx, parent, true).await? {
                     sql::rollback(tx).await?;
                     return Ok(RecordApprovalOutcome::ParentUnavailable);
                 }
@@ -656,7 +704,7 @@ macro_rules! approvals_impl {
                 now_ms: i64,
             ) -> Result<DecideApprovalOutcome> {
                 let mut tx = sql::labeled_begin(&self.pool, $begin, "approvals::decide").await?;
-                if !Self::lock_parent(&mut tx, parent).await? {
+                if !Self::lock_parent_and_revision(&mut tx, parent, true).await? {
                     sql::rollback(tx).await?;
                     return Ok(DecideApprovalOutcome::ParentUnavailable);
                 }
@@ -737,6 +785,35 @@ macro_rules! approvals_impl {
                     == 1)
             }
 
+            /// Run one conditional approval UPDATE under the canonical
+            /// parent → revision locks, bumping the revision when it applied.
+            async fn locked_update(
+                &self,
+                parent: &str,
+                require_available: bool,
+                bump: bool,
+                sql: &str,
+                binds: &[&str],
+                now_ms: i64,
+            ) -> Result<bool> {
+                let mut tx =
+                    sql::labeled_begin(&self.pool, $begin, "approvals::locked_update").await?;
+                if !Self::lock_parent_and_revision(&mut tx, parent, require_available).await? {
+                    sql::rollback(tx).await?;
+                    return Ok(false);
+                }
+                let mut query = sql::query(sql).bind(parent);
+                for value in binds {
+                    query = query.bind(*value);
+                }
+                let applied = query.bind(now_ms).execute(&mut *tx).await?.rows_affected() == 1;
+                if applied && bump {
+                    Self::bump_revision(&mut tx, parent).await?;
+                }
+                sql::commit(tx).await?;
+                Ok(applied)
+            }
+
             async fn mark_approval_admitted(
                 &self,
                 parent: &str,
@@ -749,18 +826,19 @@ macro_rules! approvals_impl {
                      SET state = 'admitted', updated_at_ms = {}(updated_at_ms + 1, $4) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
                        AND request_fingerprint = $3 AND state = 'decided' \
-                       AND decision IN ('once', 'session') AND deferred_dispatch_state IS NULL",
+                       AND decision IN ('once', 'session') AND deferred_dispatch_state IS NULL \
+                       AND expires_at_ms > $4",
                     $max_fn
                 );
-                Ok(sql::query(&sql)
-                    .bind(parent)
-                    .bind(approval_id)
-                    .bind(request_fingerprint)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?
-                    .rows_affected()
-                    == 1)
+                self.locked_update(
+                    parent,
+                    true,
+                    true,
+                    &sql,
+                    &[approval_id, request_fingerprint],
+                    now_ms,
+                )
+                .await
             }
 
             async fn mark_approval_policy_applied(
@@ -776,40 +854,46 @@ macro_rules! approvals_impl {
                        AND policy_apply_state = 'pending'",
                     $max_fn
                 );
-                Ok(sql::query(&sql)
-                    .bind(parent)
-                    .bind(approval_id)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?
-                    .rows_affected()
-                    == 1)
+                self.locked_update(
+                    parent,
+                    false,
+                    false,
+                    &sql,
+                    &[approval_id],
+                    now_ms,
+                )
+                .await
             }
 
             async fn settle_deferred_dispatched(
                 &self,
                 parent: &str,
                 approval_id: &str,
+                request_fingerprint: &str,
                 call_id: &str,
                 now_ms: i64,
             ) -> Result<bool> {
                 let sql = format!(
                     "UPDATE managed_call_approvals \
                      SET state = 'admitted', deferred_dispatch_state = 'dispatched', \
-                         deferred_call_id = $3, updated_at_ms = {}(updated_at_ms + 1, $4) \
+                         deferred_call_id = $4, updated_at_ms = {}(updated_at_ms + 1, $5) \
                      WHERE parent_session_id = $1 AND approval_id = $2 \
-                       AND state = 'decided' AND deferred_dispatch_state = 'pending'",
+                       AND request_fingerprint = $3 \
+                       AND state = 'decided' AND deferred_dispatch_state = 'pending' \
+                       AND EXISTS (SELECT 1 FROM managed_agent_calls AS c \
+                           WHERE c.call_id = $4 AND c.parent_session_id = $1 \
+                             AND c.request_id = managed_call_approvals.request_id)",
                     $max_fn
                 );
-                Ok(sql::query(&sql)
-                    .bind(parent)
-                    .bind(approval_id)
-                    .bind(call_id)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?
-                    .rows_affected()
-                    == 1)
+                self.locked_update(
+                    parent,
+                    false,
+                    true,
+                    &sql,
+                    &[approval_id, request_fingerprint, call_id],
+                    now_ms,
+                )
+                .await
             }
 
             async fn settle_deferred_failed(
@@ -821,7 +905,7 @@ macro_rules! approvals_impl {
             ) -> Result<DeferredSettlement> {
                 let mut tx =
                     sql::labeled_begin(&self.pool, $begin, "approvals::settle_failed").await?;
-                if !Self::lock_parent(&mut tx, parent).await? {
+                if !Self::lock_parent_and_revision(&mut tx, parent, true).await? {
                     sql::rollback(tx).await?;
                     return Ok(DeferredSettlement::ParentUnavailable);
                 }
@@ -872,14 +956,15 @@ macro_rules! approvals_impl {
                        AND state = 'decided' AND deferred_dispatch_state = 'pending'",
                     $max_fn
                 );
-                Ok(sql::query(&sql)
-                    .bind(parent)
-                    .bind(approval_id)
-                    .bind(now_ms)
-                    .execute(&self.pool)
-                    .await?
-                    .rows_affected()
-                    == 1)
+                self.locked_update(
+                    parent,
+                    false,
+                    true,
+                    &sql,
+                    &[approval_id],
+                    now_ms,
+                )
+                .await
             }
 
             async fn expire_approvals(&self, now_ms: i64) -> Result<Vec<String>> {

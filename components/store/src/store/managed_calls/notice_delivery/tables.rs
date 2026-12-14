@@ -145,8 +145,60 @@ pub(in crate::store) fn kind_trusted_dispatch(
     )
 }
 
-pub(super) fn trusted_dispatch(cmid: &str, session_expr: &str, cmid_expr: &str) -> String {
-    kind_trusted_dispatch(notice_kind_or_call(cmid), session_expr, cmid_expr)
+/// The S3 ledgers' echo rule for an `events AS e` row matching `$2`: an
+/// authoritative trusted Cowboy dispatch exists AND the echo's own
+/// `update.promptOrigin`, when present, names a Cowboy actor and a source of
+/// this notice kind (a conflicting recorded origin never settles a notice).
+pub(super) fn trusted_echo(cmid: &str, is_pg: bool) -> String {
+    let kind = notice_kind_or_call(cmid);
+    if !kind.rebindable() {
+        return String::new();
+    }
+    let (actor, source) = if is_pg {
+        (
+            "(e.payload #>> '{update,promptOrigin,actor}')",
+            "(e.payload #>> '{update,promptOrigin,source}')",
+        )
+    } else {
+        (
+            "json_extract(e.payload, '$.update.promptOrigin.actor')",
+            "json_extract(e.payload, '$.update.promptOrigin.source')",
+        )
+    };
+    let sources = kind
+        .cowboy_sources()
+        .iter()
+        .map(|source| format!("'{source}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} AND (COALESCE({actor}, {source}) IS NULL \
+         OR ({actor} = 'cowboy' AND {source} IN ({sources})))",
+        kind_trusted_dispatch(kind, "e.session_id", "$2")
+    )
+}
+
+/// Whether a live echo's `update.promptOrigin` (if any) is compatible with
+/// the S3 notice kind it would settle (see [`trusted_echo`]).
+#[must_use]
+pub(in crate::store) fn echo_origin_compatible(
+    kind: NoticeKind,
+    update: &serde_json::Value,
+) -> bool {
+    if !kind.rebindable() {
+        return true;
+    }
+    let origin = update.get("promptOrigin");
+    let field = |name| {
+        origin
+            .and_then(|origin| origin.get(name))
+            .and_then(serde_json::Value::as_str)
+    };
+    match (field("actor"), field("source")) {
+        (None, None) => true,
+        (Some("cowboy"), Some(source)) => kind.cowboy_sources().contains(&source),
+        _ => false,
+    }
 }
 
 pub(super) struct EchoSql<'a> {
@@ -173,7 +225,7 @@ impl<'a> EchoSql<'a> {
             echo_table: notice_echo_table(completion_id, is_pg),
             like: notice_echo_like(completion_id),
             key: notice_key(completion_id),
-            trusted: trusted_dispatch(completion_id, "e.session_id", "$2"),
+            trusted: trusted_echo(completion_id, is_pg),
             echo_kind,
             echo_update,
             echo_cmid,
@@ -252,5 +304,25 @@ pub(super) fn build_settle_notice_unknown_sql(completion_id: &str, max_fn: &str)
              updated_at_ms = {max_fn}(updated_at_ms + 1, $4) \
          WHERE parent_session_id = $1 AND {key} = $2 \
            AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed'))"
+    )
+}
+
+/// Live projection of a transcript echo of `cmid` (`$1` session, `$2` cmid,
+/// `$3` echo seq, `$4` now). Only accept `enqueued` notices or a late
+/// surviving echo for a `dispatch_unconfirmed` row; never resurrect
+/// cancelled, superseded, withdrawn, or cleared notices. S3 ledgers settle
+/// only an echo backed by an authoritative Cowboy dispatch record, never a
+/// prefix-matched client echo.
+pub(in crate::store) fn accept_echo_sql(cmid: &str, max_fn: &str) -> String {
+    let kind = notice_kind_or_call(cmid);
+    let table = kind_table(kind);
+    let key = kind_key(kind, None);
+    let trusted = kind_trusted_dispatch(kind, "$1", "$2");
+    format!(
+        "UPDATE {table} \
+         SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \
+             reason = NULL, updated_at_ms = {max_fn}(updated_at_ms + 1, $4) \
+         WHERE parent_session_id = $1 AND {key} = $2 \
+           AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')){trusted}"
     )
 }

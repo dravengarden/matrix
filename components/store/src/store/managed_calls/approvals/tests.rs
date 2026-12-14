@@ -108,6 +108,24 @@ async fn identity_and_policy(store: &Store) {
     assert_eq!(row.state, ApprovalState::Decided);
     assert_eq!(row.policy_apply_state, Some(PolicyApplyState::Pending));
     assert_eq!(store.approval_prompt_revision("parent").await.unwrap(), 2);
+    // A Session widening awaiting (recovery) apply never expires, however
+    // long the Controller was down.
+    assert!(
+        store
+            .expire_approvals(i64::MAX - 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .managed_call_approval("parent", "apr-a1")
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        ApprovalState::Decided
+    );
     // A mutated retry never consumes the decided instance.
     assert!(
         !store
@@ -140,6 +158,7 @@ async fn identity_and_policy(store: &Store) {
     );
 }
 
+#[allow(clippy::too_many_lines)] // One deferred-launch walk-through per backend.
 async fn deferred_calls(store: &Store) {
     record(store, &new("d1", "parent", "req-d1", "fp", true)).await;
     record(store, &new("d2", "parent", "req-d2", "fp", true)).await;
@@ -177,6 +196,16 @@ async fn deferred_calls(store: &Store) {
             .unwrap()
     };
     assert_eq!(state("apr-plain").await.state, ApprovalState::Expired);
+    // A declined deferred call expires after its decided TTL while its
+    // durable outcome notice survives.
+    assert_eq!(state("apr-d2").await.state, ApprovalState::Expired);
+    assert!(
+        store
+            .approval_notice("parent", "approval-notice:apr-d2:declined")
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
         state("apr-d1").await.deferred_dispatch_state,
         Some(DeferredDispatchState::Pending)
@@ -197,9 +226,32 @@ async fn deferred_calls(store: &Store) {
     ));
     let recoverable = store.load_recoverable_approvals(i64::MAX).await.unwrap();
     assert!(recoverable.iter().any(|row| row.approval_id == "apr-d1"));
+    // The launch settles only for the exact instance and the parent's call
+    // admitted for the approval's request id.
+    store
+        .execute_for_test(
+            "INSERT INTO managed_agent_calls (call_id, parent_session_id, request_id, \
+             request_document, child_session_id, state, revision, document, document_sha256) \
+             VALUES ('call-1', 'parent', 'req-d1', '{}', 'child-1', 'running', 1, '{}', 'sha'), \
+                    ('call-x', 'parent', 'req-other', '{}', 'child-x', 'running', 1, '{}', 'sha')",
+        )
+        .await
+        .unwrap();
+    for (fingerprint, call) in [
+        ("fp-other", "call-1"),
+        ("fp", "call-x"),
+        ("fp", "call-missing"),
+    ] {
+        assert!(
+            !store
+                .settle_deferred_approval_dispatched("parent", "apr-d1", fingerprint, call, 3_000)
+                .await
+                .unwrap()
+        );
+    }
     assert!(
         store
-            .settle_deferred_approval_dispatched("parent", "apr-d1", "call-1", 3_000)
+            .settle_deferred_approval_dispatched("parent", "apr-d1", "fp", "call-1", 3_000)
             .await
             .unwrap()
     );
@@ -240,6 +292,48 @@ async fn deferred_calls(store: &Store) {
 
 async fn state_opt(store: &Store, id: &str) -> Option<ManagedCallApproval> {
     store.managed_call_approval("parent", id).await.unwrap()
+}
+
+/// Admission consumes only an unexpired instance of an available parent.
+async fn admission_guards(store: &Store) {
+    record(store, &new("x1", "parent", "req-x1", "fp", false)).await;
+    record(store, &new("x2", "parent", "req-x2", "fp", false)).await;
+    decided(
+        store,
+        "parent",
+        &[
+            decide("x1", ApprovalDecision::Once),
+            decide("x2", ApprovalDecision::Once),
+        ],
+    )
+    .await;
+    let decided_expiry = 2_000 + TTL;
+    assert!(
+        !store
+            .mark_approval_admitted("parent", "apr-x1", "fp", decided_expiry)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store
+            .mark_approval_admitted("parent", "apr-x1", "fp", decided_expiry - 1)
+            .await
+            .unwrap()
+    );
+    store
+        .set_sessions_trashed(&["parent".into()], Some(5))
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .mark_approval_admitted("parent", "apr-x2", "fp", 2_100)
+            .await
+            .unwrap()
+    );
+    store
+        .set_sessions_trashed(&["parent".into()], None)
+        .await
+        .unwrap();
 }
 
 async fn unavailable_parent(store: &Store) {
@@ -289,6 +383,7 @@ async fn contract(url: &str) {
     }
     identity_and_policy(&store).await;
     deferred_calls(&store).await;
+    admission_guards(&store).await;
     unavailable_parent(&store).await;
 }
 

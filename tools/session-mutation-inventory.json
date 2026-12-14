@@ -2516,10 +2516,10 @@
     "call:stage_revision_tx": 1
   },
   "components/store/src/store/managed_calls/approvals.rs": {
-    "call:bump_revision": 4,
+    "call:bump_revision": 5,
     "call:insert_approval_notice": 2,
     "sql:delete_from:managed_call_approvals": 1,
-    "sql:insert_into:managed_call_approval_revisions": 1,
+    "sql:insert_into:managed_call_approval_revisions": 2,
     "sql:insert_into:managed_call_approvals": 1,
     "sql:update:managed_call_approvals": 8
   },

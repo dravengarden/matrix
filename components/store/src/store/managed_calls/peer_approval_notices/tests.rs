@@ -38,17 +38,24 @@ fn queued(cmid: &str) -> QueuedMessage {
         "id": format!("row-{cmid}"),
         "text": "notice",
         "cmid": cmid,
+        "origin": {"kind": "cowboy", "source": "session_notice"},
     }))
     .unwrap()
 }
 
 async fn echo(store: &Store, seq: u64, cmid: &str) {
+    echo_with(store, seq, cmid, serde_json::Value::Null).await;
+}
+
+async fn echo_with(store: &Store, seq: u64, cmid: &str, prompt_origin: serde_json::Value) {
+    let mut update = serde_json::json!({"sessionUpdate": "user_message_chunk"});
+    if !prompt_origin.is_null() {
+        update["promptOrigin"] = prompt_origin;
+    }
     let envelope = Envelope {
         session_id: "sender".into(),
         seq,
-        event: Event::Update {
-            update: serde_json::json!({"sessionUpdate": "user_message_chunk"}),
-        },
+        event: Event::Update { update },
         cmid: Some(cmid.into()),
     };
     store
@@ -110,6 +117,7 @@ async fn commit_and_withdraw(store: &Store) {
         queue: std::slice::from_ref(&row),
         drafts: &[],
     };
+    rejects_unsafe_watch_retirement(store, &single, &key).await;
     assert_eq!(
         store
             .commit_peer_notice_and_retire_watches(
@@ -129,7 +137,7 @@ async fn commit_and_withdraw(store: &Store) {
     );
     assert_eq!(
         store
-            .commit_peer_notice_and_retire_watches(&single, &[key], None)
+            .commit_peer_notice_and_retire_watches(&single, &[key], Some(pending))
             .await
             .unwrap(),
         PeerNoticeCommit::AlreadyExists
@@ -198,6 +206,121 @@ async fn commit_and_withdraw(store: &Store) {
         .find(|row| row.notice_kind == PeerNoticeKind::SignalDigest)
         .unwrap();
     assert!(!digest_row.membership_available);
+}
+
+/// Watch retirement needs the trusted queue copy and only the recipient's
+/// own watches; every refusal leaves the ledger and the watch untouched.
+async fn rejects_unsafe_watch_retirement(store: &Store, single: &NewPeerNotice, key: &Key) {
+    let watches = std::slice::from_ref(key);
+    assert!(
+        store
+            .commit_peer_notice_and_retire_watches(single, watches, None)
+            .await
+            .is_err()
+    );
+    let mut untrusted = queued(&single.completion_id);
+    untrusted.origin = Some(DeliveryOrigin::Owner);
+    let snapshot = PendingSnapshot {
+        queue: std::slice::from_ref(&untrusted),
+        drafts: &[],
+    };
+    assert!(
+        store
+            .commit_peer_notice_and_retire_watches(single, watches, Some(snapshot))
+            .await
+            .is_err()
+    );
+    let other = queued("session-notice:other");
+    let snapshot = PendingSnapshot {
+        queue: std::slice::from_ref(&other),
+        drafts: &[],
+    };
+    assert!(
+        store
+            .commit_peer_notice_and_retire_watches(single, watches, Some(snapshot))
+            .await
+            .is_err()
+    );
+    let foreign = Key {
+        sender: "target".into(),
+        ..key.clone()
+    };
+    let row = queued(&single.completion_id);
+    let snapshot = PendingSnapshot {
+        queue: std::slice::from_ref(&row),
+        drafts: &[],
+    };
+    assert!(
+        store
+            .commit_peer_notice_and_retire_watches(single, &[foreign], Some(snapshot))
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .peer_notice("sender", &single.completion_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .peer_watch_exists("sender", "target", "p", "g")
+            .await
+            .unwrap()
+    );
+}
+
+/// An echo whose own recorded `promptOrigin` conflicts never settles a
+/// peer notice, even with an authoritative Cowboy dispatch row.
+async fn conflicting_echo_origin(store: &Store) {
+    let cmid = "session-notice:target:q";
+    store
+        .commit_peer_notice_and_retire_watches(
+            &notice("target:q", PeerNoticeKind::Single),
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    dispatch(store, cmid, DeliveryOrigin::cowboy("session_notice")).await;
+    echo_with(
+        store,
+        3,
+        cmid,
+        serde_json::json!({"actor": "human", "source": "composer"}),
+    )
+    .await;
+    echo_with(
+        store,
+        4,
+        cmid,
+        serde_json::json!({"actor": "cowboy", "source": "agent_message"}),
+    )
+    .await;
+    assert_eq!(state(store, cmid).await, NoticeDeliveryState::Enqueued);
+    assert_eq!(
+        store
+            .call_notice_echo_outcome("sender", cmid)
+            .await
+            .unwrap(),
+        crate::store::NoticeEchoEvidence::Absent
+    );
+    echo_with(
+        store,
+        5,
+        cmid,
+        serde_json::json!({"actor": "cowboy", "source": "session_notice"}),
+    )
+    .await;
+    assert_eq!(state(store, cmid).await, NoticeDeliveryState::Accepted);
+    assert!(matches!(
+        store
+            .call_notice_echo_outcome("sender", cmid)
+            .await
+            .unwrap(),
+        crate::store::NoticeEchoEvidence::Echoed { echo_seq: 5, .. }
+    ));
 }
 
 async fn trusted_echo_and_rebind(store: &Store) {
@@ -310,6 +433,7 @@ async fn contract(url: &str) {
     }
     commit_and_withdraw(&store).await;
     trusted_echo_and_rebind(&store).await;
+    conflicting_echo_origin(&store).await;
     irrecoverable_retirement(&store).await;
     store.delete_session("target").await.unwrap();
     store.delete_session("sender").await.unwrap();

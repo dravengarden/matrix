@@ -388,6 +388,31 @@ impl Store {
             notice.notice_kind != PeerNoticeKind::Reminder || watches.is_empty(),
             "a reminder never retires its watch"
         );
+        ensure!(
+            watches.is_empty() || pending.is_some(),
+            "retiring peer watches requires the recipient queue snapshot carrying the notice"
+        );
+        ensure!(
+            watches
+                .iter()
+                .all(|watch| watch.sender == notice.parent_session_id),
+            "a peer notice only retires watches its recipient sent"
+        );
+        if let Some(snapshot) = pending {
+            // Rollback safety: the queue copy must exist (and be trusted)
+            // before the watch that could regenerate it is retired.
+            let trusted = DeliveryOrigin::Cowboy {
+                source: "session_notice".to_owned(),
+            };
+            ensure!(
+                snapshot.queue.iter().any(|row| {
+                    row.cmid.as_deref() == Some(notice.completion_id.as_str())
+                        && row.origin.as_ref() == Some(&trusted)
+                }),
+                "queue snapshot lacks the trusted Cowboy copy of {}",
+                notice.completion_id
+            );
+        }
         let pending = pending.map(pending_json).transpose()?;
         dispatch!(self, commit_peer_notice(notice, watches, pending.as_ref()))
     }
@@ -637,7 +662,7 @@ macro_rules! notices_impl {
                         "DELETE FROM peer_watches \
                          WHERE sender = $1 AND target = $2 AND prompt = $3 AND generation = $4",
                     )
-                    .bind(&watch.sender)
+                    .bind(&notice.parent_session_id)
                     .bind(&watch.target)
                     .bind(&watch.prompt)
                     .bind(&watch.generation)
@@ -657,6 +682,12 @@ macro_rules! notices_impl {
             ) -> Result<bool> {
                 let mut tx =
                     sql::labeled_begin(&self.pool, $begin, "peer_notices::withdraw_reminder").await?;
+                // Canonical order: the recipient session row before its
+                // ledger row (event persistence locks in the same order).
+                sql::query(concat!("SELECT id FROM sessions WHERE id = $1", $for_update))
+                    .bind(parent)
+                    .fetch_optional(&mut *tx)
+                    .await?;
                 let sql = format!(
                     "UPDATE peer_notices \
                      SET state = 'unknown', reason = 'withdrawn', \

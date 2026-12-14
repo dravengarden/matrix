@@ -23,10 +23,11 @@ pub(in crate::store) use projection::{
 };
 use tables::{
     EchoSql, SELECT_COLS, build_settle_notice_unknown_sql, notice_echo_like, notice_echo_table,
-    notice_key, notice_lookup, notice_select_cols, trusted_dispatch,
+    notice_key, notice_lookup, notice_select_cols, trusted_echo,
 };
 pub(in crate::store) use tables::{
-    kind_key, kind_table, kind_trusted_dispatch, notice_kind_or_call, notice_table,
+    accept_echo_sql, echo_origin_compatible, kind_key, kind_table, notice_kind_or_call,
+    notice_table,
 };
 
 pub const INSERT_ENQUEUED: &str = "INSERT INTO managed_call_notices \
@@ -1131,7 +1132,7 @@ macro_rules! notice_impl {
             ) -> Result<NoticeEchoEvidence> {
                 let echo_table = notice_echo_table(completion_id, $is_pg);
                 let like = notice_echo_like(completion_id);
-                let trusted = trusted_dispatch(completion_id, "e.session_id", "$2");
+                let trusted = trusted_echo(completion_id, $is_pg);
                 let echo_sql = format!(
                     "SELECT MIN(e.seq) FROM {echo_table} \
                      WHERE e.session_id = $1 AND {} LIKE '{like}' AND {} = $2{trusted} \

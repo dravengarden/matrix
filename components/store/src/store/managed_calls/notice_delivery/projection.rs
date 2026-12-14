@@ -1,8 +1,8 @@
 //! Live transcript event and transcript-clear projection into `managed_call_notices`.
 
 use super::{
-    Result, is_completed_turn_stop_reason, kind_key, kind_table, kind_trusted_dispatch,
-    notice_kind_or_call, notice_table,
+    Result, accept_echo_sql, echo_origin_compatible, is_completed_turn_stop_reason, kind_key,
+    kind_table, notice_kind_or_call,
 };
 use crate::agent_model::{Event, NoticeKind, Status, is_tracked_notice_cmid};
 use crate::model::Envelope;
@@ -164,30 +164,17 @@ macro_rules! project_events_fn {
                         .execute(&mut **tx)
                         .await?;
                 }
-                // Only accept `enqueued` notices or a late surviving echo for a
-                // `dispatch_unconfirmed` row; never resurrect cancelled,
-                // superseded, withdrawn, or cleared notices.
-                let target_table = notice_table(cmid);
                 let kind = notice_kind_or_call(cmid);
-                let target_key = kind_key(kind, None);
-                // S3 ledgers settle only an echo backed by an authoritative
-                // Cowboy dispatch record, never a prefix-matched client echo.
-                let trusted = kind_trusted_dispatch(kind, "$1", "$2");
-                let accept_sql = format!(
-                    "UPDATE {target_table} \
-                     SET state = 'accepted', echo_seq = COALESCE(echo_seq, $3), \
-                         reason = NULL, updated_at_ms = {}(updated_at_ms + 1, $4) \
-                     WHERE parent_session_id = $1 AND {target_key} = $2 \
-                       AND (state = 'enqueued' OR (state = 'unknown' AND reason = 'dispatch_unconfirmed')){trusted}",
-                    $max_fn
-                );
-                sql::query(&accept_sql)
-                    .bind(&envelope.session_id)
-                    .bind(cmid)
-                    .bind(seq)
-                    .bind(now_ms)
-                    .execute(&mut **tx)
-                    .await?;
+                let accept_sql = accept_echo_sql(cmid, $max_fn);
+                if echo_origin_compatible(kind, update) {
+                    sql::query(&accept_sql)
+                        .bind(&envelope.session_id)
+                        .bind(cmid)
+                        .bind(seq)
+                        .bind(now_ms)
+                        .execute(&mut **tx)
+                        .await?;
+                }
             } else if envelope.cmid.is_some() {
                 for (table, _, _) in notice_tables() {
                     let sql = format!(
