@@ -455,7 +455,7 @@ async fn fork_agent(
                 "Use a linked copy for a different Agent account or Machine",
             ));
         }
-        Some(b.staged(request.overrides.clone(), request.agent_revision))
+        Some(b.staged(agent, request.overrides.clone(), request.agent_revision))
     } else {
         None
     })
@@ -465,11 +465,16 @@ fn same_fork_agent(
     staged: Option<&crate::session_context::StagedAgent>,
     request: &ForkRequest,
 ) -> bool {
-    staged.map(|a| (&a.id, &a.overrides, a.requested_revision))
-        == request
-            .agent_id
-            .as_ref()
-            .map(|id| (id, &request.overrides, request.agent_revision))
+    staged.map(|a| {
+        (
+            a.requested_id.as_ref().unwrap_or(&a.id),
+            &a.overrides,
+            a.requested_revision,
+        )
+    }) == request
+        .agent_id
+        .as_ref()
+        .map(|id| (id, &request.overrides, request.agent_revision))
 }
 
 async fn fork_session(
@@ -1495,6 +1500,42 @@ mod tests {
             owner_username: None,
         });
         hub.session_info("source").unwrap()
+    }
+
+    #[tokio::test]
+    async fn native_replay_keeps_unpinned_alias_distinct_from_execution_id() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        use serde_json::json;
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (account, alias, _) = agents::tests_support::legacy_variant(state).await.unwrap();
+        agents::startup(state).await;
+        let mut source = fixture.add("fork-source", "codex", false).await;
+        source.provider_account_id = account.parse().unwrap();
+        let auth = AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let mut request: ForkRequest =
+            serde_json::from_value(json!({"operation":"retry-alias","agent_id":alias})).unwrap();
+        let staged = fork_agent(state, &auth, &source, &request)
+            .await
+            .map_err(|e| e.message)
+            .unwrap()
+            .unwrap();
+        assert_ne!(staged.id, alias);
+        let saved = serde_json::to_vec(&staged).unwrap();
+        let restored = serde_json::from_slice(&saved).unwrap();
+        assert!(same_fork_agent(Some(&restored), &request));
+        request.agent_id = Some(staged.id);
+        assert!(!same_fork_agent(Some(&restored), &request));
     }
 
     #[test]

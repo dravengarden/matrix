@@ -395,10 +395,12 @@ pub(in crate::server) async fn persist(
 impl Binding {
     pub fn staged(
         &self,
+        requested_id: &str,
         overrides: Value,
         requested_revision: Option<i64>,
     ) -> crate::session_context::StagedAgent {
         crate::session_context::StagedAgent {
+            requested_id: Some(requested_id.to_owned()),
             requested_revision,
             inherited: self.preset.is_none(),
             pair: self.pair.clone(),
@@ -455,11 +457,12 @@ pub(in crate::server) async fn stage_target(
     let mut staged = None;
     if let Some(id) = fields.remove("agent_id") {
         let overrides = fields.remove("overrides").unwrap_or_default();
+        let id = id.as_str().ok_or("invalid_agent")?;
         let requested_revision = fields.get("agent_revision").and_then(Value::as_i64);
         let b = resolve_pinned(
             state,
             &auth.principal.user_id,
-            id.as_str().ok_or("invalid_agent")?,
+            id,
             requested_revision,
             &overrides,
             auth.is_person(),
@@ -489,7 +492,7 @@ pub(in crate::server) async fn stage_target(
         {
             return Err("runtime_policy".into());
         }
-        staged = Some(b.staged(overrides, requested_revision));
+        staged = Some(b.staged(id, overrides, requested_revision));
         fields.insert("provider".into(), json!(b.provider));
         fields.insert("provider_account_id".into(), json!(b.account));
         fields.insert("preset".into(), json!(b.preset));

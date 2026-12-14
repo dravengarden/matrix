@@ -251,7 +251,9 @@ pub struct Returned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StagedAgent {
-    /// Original fork selector, independent of the canonical revision used for execution.
+    /// Replay compares the original selector. Execution always uses id and revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_revision: Option<i64>,
     /// A null preset was admitted intentionally. Older records omit this marker.

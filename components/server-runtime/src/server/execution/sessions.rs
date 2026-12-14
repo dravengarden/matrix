@@ -694,7 +694,7 @@ async fn apply_create_defaults(
         )
         .await?;
     }
-    if request.preset.is_none() {
+    if request.preset.is_none() && request.binding.is_none() {
         request.preset =
             folder_defaults::inherited_preset(&request.provider, &defaults, provider_overridden);
     }
@@ -1300,6 +1300,48 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
 #[cfg(test)]
 mod preparation_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn split_inherited_alias_keeps_null_preset_over_folder_default() -> anyhow::Result<()> {
+        use crate::server::{agents, capability_exposure::test_support::OWNER_ID, peer_notices};
+        use crate::session_folders::defaults::DefaultKey;
+        let fixture = peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (account, _, preset) = agents::tests_support::legacy_variant(state).await?;
+        agents::startup(state).await;
+        let binding = agents::legacy(state, OWNER_ID, "codex", Some(&account), None)
+            .await
+            .unwrap();
+        assert!(binding.alias.is_some() && binding.preset.is_none() && binding.pair.is_none());
+
+        let conflict = format!("codex/{}", preset.id);
+        let mut folders = state.store.as_ref().unwrap().load_session_folders().await?;
+        let folder = folders.iter_mut().find(|f| f.id == "codex-one").unwrap();
+        folder
+            .defaults
+            .insert(DefaultKey::Preset, Some(conflict.clone()));
+        state.hub.restore_session_folders(folders);
+        let principal = crate::product_auth::ProductPrincipal {
+            user_id: OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let mut request: CreateRequest = serde_json::from_value(json!({
+            "provider":"codex","provider_account_id":account,"machine_id":"hawk",
+            "runtime_machine_id":"ovh","cwd":"project","folder_id":"codex-one"
+        }))?;
+        request.binding = Some(binding);
+        apply_create_defaults(state, &principal, &mut request)
+            .await
+            .unwrap();
+        assert!(request.preset.is_none());
+        request.binding = None;
+        apply_create_defaults(state, &principal, &mut request)
+            .await
+            .unwrap();
+        assert_eq!(request.preset, Some(conflict));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn split_route_rechecks_generation_and_pair_before_preparation() -> anyhow::Result<()> {
