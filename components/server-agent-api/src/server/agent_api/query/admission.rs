@@ -7,12 +7,17 @@ const UNAVAILABLE: &str = "source_unavailable";
 #[derive(Default)]
 pub(super) struct Inputs {
     pub keys: BTreeMap<&'static str, Vec<String>>,
+    pub routes: BTreeMap<String, Vec<String>>,
     pub history: i64,
+    pub pins: BTreeMap<String, i64>,
     pub machines: usize,
     pub accounts: usize,
     pub proposals: BTreeMap<String, std::sync::Arc<proposals::Proposal>>,
 }
 impl Plan {
+    pub fn index_find(&self, name: &str) -> bool {
+        self.q["from"] == name && self.direct(name).is_none()
+    }
     pub fn sources(&self) -> &[Value] {
         self.q["diff"]
             .as_array()
@@ -41,17 +46,28 @@ impl Plan {
                 reads += inputs.history as usize;
             } else {
                 let mut kinds = self.cost.kinds.clone();
+                if !self.resolver.is_null() {
+                    kinds.remove("route");
+                    kinds.remove("session");
+                    reads += 1;
+                }
                 if kinds.remove("runtime") {
                     kinds.insert("agent");
                 }
                 if kinds.contains("machine") || kinds.contains("workspace") {
-                    inputs.machines =
-                        db.card_machine_count(
-                            h.state.product_auth_enabled,
-                            kinds.contains("workspace"),
-                        )
+                    let machines = db
+                        .card_machine_keys(h.state.product_auth_enabled)
                         .await
-                        .map_err(refusal(UNAVAILABLE))? as usize;
+                        .map_err(refusal(UNAVAILABLE))?;
+                    inputs.machines = machines.len();
+                    if kinds.contains("workspace") {
+                        for (_, raw) in machines {
+                            let ids: Vec<String> =
+                                serde_json::from_str(&raw).map_err(refusal(UNAVAILABLE))?;
+                            inputs.machines +=
+                                h.state.machine_snapshots.visible_workspace_count(&ids);
+                        }
+                    }
                     reads += inputs.machines;
                 }
                 if kinds.contains("agent")
@@ -64,24 +80,46 @@ impl Plan {
                             .await
                             .map_err(refusal(UNAVAILABLE))? as usize;
                     // Registry plus at most one verified Identity and Entitlement per Account.
-                    reads += inputs.accounts * 3;
+                    reads += 1 + inputs.accounts
+                        * if kinds
+                            .iter()
+                            .any(|k| matches!(*k, "account" | "identity" | "entitlement"))
+                        {
+                            7
+                        } else {
+                            1
+                        };
+                }
+                if self.index_find("route") || kinds.contains("route") && kinds.contains("agent") {
+                    indexes::routes(h, owner, &mut inputs).await?;
+                    indexes::route_keys(self, &mut inputs);
                 }
                 for name in kinds {
                     let ids = match (name, self.direct(name)) {
+                        ("agent", _) if !self.resolver.is_null() => {
+                            resolution::candidates(self, h, owner, &mut inputs).await?
+                        }
+                        ("session" | "call" | "route", _) if self.index_find(name) => continue,
                         ("agent" | "session" | "route" | "call", Some(ids)) => ids,
-                        ("session", _) => h.state.hub.card_session_ids(owner),
-                        ("route", _) => db
-                            .card_route_ids(owner)
-                            .await
-                            .map_err(refusal(UNAVAILABLE))?,
-                        ("agent", _) => db
-                            .card_agent_ids(owner)
-                            .await
-                            .map_err(refusal(UNAVAILABLE))?,
-                        ("call", _) => db
-                            .card_call_ids(&h.meta.id)
-                            .await
-                            .map_err(refusal(UNAVAILABLE))?,
+                        ("session", _) => vec![h.meta.id.clone()],
+                        ("agent", _) => {
+                            let mut keys = indexes::agent_keys(
+                                self,
+                                db.card_agent_index(owner)
+                                    .await
+                                    .map_err(refusal(UNAVAILABLE))?,
+                            )?;
+                            if self.kind.name == "route" {
+                                let members =
+                                    inputs.routes.values().flatten().collect::<BTreeSet<_>>();
+                                keys.retain(|k| members.contains(k));
+                            }
+                            keys
+                        }
+                        ("route", _) => {
+                            indexes::routes(h, owner, &mut inputs).await?;
+                            inputs.routes.keys().cloned().collect()
+                        }
                         ("machine" | "workspace" | "account" | "identity" | "entitlement", _) => {
                             continue;
                         }
@@ -94,10 +132,12 @@ impl Plan {
                             continue;
                         }
                     };
-                    reads += ids.len();
-                    if name == "agent" && self.cost.kinds.contains("runtime") {
-                        reads += ids.len();
-                    }
+                    reads += ids.len()
+                        * match name {
+                            "agent" => 4, // definition, revision, account control and caller policy
+                            "call" => 2,  // ledger record and dismissal
+                            _ => 1,
+                        };
                     inputs.keys.insert(name, ids);
                 }
             }

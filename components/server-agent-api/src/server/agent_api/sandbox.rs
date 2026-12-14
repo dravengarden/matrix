@@ -270,11 +270,26 @@ impl Sandbox {
     }
 
     pub(super) async fn execute(&self, program: &Program, host: &impl Host) -> Value {
-        if !program.module
-            && let Some(error) = super::query::checker::precheck(&program.code, host).await
-        {
+        let start = tokio::time::Instant::now();
+        let (profile, diag) = super::query::checker::prepare(
+            if program.module { "" } else { &program.code },
+            host,
+            program.timeout_ms,
+        )
+        .await;
+        let remaining = program
+            .timeout_ms
+            .saturating_sub(start.elapsed().as_millis() as u64);
+        if remaining == 0 {
+            return super::error("timeout");
+        }
+        if let Some(error) = diag {
             return error;
         }
+        let sdk = BLITZ_SDK.replace(
+            "/*query-kinds*/[]",
+            &serde_json::json!(profile.names().collect::<Vec<_>>()).to_string(),
+        );
         let source = if program.module {
             program.code.clone()
         } else {
@@ -289,8 +304,8 @@ impl Sandbox {
             .execute(
                 &source,
                 program.typescript,
-                program.timeout_ms,
-                BLITZ_SDK,
+                remaining,
+                &sdk,
                 &RuntimeHost(host),
             )
             .await

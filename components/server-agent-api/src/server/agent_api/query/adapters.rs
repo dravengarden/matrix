@@ -10,7 +10,7 @@ pub(super) fn safe(s: &str) -> bool {
         && !s.chars().any(char::is_control)
         && !s.to_ascii_lowercase().contains("authorization")
 }
-fn short(v: &Value) -> String {
+pub(super) fn short(v: &Value) -> String {
     digest(v)[..16].into()
 }
 pub(super) fn card(
@@ -60,33 +60,20 @@ fn attach(s: &mut Snapshot, v: &mut Value, f: &str, data: Value, rev: Option<&st
     v["facets"][f] = json!({"rev":rev.map_or_else(||short(&data),str::to_owned),"tokens":data.to_string().len().div_ceil(3)});
     s.facets.insert((key, f.into()), data);
 }
-async fn accounts(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
-    let owner = super::super::actions::account_owner(h.state, h.meta)
-        .await
-        .map_err(refusal("not_found"))?;
-    let data = provider_accounts::read_value(&h.state.accounts, &owner)
+type Registry = crate::store::provider_accounts::Registry;
+async fn accounts(
+    h: &Reader<'_>,
+    s: &mut Snapshot,
+    owner: &str,
+    registry: &Registry,
+) -> Result<()> {
+    let rows = provider_accounts::card_rows(&h.state.accounts, owner, registry)
         .await
         .map_err(refusal(UNAVAILABLE))?;
-    let rows = data["registry"]["accounts"].as_array().ok_or(UNAVAILABLE)?;
-    if rows.len() > p.inputs.accounts {
-        return Err(UNAVAILABLE);
-    }
     for row in rows {
         let id = row["id"].as_str().ok_or(UNAVAILABLE)?;
-        let ready = row["enabled"] == true
-            && row["revoking"] != true
-            && if row["portable_credentials"] == true {
-                data["portable_credentials"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|status| {
-                        status["account_id"] == id && status["authentication_state"] == "ready"
-                    })
-            } else {
-                row["identity_fingerprint"].is_string()
-            };
-        let eligible = ready && data["agent_initiated_use"][id] == "allow";
+        let ready = row["ready"] == true;
+        let eligible = row["eligible"] == true;
         let mut links = vec![];
         for (k, key, facts) in [
             ("identity", "identity_id", json!({"verified":true})),
@@ -123,6 +110,15 @@ async fn accounts(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn project_revision(s: &str) -> bool {
+    let Some((prefix, hex)) = s.split_once('-') else {
+        return false;
+    };
+    matches!((prefix, hex.len()), ("bootstrap", 64) | ("projects", 32))
+        && hex
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
 async fn machines(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
     let rows = h
         .state
@@ -133,7 +129,14 @@ async fn machines(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
     let workspaces = p.cost.kinds.contains("workspace");
     let count = rows.len()
         + if workspaces {
-            rows.iter().map(|m| m.workspaces.len()).sum::<usize>()
+            rows.iter()
+                .map(|m| {
+                    m.workspaces
+                        .iter()
+                        .filter(|w| !m.picker_hidden_workspaces.contains(&w.id))
+                        .count()
+                })
+                .sum::<usize>()
         } else {
             0
         };
@@ -181,7 +184,11 @@ async fn machines(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
                 json!({"agent_mode":policy.agent_mode,"hosts_projects":policy.hosts_projects}),
                 Some(&placement.revision),
             );
-            if let Some(rev) = m.workspace_revision.as_deref() {
+            if let Some(rev) = m
+                .workspace_revision
+                .as_deref()
+                .filter(|v| project_revision(v))
+            {
                 attach(
                     s,
                     &mut v,
@@ -197,7 +204,7 @@ async fn machines(h: &Reader<'_>, s: &mut Snapshot, p: &Plan) -> Result<()> {
 }
 use crate::config::device_report::scalar as safe_config;
 
-fn device(s: &mut Snapshot, v: &mut Value, report: &Value) {
+pub(super) fn device(s: &mut Snapshot, v: &mut Value, report: &Value) {
     let mut sections = BTreeMap::new();
     for surface in cowboy::portolan::cards::sections("machine") {
         let Some((_, path)) = surface.key.split_once('.') else {
@@ -209,15 +216,24 @@ fn device(s: &mut Snapshot, v: &mut Value, report: &Value) {
         let Some(value) = report.get(path) else {
             return;
         };
-        let field = json!({"effective":value,"activation":format!("{:?}", surface.activation)});
+        let mut field = json!({"declared":value,"effective":value,"activation":format!("{:?}", surface.activation)});
+        if section == "capacity" && !report["_capacity"][key].is_null() {
+            field["effective"] = report["_capacity"][key].clone();
+        }
+        field["observed_at_ms"] = report["_observed_at_ms"].clone();
         if key.contains("budget") {
             sections
                 .entry("declared_budgets")
                 .or_insert_with(|| json!({}))[key] = field.clone();
         }
-        sections.entry(section).or_insert_with(|| json!({}))[key] = field;
+        *eval::path_mut(sections.entry(section).or_insert_with(|| json!({})), key) = field;
     }
-    v["rev"] = json!(short(report));
+    let mut definition = report.clone();
+    if let Some(map) = definition.as_object_mut() {
+        map.remove("_observed_at_ms");
+        map.remove("_capacity");
+    }
+    v["rev"] = json!(short(&definition));
     for (key, data) in sections {
         attach(s, v, key, data, None);
     }
@@ -252,7 +268,7 @@ async fn service(h: &Reader<'_>, s: &mut Snapshot) {
             .as_ref()
             .and_then(|c| c.entries().find(|(f, _, _)| f.key == field.key))
             .map(|(_, v, _)| safe_config(v));
-        sections.entry(section).or_insert_with(|| json!({}))[key] = json!({"effective":safe_config(value),"persisted":declared,"activation":format!("{:?}",surface.activation)});
+        *eval::path_mut(sections.entry(section).or_insert_with(|| json!({})), key) = json!({"effective":safe_config(value),"persisted":declared,"activation":format!("{:?}",surface.activation)});
     }
     v["rev"] = json!(short(&json!(sections)));
     for (key, data) in sections {
@@ -260,7 +276,13 @@ async fn service(h: &Reader<'_>, s: &mut Snapshot) {
     }
     s.insert(v)
 }
-async fn session_cards(h: &Reader<'_>, s: &mut Snapshot, p: &Plan, scope: &str) -> Result<()> {
+async fn session_cards(
+    h: &Reader<'_>,
+    s: &mut Snapshot,
+    p: &Plan,
+    scope: &str,
+    profile: Profile,
+) -> Result<()> {
     let owner = h.meta.owner_user_id.as_deref();
     for id in &p.inputs.keys["session"] {
         let Some(info) = h.state.hub.session_info(id).filter(|i| {
@@ -282,6 +304,7 @@ async fn session_cards(h: &Reader<'_>, s: &mut Snapshot, p: &Plan, scope: &str) 
         );
         if p.q["facet"] == "stream" && v["ref"] == p.q["ref"] {
             let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
+            scope_links(&mut v, profile);
             let binding = digest(&json!([scope, p.hash, v["ref"], v["view_rev"]]));
             let cursor = eval::resume(p, &binding)?;
             let (low, last) = db
@@ -290,20 +313,17 @@ async fn session_cards(h: &Reader<'_>, s: &mut Snapshot, p: &Plan, scope: &str) 
                 .map_err(refusal(UNAVAILABLE))?;
             let (first, last) = (low.unwrap_or(1) as u64, last.unwrap_or(0) as u64);
             s.stream_bounds = Some((first, last));
-            let (after, high) = cursor.unwrap_or((
-                p.q["since"].as_u64().unwrap_or(first.saturating_sub(1)),
-                last,
-            ));
-            if high > last || after.saturating_add(1) < first {
+            let after = cursor.map(|c| c.0).or_else(|| p.q["since"].as_u64());
+            let high = cursor.map_or(last, |c| c.1);
+            if high > last || after.is_some_and(|n| n.saturating_add(1) < first) {
                 return Err("position_expired");
             }
+            let lower = after
+                .map(|n| i64::try_from(n).map_err(refusal(INVALID)))
+                .transpose()?
+                .unwrap_or(first as i64 - 1);
             let rows = db
-                .card_positions(
-                    &m.id,
-                    i64::try_from(after).map_err(refusal(INVALID))?,
-                    high as i64,
-                    p.take as i64,
-                )
+                .card_positions(&m.id, lower, high as i64, p.take as i64)
                 .await
                 .map_err(refusal(UNAVAILABLE))?;
             let data = rows
@@ -316,12 +336,34 @@ async fn session_cards(h: &Reader<'_>, s: &mut Snapshot, p: &Plan, scope: &str) 
     }
     Ok(())
 }
-async fn bindings(h: &Reader<'_>, s: &mut Snapshot, owner: &str, ids: &[String]) -> Result<()> {
-    let data = agents::card_candidates(h.state, owner, ids)
-        .await
-        .map_err(refusal(UNAVAILABLE))?;
+async fn bindings(
+    h: &Reader<'_>,
+    s: &mut Snapshot,
+    owner: &str,
+    p: &Plan,
+    registry: &Registry,
+) -> Result<()> {
+    let data = agents::card_candidates(
+        h.state,
+        owner,
+        registry,
+        &p.inputs.keys["agent"],
+        &p.resolver["overrides"],
+    )
+    .await
+    .map_err(refusal(UNAVAILABLE))?;
+    let context =
+        crate::session_context::read(&h.state.hub, &h.meta.id).map_err(refusal(UNAVAILABLE))?;
+    project_bindings(s, &data, context.staged_agent.as_ref())
+}
+
+pub(super) fn project_bindings(
+    s: &mut Snapshot,
+    data: &[Value],
+    staged: Option<&crate::session_context::StagedAgent>,
+) -> Result<()> {
     let mut runtimes = BTreeMap::new();
-    for row in data["agents"].as_array().ok_or(UNAVAILABLE)? {
+    for row in data {
         let id = row["id"].as_str().ok_or(UNAVAILABLE)?;
         let runtime = row["runtime"].as_str().ok_or(UNAVAILABLE)?;
         let usable = row["usable"] == true && row["agent_initiated"] == true;
@@ -331,9 +373,14 @@ async fn bindings(h: &Reader<'_>, s: &mut Snapshot, owner: &str, ids: &[String])
         }
         *runtimes.entry(runtime).or_insert(false) |= usable;
         let reason = row["unusable_reason"].as_str();
+        let activation = staged.filter(|a| a.id == id);
+        let overridden =
+            activation.is_some_and(|a| a.overrides.as_object().is_some_and(|v| !v.is_empty()));
         s.evidence.insert(format!("agent:{id}"),json!({
-            "external_unavailability": matches!(reason,Some("account_unavailable"|"preset_unavailable"|"unavailable")),
-            "policy_narrowing":reason==Some("runtime_policy")||row["agent_initiated"]==false
+            "external_unavailability": matches!(reason,Some("account_unavailable"|"preset_unavailable"|"unavailable"|"provider_unavailable"|"unknown_backend"|"missing_account_method"|"named_account_provider_unavailable"|"incompatible_account")),
+            "policy_narrowing":matches!(reason,Some("runtime_policy"|"account_blocked"|"antigravity_account_blocked"|"antigravity_account_not_admitted"|"named_account_runtime_unavailable"|"named_account_required"))||row["agent_initiated"]==false,
+            "runtime_override":overridden,
+            "pending_activation":activation.is_some()
         }));
         let mut agent = card(
             "agent",
@@ -348,6 +395,13 @@ async fn bindings(h: &Reader<'_>, s: &mut Snapshot, owner: &str, ids: &[String])
             links,
         );
         agent["rev"] = json!(short(&row["definition"]));
+        if usable && activation.is_some() {
+            agent["summary"] = json!(if overridden {
+                "agent runtime override"
+            } else {
+                "agent pending activation"
+            });
+        }
         s.insert(agent);
     }
     for (runtime, ok) in runtimes {
@@ -411,7 +465,7 @@ fn history(
     }
     documents(k, s, docs)
 }
-fn documents(k: &str, s: &mut Snapshot, docs: BTreeMap<String, Value>) -> Result<()> {
+pub(super) fn documents(k: &str, s: &mut Snapshot, docs: BTreeMap<String, Value>) -> Result<()> {
     for (id, doc) in docs {
         if doc["deleted"] == true {
             s.tombstones.insert(format!("{k}:{id}"));
@@ -456,39 +510,67 @@ pub(super) fn models() -> Result<&'static serde_json::Map<String, Value>> {
         .and_then(|v| v["models"].as_object())
         .ok_or(UNAVAILABLE)
 }
-async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str) -> Result<Snapshot> {
+async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Result<Snapshot> {
     let owner = h.meta.owner_user_id.as_deref().ok_or("not_found")?;
     let mut s = Snapshot::default();
     let kinds = &p.cost.kinds;
-    if kinds.contains("session") {
-        session_cards(h, &mut s, p, scope).await?
+    if p.index_find(p.kind.name) {
+        indexes::find(h, p, &mut s).await?;
     }
-    if kinds.contains("agent") || kinds.contains("runtime") {
-        bindings(h, &mut s, owner, &p.inputs.keys["agent"]).await?
+    if kinds.contains("session") && p.resolver.is_null() && !p.index_find("session") {
+        session_cards(h, &mut s, p, scope, profile).await?
     }
-    if kinds.contains("route") {
+    if kinds.iter().any(|k| {
+        matches!(
+            *k,
+            "agent" | "runtime" | "account" | "identity" | "entitlement"
+        )
+    }) {
+        let registry = h
+            .state
+            .store
+            .as_ref()
+            .ok_or(UNAVAILABLE)?
+            .provider_accounts(owner)
+            .await
+            .map_err(refusal(UNAVAILABLE))?;
+        if registry.accounts.len() > p.inputs.accounts {
+            return Err(UNAVAILABLE);
+        }
+        if kinds.contains("agent") || kinds.contains("runtime") {
+            bindings(h, &mut s, owner, p, &registry).await?;
+        }
+        if kinds
+            .iter()
+            .any(|k| matches!(*k, "account" | "identity" | "entitlement"))
+        {
+            accounts(h, &mut s, owner, &registry).await?;
+        }
+    }
+    if kinds.contains("route") && p.resolver.is_null() && !p.index_find("route") {
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
         for id in &p.inputs.keys["route"] {
             let Some(route) = db
-                .agent_route(owner, id)
+                .card_route_members(owner, id)
                 .await
                 .map_err(refusal(UNAVAILABLE))?
             else {
                 continue;
             };
+            let members: Vec<String> =
+                serde_json::from_str(&route.0).map_err(refusal(UNAVAILABLE))?;
+            if members.len() > 16 {
+                return Err(EXPENSIVE);
+            }
             let mut v = card(
                 "route",
                 id,
                 id,
                 "ok",
-                json!({"candidates":route.agent_ids.len()}),
-                route
-                    .agent_ids
-                    .iter()
-                    .map(|a| format!("agent:{a}"))
-                    .collect(),
+                json!({"candidates":members.len()}),
+                members.iter().map(|a| format!("agent:{a}")).collect(),
             );
-            v["rev"] = json!(short(&json!(route.agent_ids)));
+            v["rev"] = json!(short(&json!(members)));
             s.insert(v)
         }
     }
@@ -498,13 +580,7 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str) -> Result<Snapshot> {
     if kinds.contains("machine") || kinds.contains("workspace") {
         machines(h, &mut s, p).await?
     }
-    if kinds
-        .iter()
-        .any(|k| matches!(*k, "identity" | "account" | "entitlement"))
-    {
-        accounts(h, &mut s, p).await?
-    }
-    if kinds.contains("call") {
+    if kinds.contains("call") && !p.index_find("call") {
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
         for id in &p.inputs.keys["call"] {
             let Some(r) = h.ledger.inspect(id).await.map_err(refusal(UNAVAILABLE))? else {
@@ -541,7 +617,12 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str) -> Result<Snapshot> {
     }
     Ok(s)
 }
-pub(super) async fn load(h: &Reader<'_>, p: &Plan, scope: &str) -> Result<Vec<Snapshot>> {
+pub(super) async fn load(
+    h: &Reader<'_>,
+    p: &Plan,
+    scope: &str,
+    profile: Profile,
+) -> Result<Vec<Snapshot>> {
     let mut out: Vec<Snapshot> = vec![];
     let sources = p.q["diff"]
         .as_array()
@@ -566,7 +647,7 @@ pub(super) async fn load(h: &Reader<'_>, p: &Plan, scope: &str) -> Result<Vec<Sn
             continue;
         }
         if source == "live" {
-            out.push(snapshot(h, p, scope).await?)
+            out.push(snapshot(h, p, scope, profile).await?)
         } else {
             let mut view = Snapshot::default();
             let source = source.as_str().ok_or(INVALID)?;

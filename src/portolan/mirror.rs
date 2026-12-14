@@ -149,6 +149,7 @@ impl Mirror {
         loop {
             let git = self.git.clone();
             let history = rows.clone();
+            let health = self.store.clone();
             let (next, range) = io::run(self.shutdown.clone(), draining, move || -> Result<_> {
                 // A cancelled async waiter cannot cancel kernel I/O. Serialize
                 // the filesystem phase itself across cancellation and drain.
@@ -157,10 +158,27 @@ impl Mirror {
                     .lock()
                     .map_err(|cause| anyhow::anyhow!("mirror writer: {cause}"))?;
                 io::checkpoint()?;
-                if cursor.offset == 0 {
-                    cursor.verify(&git, &history)?;
+                // Only the local journal/object verification and ref recovery
+                // can establish quarantine. Database and delivery failures
+                // outside this boundary leave the last observation intact.
+                let result = (|| -> Result<_> {
+                    if cursor.offset == 0 {
+                        cursor.verify(&git, &history)?;
+                    }
+                    cursor.publish(&git, &history, force)
+                })();
+                let (remote, _) = health.exporter_state();
+                match &result {
+                    Ok(_) => health.report_exporter_health(remote, false),
+                    Err(e)
+                        if e.downcast_ref::<std::io::Error>().is_none()
+                            && io::checkpoint().is_ok() =>
+                    {
+                        health.report_exporter_health(remote, true)
+                    }
+                    Err(e) => tracing::debug!(error=%e,"mirror verification deferred"),
                 }
-                let range = cursor.publish(&git, &history, force)?;
+                let range = result?;
                 Ok((cursor, range))
             })
             .await?;
@@ -210,7 +228,9 @@ impl Mirror {
     }
     async fn scheduled(&self) -> Result<()> {
         let pending = self.store.portolan_pending().await?;
-        if !pending.is_empty() && due(&pending) <= chrono::Utc::now().timestamp_millis() {
+        if self.store.exporter_state().1
+            || !pending.is_empty() && due(&pending) <= chrono::Utc::now().timestamp_millis()
+        {
             self.tick(false).await?;
         }
         Ok(())
@@ -274,8 +294,6 @@ impl Mirror {
             tokio::select! {
             _=shutdown.changed()=>break,
             result=mirror.scheduled()=>if let Err(e)=result{
-                let (remote,_)=mirror.store.exporter_state();
-                if e.downcast_ref::<std::io::Error>().is_none(){mirror.store.report_exporter_health(remote,true);}
                 tracing::error!(error=%e,"portolan lag");
             }
             }

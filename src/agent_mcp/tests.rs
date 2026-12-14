@@ -930,3 +930,18 @@ fn matrix_and_cowboy_context_env_admit_identical_tool_calls() {
         String::from_utf8_lossy(&result.stdout)
     );
 }
+
+#[test]
+fn rows_with_logs_keep_metadata_and_validate_shapes() {
+    use super::*;
+    let encode = |items: Value| {
+        tool_result(json!({"state":"ok","value":{"encoding":"rows","items":items},"logs":["ok"]}))
+    };
+    let value = encode(json!([{"id":0},{"id":false}]));
+    let body: Value = serde_json::from_str(value["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        body,
+        json!({"value":{"columns":["id"],"rows":[[0],[false]]},"logs":["ok"]})
+    );
+    assert_eq!(encode(json!([{"id":0},{}]))["isError"], true);
+}

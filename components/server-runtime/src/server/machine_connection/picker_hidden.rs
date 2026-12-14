@@ -1,6 +1,6 @@
 use crate::machine_protocol::MachineWorkspace;
 
-fn matches(project_id: &str, pattern: &str) -> bool {
+pub(super) fn matches(project_id: &str, pattern: &str) -> bool {
     if let Some(prefix) = pattern.strip_suffix('*') {
         project_id.starts_with(prefix)
     } else {

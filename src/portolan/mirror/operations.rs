@@ -16,6 +16,7 @@ pub struct Caller<'a> {
     pub agent_session: Option<&'a str>,
 }
 pub struct Review {
+    documents: Vec<serde_json::Value>,
     files: Files,
     base: i64,
     owner: String,
@@ -27,16 +28,8 @@ impl Review {
     pub(in crate::portolan) fn proposal_owner(&self) -> &str {
         &self.owner
     }
-    pub(in crate::portolan) fn proposal_documents(&self) -> Option<Vec<serde_json::Value>> {
-        let candidate = compiler::validate(&self.files).ok()?;
-        Some(
-            candidate
-                .0
-                .into_values()
-                .map(|r| r.document)
-                .filter(|v| matches!(v["kind"].as_str(), Some("agents" | "routes")))
-                .collect(),
-        )
+    pub(in crate::portolan) fn proposal_documents(&self) -> Vec<serde_json::Value> {
+        self.documents.clone()
     }
     pub fn registry_revision(&self) -> Option<i64> {
         self.registry
@@ -48,6 +41,37 @@ impl Review {
         &self.plan
     }
 }
+fn reviewed_documents(
+    mut originals: BTreeMap<String, serde_json::Value>,
+    changes: &BTreeMap<String, serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    for (key, impact) in changes {
+        let Some((kind, id)) = key.split_once('/') else {
+            continue;
+        };
+        if !matches!(kind, "agents" | "routes") {
+            continue;
+        }
+        let doc = originals
+            .entry(key.clone())
+            .or_insert_with(|| serde_json::json!({"kind":kind,"id":id,"version":1,"fields":{}}));
+        if impact["action"] == "delete" {
+            *doc = serde_json::json!({"kind":kind,"id":id,"deleted":true});
+            continue;
+        }
+        for (name, change) in impact["changes"].as_object().into_iter().flatten() {
+            doc["fields"][name] = change["after"].clone();
+        }
+        if !impact["dependencies"].is_null() {
+            doc["dependencies"] = impact["dependencies"].clone();
+        }
+    }
+    originals
+        .into_values()
+        .filter(|v| matches!(v["kind"].as_str(), Some("agents" | "routes")))
+        .collect()
+}
+
 fn retention(days: u64) -> Effects {
     Effects {
         choices: BTreeSet::new(),
@@ -320,6 +344,7 @@ impl Mirror {
         let plan = compiler::plan(&files, &c)?;
         ensure!(plan.impact.len() == 1, "expected one owner mutation");
         Ok(Review {
+            documents: reviewed_documents(c.originals, &plan.impact),
             files,
             owner: caller.owner.into(),
             session: caller.agent_session.map(String::from),
@@ -503,4 +528,27 @@ impl Mirror {
         }
         Ok(())
     }
+}
+
+#[test]
+fn reviewed_snapshot_keeps_omitted_resources_and_deletes_explicitly() {
+    use serde_json::json;
+    let original = |id| json!({"kind":"agents","id":id,"fields":{"name":"Name","tools":["read"]}});
+    let docs = reviewed_documents(
+        BTreeMap::from([
+            ("agents/a".into(), original("a")),
+            ("agents/b".into(), original("b")),
+            ("agents/c".into(), original("c")),
+        ]),
+        &BTreeMap::from([
+            (
+                "agents/a".into(),
+                json!({"action":"edit","changes":{"tools":{"after":[]}}}),
+            ),
+            ("agents/b".into(), json!({"action":"delete"})),
+        ]),
+    );
+    assert_eq!(docs[0]["fields"], json!({"name":"Name","tools":[]}));
+    assert_eq!(docs[1]["deleted"], true);
+    assert_eq!(docs[2], original("c"));
 }

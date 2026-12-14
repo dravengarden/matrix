@@ -177,8 +177,8 @@ pub(super) async fn read(
 // Operations
 
 trait Host: Sync {
-    fn query_operator(&self) -> impl std::future::Future<Output = bool> + Send {
-        std::future::ready(false)
+    fn query_profile(&self) -> impl std::future::Future<Output = query::Profile> + Send {
+        std::future::ready(query::Profile::OFF)
     }
 
     fn call(
@@ -340,11 +340,23 @@ fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
 }
 
 impl Host for SessionHost<'_> {
-    async fn query_operator(&self) -> bool {
-        actions::account_owner(self.state, self.meta).await.is_ok()
+    async fn query_profile(&self) -> query::Profile {
+        let release = self.state.query_release();
+        if release == query::Profile::OFF {
+            return release;
+        }
+        release.scoped(actions::account_owner(self.state, self.meta).await.is_ok())
     }
 
     fn spill(&self, value: &Value) -> Option<Value> {
+        if self
+            .observed_ops
+            .lock()
+            .iter()
+            .any(|op| op == "query.batch")
+        {
+            return None;
+        }
         let scope = overflow::principal(&self.state.service_id, self.meta, self.grant)?;
         overflow::spill(&scope, value)
     }

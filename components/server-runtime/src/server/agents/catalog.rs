@@ -95,6 +95,19 @@ pub(super) async fn admit(
     owner: &str,
     d: &AgentRevision,
 ) -> Result<String, &'static str> {
+    let db = state.store.as_ref().ok_or("unavailable")?;
+    let registry = db
+        .provider_accounts(owner)
+        .await
+        .map_err(refusal("unavailable"))?;
+    admit_pinned(state, &registry, d).await
+}
+
+pub(super) async fn admit_pinned(
+    state: &AccountsState,
+    registry: &Registry,
+    d: &AgentRevision,
+) -> Result<String, &'static str> {
     let provider = provider(state, &d.backend_id).map_err(refusal("unknown_backend"))?;
     let m = account_manifest(state, &provider).map_err(refusal("provider_unavailable"))?;
     let expected = method(&m).map_err(refusal("missing_account_method"))?;
@@ -102,11 +115,6 @@ pub(super) async fn admit(
     if account.is_default() {
         return Err("named_account_required");
     }
-    let db = state.store.as_ref().ok_or("unavailable")?;
-    let registry = db
-        .provider_accounts(owner)
-        .await
-        .map_err(refusal("unavailable"))?;
     let member = registry
         .accounts
         .iter()
@@ -121,7 +129,7 @@ pub(super) async fn admit(
     {
         return Err("incompatible_account");
     }
-    provider_accounts::resolve_for_create(state, owner, &provider, Some(&account)).await?;
+    provider_accounts::resolve_in_registry(state, registry, &provider, Some(&account)).await?;
     if matches!(provider.as_str(), "claude-code" | "matrix-pi-anthropic")
         && state
             .supervisor

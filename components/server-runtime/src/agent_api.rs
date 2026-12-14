@@ -436,6 +436,7 @@ fn exact_operation_help(op: &str) -> Option<&'static str> {
 /// Discovery reflects the capabilities available to this session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HelpExposure {
+    pub query: bool,
     pub commands: bool,
     pub subagents: bool,
     pub swarm: bool,
@@ -446,6 +447,7 @@ pub struct HelpExposure {
 
 impl HelpExposure {
     pub const ALL: Self = Self {
+        query: true,
         commands: true,
         subagents: true,
         swarm: true,
@@ -459,6 +461,7 @@ pub fn disabled_topic(topic: &str, e: &HelpExposure) -> Option<&'static str> {
     for part in topic.split(',').map(str::trim) {
         let part = part.strip_prefix("actions.").unwrap_or(part);
         let capability = match part.split('.').next().unwrap_or(part) {
+            "query" | "cards" if !e.query => Some("query"),
             "commands" if !e.commands => Some("commands"),
             "subagents" if !e.subagents => Some("subagents"),
             "swarm" if !e.swarm => Some("swarm"),
@@ -491,6 +494,7 @@ pub fn revision_for(e: &HelpExposure) -> String {
     let mut hash = Sha256::new();
     hash.update(revision());
     hash.update([
+        e.query as u8,
         e.commands as u8,
         e.subagents as u8,
         e.swarm as u8,
@@ -597,6 +601,15 @@ fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value
         None => topic,
     };
     let mut value = match topic {
+        "query"
+            if cowboy::portolan::cards::RELEASE
+                .winner
+                .is_some_and(|w| w.curried) =>
+        {
+            Some(
+                json!({"types":"Start with await matrix.cards.kinds(). For each visible kind use matrix[kind].describe({facet?,pointer?}), .find({where?,select?,take?,cursor?,expand?}), .get({ref,facet?,since?,take?,ifRev?}) or .diff({diff:[source,source]}). Indexed AND predicates only. Live by default. Up to 10 queries per program."}),
+            )
+        }
         "query" => Some(
             json!({"types":"await matrix.query(q) — one root: {describe:'domains'|kind,facet?,pointer?}, {from:kind,where?,select?,take?,cursor?,expand?}, {ref:'kind:id'|refs,select?,expand?,ifRev?} or single ref with facet,take?,since?,cursor?, {diff:[source,source],kind,where?,select?,take?,cursor?}. Optional explain:true. Indexed AND predicates only. Start with describe. Live by default. Up to 10 queries per program."}),
         ),

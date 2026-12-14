@@ -15,7 +15,8 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
         "projects" => matches!(path, "id" | "machine"),
         _ => path.rsplit_once('.').is_some_and(|(field, leaf)| {
             (matches!(leaf, "effective" | "activation")
-                || k.name == "service" && leaf == "persisted")
+                || k.name == "service" && leaf == "persisted"
+                || k.name == "machine" && matches!(leaf, "declared" | "observed_at_ms"))
                 && sections(k.name).any(|s| {
                     s.key.split_once('.').is_some_and(|(_, key)| {
                         key == format!("{f}.{field}")
@@ -30,7 +31,7 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
 fn title(k: &Kind) -> String {
     format!("{}{}", k.name[..1].to_uppercase(), &k.name[1..])
 }
-fn stubs(k: &Kind, operator: bool) -> String {
+fn stubs(k: &Kind, profile: Profile) -> String {
     let n = title(k);
     let fields = k
         .facts
@@ -47,7 +48,7 @@ fn stubs(k: &Kind, operator: bool) -> String {
     let expand = k
         .links
         .iter()
-        .filter(|_| operator)
+        .filter(|(name, _)| profile.allows(name))
         .map(|(s, cap)| {
             format!(
                 "{s}?:{{select:{}Select[],take:{}}}",
@@ -60,7 +61,7 @@ fn stubs(k: &Kind, operator: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join(";");
-    let link = if operator && !k.links.is_empty() {
+    let link = if !expand.is_empty() {
         format!("&{{link?:{{rel:keyof {n}Expand,where:{{[P in keyof {n}Index]?:Predicate}}}}}}")
     } else {
         String::new()
@@ -74,13 +75,13 @@ fn stubs(k: &Kind, operator: bool) -> String {
         "type {n}Index={{{index}}}\ntype {n}Card={n}Index&{{api_rev:'{REV}',view_rev:string,live_rev?:string,facts:{{{fields}}},links:string[],facets:object,actions:string[]}}\ntype {n}Where={{[P in keyof {n}Index]?:Predicate}}{link}\ntype {n}Select={paths}\ntype {n}Expand={{{expand}}}\n"
     )
 }
-pub(super) fn describe(p: &Plan, operator: bool) -> Result<Value> {
+pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
     let k = p.kind;
     if p.q["describe"] == "domains" {
         return Ok(json!(
             KINDS
                 .iter()
-                .filter(|k| visible(k.name, operator))
+                .filter(|k| profile.allows(k.name))
                 .map(|k| k.name)
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -93,7 +94,8 @@ pub(super) fn describe(p: &Plan, operator: bool) -> Result<Value> {
             if let Some((section, key)) = s.key.split_once('.').and_then(|(_, p)| p.split_once('.'))
                 && (section == f || f == "declared_budgets" && key.contains("budget"))
             {
-                tree[key] = json!({"type":s.value_type,"activation":format!("{:?}",s.activation)});
+                *eval::path_mut(&mut tree, key) =
+                    json!({"type":s.value_type,"activation":format!("{:?}",s.activation)});
             }
         }
         if f == "placement" {
@@ -105,9 +107,14 @@ pub(super) fn describe(p: &Plan, operator: bool) -> Result<Value> {
         if f == "stream" {
             tree = json!({"position":"number","status":"string"})
         }
+        let observation = if k.name == "machine" {
+            "; Hello snapshot: declared, effective (CLI capacity), observed_at_ms"
+        } else {
+            ""
+        };
         (
             format!(
-                "type {}Facet={}\n// {f} take 1..32, 8192 bytes",
+                "type {}Facet={}\n// {f} take 1..32, 8192 bytes{observation}",
                 title(k),
                 tree
             ),
@@ -128,7 +135,7 @@ pub(super) fn describe(p: &Plan, operator: bool) -> Result<Value> {
         (
             format!(
                 "{}// facets {}\n// sources {sources}\n// limits take 8/32, bulk 8, leaves 32, expand 1 hop, 8192 bytes",
-                stubs(k, operator),
+                stubs(k, profile),
                 facets(k).into_iter().collect::<Vec<_>>().join(" ")
             ),
             1536,
@@ -144,19 +151,19 @@ pub(super) fn describe(p: &Plan, operator: bool) -> Result<Value> {
     }
     Ok(json!(text))
 }
-pub(super) fn declarations(operator: bool) -> String {
+pub(super) fn declarations(profile: Profile) -> String {
     let mut d = String::from(include_str!("core.d.ts"));
     let mut methods = String::new();
     let mut types = String::new();
-    for k in KINDS.iter().filter(|k| visible(k.name, operator)) {
-        d.push_str(&stubs(k, operator));
+    for k in KINDS.iter().filter(|k| profile.allows(k.name)) {
+        d.push_str(&stubs(k, profile));
         let n = title(k);
         let key = k.name;
         d.push_str(&format!("type {n}Find=Page&{{where?:{n}Where,select?:(keyof {n}Index)[],expand?:{n}Expand}}\ntype {n}Get=Page&{{ref:string|string[],select?:{n}Select[],expand?:{n}Expand,facet?:string,since?:number,ifRev?:string}}\n"));
         types.push_str(&format!(
             "{key}:{{index:{n}Index,card:{n}Card,find:{n}Find,get:{n}Get}};"
         ));
-        methods.push_str(&format!("{key}:{{find(q?:{n}Find):Promise<Items<{n}Index>>;get(q:{n}Get|string):Promise<{n}Card>;diff(q:Diff):Promise<any>;describe(q?:Detail):Promise<string>;[key:string]:any}};"));
+        methods.push_str(&format!("{key}:{{find(q?:{n}Find):Promise<Items<{n}Index>>;get<Q extends {n}Get|string>(q:Q):Promise<GetResult<Q,{n}Card>>;diff(q:Diff):Promise<any>;describe(q?:Detail):Promise<string>;[key:string]:any}};"));
     }
     d.push_str(&format!("type Registry={{{types}}};declare const matrix:Queries&{{{methods}[key:string]:any}};declare const cowboy:typeof matrix;"));
     d

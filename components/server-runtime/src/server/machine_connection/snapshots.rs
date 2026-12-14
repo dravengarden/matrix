@@ -60,6 +60,13 @@ fn annotate_components(
 type MachineSessionLoad = (u32, u32, HashMap<String, u64>);
 
 impl MachineSnapshots {
+    pub fn visible_workspace_count(&self, keys: &[String]) -> usize {
+        let hidden = self.service_config.get(&PROJECTS_PICKER_HIDDEN);
+        keys.iter()
+            .filter(|id| !hidden.iter().any(|p| picker_hidden::matches(id, p)))
+            .count()
+    }
+
     pub async fn load(&self) -> anyhow::Result<Vec<crate::machine_protocol::MachineSummary>> {
         self.load_with_picker_hidden(&self.service_config.get(&PROJECTS_PICKER_HIDDEN))
             .await

@@ -22,13 +22,17 @@ type Predicate = string | string[] | {gte?:string,lte?:string} | {prefix:string}
 type Page = {take?:number, source?:string, cursor?:string, explain?:true};
 type Diff = Page & {diff:[string,string],where?:object,select?:string[]};
 type Detail = {facet?:string,pointer?:string};
-type Items<T> = {items:T[],total:number,next?:string,refine:object};
+type Failure = {error?:string,suggested?:object,status?:number};
+type Slot<T> = T & Failure & {unchanged?:true,etag?:string};
+type Facet = Failure & {data:any,ref:string,facet:string,rev:string,view_rev:string,next?:string};
+type GetResult<Q,T> = Q extends {facet:string} ? Facet : Q extends {ref:string[]} ? Slot<T>[] : Slot<T>;
+type Items<T> = Failure & {items:T[],total:number,next?:string,refine:object};
 type Kind = keyof Registry;
 type Ref = `${Kind}:${string}`;
 type CardOf<R> = R extends `${infer K extends Kind}:${string}` ? Registry[K]["card"] : never;
 interface Queries {
   query<K extends Kind>(q: {from:K} & Registry[K]["find"]): Promise<Items<Registry[K]["index"]>>;
-  query<R extends Ref | Ref[]>(q: {ref:R} & Registry[Kind]["get"]): Promise<R extends Ref[] ? CardOf<R[number]>[] : CardOf<R>>;
+  query<Q extends {ref:Ref|Ref[]} & Registry[Kind]["get"]>(q: Q): Promise<GetResult<Q,CardOf<Q["ref"] extends Ref[] ? Q["ref"][number] : Q["ref"]>>>;
   query(q: Diff & {kind:Kind}): Promise<any>;
   query(q: Detail & {describe:Kind | "domains"}): Promise<string>;
 }

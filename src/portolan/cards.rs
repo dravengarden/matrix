@@ -62,3 +62,64 @@ impl CursorKey {
         ring::hmac::verify(&self.0, bytes, tag).is_ok()
     }
 }
+
+/// Release-time policy. Only a benchmarked release should replace OFF.
+/// A rollback uses the same empty profile for every discovery and read path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Profile(u16);
+impl Profile {
+    pub const OFF: Self = Self(0);
+    pub const ALL: Self = Self((1 << KINDS.len()) - 1);
+    pub fn verified(names: &[&str]) -> Self {
+        Self(
+            KINDS
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| names.contains(&k.name))
+                .fold(0, |bits, (i, _)| bits | (1 << i)),
+        )
+    }
+    pub fn scoped(self, operator: bool) -> Self {
+        if operator {
+            self
+        } else {
+            Self(self.0 & Self::verified(&["session", "call", "model"]).0)
+        }
+    }
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        KINDS
+            .iter()
+            .enumerate()
+            .filter(move |(i, _)| self.0 & (1 << i) != 0)
+            .map(|(_, k)| k.name)
+    }
+    pub fn allows(self, k: &str) -> bool {
+        self.names().any(|n| n == k)
+    }
+}
+/// Release manifest is compiled into the Controller. Selecting a winner
+/// teaches one surface while both compatible spellings share the broker.
+pub struct Release {
+    pub winner: Option<Winner>,
+    pub verified: &'static [&'static str],
+}
+#[derive(Clone, Copy)]
+pub struct Winner {
+    pub curried: bool,
+    pub checker: bool,
+    pub strict_null_checks: bool,
+    pub deadline_ms: u64,
+}
+impl Release {
+    pub fn profile(&self) -> Profile {
+        if self.winner.is_some() {
+            Profile::verified(self.verified)
+        } else {
+            Profile::OFF
+        }
+    }
+}
+pub const RELEASE: Release = Release {
+    winner: None,
+    verified: &[],
+};

@@ -20,7 +20,7 @@ fn effort_rank(s: &str) -> Option<usize> {
     .position(|v| *v == s)
 }
 
-fn narrow(
+pub(super) fn narrow(
     state: &AppState,
     d: &AgentRevision,
     o: &Value,

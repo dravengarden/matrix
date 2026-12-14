@@ -10,14 +10,25 @@ macro_rules! both {
     };
 }
 impl Store {
-    /// Count only the same enrolled, non-revoked rows as the product Machine view.
-    pub async fn card_machine_count(&self, enrolled: bool, workspaces: bool) -> Result<i64> {
+    /// Project keys only. The Controller applies the same picker filter
+    /// used for `MachineSummary` before counting or materializing workspaces.
+    pub async fn card_machine_keys(&self, enrolled: bool) -> Result<Vec<(String, String)>> {
         Ok(match &self.backend {
-            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT COUNT(*) + COALESCE(SUM(CASE WHEN $2 THEN jsonb_array_length(inventory->'workspaces') ELSE 0 END),0) FROM machines WHERE revoked_at IS NULL AND (NOT $1 OR public_key IS NOT NULL)")
-                .bind(enrolled).bind(workspaces).fetch_one(&db.pool).await?,
-            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT COUNT(*) + COALESCE(SUM(CASE WHEN $2 THEN json_array_length(inventory,'$.workspaces') ELSE 0 END),0) FROM machines WHERE revoked_at_ms IS NULL AND (NOT $1 OR public_key IS NOT NULL)")
-                .bind(enrolled).bind(workspaces).fetch_one(&db.pool).await?,
+            StorageBackend::Postgres(db)=>sql::query_as("SELECT id, COALESCE((SELECT jsonb_agg(w->>'id') FROM jsonb_array_elements(inventory->'workspaces') w),'[]'::jsonb)::text FROM machines WHERE revoked_at IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
+                .bind(enrolled).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db)=>sql::query_as("SELECT id, (SELECT json_group_array(json_extract(w.value,'$.id')) FROM json_each(inventory,'$.workspaces') w) FROM machines WHERE revoked_at_ms IS NULL AND (NOT $1 OR public_key IS NOT NULL) LIMIT 301")
+                .bind(enrolled).fetch_all(&db.pool).await?,
         })
+    }
+    pub async fn card_route_members(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<Option<(String, Option<String>)>> {
+        Ok(both!(self, db, {
+            sql::query_as("SELECT agent_ids,pinned_revisions FROM routes WHERE owner_user_id=$1 AND id=$2 AND schema_version=1")
+                .bind(owner).bind(id).fetch_optional(&db.pool).await?
+        }))
     }
     pub async fn card_account_count(&self, owner: &str) -> Result<i64> {
         Ok(match &self.backend {
@@ -44,19 +55,25 @@ impl Store {
             sql::query_scalar("SELECT seq FROM events WHERE session_id=$1 AND seq>$2 AND seq<=$3 ORDER BY seq LIMIT $4").bind(id).bind(after).bind(high).bind(take).fetch_all(&db.pool).await?
         }))
     }
-    pub async fn card_agent_ids(&self, owner: &str) -> Result<Vec<String>> {
+    // Only index columns cross the Store boundary. One extra row signals
+    // an incomplete index and prevents partial counts.
+    pub async fn card_agent_index(&self, owner: &str) -> Result<Vec<(String, String, bool)>> {
         Ok(both!(self, db, {
-            sql::query_scalar("SELECT id FROM agents WHERE owner_user_id=$1 ORDER BY id LIMIT 301")
-                .bind(owner)
-                .fetch_all(&db.pool)
-                .await?
+            sql::query_as(
+                "SELECT id,name,archived FROM agents WHERE owner_user_id=$1 ORDER BY id LIMIT 4097",
+            )
+            .bind(owner)
+            .fetch_all(&db.pool)
+            .await?
         }))
     }
-    pub async fn card_call_ids(&self, parent: &str) -> Result<Vec<String>> {
-        Ok(both!(self, db, {
-            sql::query_scalar("SELECT call_id FROM managed_agent_calls WHERE parent_session_id=$1 AND dismissed=FALSE ORDER BY admission_order LIMIT 301")
-                .bind(parent).fetch_all(&db.pool).await?
-        }))
+    pub async fn card_call_index(&self, parent: &str) -> Result<Vec<(String, String)>> {
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db)=>sql::query_as("SELECT call_id,document::jsonb->>'provider' FROM managed_agent_calls WHERE parent_session_id=$1 AND dismissed=FALSE ORDER BY admission_order LIMIT 4097")
+                .bind(parent).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db)=>sql::query_as("SELECT call_id,json_extract(document,'$.provider') FROM managed_agent_calls WHERE parent_session_id=$1 AND dismissed=FALSE ORDER BY admission_order LIMIT 4097")
+                .bind(parent).fetch_all(&db.pool).await?,
+        })
     }
     pub async fn card_history_len(&self, owner: &str) -> Result<i64> {
         Ok(both!(self, db, {
@@ -64,9 +81,9 @@ impl Store {
                 .bind(owner).fetch_one(&db.pool).await?
         }))
     }
-    pub async fn card_route_ids(&self, owner: &str) -> Result<Vec<String>> {
+    pub async fn card_route_index(&self, owner: &str) -> Result<Vec<(String, String)>> {
         Ok(both!(self, db, {
-            sql::query_scalar("SELECT id FROM routes WHERE owner_user_id=$1 ORDER BY id LIMIT 301")
+            sql::query_as("SELECT id,agent_ids FROM routes WHERE owner_user_id=$1 AND schema_version=1 ORDER BY id LIMIT 4097")
                 .bind(owner)
                 .fetch_all(&db.pool)
                 .await?
@@ -111,11 +128,11 @@ mod tests {
         );
         assert!(db.card_positions("absent", 0, 10, 33).await.is_err());
         assert_eq!(db.card_account_count("absent").await.unwrap(), 0);
-        assert!(db.card_machine_count(true, true).await.unwrap() >= 0);
+        assert!(db.card_machine_keys(true).await.unwrap().len() <= 301);
         assert_eq!(db.card_history_len("absent").await.unwrap(), 0);
-        assert!(db.card_call_ids("absent").await.unwrap().is_empty());
-        assert!(db.card_agent_ids("absent").await.unwrap().is_empty());
-        assert!(db.card_route_ids("absent").await.unwrap().is_empty());
+        assert!(db.card_call_index("absent").await.unwrap().is_empty());
+        assert!(db.card_agent_index("absent").await.unwrap().is_empty());
+        assert!(db.card_route_index("absent").await.unwrap().is_empty());
         assert!(db.card_history("absent", 0).await.unwrap().is_empty());
     }
     #[tokio::test]

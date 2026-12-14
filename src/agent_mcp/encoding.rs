@@ -11,7 +11,7 @@ fn rank(key: &str) -> usize {
         .position(|s| *s == key)
         .unwrap_or(ORDER.len() - 2)
 }
-fn rows(v: &Value) -> Option<Value> {
+pub(super) fn rows(v: &Value) -> Option<Value> {
     let items = v["items"].as_array()?;
     let mut columns = items.first()?.as_object()?.keys().collect::<Vec<_>>();
     columns.sort_by_key(|key| (rank(key), *key));

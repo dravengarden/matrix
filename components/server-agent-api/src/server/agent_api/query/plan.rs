@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct Plan {
     pub q: Value,
+    pub resolver: Value,
     pub kind: &'static Kind,
     pub refs: Vec<String>,
     pub take: usize,
@@ -15,6 +16,23 @@ impl Plan {
     pub fn direct(&self, name: &str) -> Option<Vec<String>> {
         if self.kind.name != name {
             return None;
+        }
+        if self.cost.kinds.contains("runtime") && name == "agent" {
+            return None;
+        }
+        if self.refs.is_empty() && matches!(name, "session" | "route" | "call") {
+            match &self.q["where"]["name"] {
+                Value::String(id) => return Some(vec![id.clone()]),
+                Value::Array(ids) => {
+                    return Some(
+                        ids.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect(),
+                    );
+                }
+                _ => {}
+            }
         }
         let keys = if !self.refs.is_empty() {
             self.refs.iter().map(String::as_str).collect::<Vec<_>>()
@@ -310,6 +328,7 @@ pub(super) fn parse(mut q: Value) -> Result<Plan> {
     Ok(Plan {
         q,
         kind: k,
+        resolver: Value::Null,
         refs,
         take,
         cost: c,

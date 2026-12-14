@@ -10,6 +10,8 @@ pub struct SessionExtensions {
 }
 
 pub struct AppState {
+    #[cfg(any(test, feature = "test-support"))]
+    pub query_fixture: parking_lot::RwLock<cowboy::portolan::cards::Profile>,
     pub service_id: String,
     pub service_config_path: PathBuf,
     /// The Service configuration file, with live fields following edits.
@@ -92,6 +94,16 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn query_release(&self) -> cowboy::portolan::cards::Profile {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            *self.query_fixture.read()
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            cowboy::portolan::cards::RELEASE.profile()
+        }
+    }
     pub fn memory_relay(&self) -> &memory_relay::Relay {
         &self.extensions.memory
     }
@@ -168,19 +180,7 @@ pub struct AppStateInputs {
 
 impl AppState {
     pub fn build(i: AppStateInputs) -> Arc<Self> {
-        {
-            let provider_catalog = Arc::clone(&i.provider_catalog);
-            let service_config = i.service_config.clone();
-            i.hub
-                .set_config_option_filter(Arc::new(move |meta, options| {
-                    session_configuration::filter_antigravity_orchestrator_options(
-                        &provider_catalog,
-                        &service_config,
-                        meta,
-                        options,
-                    );
-                }));
-        }
+        Self::install_option_filter(&i);
         let device_access = Arc::new(crate::client_auth::DeviceAccessSessions::default());
         let public_origins = Arc::new(crate::product_auth::load_public_origins());
         let provider_auth_sync = Arc::new(provider_auth_sync::Coordinator::default());
@@ -314,7 +314,22 @@ impl AppState {
             device_authorizations: Arc::new(crate::client_auth::DeviceAuthorizations::default()),
             device_access,
             capacity_runtime: Arc::new(ActiveCapacityRuntime::default()),
+            #[cfg(any(test, feature = "test-support"))]
+            query_fixture: Default::default(),
             agent_api: i.agent_api,
         })
+    }
+    fn install_option_filter(i: &AppStateInputs) {
+        let provider_catalog = Arc::clone(&i.provider_catalog);
+        let service_config = i.service_config.clone();
+        i.hub
+            .set_config_option_filter(Arc::new(move |meta, options| {
+                session_configuration::filter_antigravity_orchestrator_options(
+                    &provider_catalog,
+                    &service_config,
+                    meta,
+                    options,
+                );
+            }));
     }
 }

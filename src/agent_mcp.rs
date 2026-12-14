@@ -366,6 +366,11 @@ fn tool_result(mut reply: Value) -> Value {
             .is_some_and(|o| o.len() == 1 && o.contains_key("value"))
     {
         reply = reply["value"].take();
+    } else if !failed && reply["value"]["encoding"] == "rows" {
+        let Some(rows) = encoding::rows(&reply["value"]) else {
+            return encoding::encode(json!({"error":{"code":"incompatible_rows"}}), true);
+        };
+        reply["value"] = rows;
     }
     encoding::encode(reply, failed)
 }

@@ -22,7 +22,8 @@ pub(in crate::server) async fn product_query(
         return denied();
     };
     let meta = &info.meta;
-    if !auth.is_person()
+    if state.query_release() == Profile::OFF
+        || !auth.is_person()
         || meta.owner_user_id.as_deref() != Some(&auth.principal.user_id)
         || super::super::actions::preference_owner(&state, meta)
             .await

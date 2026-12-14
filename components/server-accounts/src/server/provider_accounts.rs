@@ -83,6 +83,16 @@ pub async fn resolve_for_create(
         }
         None => return Err("unavailable"),
     };
+    resolve_in_registry(state, &registry, provider, explicit).await
+}
+
+/// Side-effect-free admission against the exact registry pinned by the reader.
+pub async fn resolve_in_registry(
+    state: &AppState,
+    registry: &crate::store::provider_accounts::Registry,
+    provider: &str,
+    explicit: Option<&crate::provider_account::ProviderAccountId>,
+) -> Result<crate::provider_account::ProviderAccountId, &'static str> {
     // A portable account serves every portable Provider of its credential
     // scope; other accounts serve exactly their own Provider.
     let scope = state.provider_catalog.portable_account_scope(provider);
@@ -177,6 +187,46 @@ fn retired_default_providers() -> Vec<&'static str> {
     let mut providers = crate::store::provider_accounts::legacy_cards::retired_providers();
     providers.extend_from_slice(crate::provider_account::NO_DEFAULT_ACCOUNT_PROVIDERS);
     providers
+}
+
+/// Narrow Card reader. Do not open browser, retired preferences, control
+/// history, revocations or any other Web settings sections.
+pub async fn card_rows(
+    state: &AppState,
+    owner: &str,
+    registry: &crate::store::provider_accounts::Registry,
+) -> anyhow::Result<Vec<Value>> {
+    let db = state
+        .store
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("unavailable"))?;
+    let mut groups = db
+        .account_groups(owner, registry, |provider| {
+            metadata::group_method(state, provider)
+        })
+        .await?;
+    let statuses = portable_credentials(state, registry);
+    let mut rows = Vec::new();
+    for a in &registry.accounts {
+        let id = a.id.as_str();
+        let ready = if a.portable_credentials {
+            statuses
+                .iter()
+                .any(|v| v["account_id"] == id && v["authentication_state"] == "ready")
+        } else {
+            a.identity_fingerprint.is_some()
+        };
+        let allowed = metadata::effective_agent_use(state, owner, &a.provider_id, &a.id).await;
+        let admitted = resolve_in_registry(state, registry, &a.provider_id, Some(&a.id))
+            .await
+            .is_ok();
+        let eligible = ready && a.enabled && !a.revoking && admitted && allowed.as_str() == "allow";
+        let group = groups
+            .remove(id)
+            .map(|g| json!({"identity_id":g.identity_id,"entitlement_id":g.entitlement_id}));
+        rows.push(json!({"id":id,"label":a.label,"provider_id":a.provider_id,"group":group,"ready":ready,"eligible":eligible}));
+    }
+    Ok(rows)
 }
 
 pub async fn read_value(state: &Arc<AppState>, owner: &str) -> Result<Value, &'static str> {

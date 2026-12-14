@@ -58,34 +58,10 @@ fn response(result: Result<Value>) -> Response {
 }
 
 pub async fn read(state: &AppState, owner: &str, id: Option<&str>) -> Result<Value> {
-    read_projection(state, owner, id, None).await
-}
-pub async fn card_candidates(state: &AppState, owner: &str, ids: &[String]) -> Result<Value> {
-    let mut value = read_projection(state, owner, None, Some(ids)).await?;
-    for_caller(&mut value, false);
-    Ok(value)
-}
-async fn read_projection(
-    state: &AppState,
-    owner: &str,
-    id: Option<&str>,
-    keys: Option<&[String]>,
-) -> Result<Value> {
     let db = store(state)?;
     let registry = db.provider_accounts(owner).await?;
     let generated: BTreeSet<_> = db.generated_agent_ids(owner).await?.into_iter().collect();
-    let cards = keys.is_some();
-    let rows = if let Some(keys) = keys {
-        let mut rows = Vec::new();
-        for key in keys {
-            if let Some(agent) = db.agent(owner, key).await? {
-                rows.push((key.clone(), agent));
-            }
-        }
-        rows
-    } else {
-        db.agents(owner).await?
-    };
+    let rows = db.agents(owner).await?;
     let mut primary = BTreeMap::new();
     for (key, a) in &rows {
         let d = &a.definition;
@@ -104,30 +80,11 @@ async fn read_projection(
         if id.is_some_and(|wanted| wanted != key) {
             continue;
         }
-        let portable = if cards {
-            Some(crate::store::portolan::agent_projection(
-                &key,
-                &a.name,
-                &a.definition,
-            )?)
-        } else {
-            None
-        };
         let generated = generated.contains(&key);
         if generated {
             defaults::interactive(&mut a);
         }
         let mut row = view(state, owner, &registry, &key, &a).await;
-        if let Some(doc) = portable {
-            row["definition"] = serde_json::from_str(&doc)?;
-            if !registry
-                .accounts
-                .iter()
-                .any(|account| account.id.as_str() == a.definition.account_id)
-            {
-                row["account_id"] = Value::Null
-            }
-        }
         let d = &a.definition;
         if generated
             && let Some(parent) = primary
@@ -145,6 +102,44 @@ async fn read_projection(
     Ok(json!({"agents":agents,"automation_model_note":AUTOMATION_MODEL_NOTE}))
 }
 
+/// Preserve independent availability and caller-policy evidence. A
+/// presentation-only denial must not erase a missing dependency.
+pub async fn card_candidates(
+    state: &AppState,
+    owner: &str,
+    registry: &Registry,
+    ids: &[String],
+    overrides: &Value,
+) -> Result<Vec<Value>> {
+    let db = store(state)?;
+    let mut rows = Vec::new();
+    for id in ids {
+        let Some(agent) = db.agent(owner, id).await? else {
+            continue;
+        };
+        let mut row = view(state, owner, registry, id, &agent).await;
+        row["definition"] = serde_json::from_str(&crate::store::portolan::agent_projection(
+            id,
+            &agent.name,
+            &agent.definition,
+        )?)?;
+        if !registry
+            .accounts
+            .iter()
+            .any(|a| a.id.as_str() == agent.definition.account_id)
+        {
+            row["account_id"] = Value::Null;
+        }
+        if !overrides.is_null()
+            && resolve::narrow(state, &agent.definition, overrides, false).is_err()
+        {
+            row["usable"] = json!(false);
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &Agent) -> Value {
     let d = &a.definition;
     let label = registry
@@ -155,7 +150,9 @@ async fn view(state: &AppState, owner: &str, registry: &Registry, id: &str, a: &
     let reason = if a.archived {
         Some("archived")
     } else {
-        catalog::admit(&state.accounts, owner, d).await.err()
+        catalog::admit_pinned(&state.accounts, registry, d)
+            .await
+            .err()
     };
     let pin = catalog::provider(&state.accounts, &d.backend_id)
         .ok()

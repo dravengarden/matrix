@@ -51,7 +51,7 @@ pub fn grant(
     {
         return None;
     }
-    let documents = review.proposal_documents()?;
+    let documents = review.proposal_documents();
     let proposal = Arc::new(Proposal {
         username: username.into(),
         permission,

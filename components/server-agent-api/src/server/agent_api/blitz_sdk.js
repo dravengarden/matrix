@@ -150,7 +150,7 @@ const id = keyed("id", ["session_id"]);
 const callId = keyed("call_id", ["id"]);
 const sessionId = keyed("session_id", ["id"]);
 
-export default function createSdk(rawCall) {
+export default function createSdk(rawCall, kinds = /** @type {string[]} */ (/*query-kinds*/[])) {
   const call = async (op, args) => listLike(op, await rawCall(op, args));
   const namespace = (name, methods) =>
     strict(
@@ -198,20 +198,48 @@ export default function createSdk(rawCall) {
         ? { ...q, ref } : null);
     },
   });
-  const kinds = ["agent", "route", "account", "identity", "entitlement", "machine",
-    "service", "session", "call", "runtime", "model", "workspace"];
+  const withLive = (q, live) => {
+    const { live: flag = live, ...ast } = q;
+    if (flag === undefined) return ast;
+    if (typeof flag !== "boolean" || "source" in ast) return null;
+    return flag ? { ...ast, source: "live" } : ast;
+  };
+  const cards = Object.freeze({
+    kinds: () => pull({ describe: "domains" }),
+    describe: (first, options) => {
+      if (!plain(first)) return bind(first).describe(typeof options === "string" ? { facet: options } : options);
+      const { kind, ...rest } = first;
+      return bind(kind).describe(rest);
+    },
+    list: (first, filter, cursor) => {
+      const { kind, ...options } = plain(first) ? first : { kind: first,
+        ...(filter === undefined ? {} : { where: filter }), ...(cursor === undefined ? {} : { cursor }) };
+      if ("filter" in options) {
+        if ("where" in options) return pull(null);
+        options.where = options.filter;
+        delete options.filter;
+      }
+      return pull(withLive({ ...options, from: kind }));
+    },
+    get: (first, live) => pull(withLive(plain(first) ? first : { ref: first }, live)),
+    facet: (first, facet, cursor) => pull(withLive(plain(first) ? first :
+      { ref: first, facet, ...(cursor === undefined ? {} : { cursor }) })),
+    resolve: (first, workspace) => {
+      const { agent, route, inherit, ref, ...options } = plain(first) ? first : { ref: first };
+      if ([agent, route, inherit, ref].filter(x => x !== undefined).length !== 1) return pull(null);
+      const qualify = (kind, id) => typeof id === "string" && id.startsWith(kind + ":") ? id : kind + ":" + id;
+      const id = agent !== undefined ? qualify("agent", agent) : route !== undefined ? qualify("route", route) :
+        inherit === true ? "inherit" : ref;
+      return pull({ ref: id }, { ...options, ref: id, ...(workspace === undefined ? {} : { workspace }) });
+    },
+  });
   const matrix = strict(
     Object.freeze({
-      query: ast => pull(ast),
-      ...Object.fromEntries(kinds.filter(k => k !== "session").map(k => [k, Object.freeze(bind(k))])),
-      cards: Object.freeze({
-        kinds: () => pull({ describe: "domains" }),
-        describe: (kind, options) => bind(kind).describe(options),
-        list: ({kind, ...options}) => bind(kind).find(options),
-        get: q => pull(typeof q === "string" ? { ref: q } : q),
-        facet: q => pull(q),
-        resolve: q => pull({ ref: q.ref }, q),
-      }),
+      ...(kinds.length ? {
+        query: ast => pull(ast),
+        ...Object.fromEntries(kinds.filter(k => k !== "session").map(k => [k, Object.freeze(bind(k))])),
+        cards,
+      } : {}),
       control: namespace("control", {
         list: keyed("domain", [], (domain) =>
           domain === undefined ? {} : { domain }),
@@ -255,7 +283,7 @@ export default function createSdk(rawCall) {
         list: none,
       }),
       session: strict(Object.freeze({
-        ...bind("session"),
+        ...(kinds.includes("session") ? bind("session") : {}),
         ...namespace("session", {
         info: none,
         usage: none,

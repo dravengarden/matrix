@@ -1066,7 +1066,10 @@ async fn register_current_machine_connection(
         admission,
     );
     if let Some(report) = &handshake.device_report {
-        connection.observe_device(report.clone());
+        let mut snapshot = report.clone();
+        snapshot["_observed_at_ms"] = serde_json::json!(now_ms());
+        snapshot["_capacity"] = serde_json::json!({"max_sessions":hello.capacity.max_sessions,"draining":hello.capacity.draining});
+        connection.observe_device(snapshot);
     }
     if hibernation_epoch {
         state

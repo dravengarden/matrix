@@ -34,7 +34,7 @@ fn fixture(source: &str) -> Snapshot {
 pub(super) fn evaluate(q: Value, scope: &str) -> Result<Value> {
     let p = plan::parse(q)?;
     if p.q["describe"].is_string() {
-        return schema::describe(&p, true);
+        return schema::describe(&p, Profile::ALL);
     }
     let sides = p.q["diff"]
         .as_array()
@@ -188,10 +188,48 @@ async fn controller_cards(url: Option<&str>) {
         .await
         .unwrap();
     assert_eq!(denied, json!([{"error":"not_found"}]));
+    assert_eq!(state.query_release(), Profile::OFF);
+    *state.query_fixture.write() = Profile::ALL;
+    let viewer = make_host();
+    assert_eq!(viewer.query_profile().await, Profile::ALL.scoped(false));
+    assert_eq!(
+        viewer
+            .call(
+                "query.batch",
+                json!({"queries":[{"from":"account"}]}),
+                Duration::from_secs(1)
+            )
+            .await
+            .unwrap(),
+        denied
+    );
     state.hub.set_setting(
         crate::admin::PERMISSIONS_SETTING.into(),
         json!({"default_role":"owner","grants":[]}),
     );
+    let failing = make_host();
+    let missing = json!({"source":"proposal/missing","ref":"agent:a"});
+    let failed = failing
+        .call(
+            "query.batch",
+            json!({"queries":[{"ref":"service:controller"},missing]}),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(failed[0]["error"], "source_unavailable");
+    assert!(failing.query_budget.used() >= 8);
+    let oversized = make_host();
+    let refused = oversized
+        .call(
+            "query.batch",
+            json!({"queries":vec![missing;11]}),
+            Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused[0]["error"], EXPENSIVE);
+    assert_eq!(oversized.query_budget.used(), 0);
     for k in KINDS.chunks(4) {
         let queries = k
             .iter()
@@ -252,6 +290,7 @@ async fn controller_cards(url: Option<&str>) {
             .status(),
         400
     );
+    assert!(host.spill(&rows).is_none());
     let etag = &rows[0]["etag"];
     let response = host
         .call(
@@ -262,6 +301,25 @@ async fn controller_cards(url: Option<&str>) {
         .await
         .unwrap();
     assert_eq!(response[0]["unchanged"], true);
+    for i in 0..301 {
+        f.add(&format!("s-index-{i:03}"), "codex", false).await;
+    }
+    let indexed=make_host().call("query.batch",json!({"queries":[{"from":"session","where":{"name":{"prefix":"s-index-"}},"take":1},{"from":"session","where":{"name":"s-index-300"},"take":1}]}),Duration::from_secs(10)).await.unwrap();
+    assert_eq!(indexed[0]["total"], 301, "{indexed}");
+    assert_eq!(indexed[1]["total"], 1);
+    *state.query_fixture.write() = Profile::verified(&["model"]);
+    assert_eq!(
+        host.call(
+            "query.batch",
+            json!({"queries":[{"from":"session"}]}),
+            Duration::from_secs(1)
+        )
+        .await
+        .unwrap(),
+        denied
+    );
+    *state.query_fixture.write() = Profile::OFF;
+    assert_eq!(ui(r#"{"from":"model"}"#).await.status(), 404);
 }
 #[tokio::test]
 async fn sqlite_controller_cards() {
@@ -275,13 +333,16 @@ async fn postgres_controller_cards() {
 
 #[test]
 fn visible_profiles_and_narrowing() {
-    let basic = schema::declarations(false);
+    let basic = schema::declarations(Profile::ALL.scoped(false));
     assert!(!basic.contains("AgentCard"));
     assert!(!basic.contains("MachineSelect"));
     assert!(basic.contains("SessionCard"));
-    assert!(schema::declarations(true).contains("MachineSelect"));
+    assert!(schema::declarations(Profile::ALL).contains("MachineSelect"));
     let dir = plan::parse(json!({"describe":"domains"})).unwrap();
-    assert_eq!(schema::describe(&dir, false).unwrap(), "session call model");
+    assert_eq!(
+        schema::describe(&dir, Profile::ALL.scoped(false)).unwrap(),
+        "session call model"
+    );
     let original = json!({"from":"agent","where":{"state":"ok"},"select":["rntime"],"expand":{"account":{"select":["ref"],"take":1}}});
     let suggested = narrow("unknown_field", &original)["suggested"].clone();
     assert_eq!(suggested["where"], original["where"]);
@@ -346,5 +407,266 @@ fn replacing_a_card_updates_every_index() {
             eval::execute("caller", &p, std::slice::from_ref(&s)).unwrap()["total"],
             0
         );
+    }
+}
+
+#[test]
+fn zero_is_a_stream_position_and_not_an_implicit_cursor() {
+    let mut s = fixture("live");
+    s.facets.insert(
+        ("session:s".into(), "stream".into()),
+        json!([{"position":0},{"position":1}]),
+    );
+    let read =
+        |q| eval::execute("owner", &plan::parse(q).unwrap(), std::slice::from_ref(&s)).unwrap();
+    let mut q = json!({"ref":"session:s","facet":"stream","take":1});
+    let first = read(q.clone());
+    assert_eq!(first["data"][0]["position"], 0);
+    q["cursor"] = first["next"].clone();
+    assert_eq!(read(q)["data"][0]["position"], 1);
+    assert_eq!(
+        read(json!({"ref":"session:s","facet":"stream","since":0}))["data"][0]["position"],
+        1
+    );
+}
+#[test]
+fn workspace_revisions_require_the_machine_format() {
+    for bad in [
+        "Bearer abc",
+        "projects-credentials",
+        "/vault/auth",
+        "projects-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    ] {
+        assert!(!adapters::project_revision(bad));
+    }
+    for (prefix, n) in [("projects", 32), ("bootstrap", 64)] {
+        assert!(adapters::project_revision(&format!(
+            "{prefix}-{}",
+            "a".repeat(n)
+        )));
+    }
+}
+#[test]
+fn nested_service_paths_are_consistent() {
+    let mut s = Snapshot::default();
+    s.insert(card(
+        "service",
+        "controller",
+        "Matrix",
+        "ok",
+        json!({}),
+        vec![],
+    ));
+    s.facets.insert(
+        ("service:controller".into(), "providers".into()),
+        json!({"antigravity":{"wrap_up_steering":{"effective":false,"persisted":true}}}),
+    );
+    let p=plan::parse(json!({"ref":"service:controller","facet":"providers","select":["antigravity.wrap_up_steering.effective"]})).unwrap();
+    assert_eq!(
+        eval::execute("user", &p, &[s]).unwrap()["data"],
+        json!({"antigravity":{"wrap_up_steering":{"effective":false}}})
+    );
+    assert!(evaluate(json!({"describe":"service","facet":"providers","pointer":"/antigravity/wrap_up_steering/type"}),"user").is_ok());
+}
+#[test]
+fn bounded_batch_refusals_and_charged_planning() {
+    let q = json!({"from":"agent","where":{"name":vec!["x".repeat(320);16],"ref":vec!["z".repeat(320);16]},"take":33});
+    let error = narrow(EXPENSIVE, &q);
+    assert_eq!(error["suggested"], json!({"describe":"agent"}));
+    assert!(refusals(error, 16).to_string().len() < 8192);
+    let b = Budget::default();
+    b.reserve(
+        "pin-failure",
+        &[plan::parse(json!({"ref":"agent:unknown"}))],
+    )
+    .unwrap();
+    assert!(b.extend("pin-failure", 300).is_err());
+    assert_eq!(b.used(), 1);
+}
+#[test]
+fn adapter_drifts_keep_independent_evidence() {
+    for (reason, allowed, overrides, stage, cause) in [
+        (
+            "account_unavailable",
+            false,
+            true,
+            true,
+            "external_unavailability",
+        ),
+        ("runtime_policy", true, true, true, "policy_narrowing"),
+        ("", true, true, true, "runtime_override"),
+        ("", true, false, true, "pending_activation"),
+        ("", true, false, false, "definition_drift"),
+    ] {
+        let mut live = Snapshot::default();
+        let row = json!({"id":"a","runtime":"codex","agent_initiated":allowed,"usable":reason.is_empty(),"unusable_reason":reason});
+        let staged = crate::session_context::StagedAgent {
+            id: "a".into(),
+            revision: 1,
+            overrides: if overrides {
+                json!({"effort":"low"})
+            } else {
+                json!({})
+            },
+            preset: None,
+        };
+        adapters::project_bindings(&mut live, &[row], stage.then_some(&staged)).unwrap();
+        let p = plan::parse(json!({"diff":["accepted","live"],"kind":"agent"})).unwrap();
+        assert_eq!(
+            eval::execute("owner", &p, &[fixture("accepted"), live]).unwrap()["items"][0]["cause"],
+            cause
+        );
+    }
+}
+
+#[test]
+fn index_predicates_precede_hydration_and_runtime_is_independent() {
+    let rows = || {
+        (0..350)
+            .map(|i| (format!("a{i}"), format!("name-{i:03}"), false))
+            .collect()
+    };
+    for w in [
+        json!({"name":{"prefix":"name-349"}}),
+        json!({"name":{"gte":"name-349","lte":"name-349"}}),
+        json!({"name":["name-349"],"ref":{"not":"agent:a1"}}),
+    ] {
+        let p = plan::parse(json!({"from":"agent","take":1,"where":w})).unwrap();
+        assert_eq!(indexes::agent_keys(&p, rows()).unwrap(), ["a349"]);
+    }
+    let p=plan::parse(json!({"from":"agent","where":{"ref":"agent:a"},"take":1,"expand":{"runtime":{"take":1,"select":["facts.available"]}}})).unwrap();
+    assert!(p.direct("agent").is_none());
+    assert_eq!(indexes::agent_keys(&p, rows()).unwrap().len(), 350);
+    let mut s = Snapshot::default();
+    let row = |id: &str, allowed: bool| json!({"id":id,"runtime":"codex","usable":allowed,"agent_initiated":allowed});
+    adapters::project_bindings(&mut s, &[row("a", false), row("b", true)], None).unwrap();
+    assert_eq!(
+        eval::execute("owner", &p, &[s]).unwrap()["items"][0]["expand"]["runtime"][0]["facts"]["available"],
+        true
+    );
+}
+
+#[test]
+fn route_and_inherited_resolution_require_visible_pinned_usable_candidates() {
+    let data = [fixture("live")];
+    for selector in ["route:r", "inherit", "agent:a"] {
+        let q = json!({"ref":selector});
+        assert!(resolution::parse(&q, &q, Profile::ALL.scoped(false)).is_err());
+        let mut p = resolution::parse(&q, &q, Profile::ALL).unwrap();
+        p.inputs.keys.insert("agent", vec!["b".into(), "a".into()]);
+        assert_eq!(
+            resolution::project("owner", &p, &data).unwrap()["ref"],
+            "agent:a"
+        );
+        p.inputs.pins.insert("a".into(), 5);
+        assert_eq!(resolution::project("owner", &p, &data), Err("not_found"));
+    }
+}
+#[test]
+fn proposal_tombstones_are_absent_on_get_and_removed_on_diff() {
+    let mut proposal = Snapshot::default();
+    adapters::documents(
+        "agent",
+        &mut proposal,
+        BTreeMap::from([("a".into(), json!({"deleted":true}))]),
+    )
+    .unwrap();
+    let get = plan::parse(json!({"ref":"agent:a","source":"proposal/p"})).unwrap();
+    assert_eq!(
+        eval::execute("owner", &get, std::slice::from_ref(&proposal)).unwrap(),
+        problem("not_found")
+    );
+    let diff = plan::parse(json!({"kind":"agent","diff":["accepted","proposal/p"]})).unwrap();
+    assert_eq!(
+        eval::execute("owner", &diff, &[fixture("accepted"), proposal]).unwrap()["items"][0]["change"],
+        "removed"
+    );
+}
+
+#[test]
+fn device_observation_reports_cli_capacity_without_revising_declarations() {
+    let mut report = json!({"_observed_at_ms":1234,"_capacity":{"max_sessions":9}});
+    for field in cowboy::portolan::cards::sections("machine") {
+        report[field.key.split_once('.').unwrap().1] = json!(3);
+    }
+    let mut s = Snapshot::default();
+    let mut v = card("machine", "host", "host", "ok", json!({}), vec![]);
+    adapters::device(&mut s, &mut v, &report);
+    let rev = v["rev"].clone();
+    let key = ("machine:host".into(), "capacity".into());
+    let field = &s.facets[&key]["max_sessions"];
+    assert_eq!(field["effective"], 9);
+    assert_eq!(field["declared"], 3);
+    assert_eq!(field["observed_at_ms"], 1234);
+    report["_capacity"]["max_sessions"] = json!(11);
+    adapters::device(&mut s, &mut v, &report);
+    assert_eq!(rev, v["rev"]);
+    assert_eq!(s.facets[&key]["max_sessions"]["effective"], 11);
+}
+
+#[tokio::test]
+async fn profile_resolution_is_inside_the_precheck_deadline() {
+    struct Slow;
+    impl super::super::Host for Slow {
+        async fn query_profile(&self) -> Profile {
+            std::future::pending().await
+        }
+        async fn call(
+            &self,
+            _: &str,
+            _: Value,
+            _: std::time::Duration,
+        ) -> std::result::Result<Value, String> {
+            panic!("unexpected broker read")
+        }
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        checker::prepare("return matrix.agent.find()", &Slow, 5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, (Profile::OFF, None));
+}
+
+#[test]
+fn rollout_requires_a_winner_and_verified_kinds_and_masks_link_revisions() {
+    use cowboy::portolan::cards::{Release, Winner};
+    let mut release = Release {
+        winner: None,
+        verified: &["session", "machine"],
+    };
+    assert_eq!(release.profile(), Profile::OFF);
+    release.winner = Some(Winner {
+        curried: false,
+        checker: false,
+        strict_null_checks: false,
+        deadline_ms: 150,
+    });
+    let viewer = release.profile().scoped(false);
+    assert_eq!(viewer.names().collect::<Vec<_>>(), ["session"]);
+    assert!(!permitted(
+        &json!({"from":"session","expand":{"machine":{"take":1,"select":["ref"]}}}),
+        viewer
+    ));
+    let mut visible = card(
+        "session",
+        "s",
+        "s",
+        "ok",
+        json!({}),
+        vec!["machine:private".into()],
+    );
+    let absent = card("session", "s", "s", "ok", json!({}), vec![]);
+    scope_links(&mut visible, viewer);
+    assert_eq!(visible, absent);
+    release.verified = &[];
+    assert_eq!(release.profile(), Profile::OFF);
+    let disabled = crate::agent_api::HelpExposure {
+        query: false,
+        ..crate::agent_api::HelpExposure::ALL
+    };
+    for name in ["query", "cards", "query,cards"] {
+        assert!(crate::agent_api::help(name, &disabled).is_none());
     }
 }

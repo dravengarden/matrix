@@ -335,6 +335,7 @@ pub(super) fn status_view(info: &SessionInfo, calls_enabled: bool, grant: &Grant
 pub(super) fn exposure(state: &Arc<AppState>, meta: &SessionMeta) -> HelpExposure {
     let policy = crate::server::capability_exposure::policy(state, meta);
     HelpExposure {
+        query: state.query_release() != cowboy::portolan::cards::Profile::OFF,
         commands: policy.commands && command_actions::commands_ready(state, meta),
         subagents: policy.subagents,
         swarm: policy.swarm && swarm_actions::swarm_ready(state, meta),
@@ -355,6 +356,7 @@ pub(super) fn help(
     if let Some(capability) = crate::agent_api::disabled_topic(topic, exposure) {
         use crate::server::capability_exposure::{Capability, refusal};
         let capability = match capability {
+            "query" => return Err("not_found".into()),
             "commands" => Capability::Commands,
             "subagents" => Capability::Subagents,
             "swarm" => Capability::Swarm,

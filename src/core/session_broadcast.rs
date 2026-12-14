@@ -121,7 +121,7 @@ impl Hub {
 
     /// Bounded keys for Card admission. No session metadata, offers or
     /// transcript objects are cloned while computing this reservation.
-    pub fn card_session_ids(&self, owner: &str) -> Vec<String> {
+    pub fn card_session_index(&self, owner: &str) -> Vec<(String, String, String, bool)> {
         self.with_ordered_session_read(|sessions, _, _| {
             sessions
                 .values()
@@ -130,8 +130,15 @@ impl Hub {
                         && !s.meta.closing
                         && s.meta.owner_user_id.as_deref() == Some(owner)
                 })
-                .take(301)
-                .map(|s| s.meta.id.clone())
+                .take(4097)
+                .map(|s| {
+                    (
+                        s.meta.id.clone(),
+                        s.meta.provider.clone(),
+                        s.meta.machine_id.clone(),
+                        s.meta.paused,
+                    )
+                })
                 .collect()
         })
     }

@@ -1,5 +1,6 @@
 //! One authorization and reservation boundary for the pull SDK.
 use super::{SessionHost, overflow};
+pub(super) use cowboy::portolan::cards::Profile;
 use cowboy::portolan::cards::{INDEX, KINDS, Kind, REV};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +9,9 @@ mod admission;
 mod budget;
 pub(super) mod checker;
 mod eval;
+mod indexes;
 mod plan;
+mod resolution;
 mod schema;
 mod ui;
 pub(in crate::server) use ui::product_query;
@@ -63,8 +66,13 @@ fn problem(code: &str) -> Value {
         json!({"error":code})
     }
 }
-fn visible(name: &str, operator: bool) -> bool {
-    operator || matches!(name, "session" | "call" | "model" | "domains")
+fn refusals(error: Value, count: usize) -> Value {
+    let small = if error.to_string().len() <= 512 {
+        error
+    } else {
+        problem(EXPENSIVE)
+    };
+    Value::Array(vec![small; count])
 }
 fn narrow(code: &str, original: &Value) -> Value {
     if !matches!(code, EXPENSIVE | "unknown_field") {
@@ -86,7 +94,7 @@ fn narrow(code: &str, original: &Value) -> Value {
             obj.insert("select".into(), json!(["ref"]));
         }
     }
-    if q != *original && plan::parse(q.clone()).is_ok() {
+    if q != *original && q.to_string().len() <= 400 && plan::parse(q.clone()).is_ok() {
         return json!({"error":code,"suggested":q});
     }
     let name = original["from"]
@@ -97,7 +105,7 @@ fn narrow(code: &str, original: &Value) -> Value {
     let name = name.filter(|k| kind(k).is_ok()).unwrap_or("domains");
     json!({"error":code,"suggested":{"describe":name}})
 }
-fn basic(q: &Value) -> bool {
+fn permitted(q: &Value, profile: Profile) -> bool {
     let name = q["from"]
         .as_str()
         .or_else(|| q["describe"].as_str())
@@ -108,9 +116,14 @@ fn basic(q: &Value) -> bool {
                 .or_else(|| q["ref"][0].as_str())
                 .and_then(|r| r.split_once(':').map(|(name, _)| name))
         });
-    name.is_some_and(|n| visible(n, false))
-        && q.get("expand").is_none()
-        && q["where"].get("link").is_none()
+    name.is_some_and(|n| profile.allows(n) || n == "domains" && q["describe"] == "domains")
+        && q.get("expand").is_none_or(|m| {
+            m.as_object()
+                .is_some_and(|o| o.keys().all(|k| profile.allows(k)))
+        })
+        && q["where"]
+            .get("link")
+            .is_none_or(|l| l["rel"].as_str().is_some_and(|r| profile.allows(r)))
 }
 pub(super) async fn batch(
     host: &SessionHost<'_>,
@@ -146,67 +159,47 @@ async fn evaluate_batch(
     let owner = super::actions::account_owner(host.state, host.meta)
         .await
         .is_ok();
-    let principal = digest(&json!([principal, owner]));
+    let profile = host.state.query_release().scoped(owner);
+    if profile == Profile::OFF {
+        return Ok(json!(vec![problem("not_found"); queries.len()]));
+    }
+    let principal = digest(&json!([
+        principal,
+        owner,
+        profile.names().collect::<Vec<_>>()
+    ]));
     let mut plans = queries
         .iter()
         .enumerate()
         .map(|(i, q)| {
-            if !owner && !basic(q) {
-                return Err("not_found");
-            }
             let r = &args["resolve"][i];
             if !r.is_null() {
-                keys(q, "ref")?;
-                keys(r, "ref overrides")?;
-                if q["ref"] != r["ref"]
-                    || !r["ref"].as_str().is_some_and(|s| s.starts_with("agent:"))
-                {
-                    return Err(INVALID);
-                }
-                return plan::parse(json!({"ref":r["ref"]}));
+                return resolution::parse(q, r, profile);
+            }
+            if !permitted(q, profile) {
+                return Err("not_found");
             }
             plan::parse(q.clone())
         })
         .collect::<Vec<_>>();
-    if plans.iter().all(Result::is_ok) {
-        for plan in &mut plans {
-            if let Ok(p) = plan
-                && let Err(code) = p.pin(host).await
-            {
-                *plan = Err(code);
-                break;
-            }
+    if let Err(error) = host.query_budget.admit(host, &mut plans, queries).await {
+        if !host.query_budget.within_bytes() {
+            return Err(EXPENSIVE.into());
         }
-    }
-    let refusal = host
-        .query_budget
-        .reserve(&host.meta.id, &plans)
-        .err()
-        .or_else(|| {
-            plans
-                .iter()
-                .zip(queries)
-                .find_map(|(p, q)| p.as_ref().err().map(|e| narrow(e, q)))
-        });
-    if let Some(error) = refusal {
-        return Ok(json!(vec![error; plans.len()]));
+        return Ok(refusals(error, plans.len()));
     }
     let mut out = vec![];
-    for (i, p) in plans.into_iter().flatten().enumerate() {
-        let r = &args["resolve"][i];
-        if !r.is_null() && !resolvable(host, &p.refs[0][6..], &r["overrides"]).await {
-            out.push(problem("not_found"));
-            continue;
-        }
+    for p in plans.into_iter().flatten() {
         out.push(
-            run(host, &principal, &p, owner)
+            run(host, &principal, &p, profile)
                 .await
                 .unwrap_or_else(|code| narrow(code, &p.q)),
         );
     }
-    if super::actions::preference_owner(host.state, host.meta)
-        .await
-        .is_err()
+    if host.state.query_release().scoped(owner) != profile
+        || super::actions::preference_owner(host.state, host.meta)
+            .await
+            .is_err()
         || super::actions::account_owner(host.state, host.meta)
             .await
             .is_ok()
@@ -214,42 +207,42 @@ async fn evaluate_batch(
     {
         return Ok(json!(vec![problem("not_found"); queries.len()]));
     }
-    Ok(Value::Array(out))
+    let reply = Value::Array(out);
+    if reply.to_string().len() > 49152 {
+        return Ok(refusals(problem(EXPENSIVE), queries.len()));
+    }
+    Ok(reply)
 }
-async fn resolvable(host: &Reader<'_>, id: &str, overrides: &Value) -> bool {
-    use crate::server::agents::{CallerKind, agent_initiated_allowed, resolve};
-    let Some(owner) = host.meta.owner_user_id.as_deref() else {
-        return false;
-    };
-    let Ok(binding) = resolve(host.state, owner, id, overrides, false).await else {
-        return false;
-    };
-    agent_initiated_allowed(
-        &host.state.accounts,
-        owner,
-        &binding.provider,
-        &binding.account,
-        CallerKind::AgentInitiated,
-    )
-    .await
-    .is_ok()
-}
-async fn run(host: &Reader<'_>, scope: &str, p: &Plan, owner: bool) -> Result<Value> {
+async fn run(host: &Reader<'_>, scope: &str, p: &Plan, profile: Profile) -> Result<Value> {
     if p.q["explain"] == true {
         return Ok(json!({"index":"ref","cost":p.cost,"select":p.q["select"]}));
     }
     if p.q.get("describe").is_some() {
-        return schema::describe(p, owner);
+        return schema::describe(p, profile);
     }
-    let mut data = adapters::load(host, p, scope).await?;
-    if !owner {
-        for snapshot in &mut data {
-            for card in snapshot.cards.values_mut() {
-                card["links"] = json!([]);
-            }
+    let mut data = adapters::load(host, p, scope, profile).await?;
+    for snapshot in &mut data {
+        for card in snapshot.cards.values_mut() {
+            scope_links(card, profile);
         }
     }
+    if !p.resolver.is_null() {
+        return resolution::project(scope, p, &data);
+    }
     eval::execute(scope, p, &data)
+}
+fn scope_links(card: &mut Value, profile: Profile) {
+    if let Some(links) = card["links"].as_array_mut() {
+        let previous = links.len();
+        links.retain(|v| {
+            v.as_str()
+                .and_then(|s| s.split_once(':'))
+                .is_some_and(|(k, _)| profile.allows(k))
+        });
+        if previous != links.len() && card.get("view_rev").is_some() {
+            card["view_rev"] = json!(&digest(&json!([REV, card["ref"], card["links"]]))[..16]);
+        }
+    }
 }
 #[cfg(test)]
 mod tests;

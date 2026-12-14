@@ -1044,3 +1044,46 @@ async fn portolan_admission_uses_the_catalog_and_account_owner() -> Result<()> {
     assert!(blueprint_admission(state, OWNER_ID, &d).await.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn card_admission_uses_one_registry_and_separates_readiness_from_policy() -> Result<()> {
+    use crate::store::provider_accounts::agent_use::AgentInitiatedUse;
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (agent, account) = seed(state, "codex").await?;
+    set_use(state, &account, AgentInitiatedUse::Allow, "cards-allow").await;
+    let mut registry = store(state)?.provider_accounts(OWNER_ID).await?;
+    let index = registry
+        .accounts
+        .iter()
+        .position(|a| a.id.as_str() == account)
+        .unwrap();
+    registry.accounts[index].identity_fingerprint = Some("a".repeat(64));
+    for enabled in [true, false] {
+        let report = crate::config::check_text(
+            crate::config::Scope::Service,
+            &format!("schema = 1\n[accounts]\nnative_claude_sessions = {enabled}\n"),
+            None,
+        );
+        state.service_config.reload(&report).unwrap();
+        let rows = provider_accounts::card_rows(&state.accounts, OWNER_ID, &registry).await?;
+        let row = rows.iter().find(|r| r["id"] == account).unwrap();
+        assert_eq!(row["ready"], true);
+        assert_eq!(row["eligible"], enabled);
+        assert!(row.get("identity_fingerprint").is_none());
+        let candidates = card_candidates(
+            state,
+            OWNER_ID,
+            &registry,
+            std::slice::from_ref(&agent),
+            &Value::Null,
+        )
+        .await?;
+        assert_eq!(candidates[0]["usable"], enabled);
+    }
+    registry.accounts.clear();
+    let candidates = card_candidates(state, OWNER_ID, &registry, &[agent], &Value::Null).await?;
+    assert_eq!(candidates[0]["unusable_reason"], "account_unavailable");
+    assert!(candidates[0]["account_id"].is_null());
+    Ok(())
+}

@@ -43,6 +43,59 @@ fn retry(w: &Window, now: Instant, count: usize, nodes: usize) -> u64 {
     delay
 }
 impl Budget {
+    /// The first reservation includes fixed, bounded source-index probes.
+    /// It survives cancellation, failed planning and the second denial.
+    pub(super) async fn admit(
+        &self,
+        h: &Reader<'_>,
+        plans: &mut [Result<Plan>],
+        queries: &[Value],
+    ) -> std::result::Result<(), Value> {
+        let mut base = 0;
+        for plan in plans.iter_mut().flatten() {
+            base += plan.cost.nodes;
+            if plan.q.get("describe").is_none() && plan.q["explain"] != true {
+                plan.cost.nodes += plan.sources().len() * (plan.cost.kinds.len() + 2);
+            }
+        }
+        self.reserve(&h.meta.id, plans)?;
+        if let Some((i, code)) = plans
+            .iter()
+            .enumerate()
+            .find_map(|(i, p)| p.as_ref().err().map(|e| (i, *e)))
+        {
+            return Err(narrow(code, &queries[i]));
+        }
+        let mut actual = 0;
+        for plan in plans.iter_mut().flatten() {
+            if plan.q.get("describe").is_none() && plan.q["explain"] != true {
+                plan.cost.nodes -= plan.sources().len() * (plan.cost.kinds.len() + 2);
+            }
+            plan.pin(h).await.map_err(|code| narrow(code, &plan.q))?;
+            actual += plan.cost.nodes;
+        }
+        self.extend(&h.meta.id, actual.saturating_sub(base))
+    }
+    pub(super) fn extend(&self, session: &str, extra: usize) -> std::result::Result<(), Value> {
+        if extra == 0 {
+            return Ok(());
+        }
+        let mut p = self.0.lock();
+        if p.cost.nodes + extra > 300 {
+            return Err(problem(EXPENSIVE));
+        }
+        reserve_window(session, 0, extra)?;
+        p.cost.nodes += extra;
+        Ok(())
+    }
+    pub(super) fn within_bytes(&self) -> bool {
+        self.0.lock().cost.bytes <= 49152
+    }
+    #[cfg(test)]
+    pub(super) fn used(&self) -> usize {
+        self.0.lock().cost.nodes
+    }
+
     pub(super) fn reserve(
         &self,
         session: &str,
@@ -52,10 +105,11 @@ impl Budget {
         let mut p = guard.clone();
         let mut page_loop = false;
         p.count += plans.len();
+        p.cost.bytes += plans.iter().filter(|p| p.is_err()).count() * 512;
         for plan in plans.iter().flatten() {
             let c = &plan.cost;
             p.cost.kinds.extend(&c.kinds);
-            p.cost.bytes += c.bytes;
+            p.cost.bytes += c.bytes.max(512);
             p.cost.nodes += c.nodes;
             p.cost.rows += c.rows;
             p.cost.cards += c.cards;
@@ -77,8 +131,16 @@ impl Budget {
             || c.cards > 16
             || c.expanded > 48
             || c.heavy > 2;
-        reserve_window(session, plans.len(), if too_large { 0 } else { nodes })?;
+        let reservation = reserve_window(
+            session,
+            plans.len(),
+            if too_large || page_loop { 0 } else { nodes },
+        );
         guard.count = p.count;
+        if too_large || page_loop || reservation.is_err() {
+            guard.cost.bytes += plans.len() * 512;
+        }
+        reservation?;
         if page_loop {
             return Err(json!({"error":"E-PAGE-LOOP","hint":"narrow where using refine"}));
         }

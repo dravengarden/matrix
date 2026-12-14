@@ -64,7 +64,7 @@ impl Snapshot {
         }
         self.cards.insert(id.into(), v);
     }
-    fn matching(&self, k: &str, w: &Value) -> Set {
+    pub(super) fn matching(&self, k: &str, w: &Value) -> Set {
         let mut ids = self
             .indexes
             .get("kind")
@@ -212,18 +212,20 @@ pub(super) fn resume(p: &Plan, binding: &str) -> Result<Option<(u64, u64)>> {
         u64::from_be_bytes(data[8..16].try_into().unwrap()),
     )))
 }
+pub(super) fn path_mut<'a>(mut v: &'a mut Value, field: &str) -> &'a mut Value {
+    for segment in field.split('.') {
+        v = &mut v[segment];
+    }
+    v
+}
 fn facet_projection(v: &Value, p: &Plan) -> Value {
     let Some(fields) = p.q["select"].as_array() else {
         return v.clone();
     };
     let mut out = json!({});
     for field in fields.iter().filter_map(Value::as_str) {
-        if let Some((key, leaf)) = field.split_once('.') {
-            if let Some(x) = v[key].get(leaf) {
-                out[key][leaf] = x.clone()
-            }
-        } else if let Some(x) = v.get(field) {
-            out[field] = x.clone()
+        if let Some(x) = field.split('.').try_fold(v, |obj, key| obj.get(key)) {
+            *path_mut(&mut out, field) = x.clone();
         }
     }
     out
@@ -255,34 +257,33 @@ fn facet(s: &Snapshot, p: &Plan, name: &str, scope: &str) -> Result<Value> {
         .and_then(|r| r["position"].as_u64())
         .unwrap_or(1);
     let (first, last) = s.stream_bounds.unwrap_or((first, last));
-    let (since, high) = resume(p, &binding)?.unwrap_or((
-        p.q["since"].as_u64().unwrap_or(first.saturating_sub(1)),
-        last,
-    ));
-    if since.saturating_add(1) < first || high > last {
+    let cursor_page = resume(p, &binding)?;
+    let since = cursor_page.map(|c| c.0).or_else(|| p.q["since"].as_u64());
+    let high = cursor_page.map_or(last, |c| c.1);
+    let mut next = since.map_or(first, |n| n.saturating_add(1));
+    if next < first || high > last {
         return Err("position_expired");
     }
     let mut page = vec![];
-    let mut pos = since;
     for row in rows {
         let n = row["position"].as_u64().ok_or(INVALID)?;
-        if n <= since {
+        if since.is_some_and(|v| n <= v) {
             continue;
         }
         if n > high || page.len() == p.take {
             break;
         }
-        if n != pos + 1 {
+        if n != next {
             return Err("position_expired");
         }
-        pos = n;
+        next = n.saturating_add(1);
         page.push(facet_projection(row, p));
     }
-    if pos < high && page.len() < p.take {
-        return Err("position_expired");
-    }
-    if pos < high {
-        out["next"] = json!(cursor(&binding, pos, high))
+    if next <= high {
+        if page.len() < p.take {
+            return Err("position_expired");
+        }
+        out["next"] = json!(cursor(&binding, next - 1, high));
     }
     out["data"] = json!(page);
     out["take"] = json!(p.take);

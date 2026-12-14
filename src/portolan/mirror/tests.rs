@@ -136,6 +136,14 @@ async fn contract(url: &str) -> Result<()> {
     assert_eq!(store.portolan_history().await?.len(), 1);
     assert!(mirror.checkout("other").await?.1.is_empty());
     assert_eq!(mirror.checkout(owner).await?.1.len(), 1);
+    let main = dir.path().join("refs/heads/main");
+    let saved = std::fs::read(&main)?;
+    std::fs::write(&main, "corrupt")?;
+    assert!(mirror.checkout(owner).await.is_err());
+    assert!(store.exporter_state().1);
+    std::fs::write(&main, saved)?;
+    assert_eq!(mirror.checkout(owner).await?.1.len(), 1);
+    assert!(!store.exporter_state().1);
     let caller = operations::Caller {
         services: None,
         defaults_hub: None,

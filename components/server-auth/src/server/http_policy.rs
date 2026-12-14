@@ -286,7 +286,12 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
         return RouteAuth::Product;
     }
     if session_id_from_path(path).is_some() {
-        return if matches!(*method, Method::GET | Method::HEAD) {
+        let card_read = *method == Method::POST
+            && matches!(
+                path.split('/').collect::<Vec<_>>().as_slice(),
+                ["", "api", "sessions", _, "cards", "query"]
+            );
+        return if card_read || matches!(*method, Method::GET | Method::HEAD) {
             RouteAuth::ProductSessionSee
         } else {
             RouteAuth::ProductSessionMutate
@@ -1090,6 +1095,23 @@ pub fn is_admin_console_path(requested: &str) -> bool {
 
 #[cfg(test)]
 #[test]
+fn card_queries_use_session_visibility_even_on_post() {
+    let path = "/api/sessions/sess-0123abcd/cards/query";
+    assert!(matches!(
+        classify_route(&Method::POST, path),
+        RouteAuth::ProductSessionSee
+    ));
+    assert!(matches!(
+        classify_route(&Method::DELETE, path),
+        RouteAuth::ProductSessionMutate
+    ));
+    assert!(matches!(
+        classify_route(&Method::POST, &format!("{path}/other")),
+        RouteAuth::ProductSessionMutate
+    ));
+}
+#[cfg(test)]
+#[test]
 fn pinned_docs_use_the_product_and_session_route_boundaries() {
     for path in ["/api/pinned-docs", "/api/pinned-docs/doc-0123abcd"] {
         assert!(matches!(
@@ -1231,7 +1253,23 @@ mod observability_policy_tests {
             classify_route(&Method::POST, "/api/observability/signal-triage"),
             RouteAuth::ProductOrAdminOperator
         );
-        let mut routes = Router::new();
+        hub.create_local_session(
+            "card-parent".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "parent".into(),
+            crate::core::SessionOrigin::Web,
+            false,
+        );
+        let mut routes = Router::new()
+            .route(
+                "/api/sessions/{id}/cards/query",
+                axum::routing::post(|| async { StatusCode::OK }),
+            )
+            .route(
+                "/api/sessions/{id}/rename",
+                axum::routing::post(|| async { StatusCode::OK }),
+            );
         for path in paths {
             routes = routes.route(path, get(|| async { StatusCode::OK }));
         }
@@ -1266,6 +1304,19 @@ mod observability_policy_tests {
         });
         let _ = rustls::crypto::ring::default_provider().install_default();
         let client = reqwest::Client::new();
+        for (path, expected) in [
+            ("card-parent/cards/query", StatusCode::OK),
+            ("card-parent/rename", StatusCode::FORBIDDEN),
+            ("missing/cards/query", StatusCode::NOT_FOUND),
+        ] {
+            let response = client
+                .post(format!("http://{addr}/api/sessions/{path}"))
+                .bearer_auth("cow_fixture_viewer")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{path}");
+        }
         for path in paths {
             let url = format!("http://{addr}{path}");
             assert_eq!(

@@ -167,6 +167,11 @@ async fn assert_picker_hidden_republish(fail_first_read: bool) {
             panic!("expected Machines broadcast");
         };
         assert_eq!(machines[0].picker_hidden_workspaces, expected);
+        if expected.contains(&"od-1") {
+            let mut keys = vec!["od-1".to_owned(); 301];
+            keys.push("public".into());
+            assert_eq!(snapshots.visible_workspace_count(&keys), 1);
+        }
         assert_eq!(machines[0].workspaces, before.workspaces);
     }
     shutdown_tx.send(true).unwrap();

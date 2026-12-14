@@ -1,5 +1,5 @@
 //! Optional, non-authoritative diagnostics. Only a pinned executable may opt in.
-use super::{digest, schema};
+use super::{Profile, digest, schema};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, process::Stdio, time::Duration};
 use tokio::{
@@ -18,7 +18,7 @@ struct Checker {
     profile: String,
 }
 impl Checker {
-    async fn start(tsgo: &str, strict: bool, profile: String, operator: bool) -> Option<Self> {
+    async fn start(tsgo: &str, strict: bool, profile: String, operator: Profile) -> Option<Self> {
         let dir = tempfile::tempdir().ok()?;
         let config = json!({"compilerOptions":{"noLib":true,"noResolve":true,"types":[],"plugins":[],"strictNullChecks":strict,"noImplicitAny":false,"noUncheckedIndexedAccess":false,"noUnusedLocals":false,"noUnusedParameters":false,"target":"esnext","module":"esnext"},"files":["core.d.ts","program.ts"]});
         for (name, text) in [
@@ -224,19 +224,39 @@ fn diagnostic(code: &str, d: &Value) -> Option<Value> {
     )
 }
 static WARM: Mutex<Option<Checker>> = Mutex::const_new(None);
-pub(crate) async fn precheck(code: &str, host: &impl super::super::Host) -> Option<Value> {
-    let tsgo = option_env!("MATRIX_TSGO")?;
-    if !code.contains("matrix.") || code.contains("import") || code.contains("///") {
-        return None;
-    }
-    checked(tsgo, code, false, 150, host.query_operator().await).await
+pub(crate) async fn prepare(
+    code: &str,
+    host: &impl super::super::Host,
+    remaining: u64,
+) -> (Profile, Option<Value>) {
+    let winner = cowboy::portolan::cards::RELEASE.winner;
+    let deadline = winner.map_or(150, |w| w.deadline_ms.clamp(75, 300));
+    let mut scope = Profile::OFF;
+    let check = async {
+        scope = host.query_profile().await;
+        let settings = winner.filter(|w| w.checker)?;
+        let tsgo = option_env!("MATRIX_TSGO")?;
+        if scope == Profile::OFF
+            || !code.contains("matrix.")
+            || code.contains("import")
+            || code.contains("///")
+        {
+            return None;
+        }
+        checked(tsgo, code, settings.strict_null_checks, deadline, scope).await
+    };
+    let diag = tokio::time::timeout(Duration::from_millis(remaining.min(deadline)), check)
+        .await
+        .ok()
+        .flatten();
+    (scope, diag)
 }
 async fn checked(
     tsgo: &str,
     code: &str,
     strict: bool,
     deadline_ms: u64,
-    operator: bool,
+    operator: Profile,
 ) -> Option<Value> {
     let check = async {
         let profile = digest(&json!([tsgo, strict, schema::declarations(operator)]));
@@ -293,9 +313,18 @@ mod tests {
         let tasks: Vec<Value> = serde_json::from_str(include_str!("tasks-v1.json")).unwrap();
         let mut cells = 0;
         for strict in [false, true] {
-            let mut checker = Checker::start(&tsgo, strict, String::new(), true)
+            let mut checker = Checker::start(&tsgo, strict, String::new(), Profile::ALL)
                 .await
                 .unwrap();
+            for valid in [
+                "return (await matrix.query({ref:'session:a',facet:'stream'})).data.map(x=>x.position)",
+                "return (await matrix.agent.get({ref:['a','b']})).map(x=>x.error ?? x.facts.runtime)",
+                "return (await matrix.query({ref:'agent:a',ifRev:'r'})).unchanged",
+                "return (await matrix.session.get({ref:'s',facet:'stream'})).error",
+                "return (await matrix.agent.get('a')).error",
+            ] {
+                assert_eq!(checker.check(valid).await.unwrap(), json!([]), "{valid}");
+            }
             for task in &tasks {
                 let q = &task["q"];
                 let result = super::super::tests::evaluate(q.clone(), "fixture")
@@ -315,9 +344,15 @@ mod tests {
         assert_eq!(cells, 320);
         eprintln!("{cells} fixture cells, zero false blocks on valid programs");
         assert!(
-            checked("/missing/tsgo", "return matrix.query({})", false, 150, true)
-                .await
-                .is_none()
+            checked(
+                "/missing/tsgo",
+                "return matrix.query({})",
+                false,
+                150,
+                Profile::ALL
+            )
+            .await
+            .is_none()
         );
     }
 
@@ -327,7 +362,7 @@ mod tests {
             return;
         };
         let t = std::time::Instant::now();
-        let mut c = Checker::start(&tsgo, false, String::new(), true)
+        let mut c = Checker::start(&tsgo, false, String::new(), Profile::ALL)
             .await
             .expect("initialize");
         let sample = "const items = [await matrix.query({ref:'agent:a'})]; return items.map(x=>x.facts.rntime)";
@@ -373,7 +408,7 @@ mod tests {
         for _ in 0..3 {
             c.child.kill().await.unwrap();
             assert!(c.check("matrix.query({})").await.is_none());
-            c = Checker::start(&tsgo, false, String::new(), true)
+            c = Checker::start(&tsgo, false, String::new(), Profile::ALL)
                 .await
                 .unwrap();
             assert_eq!(c.check(sample).await.unwrap(), v);

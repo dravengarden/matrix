@@ -1,0 +1,154 @@
+//! Bounded, owner-filtered source indexes. Find never needs a `SessionInfo`,
+//! call Record (including its result), or resolved Route to count or refine.
+use super::{eval::Snapshot, *};
+const UNAVAILABLE: &str = "source_unavailable";
+fn bounded<T>(rows: Vec<T>) -> Result<Vec<T>> {
+    if rows.len() > 4096 {
+        Err(EXPENSIVE)
+    } else {
+        Ok(rows)
+    }
+}
+pub(super) fn agent_keys(p: &Plan, rows: Vec<(String, String, bool)>) -> Result<Vec<String>> {
+    let mut index = Snapshot::default();
+    let predicate = if p.kind.name == "agent" {
+        &p.q["where"]
+    } else if p.q["expand"].get("agent").is_some() {
+        &Value::Null
+    } else {
+        &p.q["where"]["link"]["where"]
+    };
+    let mut fields = json!({});
+    for key in ["name", "kind", "ref"] {
+        if let Some(value) = predicate.get(key) {
+            fields[key] = value.clone();
+        }
+    }
+    // Runtime availability is computed across the whole owner catalog.
+    if p.cost.kinds.contains("runtime") {
+        fields = json!({});
+    }
+    for (id, name, archived) in bounded(rows)? {
+        if !p.cost.kinds.contains("runtime") && predicate["state"] == "archived" && !archived {
+            continue;
+        }
+        let name = if adapters::safe(&name) {
+            &name
+        } else {
+            "[redacted]"
+        };
+        index.insert(json!({"ref":format!("agent:{id}"),"kind":"agent","name":name,"state":"","rev":"","summary":""}));
+    }
+    Ok(index
+        .matching("agent", &fields)
+        .into_iter()
+        .map(|s| s[6..].to_owned())
+        .collect())
+}
+pub(super) async fn find(h: &Reader<'_>, p: &Plan, s: &mut Snapshot) -> Result<()> {
+    let owner = h.meta.owner_user_id.as_deref().ok_or("not_found")?;
+    let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
+    match p.kind.name {
+        "session" => {
+            for (id, runtime, machine, paused) in bounded(h.state.hub.card_session_index(owner))? {
+                let state = if paused { "degraded" } else { "ok" };
+                let links = vec![format!("machine:{machine}"), format!("runtime:{runtime}")];
+                insert(s, "session", &id, state, &runtime, links, None)
+            }
+        }
+        "call" => {
+            for (id, runtime) in bounded(
+                db.card_call_index(&h.meta.id)
+                    .await
+                    .map_err(refusal(UNAVAILABLE))?,
+            )? {
+                insert(
+                    s,
+                    "call",
+                    &id,
+                    "ok",
+                    &runtime,
+                    vec![format!("session:{}", h.meta.id)],
+                    None,
+                )
+            }
+        }
+        "route" => {
+            for (id, members) in &p.inputs.routes {
+                insert(
+                    s,
+                    "route",
+                    id,
+                    "ok",
+                    "",
+                    members.iter().map(|a| format!("agent:{a}")).collect(),
+                    Some(members),
+                )
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn insert(
+    s: &mut Snapshot,
+    k: &str,
+    id: &str,
+    state: &str,
+    runtime: &str,
+    links: Vec<String>,
+    members: Option<&[String]>,
+) {
+    let r = format!("{k}:{id}");
+    let runtime = adapters::safe(runtime).then_some(runtime);
+    let rev = if let Some(ids) = members {
+        adapters::short(&json!(ids))
+    } else {
+        adapters::short(&json!([r, id, null, runtime, null, null, null]))
+    };
+    s.insert(json!({"ref":r,"kind":k,"state":state,"name":id,"rev":rev,"summary":format!("{k} {state}"),"links":links}));
+}
+pub(super) async fn routes(
+    h: &Reader<'_>,
+    owner: &str,
+    inputs: &mut admission::Inputs,
+) -> Result<()> {
+    let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
+    for (id, raw) in bounded(
+        db.card_route_index(owner)
+            .await
+            .map_err(refusal(UNAVAILABLE))?,
+    )? {
+        if !adapters::safe(&id) {
+            continue;
+        }
+        let members: Vec<String> = serde_json::from_str(&raw).map_err(refusal(UNAVAILABLE))?;
+        if members.len() > 16 {
+            return Err(EXPENSIVE);
+        }
+        inputs.routes.insert(id, members);
+    }
+    Ok(())
+}
+
+// A root predicate can narrow the reverse Route index before resolving
+// any member. The existential predicate itself still runs over admitted
+// Agents so a missing or hidden target cannot produce a match.
+pub(super) fn route_keys(p: &Plan, inputs: &mut admission::Inputs) {
+    if let Some(ids) = p.direct("route") {
+        inputs.routes.retain(|id, _| ids.contains(id));
+        return;
+    }
+    let mut where_clause = p.q["where"].clone();
+    if let Some(obj) = where_clause.as_object_mut() {
+        obj.remove("link");
+    }
+    let mut index = Snapshot::default();
+    for (id, members) in &inputs.routes {
+        insert(&mut index, "route", id, "ok", "", vec![], Some(members));
+    }
+    let selected = index.matching("route", &where_clause);
+    inputs
+        .routes
+        .retain(|id, _| selected.contains(&format!("route:{id}")));
+}

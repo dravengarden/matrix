@@ -431,8 +431,12 @@ fn console_budget_counts_utf8_bytes() {
 struct FakeHost;
 
 impl Host for FakeHost {
+    async fn query_profile(&self) -> query::Profile {
+        query::Profile::verified(&["session", "agent", "route"])
+    }
     async fn call(&self, op: &str, args: Value, _remaining: Duration) -> Result<Value, String> {
         match op {
+            "query.batch" => Ok(args["queries"].clone()),
             "session.info" => Ok(json!({"id":"parent-1","status":"busy","queued":2})),
             "calls.inspect" => Ok(json!({"call_id": args["call_id"], "state":"running"})),
             "sessions.info" => Err("not_found".into()),
@@ -1147,6 +1151,33 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     let sandbox = Sandbox::from_pool(std::sync::Arc::new(pool));
     let host = FakeHost;
 
+    let aliases = Program {
+        code: r#"
+          const cards = matrix.cards;
+          return Promise.all([
+            matrix.query({from:"agent",where:{state:"ok"}}),
+            matrix.agent.find({where:{state:"ok"}}),
+            cards.list("agent",{state:"ok"}),
+            cards.get(["agent:a"],true),
+            cards.get({ref:["agent:a"],live:true}),
+            cards.facet("session:s","stream","next"),
+            cards.facet({ref:"session:s",facet:"stream",cursor:"next"}),
+            cards.resolve("route:r","w"),cards.resolve({route:"r",workspace:"w"})
+          ]);
+        "#
+        .into(),
+        typescript: false,
+        module: false,
+        timeout_ms: 10000,
+    };
+    let response = sandbox.execute(&aliases, &host).await;
+    assert_eq!(response["state"], "ok", "{response}");
+    let items = response["value"].as_array().unwrap();
+    assert_eq!(items.len(), 9);
+    for (i, j) in [(0, 1), (0, 2), (3, 4), (5, 6), (7, 8)] {
+        assert_eq!(items[i], items[j]);
+    }
+    assert_eq!(items[3]["source"], "live");
     // 1. Positional + object aliases + listLike array proxy + strict proxy hint + UTF-8 logs
     let program = Program {
         code: r#"
