@@ -139,6 +139,7 @@ export function useDesktopWorkbenchController({
   });
 
   useWorkbenchStatusSync({
+    livePrompt: state.activeBuffer.kind === "new" ? newPrompt : undefined,
     activeBuffer: state.activeBuffer,
     resolved: state.resolved,
     bufferMeta: state.bufferMeta,

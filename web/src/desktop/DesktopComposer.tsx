@@ -7,10 +7,11 @@ import { ensureTrailingImageLine } from "../inlineImages";
 import { createStageStore, type StageStore } from "./stage/deviceLocalStore";
 import { promptDraft, type PromptCaret } from "./stage/promptTargetStore";
 import { Box } from "@mui/material";
+import type { ComposerEditorHandle } from "../ComposerEditor";
 import type { ComposerWorkspaceProps } from "../composer/contracts";
 import { ManagedChildNotice } from "../managedCalls/ManagedChildNotice";
 import { useDesktopManagedChildParent } from "./useDesktopStoreControllers";
-import { useDesktopPromptController, useDesktopPromptSelection } from "./prompt/useDesktopPromptController";
+import { useDesktopDraft, useDesktopPromptController, useDesktopPromptSelection } from "./prompt/useDesktopPromptController";
 import type { PromptTargetStore } from "./prompt/promptSendCapture";
 import { DesktopPromptWorkbench } from "./DesktopPromptWorkbench";
 import { NewPromptCanvas } from "./prompt/NewPromptCanvas";
@@ -49,13 +50,27 @@ function DesktopPromptSelection(props: DesktopComposerProps) {
   );
 }
 
-// Draft persistence, encoders and send acknowledgements have session lifetimes.
-// Publish only committed controllers and detach the outgoing imperative ref so
-// late async work cannot edit the next document. Only the workbench subscribes.
-const SessionController = memo(function SessionController({
-  selection, binding, ...props
-}: DesktopComposerProps & { selection: ReturnType<typeof useDesktopPromptSelection>; binding: BindingStore }) {
-  const ctrl = useDesktopPromptController(props.sessionId, props.status, selection, props.targetStore);
+type SessionProps = DesktopComposerProps & {
+  selection: ReturnType<typeof useDesktopPromptSelection>;
+  binding: BindingStore;
+};
+
+const SessionController = memo(function SessionController(props: SessionProps) {
+  const editorRef = useRef<ComposerEditorHandle>(null);
+  const draft = useDesktopDraft(props.sessionId, editorRef);
+  return <PromptPublisher {...props} editorRef={editorRef} draft={draft} />;
+});
+
+// Detach the outgoing ref so late async work cannot edit the next document.
+const PromptPublisher = memo(function PromptPublisher({
+  selection, binding, editorRef, draft, ...props
+}: SessionProps & {
+  editorRef: React.RefObject<ComposerEditorHandle | null>;
+  draft: ReturnType<typeof useDesktopDraft>;
+}) {
+  const ctrl = useDesktopPromptController(
+    props.sessionId, props.status, selection, editorRef, draft, props.targetStore,
+  );
   useLayoutEffect(() => {
     binding.update(() => ({ ...props, ctrl }));
   });

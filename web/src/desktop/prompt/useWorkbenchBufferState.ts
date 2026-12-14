@@ -26,6 +26,7 @@ import {
   resolveLastSubmittedRow,
   setDesktopPromptStatus,
 } from "../promptBuffer";
+import type { V4NewPromptCallbacks } from "./usePromptBufferActions";
 import type { NewPromptCallbacks } from "../useDesktopBufferActions";
 import type { usePromptCompanion } from "./usePromptCompanion";
 
@@ -160,6 +161,7 @@ export function useWorkbenchEvents({
 }
 
 export function useWorkbenchStatusSync({
+  livePrompt,
   activeBuffer,
   resolved,
   bufferMeta,
@@ -170,7 +172,8 @@ export function useWorkbenchStatusSync({
   resolved: { row: QueuedMessage; index: number; total: number } | null;
   bufferMeta: { dirty: boolean; scheduled: boolean };
   holdStatus: import("../../queueEditingHold").QueueEditHoldStatus;
-  toolbarPresentation: { sendLabel: string; canForce: boolean };
+  livePrompt: V4NewPromptCallbacks | undefined;
+  toolbarPresentation: { sendLabel: string; canForce: boolean; pending: boolean };
 }): void {
   useEffect(() => {
     const kind =
@@ -184,22 +187,31 @@ export function useWorkbenchStatusSync({
     const scheduleLabel = resolved?.row.schedule
       ? fireLabel(resolved.row.schedule.fire_at_ms)
       : undefined;
-    setDesktopPromptStatus({
+    const publish = () => setDesktopPromptStatus({
       kind,
       ...(resolved ? { index: resolved.index, total: resolved.total } : {}),
       dirty: activeBuffer.kind === "new" ? false : bufferMeta.dirty,
       holdStatus: activeBuffer.kind === "queued" ? holdStatus : "none",
       ...(scheduleLabel ? { scheduleLabel } : {}),
       sendLabel: toolbarPresentation.sendLabel,
-      canForce: toolbarPresentation.canForce,
+      canForce: livePrompt?.subscribeReadiness
+        ? livePrompt.sendable && !toolbarPresentation.pending
+        : toolbarPresentation.canForce,
     });
-    return () => resetDesktopPromptStatus();
+    publish();
+    const unsubscribe = livePrompt?.subscribeReadiness?.(publish);
+    return () => {
+      unsubscribe?.();
+      resetDesktopPromptStatus();
+    };
   }, [
     activeBuffer.kind,
     bufferMeta.dirty,
     bufferMeta.scheduled,
     holdStatus,
     resolved,
+    livePrompt,
+    toolbarPresentation.pending,
     toolbarPresentation.canForce,
     toolbarPresentation.sendLabel,
   ]);

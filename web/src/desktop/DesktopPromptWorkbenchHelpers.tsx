@@ -74,6 +74,7 @@ function WorkbenchToolbar(props: DesktopWorkbenchCanvasProps) {
       editorRef={activeEditorProxy}
       sendButtonRef={sendButtonRef}
       canInsert={newPrompt.canInsert}
+      livePrompt={isNew && newPrompt.subscribeReadiness ? newPrompt : undefined}
       sendable={actions.toolbarPresentation.sendable}
       canSave={actions.toolbarPresentation.canSave}
       canJumpFront={actions.toolbarPresentation.canJumpFront}
