@@ -1,0 +1,21 @@
+version = 1
+select = """(event == 'cowboy.session.startup.native-spawn' ||
+event == 'cowboy.session.startup.ready') && id != ''"""
+group_by = ["svc"]
+
+[fields]
+svc = { attr = "service", type = "string" }
+event = { attr = "event_name", type = "string", missing = "default", default = "" }
+id = { attr = "attributes.cowboy.session.id", type = "string", missing = "default", default = "" }
+
+[track]
+pattern = "sequence"
+key = "id"
+ttl_ms = 60000
+max_keys = 256
+start = "event == 'cowboy.session.startup.native-spawn'"
+end = "event == 'cowboy.session.startup.ready'"
+
+[reduce]
+pairs = { op = "count" }
+peak_ms = { op = "max", expr = "elapsed_ms" }

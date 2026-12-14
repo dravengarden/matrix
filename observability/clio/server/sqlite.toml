@@ -1,0 +1,11 @@
+version = 1
+select = "true"
+group_by = ["svc"]
+
+[fields]
+svc = { attr = "service", type = "string" }
+line = { attr = "msg", type = "string", missing = "default", default = "" }
+
+[reduce]
+busy = { op = "count_if", expr = "line.contains('database is locked') || line.contains('database table is locked') || line.contains('SQLITE_BUSY') || line.contains('SQLITE_LOCKED')" }
+scope_warn = { op = "count_if", expr = "line.contains(' WARN ') && line.contains('sqlite_error_scope')" }
