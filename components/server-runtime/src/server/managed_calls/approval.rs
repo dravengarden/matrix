@@ -226,14 +226,15 @@ impl Parent {
     /// replaced (it elapsed while the agent kept asking) takes the new id.
     fn ask(&mut self, key: ApprovalKey, asked: Asked, now: Instant) {
         if let Some(waiting) = self.waiting.get_mut(&key) {
+            if waiting.asked.approval_id != asked.approval_id {
+                waiting.asked = asked;
+                waiting.seen = now;
+                self.revision += 1;
+                return;
+            }
             waiting.seen = now;
             waiting.asked.reason = asked.reason;
             waiting.asked.ttl = waiting.asked.ttl.max(asked.ttl);
-            if waiting.asked.approval_id != asked.approval_id {
-                waiting.asked.approval_id = asked.approval_id;
-                waiting.asked.fingerprint = asked.fingerprint;
-                self.revision += 1;
-            }
             if waiting.asked.deferred.is_none() {
                 waiting.asked.deferred = asked.deferred;
             }
@@ -254,6 +255,18 @@ pub struct Approvals {
     parents: Mutex<HashMap<String, Parent>>,
     /// Approval ids whose deferred launch runs in this process now.
     launching: Mutex<HashSet<String>>,
+    /// Per-parent serialization of `Decision::Session` policy widenings.
+    policy_locks: Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl Approvals {
+    pub(super) fn policy_lock(&self, parent: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        self.policy_locks
+            .lock()
+            .entry(parent.to_owned())
+            .or_default()
+            .clone()
+    }
 }
 
 fn approval_id() -> String {
@@ -434,6 +447,48 @@ impl Approvals {
             .find(|(_, _, preset)| *preset)
             .or_else(|| consumed.first())
             .map(|(id, _, _)| id.clone())
+    }
+
+    /// Drop every decision and waiting entry of an admitted request matching
+    /// `fingerprint`; returns the decided `(approval_id, fingerprint, is_preset)`
+    /// instances.
+    fn consume_matching(
+        &self,
+        parent: &str,
+        request_id: &str,
+        fingerprint: &str,
+    ) -> Vec<(String, String, bool)> {
+        let mut parents = self.parents.lock();
+        let Some(entry) = parents.get_mut(parent) else {
+            return Vec::new();
+        };
+        let matching: Vec<ApprovalKey> = entry
+            .decided
+            .iter()
+            .filter(|(key, decided)| {
+                key.request_id == request_id && decided.fingerprint == fingerprint
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut consumed = Vec::new();
+        for key in matching {
+            if let Some(decided) = entry.decided.remove(&key) {
+                let preset = matches!(key.scope, ApprovalScope::Preset(_));
+                consumed.push((decided.approval_id, decided.fingerprint, preset));
+            }
+        }
+        let before = entry.waiting.len();
+        entry.waiting.retain(|key, waiting| {
+            !(key.request_id == request_id && waiting.asked.fingerprint == fingerprint)
+        });
+        if entry.waiting.len() != before {
+            entry.revision += 1;
+        }
+        entry.order.retain(|key| entry.waiting.contains_key(key));
+        if entry.is_empty() {
+            parents.remove(parent);
+        }
+        consumed
     }
 
     /// Drop every decision and waiting entry of an admitted request; returns
@@ -934,10 +989,35 @@ mod tests {
 
     const PARENT: &str = "parent";
 
-    async fn durable_fixture() -> crate::server::capability_exposure::test_support::Fixture {
-        let fixture = crate::server::peer_notices::tests::fixture().await;
+    struct DurableFixture {
+        inner: crate::server::capability_exposure::test_support::Fixture,
+        _stop: tokio::sync::watch::Sender<bool>,
+        _writer: tokio::task::JoinHandle<()>,
+    }
+
+    impl std::ops::Deref for DurableFixture {
+        type Target = crate::server::capability_exposure::test_support::Fixture;
+        fn deref(&self) -> &Self::Target {
+            &self.inner
+        }
+    }
+
+    impl Drop for DurableFixture {
+        fn drop(&mut self) {
+            let _ = self._stop.send(true);
+            self._writer.abort();
+        }
+    }
+
+    async fn durable_fixture() -> DurableFixture {
+        let mut fixture = crate::server::peer_notices::tests::fixture().await;
         fixture.add(PARENT, "claude-code", false).await;
-        fixture
+        let (_stop, _writer) = crate::server::peer_notices::tests::attach_store_hub(&mut fixture);
+        DurableFixture {
+            inner: fixture,
+            _stop,
+            _writer,
+        }
     }
 
     fn store(state: &crate::server::AppState) -> &Store {
@@ -1033,7 +1113,7 @@ mod tests {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
         let req = request("r-restart");
-        let (gate, id) = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+        let (gate, id) = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
             .await
             .unwrap();
         assert_eq!(gate, Gate::Pending);
@@ -1067,7 +1147,7 @@ mod tests {
         );
         assert!(after["prompt_revision"].as_u64() >= before["prompt_revision"].as_u64());
         // The agent's retry joins the same instance instead of asking anew.
-        let retried = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+        let retried = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
             .await
             .unwrap();
         assert_eq!(retried, (Gate::Pending, Some(id.clone())));
@@ -1080,11 +1160,16 @@ mod tests {
         // A decision also survives a restart before the call is admitted.
         forget_projection(state);
         recovery::recover(state, store(state), never_dispatch).await;
-        let approved = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+        let approved = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
             .await
             .unwrap();
         assert_eq!(approved, (Gate::Approved, Some(id.clone())));
-        assert_eq!(note_admitted(state, PARENT, "r-restart"), Some(id.clone()));
+        assert_eq!(note_admitted(state, PARENT, "r-restart", "wrong-fp"), None);
+        let fp = fingerprint("codex", None, &req);
+        assert_eq!(
+            note_admitted(state, PARENT, "r-restart", &fp),
+            Some(id.clone())
+        );
         for _ in 0..200 {
             if row(state, &id).await.state == ApprovalState::Admitted {
                 break;
@@ -1093,7 +1178,7 @@ mod tests {
         }
         assert_eq!(row(state, &id).await.state, ApprovalState::Admitted);
         // Admission consumed the once-approval.
-        let again = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+        let again = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
             .await
             .unwrap();
         assert_eq!(again.0, Gate::Pending);
@@ -1105,7 +1190,7 @@ mod tests {
         let fixture = durable_fixture().await;
         let state = &fixture.state;
         let req = request("r-fp");
-        let (_, id) = gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+        let (_, id) = gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
             .await
             .unwrap();
         let id = id.unwrap();
@@ -1119,19 +1204,34 @@ mod tests {
         };
         for mutated in [&instruction, &schema] {
             let (gate, conflicting) =
-                gate_policy(state, PARENT, mutated, "codex", "calls_disabled")
+                gate_policy(state, PARENT, mutated, "codex", None, "calls_disabled")
                     .await
                     .unwrap();
             assert_eq!(gate, Gate::Conflict);
             assert_eq!(conflicting.as_deref(), Some(id.as_str()));
         }
-        let (gate, _) = gate_policy(state, PARENT, &req, "claude-code", "calls_disabled")
+        let (gate, _) = gate_policy(state, PARENT, &req, "claude-code", None, "calls_disabled")
             .await
             .unwrap();
         assert_eq!(
             gate,
             Gate::Conflict,
             "another target agent is another input"
+        );
+        let (gate, _) = gate_policy(
+            state,
+            PARENT,
+            &req,
+            "codex",
+            Some("astra-max"),
+            "calls_disabled",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            gate,
+            Gate::Conflict,
+            "another requested preset is another input"
         );
         assert_eq!(conflict(Some(&id))["error"]["code"], CONFLICT_CODE);
         assert_eq!(conflict(Some(&id))["error"]["admission"], "not_submitted");
@@ -1190,14 +1290,14 @@ mod tests {
         );
         // The original inputs hold the decision; a mutated retry still cannot.
         assert_eq!(
-            gate_policy(state, PARENT, &req, "codex", "calls_disabled")
+            gate_policy(state, PARENT, &req, "codex", None, "calls_disabled")
                 .await
                 .unwrap()
                 .0,
             Gate::Approved
         );
         assert_eq!(
-            gate_policy(state, PARENT, &schema, "codex", "calls_disabled")
+            gate_policy(state, PARENT, &schema, "codex", None, "calls_disabled")
                 .await
                 .unwrap()
                 .0,

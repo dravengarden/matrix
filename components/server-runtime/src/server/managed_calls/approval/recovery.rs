@@ -37,9 +37,11 @@ pub fn spawn(state: &Arc<AppState>) {
     let weak = Arc::downgrade(state);
     let mut shutdown = state.shutdown.clone();
     tokio::spawn(async move {
-        if let Some(state) = weak.upgrade() {
-            recover(&state, &store, live_dispatch).await;
-        }
+        let mut recovered = if let Some(state) = weak.upgrade() {
+            recover_result(&state, &store, live_dispatch).await.is_ok()
+        } else {
+            return;
+        };
         let mut sweeps: u32 = 0;
         loop {
             tokio::select! {
@@ -48,6 +50,12 @@ pub fn spawn(state: &Arc<AppState>) {
             }
             let Some(state) = weak.upgrade() else { return };
             sweeps = sweeps.wrapping_add(1);
+            if !recovered {
+                recovered = recover_result(&state, &store, live_dispatch).await.is_ok();
+                if recovered {
+                    continue;
+                }
+            }
             sweep(
                 &state,
                 &store,
@@ -60,6 +68,7 @@ pub fn spawn(state: &Arc<AppState>) {
 }
 
 /// Startup recovery; returns each pending launch's outcome.
+#[cfg(test)]
 pub(super) async fn recover<F, Fut>(
     state: &Arc<AppState>,
     store: &Store,
@@ -69,12 +78,26 @@ where
     F: Fn(Arc<AppState>, crate::core::SessionMeta, DeferredCall) -> Fut,
     Fut: Future<Output = Value>,
 {
+    recover_result(state, store, dispatch)
+        .await
+        .unwrap_or_default()
+}
+
+async fn recover_result<F, Fut>(
+    state: &Arc<AppState>,
+    store: &Store,
+    dispatch: F,
+) -> Result<Vec<(String, Launch)>, ()>
+where
+    F: Fn(Arc<AppState>, crate::core::SessionMeta, DeferredCall) -> Fut,
+    Fut: Future<Output = Value>,
+{
     let now = now_ms();
     let rows = match store.load_recoverable_approvals(now).await {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, "approval recovery unavailable; the sweep retries");
-            return Vec::new();
+            return Err(());
         }
     };
     // A crash between a Session decision and its settings write must never
@@ -106,7 +129,7 @@ where
     for parent in &parents {
         broadcast(state, parent);
     }
-    launch_pending(state, store, rows, &dispatch).await
+    Ok(launch_pending(state, store, rows, &dispatch).await)
 }
 
 /// One sweep: expire elapsed rows, retry unsettled work, maybe prune.

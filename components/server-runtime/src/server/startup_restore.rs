@@ -186,14 +186,14 @@ async fn restore_launch_policies(store: &Store, hub: &Hub) -> anyhow::Result<()>
 /// Their watch records retain the reminder history for the resumed observer.
 async fn withdraw_restored_peer_reminders(store: &Store, restored: &mut [RestoredSession]) {
     for session in restored {
-        let reminders: Vec<String> = session
+        let candidates: Vec<String> = session
             .queue
             .iter()
-            .filter(|row| is_peer_reminder(row))
+            .filter(|row| is_session_notice_candidate(row))
             .filter_map(|row| row.cmid.clone())
             .collect();
         let mut changed = false;
-        for cmid in reminders {
+        for cmid in candidates {
             let ledger = match store.peer_notice(&session.meta.id, &cmid).await {
                 Ok(ledger) => ledger,
                 Err(error) => {
@@ -202,13 +202,19 @@ async fn withdraw_restored_peer_reminders(store: &Store, restored: &mut [Restore
                 }
             };
             let Some(ledger) = ledger else {
-                // A pre-ledger reminder has no durable row to retire.
-                session
-                    .queue
-                    .retain(|row| row.cmid.as_deref() != Some(cmid.as_str()));
-                changed = true;
+                // A pre-ledger reminder has no durable row to retire; leave
+                // non-reminder session notices intact for dispatch/adoption.
+                if crate::agent_model::is_peer_reminder_cmid(&cmid) {
+                    session
+                        .queue
+                        .retain(|row| row.cmid.as_deref() != Some(cmid.as_str()));
+                    changed = true;
+                }
                 continue;
             };
+            if ledger.notice_kind != crate::store::PeerNoticeKind::Reminder {
+                continue;
+            }
             let mut next = session.queue.clone();
             next.retain(|row| row.cmid.as_deref() != Some(cmid.as_str()));
             let retired = store
@@ -240,8 +246,17 @@ async fn withdraw_restored_peer_reminders(store: &Store, restored: &mut [Restore
     }
 }
 
-fn is_peer_reminder(row: &crate::core::QueuedMessage) -> bool {
+fn is_session_notice_candidate(row: &crate::core::QueuedMessage) -> bool {
     matches!(&row.origin, Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source }) if source == "session_notice")
+        && row
+            .cmid
+            .as_deref()
+            .is_some_and(|cmid| cmid.starts_with(crate::agent_model::PEER_NOTICE_PREFIX))
+}
+
+#[cfg(test)]
+fn is_peer_reminder(row: &crate::core::QueuedMessage) -> bool {
+    is_session_notice_candidate(row)
         && row
             .cmid
             .as_deref()

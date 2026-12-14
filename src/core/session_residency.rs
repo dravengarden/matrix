@@ -237,6 +237,12 @@ impl Hub {
         *self.inner.residency_store.lock() = Some(store);
     }
 
+    /// Return the installed durable Store handle, if configured.
+    #[must_use]
+    pub fn residency_store(&self) -> Option<crate::store::Store> {
+        self.inner.residency_store.lock().clone()
+    }
+
     async fn ensure_resident_with<F, Fut>(
         &self,
         id: &str,

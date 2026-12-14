@@ -1242,6 +1242,7 @@ mod tests {
         hub.schedule_wakeup(id, 60, "replacement wakeup".into());
         let Some(ScheduleCmd::Arm {
             session_id,
+            generation,
             fire_at_ms,
             prompt,
         }) = tokio::time::timeout(Duration::from_secs(5), armed.recv())
@@ -1250,6 +1251,7 @@ mod tests {
         else {
             panic!("the admitted replacement arms the scheduler");
         };
+        assert_eq!(generation, 2);
         assert_eq!(
             (session_id.as_str(), prompt.as_str()),
             (id, "replacement wakeup")
@@ -1265,6 +1267,7 @@ mod tests {
         scheduler_tx
             .send(ScheduleCmd::Arm {
                 session_id,
+                generation,
                 fire_at_ms: 0,
                 prompt,
             })

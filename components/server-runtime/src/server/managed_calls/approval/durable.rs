@@ -100,14 +100,15 @@ pub async fn gate_policy(
     parent: &str,
     request: &Request,
     agent: &str,
+    preset: Option<&str>,
     reason: &'static str,
 ) -> Result<(Gate, Option<String>), Value> {
-    let fingerprint = fingerprint(agent, None, request);
+    let fingerprint = fingerprint(agent, preset, request);
     let asked = asked(
         request,
         (agent, &fingerprint),
         reason,
-        None,
+        preset.map(str::to_owned),
         None,
         String::new(),
     );
@@ -242,11 +243,20 @@ async fn gate(
     }
 }
 
-/// An admitted request no longer needs its decision: consume the exact
-/// decided instances durably. Returns the approval id a person decided for
-/// it (preferring a preset approval), for the call's transcript anchor.
-pub fn note_admitted(state: &AppState, parent: &str, request_id: &str) -> Option<String> {
-    let consumed = state.managed_calls.approvals.consume(parent, request_id);
+/// An admitted request no longer needs its decision: consume only the exact
+/// decided instances matching `fingerprint`. Returns the approval id a person
+/// decided for it (preferring a preset approval), for the call's transcript
+/// anchor.
+pub fn note_admitted(
+    state: &AppState,
+    parent: &str,
+    request_id: &str,
+    fingerprint: &str,
+) -> Option<String> {
+    let consumed = state
+        .managed_calls
+        .approvals
+        .consume_matching(parent, request_id, fingerprint);
     let shown = consumed
         .iter()
         .find(|(_, _, preset)| *preset)
@@ -376,7 +386,8 @@ pub async fn decide(
                 row,
                 ApprovalNoticeOutcome::Declined,
                 &notice.notice_text,
-            );
+            )
+            .await;
         }
     }
     let pending: Vec<ManagedCallApproval> = decided.into_iter().filter(pending_launch).collect();
@@ -434,10 +445,18 @@ pub(super) async fn apply_policy(
     if agents.is_empty() {
         return;
     }
+    let _policy_guard = state
+        .managed_calls
+        .approvals
+        .policy_lock(&meta.id)
+        .lock_owned()
+        .await;
     crate::server::agent_tools::allow_session(state, meta, &agents);
-    if let Some(barrier) = state.hub.store_barrier()
-        && !matches!(barrier.await, Ok(Ok(true)))
-    {
+    let Some(barrier) = state.hub.store_barrier() else {
+        tracing::warn!(session = %meta.id, "session policy widening store barrier unavailable");
+        return;
+    };
+    if !matches!(barrier.await, Ok(Ok(true))) {
         tracing::warn!(session = %meta.id, "session policy widening not yet durable");
         return;
     }

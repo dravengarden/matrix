@@ -410,7 +410,17 @@ impl Hub {
         }
         drop(claims);
         let mut queue = Self::durable_queue_snapshot(session);
-        if !queue.iter().any(|row| row.cmid.as_deref() == Some(cmid)) {
+        if let Some(existing) = queue.iter().find(|row| row.cmid.as_deref() == Some(cmid)) {
+            let expected = notice_source(cmid);
+            let trusted = matches!(
+                &existing.origin,
+                Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source })
+                    if source == expected
+            );
+            if !trusted {
+                return None;
+            }
+        } else {
             if session.in_flight
                 && session
                     .dispatched_cmids
@@ -419,7 +429,7 @@ impl Hub {
             {
                 return None;
             }
-            let origin = crate::prompt_origin::DeliveryOrigin::cowboy("session_notice");
+            let origin = crate::prompt_origin::DeliveryOrigin::cowboy(notice_source(cmid));
             queue.push(QueuedMessage {
                 id: self.next_qid(),
                 text: text.to_owned(),
@@ -432,6 +442,24 @@ impl Hub {
             });
         }
         Some((queue, session.drafts.clone()))
+    }
+
+    /// Whether `sender`'s durable queue holds a non-Cowboy row with `cmid`
+    /// (e.g., a pre-S3 client-authored message using a reserved prefix).
+    #[must_use]
+    pub fn has_foreign_queued_cmid(&self, sender: &str, cmid: &str) -> bool {
+        let expected = notice_source(cmid);
+        let sessions = self.inner.sessions.lock();
+        sessions.get(sender).is_some_and(|session| {
+            Self::durable_queue_snapshot(session).iter().any(|row| {
+                row.cmid.as_deref() == Some(cmid)
+                    && !matches!(
+                        &row.origin,
+                        Some(crate::prompt_origin::DeliveryOrigin::Cowboy { source })
+                            if source == expected
+                    )
+            })
+        })
     }
 
     /// Older Controllers dropped a returned notice's memory wait after an

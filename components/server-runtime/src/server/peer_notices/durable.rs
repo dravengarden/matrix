@@ -115,7 +115,8 @@ pub(in crate::server) async fn stage(
         anyhow::bail!("peer notice sender is still reconciling");
     }
     let foreign = store.notice_dispatch_provenance(sender, &effective).await?
-        == NoticeDispatchProvenance::Foreign;
+        == NoticeDispatchProvenance::Foreign
+        || hub.has_foreign_queued_cmid(sender, &effective);
     let text = existing
         .as_ref()
         .map_or(spec.text, |row| row.ledger.notice_text.as_str())
@@ -166,7 +167,7 @@ pub(in crate::server) async fn stage(
         effective = rebind(store, sender, spec.cmid).await?;
     }
     let row_id =
-        recovery::write_confirmed_notice(hub, commit, spec.owner, &effective, &text).await?;
+        recovery::write_confirmed_notice_queue(hub, commit, spec.owner, &effective, &text).await?;
     retire_watches(store, &spec.watches).await?;
     Ok(Staged::Queued { row_id })
 }
@@ -216,11 +217,26 @@ pub(super) async fn withdraw_reminder(hub: &Hub, store: Option<&Store>, sender: 
     let Some((mut queue, drafts)) = hub.durable_pending_snapshot(sender) else {
         return;
     };
-    queue.retain(|row| row.cmid.as_deref() != Some(cmid));
+    let existing = match store.peer_notice(sender, cmid).await {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(sender, cmid, %error, "peer reminder lookup failed; keeping ledger row");
+            return;
+        }
+    };
+    let effective = existing
+        .as_ref()
+        .map_or(cmid, |row| row.ledger.effective_cmid())
+        .to_owned();
+    let logical = existing
+        .as_ref()
+        .map_or(cmid, |row| row.ledger.completion_id.as_str())
+        .to_owned();
+    queue.retain(|row| row.cmid.as_deref() != Some(effective.as_str()));
     let result = store
         .withdraw_unclaimed_peer_reminder(
             sender,
-            cmid,
+            &logical,
             PendingSnapshot {
                 queue: &queue,
                 drafts: &drafts,
@@ -230,11 +246,11 @@ pub(super) async fn withdraw_reminder(hub: &Hub, store: Option<&Store>, sender: 
         .await;
     match result {
         Ok(true) => {
-            hub.remove_queued_by_cmid(sender, cmid);
+            hub.remove_queued_by_cmid(sender, &effective);
         }
         Ok(false) => {
-            if matches!(store.peer_notice(sender, cmid).await, Ok(None)) {
-                hub.remove_queued_by_cmid(sender, cmid);
+            if existing.is_none() {
+                hub.remove_queued_by_cmid(sender, &effective);
             }
         }
         Err(error) => {

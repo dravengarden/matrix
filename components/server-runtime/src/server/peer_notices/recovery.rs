@@ -344,7 +344,7 @@ pub(in crate::server) async fn begin_confirmed_notice(
     }
 }
 
-pub(in crate::server) async fn write_confirmed_notice(
+pub(in crate::server) async fn write_confirmed_notice_queue(
     hub: &Hub,
     commit: &ConfirmedNoticeCommit,
     owner: Option<&str>,
@@ -360,8 +360,43 @@ pub(in crate::server) async fn write_confirmed_notice(
     }
 }
 
+pub(in crate::server) async fn write_confirmed_notice(
+    hub: &Hub,
+    commit: &ConfirmedNoticeCommit,
+    owner: Option<&str>,
+    cmid: &str,
+    text: &str,
+) -> anyhow::Result<String> {
+    // Route live `signal-digest:` emissions through the durable `peer_notices`
+    // ledger at emit time (including foreign-collision rebinding) so they are
+    // protected by `session_work` and recovery before any checkpoint advances.
+    if cmid
+        .strip_prefix(crate::agent_model::PEER_NOTICE_PREFIX)
+        .is_some_and(|rest| rest.starts_with("signal-digest:"))
+        && let Some(store) = hub.residency_store()
+    {
+        let spec = super::durable::Spec {
+            sender: &commit.sender,
+            owner,
+            cmid,
+            kind: PeerNoticeKind::SignalDigest,
+            member_keys: Vec::new(),
+            startup_failure_json: None,
+            text,
+            watches: Vec::new(),
+        };
+        return match super::durable::stage(hub, &store, commit, &spec).await? {
+            super::durable::Staged::Queued { row_id } => Ok(row_id),
+            super::durable::Staged::Settled => Ok(String::new()),
+        };
+    }
+    write_confirmed_notice_queue(hub, commit, owner, cmid, text).await
+}
+
 pub(in crate::server) fn wake_confirmed_notice(hub: &Hub, sender: &str, row: &str) {
-    hub.drain_peer_notice(sender, row);
+    if !row.is_empty() {
+        hub.drain_peer_notice(sender, row);
+    }
 }
 
 pub(super) async fn save_terminal(

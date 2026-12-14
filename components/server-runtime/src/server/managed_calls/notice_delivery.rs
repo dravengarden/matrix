@@ -515,21 +515,30 @@ pub async fn prune_settled_restored_notices(
 
 /// Reconcile and recover unsettled completion notices after Controller start.
 pub async fn recover(state: &AppState, store: &Store) {
-    recover_in(&state.hub, store).await;
+    let mut needs_ledger_retry = recover_in(&state.hub, store).await;
     // A `dispatch_unconfirmed` notice with no in-flight prompt and no live
-    // worker epoch can never be confirmed: retire it. Rows whose Machine has
-    // not settled yet are retried a bounded number of times.
+    // worker epoch can never be confirmed: retire it. Also retry unsettled
+    // ledger reconciliation when an earlier pass hit transient store/enqueue
+    // failures or Machines had not yet settled.
+    let mut shutdown = state.shutdown.clone();
     for attempt in 0..IRRECOVERABLE_SWEEPS {
-        if s3::retire_irrecoverable(state, store).await == 0 {
+        let deferred_retire = s3::retire_irrecoverable(state, store).await;
+        if !needs_ledger_retry && deferred_retire == 0 {
             break;
         }
         if attempt + 1 < IRRECOVERABLE_SWEEPS {
-            tokio::time::sleep(IRRECOVERABLE_SWEEP_INTERVAL).await;
+            tokio::select! {
+                _ = shutdown.wait_for(|stopping| *stopping) => return,
+                () = tokio::time::sleep(IRRECOVERABLE_SWEEP_INTERVAL) => {}
+            }
+            if needs_ledger_retry {
+                needs_ledger_retry = s3::recover_ledgers(&state.hub, store).await;
+            }
         }
     }
 }
 
-pub async fn recover_in(hub: &Hub, store: &Store) {
+pub async fn recover_in(hub: &Hub, store: &Store) -> bool {
     // 1. Prune already-settled notices lingering in restored Hub queues before dispatch.
     //    Hold the per-session commit lock across delivery lookup and exact row_id
     //    removal so a concurrent `UndeliveredPrompt` reopen can never be deleted.
@@ -558,6 +567,7 @@ pub async fn recover_in(hub: &Hub, store: &Store) {
     // 2. Keyset-page through all unsettled and promotable-unknown notices so
     //    older paused/held parents can never starve later notices.
     let mut cursor: Option<(i64, String)> = None;
+    let mut call_recovery_failed = false;
     loop {
         let after = cursor.as_ref().map(|(ts, id)| (*ts, id.as_str()));
         let page = match store
@@ -567,7 +577,8 @@ pub async fn recover_in(hub: &Hub, store: &Store) {
             Ok(page) => page,
             Err(error) => {
                 tracing::warn!(%error, "managed call notice recovery unavailable");
-                return;
+                call_recovery_failed = true;
+                break;
             }
         };
         let page_len = page.len();
@@ -584,7 +595,7 @@ pub async fn recover_in(hub: &Hub, store: &Store) {
 
     // 3. The S3 peer and approval ledgers reconcile through the same path,
     //    plus the roll-forward rules for rows an S1 Controller handled.
-    s3::recover_ledgers(hub, store).await;
+    call_recovery_failed | s3::recover_ledgers(hub, store).await
 }
 
 async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDelivery) {

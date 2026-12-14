@@ -40,7 +40,7 @@ pub use recovery::recover;
 use recovery::{SavedReminder, Terminal, initial_startup_failure_revision};
 pub(super) use recovery::{
     begin_confirmed_notice, recoverable_codex_watches, wake_confirmed_notice,
-    write_confirmed_notice,
+    write_confirmed_notice, write_confirmed_notice_queue,
 };
 use tokio::time::Instant as DeadlineClock;
 
@@ -576,7 +576,23 @@ async fn start_new_watch(
         let refusal = match recovery::persist(store, &watch.record).await {
             Some(PeerWatchAdmission::SenderUnavailable) => Some("sender_unavailable"),
             Some(PeerWatchAdmission::TargetUnavailable) => Some("target_unavailable"),
-            Some(PeerWatchAdmission::Admitted) | None => None,
+            Some(PeerWatchAdmission::Admitted) => None,
+            None => {
+                // Reconcile an ambiguous persistence failure by exact watch
+                // identity before deciding; fail closed if unconfirmed.
+                match store
+                    .peer_watch_exists(
+                        &watch.record.sender,
+                        &watch.record.target,
+                        &watch.record.prompt,
+                        &watch.record.generation,
+                    )
+                    .await
+                {
+                    Ok(true) => None,
+                    _ => Some("store_unavailable"),
+                }
+            }
         };
         if let Some(code) = refusal {
             if let Some(object) = receipt.as_object_mut() {

@@ -103,21 +103,48 @@ fn failed_text(row: &ManagedCallApproval, detail: &str) -> String {
     )
 }
 
-/// Queue a durable outcome notice under its completion id. The
-/// `approval_notices` row already exists; a lost queue write is recovered
-/// from that ledger.
-pub(super) fn enqueue_notice(
+/// Queue a durable outcome notice under its completion id through the
+/// rollback-safe confirmed queue writer before waking the parent. The
+/// `approval_notices` row already exists; if the queue write fails, notice
+/// recovery retries from that ledger.
+pub(super) async fn enqueue_notice(
     state: &AppState,
     row: &ManagedCallApproval,
     outcome: ApprovalNoticeOutcome,
     text: &str,
 ) {
-    state.hub.submit_automatic(
-        &row.parent_session_id,
-        text.to_owned(),
-        approval_notice_completion_id(&row.approval_id, outcome),
-        NOTICE_SOURCE,
-    );
+    let parent = &row.parent_session_id;
+    let Some(owner) = state
+        .hub
+        .session_info(parent)
+        .map(|info| info.meta.owner_user_id)
+    else {
+        return;
+    };
+    let cmid = approval_notice_completion_id(&row.approval_id, outcome);
+    let commit = crate::server::peer_notices::begin_confirmed_notice(&state.hub, parent).await;
+    match crate::server::peer_notices::write_confirmed_notice(
+        &state.hub,
+        &commit,
+        owner.as_deref(),
+        &cmid,
+        text,
+    )
+    .await
+    {
+        Ok(row_id) => {
+            drop(commit);
+            crate::server::peer_notices::wake_confirmed_notice(&state.hub, parent, &row_id);
+        }
+        Err(error) => {
+            tracing::warn!(
+                parent,
+                cmid,
+                %error,
+                "approval outcome notice queue write failed; notice recovery will retry"
+            );
+        }
+    }
 }
 
 /// Without a Store nothing can launch (calls need their ledger); a decline
@@ -181,17 +208,34 @@ pub(super) async fn live_dispatch(
     let Some(store) = state.store.clone() else {
         return retryable();
     };
-    // Launch as the parent would submit it: with its current authority. A
-    // parent whose runtime has not reconnected yet (after a restart) keeps
-    // the launch pending for the next sweep instead of failing it.
-    if super::super::coordinator::current_authority(&state, &meta.id).is_none() {
-        return retryable();
-    }
     let Ok(ledger) =
         crate::managed_calls::service::Ledger::for_parent(store, &state.service_id, &meta)
     else {
         return retryable();
     };
+    // Observe an already-committed call receipt before waiting for runtime
+    // settlement or a live parent worker, so crash recovery settles immediately.
+    match ledger.observe(&call.request.request_id).await {
+        Ok(Some(existing)) => {
+            super::super::runner::ensure_runner(&state, &existing);
+            return json!({"schema":1,"state":"running","call_id":existing.call_id,"request_id":existing.request_id});
+        }
+        Ok(None) => {}
+        Err(_) => return retryable(),
+    }
+    // Wait only while the parent's Machine is still reconnecting/reconciling
+    // after a restart; a settled dormant (`Exited`) parent still launches its
+    // approved deferred call and receives its completion notice.
+    if state.hub.session_runtime_reconciliation_pending(&meta.id)
+        || !crate::server::startup_tasks::runtime_machine_settled(
+            &state.machine_control,
+            &state.runtime_router,
+            &meta.machine_id,
+            false,
+        )
+    {
+        return retryable();
+    }
     let preset = match call.request.conversation {
         crate::managed_calls::Conversation::Continue { .. } => None,
         crate::managed_calls::Conversation::Fresh {} => call.preset.clone(),
@@ -267,29 +311,33 @@ where
         return fail(state, store, row, "the approved call could not be restored").await;
     };
     ensure_approval_notice(&mut call.request);
-    let outcome = dispatch(Arc::clone(state), meta, call).await;
+    let outcome = dispatch(Arc::clone(state), meta.clone(), call).await;
     if let Some(call_id) = outcome.get("call_id").and_then(Value::as_str) {
-        return match store
-            .settle_deferred_approval_dispatched(
-                parent,
-                &row.approval_id,
-                &row.request_fingerprint,
-                call_id,
-                now_ms(),
-            )
-            .await
-        {
-            Ok(_) => Launch::Dispatched(call_id.to_owned()),
-            Err(error) => retry(&error, row),
-        };
-    }
-    if outcome.pointer("/error/retryable") == Some(&Value::Bool(true)) {
-        return Launch::Retry;
+        return settle_dispatched(store, row, call_id).await;
     }
     let code = outcome
         .pointer("/error/code")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
+    if outcome.pointer("/error/retryable") == Some(&Value::Bool(true))
+        || matches!(code, "capacity" | "ledger_unavailable")
+    {
+        return Launch::Retry;
+    }
+    // Re-check durable ledger before committing a terminal failure: the call
+    // may already have committed before a late error or read failure.
+    if let Ok(ledger) =
+        crate::managed_calls::service::Ledger::for_parent(store.clone(), &state.service_id, &meta)
+    {
+        match ledger.observe(&row.request_id).await {
+            Ok(Some(existing)) => {
+                super::super::runner::ensure_runner(state, &existing);
+                return settle_dispatched(store, row, &existing.call_id).await;
+            }
+            Ok(None) => {}
+            Err(error) => return retry(&error, row),
+        }
+    }
     let hint = outcome
         .pointer("/error/hint")
         .and_then(Value::as_str)
@@ -300,6 +348,22 @@ where
         format!("{code}: {hint}")
     };
     fail(state, store, row, &detail).await
+}
+
+async fn settle_dispatched(store: &Store, row: &ManagedCallApproval, call_id: &str) -> Launch {
+    match store
+        .settle_deferred_approval_dispatched(
+            &row.parent_session_id,
+            &row.approval_id,
+            &row.request_fingerprint,
+            call_id,
+            now_ms(),
+        )
+        .await
+    {
+        Ok(_) => Launch::Dispatched(call_id.to_owned()),
+        Err(error) => retry(&error, row),
+    }
 }
 
 fn retry(error: &anyhow::Error, row: &ManagedCallApproval) -> Launch {
@@ -334,7 +398,8 @@ async fn fail(state: &AppState, store: &Store, row: &ManagedCallApproval, detail
                 row,
                 ApprovalNoticeOutcome::Failed,
                 &notice.notice_text,
-            );
+            )
+            .await;
             Launch::Failed
         }
         Ok(DeferredSettlement::NotPending) => Launch::Settled,

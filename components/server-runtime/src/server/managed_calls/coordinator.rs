@@ -992,7 +992,7 @@ async fn start(
     {
         agent_tools::Choice::Candidates { targets, selection } => (targets, selection),
         agent_tools::Choice::Refused(code @ ("calls_disabled" | "policy_denied")) => {
-            match await_approval(state, meta, &policy, requested, &request, code).await {
+            match await_approval(state, meta, &policy, requested, preset, &request, code).await {
                 Ok(admitted) => admitted,
                 Err(refusal) => return refusal,
             }
@@ -1122,12 +1122,13 @@ async fn await_approval(
     meta: &crate::core::SessionMeta,
     policy: &agent_tools::CallsPolicy,
     requested: &str,
+    preset: Option<&str>,
     request: &Request,
     code: &'static str,
 ) -> Result<(Vec<agent_tools::CallTarget>, &'static str), Value> {
     let approvals = &state.managed_calls.approvals;
     let (gate, id) =
-        super::approval::gate_policy(state, &meta.id, request, requested, code).await?;
+        super::approval::gate_policy(state, &meta.id, request, requested, preset, code).await?;
     match gate {
         super::approval::Gate::Declined => Err(error("calls_declined", "not_submitted")),
         super::approval::Gate::Conflict => Err(super::approval::conflict(id.as_deref())),

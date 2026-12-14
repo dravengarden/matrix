@@ -40,6 +40,7 @@ pub enum ScheduleCmd {
     /// Arm (replace) a session's pending wakeup. `fire_at_ms` is epoch ms.
     Arm {
         session_id: String,
+        generation: u64,
         fire_at_ms: i64,
         prompt: String,
     },
@@ -72,7 +73,11 @@ enum Key {
 /// What a fired timer does.
 enum Action {
     /// Fire the agent's wakeup prompt as its own turn (runaway-guarded).
-    Wakeup { session_id: String, prompt: String },
+    Wakeup {
+        session_id: String,
+        generation: u64,
+        prompt: String,
+    },
     /// Activate a user-scheduled draft (one-shot, not guarded).
     Draft {
         session_id: String,
@@ -116,11 +121,36 @@ pub async fn run_scheduler(hub: Hub, mut rx: mpsc::Receiver<ScheduleCmd>) {
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 None => return,
-                Some(ScheduleCmd::Arm { session_id, fire_at_ms, prompt }) => {
-                    pending.insert(
-                        Key::Wakeup(session_id.clone()),
-                        Pending { fire_at_ms, action: Action::Wakeup { session_id, prompt } },
+                Some(ScheduleCmd::Arm {
+                    session_id,
+                    generation,
+                    fire_at_ms,
+                    prompt,
+                }) => {
+                    let key = Key::Wakeup(session_id.clone());
+                    let stale = matches!(
+                        pending.get(&key),
+                        Some(Pending {
+                            action: Action::Wakeup {
+                                generation: existing,
+                                ..
+                            },
+                            ..
+                        }) if *existing > generation
                     );
+                    if !stale {
+                        pending.insert(
+                            key,
+                            Pending {
+                                fire_at_ms,
+                                action: Action::Wakeup {
+                                    session_id,
+                                    generation,
+                                    prompt,
+                                },
+                            },
+                        );
+                    }
                 }
                 Some(ScheduleCmd::HumanTurn { session_id }) => {
                     fires.remove(&session_id);
@@ -148,11 +178,18 @@ pub async fn run_scheduler(hub: Hub, mut rx: mpsc::Receiver<ScheduleCmd>) {
                 for key in due {
                     let Some(p) = pending.remove(&key) else { continue };
                     match p.action {
-                        Action::Wakeup { session_id: sid, prompt } => {
+                        Action::Wakeup {
+                            session_id: sid,
+                            generation,
+                            prompt,
+                        } => {
                             // Consumed (fire or cap-drop) → clear the persisted
-                            // record so it can't re-fire on restart. A re-arm during
-                            // the fired turn re-persists a fresh one.
-                            hub.clear_persisted_wakeup(&sid);
+                            // record only if this generation is still current so
+                            // a stale timer never deletes or fires over a newer
+                            // replacement awaiting ACK.
+                            if !hub.clear_persisted_wakeup_if_current(&sid, generation) {
+                                continue;
+                            }
                             let n = fires.entry(sid.clone()).or_insert(0);
                             *n += 1;
                             if *n > MAX_CONSECUTIVE_FIRES {

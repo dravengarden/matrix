@@ -111,20 +111,22 @@ pub(super) async fn adopt_peer_before_dispatch(
     if provenance == NoticeDispatchProvenance::Foreign {
         // A client dispatch occupies this cmid: bind a fresh delivery cmid
         // and let the reconciler re-enqueue the copy under it.
-        if let Err(error) =
-            crate::server::peer_notices::durable::rebind(store, session_id, completion_id).await
-        {
-            return requeue(error);
-        }
+        let fresh =
+            match crate::server::peer_notices::durable::rebind(store, session_id, completion_id)
+                .await
+            {
+                Ok(fresh) => fresh,
+                Err(error) => return requeue(error),
+            };
         let (hub, store) = (hub.clone(), store.clone());
-        let (session, cmid) = (session_id.to_owned(), completion_id.to_owned());
+        let session = session_id.to_owned();
         let task_hub = hub.clone();
         hub.spawn_teardown_requeue(async move {
             if let Ok(Some(mut delivery)) = store
-                .call_notice_by_parent_completion_id(&session, &cmid)
+                .call_notice_by_parent_completion_id(&session, &fresh)
                 .await
             {
-                delivery.completion_id = cmid;
+                delivery.completion_id = fresh;
                 reconcile_one_notice(&task_hub, &store, delivery).await;
             }
         });
@@ -204,7 +206,7 @@ async fn enqueue_copy(hub: &Hub, store: &Store, parent: &str, cmid: &str) {
         return;
     };
     let commit = crate::server::peer_notices::begin_confirmed_notice(hub, parent).await;
-    match crate::server::peer_notices::write_confirmed_notice(
+    match crate::server::peer_notices::write_confirmed_notice_queue(
         hub,
         &commit,
         owner.as_deref(),
@@ -314,7 +316,9 @@ pub(super) async fn reconcile_unclaimed(
 }
 
 /// Reconcile every unsettled peer and approval notice after Controller start.
-pub(super) async fn recover_ledgers(hub: &Hub, store: &Store) {
+/// Returns `true` when any page/lookup failed and another sweep should retry.
+pub(super) async fn recover_ledgers(hub: &Hub, store: &Store) -> bool {
+    let mut needs_retry = false;
     for kind in [NoticeKind::Peer, NoticeKind::Approval] {
         let mut cursor: Option<(i64, String)> = None;
         loop {
@@ -333,6 +337,7 @@ pub(super) async fn recover_ledgers(hub: &Hub, store: &Store) {
                 Ok(page) => page,
                 Err(error) => {
                     tracing::warn!(%error, kind = ?kind, "durable notice recovery unavailable");
+                    needs_retry = true;
                     break;
                 }
             };
@@ -342,14 +347,46 @@ pub(super) async fn recover_ledgers(hub: &Hub, store: &Store) {
             }
             for ledger in page {
                 let effective = ledger.effective_cmid().to_owned();
-                if let Ok(Some(mut delivery)) = store
+                match store
                     .call_notice_by_parent_completion_id(&ledger.parent_session_id, &effective)
                     .await
                 {
-                    // Hub queue, echo and claim lookups all key on the
-                    // effective delivery cmid.
-                    delivery.completion_id = effective;
-                    reconcile_one_notice(hub, store, delivery).await;
+                    Ok(Some(mut delivery)) => {
+                        // Hub queue, echo and claim lookups all key on the
+                        // effective delivery cmid.
+                        delivery.completion_id = effective;
+                        reconcile_one_notice(hub, store, delivery).await;
+                    }
+                    Ok(None) => {}
+                    Err(_) => needs_retry = true,
+                }
+                if ledger.state == crate::store::NoticeDeliveryState::Enqueued
+                    && ledger.dispatch_started_at_ms.is_none()
+                    && !hub.has_queued_cmid(&ledger.parent_session_id, ledger.effective_cmid())
+                {
+                    // Re-check once on the next sweep if an unclaimed row still
+                    // lacks its queue copy after transient enqueue/provenance failures.
+                    if matches!(
+                        store
+                            .call_notice_by_parent_completion_id(
+                                &ledger.parent_session_id,
+                                ledger.effective_cmid(),
+                            )
+                            .await,
+                        Ok(Some(row))
+                            if row.state == crate::store::NoticeDeliveryState::Enqueued
+                                && row.dispatch_started_at_ms.is_none()
+                    ) && !matches!(
+                        in_flight_prompt(
+                            store,
+                            &ledger.parent_session_id,
+                            ledger.effective_cmid(),
+                        )
+                        .await,
+                        Ok(true)
+                    ) {
+                        needs_retry = true;
+                    }
                 }
             }
             if i64::try_from(len).unwrap_or(0) < PAGE {
@@ -357,6 +394,7 @@ pub(super) async fn recover_ledgers(hub: &Hub, store: &Store) {
             }
         }
     }
+    needs_retry
 }
 
 /// Whether `epoch` is provably no longer live for the recipient's worker.

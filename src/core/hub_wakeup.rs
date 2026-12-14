@@ -16,10 +16,13 @@ impl Hub {
     pub fn schedule_wakeup(&self, session_id: &str, delay_seconds: i64, prompt: String) {
         let fire_at_ms = crate::scheduler::fire_at_from_delay(delay_seconds);
         let Some(tx) = self.inner.store_tx.as_ref() else {
-            self.arm_wakeup_timer(session_id, fire_at_ms, prompt);
-            return;
-        };
-        let Some(generation) = self.next_wakeup_generation(session_id) else {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get_mut(session_id) else {
+                return;
+            };
+            session.wakeup_generation += 1;
+            let generation = session.wakeup_generation;
+            self.arm_wakeup_timer(session_id, generation, fire_at_ms, prompt);
             return;
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -27,16 +30,28 @@ impl Hub {
         };
         let acks = self.inner.store_acks.clone();
         let (ack_id, admitted) = acks.allocate();
-        if !tx.send(StoreWrite::UpsertWakeup {
-            session_id: session_id.to_owned(),
-            fire_at_ms,
-            prompt: prompt.clone(),
-            generation,
-            ack_id: Some(ack_id),
-        }) {
-            acks.cancel(ack_id);
-            return;
-        }
+        let generation = {
+            let mut sessions = self.inner.sessions.lock();
+            let Some(session) = sessions.get_mut(session_id) else {
+                acks.cancel(ack_id);
+                return;
+            };
+            session.wakeup_generation += 1;
+            let generation = session.wakeup_generation;
+            // Enqueue under the session lock so Store FIFO order matches
+            // generation order across concurrent schedule_wakeup calls.
+            if !tx.send(StoreWrite::UpsertWakeup {
+                session_id: session_id.to_owned(),
+                fire_at_ms,
+                prompt: prompt.clone(),
+                generation,
+                ack_id: Some(ack_id),
+            }) {
+                acks.cancel(ack_id);
+                return;
+            }
+            generation
+        };
         let hub = self.clone();
         let session_id = session_id.to_owned();
         runtime.spawn(async move {
@@ -44,14 +59,6 @@ impl Hub {
                 hub.arm_wakeup_if_current(&session_id, generation, fire_at_ms, prompt);
             }
         });
-    }
-
-    /// Advance and return a live session's wakeup generation.
-    fn next_wakeup_generation(&self, session_id: &str) -> Option<u64> {
-        let mut sessions = self.inner.sessions.lock();
-        let session = sessions.get_mut(session_id)?;
-        session.wakeup_generation += 1;
-        Some(session.wakeup_generation)
     }
 
     /// The session's current wakeup generation (`0` before any wakeup).
@@ -71,24 +78,38 @@ impl Hub {
         fire_at_ms: i64,
         prompt: String,
     ) -> bool {
-        let current = {
-            let sessions = self.inner.sessions.lock();
-            sessions.get(session_id).is_some_and(|s| {
-                s.wakeup_generation == generation
-                    && s.meta.trashed_at_ms.is_none()
-                    && !s.meta.closing
-            })
-        };
+        let sessions = self.inner.sessions.lock();
+        let current = sessions.get(session_id).is_some_and(|s| {
+            s.wakeup_generation == generation && s.meta.trashed_at_ms.is_none() && !s.meta.closing
+        });
         if current {
-            self.arm_wakeup_timer(session_id, fire_at_ms, prompt);
+            self.arm_wakeup_timer(session_id, generation, fire_at_ms, prompt);
         }
         current
     }
 
-    fn arm_wakeup_timer(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
+    /// Clear a session's persisted wakeup only if `generation` is still its
+    /// current generation (and the session is neither trashed nor closing).
+    /// Returns whether the fired wakeup is still current and should submit.
+    #[must_use]
+    pub fn clear_persisted_wakeup_if_current(&self, session_id: &str, generation: u64) -> bool {
+        let sessions = self.inner.sessions.lock();
+        let current = sessions.get(session_id).is_some_and(|s| {
+            s.wakeup_generation == generation && s.meta.trashed_at_ms.is_none() && !s.meta.closing
+        });
+        if current && let Some(tx) = self.inner.store_tx.as_ref() {
+            let _ = tx.send(StoreWrite::DeleteWakeup {
+                session_id: session_id.to_owned(),
+            });
+        }
+        current
+    }
+
+    fn arm_wakeup_timer(&self, session_id: &str, generation: u64, fire_at_ms: i64, prompt: String) {
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
                 session_id: session_id.to_owned(),
+                generation,
                 fire_at_ms,
                 prompt,
             });

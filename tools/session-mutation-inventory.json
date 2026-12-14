@@ -1840,7 +1840,7 @@
     "call:sync_worker_background_for_status": 1,
     "call:update_exit_revive_flags": 1,
     "ordering:folders": 2,
-    "ordering:sessions": 39,
+    "ordering:sessions": 40,
     "ordering:settings": 4,
     "setting:SESSION_DELIVERY_HOLD_PREFIX": 1,
     "setting:SESSION_PROVIDER_UPDATE_WHEN_IDLE_PREFIX": 2,
@@ -1975,7 +1975,7 @@
     "call:publish_pending_snapshot": 1,
     "call:submit_automatic": 1,
     "call:submit_inner": 1,
-    "ordering:sessions": 7
+    "ordering:sessions": 8
   },
   "src/core/hub_provider_pins.rs": {
     "call:clear_provider_reload_rollback": 3,
@@ -2151,7 +2151,8 @@
   "src/core/hub_wakeup.rs": {
     "call:arm_wakeup_if_current": 1,
     "call:arm_wakeup_timer": 2,
-    "ordering:sessions": 3,
+    "ordering:sessions": 5,
+    "store_write:DeleteWakeup": 1,
     "store_write:UpsertWakeup": 1
   },
   "src/core/hub_wrap_up.rs": {
@@ -2477,7 +2478,7 @@
     "ordering:runtime_projection_guard": 2
   },
   "src/scheduler.rs": {
-    "call:clear_persisted_wakeup": 1,
+    "call:clear_persisted_wakeup_if_current": 1,
     "call:fire_scheduled_draft_at": 1,
     "call:submit_automatic": 1
   },

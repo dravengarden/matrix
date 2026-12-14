@@ -1335,11 +1335,13 @@ pub(super) async fn note_admitted_route(
     preset: Option<&str>,
     origin: &CallOrigin,
 ) {
+    let fingerprint = super::super::approval::fingerprint(requested, preset, request);
     super::super::wait_observation::note_admission(
         state,
         &meta.id,
         record,
         &request.request_id,
+        &fingerprint,
         origin,
     );
     super::super::runner::ensure_runner(state, record);

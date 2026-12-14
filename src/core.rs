@@ -2068,9 +2068,14 @@ impl Hub {
     /// — it's already in the DB). An already-overdue one fires immediately
     /// (catch-up for time the daemon was down).
     pub fn rearm_wakeup(&self, session_id: &str, fire_at_ms: i64, prompt: String) {
+        let sessions = self.inner.sessions.lock();
+        let generation = sessions
+            .get(session_id)
+            .map_or(0, |session| session.wakeup_generation);
         if let Some(tx) = self.inner.scheduler_tx.lock().as_ref() {
             let _ = tx.try_send(crate::scheduler::ScheduleCmd::Arm {
                 session_id: session_id.to_owned(),
+                generation,
                 fire_at_ms,
                 prompt,
             });

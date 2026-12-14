@@ -16,9 +16,10 @@ pub fn note_admission(
     parent: &str,
     record: &Record,
     request: &str,
+    fingerprint: &str,
     origin: &super::super::background_tasks::CallOrigin,
 ) {
-    let approval = super::approval::note_admitted(state, parent, request);
+    let approval = super::approval::note_admitted(state, parent, request, fingerprint);
     super::super::background_tasks::push_call_anchor(
         &state.hub,
         parent,

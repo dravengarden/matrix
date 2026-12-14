@@ -309,10 +309,10 @@ impl Store {
         let trusted = trusted_peer_dispatch();
         match &self.backend {
             StorageBackend::Postgres(db) => Ok(sql::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND payload->>'cmid'=$2 AND payload->'update'->>'sessionUpdate'='user_message_chunk'{trusted})",
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND payload->>'cmid'=$2 AND payload->'update'->>'sessionUpdate'='user_message_chunk' AND (payload->'update'->'promptOrigin' IS NULL OR (payload->'update'->'promptOrigin'->>'actor'='cowboy' AND payload->'update'->'promptOrigin'->>'source'='session_notice')){trusted})",
             )).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
             StorageBackend::Sqlite(db) => Ok(sql::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND json_extract(payload,'$.cmid')=$2 AND json_extract(payload,'$.update.sessionUpdate')='user_message_chunk'{trusted})",
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND json_extract(payload,'$.cmid')=$2 AND json_extract(payload,'$.update.sessionUpdate')='user_message_chunk' AND (json_extract(payload,'$.update.promptOrigin') IS NULL OR (json_extract(payload,'$.update.promptOrigin.actor')='cowboy' AND json_extract(payload,'$.update.promptOrigin.source')='session_notice')){trusted})",
             )).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
         }
     }
