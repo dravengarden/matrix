@@ -142,6 +142,23 @@ The launcher and the bridge each list the native servers once, from the same
 arguments; a configuration change between those two reads can only make the
 wait miss a server or end at its timeout.
 
+## Dependency audit (2026-12-14)
+
+The pin moves to ACP `2.15.0` at
+`08d5773002076ac3218d46f6231c5dc903499fd2` with native Codex `0.177.4`, the registry `latest` on
+2026-12-14. ACP 2.15.0 declares `@openai/codex ^0.177.4`, restores startup on
+Node.js versions without zstd support, disables configured MCP servers on title
+threads, releases title-generation threads after the title turn, and labels
+quota meters by window duration. `codex-deepseek` takes the same unpatched
+registry ACP and native CLI alongside `codex-deepseek-gateway` `0.3.2` (updated
+`codex-models.json` from DeepSeek official setup script `1.7.0` for
+DeepSeek-V4.1-Flash-1214).
+
+- All ten deltas are kept (upstream covers none of them) and rebased cleanly
+  onto `v2.15.0` with no conflicts.
+- An offline `codex 0.177.4 app-server` probe accepted Cowboy's private `-c`
+  keys and the `1.7.0` `codex-models.json` catalog cleanly.
+
 ## Dependency audit (2026-12-12)
 
 The pin moves to ACP `2.14.0` at

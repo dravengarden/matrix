@@ -138,7 +138,7 @@ index a027e8955cfe88bd811ce7aee8791bc0d197e9b8..5e8f23d6d699129fe3fa5084744d55f0
          const text = prompt
              .filter(block => block.type === "text")
 diff --git a/src/CodexCommands.ts b/src/CodexCommands.ts
-index baab2480af9393b766efda9a4e9259012f1f4493..2fec85c713e622e02fd422b344cccb430a88e346 100644
+index 522933ebd4e6c84be6c2cd1ce292aa8e06abea79..ed9a79c325084569c6499651163c577db791f1e2 100644
 --- a/src/CodexCommands.ts
 +++ b/src/CodexCommands.ts
 @@ -1,4 +1,5 @@

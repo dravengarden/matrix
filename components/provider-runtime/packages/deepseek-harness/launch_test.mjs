@@ -314,7 +314,8 @@ test("gateway URLs carry the session identity dsh cannot send", () => {
 test("the profile patch routes web_fetch through the gateway", () => {
   assert.match(COWBOY_PATCH, /fetchProvider: deepseek-fetch-api/u);
   assert.match(COWBOY_PATCH, /searchProvider: deepseek-official/u);
-  assert.match(COWBOY_PATCH, /baseURL: !!js process\.env\.DEEPSEEK_WEB_BASE_URL/u);
+  assert.match(COWBOY_PATCH, /fetchApiKeyEnv: DEEPSEEK_API_KEY/u);
+  assert.match(COWBOY_PATCH, /fetchBaseURL: !!js process\.env\.DEEPSEEK_WEB_BASE_URL/u);
 });
 
 test("the profile patch follows dsh's own home resolution", () => {

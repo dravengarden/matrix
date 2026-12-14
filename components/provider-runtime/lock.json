@@ -54,24 +54,24 @@
     },
     "openai-codex": {
       "kind": "npm_archive",
-      "version": "0.177.3",
+      "version": "0.177.4",
       "probe": [
         "--version"
       ],
       "targets": {
         "linux-x86_64": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-x64.tgz",
-          "integrity": "sha512-l6avzBA53njl5CfebGNa2PN/sYb7QrNMgb598P9SRgpGmemNGVrt3IeW8Ov4ZCsZdMzkoZvl897mBzR+RjzRmg==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-x64.tgz",
+          "integrity": "sha512-DRvCCqRt4krDATyxcEYVHHniCshGkSlDOAyZXp0APe1y9F3ZFlDnNKZSnGVtQVUPhjR/h5t4GeT8jCp/kUnfFw==",
           "entrypoint": "package/vendor/x86_64-unknown-linux-musl/bin/codex"
         },
         "linux-aarch64": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz",
-          "integrity": "sha512-UKpOueFYuSQzb9g004tLHgrGbTTBSQ9NVU5AOLxI+urQkaXayKKrEUj5SJtnmdmm8ADSboSICNIT3EUplwoXPA==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-linux-arm64.tgz",
+          "integrity": "sha512-vjnkpPe0ZsQRgJSin3gjQ7pxkwXwjNKl6JCVna1aATurelz76ezktRGvjhkZY+T8GK/bGsjFiBgVAtOXt1nM1Q==",
           "entrypoint": "package/vendor/aarch64-unknown-linux-musl/bin/codex"
         },
         "macos-aarch64": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-darwin-arm64.tgz",
-          "integrity": "sha512-/4rFPacshtHKmpRinmg62hWbwsz0B6Wyg9obRGdqMxrRzMMIGIgaqudqZ7mJQY2GbOa7dG251WDX8Lwq1zGEow==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.177.4-darwin-arm64.tgz",
+          "integrity": "sha512-3oTLmYi96o82dAFaxdxj0k1csY1Jw4if54aIrYUB1rE5UWNPv/mLzCQW9R4HjsVkuAOn4PUltYc41IJMDBh/9Q==",
           "entrypoint": "package/vendor/aarch64-apple-darwin/bin/codex"
         }
       }
@@ -113,7 +113,7 @@
     },
     "codex-acp": {
       "kind": "node_npm",
-      "version": "2.14.0",
+      "version": "2.15.0",
       "package_dir": "packages/codex-acp",
       "script": "node_modules/@agentclientprotocol/codex-acp/dist/index.js",
       "launcher": "packages/codex-acp/launch.mjs",
@@ -124,7 +124,7 @@
     },
     "deepseek-harness": {
       "kind": "node_npm",
-      "version": "0.2.2-rc.5",
+      "version": "0.3.0-rc.2",
       "package_dir": "packages/deepseek-harness",
       "script": "node_modules/@deepseek-ai/dsh/lib/bin.js",
       "launcher": "packages/deepseek-harness/launch.mjs",
@@ -149,11 +149,11 @@
     },
     "codex-deepseek-gateway": {
       "kind": "git_go_static",
-      "version": "0.3.1",
+      "version": "0.3.2",
       "repository": "git@github.com:dravengarden/columbus.git",
-      "revision": "0a5e25d5d4aadae833991afdea54e816ecbce5a1",
+      "revision": "7fa8ad161c177c21eab3605e60adefb4d8d77800",
       "subdir": "projects/codex-deepseek",
-      "source_archive_sha256": "d993d4e362d572f14c732dec1a8b9c57d43bb38584ff6191f57f571cf98d2acf",
+      "source_archive_sha256": "25dff86aec5a447ac42bfea8f5dc9f0cc81bbd83d6838b38401697cb6d587500",
       "binary": "codex-deepseek",
       "probe": [
         "--help"
