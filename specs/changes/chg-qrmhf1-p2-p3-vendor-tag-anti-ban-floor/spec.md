@@ -1,0 +1,194 @@
+# P2–P3 Vendor and Tag Anti-Ban Floor
+
+## Context
+
+High risk. This changes account admission, credential residency, browser access
+and the authority of Machine processes. Require explicit approval before any
+implementation, separate Columbus integration and a P3 maintenance window.
+Follow P1 and the chg-x6anpd audit at 710dc3faf. G1 is optional manifest
+network policy, G2 is editable Device custody for one ID and G3 is a literal
+Controller list. The invariant concerns Matrix-controlled requests and
+credential delivery. Upstream account decisions remain outside Matrix.
+
+## Options & Trade-offs
+
+An enlarged list still depends on package names. Editable tags would let the
+caller grant itself placement. A Controller-only rule cannot constrain a local
+process. Use two independent host-owned policies, signed Backend metadata and
+verified process controls. Accept temporary refusal on stale or incomplete
+evidence. Preserve the old exact pin through rollback and defer consolidation.
+
+## Decision & Invariants
+
+### P2 Controller and infrastructure
+
+Columbus `machines/<id>/machine.ts` generates NixOS root-owned immutable
+`/etc/matrix/placement.toml`. Read through a mandatory host launch argument.
+An old binary must reject that argument. Validate file and parent ownership,
+immutable store targets and absence of untrusted writes. No DB, UI, MCP,
+Service or Device config override. This is host wiring. Expose only redacted
+effective readiness and reason codes to authorized readers.
+
+```toml
+version = 1
+[machines."<enrollment-key-sha256>"]
+trusted_tags = ["egress-ovh", "ipv4-static"]
+ipv4_egress = "<approved-static-ipv4>"
+floor_file_digest = "<sha256-of-local-policy>"
+
+[vendor.anthropic]
+require_all = ["egress-ovh", "ipv4-static"]
+require_network = "ipv4_only_v1"
+exactly_one_machine = true
+
+[vendor.google.runtime.antigravity]
+require_all = ["egress-ovh"]
+require_network = "ipv4_only_v1"
+exactly_one_machine = true
+```
+
+The map key is the digest of the authenticated enrollment public key. Hostname,
+display ID, self-reported tags and scheduler hints cannot satisfy it. Resolve
+the configured OVH pin to the same key. Require exactly one matching authorized
+enrollment across the entire inventory, including offline entries. Rotation
+requires explicit infrastructure replacement and fresh evidence. Reject unknown
+versions, fields, tags, duplicates, wildcards, regexes and empty selectors.
+A compiled minimum in VENDOR_FLOOR_REQUIRED mandates Anthropic on every Runtime
+and the existing Antigravity restriction. Reject absent or weaker rules. Invalid
+configuration inhibits affected admission immediately, never a permissive
+fallback. On unreadable global policy deny all vendor effects until repaired.
+
+Resolve an immutable context from the installed signed generation, validated
+Backend, exact Credential schema and custody, bound Identity, operation and
+authenticated runtime connection. Translate legacy claude-code,
+claude-code.anthropic and claude-code.anthropic.subscription to the Anthropic
+Backend, and matrix-pi-anthropic to Pi with Anthropic API access. Resolve
+claude-deepseek separately by signed integration. Never infer Vendor from a
+model, name prefix or caller string. Missing, contradictory or ambiguous
+evidence denies. Operations without a Credential use a closed signed operation
+mapping or retained Browser family evidence. Intersect all implicated Floors.
+
+In `src/project_placement.rs` implement PlacementFloor. Validate before candidate
+selection and again under current authority immediately before dispatch,
+credential materialization and reuse. Invalidate pending eligibility on
+registry, connection, release, policy or enrollment change.
+
+- Guard A preserves PINNED_VENDOR_PROVIDERS and exact host restrictions,
+  including fail-closed missing pins and existing alias handling. Require the
+  unique original OVH pin for legacy Anthropic IDs. Map registered successors
+  to their legacy guard. A new floor Backend with no approved guard mapping
+  is ineligible until covered. Ordinary providers retain existing restrictions.
+- Guard B independently checks canonical Vendor minimum, trusted enrollment,
+  all required tags, verified capability and current egress facts. Check the
+  runtime Machine even in Split placement. Workspace and parent preferences
+  cannot confer eligibility.
+- Require **Guard A AND Guard B** in allows_vendor_request, runtime admission,
+  credential_delivery_allowed and credential_apply_allowed. Keep protocol,
+  account, generation, browser and caller checks conjunctive. Apply before
+  literal-ID shortcuts. Neither allow result overrides any denial.
+- Compile FORBIDDEN_SCHEMA_RUNTIME = {(pi, anthropic.*oauth*)} in Controller
+  and Machine. The notation denotes the entire typed Anthropic OAuth family,
+  including legacy subscription aliases and future versions, never a configurable
+  pattern. Pi accepts only explicitly supported Anthropic API key schemas.
+  Reject unknown schemas before saving, resolving, projecting or launching.
+- Emit typed refusal signals for missing policy, pin mismatch, invalid evidence,
+  forbidden schema and failed confinement. Count A/B outcomes by bounded
+  operation, Vendor and reason, including A-only and B-only refusals. No
+  identifiers or secrets in labels. A logging failure cannot grant admission.
+
+### P3 Machine authority and process boundary
+
+Generate a separate root-owned `/etc/matrix/machine-floor.toml` with the same
+ownership and closed parsing rules, schema version, local enrollment digest,
+deny_vendors and required network policy. Hawk and Falcon must have
+`deny_vendors=["anthropic"]`. Only the exact authorized OVH key may have an
+Anthropic allow entry, with static IPv4 and ipv4_only_v1 mandatory. Deny wins.
+Missing, unreadable, stale, mismatched or unknown local policy denies floor work.
+Validate locally from installed generation and operation context even if a
+Controller sends a positive decision. Require the host floor AND existing
+auth.pinned_custody_allowed wherever that Device predicate applies. An allowlist
+edit never overrides the host. Do not extend portable replication to native
+Credentials. Preserve generation fences and local wipe semantics.
+
+Extend negotiated Machine hello with `egress_facts` containing ipv4_egress,
+global_ipv6_route, floor_file_digest, enforcement capability, boot ID, connection
+challenge and observation time. Bind evidence to authenticated enrollment and
+current connection with a signed challenge response. Verify expected address
+and digest from infrastructure, no global IPv6 route, effective ipv4_only_v1
+probe and freshness. Treat unknown as failure. Refresh every 30 seconds and
+expire after 90 seconds on Controller monotonic time. Invalidate immediately
+on disconnect, route, boot or policy change. Refuse stale challenges and replay.
+Legacy hello remains parseable for unrelated work. It cannot authorize a floor
+operation after enforcement activates. Never include raw network facts on Cards.
+
+Force ipv4_only_v1 before any floor process receives credentials or can connect,
+even if the signed manifest omits network. Intersect stricter declared policy.
+Use verified kernel confinement covering all descendants, helpers and inherited
+descriptors. Require verified containment and egress before releasing execution.
+Refuse unsupported platforms, unverifiable host exceptions, proxy bypasses and
+unconfined reuse. Never retry unwrapped. A positive hello cannot substitute for
+the process check. Keep credentials and vendor clients off a Split workspace.
+
+### Coverage contract
+
+Apply these checks at every boundary in the P0 source audit, including direct
+launch, prompt delivery, recovery, switch, fork, duplicate, managed review and
+continuation, delegated and native children, scheduled runs, retries, login,
+refresh, projected homes, usage and both reset starts, eval dispatch, browser
+launch, adoption, attach, navigation and reuse, and network logout. Preserve
+chg-b11y68 family pins even for retained or revoked memberships. Require its
+destination guard on other Machines. Unknown retained families deny. Local
+stop, hibernate, credential-free wipe and tombstone reconciliation must remain
+possible without vendor connectivity. A network revocation stays pending until
+admitted and confirmed. Never report local deletion as remote logout.
+
+## Migration / Compatibility
+
+1. Inventory legacy pins, enrollment keys, approved static address, actual routes,
+   process enforcement, live workers and credentials under separate authorization.
+   Require chg-x6anpd continuity checks. Resolve incompatibilities before cutover.
+2. Stage Columbus files and P2 readers before P3 hello writers. Enforce both
+   guards for new work. A pre-P3 Machine without evidence is unavailable for
+   new floor effects. Schedule the transition at idle, defer if queued or live
+   floor work would require interruption. Do not use shadow admission, mutate
+   existing snapshots or restart workers to force eligibility.
+3. Upgrade retained-worker resident hosts only in the approved P3 window,
+   Hawk and Falcon first, then OVH. Verify negative custody, hello freshness,
+   process containment, health, Machine presence, worker digests, keeper and
+   conversation continuity after each. Preserve installed deletion capability.
+   No new Plugin or worker generation. No Pi consolidation before enforcement.
+4. Class B rollback keeps both policies and legacy pins. Roll P3 back only with
+   P2 rejecting absent evidence. A P2 predecessor retaining only Guard A may
+   serve unrelated work only with floor effects independently disabled. Otherwise
+   refuse downgrade. Never remove required launch arguments for compatibility.
+   Keep both guards through P10. P11 requires approved downgrade barrier, zero
+   unresolved divergence and permanent legacy subset coverage.
+
+## Delta
+
+### ADDED req-v2f001: Vendor eligibility is an intersection
+
+In `specs/architecture/platform-topology.md`, require legacy pin AND canonical
+Vendor PlacementFloor AND independent Machine policy AND verified IPv4-only
+process confinement for Anthropic. Require exact OVH enrollment, all trusted
+tags and fresh connection-bound egress_facts. Forbid Pi with Anthropic OAuth.
+All new vendor effects and credential projections fail closed on missing
+evidence. Preserve stricter rules, narrowing cleanup and active bindings.
+
+- Verified-by: manual:Require the P2 and P3 negative matrix and signed deployment evidence before enabling floor work
+
+## Verification
+
+Extend anthropic_never_leaves_floor without removing legacy assertions. Flip G3
+at P2 for aliases and synthetic Backend. Flip G2 and G1 at P3 using permissive
+Device values and missing manifest policy. Exercise all four A/B combinations
+and every audited path on OVH, Hawk, Falcon, local and unknown enrollment.
+Assert no process, materialization or request on refusal. Include wrong key with
+same name, copied hints, duplicate tag matches, key rotation, lost hello,
+stale or replayed facts, digest drift, IPv6 route, disabled enforcement, child
+escape, reused browser, stale generation, incompatible schemas, split runtime,
+upgrade and rollback. Verify permitted API-only Pi, Claude on valid OVH,
+unrelated DeepSeek, Antigravity and offline wipe controls. Use isolated fixtures,
+no upstream traffic. Run check-compact and test-postgres, validate signal
+registry and no ratchet reductions, then require independent authorized host
+receipts. P0 supplies no such receipts.

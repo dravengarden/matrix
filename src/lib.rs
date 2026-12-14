@@ -15,6 +15,9 @@
 #[cfg(all(not(target_env = "msvc"), not(target_family = "wasm")))]
 pub use tikv_jemallocator::Jemalloc;
 
+#[cfg(all(test, feature = "full"))]
+mod anthropic_never_leaves_floor;
+
 #[cfg(feature = "full")]
 pub use cowboy_store::account_controls;
 #[cfg(feature = "full")]
