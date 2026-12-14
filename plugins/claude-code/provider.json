@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "claude-code",
-  "version": "3.20.168",
+  "version": "3.20.169",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -19,12 +19,12 @@
     "indicator": {
       "kind": "glyph_cycle",
       "frames": [
-        "\u00b7",
-        "\u2722",
+        "·",
+        "✢",
         "*",
-        "\u2736",
-        "\u273b",
-        "\u273d"
+        "✶",
+        "✻",
+        "✽"
       ],
       "interval_ms": 200
     },
@@ -45,7 +45,7 @@
         "Working"
       ],
       "interval_ms": 3500,
-      "suffix": "\u2026",
+      "suffix": "…",
       "effect": "shimmer"
     },
     "accessible_label": "Claude Code is working"
@@ -53,8 +53,8 @@
   "configuration_presets": [
     {
       "id": "sonnet-xhigh",
-      "name": "Sonnet \u00b7 XHigh",
-      "detail": "Sonnet 5.5 \u00b7 Extra high effort",
+      "name": "Sonnet · XHigh",
+      "detail": "Sonnet 5.5 · Extra high effort",
       "is_default": false,
       "values": {
         "model": "sonnet",
@@ -63,8 +63,8 @@
     },
     {
       "id": "sonnet-medium",
-      "name": "Sonnet \u00b7 Medium",
-      "detail": "Sonnet 5.5 \u00b7 Medium effort",
+      "name": "Sonnet · Medium",
+      "detail": "Sonnet 5.5 · Medium effort",
       "is_default": false,
       "values": {
         "model": "sonnet",
@@ -73,8 +73,8 @@
     },
     {
       "id": "opus-max",
-      "name": "Opus \u00b7 Max",
-      "detail": "Opus 5.5 (1M context) \u00b7 Max effort",
+      "name": "Opus · Max",
+      "detail": "Opus 5.5 (1M context) · Max effort",
       "is_default": false,
       "values": {
         "model": "opus",
@@ -83,8 +83,8 @@
     },
     {
       "id": "opus-high",
-      "name": "Opus \u00b7 High",
-      "detail": "Opus 5.5 (1M context) \u00b7 High effort",
+      "name": "Opus · High",
+      "detail": "Opus 5.5 (1M context) · High effort",
       "is_default": false,
       "values": {
         "model": "opus",
@@ -93,8 +93,8 @@
     },
     {
       "id": "opus-default",
-      "name": "Opus \u00b7 Recommended",
-      "detail": "Opus 5.5 (1M context) \u00b7 Model default effort",
+      "name": "Opus · Recommended",
+      "detail": "Opus 5.5 (1M context) · Model default effort",
       "is_default": true,
       "values": {
         "model": "opus",
@@ -103,8 +103,8 @@
     },
     {
       "id": "fable-high",
-      "name": "Fable \u00b7 High",
-      "detail": "Fable 5.2 (1M context) \u00b7 High effort",
+      "name": "Fable · High",
+      "detail": "Fable 5.2 (1M context) · High effort",
       "is_default": false,
       "values": {
         "model": "claude-fable-5-2[1m]",
@@ -113,8 +113,8 @@
     },
     {
       "id": "fable-max",
-      "name": "Fable \u00b7 Max",
-      "detail": "Fable 5.2 (1M context) \u00b7 Max effort",
+      "name": "Fable · Max",
+      "detail": "Fable 5.2 (1M context) · Max effort",
       "is_default": false,
       "values": {
         "model": "claude-fable-5-2[1m]",

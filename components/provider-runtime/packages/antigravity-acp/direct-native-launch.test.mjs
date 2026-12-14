@@ -771,7 +771,7 @@ test("direct-native dev environment admits only named variables and uses existin
   writeFileSync(join(realHome, ".gitconfig"), "[user]\n");
   writeFileSync(join(realHome, ".ssh/config"), "Host fixture\n");
   const names =
-    "TERM COLORTERM EDITOR VISUAL PAGER SSH_AUTH_SOCK SSL_CERT_FILE NIX_SSL_CERT_FILE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME GOPATH GOMODCACHE NPM_CONFIG_CACHE PNPM_HOME UV_CACHE_DIR PIP_CACHE_DIR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NIX_CONF_DIR LOCALE_ARCHIVE TZDIR INFOPATH MANPATH TERMINFO_DIRS GOPROXY GOPRIVATE NPM_CONFIG_REGISTRY COLUMBUS_WORKTREE_ROOT LASSO_WORKTREE_ROOT LASSO_SESSION_WORKTREE_ROOT SCCACHE_DIR SCCACHE_CACHE_SIZE VITEST_MAX_WORKERS VITEST_MAX_FORKS VITEST_MAX_THREADS COWBOY_AUTH_STATE_DIR DOCKER_CONFIG CLOUDSDK_CONFIG WRANGLER_HOME".split(
+    "TERM COLORTERM EDITOR VISUAL PAGER SSH_AUTH_SOCK SSL_CERT_FILE NIX_SSL_CERT_FILE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME GOPATH GOMODCACHE NPM_CONFIG_CACHE PNPM_HOME UV_CACHE_DIR PIP_CACHE_DIR GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NIX_CONF_DIR LOCALE_ARCHIVE TZDIR INFOPATH MANPATH TERMINFO_DIRS GOPROXY GOPRIVATE NPM_CONFIG_REGISTRY VASCO_WORKTREE_ROOT VASCO_SESSION_WORKTREE_ROOT SCCACHE_DIR SCCACHE_CACHE_SIZE VITEST_MAX_WORKERS VITEST_MAX_FORKS VITEST_MAX_THREADS COWBOY_AUTH_STATE_DIR DOCKER_CONFIG CLOUDSDK_CONFIG WRANGLER_HOME".split(
       " ",
     );
   const environment = {
@@ -779,6 +779,11 @@ test("direct-native dev environment admits only named variables and uses existin
     PATH: "/fixture/bin",
     ...Object.fromEntries(names.map((name) => [name, `fixture-${name}`])),
     COWBOY_EXECUTION_DESCRIPTOR: "/not-forwarded",
+    COLUMBUS_WORKTREE_ROOT: "/retired-worktrees",
+    LASSO_WORKTREE_ROOT: "/retired-worktrees",
+    LASSO_SESSION_WORKTREE_ROOT: "/retired-sessions",
+    LATTICE_WORKTREE_ROOT: "/retired-worktrees",
+    LATTICE_SESSION_WORKTREE_ROOT: "/retired-sessions",
     ANTHROPIC_API_KEY: "not-forwarded",
     OPENAI_API_KEY: "not-forwarded",
     GEMINI_API_KEY: "not-forwarded",
@@ -808,6 +813,17 @@ test("direct-native dev environment admits only named variables and uses existin
   const env = agyEnvironment(environment, root, { native: true, direct: true, realHome });
   assert.equal(env.CUSTOM_BUILD_VARIABLE, "configured");
   assert.equal(env["BAD-NAME"], undefined);
+  for (const retired of [
+    "COLUMBUS_WORKTREE_ROOT",
+    "LASSO_WORKTREE_ROOT",
+    "LASSO_SESSION_WORKTREE_ROOT",
+    "LATTICE_WORKTREE_ROOT",
+    "LATTICE_SESSION_WORKTREE_ROOT",
+  ]) {
+    assert.equal(env[retired], undefined);
+  }
+  assert.equal(env.VASCO_WORKTREE_ROOT, "fixture-VASCO_WORKTREE_ROOT");
+  assert.equal(env.VASCO_SESSION_WORKTREE_ROOT, "fixture-VASCO_SESSION_WORKTREE_ROOT");
   for (const name of reserved) assert.notEqual(env[name], "blocked");
   for (const raw of ["{bad", "[]", "null", '{"CUSTOM_BUILD_VARIABLE":"configured","BAD":1}']) {
     assert.equal(

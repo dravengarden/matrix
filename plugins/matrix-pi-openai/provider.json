@@ -1,11 +1,11 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-openai",
-  "version": "0.1.23",
+  "version": "0.1.24",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
-    "name": "Matrix Pi \u00b7 OpenAI",
+    "name": "Matrix Pi · OpenAI",
     "vendor": "Pi",
     "summary": "Matrix-tuned Pi coding agent on the OpenAI API, with byte-stable prompt caching",
     "accent": "#0F766E",
@@ -33,8 +33,8 @@
   "configuration_presets": [
     {
       "id": "gpt-6-2-sol-medium",
-      "name": "Sol \u00b7 Medium",
-      "detail": "GPT-6.2 Sol \u00b7 Medium reasoning",
+      "name": "Sol · Medium",
+      "detail": "GPT-6.2 Sol · Medium reasoning",
       "is_default": true,
       "values": {
         "model": "openai/gpt-6.2-sol",
@@ -43,8 +43,8 @@
     },
     {
       "id": "gpt-6-2-sol-high",
-      "name": "Sol \u00b7 High",
-      "detail": "GPT-6.2 Sol \u00b7 High reasoning",
+      "name": "Sol · High",
+      "detail": "GPT-6.2 Sol · High reasoning",
       "is_default": false,
       "values": {
         "model": "openai/gpt-6.2-sol",
@@ -53,8 +53,8 @@
     },
     {
       "id": "gpt-6-2-sol-max",
-      "name": "Sol \u00b7 Max",
-      "detail": "GPT-6.2 Sol \u00b7 Max reasoning",
+      "name": "Sol · Max",
+      "detail": "GPT-6.2 Sol · Max reasoning",
       "is_default": false,
       "values": {
         "model": "openai/gpt-6.2-sol",
@@ -63,8 +63,8 @@
     },
     {
       "id": "gpt-6-luna-high",
-      "name": "Luna \u00b7 High",
-      "detail": "GPT-6 Luna \u00b7 High reasoning",
+      "name": "Luna · High",
+      "detail": "GPT-6 Luna · High reasoning",
       "is_default": false,
       "values": {
         "model": "openai/gpt-6-luna",
@@ -91,7 +91,7 @@
         "Working"
       ],
       "interval_ms": 4200,
-      "suffix": "\u2026",
+      "suffix": "…",
       "effect": "shimmer"
     },
     "accessible_label": "Matrix Pi is working"

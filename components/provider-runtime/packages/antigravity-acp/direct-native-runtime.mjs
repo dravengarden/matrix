@@ -89,6 +89,7 @@ const RESERVED_EXECUTION_ENV = new Set([
   "DBUS_SESSION_BUS_ADDRESS",
   "COWBOY_URL_FETCH_CONFINED",
   "COWBOY_MACHINE_EXECUTION_ENV",
+  "MATRIX_MACHINE_EXECUTION_ENV",
 ]);
 
 function mergeExecutionEnvironment(closed, raw) {
@@ -166,9 +167,8 @@ export function nativeDevelopmentEnvironment(closed, environment, realHome) {
     "GOPROXY",
     "GOPRIVATE",
     "NPM_CONFIG_REGISTRY",
-    "COLUMBUS_WORKTREE_ROOT",
-    "LASSO_WORKTREE_ROOT",
-    "LASSO_SESSION_WORKTREE_ROOT",
+    "VASCO_WORKTREE_ROOT",
+    "VASCO_SESSION_WORKTREE_ROOT",
     "SCCACHE_DIR",
     "SCCACHE_CACHE_SIZE",
     "VITEST_MAX_WORKERS",
@@ -181,7 +181,10 @@ export function nativeDevelopmentEnvironment(closed, environment, realHome) {
   ]) {
     if (typeof environment[name] === "string") closed[name] = environment[name];
   }
-  mergeExecutionEnvironment(closed, environment.COWBOY_MACHINE_EXECUTION_ENV);
+  mergeExecutionEnvironment(
+    closed,
+    environment.MATRIX_MACHINE_EXECUTION_ENV ?? environment.COWBOY_MACHINE_EXECUTION_ENV,
+  );
   if (!realHome || realHome === closed.HOME || !existsSync(realHome)) return;
   for (const [name, relative] of Object.entries({
     GIT_CONFIG_GLOBAL: ".gitconfig",
