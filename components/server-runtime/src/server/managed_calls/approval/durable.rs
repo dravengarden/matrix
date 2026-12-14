@@ -289,20 +289,32 @@ pub async fn decide(
 ) -> Decided {
     let parent = &meta.id;
     let approvals = &state.managed_calls.approvals;
-    let Some(store) = state.store.clone() else {
-        let Some(batch) = approvals.decide_batch(parent, decision, presented) else {
-            return Decided::Stale;
-        };
-        if decision == Decision::Session && !batch.policy_agents.is_empty() {
-            crate::server::agent_tools::allow_session(state, meta, &batch.policy_agents);
-        }
-        launch::declined_without_store(state, parent, decision, batch.deferred);
-        return Decided::Applied;
-    };
     let targets = approvals.targets(parent, presented);
-    if targets.is_empty() {
-        return Decided::Stale;
+    let Some(store) = state.store.clone() else {
+        return decide_in_memory(state, meta, decision, &targets);
+    };
+    // Every admission records its approval durably; an instance only the
+    // in-memory API recorded (no Store row) is decided in memory alone.
+    let mut durable_targets = Vec::with_capacity(targets.len());
+    let mut memory_only = Vec::new();
+    for target in targets {
+        match store
+            .managed_call_approval(parent, &target.approval_id)
+            .await
+        {
+            Ok(Some(_)) => durable_targets.push(target),
+            Ok(None) => memory_only.push(target),
+            Err(error) => {
+                tracing::warn!(%error, session = %parent, "approval decision unreadable");
+                return Decided::Unavailable;
+            }
+        }
     }
+    let in_memory = decide_in_memory(state, meta, decision, &memory_only);
+    if durable_targets.is_empty() {
+        return in_memory;
+    }
+    let targets = durable_targets;
     let clear_generation = store.session_widget_generation(parent).await.unwrap_or(0);
     let inputs: Vec<ApprovalDecisionInput> = targets
         .iter()
@@ -346,7 +358,7 @@ pub async fn decide(
         approvals.raise_revision(parent, revision);
     }
     if decided.is_empty() {
-        return Decided::Stale;
+        return in_memory;
     }
     let policy: Vec<ManagedCallApproval> = decided
         .iter()
@@ -371,6 +383,31 @@ pub async fn decide(
     if !pending.is_empty() {
         launch::spawn(Arc::clone(state), pending);
     }
+    Decided::Applied
+}
+
+/// Decide projection-only instances (no Store, or never recorded durably).
+fn decide_in_memory(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    decision: Decision,
+    targets: &[super::Target],
+) -> Decided {
+    if targets.is_empty() {
+        return Decided::Stale;
+    }
+    let decided: Vec<(String, Decision, bool)> = targets
+        .iter()
+        .map(|target| (target.approval_id.clone(), decision, false))
+        .collect();
+    let batch = state
+        .managed_calls
+        .approvals
+        .apply_decided(&meta.id, &decided);
+    if decision == Decision::Session && !batch.policy_agents.is_empty() {
+        crate::server::agent_tools::allow_session(state, meta, &batch.policy_agents);
+    }
+    launch::declined_without_store(state, &meta.id, decision, batch.deferred);
     Decided::Applied
 }
 
