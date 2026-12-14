@@ -219,6 +219,7 @@ impl Store {
         let fields = change.fields.as_object().context("invalid agent fields")?;
         for (key, value) in fields {
             match key.as_str() {
+                "delete" if value == true && fields.len() == 1 && change.session.is_none() => {}
                 "name" => name = value.as_str().context("invalid name")?.into(),
                 "model" if value == &next.model => {}
                 "effort" if value == &next.effort => {}
@@ -251,8 +252,9 @@ impl Store {
         let (edit, source, plans) = match write {
             Write::Blueprint(change) => {
                 let expected = change.expected;
+                let archive = change.fields["delete"] == true;
                 blueprint = Some(change);
-                (Some((expected, false)), None, Some(&[] as &[Restage]))
+                (Some((expected, archive)), None, Some(&[] as &[Restage]))
             }
             Write::Create(key) => (None, key, None),
             Write::Edit(expected, archive, plans) => (Some((expected, archive)), None, plans),
@@ -289,7 +291,11 @@ impl Store {
                 .restage_tx(&mut tx, id, revision, plans.unwrap_or_default())
                 .await?;
             if barrier.enabled {
-                let projection = super::portolan::agent_projection(id, name, definition)?;
+                let projection = if edit.is_some_and(|(_, archive)| archive) {
+                    super::portolan::tombstone("agents", id)
+                } else {
+                    super::portolan::agent_projection(id, name, definition)?
+                };
                 let operation = format!("agent-{id}-{revision}");
                 let digest = crate::digest::hex_sha256(projection.as_bytes());
                 db.append_portolan(

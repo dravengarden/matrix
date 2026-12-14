@@ -62,8 +62,6 @@ experiments
 external_passkey_ceremonies
 folder_trash_only_receipts
 identities
-inference_config
-inference_secrets
 machine_enrollment_tokens
 machines
 managed_agent_calls

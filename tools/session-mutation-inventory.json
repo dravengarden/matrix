@@ -2577,7 +2577,11 @@
     "call:commit_peer_notice_and_retire_watches": 2,
     "sql:update:sessions": 2
   },
+  "src/portolan/mirror.rs": {
+    "call:close_config_admission": 1
+  },
   "components/store/src/store/portolan.rs": {
+    "sql:update:provider_account_registries": 1,
     "call:upsert_automation_push_settings": 1
   },
   "components/store/src/store/preferences/portable.rs": {
@@ -2589,9 +2593,6 @@
   "src/portolan/mirror/operations.rs": {
     "call:trash_retention_days": 1,
     "call:update_preferences_as": 1
-  },
-  "components/server/src/server/blueprints.rs": {
-    "call:observe_product_permissions": 1
   },
   "components/store/src/store/portolan/defaults.rs": {
     "sql:insert_into:settings": 2

@@ -111,13 +111,16 @@ fn schema(kind: &str, id: &str, v: &Value) -> Result<()> {
                     .as_str()
                     .is_some_and(|s| !s.is_empty() && s.len() <= 1024)
         }
+        "agents" if fields.get("delete") == Some(&Value::Bool(true)) => fields.len() == 1,
         "agents" => fields.iter().all(|(k, v)| match k.as_str() {
             "name" | "model" | "effort" => v.is_string(),
             "tools" | "skills" => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
             _ => false,
         }),
         "routes" => {
-            fields.len() == 1
+            fields
+                .keys()
+                .all(|k| k == "agent_ids" || k == "pin_heads" && fields[k] == true)
                 && v["fields"]["agent_ids"]
                     .as_array()
                     .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_string))
@@ -253,6 +256,7 @@ pub struct Context {
     pub base: u64,
     pub policy: BTreeMap<String, u64>,
     pub current: BTreeMap<String, String>,
+    pub originals: BTreeMap<String, Value>,
     pub writable: BTreeSet<String>,
     pub human: bool,
     pub resolved: BTreeMap<String, Resolution>,
@@ -260,7 +264,7 @@ pub struct Context {
 #[derive(Debug, PartialEq)]
 pub struct Plan {
     pub digest: String,
-    pub impact: BTreeMap<String, String>,
+    pub impact: BTreeMap<String, Value>,
     pub requires_step_up: bool,
 }
 fn resolve(candidate: &Candidate, c: &Context) -> Result<()> {
@@ -271,6 +275,10 @@ fn resolve(candidate: &Candidate, c: &Context) -> Result<()> {
             let kind = r.document["kind"].as_str().unwrap();
             if matches!(kind, "skills" | "automations" | "overlays") {
                 return Err(Error(8));
+            }
+            if c.current.get(key) == candidate.revision(key).as_ref() {
+                resolved.insert(key.as_str());
+                continue;
             }
             let mut deps = BTreeSet::new();
             for dep in r.document["dependencies"].as_array().into_iter().flatten() {
@@ -339,6 +347,59 @@ fn authority(key: &str, resource: &Resource, c: &Context, revision: &str) -> Res
     }
     Ok(step_up)
 }
+fn semantic(key: &str, r: &Resource, c: &Context) -> Result<Option<Value>> {
+    let previous = c.originals.get(key);
+    let fields = &r.document["fields"];
+    let delete = fields["delete"] == true;
+    let affected = c
+        .originals
+        .iter()
+        .filter(|(_, doc)| {
+            doc["dependencies"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == key))
+        })
+        .map(|(k, _)| k)
+        .collect::<Vec<_>>();
+    if delete && (previous.is_none() || !affected.is_empty() || !c.human)
+        || fields["pin_heads"] == true && !c.human
+    {
+        return Err(Error(9));
+    }
+    let mut merged = previous
+        .map(|p| p["fields"].clone())
+        .unwrap_or_else(|| json!({}));
+    let mut changes = BTreeMap::new();
+    for (name, next) in fields.as_object().unwrap() {
+        let before = merged.get(name).cloned();
+        let mut after = next.clone();
+        if key.starts_with("defaults/")
+            && let Some(patch) = next.as_object()
+            && let Some(Value::Object(mut old)) = before.clone()
+        {
+            old.extend(patch.clone());
+            after = Value::Object(old);
+        }
+        if before.as_ref() != Some(&after) {
+            changes.insert(name.clone(), json!({"before":before,"after":after}));
+            merged[name] = after;
+        }
+    }
+    if changes.is_empty() && r.sibling.is_none() {
+        return Ok(None);
+    }
+    let action = if delete {
+        "delete"
+    } else if previous.is_some() {
+        "edit"
+    } else {
+        "add"
+    };
+    Ok(Some(
+        json!({"action":action,"changes":changes,"affected":affected,"dependencies":r.document["dependencies"],
+        "effective_revision":if delete{None}else{Some(sha(json::canonical(&merged)))}, "effects":c.resolved.get(key)}),
+    ))
+}
 pub fn plan(files: &Files, c: &Context) -> Result<Plan> {
     let candidate = validate(files)?;
     resolve(&candidate, c)?;
@@ -359,17 +420,9 @@ pub fn plan(files: &Files, c: &Context) -> Result<Plan> {
             return Err(Error(9));
         }
         requires_step_up |= authority(key, r, c, &revision)?;
-        impact.insert(
-            key.clone(),
-            format!(
-                "{}:{revision}",
-                if c.current.contains_key(key) {
-                    "edit"
-                } else {
-                    "add"
-                }
-            ),
-        );
+        if let Some(diff) = semantic(key, r, c)? {
+            impact.insert(key.clone(), diff);
+        }
     }
     let digest = sha(json::canonical(&json!([
         c.owner,

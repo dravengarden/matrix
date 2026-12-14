@@ -20,6 +20,8 @@ struct Pending {
     browser: String,
     review: Review,
     expires: Instant,
+    challenge: Option<String>,
+    config: Arc<cowboy::config::Config>,
 }
 struct Service {
     mirror: Mirror,
@@ -49,13 +51,10 @@ fn principal<'a>(
 ) -> Result<(&'a str, &'a str), Refusal> {
     let session = automations::auth::require_interactive_browser(auth)?;
     if auth.principal.role != crate::admin::AdminRole::Owner
-        || !state
-            .hub
-            .observe_product_permissions(&auth.principal.username)
-            .is_some_and(|p| {
-                p.role() == crate::admin::AdminRole::Owner
-                    && p.current(&state.hub, &auth.principal.username)
-            })
+        || !auth.permissions.as_ref().is_some_and(|p| {
+            p.role() == crate::admin::AdminRole::Owner
+                && p.current(&state.hub, &auth.principal.username)
+        })
     {
         return Err(DENIED);
     }
@@ -107,6 +106,7 @@ struct Input {
     files: Vec<Document>,
 }
 async fn plan(
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
     Extension(service): Extension<Arc<Service>>,
@@ -123,6 +123,7 @@ async fn plan(
         .mirror
         .plan(
             &Caller {
+                services: Some(&Owners(&state)),
                 defaults_hub: Some(&state.hub),
                 owner,
                 agent_session: None,
@@ -135,8 +136,25 @@ async fn plan(
         return Err(STALE);
     }
     let plan = review.plan();
-    let response =
-        json!({"digest":plan.digest,"impact":plan.impact,"requires_step_up":plan.requires_step_up});
+    let (challenge, public_key) = if plan.requires_step_up {
+        let provider = cardea(&state, &auth)?;
+        let cowboy::oidc::CardeaPasskeyOptionsOutcome::Ready {
+            public_key,
+            cookie_token,
+            ..
+        } = state
+            .oidc_transactions
+            .begin_cardea_passkey(provider, peer.ip())
+            .await
+            .map_err(challenge_error)?
+        else {
+            return Err(DENIED);
+        };
+        (Some(cookie_token), Some(public_key))
+    } else {
+        (None, None)
+    };
+    let response = json!({"digest":plan.digest,"impact":plan.impact,"requires_step_up":plan.requires_step_up,"publicKey":public_key});
     let mut pending = service.reviews.lock().await;
     let now = Instant::now();
     pending.retain(|_, v| v.expires > now);
@@ -149,6 +167,8 @@ async fn plan(
             owner: owner.into(),
             browser: browser.into(),
             review,
+            challenge,
+            config: state.service_config.current(),
             expires: now + Duration::from_secs(300),
         }),
     );
@@ -161,6 +181,9 @@ struct Apply {
     operation_id: String,
     #[serde(default)]
     confirm_earlier_deletion: bool,
+    #[serde(default)]
+    confirm_widening: bool,
+    assertion: Option<Value>,
 }
 async fn apply(
     State(state): State<Arc<AppState>>,
@@ -190,34 +213,51 @@ async fn apply(
     }
     principal(&state, &auth)?;
     let confirmation = if pending.review.plan().requires_step_up {
-        if !input.confirm_earlier_deletion {
+        let deletion = pending
+            .review
+            .plan()
+            .impact
+            .contains_key("preferences/trash");
+        if deletion && !input.confirm_earlier_deletion || !deletion && !input.confirm_widening {
             return Err((
                 StatusCode::PRECONDITION_REQUIRED,
-                "confirm_earlier_deletion",
+                if deletion {
+                    "confirm_earlier_deletion"
+                } else {
+                    "confirm_widening"
+                },
             ));
         }
-        automations::auth::require_stepped_up_browser(&auth, now_ms())?;
-        let session = auth
-            .cookie_session
-            .as_ref()
-            .filter(|s| s.auth_provider_id.is_some())
-            .ok_or(DENIED)?;
-        let verified = session
-            .passkey_verified_at_ms
-            .unwrap_or(session.primary_authenticated_at_ms);
+        let session = auth.cookie_session.as_ref().ok_or(DENIED)?;
+        let identity = state
+            .oidc_transactions
+            .complete_cardea_passkey(
+                cardea(&state, &auth)?,
+                pending.challenge.as_deref().ok_or(DENIED)?,
+                input.assertion.as_ref().ok_or(DENIED)?,
+            )
+            .await
+            .map_err(challenge_error)?;
+        if session.auth_subject.as_ref() != Some(&identity.subject)
+            || session.auth_issuer.as_ref() != Some(&identity.issuer)
+        {
+            return Err(DENIED);
+        }
         Some(crate::store::portolan::Confirmation {
             owner,
             digest: &input.digest,
             session,
-            expires_ms: verified.saturating_add(PASSKEY_MANAGEMENT_STEP_UP_MAX_AGE_MS),
+            expires_ms: now_ms().saturating_add(30_000),
         })
     } else {
         None
     };
-    service
-        .mirror
-        .apply_confirmed(
+    let request = commit_request(&state, &auth, &pending)?;
+    crate::store::portolan::authorization::authorized(
+        request,
+        service.mirror.apply_confirmed(
             &Caller {
+                services: Some(&Owners(&state)),
                 defaults_hub: Some(&state.hub),
                 owner,
                 agent_session: None,
@@ -225,9 +265,87 @@ async fn apply(
             &pending.review,
             &input.operation_id,
             confirmation,
-        )
-        .await
-        .map_err(|e| failure(&e))?;
+        ),
+    )
+    .await
+    .map_err(|e| failure(&e))?;
     service.reviews.lock().await.remove(&input.digest);
     Ok(Json(receipt))
+}
+
+fn challenge_error<E>(error: E) -> Refusal {
+    tracing::warn!(
+        kind = std::any::type_name_of_val(&error),
+        "Cardea plan challenge refused"
+    );
+    DENIED
+}
+fn cardea<'a>(
+    state: &'a AppState,
+    auth: &AuthenticatedProductRequest,
+) -> Result<&'a cowboy::oidc::OidcProvider, Refusal> {
+    let session = auth.cookie_session.as_ref().ok_or(DENIED)?;
+    let provider = state
+        .product_authentication
+        .provider("cardea")
+        .ok_or(DENIED)?
+        .as_ref();
+    if session.auth_provider_id.as_deref() != Some("cardea")
+        || provider.account() != auth.principal.username
+        || !provider.cardea_consumer_passkey_available()
+    {
+        return Err(DENIED);
+    }
+    Ok(provider)
+}
+fn commit_request(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    pending: &Arc<Pending>,
+) -> Result<crate::store::portolan::authorization::Request, Refusal> {
+    let state = state.clone();
+    let auth = auth.clone();
+    let pending = pending.clone();
+    Ok(crate::store::portolan::authorization::Request {
+        session: auth.cookie_session.clone().ok_or(DENIED)?,
+        digest: pending.review.plan().digest.clone(),
+        proof: pending
+            .challenge
+            .as_ref()
+            .map(|token| crate::admin::hex_sha256(token.as_bytes())),
+        registry_revision: pending.review.registry_revision(),
+        current: Box::new(move || {
+            pending.expires > Instant::now()
+                && Arc::ptr_eq(&pending.config, &state.service_config.current())
+                && principal(&state, &auth).is_ok()
+        }),
+    })
+}
+
+struct Owners<'a>(&'a AppState);
+use cowboy::portolan::mirror::owners::ServiceResult;
+impl cowboy::portolan::mirror::owners::Owners for Owners<'_> {
+    fn admission<'a>(
+        &'a self,
+        owner: &'a str,
+        d: &'a crate::store::reader_floor::AgentRevision,
+    ) -> ServiceResult<'a, String> {
+        Box::pin(agents::blueprint_admission(self.0, owner, d))
+    }
+    fn preferences<'a>(
+        &'a self,
+        owner: &'a str,
+        operation: &'a str,
+        change: &'a crate::store::preferences::PreferenceChange,
+        commit: crate::store::portolan::BlueprintCommit<'a>,
+    ) -> ServiceResult<'a, ()> {
+        Box::pin(async move {
+            let result =
+                preferences::commit_value(self.0, owner, operation, change, None, Some(commit))
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(result["status"] == "committed", "preference conflict");
+            Ok(())
+        })
+    }
 }

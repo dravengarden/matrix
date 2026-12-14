@@ -311,8 +311,8 @@ impl Store {
                 return Ok(PreferenceResult::Invalid("preferences_unavailable"));
             }
             if next.revision != change.expected_revision { return Ok(PreferenceResult::Conflict(next)); }
-            let privileged=base.is_some() && !portable::narrowing(&next,&change.changes);
-            if privileged && (change.scope!="trash"||agent_session.is_some()){
+            let privileged=(barrier.enabled || agent_session.is_some()) && matches!(change.scope.as_str(),"trash"|"context_rollover"|SKILLS_SCOPE|DOC_TRANSLATION_SCOPE) && !portable::narrowing(&next,&change.changes);
+            if privileged && (change.scope!="trash"||agent_session.is_some()||commit.is_none_or(|c|c.confirmation.is_none())){
                 return Ok(PreferenceResult::Invalid("step_up_required"));
             }
             if change.scope == SKILLS_SCOPE {
@@ -334,9 +334,9 @@ impl Store {
                 .bind(owner).bind(&change.scope).bind(&encoded).execute(&mut *tx).await?;
             sql::query("INSERT INTO user_preference_operations (owner_user_id,operation_id,request_hash,result) VALUES ($1,$2,$3,$4)")
                 .bind(owner).bind(operation).bind(&hash).bind(&encoded).execute(&mut *tx).await?;
-            if barrier.enabled && let Some(projection)=super::portolan::project(&next)?{
+            if barrier.enabled && let Some(projection)=super::portolan::project(&next)?.or_else(||(change.scope==SKILLS_SCOPE).then(||super::portolan::tombstone("preferences","skills"))){
                 if privileged {
-                    $db.confirm_retention(&mut tx,owner,commit.ok_or_else(||anyhow::anyhow!("missing confirmation"))?).await?;
+                    $db.confirm_step_up(&mut tx,owner,commit.ok_or_else(||anyhow::anyhow!("missing confirmation"))?).await?;
                 }
                 $db.append_portolan(&mut tx,super::portolan::Edit{owner,operation,digest:commit.map_or(hash.as_str(),|c|c.digest),agent_session,base,projection,privileged}).await?;
             }

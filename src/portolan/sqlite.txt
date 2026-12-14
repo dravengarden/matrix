@@ -29,6 +29,9 @@ browser_placements
 capacity_waiters
 cardea_operation_capacity
 cardea_operations
+ci_hosts
+ci_jobs
+ci_workers
 core_security_authority
 doc_translation_cache
 draft_document_history
@@ -82,7 +85,6 @@ provider_account_reset_schedules
 provider_account_stops
 provider_accounts
 provider_action_logs
-provider_action_logs_next
 provider_browser_share_bindings
 provider_browser_share_members
 provider_browser_shares
@@ -97,11 +99,15 @@ provider_session_transitions
 provider_usage_events
 provider_usage_producers
 quota_pools
+registry_bundles
+registry_candidates
+registry_changes
+registry_releases
+registry_revisions
 route_receipts
 routes
 runtime_incidents
 scheduled_provider_actions
-scheduled_provider_actions_next
 scheduled_wakeups
 serialized_account_requirements
 session_active_spec
@@ -117,7 +123,6 @@ session_lineage_edges
 session_mutation_receipts
 session_native_conversations
 session_pinned_docs
-session_pinned_docs_new
 session_turn_completions
 session_widget_clears
 session_widget_html_stage_begins

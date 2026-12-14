@@ -60,6 +60,7 @@ fn surfaces_are_exhaustive() {
             }
         }
     }
+    typed_preferences(&mut all);
     compare(all, include_str!("preferences.txt"));
     let source = include_str!("../../components/store/src/model/settings_keys.rs");
     let pattern = Regex::new(r#"pub\s+const\s+\w+:\s*&str\s*=\s*"([^"]+)""#).unwrap();
@@ -100,14 +101,30 @@ fn migrations_are_inventoried() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("migrations")
             .join(if db == "postgres" { "" } else { db });
-        let sql = fs::read_dir(root)
+        let mut sql = fs::read_dir(root)
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.extension().is_some_and(|e| e == "sql"))
             .map(|p| fs::read_to_string(p).unwrap())
             .collect::<Vec<_>>()
             .join("\n");
-        compare(tables(&sql), manifest);
+        if db == "sqlite" {
+            sql.push_str(include_str!(
+                "../../components/store/src/ci_scheduler/mod.rs"
+            ));
+            sql.push_str(include_str!(
+                "../../components/store/src/change_registry/persistence.rs"
+            ));
+        }
+        let historical = match db {
+            "sqlite" => include_str!("sqlite_historical.txt"),
+            "postgres" => include_str!("postgres_historical.txt"),
+            _ => "",
+        };
+        compare(tables(&sql), &format!("{manifest}{historical}"));
+        for old in historical.lines() {
+            assert!(lookup(&format!("table.{db}.{old}")).is_none());
+        }
     }
 }
 #[test]
@@ -141,4 +158,57 @@ fn widening_requires_human_and_never_promotes_custody() {
         );
     }
     assert!(lookup("unknown").is_none());
+}
+
+// The shape of a Rust field does not depend on a particular default instance.
+// Follow nested records through Option, maps and vectors, even when absent.
+fn typed_fields(out: &mut BTreeSet<String>, source: &str, prefix: &str, ty: &str) {
+    let Some((_, tail)) = source.split_once(&format!("pub struct {ty} {{")) else {
+        return;
+    };
+    let body = tail.split_once("\n}").unwrap().0;
+    for field in body
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("pub "))
+    {
+        let (key, kind) = field.split_once(": ").unwrap();
+        let path = format!("{prefix}.{key}");
+        out.insert(path.clone());
+        let nested = if kind.starts_with("Vec<") {
+            format!("{path}[]")
+        } else if kind.starts_with("BTreeMap<") {
+            format!("{path}.*")
+        } else {
+            path
+        };
+        for inner in kind
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|s| !s.is_empty())
+        {
+            typed_fields(out, source, &nested, inner);
+        }
+    }
+}
+fn typed_preferences(out: &mut BTreeSet<String>) {
+    let source = concat!(
+        include_str!("../../components/store/src/store/preferences/skills.rs"),
+        include_str!("../../components/provider-sdk/src/delegation_profiles.rs"),
+        include_str!("../../components/store/src/superagent.rs"),
+        include_str!("../../components/store/src/superagent/patterns.rs")
+    );
+    for (scope, ty) in [
+        ("skills.review", "ReviewSkillConfig"),
+        ("skills.delegation", "DelegationSkillConfig"),
+        ("superagent.configuration", "Settings"),
+    ] {
+        typed_fields(out, source, scope, ty);
+    }
+    for path in [
+        "skills.review.tiers.routine[].provider",
+        "skills.delegation.codex.web_search",
+        "superagent.configuration.sessions.*.mandate",
+    ] {
+        assert!(out.contains(path));
+    }
 }

@@ -237,14 +237,14 @@ fn build() -> Registry {
         ("analytics", "telemetry", X, Neutral, Live),
         (
             "agents",
-            "agents agents.name agents.model agents.effort agents.tools agents.skills",
+            "agents agents.delete agents.name agents.model agents.effort agents.tools agents.skills",
             B,
             Bounded,
             NextExecution,
         ),
         (
             "routes",
-            "routes routes.agent_ids",
+            "routes routes.pin_heads routes.agent_ids",
             B,
             Bounded,
             NextExecution,

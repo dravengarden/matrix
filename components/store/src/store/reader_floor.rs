@@ -61,6 +61,7 @@ pub struct Route {
     pub role: String,
     pub class: String,
     pub agent_ids: Vec<String>,
+    pub pins: Option<std::collections::BTreeMap<String, i64>>,
 }
 
 #[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
@@ -226,23 +227,26 @@ impl Store {
         let pins: Option<std::collections::BTreeMap<String, i64>> =
             pins.as_deref().map(serde_json::from_str).transpose()?;
         for agent in &agent_ids {
-            let member = self
-                .agent(owner, agent)
-                .await?
-                .context("dangling route member")?;
             if let Some(pins) = &pins {
                 ensure!(
-                    !member.archived
-                        && pins.len() == agent_ids.len()
-                        && pins.get(agent) == Some(&member.current_revision),
+                    pins.len() == agent_ids.len()
+                        && self
+                            .agent_revision(owner, agent, *pins.get(agent).context("missing pin")?)
+                            .await?
+                            .is_some(),
                     "stale route pin"
                 );
+            } else {
+                self.agent(owner, agent)
+                    .await?
+                    .context("dangling route member")?;
             }
         }
         Ok(Some(Route {
             role,
             class,
             agent_ids,
+            pins,
         }))
     }
 

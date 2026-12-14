@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 pub struct Caller<'a> {
     pub owner: &'a str,
+    pub services: Option<&'a dyn super::owners::Owners>,
     pub defaults_hub: Option<&'a crate::core::Hub>,
     pub agent_session: Option<&'a str>,
 }
@@ -20,8 +21,12 @@ pub struct Review {
     owner: String,
     session: Option<String>,
     plan: Plan,
+    registry: Option<i64>,
 }
 impl Review {
+    pub fn registry_revision(&self) -> Option<i64> {
+        self.registry
+    }
     pub fn base(&self) -> i64 {
         self.base
     }
@@ -47,10 +52,15 @@ impl Mirror {
             ..Default::default()
         };
         for key in current.0.keys() {
+            c.originals
+                .insert(key.clone(), current.0[key].document.clone());
             c.current
                 .insert(key.clone(), current.revision(key).unwrap());
         }
         for (key, r) in &candidate.0 {
+            if current.revision(key).is_some() && current.revision(key) == candidate.revision(key) {
+                continue;
+            }
             let (kind, id) = key.split_once('/').context("invalid identity")?;
             if kind == "defaults" {
                 ensure!(caller.agent_session.is_none(), "person_only");
@@ -64,7 +74,7 @@ impl Mirror {
                 .await?;
             }
             if kind == "routes" {
-                self.route_context(caller.owner, key, id, &candidate, &mut c)
+                self.route_context(caller, key, id, &candidate, &mut c)
                     .await?;
             }
             if kind == "agents" {
@@ -78,6 +88,7 @@ impl Mirror {
                     .insert(key.clone(), current.current_revision.try_into()?);
                 let fields = &r.document["fields"];
                 let before = &current.definition;
+                self.admission(caller, before, &mut c).await?;
                 for (field, value) in [("effort", &before.effort), ("model", &before.model)] {
                     ensure!(
                         fields.get(field).is_none_or(|next| next == value),
@@ -102,6 +113,9 @@ impl Mirror {
                     next.choices
                         .extend(selections.iter().map(|v| format!("{field}/{v}")));
                 }
+                if fields["delete"] == true {
+                    next = Effects::default();
+                }
                 c.resolved.insert(
                     key.clone(),
                     Resolution {
@@ -114,11 +128,13 @@ impl Mirror {
                 c.writable.insert(key.clone());
             }
             if kind == "notifications" {
-                let rev = self
+                let (rev, generation) = self
                     .store
                     .notification_revision(caller.owner, id)
                     .await?
                     .context("unknown binding")?;
+                c.policy
+                    .insert(format!("{key}/generation"), generation.try_into()?);
                 c.policy.insert(key.clone(), rev.try_into()?);
                 c.writable.insert(key.clone());
             }
@@ -175,12 +191,13 @@ impl Mirror {
     }
     async fn route_context(
         &self,
-        owner: &str,
+        caller: &Caller<'_>,
         key: &str,
         id: &str,
         candidate: &compiler::Candidate,
         c: &mut compiler::Context,
     ) -> Result<()> {
+        let owner = caller.owner;
         let route = self
             .store
             .agent_route(owner, id)
@@ -199,10 +216,25 @@ impl Mirror {
                 .await?
                 .context("unknown agent")?;
             ensure!(!agent.archived, "archived route member");
-            c.policy.insert(
-                format!("agents/{member}"),
-                agent.current_revision.try_into()?,
-            );
+            let pin = route
+                .pins
+                .as_ref()
+                .and_then(|p| p.get(member))
+                .copied()
+                .unwrap_or(agent.current_revision);
+            let selected = if candidate.0[key].document["fields"]["pin_heads"] == true {
+                agent.current_revision
+            } else {
+                pin
+            };
+            let definition = self
+                .store
+                .agent_revision(owner, member, selected)
+                .await?
+                .context("dangling pin")?;
+            self.admission(caller, &definition, c).await?;
+            c.policy
+                .insert(format!("agents/{member}"), selected.try_into()?);
         }
         c.policy.insert(
             key.into(),
@@ -237,6 +269,12 @@ impl Mirror {
             owner: caller.owner.into(),
             session: caller.agent_session.map(String::from),
             base: c.base.try_into()?,
+            registry: c
+                .policy
+                .get("registry")
+                .copied()
+                .map(i64::try_from)
+                .transpose()?,
             plan,
         })
     }
@@ -288,7 +326,7 @@ impl Mirror {
                         fields,
                         context: &c,
                         commit: crate::store::portolan::BlueprintCommit {
-                            confirmation: None,
+                            confirmation,
                             base: review.base,
                             digest: &plan.digest,
                         },
@@ -307,6 +345,7 @@ impl Mirror {
                             session: caller.agent_session,
                             expected: expected_revision,
                             pins: &c.policy,
+                            pin_heads: fields["pin_heads"] == true,
                             selected: &ids,
                             commit: crate::store::portolan::BlueprintCommit {
                                 confirmation,
@@ -342,24 +381,13 @@ impl Mirror {
                     expected_revision,
                     changes: fields.clone(),
                 };
-                let result = self
-                    .store
-                    .update_preferences_as(
-                        caller.owner,
-                        operation,
-                        &change,
-                        caller.agent_session,
-                        Some(crate::store::portolan::BlueprintCommit {
-                            confirmation,
-                            base: review.base,
-                            digest: &plan.digest,
-                        }),
-                    )
+                let commit = crate::store::portolan::BlueprintCommit {
+                    confirmation,
+                    base: review.base,
+                    digest: &plan.digest,
+                };
+                self.commit_preference(caller, operation, &change, commit)
                     .await?;
-                ensure!(
-                    matches!(result, PreferenceResult::Applied(_)),
-                    "preference conflict"
-                );
             }
             "notifications" => {
                 self.store
@@ -367,6 +395,7 @@ impl Mirror {
                         caller.owner,
                         &NotificationUpdate {
                             binding: id.into(),
+                            generation: c.policy[&format!("{key}/generation")].try_into()?,
                             digest: plan.digest.clone(),
                             operation: operation.into(),
                             agent_session: caller.agent_session.map(String::from),
@@ -384,6 +413,39 @@ impl Mirror {
         if plan.requires_step_up {
             let _guard = self.store.config_barrier(false).await;
             self.flush_locked(true).await?;
+        }
+        Ok(())
+    }
+}
+
+impl Mirror {
+    async fn commit_preference(
+        &self,
+        caller: &Caller<'_>,
+        operation: &str,
+        change: &PreferenceChange,
+        commit: crate::store::portolan::BlueprintCommit<'_>,
+    ) -> Result<()> {
+        if let Some(services) = caller.services {
+            services
+                .preferences(caller.owner, operation, change, commit)
+                .await?;
+        } else {
+            ensure!(change.scope == "about", "owner preference service required");
+            let result = self
+                .store
+                .update_preferences_as(
+                    caller.owner,
+                    operation,
+                    change,
+                    caller.agent_session,
+                    Some(commit),
+                )
+                .await?;
+            ensure!(
+                matches!(result, PreferenceResult::Applied(_)),
+                "preference conflict"
+            );
         }
         Ok(())
     }

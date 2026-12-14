@@ -17,6 +17,7 @@ use serde_json::json;
 
 use super::{AppState, AuthenticatedProductRequest, session_is_visible};
 mod effort_store;
+pub use effort_store::builtin_group;
 pub use effort_store::store_session;
 
 pub const SCHEMA: u16 = 1;

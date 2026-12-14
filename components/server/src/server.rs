@@ -678,6 +678,9 @@ async fn start_portolan(
             cowboy::portolan::mirror::Mirror::start(
                 root,
                 args.config_remote.as_deref(),
+                args.config_defaults_owner.as_deref(),
+                args.config_reconcile,
+                cowboy_server_runtime::server::agent_tools::builtin_group,
                 store
                     .clone()
                     .context("portolan requires persistent storage")?,
@@ -686,6 +689,9 @@ async fn start_portolan(
             .await?,
         )
     } else {
+        if let Some(db) = store {
+            db.suspend_capture().await?;
+        }
         None
     };
     Ok(portolan.unzip())

@@ -66,12 +66,35 @@ impl Store {
             guard.enabled && !edit.owner.is_empty() && !edit.agent.is_empty(),
             "inactive defaults writer"
         );
-        let projection = document(edit.agent, &edit.values);
+        ensure!(
+            guard.defaults_owner.as_deref() == Some(edit.owner),
+            "defaults owner mismatch"
+        );
+        let after = effective(edit.agent, edit.values.clone())?;
+        let projection = document(edit.agent, &after);
         let digest = crate::digest::hex_sha256(projection.as_bytes());
         let keys = keys(edit.agent);
         macro_rules! persist {
             ($db:expr,$sql:literal,$timestamp:expr) => {{
                 let mut tx = sql::begin(&$db.pool).await?;
+                let mut previous = [Value::Null, Value::Null, Value::Null];
+                for (slot, key) in previous.iter_mut().zip(&keys) {
+                    *slot = sql::query_scalar("SELECT value FROM settings WHERE key=$1")
+                        .bind(key)
+                        .fetch_optional(&mut *tx)
+                        .await?
+                        .unwrap_or_default();
+                }
+                let before = effective(edit.agent, previous)?;
+                let privileged = !narrowing(&before, &after);
+                if privileged {
+                    let built = effective(edit.agent, std::array::from_fn(|_| Value::Null))?;
+                    ensure!(narrowing(&built, &after), "outside builtin policy");
+                    let commit = edit
+                        .commit
+                        .ok_or_else(|| anyhow::anyhow!("defaults step-up required"))?;
+                    $db.confirm_step_up(&mut tx, edit.owner, commit).await?;
+                }
                 for ((key, value), expected) in keys.iter().zip(&edit.values).zip(edit.expected) {
                     let changed = sql::query($sql)
                         .bind(key)
@@ -91,7 +114,7 @@ impl Store {
                         agent_session: None,
                         base: edit.commit.map(|c| c.base),
                         projection,
-                        privileged: false,
+                        privileged,
                     },
                 )
                 .await?;
@@ -116,4 +139,73 @@ impl Store {
         self.portolan.notify.notify_one();
         Ok(())
     }
+}
+
+pub type Builtin = fn(&str) -> [Value; 3];
+pub(super) static BUILTIN: std::sync::OnceLock<Builtin> = std::sync::OnceLock::new();
+pub fn effective(agent: &str, mut values: [Value; 3]) -> Result<[Value; 3]> {
+    let built = BUILTIN
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("missing builtin resolver"))?(agent);
+    if values[0].is_null() {
+        ensure!(values.iter().all(Value::is_null), "partial reset");
+        return Ok(built);
+    }
+    if values[1].is_null() {
+        values[1] = built[1].clone();
+    }
+    if values[2].is_null() {
+        let limit = values[0]
+            .pointer("/calls/max_per_session")
+            .and_then(Value::as_u64)
+            .unwrap_or(32)
+            .clamp(1, 32);
+        values[2] = json!({"document":crate::managed_calls::canonical_digest(&values[0]),"max_per_turn":limit});
+    }
+    ensure!(
+        values[2]["document"] == crate::managed_calls::canonical_digest(&values[0]),
+        "unbound turn budget"
+    );
+    Ok(values)
+}
+fn narrowing(before: &[Value; 3], after: &[Value; 3]) -> bool {
+    let mut approved = before.clone();
+    for path in [
+        "/memory/tools",
+        "/memory/recall",
+        "/calls/enabled",
+        "/calls/images",
+        "/calls/self_images",
+        "/calls/max_concurrent",
+    ] {
+        let Some(old) = approved[0].pointer_mut(path) else {
+            return false;
+        };
+        let Some(next) = after[0].pointer(path) else {
+            return false;
+        };
+        if path.ends_with("max_concurrent") {
+            if !next
+                .as_u64()
+                .zip(old.as_u64())
+                .is_some_and(|(n, o)| n > 0 && n <= o)
+            {
+                return false;
+            }
+        } else if next != old && !(next == false && old == true) {
+            return false;
+        }
+        *old = next.clone();
+    }
+    for key in ["claude_effort", "gpt_effort"] {
+        if approved[1][key] == "max" && after[1][key] == "standard" {
+            approved[1][key] = "standard".into();
+        }
+    }
+    approved[0] == after[0]
+        && approved[1] == after[1]
+        && after[2]["max_per_turn"]
+            .as_u64()
+            .zip(before[2]["max_per_turn"].as_u64())
+            .is_some_and(|(n, o)| n > 0 && n <= o)
 }

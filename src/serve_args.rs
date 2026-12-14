@@ -63,6 +63,10 @@ pub struct ServeArgs {
     /// Service-wired HTTPS receiver for ordered mirror delivery.
     #[arg(long, hide = true, requires = "config_dir")]
     pub config_remote: Option<String>,
+    #[arg(long, hide = true, requires = "config_dir")]
+    pub config_defaults_owner: Option<String>,
+    #[arg(long, hide = true, requires = "config_dir")]
+    pub config_reconcile: bool,
     /// Address to bind the HTTP/WebSocket server to.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_BIND", "COWBOY_BIND"), default_value = "127.0.0.1:3333")]
     pub bind: SocketAddr,

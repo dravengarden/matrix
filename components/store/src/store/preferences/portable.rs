@@ -42,7 +42,15 @@ pub fn narrowing(current: &Preferences, changes: &Value) -> bool {
                     "default_mode" | "target_lang" | "provider" | "model" | "reasoning_effort",
                 ) => value == prior,
                 (SKILLS_SCOPE, "review") => group(prior, value, "/rounds/high_max"),
-                (SKILLS_SCOPE, "delegation") => group(prior, value, "/default_max_parallel"),
+                (SKILLS_SCOPE, "delegation") => {
+                    let defaults = super::skills::defaults();
+                    let builtin = &defaults["delegation"];
+                    group(
+                        if prior.is_null() { builtin } else { prior },
+                        if value.is_null() { builtin } else { value },
+                        "/default_max_parallel",
+                    )
+                }
                 _ => false,
             }
         })

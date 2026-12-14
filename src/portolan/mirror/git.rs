@@ -36,6 +36,7 @@ fn fail_once(path: &Path) -> Result<()> {
 fn sync(path: &Path) -> Result<()> {
     #[cfg(test)]
     fail_once(path)?;
+    super::io::checkpoint()?;
     File::open(path)?.sync_all()?;
     Ok(())
 }
@@ -47,9 +48,32 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
+    #[cfg(test)]
+    if FAULT.get() == Some("partial-object") && path.extension().is_some_and(|v| v == "tmp") {
+        f.write_all(&bytes[..bytes.len() / 2])?;
+        fail_once(Path::new("partial-object"))?;
+    }
     f.write_all(bytes)?;
+    super::io::checkpoint()?;
     f.sync_all()?;
     sync(path.parent().unwrap())
+}
+fn recover_temp(path: &Path) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(m) => {
+            ensure!(
+                m.is_file()
+                    && m.nlink() == 1
+                    && m.mode() & 0o777 == 0o600
+                    && m.uid() == rustix::process::geteuid().as_raw(),
+                "ambiguous temporary object"
+            );
+            fs::remove_file(path)?;
+            sync(path.parent().unwrap())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 fn check(root: &Path, dir: &Path) -> Result<()> {
     for e in fs::read_dir(dir)? {
@@ -103,6 +127,18 @@ impl Git {
             write(&root.join("HEAD"), HEAD.as_bytes())?;
             sync(&root.join("refs"))?;
         }
+        for item in fs::read_dir(root)? {
+            let path = item?.path();
+            if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix(".portolan-"))
+                .and_then(|n| n.strip_suffix(".tmp"))
+                .is_some_and(oid)
+            {
+                recover_temp(&path)?;
+            }
+        }
         check(root, root)?;
         ensure!(
             fs::read_to_string(root.join("HEAD"))? == HEAD,
@@ -146,7 +182,12 @@ impl Git {
             }
             let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
             z.write_all(&raw)?;
-            write(&path, &z.finish()?)?;
+            let temp = self.root.join(format!(".portolan-{key}.tmp"));
+            recover_temp(&temp)?;
+            write(&temp, &z.finish()?)?;
+            super::io::checkpoint()?;
+            fs::rename(&temp, &path)?;
+            sync(&self.root)?;
         }
         sync(&dir)?;
         Ok(hash)
@@ -206,6 +247,7 @@ impl Git {
         }
         sync(&self.root.join("objects"))?;
         if head.as_deref() != Some(next) {
+            super::io::checkpoint()?;
             fs::rename(&lock, &path)?;
         }
         for name in [MAIN, "refs/heads", "refs", ""] {

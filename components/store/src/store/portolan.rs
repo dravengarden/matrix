@@ -7,22 +7,34 @@ use super::{
 use crate::digest::hex_sha256;
 use anyhow::{Result, ensure};
 use serde_json::json;
+pub mod authorization;
+mod baseline;
+type Validator = fn(&str) -> Result<()>;
+static VALIDATE: std::sync::OnceLock<Validator> = std::sync::OnceLock::new();
+pub(super) fn tombstone(kind: &str, id: &str) -> String {
+    json!({"version":1,"kind":kind,"id":id,"deleted":true}).to_string()
+}
 use tokio::sync::{Mutex, MutexGuard, Notify};
 
 #[derive(Default)]
 pub(super) struct Barrier {
     state: Mutex<Admission>,
+    closing: std::sync::atomic::AtomicBool,
     pub(super) notify: Notify,
 }
 #[derive(Default)]
 pub struct Admission {
     pub(super) enabled: bool,
+    defaults_owner: Option<String>,
     closed: bool,
 }
 impl Barrier {
     pub(super) async fn admit(&self) -> Result<MutexGuard<'_, Admission>> {
         let guard = self.state.lock().await;
-        ensure!(!guard.closed, "config_admission_closed");
+        ensure!(
+            !guard.closed && !self.closing.load(std::sync::atomic::Ordering::Acquire),
+            "config_admission_closed"
+        );
         Ok(guard)
     }
 }
@@ -106,6 +118,19 @@ macro_rules! journal {
             pub(super) async fn append_portolan(
                 &self, tx: &mut sqlx::Transaction<'_, $db>, edit: Edit<'_>,
             ) -> Result<()> {
+                VALIDATE.get().ok_or_else(||anyhow::anyhow!("missing projection validator"))?(&edit.projection)?;
+                let request=authorization::request();
+                if let Some(req)=&request {
+                    req.check(edit.owner,edit.privileged)?;
+                    ensure!(req.digest==edit.digest,"plan changed");
+                    self.require_session(tx,edit.owner,&req.session).await?;
+                    if let Some(rev)=req.registry_revision {
+                        let locked=sql::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1 AND revision=$2").bind(edit.owner).bind(rev).execute(&mut **tx).await?;
+                        ensure!(locked.rows_affected()==1,"account policy changed");
+                    }
+                }
+                let proof=request.as_ref().and_then(|r|r.proof.as_deref());
+                ensure!(!edit.privileged || proof.is_some(),"missing step-up challenge");
                 let actor = hex_sha256(&serde_json::to_vec(&(edit.owner,edit.agent_session))?);
                 let revision: i64 = sql::query_scalar(
                     "INSERT INTO portolan_watermark(singleton,accepted) VALUES (1,1)
@@ -114,21 +139,38 @@ macro_rules! journal {
                 ).fetch_one(&mut **tx).await?;
                 ensure!(edit.base.is_none_or(|base|base==revision-1),"stale_base");
                 sql::query("INSERT INTO portolan_audit
-                    (revision,owner_id,operation_id,digest,actor,privileged,accepted_ms,projection)
-                    VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                    (revision,owner_id,operation_id,digest,actor,privileged,accepted_ms,projection,proof_id)
+                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
                     .bind(revision).bind(edit.owner).bind(edit.operation).bind(edit.digest)
                     .bind(actor).bind(edit.privileged).bind(chrono::Utc::now().timestamp_millis())
-                    .bind(edit.projection).execute(&mut **tx).await?;
+                    .bind(edit.projection).bind(proof).execute(&mut **tx).await?;
                 sql::query("INSERT INTO portolan_outbox(revision) VALUES($1)")
                     .bind(revision).execute(&mut **tx).await?;
+                if let Some(req)=request{req.check(edit.owner,edit.privileged)?;}
                 Ok(())
             }
 
-            async fn baseline(&self) -> Result<()> {
+            pub(super) async fn capture_removed(&self,tx:&mut sqlx::Transaction<'_,$db>,capture:bool,endpoint:Option<&str>,generation:Option<i64>,session:Option<&str>,new_owner:Option<&str>)->Result<()> {
+                if !capture {return Ok(())}
+                let rows:Vec<(String,String)>=sql::query_as("SELECT p.owner_user_id,p.binding_id FROM automation_notification_prefs p JOIN web_push_subscriptions s ON s.endpoint_sha256=p.endpoint_sha256 AND s.owner_user_id=p.owner_user_id
+                    WHERE p.binding_id IS NOT NULL AND (s.endpoint_sha256=$1 OR s.enrolled_session_id=$2)
+                    AND s.subscription_generation=COALESCE($3,s.subscription_generation) AND p.owner_user_id<>COALESCE($4,'') ORDER BY p.binding_id")
+                    .bind(endpoint).bind(session).bind(generation).bind(new_owner).fetch_all(&mut **tx).await?;
+                for (owner,id) in rows {
+                    let projection=tombstone("notifications",&id);
+                    let digest=hex_sha256(projection.as_bytes());
+                    self.append_portolan(tx,Edit{owner:&owner,operation:&crate::model::short_id::mint_l("remove"),digest:&digest,agent_session:None,base:None,projection,privileged:false}).await?;
+                }
+                Ok(())
+            }
+            async fn baseline(&self,defaults_owner:Option<&str>,reconcile:bool) -> Result<()> {
                 let mut tx=sql::begin(&self.pool).await?;
                 let inserted=sql::query("INSERT INTO portolan_watermark(singleton) VALUES(1)
                     ON CONFLICT(singleton) DO NOTHING").execute(&mut *tx).await?;
-                if inserted.rows_affected()==0 {return Ok(())}
+                let gap:bool=sql::query_scalar("SELECT capture_gap FROM portolan_watermark WHERE singleton=1").fetch_one(&mut *tx).await?;
+                ensure!(!gap || reconcile,"capture_gap: verify DB state then start once with --config-reconcile");
+                sql::query("UPDATE portolan_watermark SET capture_gap=FALSE WHERE singleton=1").execute(&mut *tx).await?;
+                let history:Vec<(String,String)>=sql::query_as("SELECT owner_id,projection FROM portolan_audit ORDER BY revision").fetch_all(&mut *tx).await?;
                 let mut documents=Vec::new();
                 let prefs:Vec<(String,String)>=sql::query_as(
                     "SELECT owner_user_id,value FROM user_preferences ORDER BY owner_user_id,scope"
@@ -168,10 +210,12 @@ macro_rules! journal {
                         "fields":{"completed":completed,"needs_attention":attention,"failed":failed}});
                     documents.push((owner,doc.to_string()));
                 }
-                for (owner,projection) in documents {
+                let settings:Vec<(String,serde_json::Value)>=sql::query_as("SELECT key,value FROM settings WHERE substr(key,1,12)='agent_tools:' OR substr(key,1,20)='agent_review_effort:' OR substr(key,1,18)='agent_turn_budget:'").fetch_all(&mut *tx).await?;
+                documents.extend(baseline::defaults(settings,defaults_owner)?);
+                for (owner,projection) in baseline::changes(history,documents,inserted.rows_affected()==1 || reconcile)? {
                     let digest=hex_sha256(projection.as_bytes());
                     self.append_portolan(&mut tx,Edit{
-                        owner:&owner,operation:&format!("baseline-{digest}"),digest:&digest,
+                        owner:&owner,operation:&crate::model::short_id::mint_l("baseline"),digest:&digest,
                         agent_session:None,base:None,projection,privileged:false
                     }).await?;
                 }
@@ -192,12 +236,34 @@ macro_rules! both {
     };
 }
 impl Store {
-    pub async fn start_capture(&self) -> Result<()> {
+    pub async fn suspend_capture(&self) -> Result<()> {
+        let guard = self.portolan.state.lock().await;
+        ensure!(!guard.enabled, "capture still active");
+        both!(self, db, {
+            sql::query("UPDATE portolan_watermark SET capture_gap=TRUE WHERE singleton=1 AND capture_gap=FALSE").execute(&db.pool).await?;
+        });
+        Ok(())
+    }
+    pub async fn start_capture(
+        &self,
+        validate: Validator,
+        builtin: defaults::Builtin,
+        defaults_owner: Option<&str>,
+        reconcile: bool,
+    ) -> Result<()> {
         let mut guard = self.portolan.admit().await?;
         ensure!(!guard.enabled, "capture_already_started");
-        both!(self, db, { db.baseline().await? });
+        VALIDATE.get_or_init(|| validate);
+        defaults::BUILTIN.get_or_init(|| builtin);
+        both!(self, db, { db.baseline(defaults_owner, reconcile).await? });
+        guard.defaults_owner = defaults_owner.map(String::from);
         guard.enabled = true;
         Ok(())
+    }
+    pub fn close_config_admission(&self) {
+        self.portolan
+            .closing
+            .store(true, std::sync::atomic::Ordering::Release);
     }
     pub async fn config_barrier(&self, stop: bool) -> MutexGuard<'_, Admission> {
         let mut guard = self.portolan.state.lock().await;
@@ -270,6 +336,7 @@ pub struct NotificationUpdate {
     pub agent_session: Option<String>,
     pub base: i64,
     pub expected_revision: i64,
+    pub generation: i64,
     pub completed: Option<bool>,
     pub needs_attention: Option<bool>,
     pub failed: Option<bool>,
@@ -327,9 +394,13 @@ impl Store {
         });
         Ok(())
     }
-    pub async fn notification_revision(&self, owner: &str, binding: &str) -> Result<Option<i64>> {
+    pub async fn notification_revision(
+        &self,
+        owner: &str,
+        binding: &str,
+    ) -> Result<Option<(i64, i64)>> {
         Ok(both!(self, db, {
-            sql::query_scalar("SELECT p.revision FROM automation_notification_prefs p JOIN web_push_subscriptions s
+            sql::query_as("SELECT p.revision,s.subscription_generation FROM automation_notification_prefs p JOIN web_push_subscriptions s
                 ON p.endpoint_sha256=s.endpoint_sha256 AND p.owner_user_id=s.owner_user_id
                 WHERE p.owner_user_id=$1 AND p.binding_id=$2")
                 .bind(owner).bind(binding).fetch_optional(&db.pool).await?
@@ -377,7 +448,7 @@ pub mod defaults;
 macro_rules! confirm {
     ($store:ty,$db:ty,$query:literal) => {
         impl $store {
-            pub(super) async fn confirm_retention(
+            pub(super) async fn confirm_step_up(
                 &self,
                 tx: &mut sqlx::Transaction<'_, $db>,
                 owner: &str,
@@ -392,13 +463,21 @@ macro_rules! confirm {
                     proof.owner == owner
                         && session.user_id == owner
                         && proof.digest == commit.digest
-                        && session.auth_provider_id.is_some()
+                        && session.auth_provider_id.as_deref() == Some("cardea")
                         && session.principal_class != "automation"
                         && session.revoked_at_ms.is_none()
                         && session.expires_at_ms > now
                         && proof.expires_ms > now,
                     "stale_confirmation"
                 );
+                self.require_session(tx, owner, session).await
+            }
+            async fn require_session(
+                &self,
+                tx: &mut sqlx::Transaction<'_, $db>,
+                owner: &str,
+                session: &super::ProductUserSession,
+            ) -> Result<()> {
                 let current: Option<String> = sql::query_scalar($query)
                     .bind(&session.token_hash)
                     .bind(owner)
@@ -416,10 +495,21 @@ macro_rules! confirm {
 confirm!(
     SqliteStorage,
     sqlx::Sqlite,
-    "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at_ms IS NULL"
+    "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at_ms IS NULL AND expires_at_ms > CAST(strftime('%s','now') AS INTEGER)*1000 AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND disabled_at_ms IS NULL)"
 );
 confirm!(
     PostgresStorage,
     sqlx::Postgres,
-    "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at IS NULL FOR UPDATE"
+    "SELECT session_id FROM user_sessions WHERE token_hash=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp() AND EXISTS (SELECT 1 FROM users WHERE id=$2 AND disabled_at IS NULL FOR UPDATE) FOR UPDATE"
 );
+
+impl Store {
+    /// The completeness gate checks the real catalog after applying every
+    /// migration. Temporary rewrite tables are classified separately.
+    pub async fn portolan_catalog(&self) -> Result<Vec<String>> {
+        Ok(match &self.backend {
+            StorageBackend::Sqlite(db)=>sql::query_scalar("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name <> '_sqlx_migrations' ORDER BY name").fetch_all(&db.pool).await?,
+            StorageBackend::Postgres(db)=>sql::query_scalar("SELECT tablename::text FROM pg_catalog.pg_tables WHERE schemaname=current_schema() AND tablename <> '_sqlx_migrations' ORDER BY tablename").fetch_all(&db.pool).await?,
+        })
+    }
+}

@@ -173,17 +173,30 @@ fn write_group(hub: &crate::core::Hub, key: String, document: Value, beside: Vec
     hub.publish_setting(key, document, snapshot);
 }
 
+pub fn builtin_group(agent: &str) -> [Value; 3] {
+    let (tools, effort) =
+        split(serde_json::to_value(super::AgentTools::builtin(agent)).expect("serialize builtin"));
+    let (tools, budget) = split_budget(tools, None);
+    [tools, effort, budget]
+}
 pub fn agent_document(hub: &crate::core::Hub, agent: &str) -> Option<Value> {
     let _turn = SAVES.lock();
-    let stored = hub.setting(&format!("{AGENT_TOOLS_PREFIX}{agent}"))?;
+    let snapshot = hub.settings_snapshot();
+    let stored = snapshot
+        .get(&format!("{AGENT_TOOLS_PREFIX}{agent}"))
+        .cloned()?;
     let digest = crate::managed_calls::canonical_digest(&stored);
     let document = merge(
         stored,
-        hub.setting(&format!("{AGENT_REVIEW_EFFORT_PREFIX}{agent}")),
+        snapshot
+            .get(&format!("{AGENT_REVIEW_EFFORT_PREFIX}{agent}"))
+            .cloned(),
     );
     Some(merge_budget(
         document,
-        hub.setting(&format!("{AGENT_TURN_BUDGET_PREFIX}{agent}")),
+        snapshot
+            .get(&format!("{AGENT_TURN_BUDGET_PREFIX}{agent}"))
+            .cloned(),
         &digest,
     ))
 }
@@ -427,7 +440,18 @@ mod tests {
             let hub = std::sync::Arc::clone(&hub);
             std::thread::spawn(move || {
                 for _ in 0..300 {
-                    save(&hub, enabled, limit);
+                    if enabled {
+                        let mut tools = super::super::AgentTools::builtin("codex");
+                        tools.calls.max_per_turn = limit;
+                        let (document, effort) = split(json!(tools));
+                        let (document, budget) = split_budget(document, None);
+                        let keys = crate::store::portolan::defaults::keys("codex");
+                        hub.with_settings_mut(|map| {
+                            map.extend(keys.into_iter().zip([document, effort, budget]))
+                        });
+                    } else {
+                        save(&hub, enabled, limit);
+                    }
                 }
             })
         };

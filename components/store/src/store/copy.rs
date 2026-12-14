@@ -811,6 +811,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn portolan_route_survives_new_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::connect(
+            &format!("sqlite://{}", dir.path().join("state.sqlite").display()),
+            dir.path().join("artifacts"),
+        )
+        .await
+        .unwrap();
+        seed_readers(&store).await;
+        store
+            .execute_for_test(r#"UPDATE routes SET pinned_revisions='{"a":1}'"#)
+            .await
+            .unwrap();
+        store.execute_for_test("INSERT INTO agent_revisions(owner_user_id,agent_id,revision,schema_version,payload) SELECT owner_user_id,agent_id,2,schema_version,payload FROM agent_revisions WHERE agent_id='a'").await.unwrap();
+        store
+            .execute_for_test("UPDATE agents SET current_revision=2 WHERE id='a'")
+            .await
+            .unwrap();
+        let route = store.agent_route("o", "route").await.unwrap().unwrap();
+        assert_eq!(route.pins.unwrap()["a"], 1);
+    }
+    #[tokio::test]
     async fn reader_floor_preserves_binding_rows() {
         let dir = tempfile::tempdir().unwrap();
         let url = format!("sqlite://{}", dir.path().join("state.sqlite").display());

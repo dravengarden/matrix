@@ -125,14 +125,19 @@ impl Store {
         enrolled_session_id: Option<&str>,
         now_ms: i64,
     ) -> Result<()> {
+        let guard = self.portolan.admit().await?;
         dispatch!(
             self,
-            upsert_web_push_subscription(subscription, enrolled_session_id, now_ms)
+            upsert_web_push_subscription(subscription, enrolled_session_id, now_ms, guard.enabled)
         )
     }
 
     pub async fn remove_web_push_subscription(&self, endpoint_sha256: &str) -> Result<()> {
-        dispatch!(self, remove_web_push_subscription(endpoint_sha256))
+        let guard = self.portolan.admit().await?;
+        dispatch!(
+            self,
+            remove_web_push_subscription(endpoint_sha256, guard.enabled)
+        )
     }
 
     pub async fn remove_web_push_subscription_if_generation(
@@ -140,15 +145,24 @@ impl Store {
         endpoint_sha256: &str,
         expected_generation: i64,
     ) -> Result<bool> {
+        let guard = self.portolan.admit().await?;
         dispatch!(
             self,
-            remove_web_push_subscription_if_generation(endpoint_sha256, expected_generation)
+            remove_web_push_subscription_if_generation(
+                endpoint_sha256,
+                expected_generation,
+                guard.enabled
+            )
         )
     }
 
     /// Logout: what the ended cookie session enrolled stops being delivered.
     pub async fn remove_web_push_subscriptions_of_session(&self, session_id: &str) -> Result<()> {
-        dispatch!(self, remove_web_push_subscriptions_of_session(session_id))
+        let guard = self.portolan.admit().await?;
+        dispatch!(
+            self,
+            remove_web_push_subscriptions_of_session(session_id, guard.enabled)
+        )
     }
 
     pub async fn web_push_subscriptions(&self, owner: &str) -> Result<Vec<StoredSubscription>> {
@@ -366,8 +380,10 @@ macro_rules! implementation {
                 &self,
                 subscription: &StoredSubscription,
                 enrolled_session_id: Option<&str>,
-                now_ms: i64,
+                now_ms: i64,capture:bool,
             ) -> Result<()> {
+                let mut tx=sql::begin(&self.pool).await?;
+                self.capture_removed(&mut tx,capture,Some(&subscription.endpoint_sha256),None,None,Some(&subscription.owner_user_id)).await?;
                 // Advance subscription_generation whenever owner or encryption keys change so
                 // pending Automation Push v2 deliveries bound to a prior enrollment can never
                 // encrypt to replacement keys or delete a replacement subscription on late 410.
@@ -396,44 +412,54 @@ macro_rules! implementation {
                 .bind(&subscription.auth)
                 .bind(&subscription.preferences)
                 .bind(now_ms)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .context("UPSERT Web Push subscription")?;
+                sql::commit(tx).await?;
                 Ok(())
             }
 
-            async fn remove_web_push_subscription(&self, endpoint_sha256: &str) -> Result<()> {
+            async fn remove_web_push_subscription(&self, endpoint_sha256: &str,capture:bool) -> Result<()> {
+                let mut tx=sql::begin(&self.pool).await?;
+                self.capture_removed(&mut tx,capture,Some(endpoint_sha256),None,None,None).await?;
                 sql::query("DELETE FROM web_push_subscriptions WHERE endpoint_sha256 = $1")
                     .bind(endpoint_sha256)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .context("DELETE Web Push subscription")?;
+                sql::commit(tx).await?;
                 Ok(())
             }
 
             async fn remove_web_push_subscription_if_generation(
                 &self,
                 endpoint_sha256: &str,
-                expected_generation: i64,
+                expected_generation: i64,capture:bool,
             ) -> Result<bool> {
+                let mut tx=sql::begin(&self.pool).await?;
+                self.capture_removed(&mut tx,capture,Some(endpoint_sha256),Some(expected_generation),None,None).await?;
                 let res = sql::query(
                     "DELETE FROM web_push_subscriptions \
                      WHERE endpoint_sha256 = $1 AND subscription_generation = $2",
                 )
                 .bind(endpoint_sha256)
                 .bind(expected_generation)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .context("DELETE Web Push subscription with generation guard")?;
+                sql::commit(tx).await?;
                 Ok(res.rows_affected() > 0)
             }
 
-            async fn remove_web_push_subscriptions_of_session(&self, session_id: &str) -> Result<()> {
+            async fn remove_web_push_subscriptions_of_session(&self, session_id: &str,capture:bool) -> Result<()> {
+                let mut tx=sql::begin(&self.pool).await?;
+                self.capture_removed(&mut tx,capture,None,None,Some(session_id),None).await?;
                 sql::query("DELETE FROM web_push_subscriptions WHERE enrolled_session_id = $1")
                     .bind(session_id)
-                    .execute(&self.pool)
+                    .execute(&mut *tx)
                     .await
                     .context("DELETE Web Push subscriptions of a session")?;
+                sql::commit(tx).await?;
                 Ok(())
             }
 

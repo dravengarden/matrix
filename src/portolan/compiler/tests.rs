@@ -100,3 +100,41 @@ fn pinned_root_rejects_symlinks_and_hardlinks() {
     std::os::unix::fs::symlink(outside.path().join("alias"), file).unwrap();
     assert_eq!(files::read(&root).unwrap_err(), Error(1));
 }
+
+#[test]
+fn impact_compares_merged_fields_and_requires_authorized_deletion() {
+    let mut c = Context {
+        owner: "o".into(),
+        ..Default::default()
+    };
+    let key = "preferences/about";
+    c.writable.insert(key.into());
+    c.originals.insert(
+        key.into(),
+        json!({"fields":{"usage_order":["a"],"machine_order":["one"]}}),
+    );
+    assert!(plan(&about(), &c).unwrap().impact.is_empty());
+    c.originals.get_mut(key).unwrap()["fields"]["usage_order"] = json!(["b"]);
+    let diff = plan(&about(), &c).unwrap();
+    assert_eq!(
+        diff.impact[key]["changes"]["usage_order"]["before"],
+        json!(["b"])
+    );
+    assert!(diff.impact[key]["changes"].get("machine_order").is_none());
+    let key = "agents/a";
+    let deletion = Resource {
+        document: json!({"fields":{"delete":true}}),
+        sibling: None,
+    };
+    c.originals
+        .insert(key.into(), json!({"fields":{"name":"A"}}));
+    assert!(semantic(key, &deletion, &c).is_err());
+    c.human = true;
+    assert_eq!(
+        semantic(key, &deletion, &c).unwrap().unwrap()["action"],
+        "delete"
+    );
+    c.originals
+        .insert("routes/default".into(), json!({"dependencies":[key]}));
+    assert!(semantic(key, &deletion, &c).is_err());
+}

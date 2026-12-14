@@ -116,6 +116,16 @@ pub async fn update_value(
     change: &PreferenceChange,
     actor: Option<&crate::core::SessionMeta>,
 ) -> Result<Value, &'static str> {
+    commit_value(state, owner, operation, change, actor, None).await
+}
+pub async fn commit_value(
+    state: &AppState,
+    owner: &str,
+    operation: &str,
+    change: &PreferenceChange,
+    actor: Option<&crate::core::SessionMeta>,
+    commit: Option<crate::store::portolan::BlueprintCommit<'_>>,
+) -> Result<Value, &'static str> {
     if actor.is_some() && person_only_scope(&change.scope) {
         return Err("owner_only_preference");
     }
@@ -158,7 +168,13 @@ pub async fn update_value(
         .store
         .as_ref()
         .ok_or("unavailable")?
-        .update_preferences_as(owner, operation, change, actor.map(|a| a.id.as_str()), None)
+        .update_preferences_as(
+            owner,
+            operation,
+            change,
+            actor.map(|a| a.id.as_str()),
+            commit,
+        )
         .await
         .map_err(|_| "outcome_unknown")?
     {
@@ -718,4 +734,50 @@ mod tests {
         assert_eq!(by_id["antigravity"]["restriction"], Value::Null);
         assert_eq!(by_id["grok"]["recommended_idle_minutes"], Value::Null);
     }
+}
+
+#[tokio::test]
+async fn portolan_rollover_commit_holds_policy_lock_and_announces_revision() {
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    let fixture = crate::server::peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let store = state.store.as_ref().unwrap();
+    store
+        .start_capture(
+            |_| Ok(()),
+            super::agent_tools::builtin_group,
+            Some(OWNER_ID),
+            false,
+        )
+        .await
+        .unwrap();
+    let epoch = state.hub.rollover_policy_epoch();
+    let base = store.portolan_history().await.unwrap().len() as i64;
+    let change = PreferenceChange {
+        scope: "context_rollover".into(),
+        expected_revision: 0,
+        changes: json!({"enabled":false}),
+    };
+    let commit = crate::store::portolan::BlueprintCommit {
+        base,
+        digest: "plan",
+        confirmation: None,
+    };
+    let read = super::session_context::rollover::policy_lock().read().await;
+    let mut write = Box::pin(commit_value(
+        state,
+        OWNER_ID,
+        "policy-write",
+        &change,
+        None,
+        Some(commit),
+    ));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut write)
+            .await
+            .is_err()
+    );
+    drop(read);
+    assert_eq!(write.await.unwrap()["status"], "committed");
+    assert!(state.hub.rollover_policy_epoch() > epoch);
 }

@@ -1,7 +1,10 @@
 //! Export scheduling and crash recovery. The DB is authoritative throughout.
 mod defaults;
 mod git;
+mod io;
+mod isolation;
 pub mod operations;
+pub mod owners;
 mod push;
 use super::compiler;
 use crate::store::{Store, portolan::Revision};
@@ -30,21 +33,35 @@ fn due(rows: &[Revision]) -> i64 {
         .saturating_add(900_000)
         .min(rows[n - 1].accepted_ms.saturating_add(300_000))
 }
-fn projection(row: &Revision) -> Result<(String, Vec<u8>)> {
-    let doc: serde_json::Value = serde_json::from_str(&row.projection)?;
+fn validate_projection(raw: &str) -> Result<()> {
+    projection(raw).map(|_| ())
+}
+fn projection(raw: &str) -> Result<(String, Option<Vec<u8>>)> {
+    let doc: serde_json::Value = serde_json::from_str(raw)?;
     let kind = doc["kind"].as_str().context("kind")?;
     let id = doc["id"].as_str().context("id")?;
     let (name, _) = compiler::files::layout(kind).context("unknown layout")?;
     let key = format!("{kind}/{id}/{name}");
-    let files = BTreeMap::from([(key.clone(), row.projection.as_bytes().to_vec())]);
+    ensure!(
+        compiler::files::slug(id) && !compiler::sensitive(id),
+        "invalid projection id"
+    );
+    if doc == serde_json::json!({"version":1,"kind":kind,"id":id,"deleted":true}) {
+        return Ok((key, None));
+    }
+    let files = BTreeMap::from([(key.clone(), raw.as_bytes().to_vec())]);
     compiler::validate(&files).map_err(|e| anyhow::anyhow!("invalid projection gate {}", e.0))?;
-    Ok((key, row.projection.as_bytes().to_vec()))
+    Ok((key, Some(raw.as_bytes().to_vec())))
 }
 fn extend(tree: &mut BTreeMap<String, String>, range: &[Revision]) -> Result<()> {
     for row in range {
-        let (path, _) = projection(row)?;
+        let (path, data) = projection(&row.projection)?;
         let key = format!("{:x}/{path}", Sha256::digest(row.owner_id.as_bytes()));
-        tree.insert(key, row.projection.clone());
+        if data.is_some() {
+            tree.insert(key, row.projection.clone());
+        } else {
+            tree.remove(&key);
+        }
     }
     Ok(())
 }
@@ -130,7 +147,7 @@ impl Mirror {
         loop {
             let git = self.git.clone();
             let history = rows.clone();
-            let (next, range) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let (next, range) = io::run(move || -> Result<_> {
                 // A cancelled async waiter cannot cancel kernel I/O. Serialize
                 // the filesystem phase itself across cancellation and drain.
                 let _serial = git
@@ -143,7 +160,7 @@ impl Mirror {
                 let range = cursor.publish(&git, &history, force)?;
                 Ok((cursor, range))
             })
-            .await??;
+            .await?;
             cursor = next;
             let Some((first, last, oid)) = range else {
                 break;
@@ -170,8 +187,12 @@ impl Mirror {
         let rows = self.flush_locked(true).await?;
         let mut files = BTreeMap::new();
         for row in rows.iter().filter(|r| r.owner_id == owner) {
-            let (name, data) = projection(row)?;
-            files.insert(name, data);
+            let (name, data) = projection(&row.projection)?;
+            if let Some(bytes) = data {
+                files.insert(name, bytes);
+            } else {
+                files.remove(&name);
+            }
         }
         Ok((rows.len() as i64, files))
     }
@@ -190,6 +211,9 @@ impl Mirror {
     pub async fn start(
         root: &Path,
         remote: Option<&str>,
+        defaults_owner: Option<&str>,
+        reconcile: bool,
+        builtin: crate::store::portolan::defaults::Builtin,
         store: Store,
         shutdown: watch::Receiver<bool>,
     ) -> Result<(Self, tokio::task::JoinHandle<Result<()>>)> {
@@ -201,15 +225,7 @@ impl Mirror {
                 && meta.uid() == rustix::process::geteuid().as_raw(),
             "private controller mount required"
         );
-        let mountinfo = std::fs::read_to_string("/proc/self/mountinfo")?;
-        ensure!(
-            mountinfo
-                .lines()
-                .any(|line| line.split_whitespace().nth(4) == root.to_str()
-                    && !line.contains(" shared:")
-                    && !line.contains(" master:")),
-            "dedicated private mount required"
-        );
+        isolation::verify(root)?;
         // The private mount is supplied only to the Controller. Also close
         // same-uid /proc/<pid>/{root,fd} access before opening the directory.
         protect_descriptors()?;
@@ -218,7 +234,10 @@ impl Mirror {
             store,
         };
         mirror.tick(false).await?;
-        mirror.store.start_capture().await?;
+        mirror
+            .store
+            .start_capture(validate_projection, builtin, defaults_owner, reconcile)
+            .await?;
         mirror.tick(false).await?;
         if let Some(remote) = remote {
             tokio::spawn(
@@ -243,6 +262,7 @@ impl Mirror {
             result=mirror.scheduled()=>if let Err(e)=result{tracing::error!(error=%e,"portolan lag");}
             }
         }
+        mirror.store.close_config_admission();
         tokio::time::timeout(Duration::from_secs(10), mirror.tick(true))
             .await
             .context("portolan shutdown timeout")?

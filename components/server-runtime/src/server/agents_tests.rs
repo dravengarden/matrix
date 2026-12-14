@@ -1026,3 +1026,21 @@ async fn a_selected_agents_new_call_is_refused_with_the_account_label() -> Resul
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn portolan_admission_uses_the_catalog_and_account_owner() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (id, _) = seed(state, "codex").await?;
+    let mut d = store(state)?
+        .agent(OWNER_ID, &id)
+        .await?
+        .unwrap()
+        .definition;
+    let first = blueprint_admission(state, OWNER_ID, &d).await?;
+    assert!(!first.is_empty());
+    assert!(blueprint_admission(state, "unrelated", &d).await.is_err());
+    d.backend_id = "missing.backend".into();
+    assert!(blueprint_admission(state, OWNER_ID, &d).await.is_err());
+    Ok(())
+}

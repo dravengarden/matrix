@@ -12,6 +12,7 @@ pub struct Change<'a> {
     pub expected: i64,
     pub commit: BlueprintCommit<'a>,
     pub selected: &'a [String],
+    pub pin_heads: bool,
     pub pins: &'a BTreeMap<String, u64>,
 }
 
@@ -42,14 +43,31 @@ impl Store {
         ensure!(guard.enabled, "capture required");
         both!(self, db, {
             let mut tx = sql::begin(&db.pool).await?;
-            let prior:String=sql::query_scalar("UPDATE routes SET revision=revision+1 WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 RETURNING agent_ids")
+            let (prior,pinned):(String,Option<String>)=sql::query_as("UPDATE routes SET revision=revision+1 WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND schema_version=1 RETURNING agent_ids,pinned_revisions")
  .bind(owner).bind(change.id).bind(change.expected).fetch_one(&mut *tx).await?;
             let before: Vec<String> = serde_json::from_str(&prior)?;
             ensure!(narrowing(&before, change.selected), "route widening");
+            ensure!(
+                !change.pin_heads || change.session.is_none(),
+                "owner required"
+            );
+            let previous: Option<BTreeMap<String, i64>> =
+                pinned.as_deref().map(serde_json::from_str).transpose()?;
             let mut pins = BTreeMap::new();
             for id in change.selected {
                 let rev:i64=sql::query_scalar("SELECT current_revision FROM agents WHERE owner_user_id=$1 AND id=$2 AND archived=FALSE")
  .bind(owner).bind(id).fetch_one(&mut *tx).await?;
+                let rev = if change.pin_heads {
+                    rev
+                } else {
+                    previous
+                        .as_ref()
+                        .and_then(|p| p.get(id))
+                        .copied()
+                        .unwrap_or(rev)
+                };
+                let present:Option<i64>=sql::query_scalar("SELECT revision FROM agent_revisions WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3").bind(owner).bind(id).bind(rev).fetch_optional(&mut *tx).await?;
+                ensure!(present == Some(rev), "dangling route pin");
                 ensure!(
                     change.pins.get(&format!("agents/{id}")) == Some(&u64::try_from(rev)?),
                     "route pin changed"

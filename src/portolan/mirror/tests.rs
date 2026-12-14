@@ -58,13 +58,38 @@ async fn contract(url: &str) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::connect(url, data.path().join("artifacts")).await?;
     store.migrate().await?;
-    store.start_capture().await?;
+    let manifest = if url.starts_with("sqlite") {
+        include_str!("../sqlite.txt")
+    } else {
+        include_str!("../postgres.txt")
+    };
+    let actual = store
+        .portolan_catalog()
+        .await?
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>();
+    let expected = manifest
+        .lines()
+        .map(String::from)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        actual.symmetric_difference(&expected).collect::<Vec<_>>(),
+        Vec::<&String>::new()
+    );
+    store
+        .start_capture(
+            validate_projection,
+            test_defaults,
+            Some("abababababababababababababababab"),
+            false,
+        )
+        .await?;
     let change = PreferenceChange {
         scope: "about".into(),
         expected_revision: 0,
         changes: serde_json::json!({"usage_order":["x"]}),
     };
-    let owner = "portolan-owner";
+    let owner = "abababababababababababababababab";
     assert!(
         store
             .update_preferences_as(
@@ -111,6 +136,7 @@ async fn contract(url: &str) -> Result<()> {
     assert!(mirror.checkout("other").await?.1.is_empty());
     assert_eq!(mirror.checkout(owner).await?.1.len(), 1);
     let caller = operations::Caller {
+        services: None,
         defaults_hub: None,
         owner,
         agent_session: Some("sess-a"),
@@ -130,6 +156,7 @@ async fn contract(url: &str) -> Result<()> {
         mirror
             .apply(
                 &operations::Caller {
+                    services: None,
                     defaults_hub: None,
                     owner: "another",
                     agent_session: None
@@ -140,7 +167,28 @@ async fn contract(url: &str) -> Result<()> {
             .await
             .is_err()
     );
+    captured_writers(&mirror, owner).await?;
+    approval_contract(&store, owner).await?;
+    skills_removal(&mirror, owner).await?;
     defaults_contract(&store).await?;
+    notification_contract(&mirror, owner).await?;
+    store
+        .revise_defaults(
+            crate::store::portolan::defaults::Defaults {
+                agent: "codex",
+                owner,
+                operation: "same",
+                expected: [1; 3],
+                values: {
+                    let mut v = test_defaults("codex");
+                    v[2]["max_per_turn"] = 2.into();
+                    v
+                },
+                commit: None,
+            },
+            |_| {},
+        )
+        .await?;
     assert!(!store.portolan_pending().await?.is_empty());
     let (shutdown, rx) = watch::channel(false);
     let (entered, started) = tokio::sync::oneshot::channel();
@@ -156,7 +204,7 @@ async fn contract(url: &str) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(1), remote).await??;
     assert!(store.portolan_pending().await?.is_empty());
     assert_eq!(
-        store.portolan_history().await?[2].commit_oid,
+        store.portolan_history().await?.last().unwrap().commit_oid,
         mirror.git.head()?
     );
     assert!(
@@ -165,6 +213,18 @@ async fn contract(url: &str) -> Result<()> {
             .await
             .is_err()
     );
+    let resumed = Store::connect(url, data.path().join("resumed")).await?;
+    resumed.suspend_capture().await?;
+    assert!(
+        resumed
+            .start_capture(validate_projection, test_defaults, Some(owner), false)
+            .await
+            .is_err()
+    );
+    resumed
+        .start_capture(validate_projection, test_defaults, Some(owner), true)
+        .await?;
+    assert!(resumed.portolan_pending().await?.is_empty());
     Ok(())
 }
 #[tokio::test]
@@ -205,13 +265,10 @@ fn stale_ref_lock_requires_exact_reconstruction() -> Result<()> {
 async fn defaults_contract(store: &Store) -> Result<()> {
     use crate::store::portolan::defaults::Defaults;
     let agent = "codex";
-    let values = [
-        serde_json::json!({"memory":{"tools":true,"recall":false},"calls":{"enabled":true,"images":false,"self_images":false,"max_concurrent":2}}),
-        serde_json::json!({"gpt_effort":"standard"}),
-        serde_json::json!({"max_per_turn":3}),
-    ];
+    let mut values = test_defaults(agent);
+    values[2]["max_per_turn"] = 2.into();
     let save = |operation| Defaults {
-        owner: "portolan-owner",
+        owner: "abababababababababababababababab",
         agent,
         operation,
         expected: [0; 3],
@@ -225,6 +282,24 @@ async fn defaults_contract(store: &Store) -> Result<()> {
             .await
             .is_err()
     );
+    for values in [
+        test_defaults(agent),
+        std::array::from_fn(|_| serde_json::Value::Null),
+    ] {
+        assert!(
+            store
+                .revise_defaults(
+                    Defaults {
+                        expected: [1; 3],
+                        values,
+                        ..save("widen")
+                    },
+                    |_| panic!("published widening")
+                )
+                .await
+                .is_err()
+        );
+    }
     assert_eq!(store.defaults_revisions(agent).await?, [1; 3]);
     Ok(())
 }
@@ -250,7 +325,11 @@ fn same_uid_cannot_reopen_controller_descriptors() -> Result<()> {
 
 #[test]
 fn storage_failure_before_and_after_rename_keeps_range_recoverable() -> Result<()> {
-    for (fault, published) in [("portolan.lock", false), ("refs/heads/main", true)] {
+    for (fault, published) in [
+        ("partial-object", false),
+        ("portolan.lock", false),
+        ("refs/heads/main", true),
+    ] {
         let dir = tempfile::tempdir()?;
         let rows = [row(1, 500)];
         let git = Git::open(dir.path())?;
@@ -276,6 +355,234 @@ fn storage_failure_before_and_after_rename_keeps_range_recoverable() -> Result<(
             assert_eq!(hash, previous);
         }
         assert!(replay.publish(&recovered, &rows, true)?.is_none());
+    }
+    Ok(())
+}
+
+fn test_defaults(_: &str) -> [serde_json::Value; 3] {
+    let mut values = [
+        serde_json::json!({"memory":{"tools":true,"recall":false},"calls":{"enabled":true,"images":false,"self_images":false,"max_concurrent":2}}),
+        serde_json::json!({"gpt_effort":"standard"}),
+        serde_json::json!({"max_per_turn":3}),
+    ];
+    values[2]["document"] = crate::managed_calls::canonical_digest(&values[0]).into();
+    values
+}
+
+async fn captured_writers(mirror: &Mirror, owner: &str) -> Result<()> {
+    let store = &mirror.store;
+    let initial = store.portolan_history().await?.len();
+    for actor in [None, Some("sess-a")] {
+        for (scope, changes) in [
+            ("trash", serde_json::json!({"retention_days":1})),
+            (
+                "context_rollover",
+                serde_json::json!({"min_context_tokens":8000}),
+            ),
+        ] {
+            let request = PreferenceChange {
+                scope: scope.into(),
+                expected_revision: 0,
+                changes,
+            };
+            assert!(matches!(
+                store
+                    .update_preferences_as(owner, "bypass", &request, actor, None)
+                    .await?,
+                PreferenceResult::Invalid(_)
+            ));
+        }
+    }
+    let agent = serde_json::from_value(serde_json::json!({
+        "runtime":"codex","backend_id":"codex.openai","account_id":"a","model":"m","effort":"low",
+        "override_policy":{},"placement":{},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{},"concurrency":1,"roles":[],"unattended_eligible":false
+    }))?;
+    assert!(
+        store
+            .create_agent(owner, "changeme", &agent, None)
+            .await
+            .is_err()
+    );
+    assert_eq!(store.portolan_history().await?.len(), initial);
+    let id = store.create_agent(owner, "Valid", &agent, None).await?;
+    let path = format!("agents/{id}/agent.json");
+    assert!(mirror.checkout(owner).await?.1.contains_key(&path));
+    store
+        .revise_agent(owner, &id, 1, "Valid", &agent, true)
+        .await?;
+    assert!(!mirror.checkout(owner).await?.1.contains_key(&path));
+    Ok(())
+}
+async fn notification_contract(mirror: &Mirror, owner: &str) -> Result<()> {
+    use crate::store::task_notifications::StoredSubscription;
+    let store = &mirror.store;
+    let mut sub = StoredSubscription {
+        endpoint_sha256: "aa".repeat(32),
+        owner_user_id: owner.into(),
+        endpoint: "https://example.invalid".into(),
+        p256dh: "a".into(),
+        auth: "b".into(),
+        preferences: "{}".into(),
+    };
+    store.upsert_web_push_subscription(&sub, None, 1).await?;
+    store
+        .upsert_automation_push_settings(
+            &sub.endpoint_sha256,
+            owner,
+            Some(2),
+            Some(false),
+            None,
+            None,
+            2,
+        )
+        .await?;
+    let mut files = mirror.checkout(owner).await?.1;
+    let path = files
+        .keys()
+        .find(|k| k.starts_with("notifications/"))
+        .unwrap()
+        .clone();
+    let mut doc: serde_json::Value = serde_json::from_slice(&files[&path])?;
+    doc["fields"]["completed"] = true.into();
+    files.insert(path.clone(), serde_json::to_vec(&doc)?);
+    let caller = operations::Caller {
+        owner,
+        services: None,
+        agent_session: None,
+        defaults_hub: None,
+    };
+    let review = mirror.plan(&caller, files).await?;
+    sub.p256dh = "replacement".into();
+    store.upsert_web_push_subscription(&sub, None, 3).await?;
+    assert!(
+        mirror
+            .apply(&caller, &review, "old-generation")
+            .await
+            .is_err()
+    );
+    assert!(
+        !store
+            .remove_web_push_subscription_if_generation(&sub.endpoint_sha256, 1)
+            .await?
+    );
+    assert!(mirror.checkout(owner).await?.1.contains_key(&path));
+    store
+        .remove_web_push_subscription(&sub.endpoint_sha256)
+        .await?;
+    assert!(!mirror.checkout(owner).await?.1.contains_key(&path));
+    Ok(())
+}
+
+async fn approval_contract(store: &Store, owner: &str) -> Result<()> {
+    use crate::store::{
+        ProductUser, ProductUserSession,
+        portolan::{
+            Confirmation,
+            authorization::{Request, authorized},
+        },
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    store
+        .insert_user(&ProductUser {
+            id: owner.into(),
+            username: "portolan".into(),
+            password_algo: "none".into(),
+            password_hash: "unavailable".into(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            disabled_at_ms: None,
+        })
+        .await?;
+    let session = ProductUserSession {
+        token_hash: "f".repeat(64),
+        session_id: "portolan-test-session".into(),
+        user_id: owner.into(),
+        client_kind: "browser".into(),
+        principal_class: "human".into(),
+        created_at_ms: now,
+        expires_at_ms: now + 60000,
+        last_seen_at_ms: now,
+        user_agent: None,
+        passkey_verified_at_ms: None,
+        primary_authenticated_at_ms: now,
+        primary_auth_method: None,
+        revoked_at_ms: None,
+        revoke_reason: None,
+        auth_provider_id: Some("cardea".into()),
+        auth_issuer: None,
+        auth_subject: None,
+        auth_sid: None,
+        id_token_ciphertext: None,
+    };
+    store.insert_user_session(&session).await?;
+    for (operation, allowed, proof, expected, success) in [
+        ("login", true, None, 0, false),
+        ("revoked", false, Some("p"), 0, false),
+        ("approved", true, Some("p"), 0, true),
+        ("reused", true, Some("p"), 1, false),
+    ] {
+        let request = Request {
+            session: session.clone(),
+            proof: proof.map(String::from),
+            current: Box::new(move || allowed),
+            registry_revision: None,
+            digest: operation.into(),
+        };
+        let change = PreferenceChange {
+            scope: "trash".into(),
+            expected_revision: expected,
+            changes: serde_json::json!({"retention_days":20-expected}),
+        };
+        let confirmation = Some(Confirmation {
+            owner,
+            digest: operation,
+            session: &session,
+            expires_ms: now + 60000,
+        });
+        let commit = BlueprintCommit {
+            base: store.portolan_history().await?.len() as i64,
+            digest: operation,
+            confirmation,
+        };
+        let result = authorized(
+            request,
+            store.update_preferences_as(owner, operation, &change, None, Some(commit)),
+        )
+        .await;
+        assert_eq!(
+            matches!(result, Ok(PreferenceResult::Applied(_))),
+            success,
+            "{operation}"
+        );
+    }
+    assert_eq!(
+        store.preferences(owner, "trash").await?.unwrap().revision,
+        1
+    );
+    Ok(())
+}
+
+async fn skills_removal(mirror: &Mirror, owner: &str) -> Result<()> {
+    let defaults = crate::store::preferences::skills::defaults();
+    for (revision, group) in [
+        (0, defaults["delegation"].clone()),
+        (1, serde_json::Value::Null),
+    ] {
+        let change = PreferenceChange {
+            scope: "skills".into(),
+            expected_revision: revision,
+            changes: serde_json::json!({"delegation":group}),
+        };
+        let result = mirror
+            .store
+            .update_preferences(owner, &format!("skills-{revision}"), &change)
+            .await?;
+        assert!(matches!(result, PreferenceResult::Applied(_)));
+        let files = mirror.checkout(owner).await?.1;
+        assert_eq!(
+            files.contains_key("preferences/skills/preference.json"),
+            revision == 0
+        );
     }
     Ok(())
 }

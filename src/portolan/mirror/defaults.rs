@@ -51,8 +51,10 @@ fn effects(tools: &Value, effort: &Value, budget: &Value) -> Result<Effects> {
 }
 fn values(hub: &Hub, id: &str, fields: &Value) -> Result<Group> {
     let state = hub.settings_snapshot();
-    let [mut tools, mut effort, mut budget] =
-        defaults::keys(id).map(|k| state.get(&k).cloned().unwrap_or_default());
+    let [mut tools, mut effort, mut budget] = defaults::effective(
+        id,
+        defaults::keys(id).map(|k| state.get(&k).cloned().unwrap_or_default()),
+    )?;
     ensure!(
         budget["document"] == canonical_digest(&tools),
         "unbound budget"
@@ -102,11 +104,25 @@ impl Mirror {
         }
         c.policy.insert(key.into(), revisions[0].try_into()?);
         let group = values(hub, id, &candidate.0[key].document["fields"])?;
+        let [tools, effort, budget] =
+            defaults::effective(id, std::array::from_fn(|_| Value::Null))?;
+        let ceiling = effects(&tools, &effort, &budget)?;
+        let allowed = if group.after.choices.is_subset(&group.before.choices)
+            && group
+                .after
+                .limits
+                .iter()
+                .all(|(k, v)| group.before.limits.get(k).is_some_and(|old| v <= old))
+        {
+            group.before.clone()
+        } else {
+            ceiling
+        };
         c.resolved.insert(
             key.into(),
             Resolution {
                 revision: candidate.revision(key).unwrap(),
-                bounds: std::array::from_fn(|_| group.before.clone()),
+                bounds: std::array::from_fn(|_| allowed.clone()),
                 before: group.before,
                 after: group.after,
             },

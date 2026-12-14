@@ -356,7 +356,7 @@ macro_rules! automation_notifications_impl {
                 if let Some(edit)=expected {
                     let current:Option<i64>=sql::query_scalar("SELECT revision FROM automation_notification_prefs WHERE owner_user_id=$1 AND endpoint_sha256=$2 AND binding_id=$3")
                     .bind(owner_user_id).bind(endpoint_sha256).bind(&edit.binding).fetch_optional(&mut *tx).await?;
-                    ensure!(current==Some(edit.expected_revision),"notification_conflict");
+                    ensure!(generation==edit.generation && current==Some(edit.expected_revision),"notification_conflict");
                 }
                 let (binding,completed,attention,failed):(String,bool,bool,bool)=sql::query_as(
                     "INSERT INTO automation_notification_prefs (endpoint_sha256,owner_user_id,completed,needs_attention,failed,updated_at_ms,binding_id)

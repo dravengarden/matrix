@@ -355,3 +355,20 @@ mod tests;
 #[cfg(test)]
 #[path = "agents_conformance.rs"]
 mod conformance;
+
+/// The same catalog and runtime admission used by interactive Agent creation.
+pub async fn blueprint_admission(
+    state: &AppState,
+    owner: &str,
+    definition: &AgentRevision,
+) -> Result<String> {
+    let provider = catalog::admit(&state.accounts, owner, definition)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let manifest = catalog::manifest(state, &provider)?;
+    Ok(crate::managed_calls::canonical_digest(&json!([
+        manifest,
+        state.service_config.current().to_json(),
+        definition
+    ])))
+}
