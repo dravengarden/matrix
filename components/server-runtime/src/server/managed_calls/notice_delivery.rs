@@ -14,11 +14,14 @@ use crate::store::{
     NoticeEchoEvidence, Store,
 };
 
+mod s3;
 #[cfg(test)]
 mod tests;
 
 const RECOVERY_PAGE_SIZE: i64 = 200;
 const MAX_CONFLICT_RETRIES: usize = 3;
+const IRRECOVERABLE_SWEEPS: usize = 6;
+const IRRECOVERABLE_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Durable identity of one claimed `call-notice:` dispatch attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,6 +252,24 @@ async fn adopt_legacy_queued_notice_before_dispatch(
     command_id: String,
     stamp: i64,
 ) -> DispatchGate {
+    // The S3 ledgers never trust the hub's prefix-keyed transcript echo: a
+    // client message that reused the prefix must not suppress a notice.
+    match NoticeKind::from_cmid(completion_id) {
+        Some(NoticeKind::Peer) => {
+            return s3::adopt_peer_before_dispatch(
+                hub,
+                store,
+                session_id,
+                completion_id,
+                command_id,
+                stamp,
+            )
+            .await;
+        }
+        // S1 never produced `approval-notice:` rows; they are always ledger-born.
+        Some(NoticeKind::Approval) => return DispatchGate::Proceed(None),
+        _ => {}
+    }
     if hub.has_echoed_cmid(session_id, completion_id) {
         return DispatchGate::DropDuplicate;
     }
@@ -262,8 +283,6 @@ async fn adopt_legacy_queued_notice_before_dispatch(
             return DispatchGate::DropDuplicate;
         }
         Some(NoticeKind::Call) => {}
-        // Peer/approval notices keep the legacy queue path until their
-        // runtime ledger cutover.
         Some(NoticeKind::Peer | NoticeKind::Approval) | None => return DispatchGate::Proceed(None),
     }
     let Some(call_id) = completion_id.strip_prefix(CALL_NOTICE_PREFIX) else {
@@ -497,6 +516,17 @@ pub async fn prune_settled_restored_notices(
 /// Reconcile and recover unsettled completion notices after Controller start.
 pub async fn recover(state: &AppState, store: &Store) {
     recover_in(&state.hub, store).await;
+    // A `dispatch_unconfirmed` notice with no in-flight prompt and no live
+    // worker epoch can never be confirmed: retire it. Rows whose Machine has
+    // not settled yet are retried a bounded number of times.
+    for attempt in 0..IRRECOVERABLE_SWEEPS {
+        if s3::retire_irrecoverable(state, store).await == 0 {
+            break;
+        }
+        if attempt + 1 < IRRECOVERABLE_SWEEPS {
+            tokio::time::sleep(IRRECOVERABLE_SWEEP_INTERVAL).await;
+        }
+    }
 }
 
 pub async fn recover_in(hub: &Hub, store: &Store) {
@@ -551,6 +581,10 @@ pub async fn recover_in(hub: &Hub, store: &Store) {
             break;
         }
     }
+
+    // 3. The S3 peer and approval ledgers reconcile through the same path,
+    //    plus the roll-forward rules for rows an S1 Controller handled.
+    s3::recover_ledgers(hub, store).await;
 }
 
 async fn reconcile_one_notice(hub: &Hub, store: &Store, mut notice: CallNoticeDelivery) {
@@ -723,6 +757,9 @@ async fn reconcile_absent_notice(
     {
         return transition_unknown_if(hub, store, notice, "parent_unavailable", None, now, false)
             .await;
+    }
+    if NoticeKind::from_cmid(&notice.completion_id).is_some_and(NoticeKind::rebindable) {
+        return s3::reconcile_unclaimed(hub, store, notice, now).await;
     }
     if hub.has_queued_cmid(&notice.parent_session_id, &notice.completion_id) {
         let _ = hub.wake_queued_call_notice(&notice.parent_session_id, &notice.completion_id);

@@ -15,6 +15,7 @@ use crate::agent_model::{CALL_NOTICE_PREFIX, NoticeKind, is_runtime_ledger_notic
 use crate::core::{NoticeRequeueRequest, UndeliveredRequeue};
 use crate::store::NoticeDeliveryState;
 
+mod epoch;
 mod teardown;
 use teardown::strip_prompt_preamble_and_text;
 pub(super) use teardown::{

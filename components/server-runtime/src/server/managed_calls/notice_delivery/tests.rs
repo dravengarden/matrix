@@ -1974,3 +1974,291 @@ async fn result_relay_reservation_and_notice_claim_are_mutually_exclusive() {
     ctrl.stop().await;
     let _ = std::fs::remove_dir_all(&root);
 }
+
+mod rollback {
+    use super::*;
+    use crate::prompt_origin::{DeliveryOrigin, PromptDispatchRecord};
+    use crate::store::{NewPeerNotice, PeerNoticeKind};
+
+    const ROLLBACK_PARENT: &str = "parent-rollback";
+
+    fn new_notice(id: &str, kind: PeerNoticeKind) -> NewPeerNotice {
+        NewPeerNotice {
+            completion_id: format!("session-notice:{id}"),
+            parent_session_id: ROLLBACK_PARENT.into(),
+            notice_kind: kind,
+            membership_available: true,
+            member_keys: vec![id.to_string()],
+            startup_failure_json: None,
+            clear_generation: 0,
+            notice_text: format!("notice {id}"),
+            now_ms: 1_000,
+        }
+    }
+
+    async fn seed(store: &Store, id: &str, kind: PeerNoticeKind) -> String {
+        let notice = new_notice(id, kind);
+        let cmid = notice.completion_id.clone();
+        if kind == PeerNoticeKind::Reminder {
+            store
+                .insert_peer_reminder_notice(&notice, None)
+                .await
+                .unwrap();
+        } else {
+            store
+                .commit_peer_notice_and_retire_watches(&notice, &[], None)
+                .await
+                .unwrap();
+        }
+        cmid
+    }
+
+    async fn dispatch(store: &Store, cmid: &str, origin: DeliveryOrigin, retired: bool) {
+        store
+            .record_prompt_dispatch(&PromptDispatchRecord {
+                session_id: ROLLBACK_PARENT.into(),
+                cmid: cmid.into(),
+                origin: origin.clone(),
+                trigger: origin,
+                dispatched_at_ms: 1,
+                undelivered_retired: retired,
+                dispatch_seq: 0,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn state_of(store: &Store, cmid: &str) -> (NoticeDeliveryState, Option<String>) {
+        let row = store
+            .peer_notice(ROLLBACK_PARENT, cmid)
+            .await
+            .unwrap()
+            .unwrap();
+        (row.ledger.state, row.ledger.reason)
+    }
+
+    fn queued(hub: &Hub, cmid: &str) -> usize {
+        hub.queue_and_drafts(ROLLBACK_PARENT, |_| true)
+            .unwrap()
+            .0
+            .iter()
+            .filter(|row| row.cmid.as_deref() == Some(cmid))
+            .count()
+    }
+
+    /// S3 wrote every notice into `sessions.queue`, S1 drained/pruned/parked
+    /// them without stamping the new ledgers, and S3 rolled forward.
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn peer_s3_s1_s3_roll_forward_covers_every_rollback_window() {
+        let (store, root) = setup_store("peer-rollback").await;
+        insert_parent(&store, ROLLBACK_PARENT, "exited").await;
+        let cowboy = DeliveryOrigin::cowboy("session_notice");
+        let single = PeerNoticeKind::Single;
+
+        let queued_copy = seed(&store, "queued:brief", single).await;
+        let pruned = seed(&store, "pruned:brief:r1", PeerNoticeKind::Reminder).await;
+        let retired = seed(&store, "retired:brief", single).await;
+        let ambiguous = seed(&store, "ambiguous:brief", single).await;
+        let in_flight = seed(&store, "inflight:brief", single).await;
+        let foreign = seed(&store, "foreign:brief", single).await;
+        let nothing = seed(&store, "nothing:brief", single).await;
+        let echoed = seed(&store, "echoed:brief", single).await;
+        let irrecoverable = seed(&store, "irrecoverable:brief", single).await;
+        let live_epoch = seed(&store, "liveepoch:brief", single).await;
+
+        // (3 queue) the copy S3 wrote is still in `sessions.queue`.
+        let copy: crate::core::QueuedMessage = serde_json::from_value(json!({
+            "id": "row-queued", "text": "notice queued:brief", "cmid": queued_copy,
+            "origin": cowboy, "initiator": cowboy,
+        }))
+        .unwrap();
+        store
+            .update_pending(ROLLBACK_PARENT, std::slice::from_ref(&copy), &[])
+            .await
+            .unwrap();
+        // (5/4) S1 handed the notice to a worker, or parked it as retired.
+        dispatch(&store, &ambiguous, cowboy.clone(), false).await;
+        dispatch(&store, &retired, cowboy.clone(), false).await;
+        store
+            .update_pending_with_notice_ops(
+                ROLLBACK_PARENT,
+                &[copy],
+                &[],
+                &[],
+                &[],
+                std::slice::from_ref(&retired),
+            )
+            .await
+            .unwrap();
+        // (6) a pre-S3 client dispatch occupies the cmid.
+        dispatch(&store, &foreign, DeliveryOrigin::peer("someone"), false).await;
+        // (3) S1 recorded the prompt in `persisted_in_flight_prompts`.
+        store
+            .put_setting(
+                &crate::store::in_flight_prompts::persisted_in_flight_key(ROLLBACK_PARENT),
+                &json!({"prompts": [{"command_id": "cmd-1", "prompt": {
+                    "session_id": ROLLBACK_PARENT, "turn_id": "turn-1", "cmid": in_flight,
+                    "content": [], "origin": cowboy, "initiator": cowboy, "model": null,
+                }}], "seen_receipts": []}),
+            )
+            .await
+            .unwrap();
+        // (1) S1 delivered it: a trusted echo backed by a Cowboy dispatch.
+        dispatch(&store, &echoed, cowboy.clone(), false).await;
+        store
+            .upsert_event_batch(
+                &[crate::core::Envelope {
+                    session_id: ROLLBACK_PARENT.into(),
+                    seq: 7,
+                    cmid: Some(echoed.clone()),
+                    event: Event::Update {
+                        update: json!({"sessionUpdate": "user_message_chunk"}),
+                    },
+                }],
+                &std::collections::HashMap::new(),
+            )
+            .await
+            .unwrap();
+        // Irrecoverable: an unconfirmed handoff with no in-flight record.
+        for cmid in [&irrecoverable, &live_epoch] {
+            let claimed = store
+                .begin_call_notice_dispatch(ROLLBACK_PARENT, cmid, "cmd-x", 2_000)
+                .await
+                .unwrap();
+            assert!(matches!(claimed, crate::store::DispatchClaim::Claimed(_)));
+            assert!(
+                store
+                    .mark_call_notice_unknown_if(
+                        ROLLBACK_PARENT,
+                        cmid,
+                        NoticeDeliveryState::Enqueued,
+                        Some(2_000),
+                        None,
+                        "dispatch_unconfirmed",
+                        None,
+                        2_100,
+                    )
+                    .await
+                    .unwrap()
+            );
+        }
+
+        let ctrl = TestController::start(&store).await;
+        // Paused: a woken copy stays queued so every window is observable.
+        ctrl.hub.set_paused(ROLLBACK_PARENT, true);
+        recover_in(&ctrl.hub, &store).await;
+        ctrl.hub.store_barrier().unwrap().await.unwrap().unwrap();
+
+        // The queued copy stays queued once, still enqueued: it delivers once.
+        assert_eq!(
+            state_of(&store, &queued_copy).await.0,
+            NoticeDeliveryState::Enqueued
+        );
+        assert_eq!(queued(&ctrl.hub, &queued_copy), 1);
+        // The S1-pruned reminder is never resurrected.
+        assert_eq!(
+            state_of(&store, &pruned).await,
+            (NoticeDeliveryState::Unknown, Some("withdrawn".into()))
+        );
+        assert_eq!(queued(&ctrl.hub, &pruned), 0);
+        // `undelivered_retired = TRUE` is terminal and its cmid never requeues.
+        assert_eq!(
+            state_of(&store, &retired).await,
+            (
+                NoticeDeliveryState::Unknown,
+                Some("undelivered_retired".into())
+            )
+        );
+        assert_eq!(queued(&ctrl.hub, &retired), 0);
+        // An unretired S1 handoff fences instead of duplicating.
+        assert_eq!(
+            state_of(&store, &ambiguous).await,
+            (
+                NoticeDeliveryState::Unknown,
+                Some("dispatch_unconfirmed".into())
+            )
+        );
+        assert_eq!(queued(&ctrl.hub, &ambiguous), 0);
+        // In-flight reconciliation owns a persisted in-flight prompt.
+        assert_eq!(
+            state_of(&store, &in_flight).await.0,
+            NoticeDeliveryState::Enqueued
+        );
+        assert_eq!(queued(&ctrl.hub, &in_flight), 0);
+        // A trusted echo settles the notice.
+        assert_ne!(
+            state_of(&store, &echoed).await.0,
+            NoticeDeliveryState::Enqueued
+        );
+        assert_eq!(queued(&ctrl.hub, &echoed), 0);
+        // A client dispatch is untouched while the notice rebinds and enqueues once.
+        let rebound = store
+            .peer_notice(ROLLBACK_PARENT, &foreign)
+            .await
+            .unwrap()
+            .unwrap();
+        let delivery = rebound.ledger.delivery_cmid.expect("delivery cmid bound");
+        assert!(delivery.starts_with("session-notice:rebind:"));
+        assert_eq!(rebound.ledger.completion_id, foreign);
+        assert_eq!(queued(&ctrl.hub, &delivery), 1);
+        assert_eq!(queued(&ctrl.hub, &foreign), 0);
+        let client = store
+            .prompt_dispatch(ROLLBACK_PARENT, &foreign)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(client.origin, DeliveryOrigin::peer("someone"));
+        // Otherwise the copy is re-enqueued exactly once.
+        assert_eq!(
+            state_of(&store, &nothing).await.0,
+            NoticeDeliveryState::Enqueued
+        );
+        assert_eq!(queued(&ctrl.hub, &nothing), 1);
+        // A second recovery changes nothing and never duplicates a copy.
+        recover_in(&ctrl.hub, &store).await;
+        ctrl.hub.store_barrier().unwrap().await.unwrap().unwrap();
+        assert_eq!(queued(&ctrl.hub, &nothing), 1);
+        assert_eq!(queued(&ctrl.hub, &delivery), 1);
+        assert_eq!(queued(&ctrl.hub, &queued_copy), 1);
+
+        // Irrecoverable `dispatch_unconfirmed` rows retire once no in-flight
+        // record or live worker epoch remains, and never loop forever.
+        let deferred = s3::retire_irrecoverable_with(&store, |notice| {
+            Some(notice.effective_cmid != live_epoch)
+        })
+        .await;
+        assert_eq!(deferred, 0);
+        assert_eq!(
+            state_of(&store, &irrecoverable).await,
+            (
+                NoticeDeliveryState::Unknown,
+                Some("dispatch_irrecoverable".into())
+            )
+        );
+        assert_eq!(
+            state_of(&store, &live_epoch).await,
+            (
+                NoticeDeliveryState::Unknown,
+                Some("dispatch_unconfirmed".into())
+            ),
+            "a live worker epoch keeps its row recoverable"
+        );
+        // The fenced S1 handoff had no in-flight record either: retired too.
+        assert_eq!(
+            state_of(&store, &ambiguous).await,
+            (
+                NoticeDeliveryState::Unknown,
+                Some("dispatch_irrecoverable".into())
+            )
+        );
+        assert_eq!(
+            s3::retire_irrecoverable_with(&store, |_| None).await,
+            1,
+            "a row whose Machine has not settled is retried later"
+        );
+
+        ctrl.stop().await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

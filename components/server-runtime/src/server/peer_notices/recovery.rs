@@ -4,6 +4,10 @@ use super::*;
 use crate::server::startup_tasks::{
     RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT, runtime_machine_settled,
 };
+use crate::store::PeerNoticeKind;
+use crate::store::agent_api_operations::peer_watches::{
+    PeerWatchAdmission, PeerWatchAdmissionMode,
+};
 
 const STARTUP_DELAY: Duration = Duration::from_secs(10);
 const NOTICE_ACK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -78,6 +82,7 @@ impl Terminal {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn set_batch(&mut self, cmid: &str, members: &[wave::Member]) {
         if let Self::Notice {
             batch_cmid,
@@ -148,9 +153,16 @@ where
     operation().await
 }
 
-pub(super) async fn persist(store: &Store, record: &PeerWatch) {
-    if let Err(error) = retry(|| store.insert_peer_watch(record)).await {
-        tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer watch will run without confirmed restart recovery");
+/// Admit the new watch under the `[sender, target]` session locks. `None`
+/// means the Store stayed unavailable and the watch runs without confirmed
+/// restart recovery; a refusal means the watch must not start at all.
+pub(super) async fn persist(store: &Store, record: &PeerWatch) -> Option<PeerWatchAdmission> {
+    match retry(|| store.admit_peer_watch(record, PeerWatchAdmissionMode::Live)).await {
+        Ok(admission) => Some(admission),
+        Err(error) => {
+            tracing::warn!(sender = %record.sender, target = %record.target, %error, "peer watch will run without confirmed restart recovery");
+            None
+        }
     }
 }
 
@@ -223,29 +235,31 @@ pub(super) async fn enqueue_confirmed(
     text: &str,
     startup_failure_seq: Option<u64>,
 ) -> anyhow::Result<()> {
-    let commit = begin_confirmed_notice(&state.hub, &record.sender).await;
-    if deliverable_title(&state.hub, record).is_none() {
-        return Ok(());
-    }
-    if !same_recovered_sessions(store, &state.hub, record).await? {
-        return Ok(());
+    let watches = vec![durable::watch_key(record)];
+    if deliverable_title(&state.hub, record).is_none()
+        || !same_recovered_sessions(store, &state.hub, record).await?
+    {
+        return durable::retire_watches(store, &watches).await;
     }
     let cmid = format!("{}{key}", crate::agent_model::PEER_NOTICE_PREFIX);
     arm_startup_cleanup(&state.hub, record, startup_failure_seq, Some(&cmid));
-    if store.has_peer_notice_echo(&record.sender, &cmid).await? {
-        return Ok(());
-    }
-    if state
-        .hub
-        .session_runtime_reconciliation_pending(&record.sender)
-    {
-        anyhow::bail!("peer notice sender is still reconciling");
-    }
-    queue_confirmed(state, record, &cmid, text, commit).await
+    let spec = durable::Spec {
+        sender: &record.sender,
+        owner: record.owner.as_deref(),
+        cmid: &cmid,
+        kind: durable::watch_notice_kind(&cmid),
+        member_keys: vec![durable::member_key(record)],
+        startup_failure_json: durable::startup_failure_json(startup_failure_seq),
+        text,
+        watches,
+    };
+    durable::commit(state, store, record, spec).await
 }
 
 /// Validate every member, not just the first notice in the batch, against
-/// the sender/target owners and (for recovered watches) session incarnations.
+/// the sender/target owners and (for recovered watches) session incarnations,
+/// then commit the whole wave atomically: one `wave` ledger row, the
+/// recipient's queue copy and the retirement of every member watch.
 pub(super) async fn enqueue_confirmed_batch(
     state: &AppState,
     store: &Store,
@@ -253,7 +267,10 @@ pub(super) async fn enqueue_confirmed_batch(
     cmid: &str,
 ) -> anyhow::Result<()> {
     let sender = &notices[0].record.sender;
-    let commit = begin_confirmed_notice(&state.hub, sender).await;
+    let watches: Vec<_> = notices
+        .iter()
+        .map(|notice| durable::watch_key(&notice.record))
+        .collect();
     let mut valid = Vec::new();
     for notice in notices {
         if same_recovered_sessions(store, &state.hub, &notice.record).await? {
@@ -262,7 +279,7 @@ pub(super) async fn enqueue_confirmed_batch(
     }
     valid.retain(|notice| deliverable_title(&state.hub, &notice.record).is_some());
     let Some(first) = valid.first() else {
-        return Ok(());
+        return durable::retire_watches(store, &watches).await;
     };
     for notice in &valid {
         arm_startup_cleanup(
@@ -272,14 +289,21 @@ pub(super) async fn enqueue_confirmed_batch(
             Some(cmid),
         );
     }
-    if store.has_peer_notice_echo(sender, cmid).await? {
-        return Ok(());
-    }
-    if state.hub.session_runtime_reconciliation_pending(sender) {
-        anyhow::bail!("peer notice sender is still reconciling");
-    }
     let text = wave::combined_text(&valid);
-    queue_confirmed(state, &first.record, cmid, &text, commit).await
+    let spec = durable::Spec {
+        sender,
+        owner: first.record.owner.as_deref(),
+        cmid,
+        kind: PeerNoticeKind::Wave,
+        member_keys: valid
+            .iter()
+            .map(|notice| durable::member_key(&notice.record))
+            .collect(),
+        startup_failure_json: None,
+        text: &text,
+        watches,
+    };
+    durable::commit(state, store, &first.record, spec).await
 }
 
 /// Record the cleanup intent ahead of the actual notice queue write. This
@@ -340,21 +364,6 @@ pub(in crate::server) fn wake_confirmed_notice(hub: &Hub, sender: &str, row: &st
     hub.drain_peer_notice(sender, row);
 }
 
-async fn queue_confirmed(
-    state: &AppState,
-    record: &PeerWatch,
-    cmid: &str,
-    text: &str,
-    commit: ConfirmedNoticeCommit,
-) -> anyhow::Result<()> {
-    let row =
-        write_confirmed_notice(&state.hub, &commit, record.owner.as_deref(), cmid, text).await?;
-    drop(commit);
-    cache_metrics_api::heartbeat::completed(state, record, cmid);
-    wake_confirmed_notice(&state.hub, &record.sender, &row);
-    Ok(())
-}
-
 pub(super) async fn save_terminal(
     store: &Store,
     record: &PeerWatch,
@@ -398,7 +407,15 @@ pub(super) async fn capture_live(
                 {
                     return Ok::<_, anyhow::Error>(false);
                 }
-                store.insert_peer_watch(record).await?;
+                // Re-admission of an existing obligation: the sender must still
+                // be live, the target only has to exist.
+                if store
+                    .admit_peer_watch(record, PeerWatchAdmissionMode::Recovery)
+                    .await?
+                    != PeerWatchAdmission::Admitted
+                {
+                    return Ok::<_, anyhow::Error>(false);
+                }
             }
             save_terminal(store, record, terminal).await?;
             Ok(true)
@@ -457,8 +474,11 @@ impl RecoveryJob {
                     .as_deref()
                     .and_then(|cmid| cmid.strip_prefix(crate::agent_model::PEER_NOTICE_PREFIX))
                     .unwrap_or(&key);
+                // The commit retires this watch atomically with the notice.
                 enqueue_confirmed(state, store, &self.record, key, &text, startup_failure_seq)
                     .await?;
+                self.confirmed = true;
+                return Ok(());
             }
             self.confirmed = true;
         }

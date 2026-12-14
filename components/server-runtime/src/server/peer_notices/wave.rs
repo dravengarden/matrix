@@ -348,15 +348,13 @@ pub(super) fn combined_text(notices: &[&Notice]) -> String {
     text
 }
 
-/// A durable delivery job. The manifest is written alongside the batch cmid
-/// to *every* member before enqueueing. If the Controller dies midway through
-/// those writes, even one tagged row identifies all the untagged siblings;
-/// if it dies partway through deletion, any surviving row retains the cmid.
+/// A durable delivery job. A batch rebuilt from S1-tagged `peer_watches`
+/// rows keeps its recorded cmid and manifest.
 pub(super) struct Batch {
     notices: Vec<Notice>,
     cmid: Option<String>,
+    #[cfg_attr(not(test), allow(dead_code))]
     members: Vec<Member>,
-    tagged: bool,
     confirmed: bool,
 }
 
@@ -374,7 +372,6 @@ impl Batch {
             notices,
             cmid,
             members,
-            tagged: false,
             confirmed: false,
         }
     }
@@ -383,39 +380,34 @@ impl Batch {
         &self.notices[0].record.sender
     }
 
+    /// Commit the whole batch as one atomic wave (or single) notice: the
+    /// ledger row, the recipient's queue copy and every member watch's
+    /// retirement land in one transaction, so a crash can neither split the
+    /// wave nor deliver it twice.
     pub(super) async fn settle(&mut self, state: &AppState) -> anyhow::Result<()> {
         let Some(store) = &state.store else {
             self.submit_without_store(state);
             return Ok(());
         };
-        if !self.confirmed {
-            if let Some(cmid) = &self.cmid {
-                if !store.has_peer_notice_echo(self.sender(), cmid).await? && !self.tagged {
-                    for notice in &mut self.notices {
-                        notice.terminal.set_batch(cmid, &self.members);
-                        recovery::save_terminal(store, &notice.record, &notice.terminal).await?;
-                    }
-                    self.tagged = true;
-                }
-                recovery::enqueue_confirmed_batch(state, store, &self.notices, cmid).await?;
-            } else {
-                let notice = &self.notices[0];
-                let (key, text) = notice.key_text();
-                recovery::enqueue_confirmed(
-                    state,
-                    store,
-                    &notice.record,
-                    key,
-                    text,
-                    notice.terminal.startup_failure_seq(),
-                )
-                .await?;
-            }
-            self.confirmed = true;
+        if self.confirmed {
+            return Ok(());
         }
-        for notice in &self.notices {
-            store.delete_peer_watch(&notice.record).await?;
+        if let Some(cmid) = &self.cmid {
+            recovery::enqueue_confirmed_batch(state, store, &self.notices, cmid).await?;
+        } else {
+            let notice = &self.notices[0];
+            let (key, text) = notice.key_text();
+            recovery::enqueue_confirmed(
+                state,
+                store,
+                &notice.record,
+                key,
+                text,
+                notice.terminal.startup_failure_seq(),
+            )
+            .await?;
         }
+        self.confirmed = true;
         Ok(())
     }
 
@@ -1050,20 +1042,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn peer_wave_restart_reuses_the_acknowledged_row_after_partial_retirement() {
+    async fn peer_wave_commit_is_atomic_and_a_retried_settle_reuses_the_acknowledged_row() {
         let scenario = Scenario::new(&["a", "b", "c"]).await;
         let cmid = partially_tagged_batch(&scenario).await;
         let (mut batches, singles) = recover_batches(scenario.rows().await);
         assert!(singles.is_empty());
         let batch = &mut batches[0];
-        // Simulate the crash window after tagging every member, acknowledging
-        // the combined queue row, and retiring only one of the watch rows.
-        for notice in &mut batch.notices {
-            notice.terminal.set_batch(&cmid, &batch.members);
-            recovery::save_terminal(scenario.store(), &notice.record, &notice.terminal)
-                .await
-                .unwrap();
-        }
         recovery::enqueue_confirmed_batch(
             scenario.state(),
             scenario.store(),
@@ -1072,22 +1056,34 @@ mod tests {
         )
         .await
         .unwrap();
+        // One transaction wrote the wave row, the queue copy and retired
+        // every member watch: no partial retirement window remains.
+        assert!(scenario.rows().await.is_empty());
         let original = scenario.queue().pop().unwrap();
-        scenario
+        let ledger = scenario
             .store()
-            .delete_peer_watch(&batch.notices[0].record)
+            .peer_notice("planner", &cmid)
             .await
+            .unwrap()
             .unwrap();
-        let (mut batches, singles) = recover_batches(scenario.rows().await);
-        assert!(singles.is_empty());
-        assert_eq!(batches[0].notices.len(), 2);
-        batches[0].settle(scenario.state()).await.unwrap();
+        assert_eq!(ledger.notice_kind, crate::store::PeerNoticeKind::Wave);
+        assert_eq!(ledger.member_keys.len(), 3);
+        // A retried settle (the caller never saw the acknowledgement) reuses
+        // the acknowledged row and ledger entry.
+        batch.settle(scenario.state()).await.unwrap();
+        recovery::enqueue_confirmed_batch(
+            scenario.state(),
+            scenario.store(),
+            &batch.notices,
+            &cmid,
+        )
+        .await
+        .unwrap();
         let queue = scenario.queue();
         assert_eq!(queue.len(), 1);
         assert_eq!(queue[0].id, original.id);
         assert_eq!(queue[0].cmid, original.cmid);
         assert_eq!(queue[0].text, original.text);
-        assert!(scenario.rows().await.is_empty());
         scenario.finish().await;
     }
 
@@ -1121,6 +1117,13 @@ mod tests {
     async fn peer_wave_restart_retires_all_members_when_the_batch_already_echoed() {
         let scenario = Scenario::new(&["a", "b", "c"]).await;
         let cmid = partially_tagged_batch(&scenario).await;
+        super::super::tests::trust_notice_dispatch(
+            scenario.store(),
+            "planner",
+            &cmid,
+            crate::prompt_origin::DeliveryOrigin::cowboy("session_notice"),
+        )
+        .await;
         scenario.store().upsert_event_batch(&[Envelope {
             session_id: "planner".into(),
             seq: 100,

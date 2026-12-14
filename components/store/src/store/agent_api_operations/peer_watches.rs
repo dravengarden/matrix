@@ -1,5 +1,6 @@
 //! The restart record for a peer completion watch.
 use super::{StorageBackend, Store};
+use crate::prompt_origin::DeliveryOrigin;
 use crate::store::observed_sql as sql;
 use anyhow::Result;
 
@@ -37,6 +38,18 @@ pub enum PeerWatchAdmission {
     SenderUnavailable,
     /// The target is missing or soft-deleted (or trashed for live admission).
     TargetUnavailable,
+}
+
+/// ` AND EXISTS (...)` requiring an authoritative trusted Cowboy dispatch of
+/// the peer-notice kind for `(session $1, cmid $2)`.
+fn trusted_peer_dispatch() -> String {
+    let origin = serde_json::to_string(&DeliveryOrigin::cowboy("session_notice"))
+        .expect("origin serializes");
+    format!(
+        " AND EXISTS (SELECT 1 FROM prompt_dispatches AS pd \
+         WHERE pd.session_id = $1 AND pd.cmid = $2 AND pd.origin = '{}')",
+        origin.replace('\'', "''")
+    )
 }
 
 impl Store {
@@ -236,6 +249,26 @@ impl Store {
         .is_some())
     }
 
+    /// Whether the session is soft-deleted (or no longer exists): it can never
+    /// consume a notice again.
+    pub async fn session_soft_deleted(&self, session_id: &str) -> Result<bool> {
+        let live: Option<String> = match &self.backend {
+            StorageBackend::Postgres(db) => {
+                sql::query_scalar("SELECT id FROM sessions WHERE id = $1 AND deleted_at IS NULL")
+                    .bind(session_id)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+            StorageBackend::Sqlite(db) => {
+                sql::query_scalar("SELECT id FROM sessions WHERE id = $1 AND deleted_at_ms IS NULL")
+                    .bind(session_id)
+                    .fetch_optional(&db.pool)
+                    .await?
+            }
+        };
+        Ok(live.is_none())
+    }
+
     pub async fn save_peer_watch_terminal(&self, watch: &PeerWatch, terminal: &str) -> Result<()> {
         self.update_peer_watch(watch, "UPDATE peer_watches SET terminal=$5 WHERE sender=$1 AND target=$2 AND prompt=$3 AND generation=$4", terminal).await
     }
@@ -268,15 +301,19 @@ impl Store {
         Ok(())
     }
 
-    /// Proven recipient handoff. Dispatch provenance alone is insufficient.
+    /// Proven recipient handoff. Dispatch provenance alone is insufficient,
+    /// and an echo only counts when an authoritative Cowboy `prompt_dispatches`
+    /// row backs the cmid: a client-authored message that reused the
+    /// `session-notice:` prefix never proves a Controller notice was handed off.
     pub async fn has_peer_notice_echo(&self, sender: &str, cmid: &str) -> Result<bool> {
+        let trusted = trusted_peer_dispatch();
         match &self.backend {
-            StorageBackend::Postgres(db) => Ok(sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND payload->>'cmid'=$2 AND payload->'update'->>'sessionUpdate'='user_message_chunk')",
-            ).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
-            StorageBackend::Sqlite(db) => Ok(sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND json_extract(payload,'$.cmid')=$2 AND json_extract(payload,'$.update.sessionUpdate')='user_message_chunk')",
-            ).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
+            StorageBackend::Postgres(db) => Ok(sql::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND payload->>'cmid'=$2 AND payload->'update'->>'sessionUpdate'='user_message_chunk'{trusted})",
+            )).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
+            StorageBackend::Sqlite(db) => Ok(sql::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE session_id=$1 AND json_extract(payload,'$.cmid')=$2 AND json_extract(payload,'$.update.sessionUpdate')='user_message_chunk'{trusted})",
+            )).bind(sender).bind(cmid).fetch_one(&db.pool).await?),
         }
     }
 
@@ -286,21 +323,25 @@ impl Store {
     pub async fn startup_notice_consumed(&self, sender: &str, cmid: &str) -> Result<bool> {
         macro_rules! consumed {
             ($db:expr, $cmid:literal, $update:literal, $actor:literal, $source:literal, $kind:literal, $reason:literal) => {
-                sql::query_scalar(concat!(
-                    "SELECT EXISTS (SELECT 1 FROM events WHERE session_id=$1 AND ",
-                    $kind,
-                    "='turn_end' AND lower(replace(",
-                    $reason,
-                    ", '_', '')) IN ('endturn','done') ",
-                    "AND seq > (SELECT MIN(seq) FROM events WHERE session_id=$1 AND ",
-                    $cmid,
-                    "=$2 AND ",
-                    $update,
-                    "='user_message_chunk' AND ",
-                    $actor,
-                    "='cowboy' AND ",
-                    $source,
-                    "='session_notice'))"
+                sql::query_scalar(&format!(
+                    "{}{}))",
+                    concat!(
+                        "SELECT EXISTS (SELECT 1 FROM events WHERE session_id=$1 AND ",
+                        $kind,
+                        "='turn_end' AND lower(replace(",
+                        $reason,
+                        ", '_', '')) IN ('endturn','done') ",
+                        "AND seq > (SELECT MIN(seq) FROM events WHERE session_id=$1 AND ",
+                        $cmid,
+                        "=$2 AND ",
+                        $update,
+                        "='user_message_chunk' AND ",
+                        $actor,
+                        "='cowboy' AND ",
+                        $source,
+                        "='session_notice'"
+                    ),
+                    trusted_peer_dispatch()
                 ))
                 .bind(sender)
                 .bind(cmid)
@@ -511,6 +552,26 @@ mod tests {
                 &[echo(2, "user_message_chunk")],
                 &std::collections::HashMap::new(),
             )
+            .await
+            .unwrap();
+        // A user echo of the reserved prefix without an authoritative Cowboy
+        // dispatch (a client message under S1) is not a Controller handoff.
+        assert!(!store.has_peer_notice_echo("planner", cmid).await.unwrap());
+        let record = |origin: &crate::prompt_origin::DeliveryOrigin| {
+            crate::prompt_origin::PromptDispatchRecord {
+                session_id: "planner".into(),
+                cmid: cmid.into(),
+                origin: origin.clone(),
+                trigger: origin.clone(),
+                dispatched_at_ms: 1,
+                undelivered_retired: false,
+                dispatch_seq: 0,
+            }
+        };
+        store
+            .record_prompt_dispatch(&record(&crate::prompt_origin::DeliveryOrigin::cowboy(
+                "session_notice",
+            )))
             .await
             .unwrap();
         assert!(store.has_peer_notice_echo("planner", cmid).await.unwrap());

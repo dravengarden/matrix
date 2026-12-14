@@ -120,7 +120,8 @@ mod tests {
 
     #[tokio::test]
     async fn peer_idle_reminders_alert_owner_without_cold_waking_the_parent() {
-        let fixture = super::super::tests::fixture().await;
+        let mut fixture = super::super::tests::fixture().await;
+        let (stop, writer) = super::super::tests::attach_store_hub(&mut fixture);
         let state = &fixture.state;
         let store = state.store.as_ref().unwrap();
         for (sender, status, idle, owner_only) in [
@@ -192,6 +193,8 @@ mod tests {
                 assert!(alerts().await.is_empty());
             }
         }
+        stop.send(true).unwrap();
+        writer.await.unwrap();
     }
 
     #[test]
