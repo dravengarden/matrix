@@ -1,8 +1,10 @@
+import { usageFreshness } from "../usageFreshness";
+import { VendorBadge } from "../IdentityCards";
+import { visibleIdentities } from "./identityWindows";
 import { uiSize, UI_TYPE, UI_WEIGHT } from "../ui/tokens/designTokens";
 import { Refresh } from "@mui/icons-material";
 import { Box, ButtonBase, CircularProgress, Divider, Stack, Typography } from "@mui/material";
 import type { RefObject } from "react";
-import { type AboutValues, topBarUsageGroups, topBarUsageItems } from "../aboutPreferences";
 import { Kbd } from "../Kbd";
 import { AccountBrowserEntry } from "../machineBrowser/AccountBrowserEntry";
 import { NetworkButton } from "../NetworkActionFeedback";
@@ -16,7 +18,6 @@ import {
   type UsageBalanceWidget,
   type UsageWidgetProvider,
   type UsageWidgetWindow,
-  usageWidgetForAccount,
   usageWidgetHasBalance,
 } from "../usageWidget";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
@@ -110,10 +111,9 @@ export function usageSegmentWidth(provider: UsageWidgetProvider): number {
  *  widest thing in the strip and still made you do the subtraction; the U
  *  panel keeps the absolute form (it prints both). Falls back to the stamp
  *  when an account reports a reset this client cannot place on a clock. */
-function usageWindowColumn(
-  window: UsageWidgetWindow,
-  now: number,
-): { primary: string; secondary: string; remaining: number } {
+function usageWindowColumn(window: UsageWidgetWindow, now: number): UsageColumn {
+  if (window.resetsAt !== undefined && window.resetsAt * 1000 <= now)
+    return { primary: "—", secondary: window.periodLabel + " · stale" };
   return {
     primary: `${String(window.remaining)}%`,
     secondary: `${window.periodLabel} · ${
@@ -132,18 +132,7 @@ type UsageColumn = {
 /** The strip's segments: the Usage order without hidden accounts, and each
  *  account without its hidden quota groups (Antigravity `Gemini 4 Argon`).
  *  An account with every group hidden leaves the strip. */
-export function topBarWidgetProviders(
-  accounts: readonly UsageAccountCard[],
-  values: AboutValues,
-): { account: UsageAccountCard; provider: UsageWidgetProvider }[] {
-  return topBarUsageItems(accounts, values, (account) => account.id).flatMap((account) => {
-    const provider = usageWidgetForAccount(account.usage);
-    if (!provider) return [];
-    if (usageWidgetHasBalance(provider) || !provider.groups) return [{ account, provider }];
-    const groups = topBarUsageGroups(account.id, provider.groups, values);
-    return groups.length > 0 ? [{ account, provider: { ...provider, groups } }] : [];
-  });
-}
+export const topBarWidgetProviders = visibleIdentities;
 
 export function usageColumns(
   provider: UsageWidgetProvider,
@@ -177,10 +166,15 @@ export function UsageProviderSummary({
    *  re-render is a countdown that goes stale without anyone noticing. */
   now: number;
 }): React.JSX.Element {
+  const stale =
+    account.identity &&
+    (account.usage.refresh?.stale || usageFreshness(account.usage, now, false)?.tone !== "normal");
   const name = account.title.split(" · ").at(-1);
   const nameText = (
     <Typography variant="caption" color="text.secondary" fontWeight={UI_WEIGHT.strong} noWrap>
-      {name}
+      {account.identity && <VendorBadge vendor={account.identity.vendor} />}{" "}
+      {account.identity?.name ?? name}
+      {stale ? " · stale" : ""}
     </Typography>
   );
   // The column rows stretch their items, so a bare 10px spinner would ride
@@ -233,6 +227,7 @@ export function UsageProviderSummary({
   // alignment, not a divider, ties each number to its window. Each column
   // reads like a single-window segment, so the eye learns one pattern.
   const columns = usageColumns(provider, account.usage.provider, now);
+  const lowest = Math.min(...columns.map((c) => c.remaining ?? Infinity));
   return (
     <Box
       data-usage-provider={provider.kind}
@@ -259,6 +254,7 @@ export function UsageProviderSummary({
             noWrap
             sx={{
               flexShrink: 0,
+              textDecoration: !stale && column.remaining === lowest ? "underline" : "none",
               fontVariantNumeric: "tabular-nums",
               // A bare number is not scannable: 0% and 95% render identically
               // until one of them is red.

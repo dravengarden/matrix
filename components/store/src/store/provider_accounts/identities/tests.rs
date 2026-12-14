@@ -22,6 +22,9 @@ async fn seed(store: &Store, owner: &str, count: usize) -> Registry {
             .unwrap();
     }
     registry.accounts[0].enabled = false;
+    for a in registry.accounts.iter_mut().skip(3).take(8) {
+        a.identity_fingerprint = Some(crate::digest::hex_sha256(a.id.as_str().as_bytes()));
+    }
     both!(store, db, {
         sql::query("INSERT INTO provider_account_registries VALUES ($1,$2,$3)")
             .bind(owner)
@@ -31,9 +34,9 @@ async fn seed(store: &Store, owner: &str, count: usize) -> Registry {
             .await
             .unwrap();
         for a in &registry.accounts {
-            sql::query("INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope)
-                VALUES ($1,$2,'openai','subscription','signed-v1','machine_native','unset',1,'codex')")
-                .bind(owner).bind(a.id.as_str()).execute(&db.pool).await.unwrap();
+            sql::query("INSERT INTO account_metadata(owner_user_id,account_id,vendor,kind,credential_schema,custody,credential_lifecycle,identity_version,identity_scope,fingerprint)
+                VALUES ($1,$2,'openai','subscription','signed-v1','machine_native',$3,1,'codex',$4)")
+                .bind(owner).bind(a.id.as_str()).bind(a.metadata_lifecycle()).bind(&a.identity_fingerprint).execute(&db.pool).await.unwrap();
         }
     });
     registry
@@ -208,7 +211,10 @@ async fn rollback_and_reupgrade(
         store.account_groups("o", &current, method).await.unwrap(),
         groups
     );
+    overlay_contract(store, &current).await;
     credential_cas(store, &current).await;
+    revocation_race(store).await;
+    revocation_detachments(store).await;
     store
         .execute_for_test("DELETE FROM account_metadata WHERE owner_user_id='second'")
         .await
@@ -384,4 +390,232 @@ async fn credential_cas(store: &Store, registry: &Registry) {
             .unwrap(),
         MutationResult::Conflict(_)
     ));
+}
+
+// Verified-by: req-v2p601, req-v2p602. Run in the rollback fixture on both stores.
+async fn overlay_contract(store: &Store, registry: &Registry) {
+    let original = store.account_groups("o", registry, method).await.unwrap();
+    let member = &original[registry.accounts[3].id.as_str()];
+    let primary = &original[registry.accounts[4].id.as_str()];
+    let mut change = IdentityChange {
+        operation_id: "link".into(),
+        member: member.identity_id.clone(),
+        primary: primary.identity_id.clone(),
+        member_revision: member.revision,
+        primary_revision: primary.revision,
+        registry_revision: registry.revision,
+        unlink: false,
+        confirmed: true,
+    };
+    assert!(
+        store
+            .change_identity("o", &change, || false, method)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .change_identity("second", &change, || true, method)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .change_identity("o", &change, || true, |_| None)
+            .await
+            .is_err()
+    );
+    let before = binding_digest(store).await;
+    let (one, two) = tokio::join!(
+        store.change_identity("o", &change, || true, method),
+        store.change_identity("o", &change, || true, method)
+    );
+    one.unwrap();
+    two.unwrap();
+    let linked = store.account_groups("o", registry, method).await.unwrap();
+    let leaf = &linked[registry.accounts[3].id.as_str()];
+    assert_eq!(leaf.primary_identity_id.as_ref(), Some(&change.primary));
+    assert_eq!(leaf.revision, member.revision + 1);
+    assert_eq!(leaf.entitlement_id, member.entitlement_id);
+    change.operation_id = "detach".into();
+    change.unlink = true;
+    assert!(
+        store
+            .change_identity("o", &change, || true, method)
+            .await
+            .is_err()
+    );
+    change.primary_revision += 1;
+    change.member_revision += 1;
+    let chain = IdentityChange {
+        operation_id: "chain".into(),
+        member: change.primary.clone(),
+        primary: original[registry.accounts[5].id.as_str()]
+            .identity_id
+            .clone(),
+        member_revision: change.primary_revision,
+        primary_revision: 1,
+        registry_revision: registry.revision,
+        unlink: false,
+        confirmed: true,
+    };
+    let (detach, reparent) = tokio::join!(
+        store.change_identity("o", &change, || true, method),
+        store.change_identity("o", &chain, || true, method)
+    );
+    detach.unwrap();
+    // The root either still has a leaf or has already advanced its revision.
+    assert!(reparent.is_err());
+    assert_eq!(before, binding_digest(store).await);
+    let restored = store.account_groups("o", registry, method).await.unwrap();
+    assert!(restored.values().all(|g| g.primary_identity_id.is_none()));
+    assert_eq!(
+        restored[registry.accounts[3].id.as_str()].revision,
+        member.revision + 2
+    );
+    pools_contract(store, registry).await;
+}
+
+async fn pools_contract(store: &Store, registry: &Registry) {
+    let mut keys = Vec::new();
+    for i in [3, 4] {
+        let account = registry.accounts[i].id.as_str();
+        store
+            .record_verified_pool("o", account, "gemini", 123, "openai:shared")
+            .await
+            .unwrap();
+        assert!(
+            store
+                .record_verified_pool("o", account, "gemini", 123, "conflict")
+                .await
+                .is_err()
+        );
+        assert!(
+            store
+                .verified_pools("second", account, 123)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            store
+                .verified_pools("o", account, 124)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        keys.push(store.verified_pools("o", account, 123).await.unwrap());
+    }
+    assert_eq!(keys[0], keys[1]);
+    assert_eq!(keys[0].len(), 1);
+}
+
+async fn revocation_race(store: &Store) {
+    let registry = store.provider_accounts("o").await.unwrap();
+    let original = store.account_groups("o", &registry, method).await.unwrap();
+    let account = &registry.accounts[5];
+    let member = &original[account.id.as_str()];
+    let primary = &original[registry.accounts[4].id.as_str()];
+    let change = IdentityChange {
+        operation_id: "race-link".into(),
+        member: member.identity_id.clone(),
+        primary: primary.identity_id.clone(),
+        member_revision: member.revision,
+        primary_revision: primary.revision,
+        registry_revision: registry.revision,
+        unlink: false,
+        confirmed: true,
+    };
+    let revoke = Mutation {
+        expected_revision: registry.revision,
+        change: Change::BeginRevocation {
+            id: account.id.clone(),
+        },
+    };
+    let (link, revoked) = tokio::join!(
+        store.change_identity("o", &change, || true, method),
+        store.mutate_provider_accounts("o", "race-revoke", &revoke)
+    );
+    assert!(matches!(revoked.unwrap(), MutationResult::Applied(_)));
+    let after = store.provider_accounts("o").await.unwrap();
+    let visible = store.account_groups("o", &after, method).await.unwrap();
+    assert!(!visible.contains_key(account.id.as_str()));
+    let audited: i64 = both!(store, db, {
+        sql::query_scalar("SELECT COUNT(*) FROM identity_link_operations WHERE owner_user_id='o' AND operation_id='race-link'")
+            .fetch_one(&db.pool).await.unwrap()
+    });
+    assert_eq!(audited, i64::from(link.is_ok()));
+    let retry = IdentityChange {
+        operation_id: "after-revoke".into(),
+        registry_revision: after.revision,
+        ..change
+    };
+    assert!(
+        store
+            .change_identity("o", &retry, || true, method)
+            .await
+            .is_err()
+    );
+}
+
+async fn link_pair(store: &Store, leaf: usize, root: usize) {
+    let registry = store.provider_accounts("o").await.unwrap();
+    let groups = store.account_groups("o", &registry, method).await.unwrap();
+    let member = &groups[registry.accounts[leaf].id.as_str()];
+    let primary = &groups[registry.accounts[root].id.as_str()];
+    let change = IdentityChange {
+        operation_id: format!("join-{leaf}-{root}"),
+        member: member.identity_id.clone(),
+        primary: primary.identity_id.clone(),
+        member_revision: member.revision,
+        primary_revision: primary.revision,
+        registry_revision: registry.revision,
+        unlink: false,
+        confirmed: true,
+    };
+    store
+        .change_identity("o", &change, || true, method)
+        .await
+        .unwrap();
+}
+
+async fn revocation_detachments(store: &Store) {
+    link_pair(store, 6, 7).await;
+    link_pair(store, 8, 7).await;
+    for (revoked, survivors, count) in [(6, vec![7], 1_i64), (7, vec![8, 9], 2)] {
+        let registry = store.provider_accounts("o").await.unwrap();
+        let before = store.account_groups("o", &registry, method).await.unwrap();
+        let operation = format!("detach-{revoked}");
+        let mutation = Mutation {
+            expected_revision: registry.revision,
+            change: Change::BeginRevocation {
+                id: registry.accounts[revoked].id.clone(),
+            },
+        };
+        for _ in 0..2 {
+            assert!(matches!(
+                store
+                    .mutate_provider_accounts("o", &operation, &mutation)
+                    .await
+                    .unwrap(),
+                MutationResult::Applied(_)
+            ));
+        }
+        let current = store.provider_accounts("o").await.unwrap();
+        let after = store.account_groups("o", &current, method).await.unwrap();
+        for index in survivors {
+            let id = registry.accounts[index].id.as_str();
+            assert_eq!(after[id].revision, before[id].revision + 1);
+            assert!(after[id].primary_identity_id.is_none());
+        }
+        let audited: i64 = both!(store, db, {
+            sql::query_scalar("SELECT COUNT(*) FROM identity_link_operations WHERE owner_user_id='o' AND actor='o' AND result='committed' AND request LIKE $1 AND before_id<>after_id")
+                .bind(format!("%{operation}%")).fetch_one(&db.pool).await.unwrap()
+        });
+        assert_eq!(audited, count);
+        if revoked == 6 {
+            link_pair(store, 9, 7).await;
+        }
+    }
+    link_pair(store, 8, 9).await;
 }

@@ -578,6 +578,7 @@ impl Store {
                 )
             } else { None };
             if matches!(input.change, Change::BeginRevocation { .. }) {
+                identities::detach_revoked!(tx, owner, account_id.as_str(), operation);
                 // Same transaction and owner lock as the admission fence. This
                 // is cancellation intent only, not native process-exit evidence.
                 sql::query($cancel).bind(owner).bind(account_id.as_str())

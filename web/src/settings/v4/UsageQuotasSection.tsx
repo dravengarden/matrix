@@ -1,3 +1,4 @@
+import { IdentityUsage } from "./IdentityUsage";
 import { ChevronRightRounded, RefreshRounded, ReportProblemOutlined } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
 import { useContext, useId, useState, type ReactNode } from "react";
@@ -504,13 +505,31 @@ function UsageAccount({
       open={open}
       onToggle={() => setOpen((value) => !value)}
     >
+      {snapshot && (
+        <IdentityUsage
+          key={
+            snapshot.dataset.dataset_id +
+            ":" +
+            snapshot.registry.accounts.map((a) => a.group?.revision).join(",")
+          }
+          account={account}
+          snapshot={snapshot}
+          refresh={usage.reportRefresh}
+          cards={registeredUsageAccounts(
+            usage.snapshot,
+            snapshot,
+            usage.sessions,
+            usage.observedAccounts,
+          )}
+        />
+      )}
       <UsageAccountDetails
         account={account}
         reading={reading}
         snapshot={snapshot}
         now={usage.clock}
         machine={usage.execution?.machines.find((item) => item.id === machineId)?.name ?? machineId}
-        onRefresh={account.native?.available ? () => usage.native.refresh(account.id) : undefined}
+        onRefresh={account.native?.available ? () => usage.refreshAccount(account.id) : undefined}
         onUsageChanged={() => usage.load(false)}
       />
     </UsageAccountRow>

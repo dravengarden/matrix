@@ -58,7 +58,9 @@ fn retired_delegation_values() -> Value {
 
 pub fn defaults(scope: &str) -> Option<Preferences> {
     let values = match scope {
-        "about" => json!({"usage_order":[],"machine_order":[],"usage_top_bar_hidden":[]}),
+        "about" => {
+            json!({"usage_order":[],"machine_order":[],"usage_top_bar_hidden":[],"usage_windows":[]})
+        }
         DELEGATION_SCOPE => retired_delegation_values(),
         SKILLS_SCOPE => json!({}),
         "trash" => json!({"retention_days": TRASH_RETENTION_DEFAULT_DAYS}),
@@ -102,6 +104,7 @@ pub fn schema() -> Value {
         "about":{"storage":"database","ownership":"current_user",
         "fields":{"usage_order":{"type":"unique_id_array","default":[]},
                   "machine_order":{"type":"unique_id_array","default":[]},
+                  "usage_windows":{"type":"unique_id_array","default":[],"meaning":"Per Identity, identity_id::meter::5h::W or identity_id::meter::W::5h. Use auto for default meter. W means weekly. Hide identity_id in usage_top_bar_hidden."},
                   "usage_top_bar_hidden":{"type":"unique_id_array","default":[],"meaning":"Usage choice IDs hidden from the Desktop top-bar usage strip; every other account is shown in usage_order"}},
         "unique_id_array":{"max_items":256,"id_pattern":"^[A-Za-z0-9_.:-]{1,128}$"},
         "semantics":"Order fields: listed IDs first; unlisted items retain default order. usage_top_bar_hidden: listed IDs are hidden; new accounts are shown. Empty arrays restore defaults. Omitted fields are unchanged. A stored value written before a field existed reads without it; treat it as the default."}}})
@@ -145,9 +148,12 @@ pub fn valid(change: &PreferenceChange) -> bool {
                     if change.scope == DOC_TRANSLATION_SCOPE {
                         return doc_translation::valid_field(key, value);
                     }
+                    if key == "usage_windows" && !valid_windows(value) {
+                        return false;
+                    }
                     matches!(
                         key.as_str(),
-                        "usage_order" | "machine_order" | "usage_top_bar_hidden"
+                        "usage_order" | "machine_order" | "usage_top_bar_hidden" | "usage_windows"
                     ) && value.as_array().is_some_and(|ids| {
                         let mut unique = std::collections::HashSet::new();
                         ids.len() <= 256
@@ -164,6 +170,35 @@ pub fn valid(change: &PreferenceChange) -> bool {
                     })
                 })
         })
+}
+
+fn valid_windows(value: &Value) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    value.as_array().is_some_and(|rows| {
+        rows.iter().all(|item| {
+            let Some(item) = item.as_str() else {
+                return false;
+            };
+            let mut fields = item.split("::");
+            let (Some(identity), Some(meter), Some(first), Some(second), None) = (
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+                fields.next(),
+            ) else {
+                return false;
+            };
+            crate::model::short_id::is_prefixed_crockford(
+                identity,
+                "idn",
+                crate::model::short_id::TIER_M,
+            ) && seen.insert(identity)
+                && !meter.is_empty()
+                && !meter.contains(':')
+                && matches!((first, second), ("5h", "W") | ("W", "5h"))
+        })
+    })
 }
 
 /// Domain separation prevents a Card assertion from being used for Git apply

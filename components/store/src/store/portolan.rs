@@ -68,7 +68,7 @@ pub(super) fn project(next: &Preferences) -> Result<Option<String>> {
         "about" => map.retain(|k, _| {
             matches!(
                 k.as_str(),
-                "usage_order" | "usage_top_bar_hidden" | "machine_order"
+                "usage_order" | "usage_top_bar_hidden" | "usage_windows" | "machine_order"
             )
         }),
         "trash" => map.retain(|k, _| k == "retention_days"),

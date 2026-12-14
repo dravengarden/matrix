@@ -10,6 +10,7 @@ import { browserErrorText } from "./machineBrowser/api";
 import { validSubscriptionLabel } from "./subscriptionDisplay";
 import {
   type SubscriptionSnapshot as Snapshot,
+  acceptsInventory,
   validSubscriptionSnapshot,
   withoutLegacyShareMembers,
 } from "./subscriptionAccounts";
@@ -205,9 +206,7 @@ export function useSubscriptionManagementController() {
         throw new Error("Account changed. Reload before editing subscriptions.");
       }
       setSnapshot((old) =>
-        !old ||
-        old.dataset.dataset_id !== value.dataset.dataset_id ||
-        value.registry.revision >= old.registry.revision
+        acceptsInventory(old, value)
           ? withoutLegacyShareMembers(value)
           : old,
       );

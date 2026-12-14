@@ -1,6 +1,7 @@
 about.machine_order
 about.usage_order
 about.usage_top_bar_hidden
+about.usage_windows
 code.directory
 context_rollover.enabled
 context_rollover.idle_minutes

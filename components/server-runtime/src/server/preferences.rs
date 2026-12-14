@@ -97,11 +97,17 @@ pub async fn read_value(state: &AppState, owner: &str, scope: &str) -> Result<Va
             json!({"id":binding.account,"name":binding.product.as_deref().unwrap_or(&binding.account)})
         })
         .collect::<Vec<_>>();
+    let identities = store
+        .account_groups(owner, &registry, |provider| {
+            super::provider_accounts::metadata::group_method(&state.accounts, provider)
+        })
+        .await
+        .unwrap_or_default();
     usage_choices.extend(
         registry
             .accounts
             .iter()
-            .map(|account| json!({"id":account.id,"name":account.label})),
+            .map(|account| json!({"id":account.id,"name":account.label,"identity_id":identities.get(account.id.as_str()).map(|g|g.primary_identity_id.as_ref().unwrap_or(&g.identity_id))})),
     );
     Ok(json!({"preferences":prefs,"choices":{
         "usage_order":usage_choices,

@@ -228,6 +228,10 @@ pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
             "/api/usage/{provider}/executor",
             axum::routing::put(api_usage_executor_update),
         )
+        .route(
+            "/api/provider-accounts/{account_id}/identity-usage",
+            get(api_identity_usage),
+        )
         .route("/api/usage/{provider}/activity", get(api_usage_activity))
         .route("/api/usage/{provider}", post(api_usage_provider_refresh))
         .route("/api/usage/logs", get(api_usage_logs))

@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Group {
     pub identity_id: String,
+    pub revision: i64,
+    pub linkable: bool,
+    pub primary_identity_id: Option<String>,
     pub vendor: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
@@ -44,10 +47,13 @@ struct Link {
     kind: String,
     credential_schema: String,
     credential_lifecycle: String,
+    fingerprint: Option<String>,
     identity_version: i64,
     identity_scope: String,
     entitlement_id: Option<String>,
     identity_id: Option<String>,
+    revision: Option<i64>,
+    primary_identity_id: Option<String>,
     handle: Option<String>,
     quota_pool_id: Option<String>,
     meter_kind: Option<String>,
@@ -56,14 +62,15 @@ struct Link {
 // Keep the raw link even when a provenance check fails. A broken non-null
 // link must never be mistaken for a pending credential.
 const LINKS: &str = "SELECT m.account_id,m.vendor,m.kind,m.credential_schema,
-    m.credential_lifecycle,m.identity_version,m.identity_scope,p.entitlement_id,
-    i.identity_id,i.handle,q.quota_pool_id,q.meter_kind
+    m.credential_lifecycle,m.fingerprint,m.identity_version,m.identity_scope,p.entitlement_id,
+    i.identity_id,i.revision,l.primary_identity_id,i.handle,q.quota_pool_id,q.meter_kind
     FROM account_metadata m
     LEFT JOIN provider_accounts p USING(owner_user_id,account_id)
     LEFT JOIN entitlements e ON e.owner_user_id=m.owner_user_id AND e.entitlement_id=p.entitlement_id
         AND e.vendor=m.vendor AND e.kind=m.kind AND e.source_account_id=m.account_id
     LEFT JOIN identities i ON i.owner_user_id=m.owner_user_id AND i.identity_id=e.identity_id
         AND i.vendor=m.vendor AND i.source_account_id=m.account_id
+    LEFT JOIN identity_links l ON l.owner_user_id=i.owner_user_id AND l.member_identity_id=i.identity_id AND l.vendor=i.vendor
     LEFT JOIN quota_pools q ON q.owner_user_id=m.owner_user_id AND q.entitlement_id=e.entitlement_id
     WHERE m.owner_user_id=$1 AND (m.fingerprint IS NULL OR m.fingerprint <> '')";
 
@@ -113,6 +120,9 @@ fn validated(rows: &[Link]) -> Option<Group> {
     quota_pool_ids.sort();
     Some(Group {
         identity_id: identity_id.clone(),
+        revision: first.revision?,
+        linkable: matches!(first.credential_lifecycle.as_str(), "ready" | "expiring"),
+        primary_identity_id: first.primary_identity_id.clone(),
         entitlement_id: entitlement_id.clone(),
         vendor: first.vendor.clone(),
         handle: first.handle.clone(),
@@ -139,6 +149,34 @@ fn members(registry: &Registry) -> BTreeMap<&str, Option<&Account>> {
             .or_insert(Some(account));
     }
     result
+}
+
+mod overlay;
+mod pools;
+pub use overlay::IdentityChange;
+pub(super) use overlay::detach_revoked;
+fn verified_groups(
+    registry: &Registry,
+    rows: &[Link],
+    method: &impl Fn(&str) -> Option<Method>,
+) -> BTreeMap<String, Group> {
+    let accounts = members(registry);
+    let mut groups = BTreeMap::new();
+    for chunk in rows.chunk_by(|a, b| a.account_id == b.account_id) {
+        let row = &chunk[0];
+        if let Some(Some(account)) = accounts.get(row.account_id.as_str())
+            && let Some(expected) = method(&account.provider_id)
+            && row.matches(account, &expected)
+            && let Some(mut group) = validated(chunk)
+        {
+            if row.identity_version == 1 {
+                group.linkable &= account.metadata_lifecycle() == "ready"
+                    && row.fingerprint == account.identity_fingerprint;
+            }
+            groups.insert(row.account_id.clone(), group);
+        }
+    }
+    groups
 }
 
 impl Store {
@@ -174,16 +212,19 @@ impl Store {
                 .fetch_all(&db.pool)
                 .await?
         });
-        let accounts = members(registry);
-        let mut groups = BTreeMap::new();
-        for chunk in rows.chunk_by(|a, b| a.account_id == b.account_id) {
-            let row = &chunk[0];
-            if let Some(Some(account)) = accounts.get(row.account_id.as_str())
-                && let Some(expected) = method(&account.provider_id)
-                && row.matches(account, &expected)
-                && let Some(group) = validated(chunk)
+        let mut groups = verified_groups(registry, &rows, &method);
+        let roots: BTreeMap<_, _> = groups
+            .values()
+            .filter(|g| g.primary_identity_id.is_none())
+            .map(|g| (g.identity_id.clone(), g.vendor.clone()))
+            .collect();
+        for group in groups.values_mut() {
+            if group
+                .primary_identity_id
+                .as_ref()
+                .is_some_and(|id| roots.get(id) != Some(&group.vendor))
             {
-                groups.insert(row.account_id.clone(), group);
+                group.primary_identity_id = None;
             }
         }
         Ok(groups)

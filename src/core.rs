@@ -2198,9 +2198,8 @@ impl Hub {
         *self.inner.workspace_orders.lock() = orders.into_iter().collect();
     }
 
-    /// Announce one owner's changed draft `metadata` (no body) to that owner's
-    /// devices. The live patch carries only this document; a reconnect resync
-    /// carries every document announced this lifetime.
+    /// Identity links invalidate the owner's inventory independently of the
+    /// registry revision. Equal revisions still carry new grouping metadata.
     pub fn announce_preferences(&self, owner: &str, scope: &str, revision: i64) {
         if scope == crate::context_rollover::PREFERENCE_SCOPE {
             self.bump_rollover_policy_epoch();
@@ -2211,7 +2210,9 @@ impl Hub {
             if scopes
                 .get(scope)
                 .and_then(serde_json::Value::as_i64)
-                .is_some_and(|old| old >= revision)
+                .is_some_and(|old| {
+                    old > revision || (old == revision && scope != "provider_accounts")
+                })
             {
                 return;
             }

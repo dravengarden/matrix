@@ -1,3 +1,4 @@
+import { fittedGroups } from "../../ui/workbench/QuotaStrip";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { compactQuotaAccountName, quotaReadings } from "../useDesktopShellChromeController";
@@ -99,4 +100,34 @@ test("Antigravity quota readings show only the Gemini pool without a Gemini labe
       ["Weekly", 74],
     ],
   );
+});
+
+test("expired zero is stale detail while weekly remains the tightest fresh quota", () => {
+  const now = 1800000000000;
+  const account = card({
+    provider: "openai",
+    status: "available",
+    source: "test",
+    observed_at_ms: now - 1000,
+    rate_limits: {
+      rateLimitsByLimitId: {
+        account: {
+          primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: now / 1000 },
+          secondary: { usedPercent: 30, windowDurationMins: 10080, resetsAt: now / 1000 + 5000 },
+        },
+      },
+    },
+  });
+  const read = (at: number) => quotaReadings([account], at)[0]!;
+  assert.deepEqual(
+    fittedGroups(read(now - 1), 2)[0]!.windows.map((w) => w.remaining),
+    [0],
+  );
+  assert.equal(read(now).groups![0]!.windows[0]!.expired, true);
+  for (const fit of [0, 2, 3])
+    assert.deepEqual(
+      fittedGroups(read(now), fit)[0]!.windows.map((w) => w.remaining),
+      [70],
+    );
+  assert.deepEqual(fittedGroups(read(now + 5000000), 2), []);
 });

@@ -164,6 +164,9 @@ const TABLES: &[&str] = &[
     "identities",
     "entitlements",
     "quota_pools",
+    "identity_links",
+    "identity_link_operations",
+    "quota_observation_pools",
     "provider_accounts",
     "agents",
     "agent_revisions",
@@ -1076,6 +1079,12 @@ mod tests {
             "INSERT INTO entitlements VALUES ('o','ent-00000001','idn-00000001','openai','api_key','12345678-1234-1234-1234-123456789abc',3)",
             "INSERT INTO quota_pools VALUES ('o','qpl-00000001','ent-00000001','unknown',4)",
             "INSERT INTO provider_accounts SELECT owner_user_id,account_id,'ent-00000001' FROM account_metadata",
+            "INSERT INTO identities VALUES ('o','idn-00000002','openai',NULL,'Sibling','sibling',2)",
+            "INSERT INTO identity_links VALUES ('o','idn-00000002','idn-00000001','openai')",
+            "INSERT INTO identity_link_operations VALUES ('o','join','o','{}','idn-00000002','idn-00000001','committed')",
+            "INSERT INTO quota_pools VALUES ('o','qpl-00000002','ent-00000001','account',1)",
+            "INSERT INTO quota_observation_pools VALUES ('o','qpl-00000002','account',111,'key')",
+            "INSERT INTO turn_cache_facts(session_id,turn_end_seq,occurred_at_ms,provider,provider_account_id,stop_reason,agent_id,agent_revision) VALUES('purged',2,111,'codex','sibling','end','a',7)",
         ] {
             source.execute_for_test(statement).await.unwrap();
         }
@@ -1101,9 +1110,33 @@ mod tests {
         target.migrate().await.unwrap();
         check_readers(&target).await;
         check_replacement_fences(&target).await;
+        check_overlay_copy(&source, &target).await;
         check_reverse(&source, &target).await;
         target.close_for_test().await;
         source.close_for_test().await;
+    }
+
+    async fn check_overlay_copy(source: &Store, target: &Store) {
+        let TestPool::Sqlite(pool) = target.test_pool() else {
+            unreachable!()
+        };
+        let copied: i64=sql::query_scalar("SELECT COUNT(*) FROM identity_links l
+            JOIN identity_link_operations o ON o.owner_user_id=l.owner_user_id AND o.after_id=l.primary_identity_id AND o.before_id=l.member_identity_id
+            JOIN quota_observation_pools q ON q.owner_user_id=l.owner_user_id AND q.verified_pool_key='key'
+            JOIN turn_cache_facts f ON f.session_id='purged' AND f.agent_id='a' AND f.agent_revision=7")
+            .fetch_one(pool).await.unwrap();
+        assert_eq!(copied, 1);
+        // The predecessor restore fixture below expects one row per P1 relation.
+        for store in [source, target] {
+            for statement in [
+                "DELETE FROM identity_links",
+                "DELETE FROM quota_observation_pools",
+                "DELETE FROM quota_pools WHERE quota_pool_id='qpl-00000002'",
+                "DELETE FROM identities WHERE identity_id='idn-00000002'",
+            ] {
+                store.execute_for_test(statement).await.unwrap();
+            }
+        }
     }
 
     async fn copy_schema_contract(store: &super::super::Store, evals_file: Option<&Path>) {

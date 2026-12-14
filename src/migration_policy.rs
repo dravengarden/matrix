@@ -11,8 +11,12 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
-        "0142_policy_profiles.sql",
+        "0143_policy_profiles.sql",
         "6ac3858e1d3ce33c0ccc566be0de6c5ec71c298e0b80693b236e3c51f4d4088d",
+    ),
+    (
+        "0142_identity_links.sql",
+        "cebb9de8c4b41477278f265926f0b95ef131934f73a72a75240cae545ededf7c",
     ),
     (
         "0141_stable_agents.sql",
@@ -449,8 +453,12 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
     (
-        "0115_policy_profiles.sql",
+        "0116_policy_profiles.sql",
         "6ac3858e1d3ce33c0ccc566be0de6c5ec71c298e0b80693b236e3c51f4d4088d",
+    ),
+    (
+        "0115_identity_links.sql",
+        "fc6fb4c3b494ce295e947895bda99ed7c91171245e9f2e709948be03ac091a1e",
     ),
     (
         "0114_stable_agents.sql",

@@ -622,7 +622,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const backgroundActions = useSyncExternalStore(subscribeBackgroundActions, backgroundActionSnapshot, () => 0);
   const sidebarHints = useSyncExternalStore(subscribeSidebarPeekHints, sidebarPeekHintsSnapshot, () => "");
   const readerVimStatus = useTranscriptVimStatus();
-  const quotaState = useDesktopShellChromeController();
+  const quotaState = useDesktopShellChromeController(sessionId);
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
   const topLayer = useTopDesktopFocusLayer();

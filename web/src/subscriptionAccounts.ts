@@ -6,6 +6,7 @@ import { productSyncPrincipal } from "./productSyncIdentity";
 import { type AccountControls, validAccountControls } from "./accountControls";
 
 export interface SubscriptionAccount {
+  group?: {linkable:boolean;identity_id:string;primary_identity_id?:string|null;revision:number;vendor:string;handle?:string;entitlement_id:string;kind:string;quota_pool_ids:string[]};
   id: string;
   provider_id: string;
   label: string;
@@ -14,6 +15,10 @@ export interface SubscriptionAccount {
   /** Owner-enabled Machine browser for this account (`set_browser_enabled`). */
   browser_enabled?: boolean;
 }
+export function identityHandle(account: SubscriptionAccount): string {
+  return account.group?.handle?.trim() || account.label;
+}
+
 /** A browser identity that may join a shared browser profile. */
 export type BrowserShareMemberRef = { account_id: string };
 export interface BrowserShareMember {
@@ -223,6 +228,12 @@ function current() {
 }
 function publish() { for (const listener of listeners) listener(); }
 
+/** Identity-only writes change the grouping at the same registry revision. */
+export function acceptsInventory(old: SubscriptionSnapshot | undefined, value: SubscriptionSnapshot) {
+  return !old || old.dataset.dataset_id !== value.dataset.dataset_id ||
+    value.registry.revision >= old.registry.revision;
+}
+
 /** One inventory read for the whole UI, including session/call badges.
  * Keep the last validated registry when a read fails, even during an outage
  * after the first load. Only a real preference invalidation needs a trailing
@@ -239,9 +250,7 @@ const reader = createRecoveringRead({
   },
   accept(value) {
     const old = current().data;
-    if (!old || old.dataset.dataset_id !== value.dataset.dataset_id ||
-      value.registry.revision >= old.registry.revision
-    ) snapshot = { ...current(), data: value };
+    if (acceptsInventory(old, value)) snapshot = { ...current(), data: value };
     snapshotOwner = value.dataset.user_id;
   },
   onFailure(issue) {

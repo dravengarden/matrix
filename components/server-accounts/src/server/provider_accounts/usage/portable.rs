@@ -352,7 +352,8 @@ pub async fn refresh(
         permit
     };
     state.hub.broadcast_account_usage_changed(owner);
-    let result = collect(state, owner, id, target, placed).await;
+    let mut result = collect(state, owner, id, target, placed).await;
+    super::pools::record(state, owner, id, &mut result).await;
     // An expired sign-in no session renews: schedule one idle renewal.
     if result == Err("portable_usage_authentication_required") {
         renewal::schedule(state, owner, id, target);

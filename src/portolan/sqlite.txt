@@ -57,6 +57,8 @@ experiments
 external_passkey_ceremonies
 folder_trash_only_receipts
 identities
+identity_link_operations
+identity_links
 machine_enrollment_tokens
 machines
 managed_agent_calls
@@ -105,6 +107,7 @@ provider_session_transition_stops
 provider_session_transitions
 provider_usage_events
 provider_usage_producers
+quota_observation_pools
 quota_pools
 registry_bundles
 registry_candidates

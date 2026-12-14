@@ -293,7 +293,7 @@ pub const PREFERENCES_SDK: &str = r#"export interface Cowboy { preferences: {
 // Read: matrix.preferences.schema(); matrix.preferences.get("about") returns
 // {preferences:{scope,revision,values},choices:{usage_order:[{id,name}],machine_order:[{id,name}]}}.
 // Write: matrix_execute({action:"preferences.update",operation,arguments:{scope:"about",
-// expected_revision,changes:{usage_order?:string[],machine_order?:string[],usage_top_bar_hidden?:string[]}}}).
+// expected_revision,changes:{usage_order?:string[],machine_order?:string[],usage_top_bar_hidden?:string[],usage_windows?:string[]}}}).
 // Use stable choice IDs. Order lists: listed IDs first, others follow. usage_top_bar_hidden:
 // usage_order choice IDs left out of the Desktop top-bar strip. [] resets, omitted fields stay.
 // Return: {status:"committed",preferences}; revision_conflict includes current.
