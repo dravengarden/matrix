@@ -7,7 +7,14 @@ and the authority of Machine processes. Require explicit approval before any
 implementation, separate Columbus integration and a P3 maintenance window.
 Follow P1 and the chg-x6anpd audit at 710dc3faf. G1 is optional manifest
 network policy, G2 is editable Device custody for one ID and G3 is a literal
-Controller list. The invariant concerns Matrix-controlled requests and
+Controller list. A live read-only OVH audit on 2026-12-14 confirmed G1 in
+production: OVH (`vps-b5bef6a4`) carries a global IPv6 default route
+(`2604:2dc0:202:300::1`), running `claude-code` workers lacked
+`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` (unlike `antigravity`
+workers), and active IPv6 HTTPS sockets to Cloudflare edge (`:443`) were
+present. Adding `"network": "ipv4_only_v1"` to `plugins/claude-code/provider.json`
+is an immediate pre-P3 mitigation; P3 makes process confinement mandatory even
+when a manifest omits it. The invariant concerns Matrix-controlled requests and
 credential delivery. Upstream account decisions remain outside Matrix.
 
 ## Options & Trade-offs
@@ -110,24 +117,42 @@ auth.pinned_custody_allowed wherever that Device predicate applies. An allowlist
 edit never overrides the host. Do not extend portable replication to native
 Credentials. Preserve generation fences and local wipe semantics.
 
-Extend negotiated Machine hello with `egress_facts` containing ipv4_egress,
-global_ipv6_route, floor_file_digest, enforcement capability, boot ID, connection
-challenge and observation time. Bind evidence to authenticated enrollment and
-current connection with a signed challenge response. Verify expected address
-and digest from infrastructure, no global IPv6 route, effective ipv4_only_v1
-probe and freshness. Treat unknown as failure. Refresh every 30 seconds and
-expire after 90 seconds on Controller monotonic time. Invalidate immediately
-on disconnect, route, boot or policy change. Refuse stale challenges and replay.
-Legacy hello remains parseable for unrelated work. It cannot authorize a floor
+Keep `MachineHello` (`components/wire/src/machine_protocol/account_admission.rs`)
+byte-identical so the retained-worker compatibility boundary enforced by
+`flake.nix` (`cowboy-retained-worker-interface`) stays green without forcing a
+worker-generation bump. Report `egress_facts` via a **resident-only post-hello
+message** negotiated strictly outside the retained-worker boundary, containing
+`ipv4_egress`, `global_ipv6_route`, `floor_file_digest`, enforcement capability,
+boot ID, connection challenge and observation time. Bind evidence to the
+authenticated enrollment and current connection with a signed challenge
+response. Treat `egress_facts` strictly as a **unidirectional fail-closed
+narrowing signal**: it can never grant `egress-ovh` eligibility (eligibility
+comes exclusively from NixOS root-owned `/etc/matrix/placement.toml`), and OVH
+is a runtime-only host with zero direct-native user workspaces. Verify expected
+address and digest from infrastructure, effective `ipv4_only_v1` confinement
+probe (global IPv6 route presence on OVH is tolerated only when verified
+process-level `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` is enforced
+and attested, or when IPv6 route remediation is verified), and freshness. Treat
+unknown as failure. Refresh every 30 seconds and expire after 90 seconds on
+Controller monotonic time. Invalidate immediately on disconnect, route, boot or
+policy change. Refuse stale challenges and replay. A resident without post-hello
+evidence remains usable for unrelated work, but cannot authorize any floor
 operation after enforcement activates. Never include raw network facts on Cards.
 
-Force ipv4_only_v1 before any floor process receives credentials or can connect,
-even if the signed manifest omits network. Intersect stricter declared policy.
-Use verified kernel confinement covering all descendants, helpers and inherited
-descriptors. Require verified containment and egress before releasing execution.
-Refuse unsupported platforms, unverifiable host exceptions, proxy bypasses and
-unconfined reuse. Never retry unwrapped. A positive hello cannot substitute for
-the process check. Keep credentials and vendor clients off a Split workspace.
+Force `ipv4_only_v1` (`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`)
+before any floor process receives credentials or can connect, even if the signed
+manifest omits `network`. Intersect stricter declared policy. Because
+`RestrictAddressFamilies` is a kernel-enforced unit restriction applied at
+launch, every P3-launched worker, helper, and browser retains IPv4-only
+confinement for its entire process lifetime — surviving resident restarts,
+Controller disconnects, and host route drift without relying on runtime
+revocation. Require verified containment before releasing execution; refuse
+unsupported platforms, unverifiable host exceptions, proxy bypasses and
+unconfined reuse. Never retry unwrapped. A positive attestation cannot
+substitute for the process check. Keep credentials and vendor clients off a
+Split workspace. Pre-P3 `claude-code` workers launched without
+`RestrictAddressFamilies` must be inventoried and cycled at safe idle boundaries
+during the OVH cutover rather than left running unconfined indefinitely.
 
 ### Coverage contract
 
@@ -136,30 +161,46 @@ launch, prompt delivery, recovery, switch, fork, duplicate, managed review and
 continuation, delegated and native children, scheduled runs, retries, login,
 refresh, projected homes, usage and both reset starts, eval dispatch, browser
 launch, adoption, attach, navigation and reuse, and network logout. Preserve
-chg-b11y68 family pins even for retained or revoked memberships. Require its
-destination guard on other Machines. Unknown retained families deny. Local
-stop, hibernate, credential-free wipe and tombstone reconciliation must remain
-possible without vendor connectivity. A network revocation stays pending until
-admitted and confirmed. Never report local deletion as remote logout.
+`chg-b11y68` family pins even for retained or revoked memberships, and enforce
+its destination guard on non-OVH Machines. On OVH, require verified
+`ipv4_only_v1` confinement on **every** browser permitted to reach Anthropic
+destinations — including standalone browsers (`standalone_browsers/lifecycle.rs`)
+and unrelated-account browsers — or apply the Anthropic destination block to any
+unconfined browser, and enforce the same check on existing-instance reuse.
+Unknown retained families deny. Local stop, hibernate, credential-free wipe and
+tombstone reconciliation must remain possible without vendor connectivity. A
+network revocation stays pending until admitted and confirmed. Never report
+local deletion as remote logout.
 
 ## Migration / Compatibility
 
-1. Inventory legacy pins, enrollment keys, approved static address, actual routes,
-   process enforcement, live workers and credentials under separate authorization.
-   Require chg-x6anpd continuity checks. Resolve incompatibilities before cutover.
-2. Stage Columbus files and P2 readers before P3 hello writers. Enforce both
-   guards for new work. A pre-P3 Machine without evidence is unavailable for
-   new floor effects. Schedule the transition at idle, defer if queued or live
-   floor work would require interruption. Do not use shadow admission, mutate
-   existing snapshots or restart workers to force eligibility.
-3. Upgrade retained-worker resident hosts only in the approved P3 window,
-   Hawk and Falcon first, then OVH. Verify negative custody, hello freshness,
-   process containment, health, Machine presence, worker digests, keeper and
-   conversation continuity after each. Preserve installed deletion capability.
-   No new Plugin or worker generation. No Pi consolidation before enforcement.
-4. Class B rollback keeps both policies and legacy pins. Roll P3 back only with
-   P2 rejecting absent evidence. A P2 predecessor retaining only Guard A may
-   serve unrelated work only with floor effects independently disabled. Otherwise
+1. Immediately add `"network": "ipv4_only_v1"` to
+   `plugins/claude-code/provider.json` so all new `claude-code` workers inherit
+   `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` even before P3 ships.
+2. Inventory legacy pins, enrollment keys, approved static address, actual
+   routes, process enforcement, live workers (specifically flagging any pre-P3
+   unconfined `claude-code` workers) and credentials under separate
+   authorization. Require `chg-x6anpd` continuity checks. Resolve
+   incompatibilities before cutover.
+3. Stage Columbus files and P2 readers before P3 post-hello writers. Enforce both
+   guards for new work. Before the final pre-cutover inventory and OVH
+   activation (and before any rollback), engage a **durable admission freeze /
+   Machine drain barrier** that blocks new launches, queued prompts, scheduled
+   runs, credential refreshes, and usage probes for floor vendors until fresh P3
+   post-hello evidence is verified; drain outstanding effects and cycle pre-P3
+   unconfined `claude-code` workers at safe idle boundaries. Do not use shadow
+   admission or mutate existing snapshots.
+4. Upgrade retained-worker resident hosts only in the approved P3 window,
+   Hawk and Falcon first, then OVH (`MachineHello` unchanged, keeping
+   `cowboy-retained-worker-interface` compatible). Verify negative custody,
+   post-hello freshness, process containment (including standalone browsers on
+   OVH), health, Machine presence, worker digests, keeper and conversation
+   continuity after each, then lift the admission freeze. Preserve installed
+   deletion capability. No Pi consolidation before enforcement.
+5. Class B rollback keeps both policies and legacy pins and requires the same
+   durable admission freeze before reverting. Roll P3 back only with P2
+   rejecting absent evidence. A P2 predecessor retaining only Guard A may serve
+   unrelated work only with floor effects independently disabled. Otherwise
    refuse downgrade. Never remove required launch arguments for compatibility.
    Keep both guards through P10. P11 requires approved downgrade barrier, zero
    unresolved divergence and permanent legacy subset coverage.
