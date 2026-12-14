@@ -31,7 +31,14 @@ pub async fn update(
         )
         .await
     {
-        Ok(()) => Json(json!({"result":"committed"})).into_response(),
+        Ok(()) => {
+            state.hub.announce_preferences(
+                &auth.principal.user_id,
+                "provider_accounts",
+                input.change.registry_revision,
+            );
+            Json(json!({"result":"committed"})).into_response()
+        }
         Err(_) => (
             StatusCode::CONFLICT,
             "Identity unavailable or changed. Reload accounts.",

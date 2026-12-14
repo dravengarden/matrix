@@ -50,11 +50,33 @@ export function observedWindows(cards: UsageAccountCard[]) {
   return [...selected.values()];
 }
 
+export function reportInputs(
+  account: UsageAccountCard,
+  cards: UsageAccountCard[],
+  refresh: number,
+) {
+  const root = (card: UsageAccountCard) => card.identity?.id ?? card.id;
+  return JSON.stringify([
+    refresh,
+    cards
+      .filter((c) => root(c) === root(account))
+      .map((c) => [c.id, c.usage.observed_at_ms, c.native?.refreshing, c.native?.passive]),
+  ]);
+}
+
+export function agentWindows(report: Pick<Report, "all" | "agents">, agent: string): Windows {
+  if (agent === "") return report.all;
+  if (Object.hasOwn(report.agents, agent)) return report.agents[agent]!;
+  return { today: { turns: 0 }, days_7: { turns: 0 }, days_30: { turns: 0 } };
+}
+
 export function IdentityUsage({
   account,
   snapshot,
   cards,
+  refresh,
 }: {
+  refresh: number;
   account: UsageAccountCard;
   snapshot: SubscriptionSnapshot;
   cards: UsageAccountCard[];
@@ -63,7 +85,9 @@ export function IdentityUsage({
   const [failed, fail] = useState(false);
   const [agent, setAgent] = useState("");
   const owner = snapshot.dataset.user_id;
+  const inputs = reportInputs(account, cards, refresh);
   useEffect(() => {
+    fail(false);
     let active = true;
     void readControllerJson<Report>(
       "/api/provider-accounts/" + encodeURIComponent(account.id) + "/identity-usage",
@@ -78,15 +102,16 @@ export function IdentityUsage({
     return () => {
       active = false;
     };
-  }, [account.id, owner, account.usage.observed_at_ms]);
+  }, [account.id, owner, inputs]);
   if (!report)
     return (
       <Text role="micro">{failed ? "Account totals unavailable" : "Loading observed turns…"}</Text>
     );
-  const selected = report.agents[agent] ?? report.all;
+  const selected = agentWindows(report, agent);
   const members = cards.filter((c) => Object.hasOwn(report.credentials, c.id));
   return (
     <>
+      {failed && <Text role="micro">Refresh failed · Showing previous totals</Text>}
       <div>
         Account usage · {account.identity?.name ?? account.title}{" "}
         <Select
@@ -97,6 +122,9 @@ export function IdentityUsage({
           onChange={(e) => setAgent(e.target.value)}
         >
           <MenuItem value="">All Agents</MenuItem>
+          {agent && !Object.hasOwn(report.agents, agent) && (
+            <MenuItem value={agent}>{agent} · No turns in 30 days</MenuItem>
+          )}
           {Object.keys(report.agents)
             .sort()
             .map((id) => (

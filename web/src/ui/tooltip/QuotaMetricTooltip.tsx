@@ -5,16 +5,19 @@ import { LayerTTooltip } from "./LayerTTooltip";
 import { MetricTooltipWidget } from "./TooltipWidgets";
 import { TooltipCard, TooltipFooter, type TooltipMeterProps } from "./TooltipPrimitives";
 
-function accountMeters(account: QuotaAccountReading): TooltipMeterProps[] {
+function accountMeters(
+  account: QuotaAccountReading,
+): (TooltipMeterProps & { expired?: boolean })[] {
   const groups =
     account.groups ?? (account.summary ? [{ label: "", windows: [account.summary] }] : []);
   return groups.flatMap(({ label: group, windows }) =>
-    windows.map(({ windowLabel, remaining, resetIn, resetAt }) => {
+    windows.map(({ windowLabel, remaining, resetIn, resetAt, expired }) => {
       const window = /^(w|weekly)$/i.test(windowLabel) ? "Weekly" : windowLabel;
       return {
         label: [group, window].filter(Boolean).join(" · "),
         value: remaining,
-        valueLabel: `${remaining}% left`,
+        expired: !!expired,
+        valueLabel: `${remaining}% left${expired ? " · stale" : ""}`,
         detail: resetAt ? `Resets ${resetAt}` : resetIn ? `Resets in ${resetIn}` : undefined,
         tone: remaining <= 10 ? "error" : remaining <= 30 ? "warning" : "success",
       };
@@ -32,10 +35,12 @@ export function QuotaMetricContent({
     <TooltipCard>
       {accounts.map((account) => {
         const meters = accountMeters(account);
-        const tightest = meters.reduce<TooltipMeterProps | undefined>(
-          (best, meter) => (!best || meter.value < best.value ? meter : best),
-          undefined,
-        );
+        const tightest = meters
+          .filter((m) => !m.expired)
+          .reduce<TooltipMeterProps | undefined>(
+            (best, meter) => (!best || meter.value < best.value ? meter : best),
+            undefined,
+          );
         return (
           <Box
             key={account.id}

@@ -125,3 +125,34 @@ impl Store {
         })
     }
 }
+
+// The registry writer already holds the same owner lock as change_identity.
+// One revocation may remove many leaves. Bump each endpoint only once and
+// retain the originating revocation operation in each per-edge audit entry.
+macro_rules! detach_revoked {
+    ($tx:expr, $owner:expr, $account:expr, $operation:expr) => {{
+        let removed: Vec<(String, String)> = sql::query_as(
+            "DELETE FROM identity_links WHERE owner_user_id=$1 AND EXISTS (
+                SELECT 1 FROM identities i WHERE i.owner_user_id=$1 AND i.source_account_id=$2
+                AND i.identity_id IN (identity_links.member_identity_id,identity_links.primary_identity_id))
+             RETURNING member_identity_id,primary_identity_id"
+        ).bind($owner).bind($account).fetch_all(&mut *$tx).await?;
+        let mut affected = std::collections::BTreeSet::new();
+        for (member, primary) in &removed {
+            affected.extend([member, primary]);
+            let request = serde_json::json!({
+                "revocation_operation_id": $operation, "account_id": $account,
+                "member": member, "primary": primary, "unlink": true
+            });
+            sql::query("INSERT INTO identity_link_operations(owner_user_id,operation_id,actor,request,before_id,after_id,result)
+                VALUES ($1,$2,$1,$3,$4,$5,'committed')")
+                .bind($owner).bind(crate::model::short_id::mint_m("op"))
+                .bind(request.to_string()).bind(primary).bind(member).execute(&mut *$tx).await?;
+        }
+        for id in affected {
+            sql::query("UPDATE identities SET revision=revision+1 WHERE owner_user_id=$1 AND identity_id=$2")
+                .bind($owner).bind(id).execute(&mut *$tx).await?;
+        }
+    }};
+}
+pub(in crate::store::provider_accounts) use detach_revoked;

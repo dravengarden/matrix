@@ -154,6 +154,7 @@ fn members(registry: &Registry) -> BTreeMap<&str, Option<&Account>> {
 mod overlay;
 mod pools;
 pub use overlay::IdentityChange;
+pub(super) use overlay::detach_revoked;
 fn verified_groups(
     registry: &Registry,
     rows: &[Link],

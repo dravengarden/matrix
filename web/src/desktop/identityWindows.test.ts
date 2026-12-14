@@ -1,12 +1,17 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert";
-import { DEFAULT_ABOUT_VALUES as defaults } from "../aboutPreferences";
+import { DEFAULT_ABOUT_VALUES as defaults, identityWindows } from "../aboutPreferences";
 import { applyUsageHostPlugins } from "../usageHostMap";
 import { testFirstPartyHostPlugins } from "../testFirstPartyHostInventory.test";
 import { visibleIdentities } from "./identityWindows";
 import { observedWindows } from "../settings/v4/IdentityUsage";
 import { vendorBadge } from "../IdentityCards";
-import type { UsageAccountCard } from "../usageAccounts";
+import {
+  acceptsInventory,
+  identityHandle,
+  type SubscriptionSnapshot,
+} from "../subscriptionAccounts";
+import { registeredUsageAccounts, type UsageAccountCard } from "../usageAccounts";
 
 applyUsageHostPlugins(testFirstPartyHostPlugins());
 function card(name: string, observed = 1): UsageAccountCard {
@@ -146,4 +151,53 @@ test("saved Identity order and Gemini meter survive reload without rounded windo
     ),
     ["Pika"],
   );
+});
+
+test("an equal-revision inventory update uses the primary handle even after both Credentials are renamed", () => {
+  const account = (id: string, handle: string) => ({
+    id,
+    provider_id: "codex",
+    label: "Renamed " + id,
+    enabled: true,
+    group: {
+      identity_id: id,
+      linkable: true,
+      revision: 1,
+      vendor: "openai",
+      handle,
+      kind: "subscription",
+      entitlement_id: "e-" + id,
+      quota_pool_ids: [],
+    },
+  });
+  const original: SubscriptionSnapshot = {
+    dataset: { dataset_id: "d", user_id: "owner" },
+    registry: {
+      revision: 4,
+      defaults: {},
+      accounts: [account("a", "Pika"), account("b", "Husky")],
+    },
+    session_admission: "enabled",
+  };
+  const linked = structuredClone(original);
+  const [a, b] = linked.registry.accounts;
+  b!.group!.primary_identity_id = "a";
+  a!.group!.revision++;
+  b!.group!.revision++;
+  assertEquals(acceptsInventory(original, linked), true);
+  assertEquals(identityHandle(b!), "Husky");
+  const cards = registeredUsageAccounts(null, linked, []);
+  assertEquals(
+    cards.map((c) => [
+      c.title,
+      c.identity?.name,
+      identityWindows(defaults, c.identity!.id, c.identity!.name).first,
+    ]),
+    [
+      ["Renamed a", "Pika", "W"],
+      ["Renamed b", "Pika", "W"],
+    ],
+  );
+  linked.registry.revision--;
+  assertEquals(acceptsInventory(original, linked), false);
 });

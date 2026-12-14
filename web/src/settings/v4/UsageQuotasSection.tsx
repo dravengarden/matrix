@@ -514,6 +514,7 @@ function UsageAccount({
           }
           account={account}
           snapshot={snapshot}
+          refresh={usage.reportRefresh}
           cards={registeredUsageAccounts(
             usage.snapshot,
             snapshot,
@@ -528,7 +529,7 @@ function UsageAccount({
         snapshot={snapshot}
         now={usage.clock}
         machine={usage.execution?.machines.find((item) => item.id === machineId)?.name ?? machineId}
-        onRefresh={account.native?.available ? () => usage.native.refresh(account.id) : undefined}
+        onRefresh={account.native?.available ? () => usage.refreshAccount(account.id) : undefined}
         onUsageChanged={() => usage.load(false)}
       />
     </UsageAccountRow>

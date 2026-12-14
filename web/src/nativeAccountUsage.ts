@@ -11,6 +11,7 @@ import { lowPriorityInterval } from "./network/bandwidth";
 import type { ProviderUsage } from "./usageLimits";
 
 export interface NativeAccountUsage {
+  passive?: unknown;
   verified_pools?: Record<string,string>;
   account_id: string;
   provider_id: string;

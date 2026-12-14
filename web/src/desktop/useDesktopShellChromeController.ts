@@ -22,12 +22,15 @@ import { usageCountdown } from "./topBarDensity";
 import { loadUsageSnapshot } from "./useDesktopStoreControllers";
 import type { UsageAccountCard } from "../usageAccounts";
 
-function quotaWindow(window: UsageWidgetWindow) {
+function quotaWindow(window: UsageWidgetWindow, now: number) {
   return {
     windowLabel: window.periodLabel,
     remaining: window.remaining,
-    resetIn: usageCountdown(window.resetsAt),
-    ...(window.resetsAt ? { resetAt: new Date(window.resetsAt * 1000).toLocaleString() } : {}),
+    resetIn: usageCountdown(window.resetsAt, now),
+    expired: window.resetsAt !== undefined && window.resetsAt * 1000 <= now,
+    ...(window.resetsAt !== undefined
+      ? { resetAt: new Date(window.resetsAt * 1000).toLocaleString() }
+      : {}),
   };
 }
 
@@ -102,22 +105,30 @@ function quotaReadingFor(
       rawGroups[0]!;
     return {
       ...identity,
-      groups: [{ label: "", windows: gemini.windows.map(quotaWindow) }],
+      groups: [{ label: "", windows: gemini.windows.map((window) => quotaWindow(window, now)) }],
     };
   }
   return {
     ...identity,
     groups: rawGroups?.map((group) => ({
       label: group.label,
-      windows: group.windows.map(quotaWindow),
-    })) ?? [{ label: "", windows: (widget.windows ?? [widget]).map(quotaWindow) }],
+      windows: group.windows.map((window) => quotaWindow(window, now)),
+    })) ?? [
+      {
+        label: "",
+        windows: (widget.windows ?? [widget]).map((window) => quotaWindow(window, now)),
+      },
+    ],
   };
 }
 
-export function quotaReadings(cards: readonly UsageAccountCard[]): QuotaAccountReading[] {
+export function quotaReadings(
+  cards: readonly UsageAccountCard[],
+  now = Date.now(),
+): QuotaAccountReading[] {
   return cards.flatMap((card): QuotaAccountReading[] => {
     const widget = usageWidgetForAccount(card.usage);
-    return widget ? [quotaReadingFor(card, widget)] : [];
+    return widget ? [quotaReadingFor(card, widget, now)] : [];
   });
 }
 

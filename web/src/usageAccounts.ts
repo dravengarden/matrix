@@ -1,5 +1,5 @@
 import type { SessionMeta } from "./protocol";
-import type { SubscriptionSnapshot } from "./subscriptionAccounts";
+import { identityHandle, type SubscriptionSnapshot } from "./subscriptionAccounts";
 import { sessionQuota } from "./sessionQuota";
 import type { NativeAccountUsage } from "./nativeAccountUsage";
 import { accountControl, accountPlanLabel, namedOnlyProvider } from "./accountControls";
@@ -101,8 +101,15 @@ export function registeredUsageAccounts(
     // A named-only (Antigravity) quota report has no plan; its sessions report one.
     const control = collected && !record(collected.account?.account)?.planType ? accountControl(accounts, account.id) : undefined;
     const plan = control ? accountPlanLabel(control) : undefined;
+    const group = account.group;
+    const root = group?.primary_identity_id ?? group?.identity_id;
+    const primary = group?.primary_identity_id
+      ? named.find((a) => a.group?.identity_id === root && a.group?.vendor === group.vendor)
+      : account;
     return {
-      ...(account.group?.revision ? {identity:{id:account.group.primary_identity_id ?? account.group.identity_id, vendor:account.group.vendor, source:account.group.identity_id,name:named.find(a=>a.group?.identity_id===(account.group?.primary_identity_id ?? account.group?.identity_id))?.label ?? account.label}}:{}),
+      ...(group?.revision && root ? { identity: {
+        id: root, vendor: group.vendor, source: group.identity_id, name: identityHandle(primary ?? account),
+      } } : {}),
       id: account.id, group: provider, title: account.label, providerId: account.provider_id,
       subtitle: `${accountProviderLabel(provider)}${defaultLabel}`,
       usage: usage ?? { provider, status: "unavailable", source: "", observed_at_ms: 0 },

@@ -23,6 +23,7 @@ export interface QuotaWindowReading {
   /** Compact reset countdown (`53m`, `5d3h`). */
   readonly resetIn?: string | undefined;
   readonly resetAt?: string;
+  readonly expired?: boolean;
 }
 
 export interface QuotaGroupReading {
@@ -129,9 +130,9 @@ function lowestRemaining(accounts: readonly QuotaAccountReading[]): number {
   let min = 100;
   for (const acc of accounts) {
     if (acc.stale) continue;
-    if (acc.summary) min = Math.min(min, acc.summary.remaining);
+    if (acc.summary && !acc.summary.expired) min = Math.min(min, acc.summary.remaining);
     for (const g of acc.groups ?? []) {
-      for (const w of g.windows) min = Math.min(min, w.remaining);
+      for (const w of g.windows) if (!w.expired) min = Math.min(min, w.remaining);
     }
   }
   return min;
@@ -392,7 +393,7 @@ function windowName(label: string): string {
 function accountBreakdown(acc: QuotaAccountReading): string {
   const rows = accountWindows(acc).map(
     ({ group, window: w }) =>
-      `${group ? `${group} · ` : ""}${windowName(w.windowLabel)}: ${String(w.remaining)}% left${w.resetIn ? ` · resets in ${w.resetIn}` : ""}`,
+      `${group ? `${group} · ` : ""}${windowName(w.windowLabel)}: ${String(w.remaining)}% left${w.expired ? " · stale" : w.resetIn ? ` · resets in ${w.resetIn}` : ""}`,
   );
   return [
     acc.tooltipName ?? acc.accountName,
@@ -442,15 +443,19 @@ function fittedAccounts(
 }
 
 function tightest(windows: readonly QuotaWindowReading[]): QuotaWindowReading[] {
-  const min = windows.reduce<QuotaWindowReading | undefined>(
-    (best, w) => (best === undefined || w.remaining < best.remaining ? w : best),
-    undefined,
-  );
+  const min = windows
+    .filter((w) => !w.expired)
+    .reduce<QuotaWindowReading | undefined>(
+      (best, w) => (best === undefined || w.remaining < best.remaining ? w : best),
+      undefined,
+    );
   return min ? [min] : [];
 }
 
-function fittedGroups(acc: QuotaAccountReading, fit: QuotaFit): QuotaGroupReading[] {
-  const groups = acc.groups ?? (acc.summary ? [{ label: "", windows: [acc.summary] }] : []);
+export function fittedGroups(acc: QuotaAccountReading, fit: QuotaFit): QuotaGroupReading[] {
+  const groups = (acc.groups ?? (acc.summary ? [{ label: "", windows: [acc.summary] }] : []))
+    .map((g) => ({ ...g, windows: g.windows.filter((w) => !w.expired) }))
+    .filter((g) => g.windows.length);
   if (fit >= 2) {
     const all = groups.flatMap((g) => g.windows);
     return all.length ? [{ label: "", windows: tightest(all) }] : [];
@@ -696,7 +701,7 @@ function compactAccount(
           </span>
         )}
         {acc.accountName}
-        {acc.stale ? " · stale" : ""}
+        {acc.stale || (!acc.balance && !groups.length) ? " · stale" : ""}
       </Box>
       {acc.balance ? (
         <Box

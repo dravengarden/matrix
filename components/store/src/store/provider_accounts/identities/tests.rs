@@ -22,7 +22,7 @@ async fn seed(store: &Store, owner: &str, count: usize) -> Registry {
             .unwrap();
     }
     registry.accounts[0].enabled = false;
-    for a in registry.accounts.iter_mut().skip(3).take(3) {
+    for a in registry.accounts.iter_mut().skip(3).take(8) {
         a.identity_fingerprint = Some(crate::digest::hex_sha256(a.id.as_str().as_bytes()));
     }
     both!(store, db, {
@@ -214,6 +214,7 @@ async fn rollback_and_reupgrade(
     overlay_contract(store, &current).await;
     credential_cas(store, &current).await;
     revocation_race(store).await;
+    revocation_detachments(store).await;
     store
         .execute_for_test("DELETE FROM account_metadata WHERE owner_user_id='second'")
         .await
@@ -555,4 +556,66 @@ async fn revocation_race(store: &Store) {
             .await
             .is_err()
     );
+}
+
+async fn link_pair(store: &Store, leaf: usize, root: usize) {
+    let registry = store.provider_accounts("o").await.unwrap();
+    let groups = store.account_groups("o", &registry, method).await.unwrap();
+    let member = &groups[registry.accounts[leaf].id.as_str()];
+    let primary = &groups[registry.accounts[root].id.as_str()];
+    let change = IdentityChange {
+        operation_id: format!("join-{leaf}-{root}"),
+        member: member.identity_id.clone(),
+        primary: primary.identity_id.clone(),
+        member_revision: member.revision,
+        primary_revision: primary.revision,
+        registry_revision: registry.revision,
+        unlink: false,
+        confirmed: true,
+    };
+    store
+        .change_identity("o", &change, || true, method)
+        .await
+        .unwrap();
+}
+
+async fn revocation_detachments(store: &Store) {
+    link_pair(store, 6, 7).await;
+    link_pair(store, 8, 7).await;
+    for (revoked, survivors, count) in [(6, vec![7], 1_i64), (7, vec![8, 9], 2)] {
+        let registry = store.provider_accounts("o").await.unwrap();
+        let before = store.account_groups("o", &registry, method).await.unwrap();
+        let operation = format!("detach-{revoked}");
+        let mutation = Mutation {
+            expected_revision: registry.revision,
+            change: Change::BeginRevocation {
+                id: registry.accounts[revoked].id.clone(),
+            },
+        };
+        for _ in 0..2 {
+            assert!(matches!(
+                store
+                    .mutate_provider_accounts("o", &operation, &mutation)
+                    .await
+                    .unwrap(),
+                MutationResult::Applied(_)
+            ));
+        }
+        let current = store.provider_accounts("o").await.unwrap();
+        let after = store.account_groups("o", &current, method).await.unwrap();
+        for index in survivors {
+            let id = registry.accounts[index].id.as_str();
+            assert_eq!(after[id].revision, before[id].revision + 1);
+            assert!(after[id].primary_identity_id.is_none());
+        }
+        let audited: i64 = both!(store, db, {
+            sql::query_scalar("SELECT COUNT(*) FROM identity_link_operations WHERE owner_user_id='o' AND actor='o' AND result='committed' AND request LIKE $1 AND before_id<>after_id")
+                .bind(format!("%{operation}%")).fetch_one(&db.pool).await.unwrap()
+        });
+        assert_eq!(audited, count);
+        if revoked == 6 {
+            link_pair(store, 9, 7).await;
+        }
+    }
+    link_pair(store, 8, 9).await;
 }

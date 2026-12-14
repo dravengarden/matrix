@@ -28,6 +28,7 @@ export function useUsageInfoController(accounts: ReturnType<typeof useSubscripti
   const [snapshotIssue, setSnapshotIssue] = useState<ClientFailure>();
   const [executorsIssue, setExecutorsIssue] = useState<ClientFailure>();
   const [refreshIssue, setRefreshIssue] = useState<ClientFailure>();
+  const [reportRefresh, setReportRefresh] = useState(0);
   const [clock, setClock] = useState(() => Date.now());
   const alive = useRef(false);
   const manualPending = useRef<Promise<void> | undefined>(undefined);
@@ -86,6 +87,7 @@ export function useUsageInfoController(accounts: ReturnType<typeof useSubscripti
         // Never replay an uncertain POST as part of network recovery.
         if (active()) await Promise.all([sync.invalidate(), accounts.read(), native.load()]);
       })().finally(() => {
+        if (active()) setReportRefresh((v) => v + 1);
         manualPending.current = undefined;
       });
       manualPending.current = run;
@@ -116,6 +118,10 @@ export function useUsageInfoController(accounts: ReturnType<typeof useSubscripti
     sessions,
     native,
     observedAccounts,
+    reportRefresh,
+    refreshAccount: (id: string) => native.refresh(id).finally(() => {
+      if (alive.current && !productSessionSignal().aborted) setReportRefresh((v) => v + 1);
+    }),
     refreshing,
     execution,
     clock,

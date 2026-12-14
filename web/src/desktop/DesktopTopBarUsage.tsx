@@ -111,10 +111,9 @@ export function usageSegmentWidth(provider: UsageWidgetProvider): number {
  *  widest thing in the strip and still made you do the subtraction; the U
  *  panel keeps the absolute form (it prints both). Falls back to the stamp
  *  when an account reports a reset this client cannot place on a clock. */
-function usageWindowColumn(
-  window: UsageWidgetWindow,
-  now: number,
-): { primary: string; secondary: string; remaining: number } {
+function usageWindowColumn(window: UsageWidgetWindow, now: number): UsageColumn {
+  if (window.resetsAt !== undefined && window.resetsAt * 1000 <= now)
+    return { primary: "—", secondary: window.periodLabel + " · stale" };
   return {
     primary: `${String(window.remaining)}%`,
     secondary: `${window.periodLabel} · ${

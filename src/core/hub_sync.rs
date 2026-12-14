@@ -867,3 +867,19 @@ impl Hub {
         })
     }
 }
+
+#[test]
+fn identity_changes_invalidate_owner_inventory_at_equal_registry_revision() {
+    let hub = Hub::new();
+    let mut live = hub.subscribe();
+    for _ in 0..2 {
+        hub.announce_preferences("person", "provider_accounts", 4);
+        let frame = live.try_recv().unwrap();
+        assert!(
+            matches!(frame.outbound(), Outbound::SyncPatch {state,value,..}
+            if state=="preferences" && *value==serde_json::json!({"person":{"provider_accounts":4}}))
+        );
+    }
+    hub.announce_preferences("person", "provider_accounts", 3);
+    assert!(live.try_recv().is_err());
+}

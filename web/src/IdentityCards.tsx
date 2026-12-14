@@ -2,7 +2,11 @@ import { useState } from "react";
 import { Button, MenuItem, Select, Paper, Stack, Typography } from "@mui/material";
 import { updateIdentity } from "./identityApi";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
-import type { SubscriptionAccount, SubscriptionSnapshot } from "./subscriptionAccounts";
+import {
+  identityHandle,
+  type SubscriptionAccount,
+  type SubscriptionSnapshot,
+} from "./subscriptionAccounts";
 import type { SubscriptionCards } from "./SubscriptionManagement";
 
 export function vendorBadge(vendor: string) {
@@ -100,7 +104,7 @@ function IdentityEditor({
         <Select
           size="small"
           displayEmpty
-          inputProps={{ "aria-label": "Primary for " + member.label }}
+          inputProps={{ "aria-label": "Primary for " + identityHandle(member) }}
           value={selection}
           disabled={disabled || busy}
           onChange={(e) => {
@@ -112,7 +116,7 @@ function IdentityEditor({
           <MenuItem value="">Choose primary…</MenuItem>
           {candidates.map((a) => (
             <MenuItem key={a.id} value={a.id}>
-              {a.label} · {a.provider_id} · {a.id}
+              {identityHandle(a)} · Credential {a.label} · {a.provider_id} · {a.id}
             </MenuItem>
           ))}
         </Select>
@@ -122,18 +126,26 @@ function IdentityEditor({
           <Typography variant="body2">
             {vendorBadge(group.vendor).name} ·{" "}
             {affected
-              .map((a) => [a.label, a.provider_id, a.group?.kind, a.id].join(" · "))
+              .map((a) =>
+                [
+                  identityHandle(a),
+                  "Credential " + a.label,
+                  a.provider_id,
+                  a.group?.kind,
+                  a.id,
+                ].join(" · "),
+              )
               .join(" / ")}
             .{" "}
             {unlink
-              ? member.label + " will be separate from " + primary.label
-              : "These Credentials will appear under " + primary.label}
+              ? identityHandle(member) + " will be separate from " + identityHandle(primary)
+              : "These Credentials will appear under " + identityHandle(primary)}
             . Historical usage will regroup. Sign-in and access stay separate.
           </Typography>
           <Button disabled={disabled || busy} onClick={() => void submit()}>
             {unlink
               ? "Confirm separation"
-              : "Confirm one upstream identity with " + primary.label + " as primary"}
+              : "Confirm one upstream identity with " + identityHandle(primary) + " as primary"}
           </Button>
         </>
       )}
@@ -177,7 +189,7 @@ export function identityCards(
         content: (
           <Paper key={card.id} variant="outlined" sx={{ p: 1 }}>
             <Typography variant="subtitle2">
-              <VendorBadge vendor={primary.group.vendor} /> {primary.label}
+              <VendorBadge vendor={primary.group.vendor} /> {identityHandle(primary)}
             </Typography>
             {members.map((c) => {
               const a = byId.get(c.id)!;
