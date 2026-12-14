@@ -89,7 +89,14 @@ export function externalResourceUrl(uri: string | null | undefined): string | un
 }
 
 export function matchingResourcePin(pins: SessionPinnedDocs, uri: string) {
-  return activeSessionDocs(pins).find((doc) => doc.resource_uri === uri || doc.workspace_path === uri);
+  const docs = activeSessionDocs(pins);
+  const exact = docs.find((doc) => doc.resource_uri === uri || doc.workspace_path === uri);
+  if (exact) return exact;
+  const normalized = uri.replace(/\/+$/, "");
+  if (!normalized || normalized.includes("://")) return undefined;
+  const prefix = `${normalized}/`;
+  const nested = docs.filter((doc) => doc.workspace_path?.startsWith(prefix));
+  return nested.length === 1 ? nested[0] : undefined;
 }
 
 export function reviewSnapshotOf(detail: PinnedDocDetail): ReviewSnapshot {
