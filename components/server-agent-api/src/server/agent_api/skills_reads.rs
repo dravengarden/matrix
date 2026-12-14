@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(prompt["messages"][0]["role"], "user");
         let store = state.store.as_ref().unwrap();
         store
-            .update_preferences(
+            .approved_preferences_for_test(
                 OWNER_ID,
                 "reset",
                 &PreferenceChange {

@@ -95,10 +95,27 @@ function accesses(source: string, filepath: string) {
   }
   return entries.sort();
 }
+function scriptAccesses(source: string, file: string) {
+  if (!file.endsWith(".html")) return accesses(source, file);
+  const scripts: string[] = [];
+  new HTMLRewriter()
+    .on("script", {
+      element(element) {
+        const type = element.getAttribute("type")?.toLowerCase().trim();
+        if (type && type !== "module" && !/(?:java|ecma)script/.test(type)) element.remove();
+        scripts.push("");
+      },
+      text(chunk) {
+        scripts[scripts.length - 1] += chunk.text;
+      },
+    })
+    .transform(source);
+  return scripts.flatMap((body, index) => accesses(body, file + "." + index + ".js"));
+}
 function inventory() {
   const entries: string[] = [];
-  for (const base of ["web/src", "components"]) {
-    for (const path of new Bun.Glob("**/*.{ts,tsx,js,mjs,jsx,cjs}").scanSync({
+  for (const base of ["web", "components"]) {
+    for (const path of new Bun.Glob("**/*.{ts,tsx,mts,cts,js,mjs,jsx,cjs,html}").scanSync({
       cwd: join(root, base),
     })) {
       if (
@@ -111,7 +128,7 @@ function inventory() {
       const source = readFileSync(join(root, file), "utf8");
       if (!/\b(?:localStorage|persisted|useThemeMode|getItem|setItem|removeItem)\b/.test(source))
         continue;
-      for (const key of accesses(source, file)) entries.push(file + " | " + key.trimEnd());
+      for (const key of scriptAccesses(source, file)) entries.push(file + " | " + key.trimEnd());
     }
   }
   return entries.sort();
@@ -145,4 +162,12 @@ test("storage aliases and dynamic keys cannot evade the manifest", () => {
   );
   for (const key of ["persisted dynamic()", "setItem key", "access cache[other]"])
     assert.ok(calls.includes(key), key);
+});
+
+test("inline bootstrap scripts inventory dynamic accesses", () => {
+  const html =
+    '<script>const cache=window.localStorage;cache.setItem(key(),value)</script><script type="module">localStorage.getItem(other)</script>';
+  const entries = scriptAccesses(html, "web/index.html");
+  assert.ok(entries.includes("setItem key()"));
+  assert.ok(entries.includes("getItem other"));
 });

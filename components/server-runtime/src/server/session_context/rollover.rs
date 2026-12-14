@@ -1424,7 +1424,7 @@ mod tests {
         let state = &fixture.state;
         let store = state.store.as_ref().unwrap();
         store
-            .update_preferences(
+            .approved_preferences_for_test(
                 crate::server::capability_exposure::test_support::OWNER_ID,
                 "test-rollover",
                 &PreferenceChange {
@@ -2070,7 +2070,7 @@ mod tests {
             .store
             .as_ref()
             .unwrap()
-            .update_preferences(
+            .approved_preferences_for_test(
                 crate::server::capability_exposure::test_support::OWNER_ID,
                 "test-rollover",
                 &crate::store::preferences::PreferenceChange {

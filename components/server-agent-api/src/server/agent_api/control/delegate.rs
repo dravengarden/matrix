@@ -1810,7 +1810,7 @@ mod tests {
                 .store
                 .as_ref()
                 .unwrap()
-                .update_preferences(
+                .approved_preferences_for_test(
                     OWNER_ID,
                     "owner-delegation-defaults",
                     &PreferenceChange {

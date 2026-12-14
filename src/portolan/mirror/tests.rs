@@ -79,7 +79,7 @@ async fn contract(url: &str) -> Result<()> {
     store
         .start_capture(
             validate_projection,
-            test_defaults,
+            prior_defaults,
             Some("abababababababababababababababab"),
             false,
         )
@@ -129,6 +129,7 @@ async fn contract(url: &str) -> Result<()> {
         ));
     }
     let mirror = Mirror {
+        shutdown: Default::default(),
         git: Arc::new(Git::open(dir.path())?),
         store: store.clone(),
     };
@@ -168,6 +169,7 @@ async fn contract(url: &str) -> Result<()> {
             .is_err()
     );
     captured_writers(&mirror, owner).await?;
+    bounded_plan(&mirror, owner).await?;
     approval_contract(&store, owner).await?;
     skills_removal(&mirror, owner).await?;
     defaults_contract(&store).await?;
@@ -202,6 +204,14 @@ async fn contract(url: &str) -> Result<()> {
     shutdown.send(true)?;
     tokio::time::timeout(Duration::from_secs(10), exporter).await???;
     tokio::time::timeout(Duration::from_secs(1), remote).await??;
+    {
+        let _locked = store.config_barrier(false).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), mirror.checkout(owner))
+                .await?
+                .is_err()
+        );
+    }
     assert!(store.portolan_pending().await?.is_empty());
     assert_eq!(
         store.portolan_history().await?.last().unwrap().commit_oid,
@@ -217,12 +227,12 @@ async fn contract(url: &str) -> Result<()> {
     resumed.suspend_capture().await?;
     assert!(
         resumed
-            .start_capture(validate_projection, test_defaults, Some(owner), false)
+            .start_capture(validate_projection, prior_defaults, Some(owner), false)
             .await
             .is_err()
     );
     resumed
-        .start_capture(validate_projection, test_defaults, Some(owner), true)
+        .start_capture(validate_projection, prior_defaults, Some(owner), true)
         .await?;
     assert!(resumed.portolan_pending().await?.is_empty());
     Ok(())
@@ -359,6 +369,13 @@ fn storage_failure_before_and_after_rename_keeps_range_recoverable() -> Result<(
     Ok(())
 }
 
+fn prior_defaults(agent: &str, values: [serde_json::Value; 3]) -> [serde_json::Value; 3] {
+    if values[0].is_null() {
+        test_defaults(agent)
+    } else {
+        values
+    }
+}
 fn test_defaults(_: &str) -> [serde_json::Value; 3] {
     let mut values = [
         serde_json::json!({"memory":{"tools":true,"recall":false},"calls":{"enabled":true,"images":false,"self_images":false,"max_concurrent":2}}),
@@ -518,13 +535,26 @@ async fn approval_contract(store: &Store, owner: &str) -> Result<()> {
     for (operation, allowed, proof, expected, success) in [
         ("login", true, None, 0, false),
         ("revoked", false, Some("p"), 0, false),
+        ("expires", true, Some("p"), 0, false),
         ("approved", true, Some("p"), 0, true),
         ("reused", true, Some("p"), 1, false),
     ] {
+        let expires_ms = if operation == "expires" {
+            chrono::Utc::now().timestamp_millis() + 30
+        } else {
+            now + 30000
+        };
         let request = Request {
             session: session.clone(),
             proof: proof.map(String::from),
-            current: Box::new(move || allowed),
+            proof_expires_ms: Some(expires_ms),
+            current: Box::new(move || {
+                // Stall the transactional authorization check past expiry.
+                if operation == "expires" {
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                allowed
+            }),
             registry_revision: None,
             digest: operation.into(),
         };
@@ -537,7 +567,7 @@ async fn approval_contract(store: &Store, owner: &str) -> Result<()> {
             owner,
             digest: operation,
             session: &session,
-            expires_ms: now + 60000,
+            expires_ms,
         });
         let commit = BlueprintCommit {
             base: store.portolan_history().await?.len() as i64,
@@ -584,5 +614,93 @@ async fn skills_removal(mirror: &Mirror, owner: &str) -> Result<()> {
             revision == 0
         );
     }
+    Ok(())
+}
+
+#[test]
+fn failed_object_and_unrelated_orphan_do_not_block_live_retry() -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir()?;
+    let git = Git::open(dir.path())?;
+    let _writer = git.serial.lock().unwrap();
+    let mut cursor = Cursor::default();
+    git::FAULT.set(Some("partial-object"));
+    assert!(cursor.publish(&git, &[row(1, 1)], true).is_err());
+    for entry in std::fs::read_dir(dir.path())? {
+        assert!(!entry?.file_name().to_string_lossy().ends_with(".tmp"));
+    }
+    let orphan = dir.path().join(format!(".portolan-{}.tmp", "0".repeat(40)));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&orphan)?;
+    assert!(cursor.publish(&git, &[row(1, 2)], true)?.is_some());
+    assert!(!orphan.try_exists()?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bounded_widening_and_single_use_are_independent_of_capture() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
+    store.migrate().await?;
+    approval_contract(&store, "abababababababababababababababab").await?;
+    let owner = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    for (scope, changes) in [
+        ("trash", serde_json::json!({"retention_days":1})),
+        (
+            "context_rollover",
+            serde_json::json!({"min_context_tokens":8000}),
+        ),
+        ("doc_translation", serde_json::json!({"enabled":true})),
+        ("skills", serde_json::json!({"review":null})),
+    ] {
+        let change = PreferenceChange {
+            scope: scope.into(),
+            expected_revision: 0,
+            changes,
+        };
+        for actor in [None, Some("session")] {
+            assert_eq!(
+                store
+                    .update_preferences_as(owner, scope, &change, actor, None)
+                    .await?,
+                PreferenceResult::Invalid("step_up_required")
+            );
+        }
+        assert!(matches!(
+            store
+                .approved_preferences_for_test(owner, scope, &change)
+                .await?,
+            PreferenceResult::Applied(_)
+        ));
+    }
+    assert!(store.portolan_history().await?.is_empty());
+    Ok(())
+}
+
+async fn bounded_plan(mirror: &Mirror, owner: &str) -> Result<()> {
+    let mut caller = operations::Caller {
+        owner,
+        agent_session: None,
+        services: None,
+        defaults_hub: None,
+    };
+    let doc = serde_json::json!({"version":1,"kind":"preferences","id":"context-rollover","fields":{"min_context_tokens":8000}});
+    let files = BTreeMap::from([(
+        "preferences/context-rollover/preference.json".into(),
+        serde_json::to_vec(&doc)?,
+    )]);
+    let review = mirror.plan(&caller, files.clone()).await?;
+    assert!(review.plan().requires_step_up);
+    assert!(
+        mirror
+            .apply(&caller, &review, "no-confirmation")
+            .await
+            .is_err()
+    );
+    caller.agent_session = Some("session");
+    assert!(mirror.plan(&caller, files).await.is_err());
     Ok(())
 }

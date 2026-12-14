@@ -820,3 +820,38 @@ device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.
 durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
 durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
 durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
+device-cache web/index.html | getItem "cowboy:active-session"
+device-cache web/index.html | getItem "cowboy:auth-status-cache"
+device-cache web/index.html | getItem "cowboy:boot-snapshot"
+device-cache web/index.html | getItem "cowboy:boot-surface"
+device-cache web/index.html | getItem "cowboy:boot-theme"
+device-cache web/index.html | getItem "cowboy:mobile-product"
+device-cache web/index.html | getItem KEY = "cowboy:desktop-module-recovery"
+device-cache web/index.html | getItem KEY = "cowboy:update-attempt"
+device-cache web/index.html | key "cowboy-boot-snapshot-v1"
+device-cache web/index.html | key "cowboy-recover"
+device-cache web/index.html | key "cowboy-recover"
+device-cache web/index.html | key "cowboy-recovery-retry"
+device-cache web/index.html | key "cowboy:active-session"
+device-cache web/index.html | key "cowboy:auth-status-cache"
+device-cache web/index.html | key "cowboy:boot-snapshot"
+device-cache web/index.html | key "cowboy:boot-surface"
+device-cache web/index.html | key "cowboy:boot-theme"
+device-cache web/index.html | key "cowboy:desktop-module-recovery"
+device-cache web/index.html | key "cowboy:mobile-product"
+device-cache web/index.html | key "cowboy:update-attempt"
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | localStorage
+device-cache web/index.html | removeItem KEY = "cowboy:desktop-module-recovery"
+device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
+device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
+device-cache web/index.html | setItem KEY = "cowboy:desktop-module-recovery"
+device-cache web/index.html | setItem KEY = "cowboy:update-attempt"

@@ -180,6 +180,7 @@ const TABLES: &[&str] = &[
     "automation_notification_deliveries",
     "web_push_subscription_capabilities",
     "automation_notification_prefs",
+    "portolan_approvals",
     "portolan_audit",
     "portolan_outbox",
     "portolan_watermark",

@@ -127,18 +127,7 @@ impl Git {
             write(&root.join("HEAD"), HEAD.as_bytes())?;
             sync(&root.join("refs"))?;
         }
-        for item in fs::read_dir(root)? {
-            let path = item?.path();
-            if path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_prefix(".portolan-"))
-                .and_then(|n| n.strip_suffix(".tmp"))
-                .is_some_and(oid)
-            {
-                recover_temp(&path)?;
-            }
-        }
+        sweep(root)?;
         check(root, root)?;
         ensure!(
             fs::read_to_string(root.join("HEAD"))? == HEAD,
@@ -149,6 +138,9 @@ impl Git {
             _lock: lock,
             serial: std::sync::Mutex::new(()),
         })
+    }
+    pub(super) fn sweep(&self) -> Result<()> {
+        sweep(&self.root)
     }
     pub fn head(&self) -> Result<Option<String>> {
         let path = self.root.join(MAIN);
@@ -184,9 +176,15 @@ impl Git {
             z.write_all(&raw)?;
             let temp = self.root.join(format!(".portolan-{key}.tmp"));
             recover_temp(&temp)?;
-            write(&temp, &z.finish()?)?;
-            super::io::checkpoint()?;
-            fs::rename(&temp, &path)?;
+            let result = write(&temp, &z.finish()?).and_then(|()| {
+                super::io::checkpoint()?;
+                fs::rename(&temp, &path)?;
+                Ok(())
+            });
+            if let Err(error) = result {
+                recover_temp(&temp)?;
+                return Err(error);
+            }
             sync(&self.root)?;
         }
         sync(&dir)?;
@@ -317,4 +315,20 @@ impl Tree<'_> {
         }
         git.object("tree", &raw, publish)
     }
+}
+
+fn sweep(root: &Path) -> Result<()> {
+    for item in fs::read_dir(root)? {
+        let path = item?.path();
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix(".portolan-"))
+            .and_then(|n| n.strip_suffix(".tmp"))
+            .is_some_and(oid)
+        {
+            recover_temp(&path)?;
+        }
+    }
+    Ok(())
 }

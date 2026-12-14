@@ -104,6 +104,7 @@ impl Cursor {
         rows: &[Revision],
         force: bool,
     ) -> Result<Option<(i64, i64, String)>> {
+        git.sweep()?;
         let pending = &rows[self.offset..];
         let recovering = git.head()? != self.parent || git.locked();
         if pending.is_empty() {
@@ -137,23 +138,25 @@ impl Cursor {
 
 #[derive(Clone)]
 pub struct Mirror {
+    shutdown: io::Shutdown,
     git: Arc<Git>,
     store: Store,
 }
 impl Mirror {
-    async fn flush_locked(&self, force: bool) -> Result<Vec<Revision>> {
+    async fn flush_locked(&self, force: bool, draining: bool) -> Result<Vec<Revision>> {
         let rows = Arc::new(self.store.portolan_history().await?);
         let mut cursor = Cursor::default();
         loop {
             let git = self.git.clone();
             let history = rows.clone();
-            let (next, range) = io::run(move || -> Result<_> {
+            let (next, range) = io::run(self.shutdown.clone(), draining, move || -> Result<_> {
                 // A cancelled async waiter cannot cancel kernel I/O. Serialize
                 // the filesystem phase itself across cancellation and drain.
                 let _serial = git
                     .serial
                     .lock()
                     .map_err(|cause| anyhow::anyhow!("mirror writer: {cause}"))?;
+                io::checkpoint()?;
                 if cursor.offset == 0 {
                     cursor.verify(&git, &history)?;
                 }
@@ -183,8 +186,7 @@ impl Mirror {
         Ok((base, root))
     }
     pub async fn checkout(&self, owner: &str) -> Result<(i64, compiler::files::Files)> {
-        let _barrier = self.store.config_barrier(false).await;
-        let rows = self.flush_locked(true).await?;
+        let rows = self.request_flush().await?;
         let mut files = BTreeMap::new();
         for row in rows.iter().filter(|r| r.owner_id == owner) {
             let (name, data) = projection(&row.projection)?;
@@ -196,6 +198,16 @@ impl Mirror {
         }
         Ok((rows.len() as i64, files))
     }
+    async fn request_flush(&self) -> Result<Vec<Revision>> {
+        tokio::select! {
+            biased;
+            ()=self.shutdown.closed()=>anyhow::bail!("config_admission_closed"),
+            rows=async{
+                let _barrier=self.store.config_barrier(false).await;
+                self.flush_locked(true,false).await
+            }=>rows
+        }
+    }
     async fn scheduled(&self) -> Result<()> {
         let pending = self.store.portolan_pending().await?;
         if !pending.is_empty() && due(&pending) <= chrono::Utc::now().timestamp_millis() {
@@ -205,7 +217,7 @@ impl Mirror {
     }
     async fn tick(&self, stop: bool) -> Result<()> {
         let _barrier = self.store.config_barrier(stop).await;
-        self.flush_locked(stop).await?;
+        self.flush_locked(stop, stop).await?;
         Ok(())
     }
     pub async fn start(
@@ -213,7 +225,7 @@ impl Mirror {
         remote: Option<&str>,
         defaults_owner: Option<&str>,
         reconcile: bool,
-        builtin: crate::store::portolan::defaults::Builtin,
+        resolver: crate::store::portolan::defaults::Resolver,
         store: Store,
         shutdown: watch::Receiver<bool>,
     ) -> Result<(Self, tokio::task::JoinHandle<Result<()>>)> {
@@ -230,13 +242,14 @@ impl Mirror {
         // same-uid /proc/<pid>/{root,fd} access before opening the directory.
         protect_descriptors()?;
         let mirror = Self {
+            shutdown: Default::default(),
             git: Arc::new(Git::open(root)?),
             store,
         };
         mirror.tick(false).await?;
         mirror
             .store
-            .start_capture(validate_projection, builtin, defaults_owner, reconcile)
+            .start_capture(validate_projection, resolver, defaults_owner, reconcile)
             .await?;
         mirror.tick(false).await?;
         if let Some(remote) = remote {
@@ -262,8 +275,10 @@ impl Mirror {
             result=mirror.scheduled()=>if let Err(e)=result{tracing::error!(error=%e,"portolan lag");}
             }
         }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        mirror.shutdown.close(deadline);
         mirror.store.close_config_admission();
-        tokio::time::timeout(Duration::from_secs(10), mirror.tick(true))
+        tokio::time::timeout_at(deadline.into(), mirror.tick(true))
             .await
             .context("portolan shutdown timeout")?
     }

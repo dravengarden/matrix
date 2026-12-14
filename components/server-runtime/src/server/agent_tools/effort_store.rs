@@ -173,7 +173,17 @@ fn write_group(hub: &crate::core::Hub, key: String, document: Value, beside: Vec
     hub.publish_setting(key, document, snapshot);
 }
 
-pub fn builtin_group(agent: &str) -> [Value; 3] {
+/// Resolve predecessor rows with the live reader, including ignored orphan
+/// budgets, retired caps and the fallback for partially cleared documents.
+pub fn previous_group(agent: &str, [tools, effort, budget]: [Value; 3]) -> [Value; 3] {
+    let digest = crate::managed_calls::canonical_digest(&tools);
+    let document = merge_budget(merge(tools.clone(), Some(effort)), Some(budget), &digest);
+    let (effective, _) = super::read_defaults(agent, Some(document));
+    let (doc, effort) = split(json!(effective));
+    let (doc, budget) = split_budget(doc, Some(&tools));
+    [doc, effort, budget]
+}
+fn builtin_group(agent: &str) -> [Value; 3] {
     let (tools, effort) =
         split(serde_json::to_value(super::AgentTools::builtin(agent)).expect("serialize builtin"));
     let (tools, budget) = split_budget(tools, None);
@@ -264,7 +274,7 @@ pub async fn save_owner_defaults(
         let (tools, effort) = document.clone().map_or((Value::Null, Value::Null), split);
         let (tools, budget) = split_budget(tools, Some(&prior[0]));
         let built = builtin_group(agent);
-        let before = defaults::resolve(built.clone(), prior)?;
+        let before = previous_group(agent, prior);
         let after = defaults::resolve(built, [tools, effort, budget])?;
         anyhow::ensure!(
             defaults::narrowing(&before, &after),
@@ -653,4 +663,18 @@ async fn portolan_ordinary_reset_cannot_restore_disabled_calls() {
         agent_document(&state.hub, "codex").unwrap()["calls"]["enabled"],
         false
     );
+}
+
+#[test]
+fn predecessor_budget_uses_runtime_fallback_only_on_read() {
+    let mut rows = builtin_group("codex");
+    rows[0]["calls"]["max_per_session"] = 7.into();
+    rows[2] = json!({"document":"obsolete","max_per_turn":100});
+    let resolved = previous_group("codex", rows.clone());
+    assert_eq!(resolved[2]["max_per_turn"], 7);
+    assert!(
+        crate::store::portolan::defaults::resolve(builtin_group("codex"), rows.clone()).is_err()
+    );
+    rows[0] = Value::Null;
+    assert_eq!(previous_group("codex", rows), builtin_group("codex"));
 }

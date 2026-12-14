@@ -103,19 +103,22 @@ impl Mirror {
                 if matches!(
                     scope.as_str(),
                     "skills" | "doc_translation" | "context_rollover"
-                ) && crate::store::preferences::portable::narrowing(
-                    &prefs,
-                    &r.document["fields"],
                 ) {
-                    // The owner comparator proved every changed dimension
-                    // monotone, including omitted and computed defaults.
+                    let mut after = Effects::default();
+                    if !crate::store::preferences::portable::narrowing(
+                        &prefs,
+                        &r.document["fields"],
+                    ) {
+                        ensure!(caller.agent_session.is_none(), "step_up_required");
+                        after.choices.insert(candidate.revision(key).unwrap());
+                    }
                     c.resolved.insert(
                         key.clone(),
                         Resolution {
                             revision: candidate.revision(key).unwrap(),
                             before: Effects::default(),
-                            after: Effects::default(),
-                            bounds: Some(std::array::from_fn(|_| Effects::default())),
+                            bounds: Some(std::array::from_fn(|_| after.clone())),
+                            after,
                             admissions: BTreeSet::new(),
                         },
                     );
@@ -439,8 +442,7 @@ impl Mirror {
             _ => anyhow::bail!("writer unavailable"),
         }
         if plan.requires_step_up {
-            let _guard = self.store.config_barrier(false).await;
-            self.flush_locked(true).await?;
+            self.request_flush().await?;
         }
         Ok(())
     }

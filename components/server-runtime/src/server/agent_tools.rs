@@ -17,7 +17,7 @@ use serde_json::json;
 
 use super::{AppState, AuthenticatedProductRequest, session_is_visible};
 mod effort_store;
-pub use effort_store::builtin_group;
+pub use effort_store::previous_group;
 pub use effort_store::store_session;
 
 pub const SCHEMA: u16 = 1;
@@ -860,7 +860,10 @@ pub fn agent_defaults(state: &AppState, agent: &str) -> (AgentTools, bool) {
 }
 
 fn hub_agent_defaults(hub: &crate::core::Hub, agent: &str) -> (AgentTools, bool) {
-    effort_store::agent_document(hub, agent)
+    read_defaults(agent, effort_store::agent_document(hub, agent))
+}
+fn read_defaults(agent: &str, document: Option<serde_json::Value>) -> (AgentTools, bool) {
+    document
         .and_then(|value| serde_json::from_value::<AgentTools>(value).ok())
         .filter(AgentTools::validate)
         .map_or_else(

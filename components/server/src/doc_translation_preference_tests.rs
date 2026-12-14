@@ -194,17 +194,27 @@ async fn doc_translation_preferences_are_person_only_and_validated() {
             "{changes}"
         );
     }
-    let saved = update_value(
-        &state,
-        OWNER,
-        "bind",
-        &change(0, json!({"account_id": codex, "machine_id": "ovh"})),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(saved["preferences"]["values"]["account_id"], codex);
-    assert_eq!(saved["preferences"]["values"]["machine_id"], "ovh");
+    let bind = change(0, json!({"account_id":codex,"machine_id":"ovh"}));
+    assert_eq!(
+        update_value(&state, OWNER, "bind", &bind, None).await,
+        Err("step_up_required")
+    );
+    let approved = |op: &'static str, change: PreferenceChange| {
+        let store = &store;
+        async move {
+            let crate::store::preferences::PreferenceResult::Applied(saved) = store
+                .approved_preferences_for_test(OWNER, op, &change)
+                .await
+                .unwrap()
+            else {
+                panic!("approval failed")
+            };
+            saved
+        }
+    };
+    let saved = approved("bind", bind).await;
+    assert_eq!(saved.values["account_id"], codex);
+    assert_eq!(saved.values["machine_id"], "ovh");
     // The idempotent receipt replays without revalidating.
     let replay = update_value(
         &state,
@@ -215,43 +225,25 @@ async fn doc_translation_preferences_are_person_only_and_validated() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        replay["preferences"]["revision"],
-        saved["preferences"]["revision"]
-    );
+    assert_eq!(replay["preferences"]["revision"], saved.revision);
 
     // A later removed account never blocks editing other fields.
     let stale = json!({"account_id": "66666666-6666-4666-8666-666666666666"});
     let current = revision().await;
-    store
-        .update_preferences(OWNER, "stale", &change(current, stale))
-        .await
-        .unwrap();
-    let edited = update_value(
-        &state,
-        OWNER,
-        "enable",
-        &change(revision().await, json!({"enabled": true})),
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(edited["preferences"]["values"]["enabled"], true);
+    approved("stale", change(current, stale)).await;
+    let edited = approved("enable", change(revision().await, json!({"enabled":true}))).await;
+    assert_eq!(edited.values["enabled"], true);
     // Null restores the default account and automatic placement.
-    let reset = update_value(
-        &state,
-        OWNER,
+    let reset = approved(
         "reset",
-        &change(
+        change(
             revision().await,
-            json!({"account_id": null, "machine_id": null}),
+            json!({"account_id":null,"machine_id":null}),
         ),
-        None,
     )
-    .await
-    .unwrap();
-    assert!(reset["preferences"]["values"]["account_id"].is_null());
-    assert!(reset["preferences"]["values"]["machine_id"].is_null());
+    .await;
+    assert!(reset.values["account_id"].is_null());
+    assert!(reset.values["machine_id"].is_null());
 }
 
 /// The owner's translation account never falls back: none set, another

@@ -782,7 +782,7 @@ pub(super) mod tests {
     /// the original, separate preferences scope: other/legacy writes leave
     /// skills bytes and committed receipts alone.
     pub(in crate::store::preferences) async fn persistence_contract(store: &Store) {
-        let owner = format!("skills-test-{}", uuid::Uuid::new_v4());
+        let owner = uuid::Uuid::new_v4().simple().to_string();
         let read = || async {
             store
                 .preferences(&owner, SKILLS_SCOPE)
@@ -817,8 +817,12 @@ pub(super) mod tests {
             matches!(&one, PreferenceResult::Applied(p) if p.revision==1 && p.values.get("review").is_none())
         );
         let reset = change(1, json!({"review":null,"delegation":null}));
+        assert!(matches!(
+            apply("reset", reset.clone()).await,
+            PreferenceResult::Invalid("step_up_required")
+        ));
         assert!(
-            matches!(apply("reset",reset.clone()).await, PreferenceResult::Applied(p) if p.revision==2 && p.values==json!({"review":ReviewSkillConfig::default()}))
+            matches!(store.approved_preferences_for_test(&owner,"reset",&reset).await.unwrap(), PreferenceResult::Applied(p) if p.revision==2 && p.values==json!({"review":ReviewSkillConfig::default()}))
         );
         assert_eq!(apply("delegation", delegated).await, one);
         let current = read().await;
@@ -926,8 +930,8 @@ pub(super) mod tests {
             .unwrap();
         store.migrate().await.unwrap();
         store
-            .update_preferences(
-                "owner",
+            .approved_preferences_for_test(
+                "abababababababababababababababab",
                 "reset",
                 &PreferenceChange {
                     scope: SKILLS_SCOPE.into(),
@@ -942,13 +946,16 @@ pub(super) mod tests {
             .await
             .unwrap();
         let prefs = reopened
-            .preferences("owner", SKILLS_SCOPE)
+            .preferences("abababababababababababababababab", SKILLS_SCOPE)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(prefs.values, json!({"review":ReviewSkillConfig::default()}));
         assert_eq!(
-            reopened.preference_receipt("owner", "reset").await.unwrap(),
+            reopened
+                .preference_receipt("abababababababababababababababab", "reset")
+                .await
+                .unwrap(),
             Some(prefs)
         );
     }

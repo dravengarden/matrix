@@ -70,7 +70,10 @@ impl Store {
             guard.defaults_owner.as_deref() == Some(edit.owner),
             "defaults owner mismatch"
         );
-        let after = effective(edit.agent, edit.values.clone())?;
+        let after = resolve(
+            effective(edit.agent, std::array::from_fn(|_| Value::Null))?,
+            edit.values.clone(),
+        )?;
         let projection = document(edit.agent, &after);
         let digest = crate::digest::hex_sha256(projection.as_bytes());
         let keys = keys(edit.agent);
@@ -93,7 +96,8 @@ impl Store {
                     let commit = edit
                         .commit
                         .ok_or_else(|| anyhow::anyhow!("defaults step-up required"))?;
-                    $db.confirm_step_up(&mut tx, edit.owner, commit).await?;
+                    $db.confirm_step_up(&mut tx, edit.owner, edit.operation, commit)
+                        .await?;
                 }
                 for ((key, value), expected) in keys.iter().zip(&edit.values).zip(edit.expected) {
                     let changed = sql::query($sql)
@@ -141,30 +145,26 @@ impl Store {
     }
 }
 
-pub type Builtin = fn(&str) -> [Value; 3];
-pub(super) static BUILTIN: std::sync::OnceLock<Builtin> = std::sync::OnceLock::new();
+pub type Resolver = fn(&str, [Value; 3]) -> [Value; 3];
+pub(super) static RESOLVER: std::sync::OnceLock<Resolver> = std::sync::OnceLock::new();
 pub fn effective(agent: &str, values: [Value; 3]) -> Result<[Value; 3]> {
-    let built = BUILTIN
+    let resolver = RESOLVER
         .get()
-        .ok_or_else(|| anyhow::anyhow!("missing builtin resolver"))?(agent);
-    resolve(built, values)
+        .ok_or_else(|| anyhow::anyhow!("missing defaults resolver"))?;
+    Ok(resolver(agent, values))
 }
-pub fn resolve(built: [Value; 3], mut values: [Value; 3]) -> Result<[Value; 3]> {
+pub fn resolve(built: [Value; 3], values: [Value; 3]) -> Result<[Value; 3]> {
     if values[0].is_null() {
         ensure!(values.iter().all(Value::is_null), "partial reset");
         return Ok(built);
     }
-    if values[1].is_null() {
-        values[1] = built[1].clone();
-    }
-    if values[2].is_null() {
-        let limit = values[0]
-            .pointer("/calls/max_per_session")
-            .and_then(Value::as_u64)
-            .unwrap_or(32)
-            .clamp(1, 32);
-        values[2] = json!({"document":crate::managed_calls::canonical_digest(&values[0]),"max_per_turn":limit});
-    }
+    ensure!(
+        values[1].is_object()
+            && values[2]["max_per_turn"]
+                .as_u64()
+                .is_some_and(|limit| (1..=256).contains(&limit)),
+        "partial defaults"
+    );
     ensure!(
         values[2]["document"] == crate::managed_calls::canonical_digest(&values[0]),
         "unbound turn budget"

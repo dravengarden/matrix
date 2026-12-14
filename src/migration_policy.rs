@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0140_portolan_approvals.sql",
+        "fbceb176b33fc740b7271e1f133656746f7c654c050310958ecb96955b7a6681",
+    ),
+    (
         "0139_portolan_continuity.sql",
         "a097a1b19d0ddec9db6e6d785774433dd7764cf46e9d39ed6cbdbdfa2cb0a851",
     ),
@@ -436,6 +440,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0113_portolan_approvals.sql",
+        "fbceb176b33fc740b7271e1f133656746f7c654c050310958ecb96955b7a6681",
+    ),
     (
         "0112_portolan_continuity.sql",
         "a097a1b19d0ddec9db6e6d785774433dd7764cf46e9d39ed6cbdbdfa2cb0a851",

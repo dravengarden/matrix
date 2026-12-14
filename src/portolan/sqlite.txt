@@ -71,6 +71,7 @@ plugin_install_operations
 plugin_install_staging_resolutions
 plugin_uninstall_operations
 plugin_uninstall_resolutions
+portolan_approvals
 portolan_audit
 portolan_outbox
 portolan_watermark

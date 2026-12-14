@@ -138,6 +138,7 @@ macro_rules! journal {
                      RETURNING accepted"
                 ).fetch_one(&mut **tx).await?;
                 ensure!(edit.base.is_none_or(|base|base==revision-1),"stale_base");
+                if let Some(req)=&request {req.check(edit.owner,edit.privileged)?;}
                 sql::query("INSERT INTO portolan_audit
                     (revision,owner_id,operation_id,digest,actor,privileged,accepted_ms,projection,proof_id)
                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
@@ -247,14 +248,14 @@ impl Store {
     pub async fn start_capture(
         &self,
         validate: Validator,
-        builtin: defaults::Builtin,
+        resolver: defaults::Resolver,
         defaults_owner: Option<&str>,
         reconcile: bool,
     ) -> Result<()> {
         let mut guard = self.portolan.admit().await?;
         ensure!(!guard.enabled, "capture_already_started");
         VALIDATE.get_or_init(|| validate);
-        defaults::BUILTIN.get_or_init(|| builtin);
+        defaults::RESOLVER.get_or_init(|| resolver);
         both!(self, db, { db.baseline(defaults_owner, reconcile).await? });
         guard.defaults_owner = defaults_owner.map(String::from);
         guard.enabled = true;
@@ -452,6 +453,7 @@ macro_rules! confirm {
                 &self,
                 tx: &mut sqlx::Transaction<'_, $db>,
                 owner: &str,
+                operation: &str,
                 commit: BlueprintCommit<'_>,
             ) -> Result<()> {
                 let proof = commit
@@ -470,7 +472,16 @@ macro_rules! confirm {
                         && proof.expires_ms > now,
                     "stale_confirmation"
                 );
-                self.require_session(tx, owner, session).await
+                self.require_session(tx, owner, session).await?;
+                let request = authorization::request().ok_or_else(||anyhow::anyhow!("missing authorization"))?;
+                ensure!(request.digest == commit.digest && request.session.session_id == session.session_id
+                    && request.session.token_hash == session.token_hash && request.proof_expires_ms == Some(proof.expires_ms), "confirmation mismatch");
+                let accepted:Option<i64>=sql::query_scalar("SELECT accepted FROM portolan_watermark WHERE singleton=1").fetch_optional(&mut **tx).await?;
+                ensure!(accepted.unwrap_or_default()==commit.base,"stale_base");
+                request.check(owner,true)?;
+                sql::query("INSERT INTO portolan_approvals(proof_id,owner_id,operation_id,digest) VALUES($1,$2,$3,$4)")
+                    .bind(request.proof.as_deref()).bind(owner).bind(operation).bind(commit.digest).execute(&mut **tx).await?;
+                request.check(owner,true)
             }
             async fn require_session(
                 &self,

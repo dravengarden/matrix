@@ -18,6 +18,7 @@ use std::{
 struct Pending {
     owner: String,
     browser: String,
+    permissions: crate::core::ProductPermissionObservation,
     review: Review,
     expires: Instant,
     challenge: Option<String>,
@@ -166,6 +167,7 @@ async fn plan(
         Arc::new(Pending {
             owner: owner.into(),
             browser: browser.into(),
+            permissions: auth.permissions.clone().ok_or(DENIED)?,
             review,
             challenge,
             config: state.service_config.current(),
@@ -252,7 +254,12 @@ async fn apply(
     } else {
         None
     };
-    let request = commit_request(&state, &auth, &pending)?;
+    let request = commit_request(
+        &state,
+        &auth,
+        &pending,
+        confirmation.as_ref().map(|c| c.expires_ms),
+    )?;
     crate::store::portolan::authorization::authorized(
         request,
         service.mirror.apply_confirmed(
@@ -302,6 +309,7 @@ fn commit_request(
     state: &Arc<AppState>,
     auth: &AuthenticatedProductRequest,
     pending: &Arc<Pending>,
+    proof_expires_ms: Option<i64>,
 ) -> Result<crate::store::portolan::authorization::Request, Refusal> {
     let state = state.clone();
     let auth = auth.clone();
@@ -309,6 +317,7 @@ fn commit_request(
     Ok(crate::store::portolan::authorization::Request {
         session: auth.cookie_session.clone().ok_or(DENIED)?,
         digest: pending.review.plan().digest.clone(),
+        proof_expires_ms,
         proof: pending
             .challenge
             .as_ref()
@@ -318,6 +327,14 @@ fn commit_request(
             pending.expires > Instant::now()
                 && Arc::ptr_eq(&pending.config, &state.service_config.current())
                 && principal(&state, &auth).is_ok()
+                && auth.permissions.as_ref().is_some_and(|applying| {
+                    permissions_current(
+                        &state.hub,
+                        &auth.principal.username,
+                        &pending.permissions,
+                        applying,
+                    )
+                })
         }),
     })
 }
@@ -348,4 +365,29 @@ impl cowboy::portolan::mirror::owners::Owners for Owners<'_> {
             Ok(())
         })
     }
+}
+
+fn permissions_current(
+    hub: &crate::core::Hub,
+    username: &str,
+    planning: &crate::core::ProductPermissionObservation,
+    applying: &crate::core::ProductPermissionObservation,
+) -> bool {
+    planning.current(hub, username) && applying.current(hub, username)
+}
+
+#[test]
+fn restored_owner_cannot_apply_a_plan_from_before_revocation() {
+    use crate::admin::{AdminRole, PERMISSIONS_SETTING};
+    let hub = crate::core::Hub::new();
+    let role =
+        |role: AdminRole| hub.set_setting(PERMISSIONS_SETTING.into(), json!({"default_role":role}));
+    role(AdminRole::Owner);
+    let planned = hub.observe_product_permissions("owner").unwrap();
+    role(AdminRole::Viewer);
+    role(AdminRole::Owner);
+    let applying = hub.observe_product_permissions("owner").unwrap();
+    assert!(permissions_current(&hub, "owner", &applying, &applying));
+    assert!(!permissions_current(&hub, "owner", &planned, &applying));
+    assert!(!permissions_current(&hub, "owner", &applying, &planned));
 }

@@ -646,9 +646,25 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(committed["error"]["code"], "step_up_required");
+        let PreferenceResult::Applied(approved) = store
+            .approved_preferences_for_test(
+                OWNER_ID,
+                "reset",
+                &PreferenceChange {
+                    scope: SKILLS_SCOPE.into(),
+                    expected_revision: 1,
+                    changes: json!({"review":null,"delegation":null}),
+                },
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("approved reset refused")
+        };
         assert_eq!(
-            committed["preferences"]["values"],
+            approved.values,
             json!({"review":ReviewSkillConfig::default()})
         );
         let (_, migrated) = body(get().await).await;
@@ -745,7 +761,7 @@ async fn portolan_rollover_commit_holds_policy_lock_and_announces_revision() {
     store
         .start_capture(
             |_| Ok(()),
-            super::agent_tools::builtin_group,
+            super::agent_tools::previous_group,
             Some(OWNER_ID),
             false,
         )
