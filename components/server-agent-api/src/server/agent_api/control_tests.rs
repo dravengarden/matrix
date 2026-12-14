@@ -155,6 +155,18 @@ fn product_api_and_commands_must_be_covered_or_have_an_owned_exception() {
         );
     }
     coverage["merged_routers"]["ci_routes::routes"] = json!("ci.fleet_state");
+    // Portolan reviews are bound to the interactive owner's browser. The
+    // Controller cannot substitute an Agent session for that confirmation.
+    assert!(
+        coverage["merged_routers"]
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "blueprints::routes".into(),
+                json!("exception: Controller Portolan checkout and approval require a private interactive owner browser and fresh step-up for earlier deletion")
+            )
+            .is_none()
+    );
     // The Agents router owns its read adapters and person-only writes.
     assert!(
         coverage["merged_routers"]
