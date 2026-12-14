@@ -5,6 +5,19 @@ import { DESKTOP_EXCLUSIVE_LAYER_SELECTOR, layerVisible, trackExclusiveLayers } 
  * mutations synchronously. Only legacy keycaps wait for the next frame. */
 export const DesktopExclusiveLayerContext = createContext<Element | null>(null);
 
+const NON_LAYER_CONTENT_SELECTOR = ".cm-content, [data-transcript-message-body]";
+const CSS_CUSTOM_PROP_RE = /--[A-Za-z0-9_-]+\s*:[^;]*;?/g;
+
+function nonCustomStyle(value: string | null | undefined): string {
+  return (value ?? "").replace(CSS_CUSTOM_PROP_RE, "").replace(/\s+/g, " ").trim();
+}
+
+export function styleMutationAffectsLayer(record: MutationRecord): boolean {
+  if (record.attributeName !== "style") return true;
+  if (!(record.target instanceof Element)) return false;
+  return nonCustomStyle(record.oldValue) !== nonCustomStyle(record.target.getAttribute("style"));
+}
+
 function containsLayer(node: Node): boolean {
   return (
     node instanceof Element &&
@@ -22,7 +35,14 @@ export function layerMutation(record: MutationRecord, candidates: readonly Eleme
     if (candidates.some((layer) => target.contains(layer))) return true;
     return target.matches(DESKTOP_EXCLUSIVE_LAYER_SELECTOR);
   }
-  return [...record.addedNodes, ...record.removedNodes].some(containsLayer);
+  // Typing/IME spans inside CM6 and streaming transcript prose never host
+  // exclusive modal/popover layers. Skip selector walks on those mutations.
+  if (record.target instanceof Element && record.target.closest(NON_LAYER_CONTENT_SELECTOR)) {
+    return false;
+  }
+  for (const node of record.addedNodes) if (containsLayer(node)) return true;
+  for (const node of record.removedNodes) if (containsLayer(node)) return true;
+  return false;
 }
 
 /** Observe layer creation/removal/visibility, not general workspace render
@@ -43,21 +63,24 @@ function observeLayers(setTop: (top: Element | null) => void): () => void {
     dirty = true;
     if (frame === null) frame = requestAnimationFrame(sync);
   };
-  const styles = new MutationObserver(invalidate);
+  const stylesChanged = (records: MutationRecord[]) => records.some(styleMutationAffectsLayer);
+  const styles = new MutationObserver((records) => {
+    if (stylesChanged(records)) invalidate();
+  });
   const changed = (records: MutationRecord[]) =>
     records.some((record) => layerMutation(record, candidates));
   const observer = new MutationObserver((records) => {
     if (changed(records)) invalidate();
   });
   const read = () => {
-    if (changed(observer.takeRecords()) || styles.takeRecords().length) invalidate();
+    if (changed(observer.takeRecords()) || stylesChanged(styles.takeRecords())) invalidate();
     if (!dirty) return visible;
     dirty = false;
     styles.disconnect();
     candidates = [...document.querySelectorAll(DESKTOP_EXCLUSIVE_LAYER_SELECTOR)];
     for (const layer of candidates) {
       for (let node: Element | null = layer; node; node = node.parentElement) {
-        styles.observe(node, { attributeFilter: ["class", "style"] });
+        styles.observe(node, { attributeFilter: ["class", "style"], attributeOldValue: true });
       }
     }
     visible = candidates.filter(layerVisible);
@@ -140,6 +163,74 @@ if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.req
         if (descriptor) Object.defineProperty(globalThis, key, descriptor);
         else Reflect.deleteProperty(globalThis, key);
       }
+    }
+  });
+
+  test("[ci-count] CM6/transcript childList edits and CSS-variable style updates do not scan layers", () => {
+    const FakeElement = class {
+      constructor(
+        private readonly selectorMatch: boolean,
+        private readonly styleAttr: string | null = null,
+      ) {}
+      closest(selector: string) {
+        return this.selectorMatch && selector.includes(".cm-content") ? this : null;
+      }
+      matches() {
+        selectorScans++;
+        return false;
+      }
+      querySelector() {
+        selectorScans++;
+        return null;
+      }
+      getAttribute(name: string) {
+        return name === "style" ? this.styleAttr : null;
+      }
+    };
+    const prevElement = Object.getOwnPropertyDescriptor(globalThis, "Element");
+    let selectorScans = 0;
+    try {
+      Object.defineProperty(globalThis, "Element", { configurable: true, value: FakeElement });
+      const editorTarget = new FakeElement(true);
+      const childSpan = new FakeElement(false);
+      assertEquals(
+        layerMutation(
+          {
+            type: "childList",
+            target: editorTarget,
+            addedNodes: [childSpan],
+            removedNodes: [],
+          } as unknown as MutationRecord,
+          [],
+        ),
+        false,
+      );
+      assertEquals(selectorScans, 0);
+
+      const readerEl = new FakeElement(
+        false,
+        "--cowboy-dock-clearance: 56px; --cowboy-pane-dock-overlay-bottom: 54px;",
+      );
+      assertEquals(
+        styleMutationAffectsLayer({
+          attributeName: "style",
+          target: readerEl,
+          oldValue: "--cowboy-dock-clearance: 48px;",
+        } as unknown as MutationRecord),
+        false,
+      );
+      const hiddenEl = new FakeElement(false, "display: none; --cowboy-dock-clearance: 56px;");
+      assertEquals(
+        styleMutationAffectsLayer({
+          attributeName: "style",
+          target: hiddenEl,
+          oldValue: "--cowboy-dock-clearance: 56px;",
+        } as unknown as MutationRecord),
+        true,
+      );
+    } finally {
+      if (prevElement) Object.defineProperty(globalThis, "Element", prevElement);
+      else Reflect.deleteProperty(globalThis, "Element");
     }
   });
 }

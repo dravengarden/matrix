@@ -6,12 +6,18 @@ use cowboy_server_runtime::server::persistence_lifetime::FatalPersistenceTeardow
 #[global_allocator]
 static GLOBAL_ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-fn tokio_worker_threads() -> usize {
-    std::env::var("COWBOY_TOKIO_WORKERS")
-        .ok()
+fn tokio_worker_threads_for(configured: Option<&str>, parallelism: Option<usize>) -> usize {
+    configured
         .and_then(|value| value.parse().ok())
-        .unwrap_or(4)
+        .unwrap_or_else(|| parallelism.map(|n| n.clamp(4, 8)).unwrap_or(4))
         .clamp(1, 16)
+}
+
+fn tokio_worker_threads() -> usize {
+    tokio_worker_threads_for(
+        std::env::var("COWBOY_TOKIO_WORKERS").ok().as_deref(),
+        std::thread::available_parallelism().ok().map(usize::from),
+    )
 }
 
 fn main() -> anyhow::Result<()> {
@@ -43,6 +49,16 @@ mod tests {
     use super::*;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn tokio_worker_threads_defaults_to_bounded_parallelism_and_respects_override() {
+        assert_eq!(tokio_worker_threads_for(None, Some(24)), 8);
+        assert_eq!(tokio_worker_threads_for(None, Some(2)), 4);
+        assert_eq!(tokio_worker_threads_for(None, None), 4);
+        assert_eq!(tokio_worker_threads_for(Some("12"), Some(24)), 12);
+        assert_eq!(tokio_worker_threads_for(Some("0"), Some(24)), 1);
+        assert_eq!(tokio_worker_threads_for(Some("64"), Some(24)), 16);
+    }
 
     #[test]
     fn fatal_persistence_exit_does_not_wait_for_primary_runtime_drop() {

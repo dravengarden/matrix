@@ -548,6 +548,9 @@ async fn serve_axum(
     Ok(())
 }
 
+#[path = "ci_train.rs"]
+mod ci_train;
+
 fn spawn_background_tasks(
     state: &Arc<AppState>,
 ) -> impl IntoIterator<Item = tokio::task::JoinHandle<()>> {
@@ -604,6 +607,7 @@ fn spawn_background_tasks(
         ),
     ]
     .into_iter()
+    .chain(ci_train::start(state.store.as_ref()))
     .chain(evals::start(state))
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { memo, useCallback, useRef } from "react";
 import { Box } from "@mui/material";
 import type { useDesktopPromptController } from "./useDesktopPromptController";
 import { PlatformComposerEditor } from "../../composer/PlatformComposerEditor";
@@ -7,7 +7,7 @@ import { dismissPromptSuggestion } from "../../promptSuggestions";
 import { setVimMode } from "../../vimModeStore";
 import { useUiTokens } from "../../ui";
 
-export function NewPromptCanvas({
+export const NewPromptCanvas = memo(function NewPromptCanvas({
   sessionId,
   ctrl,
   autoFocus,
@@ -96,4 +96,4 @@ export function NewPromptCanvas({
       </Box>
     </Box>
   );
-}
+});

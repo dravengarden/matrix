@@ -9,6 +9,8 @@ use crate::usage::native::Scope;
 mod eval_snapshots;
 pub(crate) mod portable;
 pub use portable::renewal::launch_hold;
+mod snapshot;
+use snapshot::{UsageReadSnapshot, observes_binding};
 
 pub mod reset;
 
@@ -45,41 +47,6 @@ impl Resolved {
     }
 }
 
-/// Advisory projection only. The dispatch/commit paths recheck this scope in
-/// their admission transaction; ordinary reads never acquire its write locks.
-async fn observes_binding(
-    store: &crate::store::Store,
-    owner: &str,
-    operation: &str,
-    completion: &NativeCompletion,
-    account: &crate::store::provider_accounts::Account,
-    revision: i64,
-) -> Result<bool, &'static str> {
-    let receipt = store
-        .provider_login_receipt(owner, operation)
-        .await
-        .map_err(|_| "unavailable")?;
-    let key = store
-        .machine_encryption_public_key(&completion.machine_id)
-        .await
-        .map_err(|_| "unavailable")?;
-    Ok(receipt.as_ref().is_some_and(|receipt| {
-        !receipt.cancel_requested
-            && receipt.dispatch_rejection.is_none()
-            && receipt.native_logout.is_none()
-            && receipt.native_completion.as_ref() == Some(completion)
-            && receipt
-                .native_binding_revision
-                .is_some_and(|bound| account.admits_binding(bound, revision))
-    }) && key.as_ref().is_some_and(|key| {
-        crate::admin::hex_sha256(key.as_bytes()) == completion.recipient_fingerprint
-    }) && completion
-        .profile
-        .identity
-        .fingerprint(&account.provider_id)
-        .is_ok_and(|fingerprint| account.identity_fingerprint.as_ref() == Some(&fingerprint)))
-}
-
 /// Internal: a verified native login exists, but the generation that would
 /// query it declares no account usage (an Antigravity Machine before 0.2.10).
 /// Public as `account_usage_unsupported`; the read model still reports the
@@ -107,11 +74,31 @@ async fn target(
     owner: &str,
     id: &ProviderAccountId,
 ) -> Result<Resolved, &'static str> {
+    let mut snapshot = UsageReadSnapshot::default();
+    target_with(state, owner, id, &mut snapshot).await
+}
+
+async fn target_with(
+    state: &AppState,
+    owner: &str,
+    id: &ProviderAccountId,
+    snapshot: &mut UsageReadSnapshot,
+) -> Result<Resolved, &'static str> {
     // One binding serves the read and its reset support: a login that can
     // also spend a reset wins over a read-only one on another Machine.
-    match target_for(state, owner, id, Purpose::Reset).await {
+    match target_for(state, owner, id, Purpose::Reset, snapshot).await {
         Ok(resolved) => Ok(resolved),
-        Err(_) => target_for(state, owner, id, Purpose::Usage).await,
+        Err(code) => {
+            if let Some(account) = snapshot
+                .registry
+                .as_ref()
+                .and_then(|registry| registry.accounts.iter().find(|account| &account.id == id))
+                && (!account.available() || super::portable::provider(state, &account.provider_id))
+            {
+                return Err(code);
+            }
+            target_for(state, owner, id, Purpose::Usage, snapshot).await
+        }
     }
 }
 
@@ -120,17 +107,19 @@ async fn target_for(
     owner: &str,
     id: &ProviderAccountId,
     purpose: Purpose,
+    snapshot: &mut UsageReadSnapshot,
 ) -> Result<Resolved, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    let registry = store
-        .provider_accounts(owner)
-        .await
-        .map_err(|_| "unavailable")?;
-    let account = registry
-        .accounts
-        .iter()
-        .find(|account| &account.id == id)
-        .ok_or("account_unavailable")?;
+    let (revision, account) = {
+        let registry = snapshot.registry(store, owner).await?;
+        let account = registry
+            .accounts
+            .iter()
+            .find(|account| &account.id == id)
+            .cloned()
+            .ok_or("account_unavailable")?;
+        (registry.revision, account)
+    };
     if !account.available() {
         return Err("account_disabled");
     }
@@ -143,7 +132,7 @@ async fn target_for(
             .await
             .map_err(|_| "unavailable")?;
         let portable =
-            portable::target(state, account, sign_in).unwrap_or(Err("account_usage_unsupported"));
+            portable::target(state, &account, sign_in).unwrap_or(Err("account_usage_unsupported"));
         return portable.map(|target| Resolved::Portable(Box::new(target)));
     }
     if !state
@@ -153,22 +142,19 @@ async fn target_for(
     {
         return Err("account_usage_unsupported");
     }
-    let machines = store.list_machines().await.map_err(|_| "unavailable")?;
-    let machines = ranked_native_machines(state, account, purpose, &machines);
+    let machines: Vec<_> = {
+        let all = snapshot.machines(store).await?;
+        ranked_native_machines(state, &account, purpose, all)
+            .into_iter()
+            .cloned()
+            .collect()
+    };
     let (mut outdated, mut pending, mut unsupported, mut read_only) = (false, false, false, false);
     let mut capability_missing = false;
-    for machine in machines {
-        let Some((operation, completion)) = store
-            .native_login_for_session(owner, id, &machine.id)
-            .await
-            .map_err(|_| "unavailable")?
-        else {
-            // An unfinished newer sign-in blocks this Machine; say so instead
-            // of implying the account must sign in from scratch.
-            pending |= store
-                .native_login_pending(owner, id, &machine.id)
-                .await
-                .unwrap_or(false);
+    for machine in &machines {
+        let (login, login_pending) = snapshot.native_login(store, owner, id, &machine.id).await?;
+        let Some((operation, completion)) = login else {
+            pending |= login_pending;
             continue;
         };
         let Ok(installed) = active_machine_plugin(
@@ -180,11 +166,12 @@ async fn target_for(
         };
         if !observes_binding(
             store,
+            snapshot,
             owner,
             &operation,
             &completion,
-            account,
-            registry.revision,
+            &account,
+            revision,
         )
         .await?
         {
@@ -566,23 +553,32 @@ pub async fn read_one(
     owner: &str,
     id: &ProviderAccountId,
 ) -> Result<Value, &'static str> {
+    let mut snapshot = UsageReadSnapshot::default();
+    read_one_with(state, owner, id, &mut snapshot).await
+}
+
+async fn read_one_with(
+    state: &AppState,
+    owner: &str,
+    id: &ProviderAccountId,
+    snapshot: &mut UsageReadSnapshot,
+) -> Result<Value, &'static str> {
     let store = state.store.as_ref().ok_or("unavailable")?;
-    let registry = store
-        .provider_accounts(owner)
-        .await
-        .map_err(|_| "unavailable")?;
-    let account = registry
+    let provider_id = snapshot
+        .registry(store, owner)
+        .await?
         .accounts
         .iter()
         .find(|account| &account.id == id)
+        .map(|account| account.provider_id.clone())
         .ok_or("account_unavailable")?;
-    let mut value = json!({"account_id":id,"provider_id":account.provider_id,"refreshing":false});
+    let mut value = json!({"account_id":id,"provider_id":provider_id,"refreshing":false});
     // The owner's pending schedule, also while a reset is unavailable: it
     // can still be cancelled, and the timer withdraws it if it cannot run.
     if let Ok(Some(schedule)) = store.account_reset_schedule(owner, id.as_str()).await {
         value["reset_schedule"] = json!({"fire_at_ms":schedule.fire_at_ms});
     }
-    let target = match target(state, owner, id).await {
+    let target = match target_with(state, owner, id, snapshot).await {
         Ok(target) => target,
         Err(code) => {
             if code == SIGNED_IN_USAGE_UNSUPPORTED {
@@ -690,7 +686,7 @@ pub async fn list_value(state: &AppState, owner: &str) -> Result<Value, &'static
         .provider_accounts(owner)
         .await
         .map_err(|_| "unavailable")?;
-    let mut accounts = Vec::new();
+    let mut accounts = Vec::with_capacity(registry.accounts.len());
     state.usage.native.retain(
         owner,
         &registry
@@ -699,9 +695,11 @@ pub async fn list_value(state: &AppState, owner: &str) -> Result<Value, &'static
             .map(|account| account.id.as_str())
             .collect::<Vec<_>>(),
     );
-    for account in registry.accounts {
+    let list_accounts = registry.accounts.clone();
+    let mut snapshot = UsageReadSnapshot::with_registry(registry);
+    for account in list_accounts {
         accounts.push(
-            read_one(state, owner, &account.id)
+            read_one_with(state, owner, &account.id, &mut snapshot)
                 .await
                 .unwrap_or_else(|code| {
                     json!({"account_id":account.id,"provider_id":account.provider_id,

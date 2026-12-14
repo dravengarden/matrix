@@ -34,6 +34,12 @@ enum Change {
         #[arg(long)]
         revision_oid: String,
     },
+    /// Approve the specified immutable revision.
+    Approve {
+        change_id: String,
+        #[arg(long)]
+        revision: u32,
+    },
     /// Withdraw a pending change.
     Withdraw { change_id: String },
     /// Show one change or filter the registry.
@@ -123,6 +129,14 @@ pub async fn run(args: ChangeArgs) -> Result<()> {
             format!("{}/revise", path(&change_id)?),
             Some(json!({"revision_oid":revision_oid})),
         ),
+        Change::Approve {
+            change_id,
+            revision,
+        } => (
+            Method::POST,
+            format!("{}/approve", path(&change_id)?),
+            Some(json!({"revision":revision})),
+        ),
         Change::Withdraw { change_id } => (
             Method::POST,
             format!("{}/withdraw", path(&change_id)?),
@@ -189,6 +203,9 @@ mod tests {
         for line in [
             "change submit --repo a --intent b --revision-oid c --depends-on d e --risk-tier critical --target-branch dev --vasco-spec spec",
             "change revise a --revision-oid b",
+            "change approve a --revision 1",
+            "fleet enqueue --repo demo --candidate-oid abc",
+            "fleet wait-job job-abc --timeout-secs 5 --poll-ms 200",
             "change withdraw a",
             "change status",
             "change status a",

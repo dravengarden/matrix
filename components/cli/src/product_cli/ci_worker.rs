@@ -293,7 +293,8 @@ async fn checkout(args: &WorkerArgs, job: &Job, dir: &Path, log: &File) -> Resul
         vec!["checkout", "--detach", &job.candidate_oid],
     ] {
         let mut git = Command::new("git");
-        git.args(&argv)
+        git.args(["-c", "safe.directory=*"])
+            .args(&argv)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env(
                 "GIT_SSH_COMMAND",
@@ -305,6 +306,22 @@ async fn checkout(args: &WorkerArgs, job: &Job, dir: &Path, log: &File) -> Resul
         ensure!(command(&mut git, dir, log).await?, "git {} failed", argv[0]);
     }
     Ok(())
+}
+
+fn verification_command(repo: &Path) -> Result<Command> {
+    let file = ["justfile", "Justfile", ".justfile", ".Justfile"]
+        .into_iter()
+        .find(|name| repo.join(name).is_file())
+        .context("missing repository justfile")?;
+    let mut cmd = if repo.join("flake.nix").is_file() {
+        let mut nix = Command::new("nix");
+        nix.args(["develop", "--no-write-lock-file", "-c", "just"]);
+        nix
+    } else {
+        Command::new("just")
+    };
+    cmd.args(["--justfile", file, "verify"]);
+    Ok(cmd)
 }
 
 async fn execute(args: &WorkerArgs, lease: &Lease) -> Result<(bool, String)> {
@@ -322,19 +339,7 @@ async fn execute(args: &WorkerArgs, lease: &Lease) -> Result<(bool, String)> {
     #[cfg(unix)]
     fs::remove_file(&path)?;
     checkout(args, &lease.job, &repo, &log).await?;
-    let mut verify = if repo.join("scripts/verify-modules.sh").is_file() {
-        let mut cmd = Command::new("bash");
-        cmd.args(["scripts/verify-modules.sh", "plan"]);
-        cmd
-    } else {
-        let mut cmd = Command::new("just");
-        let file = ["justfile", "Justfile", ".justfile", ".Justfile"]
-            .into_iter()
-            .find(|name| repo.join(name).is_file())
-            .context("missing repository justfile")?;
-        cmd.args(["--justfile", file, "verify"]);
-        cmd
-    };
+    let mut verify = verification_command(&repo)?;
     // Host slots are already split by the scheduler, one Nix job per lease.
     let cores = lease.nix_cores.min(args.max_nix_cores);
     verify
@@ -343,6 +348,11 @@ async fn execute(args: &WorkerArgs, lease: &Lease) -> Result<(bool, String)> {
         .env("TMPDIR", &tmp)
         .env("HOME", &root)
         .env("NIX_CONFIG", format!("max-jobs = 1\ncores = {cores}\n"));
+    for key in ["NIX_SSL_CERT_FILE", "SSL_CERT_FILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            verify.env(key, value);
+        }
+    }
     let passed = command(&mut verify, &repo, &log).await?;
     let mut digest = Sha256::new();
     std::io::copy(&mut output, &mut digest)?;
@@ -407,6 +417,28 @@ mod tests {
         assert!(parse_argus_status(&sample).is_err());
     }
 
+    #[test]
+    fn ci_worker_flake_uses_pinned_just() {
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["flake.nix", ".Justfile"] {
+            fs::write(tmp.path().join(file), "").unwrap();
+        }
+        let cmd = verification_command(tmp.path()).unwrap();
+        assert_eq!(cmd.as_std().get_program(), "nix");
+        assert_eq!(
+            cmd.as_std().get_args().collect::<Vec<_>>(),
+            [
+                "develop",
+                "--no-write-lock-file",
+                "-c",
+                "just",
+                "--justfile",
+                ".Justfile",
+                "verify"
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn ci_worker_detached_candidate_and_cleanup() {
         let tmp = tempfile::tempdir().unwrap();
@@ -432,24 +464,24 @@ mod tests {
             String::from_utf8(out.stdout).unwrap().trim().to_owned()
         };
         git(&["init", "-q"]);
-        fs::create_dir(tmp.path().join("scripts")).unwrap();
-        let script = tmp.path().join("scripts/verify-modules.sh");
         fs::write(
-            &script,
-            r#"set -eu
-test "$1" = plan
-test "$TMPDIR" = "$(dirname "$PWD")/tmp"
-test -d "$TMPDIR"
-test "$NIX_CONFIG" = $'max-jobs = 1\ncores = 2\n'
-if git symbolic-ref -q HEAD; then exit 1; fi
-echo passed
+            tmp.path().join("justfile"),
+            r#"verify:
+    #!/usr/bin/env bash
+    set -eu
+    test "$TMPDIR" = "$(dirname "$PWD")/tmp"
+    test -d "$TMPDIR"
+    test "$NIX_CONFIG" = $'max-jobs = 1\ncores = 2\n'
+    if git symbolic-ref -q HEAD; then exit 1; fi
+    test ! -f fail
 "#,
         )
         .unwrap();
-        git(&["add", "scripts"]);
+        git(&["add", "justfile"]);
         git(&["commit", "-qm", "pass"]);
         let pass = git(&["rev-parse", "HEAD"]);
-        fs::write(script, "echo failed >&2\nexit 1\n").unwrap();
+        fs::write(tmp.path().join("fail"), "").unwrap();
+        git(&["add", "fail"]);
         git(&["commit", "-qam", "fail"]);
         let fail = git(&["rev-parse", "HEAD"]);
         git(&["clone", "--bare", ".", "demo.git"]);

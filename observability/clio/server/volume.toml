@@ -1,0 +1,16 @@
+version = 1
+select = "true"
+group_by = ["svc"]
+
+[fields]
+svc = { attr = "service", type = "string" }
+severity = { attr = "level", type = "string" }
+line = { attr = "msg", type = "string", missing = "default", default = "" }
+
+[reduce]
+rows = { op = "count" }
+warnings = { op = "count_if", expr = "severity == 'warning' || severity == 'warn'" }
+errors = { op = "count_if", expr = "severity == 'error'" }
+text_warn = { op = "count_if", expr = "line.contains(' WARN ')" }
+text_error = { op = "count_if", expr = "line.contains(' ERROR ')" }
+problems = { op = "count_if", expr = "severity == 'warning' || severity == 'warn' || severity == 'error' || line.contains(' WARN ') || line.contains(' ERROR ')" }

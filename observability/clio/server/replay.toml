@@ -1,0 +1,30 @@
+# Offline recompute only.
+machine = "matrix-offline"
+[storage]
+data_dir = "."
+
+[[compute.rules]]
+version = 1
+id = "server-errors"
+input = "log"
+service = "matrix.service"
+select = "true"
+group_by = "svc"
+max_groups = 1
+step_ms = 60000
+lateness_ms = 10000
+windows = { minute = { width_ms = 60000 } }
+reduce = { errors = { op = "count_if", expr = "severity == 'error' || line.contains(' ERROR ')" } }
+when = "minute_errors >= 2"
+clear_when = "minute_errors == 0"
+for = 0
+clear_for = 0
+cooldown = 0
+episode_key = "server-errors"
+severity = "error"
+actions = []
+
+[compute.rules.fields]
+svc = { attr = "service", type = "string" }
+severity = { attr = "level", type = "string" }
+line = { attr = "msg", type = "string", missing = "default", default = "" }

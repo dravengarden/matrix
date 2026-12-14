@@ -61,6 +61,32 @@ test("UiTelemetryClient defers idle flush while scroll or IME is busy", async ()
   assertEquals(sent[0]!.surface, "mobile");
 });
 
+test("[ci-count] UiTelemetryClient keeps post-IME typing cooldown before flushing", async () => {
+  let clock = 10_000;
+  let scheduled = 0;
+  const client = new UiTelemetryClient({
+    now: () => clock,
+    batchThreshold: 2,
+    scheduleIdle: () => {
+      scheduled++;
+      return () => {};
+    },
+    send: () => 204,
+    identity: () => ({ platform: "macos", surface: "desktop", build: "test.js" }),
+  });
+  client.setBusy("ime", true);
+  client.record("richtext", "info", "richtext.ime.session", "IME", { duration_ms: 400 });
+  client.record("richtext", "info", "richtext.mdlive.composing_resume", "Resume", {});
+  // Mirrors compositionend capture listener: noteTyping() runs before setBusy("ime", false)
+  // so consecutive CJK words do not trigger an immediate IDB/serialization flush.
+  client.noteTyping();
+  client.setBusy("ime", false);
+  assertEquals(client.interactionBusy, true);
+  assertEquals(scheduled, 0);
+  clock += 1_500;
+  assertEquals(client.interactionBusy, false);
+});
+
 test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive keys", async () => {
   const sent: UiTelemetryBatchPayload[] = [];
   const client = new UiTelemetryClient({

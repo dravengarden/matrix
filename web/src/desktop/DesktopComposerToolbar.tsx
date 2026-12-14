@@ -132,7 +132,9 @@ function usePinnedDeliveryEdge() {
     if (!row || !start.current || !end.current) return;
     let width = 0;
     let overflow = 0;
+    let frame = 0;
     const measure = () => {
+      frame = 0;
       const nextWidth = row.clientWidth;
       if (nextWidth <= 0) return; // the folded Prompt stays mounted
       const nextOverflow = row.scrollWidth - nextWidth;
@@ -144,12 +146,18 @@ function usePinnedDeliveryEdge() {
       width = nextWidth;
       overflow = nextOverflow;
     };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
     measure();
-    const resize = new ResizeObserver(measure);
+    const resize = new ResizeObserver(schedule);
     resize.observe(row);
     resize.observe(start.current);
     resize.observe(end.current);
-    return () => resize.disconnect();
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      resize.disconnect();
+    };
   }, []);
   return { bar, start, end };
 }

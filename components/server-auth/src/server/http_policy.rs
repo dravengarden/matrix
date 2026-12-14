@@ -432,6 +432,10 @@ fn is_experiment_route(path: &str) -> bool {
 #[cfg(test)]
 #[test]
 fn ci_worker_posts_require_operator() {
+    assert_eq!(
+        classify_route(&Method::POST, "/api/ci/changes/c1/approve"),
+        RouteAuth::ProductOperator
+    );
     for path in [
         "/api/ci/workers/register",
         "/api/ci/jobs",
@@ -465,7 +469,7 @@ fn is_ci_route(method: &Method, path: &str) -> bool {
     ) || path.strip_prefix("/api/ci/changes/").is_some_and(|rest| {
         let mut parts = rest.split('/');
         parts.next().is_some_and(|id| !id.is_empty())
-            && matches!(parts.next(), None | Some("revise" | "withdraw"))
+            && matches!(parts.next(), None | Some("revise" | "approve" | "withdraw"))
             && parts.next().is_none()
     })
 }

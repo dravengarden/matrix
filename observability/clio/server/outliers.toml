@@ -1,0 +1,14 @@
+version = 1
+select = "event == 'sqlite.lock.outlier'"
+group_by = ["svc"]
+
+[fields]
+svc = { attr = "service", type = "string" }
+event = { attr = "event_name", type = "string", missing = "default", default = "" }
+hold = { attr = "attributes.sqlite.hold_ms", type = "double" }
+wait = { attr = "attributes.sqlite.wait_ms", type = "double" }
+
+[reduce]
+outliers = { op = "count" }
+peak_hold_ms = { op = "max", expr = "hold" }
+peak_wait_ms = { op = "max", expr = "wait" }

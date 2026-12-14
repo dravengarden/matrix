@@ -1,0 +1,22 @@
+version = 1
+select = "true"
+group_by = ["svc"]
+
+[fields]
+svc = { attr = "service", type = "string" }
+line = { attr = "msg", type = "string", missing = "default", default = "" }
+severity = { attr = "level", type = "string" }
+event = { attr = "event_name", type = "string", missing = "default", default = "" }
+
+[reduce]
+listening = { op = "count_if", expr = "line.contains('WS/HTTP listening')" }
+restarts = { op = "count_if", expr = "line.contains('Scheduled restart job')" }
+machine_failures = { op = "count_if", expr = "line.contains('Machine ') && line.contains('failed')" }
+provider_problems = { op = "count_if", expr = "line.contains('provider') && (line.contains(' WARN ') || line.contains(' ERROR ') || severity == 'warning' || severity == 'warn' || severity == 'error')" }
+dispatch_failures = { op = "count_if", expr = "line.contains('queued dispatch failed')" }
+writer_starts = { op = "count_if", expr = "event == 'cowboy.logs.writer.started'" }
+process_failures = { op = "count_if", expr = "event == 'cowboy.process.failed'" }
+provider_requests = { op = "count_if", expr = "event == 'cowboy.provider.request_observed'" }
+provider_failures = { op = "count_if", expr = "event == 'cowboy.provider.request_observed' && severity == 'error'" }
+ready = { op = "count_if", expr = "event == 'cowboy.session.startup.ready' || line.contains('cowboy.session.startup.ready')" }
+retries = { op = "count_if", expr = "event == 'cowboy.session.startup.execution-retry' || line.contains('cowboy.session.startup.execution-retry')" }

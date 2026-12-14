@@ -37,6 +37,7 @@ pub(crate) fn adapter(name: &str) -> Option<(&'static str, &'static str, MethodR
 pub fn routes() -> Router<Db> {
     let mut router = Router::new()
         .route("/api/ci/changes", get(list))
+        .route("/api/ci/changes/{change_id}/approve", post(approve))
         .route("/api/ci/changes/{change_id}", get(status));
     for name in [
         "ci.fleet_state",
@@ -184,6 +185,29 @@ async fn revise(
             .map_err(failure)?
     )))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approve {
+    revision: u32,
+}
+async fn approve(
+    State(db): State<Db>,
+    Extension(auth): Auth,
+    Path(id): Path<String>,
+    Json(input): Json<Approve>,
+) -> Reply {
+    writer(&db, &auth)?;
+    if !valid_id(&id) || input.revision == 0 {
+        return Err(BAD);
+    }
+    let store = registry(&db)?;
+    store
+        .mark_approved(&id, input.revision)
+        .await
+        .map_err(failure)?;
+    Ok(Json(json!(store.get_change(&id).await.map_err(failure)?)))
+}
+
 async fn withdraw(State(db): State<Db>, Extension(auth): Auth, Path(id): Path<String>) -> Reply {
     writer(&db, &auth)?;
     Ok(Json(json!(
@@ -257,4 +281,66 @@ async fn fleet(State(db): State<Db>, _: Auth, Query(q): Query<Fleet>) -> Reply {
             .await
             .map_err(unavailable)?,
     ))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn ci_approval_requires_operator_and_current_revision() -> anyhow::Result<()> {
+    use crate::{admin::AdminRole, product_auth::ProductPrincipal};
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir()?;
+    let url = format!("sqlite://{}", tmp.path().join("ci.db").display());
+    let db = Store::connect(&url, tmp.path().into()).await?;
+    db.migrate().await?;
+    let auth = |role| AuthenticatedProductRequest {
+        principal: ProductPrincipal {
+            user_id: "op".into(),
+            username: "op".into(),
+            role,
+        },
+        caller: RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let app = routes().with_state(Some(db));
+    let post = async |path: &str, role, body: Value| {
+        app.clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .extension(auth(role))
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    };
+    let response = post("/api/ci/changes",AdminRole::Operator,
+        json!({"change_id":"c1","repo":"demo","intent":"update","revision_oid":"a".repeat(40),"risk_tier":"high"})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let path = "/api/ci/changes/c1/approve";
+    assert_eq!(
+        post(path, AdminRole::Viewer, json!({"revision":1}))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post(path, AdminRole::Operator, json!({"revision":2}))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let response = post(path, AdminRole::Operator, json!({"revision":1})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let change: ChangeRecord =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 65536).await?)?;
+    assert!(change.approved);
+    assert_eq!(change.state, ChangeState::Queued);
+    Ok(())
 }
