@@ -464,13 +464,31 @@ impl AgentSink for RemoteSink {
 
     fn record_prompt_observation(
         &self,
-        _session_id: &str,
+        session_id: &str,
         stop_reason: &str,
         usage: Option<crate::agent_model::TurnUsage>,
         meta: Option<&serde_json::Map<String, serde_json::Value>>,
     ) {
         if let Some(observer) = &self.shared.request_observer {
             observer.record_prompt_observation(stop_reason, usage, meta);
+        }
+        let Some(meta) = meta.filter(|_| session_id == self.shared.session_id) else {
+            return;
+        };
+        // The ACP settlement calls this before end_turn for success and
+        // failure. Release the snapshot before emit acquires the outbox.
+        let provider = self
+            .shared
+            .snapshot
+            .lock()
+            .launch
+            .as_ref()
+            .map(|launch| launch.provider.clone());
+        if let Some(provider) = provider
+            && let Some(update) = request_observation::Observer::passive_update(&provider, meta)
+        {
+            self.shared
+                .emit(RuntimeEvent::Update { update, cmid: None });
         }
     }
 
@@ -670,6 +688,23 @@ impl AgentSink for RemoteSink {
             content,
             error: "agent failed before accepting prompt".to_owned(),
         });
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl RemoteSink {
+    #[must_use]
+    pub fn for_provider_test(provider: &str) -> Self {
+        let (shared, _notify) = super::shared();
+        let launch = serde_json::json!({
+            "session_id": shared.session_id,
+            "provider": provider,
+            "cwd": "/tmp",
+            "generation": shared.generation,
+        });
+        shared.snapshot.lock().launch =
+            Some(serde_json::from_value(launch).expect("test worker launch"));
+        Self { shared }
     }
 }
 

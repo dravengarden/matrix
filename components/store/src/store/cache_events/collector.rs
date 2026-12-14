@@ -1,3 +1,4 @@
+mod passive;
 use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -373,6 +374,10 @@ async fn capture_request(
         &serde_json::to_value(&attempt)?,
     );
     event.turn_id = attempt.cowboy_turn;
+    capture_observation(store, event).await
+}
+
+async fn capture_observation(store: &Store, event: super::CacheEvent) -> Result<()> {
     store.record_cache_events(&[event]).await
 }
 

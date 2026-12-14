@@ -628,3 +628,63 @@ fn codex_missing_timestamps_preserve_arrival_order_across_drains() {
         }
     }
 }
+
+#[test]
+fn passive_pi_quota_is_scoped_and_filtered_before_transport() {
+    use crate::runtime_wire::RuntimeEvent;
+    use serde_json::json;
+
+    let error = json!({"agent":{"quota":{
+        "rate_limit":{"provider":"openai","status":429,"observed_at":"2026-12-14T00:00:00Z",
+            "headers":{"x-ratelimit-remaining-tokens":"0","x-ratelimit-reset-requests":"2m3.5s",
+                       "retry-after":"15","authorization":"private","x-ratelimit-reset-tokens":"private"}},
+        "model_usage":[{"model":"openai/gpt-6.2-sol","token_count":{
+            "inputTokens":120,"cachedInputTokens":80,"outputTokens":9,"private":"private"
+        }}],
+        "debug":"private"
+    }}});
+    let sink = RemoteSink::for_provider_test("matrix-pi-openai");
+    sink.record_prompt_observation("another-session", "Error", None, error.as_object());
+    assert!(sink.shared.outbox.lock().is_empty());
+    sink.record_prompt_observation("sess-1", "Error", None, error.as_object());
+    let outbox = sink.shared.outbox.lock();
+    let RuntimeEvent::Update { update, .. } = &outbox[&1] else {
+        panic!("expected transient observation")
+    };
+    assert!(!update.to_string().contains("private"));
+    let quota = &update["_meta"]["quota"];
+    assert_eq!(
+        quota["rate_limit"]["headers"],
+        json!({"x-ratelimit-remaining-tokens":"0",
+        "x-ratelimit-reset-requests":"2m3.5s","retry-after":"15"})
+    );
+    let row = &quota["model_usage"][0]["token_count"];
+    assert_eq!(row["cachedInputTokens"], 80);
+    assert!(row.get("cache_write_5m_tokens").is_none());
+    assert!(row.get("cache_write_1h_tokens").is_none());
+    drop(outbox);
+    for provider in ["claude-code", "codex", "matrix-pi-other"] {
+        let other = RemoteSink::for_provider_test(provider);
+        other.record_prompt_observation("sess-1", "Error", None, error.as_object());
+        assert!(other.shared.outbox.lock().is_empty());
+    }
+}
+
+#[test]
+fn passive_gemini_carries_counts_without_an_api_snapshot() {
+    use crate::runtime_wire::RuntimeEvent;
+    let meta = serde_json::json!({"quota":{
+        "model_usage":[{"model":"google/gemini","token_count":{"inputTokens":20,"cachedInputTokens":10,"outputTokens":2}}],
+        "rate_limit":{"provider":"openai","status":200,"observed_at":"2026-12-14T00:00:00Z",
+            "headers":{"x-ratelimit-remaining-requests":"50"}}
+    }});
+    let sink = RemoteSink::for_provider_test("matrix-pi-gemini");
+    sink.record_prompt_observation("sess-1", "EndTurn", None, meta.as_object());
+    let outbox = sink.shared.outbox.lock();
+    let RuntimeEvent::Update { update, .. } = &outbox[&1] else {
+        panic!("expected transient observation")
+    };
+    let quota = &update["_meta"]["quota"];
+    assert_eq!(quota["model_usage"], meta["quota"]["model_usage"]);
+    assert!(quota.get("rate_limit").is_none());
+}

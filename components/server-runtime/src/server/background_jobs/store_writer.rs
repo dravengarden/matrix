@@ -2,6 +2,7 @@
 //! acknowledged lineage-freeze / clear serialization.
 
 mod clear;
+mod passive;
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::time::Duration;
@@ -365,6 +366,7 @@ impl PendingSessionMetadata {
 }
 
 struct PendingEventBatch {
+    quotas: BTreeMap<(String, u64), Vec<u8>>,
     events: BTreeMap<(String, u64), Envelope>,
     event_bytes: HashMap<(String, u64), usize>,
     highwaters: HashMap<String, u64>,
@@ -376,6 +378,7 @@ struct PendingEventBatch {
 impl PendingEventBatch {
     fn new() -> Self {
         Self {
+            quotas: BTreeMap::new(),
             events: BTreeMap::new(),
             event_bytes: HashMap::new(),
             highwaters: HashMap::new(),
@@ -401,6 +404,7 @@ impl PendingEventBatch {
 
     fn estimated_bytes(&self) -> usize {
         self.bytes
+            .saturating_add(self.quotas.values().map(Vec::len).sum::<usize>())
             .saturating_add(self.anchors.len().saturating_mul(64))
             .saturating_add(self.occurrences.len().saturating_mul(128))
             .saturating_add(self.highwaters.len().saturating_mul(64))
@@ -426,6 +430,7 @@ impl PendingEventBatch {
             .cloned()
             .collect();
         for key in keys {
+            self.quotas.remove(&key);
             self.events.remove(&key);
             if let Some(removed) = self.event_bytes.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(removed);
@@ -483,6 +488,7 @@ impl PendingEventBatch {
         )
         .await;
         if outcome == BatchFlushOutcome::Committed {
+            passive::committed(store, std::mem::take(&mut self.quotas)).await;
             if !workflow_prompt_echoes.is_empty() {
                 super::super::workflows::reconcile::notify_prompt_echoes_committed(
                     workflow_prompt_echoes,
@@ -530,6 +536,9 @@ impl PendingEventBatch {
                 if let Some(removed) = self.event_bytes.remove(&key) {
                     self.bytes = self.bytes.saturating_sub(removed);
                 }
+                if let Some(quota) = self.quotas.remove(&key) {
+                    slice.quotas.insert(key, quota);
+                }
                 slice.insert_event(env);
             }
         }
@@ -558,6 +567,7 @@ impl PendingEventBatch {
     }
 
     fn merge_slice(&mut self, slice: PendingEventBatch) {
+        self.quotas.extend(slice.quotas);
         for (_, env) in slice.events {
             self.insert_event(env);
         }
@@ -600,6 +610,7 @@ impl PendingEventBatch {
             .collect();
         for key in blocked_keys {
             min_seq = Some(min_seq.map_or(key.1, |cur| cur.min(key.1)));
+            self.quotas.remove(&key);
             self.events.remove(&key);
             if let Some(removed) = self.event_bytes.remove(&key) {
                 self.bytes = self.bytes.saturating_sub(removed);
@@ -729,6 +740,7 @@ struct DrainResult {
 }
 
 struct PendingQueue {
+    passive: passive::Pending,
     units: VecDeque<PendingUnit>,
     quarantined_sessions: HashSet<String>,
     /// Lowest event sequence (or `0` for unsequenced/metadata drops) lost per
@@ -742,6 +754,7 @@ struct PendingQueue {
 impl PendingQueue {
     fn new() -> Self {
         Self {
+            passive: passive::Pending::default(),
             units: VecDeque::new(),
             quarantined_sessions: HashSet::new(),
             dropped_session_min_seq: HashMap::new(),
@@ -784,6 +797,7 @@ impl PendingQueue {
         if self.quarantined_sessions.len() >= MAX_QUARANTINED_SESSIONS {
             self.quarantined_sessions.clear();
         }
+        self.passive.usage(session_id, None);
         self.quarantined_sessions.insert(session_id.to_owned());
         reducer.clear_session(session_id);
         let mut retained = VecDeque::with_capacity(self.units.len());
@@ -1283,14 +1297,27 @@ async fn apply_store_batch_with_acks(
             }
             StoreWrite::UpdateStatus { .. }
             | StoreWrite::SetAgentSessionId { .. }
-            | StoreWrite::UpdateConfigOptions { .. }
-            | StoreWrite::UpdateSessionUsage { .. } => {
+            | StoreWrite::UpdateConfigOptions { .. } => queue.push_metadata(write),
+            StoreWrite::UpdateSessionUsage {
+                ref session_id,
+                ref usage,
+            } => {
+                queue
+                    .passive
+                    .usage(session_id, usage.as_ref().map(|u| &u.raw));
                 queue.push_metadata(write);
             }
             StoreWrite::AppendEvent(env) => {
+                if let Some(quota) = queue.passive.observe(&env) {
+                    queue
+                        .tail_events_mut()
+                        .quotas
+                        .insert((env.session_id.clone(), env.seq), quota);
+                }
                 apply_append_event(store, reducer, queue, env).await;
             }
-            StoreWrite::ClearEvents { .. } => {
+            StoreWrite::ClearEvents { ref session_id, .. } => {
+                queue.passive.usage(session_id, None);
                 ok &= clear::apply_clear_events(store, reducer, queue, &write, acks).await;
             }
             other => {

@@ -181,6 +181,20 @@ impl Observer {
         }
     }
 
+    /// Both successful prompt metadata and model error data carry quota.
+    /// Pi does not start a native diagnostics collector, so this projection
+    /// must work without an Observer instance.
+    pub(in crate::worker) fn passive_update(
+        provider: &str,
+        meta: &Map<String, Value>,
+    ) -> Option<Value> {
+        let quota = meta
+            .get("quota")
+            .or_else(|| meta.get("_meta")?.get("quota"))
+            .or_else(|| meta.get("agent")?.get("quota"))?;
+        crate::store::cache_events::Capture::passive_update(provider, quota)
+    }
+
     pub(in crate::worker) fn record_prompt_observation(
         &self,
         stop_reason: &str,

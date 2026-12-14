@@ -315,3 +315,88 @@ test("disclosed compact actions use the existing shared browser and reset admiss
   assert.match(pending, /Reset scheduled/);
   assert.doesNotMatch(pending, /Reset \/ schedule/);
 });
+
+function passiveMarkup(provider: string, passive: unknown, reason?: string) {
+  const account = pika();
+  account.providerId = provider;
+  account.usage = { provider, status: "unavailable", source: "", observed_at_ms: 0 };
+  account.native = Object.assign(
+    { account_id: account.id, provider_id: provider, refreshing: false, reason },
+    { passive },
+  );
+  const reading = accountUsageReading(account, NOW);
+  const entry = usageSettingsAccountRows(registry).find((row) => row.accountId === account.id)!;
+  return renderToStaticMarkup(
+    createElement(UsageAccountRow, {
+      account,
+      reading,
+      entry,
+      open: true,
+      onToggle: () => {},
+      children: createElement(UsageAccountFacts, { account, reading, now: NOW }),
+    }),
+  );
+}
+
+test("passive API rows and windows distinguish estimates from observed capacity", () => {
+  const window = {
+    turns: 2,
+    input: 1500,
+    cached_read: 600,
+    cache_share_pct: 40,
+    uncached_input: 600,
+    cache_write: 300,
+    write_5m: 0,
+    write_1h: 300,
+    output: 500,
+    estimated_usd: 0.128,
+  };
+  const data = {
+    source: "passive_observed",
+    today: window,
+    days_7: window,
+    days_30: window,
+    rate_limit: {
+      status: 200,
+      observed_at: "2026-12-13T12:00:00Z",
+      headers: {
+        "anthropic-ratelimit-requests-remaining": "0",
+        "anthropic-ratelimit-tokens-remaining": "5000",
+        "anthropic-ratelimit-requests-reset": "2026-12-13T12:01:00Z",
+      },
+    },
+    last_429: { observed_at: "2026-12-13T11:00:00Z", retry_after: "90" },
+  };
+  const view = passiveMarkup("matrix-pi-anthropic", data);
+  assert.match(view, /30d · est\. \$0\.13 · 2K tokens · 40% cached/);
+  assert.match(view, /0 requests · 5K tokens/);
+  assert.match(view, /Today \(UTC\) · 2 turns/);
+  assert.match(view, /7 days · 2 turns/);
+  assert.match(view, /0 5m · 300 1h/);
+  assert.match(view, /Observed HTTP 200/);
+  assert.match(view, /reset 2026-12-13T12:01:00Z/);
+  assert.match(view, /90 · 2026-12-13T11:00:00Z/);
+  assert.doesNotMatch(view, /Balance|Not reported|No quota/);
+  const gemini = passiveMarkup("matrix-pi-gemini", data);
+  assert.match(gemini, /30d · 2K tokens · 40% cached/);
+  assert.doesNotMatch(gemini, /\$0\.13|USD|Observed HTTP/);
+});
+
+test("empty passive windows keep OpenAI throttling visible and failed reads distinct", () => {
+  const view = passiveMarkup("matrix-pi-openai", {
+    source: "passive_observed",
+    days_30: { turns: 0 },
+    rate_limit: {
+      status: 429,
+      observed_at: "2026-12-13T12:00:00Z",
+      headers: { "x-ratelimit-remaining-tokens": "42", "x-ratelimit-reset-requests": "2m3.5s" },
+    },
+  });
+  assert.match(view, /No turns observed/);
+  assert.match(view, /42 tokens/);
+  assert.match(view, /reset 2m3.5s/);
+  assert.match(view, /Observed HTTP 429/);
+  const failed = passiveMarkup("matrix-pi-openai", undefined, "passive_usage_unavailable");
+  assert.match(failed, /Usage unavailable/);
+  assert.doesNotMatch(failed, /No turns observed/);
+});
