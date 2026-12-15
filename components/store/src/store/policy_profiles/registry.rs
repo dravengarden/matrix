@@ -252,7 +252,7 @@ macro_rules! registry {
                     if d.validate().is_err() {
                         continue;
                     }
-                    let mut tx = sql::begin(&self.pool).await?;
+                    let mut tx = self.policy_write_tx("policy_profiles::backfill_resources").await?;
                     let missing:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_revisions r WHERE owner_user_id=$1 AND agent_id=$2 AND revision=$3 AND payload=$4 AND NOT EXISTS(SELECT 1 FROM agent_policy_profiles WHERE owner_user_id=$1 AND agent_id=$2 AND agent_revision=$3))").bind(&owner).bind(&agent).bind(revision).bind(payload).fetch_one(&mut *tx).await?;
                     if missing {
                         self.index_resources(&mut tx, &owner, &agent, revision, &d, None)
@@ -304,7 +304,9 @@ impl Store {
         let barrier = self.portolan.admit().await?;
         macro_rules! append {
             ($db:expr) => {{
-                let mut tx = sql::begin(&$db.pool).await?;
+                let mut tx = $db
+                    .policy_write_tx("policy_profiles::append_resource_revision")
+                    .await?;
                 let pin = $db
                     .append_resource(&mut tx, owner, resource, expected, archive)
                     .await?;
