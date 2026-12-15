@@ -4650,6 +4650,7 @@ impl SqliteStorage {
         let mut read = sql::begin(&self.pool).await?;
         guard_session_child_uuids_sqlite(&mut read, children).await?;
         let mut checked = std::collections::HashSet::new();
+        let mut missing = None;
         for (env, seq, payload) in rows.iter() {
             if checked.insert(&env.session_id)
                 && sql::query("SELECT id FROM sessions WHERE id = ?1")
@@ -4658,15 +4659,23 @@ impl SqliteStorage {
                     .await?
                     .is_none()
             {
-                // Let SQLite report the original FK error so the writer can
-                // isolate this session. The snapshot has no parent and this
-                // branch never commits, even if FK enforcement is disabled.
-                super::turn_cache_facts::upsert_event_row_sqlite(&mut read, env, *seq, payload)
-                    .await?;
-                anyhow::bail!("missing SQLite event session {}", env.session_id);
+                missing = Some((*env, *seq, payload));
+                break;
             }
         }
-        sql::commit(read).await?;
+        sql::rollback(read).await?;
+        if let Some((env, seq, payload)) = missing {
+            // Probe under BEGIN IMMEDIATE after releasing the read snapshot so
+            // writer contention waits on busy_timeout and surfaces the real FK
+            // error instead of upgrading a deferred read into SQLITE_BUSY/517.
+            let mut probe = sql::immediate(&self.pool, "sessions::upsert_event_batch").await?;
+            let result =
+                super::turn_cache_facts::upsert_event_row_sqlite(&mut probe, env, seq, payload)
+                    .await;
+            sql::rollback(probe).await?;
+            result?;
+            anyhow::bail!("missing SQLite event session {}", env.session_id);
+        }
 
         let store = self.artifacts.clone();
         let mut values = rows
@@ -6103,6 +6112,30 @@ mod event_batch_tests {
             .fetch_one(&db.pool)
             .await?;
         assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upsert_event_missing_session_image_probe_surfaces_fk_under_writer_contention()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("wal.db").display());
+        let db = SqliteStorage::connect(&url, dir.path().join("images")).await?;
+        db.migrate().await?;
+        let holder = sql::immediate(&db.pool, "test::writer_contention").await?;
+        let mut missing = image();
+        missing.session_id = "missing".into();
+        let events = [missing];
+        let highwaters = HashMap::new();
+        let probe = db.upsert_event_batch(&events, &highwaters, &[], &[]);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            sql::rollback(holder).await
+        };
+        let (result, released) = tokio::join!(probe, release);
+        released?;
+        let error = result.unwrap_err();
+        assert!(is_foreign_key_violation_error(&error), "{error:#}");
         Ok(())
     }
 }
