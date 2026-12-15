@@ -1,0 +1,371 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draven <dravengarden@gmail.com>
+Date: Tue, 15 Dec 2026 06:05:54 +0000
+Subject: [PATCH] Handle ephemeral ACP side questions on the active Claude
+ query
+
+Cowboy-Delta: cowboy-side-question
+Upstream: cowboy-specific
+Drop-When: Matrix adopts native ACP side questions with isolated cancellation and history
+Tests: src/tests/v1/side-question.test.ts src/tests/v1/acp-agent.test.ts src/tests/acp-scenarios/compare.ts
+
+diff --git a/src/tests/acp-scenarios/__snapshots__/air/session-load-replay.jsonl b/src/tests/acp-scenarios/__snapshots__/air/session-load-replay.jsonl
+index 7948e10913b7c73be48894d174e710a3443d93df..a6e2385e9b9e707251259ff3d968be1a27672e2a 100644
+--- a/src/tests/acp-scenarios/__snapshots__/air/session-load-replay.jsonl
++++ b/src/tests/acp-scenarios/__snapshots__/air/session-load-replay.jsonl
+@@ -1,4 +1,4 @@
+-{"kind":"initialize","payload":{"_meta":{"jetbrains":{"air":{"capabilities":["sessionFailure","agentFileChangeReport","nativeSubagentSessions","asyncTasks","customInstructions","recommendedValue","diffPatch","planFile","backgroundSubagents","sessionWriterGuard","modelList","knownModels"],"goal":{"actions":["set","clear"],"controlMethod":"_session/goal","version":1},"version":1}},"sessionRead":{"filters":{"subagents":{}},"subagents":{},"supported":true},"steering":{"supported":true}},"agentCapabilities":{"_meta":{"authStatus":{},"claudeCode":{"promptQueueing":true}},"auth":{"logout":{},"status":{}},"loadSession":true,"mcpCapabilities":{"acp":true,"http":true,"sse":true},"promptCapabilities":{"embeddedContext":true,"image":true},"providers":{},"quota":{},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"options":{},"resume":{},"status":{},"subagents":{},"systemPrompt":{"mode":{"override":{}}},"title":{}}},"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"<version>"},"authMethods":[],"protocolVersion":1}}
++{"kind":"initialize","payload":{"_meta":{"jetbrains":{"air":{"capabilities":["sessionFailure","agentFileChangeReport","nativeSubagentSessions","asyncTasks","customInstructions","recommendedValue","diffPatch","planFile","backgroundSubagents","sessionWriterGuard","modelList","knownModels"],"goal":{"actions":["set","clear"],"controlMethod":"_session/goal","version":1},"version":1}},"sessionRead":{"filters":{"subagents":{}},"subagents":{},"supported":true},"steering":{"supported":true}},"agentCapabilities":{"_meta":{"authStatus":{},"claudeCode":{"promptQueueing":true},"cowboy/sideQuestion":{"cancel":true,"multiTurn":true,"promote":false,"streaming":false,"version":1}},"auth":{"logout":{},"status":{}},"loadSession":true,"mcpCapabilities":{"acp":true,"http":true,"sse":true},"promptCapabilities":{"embeddedContext":true,"image":true},"providers":{},"quota":{},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"options":{},"resume":{},"status":{},"subagents":{},"systemPrompt":{"mode":{"override":{}}},"title":{}}},"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"<version>"},"authMethods":[],"protocolVersion":1}}
+ {"kind":"sessionUpdate","payload":{"sessionId":"<session>","update":{"content":{"text":"Fix the bug","type":"text"},"messageId":"00000000-0000-4000-8000-00000000c001","sessionUpdate":"user_message_chunk"}}}
+ {"kind":"sessionUpdate","payload":{"sessionId":"<session>","update":{"content":{"text":"Check the file.","type":"text"},"messageId":"msg_r1","sessionUpdate":"agent_thought_chunk"}}}
+ {"kind":"sessionUpdate","payload":{"sessionId":"<session>","update":{"content":{"text":"I will edit it.","type":"text"},"messageId":"msg_r1","sessionUpdate":"agent_message_chunk"}}}
+diff --git a/src/tests/acp-scenarios/__snapshots__/air/session-setup.jsonl b/src/tests/acp-scenarios/__snapshots__/air/session-setup.jsonl
+index 411437da91abb012558a416e83bbaa7a96aba125..7f7e586c287f8114318072a02c10ee55a76b741b 100644
+--- a/src/tests/acp-scenarios/__snapshots__/air/session-setup.jsonl
++++ b/src/tests/acp-scenarios/__snapshots__/air/session-setup.jsonl
+@@ -1,3 +1,3 @@
+-{"kind":"initialize","payload":{"_meta":{"jetbrains":{"air":{"capabilities":["sessionFailure","agentFileChangeReport","nativeSubagentSessions","asyncTasks","customInstructions","recommendedValue","diffPatch","planFile","backgroundSubagents","sessionWriterGuard","modelList","knownModels"],"goal":{"actions":["set","clear"],"controlMethod":"_session/goal","version":1},"version":1}},"sessionRead":{"filters":{"subagents":{}},"subagents":{},"supported":true},"steering":{"supported":true}},"agentCapabilities":{"_meta":{"authStatus":{},"claudeCode":{"promptQueueing":true}},"auth":{"logout":{},"status":{}},"loadSession":true,"mcpCapabilities":{"acp":true,"http":true,"sse":true},"promptCapabilities":{"embeddedContext":true,"image":true},"providers":{},"quota":{},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"options":{},"resume":{},"status":{},"subagents":{},"systemPrompt":{"mode":{"override":{}}},"title":{}}},"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"<version>"},"authMethods":[],"protocolVersion":1}}
++{"kind":"initialize","payload":{"_meta":{"jetbrains":{"air":{"capabilities":["sessionFailure","agentFileChangeReport","nativeSubagentSessions","asyncTasks","customInstructions","recommendedValue","diffPatch","planFile","backgroundSubagents","sessionWriterGuard","modelList","knownModels"],"goal":{"actions":["set","clear"],"controlMethod":"_session/goal","version":1},"version":1}},"sessionRead":{"filters":{"subagents":{}},"subagents":{},"supported":true},"steering":{"supported":true}},"agentCapabilities":{"_meta":{"authStatus":{},"claudeCode":{"promptQueueing":true},"cowboy/sideQuestion":{"cancel":true,"multiTurn":true,"promote":false,"streaming":false,"version":1}},"auth":{"logout":{},"status":{}},"loadSession":true,"mcpCapabilities":{"acp":true,"http":true,"sse":true},"promptCapabilities":{"embeddedContext":true,"image":true},"providers":{},"quota":{},"sessionCapabilities":{"additionalDirectories":{},"close":{},"delete":{},"fork":{},"list":{},"options":{},"resume":{},"status":{},"subagents":{},"systemPrompt":{"mode":{"override":{}}},"title":{}}},"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"<version>"},"authMethods":[],"protocolVersion":1}}
+ {"kind":"newSession","payload":{"configOptions":[{"category":"model","currentValue":"claude-sonnet-4-6","description":"AI model to use","id":"model","name":"Model","options":[{"description":"Fast","name":"Claude Sonnet 4.6","value":"claude-sonnet-4-6"}],"type":"select"},{"category":"mode","currentValue":"auto","description":"Session permission mode","id":"mode","name":"Mode","options":[{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Always ask before making changes","name":"Manual","value":"default"},{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Automatically accept all file edits","name":"Accept edits","value":"acceptEdits"},{"_meta":{"jetbrains":{"air":{"kind":"plan","version":1}}},"description":"Create a plan before making changes","name":"Plan","value":"plan"},{"_meta":{"jetbrains":{"air":{"kind":"auto_review","version":1}}},"description":"Claude handles permission decisions","name":"Auto","value":"auto"},{"_meta":{"jetbrains":{"air":{"kind":"full_access","version":1}}},"description":"Accepts all permissions","name":"Bypass permissions","value":"bypassPermissions"}],"type":"select"}],"modes":{"availableModes":[{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Always ask before making changes","id":"default","name":"Manual"},{"_meta":{"jetbrains":{"air":{"kind":"standard","version":1}}},"description":"Automatically accept all file edits","id":"acceptEdits","name":"Accept edits"},{"_meta":{"jetbrains":{"air":{"kind":"plan","version":1}}},"description":"Create a plan before making changes","id":"plan","name":"Plan"},{"_meta":{"jetbrains":{"air":{"kind":"auto_review","version":1}}},"description":"Claude handles permission decisions","id":"auto","name":"Auto"},{"_meta":{"jetbrains":{"air":{"kind":"full_access","version":1}}},"description":"Accepts all permissions","id":"bypassPermissions","name":"Bypass permissions"}],"currentModeId":"auto"},"sessionId":"<session>"}}
+ {"kind":"sessionUpdate","payload":{"sessionId":"<session>","update":{"availableCommands":[{"description":"Show the MCP servers and their status, or reconnect, enable, or disable a server","input":{"hint":"[reconnect|enable|disable [<server>|all]]"},"name":"mcp"},{"description":"Manage Claude Code plugins and marketplaces","input":{"hint":"[install|uninstall|enable|disable|update|list|marketplace …] …"},"name":"plugin"}],"sessionUpdate":"available_commands_update"}}}
+diff --git a/src/tests/acp-scenarios/compare.ts b/src/tests/acp-scenarios/compare.ts
+index 244f6ddaedd37fb7c05d21f3846ef4220f05b490..22bfe9943c0db1594ba98ee265c0056c1fa711f2 100644
+--- a/src/tests/acp-scenarios/compare.ts
++++ b/src/tests/acp-scenarios/compare.ts
+@@ -331,6 +331,7 @@ export function compareWithBaseline(baseline: Recorded[], traffic: Recorded[]):
+   const current = withoutSandboxNetworkSettlements(
+     traffic
+       .map(withoutSessionReadCapability)
++      .map((record) => withoutAgentCapability(record, "_meta", "cowboy/sideQuestion"))
+       .map((record) =>
+         withoutTopLevelAgentCapability(
+           withoutAgentCapability(
+diff --git a/src/tests/v1/acp-agent.test.ts b/src/tests/v1/acp-agent.test.ts
+index 4bb43c0a72c4a1ca34933317c2582a03939951e8..ddda6279c012a7d504e6bdf5ecd52504ebcf8e46 100644
+--- a/src/tests/v1/acp-agent.test.ts
++++ b/src/tests/v1/acp-agent.test.ts
+@@ -20623,6 +20623,60 @@ describe("emitRawSDKMessages", () => {
+     };
+   }
+ 
++  it("routes progress during a live prompt only to the side conversation", async () => {
++    const { agent, updates, extNotifications } = createMockAgentWithExtNotification();
++    const ids = { sessionId: "test-session", conversationId: "aside", requestId: "req" };
++    let accept!: (frame: object) => void;
++    const progress = new Promise((resolve) => {
++      accept = resolve;
++    });
++    let finishMain!: () => void;
++    const result = new Promise((resolve) => {
++      finishMain = () => resolve(createResultMessage());
++    });
++    injectSession(
++      agent,
++      [progress, result, { type: "system", subtype: "session_state_changed", state: "idle" }],
++      true,
++    );
++    const session = agent.sessions[ids.sessionId];
++    const pendingControlResponses = new Map();
++    Object.assign(session.query, {
++      pendingControlResponses,
++      askSideQuestion: async () => {
++        pendingControlResponses.set("sdk", true);
++        accept({
++          type: "system",
++          subtype: "control_request_progress",
++          request_id: "sdk",
++          status: "started",
++        });
++        return await new Promise((resolve) => {
++          finish = () => resolve({ response: "side answer" });
++        });
++      },
++    });
++    let finish!: () => void;
++    const main = agent.prompt({
++      sessionId: ids.sessionId,
++      prompt: [{ type: "text", text: "main" }],
++    });
++    await vi.waitFor(() => expect(session.activeTurn).toBeTruthy());
++    const side = agent.sideQuestions.ask({ ...ids, question: "aside?" });
++    await vi.waitFor(() =>
++      expect(extNotifications).toContainEqual({
++        method: "_session/side_question/update",
++        params: { ...ids, kind: "status", status: "started" },
++      }),
++    );
++    finish();
++    await expect(side).resolves.toMatchObject({ answer: "side answer" });
++    finishMain();
++    await expect(main).resolves.toMatchObject({ stopReason: "end_turn" });
++    expect(JSON.stringify(updates)).not.toContain("side answer");
++    expect(JSON.stringify(extNotifications)).not.toContain("control_request_progress");
++  });
++
+   it("emits all raw messages when set to true", async () => {
+     const { agent, extNotifications } = createMockAgentWithExtNotification();
+     const systemMsg = {
+diff --git a/src/tests/v1/side-question.test.ts b/src/tests/v1/side-question.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6fae2380b8d3e7a06726b2cf80e1e85581d35854
+--- /dev/null
++++ b/src/tests/v1/side-question.test.ts
+@@ -0,0 +1,60 @@
++import { expect, test, vi } from "vitest";
++import { ClaudeAcpAgent } from "../../v1/acp-agent.js";
++import type { AcpClient } from "../../acp-client.js";
++
++const ids = { sessionId: "main", conversationId: "c", requestId: "r" };
++function fixture() {
++  const extNotification = vi.fn(async () => {});
++  const sessionUpdate = vi.fn(async () => {});
++  const agent = new ClaudeAcpAgent({ sessionUpdate, extNotification } as unknown as AcpClient, {
++    log: () => {},
++    error: () => {},
++  });
++  const pendingControlResponses = new Map([["existing", true]]);
++  const interrupt = vi.fn();
++  const askSideQuestion = vi.fn((question: string, { signal }: { signal: AbortSignal }) => {
++    pendingControlResponses.set("control-" + question, true);
++    if (question === "now") return Promise.resolve({ response: "answer", synthetic: true });
++    return new Promise((_, reject) =>
++      signal.addEventListener("abort", () => reject(new Error("cancelled"))),
++    );
++  });
++  const query = { askSideQuestion, pendingControlResponses, interrupt };
++  agent.sessions.main = { query, activeTurn: {} } as unknown as typeof agent.sessions.main;
++  return { side: agent.sideQuestions, query, extNotification, sessionUpdate };
++}
++test("ask bypasses the active prompt and forwards ephemeral history", async () => {
++  const { side, query, sessionUpdate } = fixture();
++  expect(
++    await side.ask({ ...ids, question: "now", history: [{ question: "first", answer: "one" }] }),
++  ).toEqual({ requestId: "r", conversationId: "c", answer: "answer", synthetic: true });
++  expect(query.askSideQuestion).toHaveBeenCalledWith("now", {
++    history: [{ question: "first", response: "one" }],
++    signal: expect.any(AbortSignal),
++  });
++  expect(sessionUpdate).not.toHaveBeenCalled();
++  expect(side.cancel(ids)).toEqual({ cancelled: false });
++});
++test("progress and cancellation are scoped to the SDK request, discard aborts the rest", async () => {
++  const { side, query, extNotification, sessionUpdate } = fixture();
++  const a = side.ask({ ...ids, question: "a" });
++  const b = side.ask({ ...ids, question: "b", requestId: "second" });
++  await side.progress(query, "existing", "started");
++  await side.progress(query, "control-a", "started");
++  await side.progress(query, "control-b", "api_retry");
++  expect(extNotification.mock.calls).toEqual([
++    ["_session/side_question/update", { ...ids, kind: "status", status: "started" }],
++    [
++      "_session/side_question/update",
++      { ...ids, requestId: "second", kind: "status", status: "retrying" },
++    ],
++  ]);
++  expect(side.cancel({ ...ids, conversationId: "other" })).toEqual({ cancelled: false });
++  expect(side.cancel(ids)).toEqual({ cancelled: true });
++  await expect(a).rejects.toThrow("cancelled");
++  expect(query.askSideQuestion.mock.calls[1][1].signal.aborted).toBe(false);
++  expect(side.discard(ids)).toEqual({ discarded: true });
++  await expect(b).rejects.toThrow("cancelled");
++  expect(query.interrupt).not.toHaveBeenCalled();
++  expect(sessionUpdate).not.toHaveBeenCalled();
++});
+diff --git a/src/v1/acp-agent.ts b/src/v1/acp-agent.ts
+index 301660dd214b5f80c754872e4d0020ca3489b3c3..4a2cb7d1365705d3adc99a9840ba56c95eca7491 100644
+--- a/src/v1/acp-agent.ts
++++ b/src/v1/acp-agent.ts
+@@ -1,3 +1,4 @@
++import * as side from "./side-question.js";
+ import {
+   agent as acpAgent,
+   AgentApp,
+@@ -1734,6 +1735,13 @@ type SessionCreation = {
+ };
+ 
+ export class ClaudeAcpAgent {
++  readonly sideQuestions = new side.SideQuestions(
++    (id) => {
++      const session = this.sessions[id];
++      return session?.queryClosed ? undefined : session?.query;
++    },
++    (method, params) => this.client.extNotification(method, params),
++  );
+   sessions: {
+     [key: string]: Session;
+   };
+@@ -1962,6 +1970,13 @@ export class ClaudeAcpAgent {
+       protocolVersion: 1,
+       agentCapabilities: {
+         _meta: {
++          "cowboy/sideQuestion": {
++            version: 1,
++            streaming: false,
++            multiTurn: true,
++            cancel: true,
++            promote: false,
++          },
+           claudeCode: {
+             promptQueueing: true,
+           },
+@@ -5159,6 +5174,14 @@ export class ClaudeAcpAgent {
+           return;
+         }
+ 
++        if (message.type === "system" && message.subtype === "control_request_progress") {
++          // A failed progress write must not tear down the main query consumer.
++          await this.sideQuestions
++            .progress(session.query, message.request_id, message.status)
++            .catch((error) => this.logger.error("Side question progress delivery failed", error));
++          continue;
++        }
++
+         if (
+           session.emitRawSDKMessages &&
+           shouldEmitRawMessage(session.emitRawSDKMessages, message)
+@@ -6163,10 +6186,6 @@ export class ClaudeAcpAgent {
+                   lastRefusalExplanation = message.api_refusal_explanation ?? message.content;
+                 }
+                 break;
+-              // `control_request_progress` only reports on side_question
+-              // control requests, which this adapter never issues.
+-              case "control_request_progress":
+-                break;
+               case "background_tasks_changed": {
+                 await asyncTasks.backgroundTasksChanged(message.tasks);
+                 // A level signal: the full live background-task set on every
+@@ -8332,6 +8351,7 @@ export class ClaudeAcpAgent {
+       return;
+     }
+     session.queryClosed = true;
++    this.sideQuestions.close(session.query);
+     for (const [sessionId, candidate] of Object.entries(this.sessions)) {
+       if (candidate !== session) continue;
+       // Its list row now shows what the registry and the transcript tell.
+@@ -12361,6 +12381,13 @@ export function v1AgentApp(
+       ofRootSession("prompt", (ctx) => runPromptWithCancellation(agent, ctx.params, ctx.signal)),
+     )
+     .onNotification(methods.agent.session.cancel, (ctx) => agent.cancel(ctx.params))
++    .onRequest(side.method, side.ask, async (ctx) => agent.sideQuestions.ask(ctx.params))
++    .onRequest(side.method + "/cancel", side.request, async (ctx) =>
++      agent.sideQuestions.cancel(ctx.params),
++    )
++    .onRequest(side.method + "/discard", side.conversation, async (ctx) =>
++      agent.sideQuestions.discard(ctx.params),
++    )
+     .onRequest<SteerRequest, SteerResponse>(STEER_METHOD, { parse: parseSteerRequest }, (ctx) =>
+       agent.steer(ctx.params),
+     )
+diff --git a/src/v1/side-question.ts b/src/v1/side-question.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8d4aa98244d310ba3a91b1e2b2e2900c5f0db58
+--- /dev/null
++++ b/src/v1/side-question.ts
+@@ -0,0 +1,107 @@
++import { RequestError } from "@agentclientprotocol/sdk/unstable";
++import { z } from "zod";
++
++export const method = "_session/side_question";
++export const conversation = z.object({
++  sessionId: z.string().min(1),
++  conversationId: z.string().min(1),
++});
++export const request = conversation.extend({ requestId: z.string().min(1) });
++export const ask = request.extend({
++  question: z.string().min(1),
++  history: z.array(z.object({ question: z.string(), answer: z.string() })).optional(),
++});
++type Identity = z.infer<typeof request>;
++type Active = Identity & { controller: AbortController; query: object; controlId?: string };
++
++// Present at runtime in SDK 0.3.341 but omitted from the published Query type.
++interface SideQuery {
++  pendingControlResponses?: Map<string, unknown>;
++  askSideQuestion(
++    question: string,
++    options: { signal: AbortSignal; history: { question: string; response: string }[] },
++  ): Promise<{ response: string; synthetic?: boolean } | null>;
++}
++
++export class SideQuestions {
++  private active = new Set<Active>();
++
++  constructor(
++    private lookup: (id: string) => object | undefined,
++    private notify: (method: string, params: Record<string, unknown>) => Promise<void>,
++  ) {}
++
++  async ask({ question, history = [], ...ids }: z.infer<typeof ask>) {
++    const query = this.lookup(ids.sessionId) as SideQuery | undefined;
++    if (!query) throw RequestError.sessionNotFound(ids.sessionId);
++    if (!query.askSideQuestion)
++      throw RequestError.internalError(undefined, "Side questions unavailable in this SDK");
++    for (const item of this.active) {
++      if (item.sessionId === ids.sessionId && item.requestId === ids.requestId)
++        throw RequestError.invalidParams(undefined, "Duplicate side question");
++    }
++    const item: Active = { ...ids, controller: new AbortController(), query };
++    this.active.add(item);
++    try {
++      // The SDK assigns its own random control ID and registers it synchronously.
++      // Observe only the new entry, without mutating the SDK's response table.
++      const before = new Set(query.pendingControlResponses?.keys());
++      const result = query.askSideQuestion(question, {
++        history: history.map(({ question, answer }) => ({ question, response: answer })),
++        signal: item.controller.signal,
++      });
++      item.controlId = Array.from(query.pendingControlResponses?.keys() ?? []).find(
++        (id) => !before.has(id),
++      );
++      const reply = await result;
++      item.controller.signal.throwIfAborted();
++      if (!reply) throw RequestError.internalError(undefined, "Side question returned no answer");
++      return {
++        requestId: ids.requestId,
++        conversationId: ids.conversationId,
++        answer: reply.response,
++        synthetic: reply.synthetic,
++      };
++    } finally {
++      this.active.delete(item);
++    }
++  }
++
++  async progress(query: object, id: string, status: string) {
++    for (const { query: owner, controlId, controller, ...ids } of this.active) {
++      if (owner === query && controlId === id && !controller.signal.aborted) {
++        await this.notify(method + "/update", {
++          ...ids,
++          kind: "status",
++          status: status === "started" ? "started" : "retrying",
++        });
++      }
++    }
++  }
++
++  cancel(ids: Identity) {
++    for (const item of this.active) {
++      if (
++        item.sessionId === ids.sessionId &&
++        item.requestId === ids.requestId &&
++        item.conversationId === ids.conversationId &&
++        !item.controller.signal.aborted
++      ) {
++        item.controller.abort();
++        return { cancelled: true };
++      }
++    }
++    return { cancelled: false };
++  }
++
++  discard(ids: z.infer<typeof conversation>) {
++    for (const item of this.active)
++      if (item.sessionId === ids.sessionId && item.conversationId === ids.conversationId)
++        item.controller.abort();
++    return { discarded: true };
++  }
++
++  close(query: object) {
++    for (const item of this.active) if (item.query === query) item.controller.abort();
++  }
++}
