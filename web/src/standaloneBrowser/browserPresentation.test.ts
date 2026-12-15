@@ -159,7 +159,13 @@ test("mobile_browser_rows_offer_open_only", () => {
           browser: {
             browser_id: id,
             label: "Research",
-            machine_id: "ovh",
+            origin: "general" as const,
+            id: "brw-abc123",
+            machines: [{ machine_id: "ovh", guarded: false }],
+            pinned: false,
+            pinned_machine: null,
+            state: "attached",
+            accounts: [],
             folder_id: "f",
             running: true,
             deleting: false,
@@ -169,7 +175,7 @@ test("mobile_browser_rows_offer_open_only", () => {
     );
     assert(html.includes('data-workspace-kind="browser"'));
     assert(html.includes("Research"));
-    assert(html.includes("Running · ovh"));
+    assert(html.includes("Running · OVH"));
     assertEquals(html.includes('aria-label="Actions for Research"'), desktop);
   }
 });
@@ -186,8 +192,10 @@ test("AccountOrigin renders an embedded pinned Stage without a Machine chooser",
 
 test("SharedOrigin offers each member and warns about the destination guard", () => {
   const picker = renderToStaticMarkup(createElement(SharedOrigin));
-  assert(picker.includes("codex · Finch"));
-  assert(picker.includes("grok · Fox"));
+  assert(
+    picker.includes("Finch") && picker.includes("codex") && picker.includes("Browser enabled"),
+  );
+  assert(picker.includes("Fox") && picker.includes("grok") && picker.includes("Browser disabled"));
   assert(picker.includes("Claude and Anthropic sites are blocked"));
 });
 

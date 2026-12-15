@@ -72,7 +72,10 @@ test("browser_rows_join_the_sessions_tree_in_their_folder", () => {
     [],
     browsers,
   );
-  assertEquals(tree.rows.map(sessionTreeRowKey), ["browser:brw-abc123"]);
+  assertEquals(tree.rows.map(sessionTreeRowKey), ["section:browsers"]);
+  const section = tree.rows[0];
+  assert(section?.kind === "browser" && "browsers" in section);
+  assertEquals(section.browsers[0]?.browser_id, "brw-abc123");
   // A folder that no longer exists files the browser at the top level.
   assertEquals(tree.folderOf.get("browser:brw-abc123"), null);
 });
@@ -82,7 +85,13 @@ test("mobile_browser_rows_follow_folder_expansion_and_keep_the_standalone_key", 
   const browser = {
     browser_id: "brw-abc123",
     label: "Research",
-    machine_id: "ovh",
+    origin: "general" as const,
+    id: "brw-abc123",
+    machines: [{ machine_id: "ovh", guarded: false }],
+    pinned: false,
+    pinned_machine: null,
+    state: "attached",
+    accounts: [],
     folder_id: folder.id,
     deleting: false,
     running: true,
@@ -145,7 +154,7 @@ test("same id in different origins opens separate tabs and only general browsers
     rows.map((row) => row.browser_id),
     [`account/${id}`, `shared/${id}`, "brw-abc123"],
   );
-  assertEquals(rows[0]?.machine_id, "ALPHA only");
+  assertEquals(rows[0]?.pinned_machine, "alpha");
   assert(rows[1]?.running);
   for (const row of rows) {
     assertEquals(browserIdOf(browserKey(row.browser_id)), row.browser_id);

@@ -1,3 +1,4 @@
+import { BrowserSection } from "../standaloneBrowser/BrowserSection";
 import {
   folderRowDependencies,
   sessionRowDependencies,
@@ -630,6 +631,7 @@ export function renderSessionTreeRow(
 ): React.JSX.Element | null {
   const sharedLive = desktopRows?.live;
   if (row.kind === "pinned_doc") return <SidebarPinnedDocRow key={rowKey} row={row} ctx={ctx} />;
+  if (row.kind === "browser" && "browsers" in row) return <BrowserSection key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "browser") return <SidebarBrowserRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child") return <SessionListChildRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child-overflow") {
