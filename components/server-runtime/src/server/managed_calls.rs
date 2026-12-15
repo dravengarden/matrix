@@ -1,5 +1,12 @@
 //! Product observations use the same parent visibility boundary as transcripts.
 
+/// Temporary owner-approved Controller exception (chg-4q5fn0) until P10
+/// unifies runtime policy. Never use this to skip account or Machine admission.
+pub fn relaxed_first_party_provider(provider: &str) -> bool {
+    const RELAX_FIRST_PARTY_CALL_LIMITS: bool = true;
+    RELAX_FIRST_PARTY_CALL_LIMITS && matches!(provider, "claude-code" | "codex" | "antigravity")
+}
+
 mod approval;
 mod cleared_workers;
 mod coordinator;

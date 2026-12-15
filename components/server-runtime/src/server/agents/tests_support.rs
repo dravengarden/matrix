@@ -96,6 +96,7 @@ pub(in crate::server) async fn seed(state: &AppState, provider: &str) -> Result<
         "matrix-pi-anthropic" => {
             include_str!("../../../../../plugins/matrix-pi-anthropic/provider.json")
         }
+        "matrix-pi-gemini" => include_str!("../../../../../plugins/matrix-pi-gemini/provider.json"),
         "antigravity" => include_str!("../../../../../plugins/antigravity/provider.json"),
         "codex" => include_str!("../../../../../plugins/codex/provider.json"),
         _ => unreachable!(),
