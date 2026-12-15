@@ -142,7 +142,10 @@ impl RemoteRuntime {
             .as_ref()
             .ok_or("Side question connection unavailable")?
             .try_send(command)
-            .map_err(|_| "Side question connection busy")?;
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => "Side question connection busy",
+                mpsc::error::TrySendError::Closed(_) => "Side question connection closed",
+            })?;
         live.pending
             .insert(id, (session.to_owned(), request, conversation));
         Ok(())
