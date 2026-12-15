@@ -31,13 +31,11 @@ term in P1–P8 as Provider, including same-Provider grouping in req-v2p601.
 Reconcile the staged glossary and copy lint at close. Keep infrastructure
 keys, historical IDs, signed package identities and approval records intact.
 
-Resolve four independent decisions before effects. Provider and all transit
-Credentials determine Floor. Model lineage determines Model Gate. Protocol and
-capabilities determine adapter compatibility. Entitlement determines spend and
-Quota Pool. Require all four plus req-v2p702. A positive decision on one axis
-grants nothing on another. Preserve the complete chg-qrmhf1 coverage matrix,
-even when a request carries no credential. Matrix can constrain its own
-traffic and credential use, never upstream account decisions.
+Require four independent decisions plus req-v2p702. Apply the compiled
+Floor matrix in req-v2p903, Model Gate by lineage, adapter compatibility by
+Protocol and capabilities, and spend and quota by Entitlement. Preserve
+chg-qrmhf1 coverage even for credential-free operations. Matrix controls
+its own effects and cannot guarantee upstream account decisions.
 
 ## Migration / Compatibility
 
@@ -46,13 +44,18 @@ traffic and credential use, never upstream account decisions.
    separate work. Inventory pins, Sessions, native conversations, keepers,
    workers, queues, binding snapshots, MCP plans and credential generations.
 2. **P9-A** ships additive readers and copy parity before writers, Cards,
-   destination and BYOK guards, then unified Pi and Cloudflare Workers AI
+   tuple rules, destination and BYOK guards, then unified Pi and Cloudflare Workers AI
    with DeepSeek. Prove all Protocols and restricted refusals before activation.
    Keep every legacy `matrix-pi-*` package and its installed generation.
    Map signed legacy tuples uniquely for display. Leave ambiguous bindings
    on their original path and refuse new conversions. Opt in future work by
    explicit revision or req-v2p502 replacement when the frozen pair changes.
    Never retarget aliases, active or queued work, snapshots or recovery.
+   Replace chg-qrmhf1’s single-host Antigravity selector only after a durable
+   admission freeze, equivalent Controller and Machine checks, and explicit
+   host enrollment. Bind both guards to the same approved enrollment set.
+   Until then retain the stricter pin. Never expand a live
+   binding or change Anthropic’s unique OVH pin.
 3. **P9-B** adds OpenRouter with large catalogs, lineage gates, auto fence
    and Serving Host controls, then Relace Fast Apply and Embed with capped grants,
    then Custom Endpoint only after descriptor and destination tests pass.
@@ -109,15 +112,15 @@ and anthropic_messages.
    Discovered, Verified, Unsupported or Unknown. Distinguish supply variants
    by Offering ID. Preserve unclassified models with Unknown lineage.
 4. Backend is Runtime × Protocol. Reserve native for signed integrations.
-   Lock native Claude Code to Anthropic,
-   Antigravity to Google and Codex to OpenAI. Keep separately signed variants
-   isolated under req-6m3v9f. One Pi serves OpenAI API, Anthropic API, DeepSeek, Cloudflare Workers AI,
+   Lock official Claude Code to Anthropic, Antigravity to Google and Codex
+   to OpenAI. Isolate separately signed variants under req-6m3v9f.
+   One Pi serves OpenAI API, Anthropic API, DeepSeek, Cloudflare Workers AI,
    OpenRouter, Relace and Custom Endpoints via
    openai_chat, openai_responses or anthropic_messages. Intersect signed
    adapter support, task, Account schema and Offering capabilities. Require
    Verified evidence for automated use and safety-critical features.
-   For manual use accept Declared or Discovered functional support after warning. Negative or conflicting evidence
-   denies. Agent fixes one (Runtime, Account) including immutable Credential
+   For manual use accept Declared or Discovered functional support after warning.
+   Negative or conflicting evidence denies. Agent fixes one (Runtime, Account) including immutable Credential
    and Entitlement. Each revision selects one default within a finite allowed
    Offering shortlist for that Account. Route orders Agent candidates.
 
@@ -156,30 +159,38 @@ confirmation.
 
 - Verified-by: manual:Install a fifth standard API Provider with one signed descriptor alone. Test connection, selection and launch with unchanged Runtime packages, Settings IA and New Session. Reject unsigned, stale and Floor-bearing variants.
 
-### ADDED req-v2p903: Preserve restricted authority at every boundary
+### ADDED req-v2p903: Enforce compiled Floor and compatibility rules per tuple
 
-Extend req-pa7k01. Resolve Provider from trusted registration, signed Backend
-compatibility, bound Account, Credential schema and operation. Never infer
-from model, Protocol or caller. Deny ambiguous or missing evidence. Controller
-and Machine independently enforce chg-qrmhf1 req-v2f001 before placement,
-custody, reuse and each effect. Require legacy pin AND Provider Floor, unique
-enrolled OVH, static IPv4, fresh egress_facts, local policy and verified
-lifetime ipv4_only_v1 confinement for official Anthropic including Pi API.
-Reject every Anthropic OAuth schema on Pi from input through launch. Preserve
-native-only Claude subscriptions. Keep Antigravity's exact OVH pin,
-ipv4_only_v1 and personal consumer isolation under req-zvd62w and req-9d9b13.
-Never share, switch or reroute its subscription.
+Extend req-pa7k01 and chg-qrmhf1 req-v2f001. Effective Floor = Provider Floor
+∩ (Provider, Runtime, CredentialSchema) Rule ∩ every Transit Credential Floor.
+Controller and Machine independently require compiled compatibility and
+host-owned authorization before save, placement, custody, launch, reuse and
+each effect at their respective boundaries. Host policy may only narrow.
+Neither signed descriptors nor Custom Endpoints may declare or relax rules.
+Resolve from trusted registration, signed generation, Account and exact schema
+or a closed operation mapping. Never infer from model, Protocol or caller.
+Deny missing or conflicting evidence and every unlisted anthropic or google
+tuple. Family notation denotes typed schemas, never configurable wildcards.
 
-Intersect every transit Credential Floor. Forbid Anthropic BYOK forwarding
-through any intermediary including OpenRouter and Cloudflare AI Gateway,
-without override. Bind secrets to their issuing Provider and audience. Reject
-foreign vault references, recognized restricted tokens, forwarding options and
-unverifiable transit chains before save or use. Permit only own-key or
-own-credit third-party access. It inherits zero Anthropic or Antigravity
-placement restrictions on Hawk, Falcon and OVH, including Claude on OpenRouter
-credits and third-party anthropic_messages.
+| (Provider, Runtime, CredentialSchema) | Mandatory decision |
+| --- | --- |
+| `(anthropic, pi, anthropic.*oauth*)` | Hard deny via compiled FORBIDDEN_SCHEMA_RUNTIME in Controller and Machine, including all Claude subscription aliases and future OAuth versions. Pi accepts only explicitly listed Anthropic API keys. |
+| `(anthropic, pi, anthropic-api-key-v1)` | Exact enrolled OVH pin, static IPv4 and lifetime ipv4_only_v1 kernel confinement. Default agent_initiated = false. |
+| `(anthropic, claude-code, claude-code-auth-v1)` | Same OVH, static IPv4 and ipv4_only_v1 kernel requirements. machine_native only, no portable replication. Require UnsetEnvironment=ANTHROPIC_BASE_URL and clear inherited endpoint and credential overrides. |
+| `(non-anthropic-provider, claude-code, api-key)` | Only individually verified signed variants such as claude-deepseek. Require isolated runtime home, zero Anthropic credentials projected and enforced denial of all Anthropic egress including telemetry and auxiliary clients. Block unverified variants even on OVH. |
+| `(google, antigravity, antigravity-auth-v1)` | Require explicit antigravity-runtime membership by enrolled key within ovh/hawk/falcon and ipv4_only_v1 kernel confinement. Personal consumer subscription only, no Vertex or API keys, sharing, switching or synthetic keepalive. Require a single-member-per-family IPv4-only sealed browser under req-zvd62w and req-9d9b13. |
+| `(google, pi, pi-google-ai-ultra-v1)` | Isolate schema, storage and renewal from Antigravity. Never reuse credentials across runtimes. Pre-warm defaults off. Require explicit owner opt-in and an independent per-Account rate limit. Never synthesize history. Auto-stop on 429 or exhaustion. |
+| `(google, pi, gemini-api-key-*)` | Deny until each version has a distinct compiled API-key schema and explicit host Floor. Never accept Ultra or Antigravity credentials. |
+| Ordinary third-party Pi with own key or credits | Floor::None for OpenRouter, Cloudflare Workers AI, Relace and Custom Endpoints. No Anthropic or Antigravity OVH or IPv4 restrictions on Hawk, Falcon or OVH, including Claude via OpenRouter credits or third-party anthropic_messages. Enforce req-v2p904 and paid API agent_initiated = false by default. |
 
-- Verified-by: manual:Exercise every P0 path across all three Machines with missing pins, stale facts, OAuth aliases, BYOK and own-credit controls. Require zero restricted effects on denial.
+Keep both guards, fresh egress_facts and verified process enforcement for
+confined tuples. Bind secrets to issuer and audience. Hard-forbid Anthropic
+BYOK forwarding through any intermediary including OpenRouter and Cloudflare
+AI Gateway without override. Reject foreign references, restricted tokens in
+third-party fields, forwarding options and unverifiable transit before save
+or use. Never grant Floor::None from an unknown tuple.
+
+- Verified-by: manual:Run every row and P0 path on all three hosts. Toggle membership, stale facts and confinement, swap Google schemas, inject OAuth aliases and BYOK, test variant isolation, second browser member and 429 stop. Require zero denied effects and successful own-credit controls.
 
 ### ADDED req-v2p904: Reserve restricted destinations and prevent SSRF
 
@@ -281,9 +292,7 @@ choice.
 
 ## Verification
 
-For this draft run Vasco check and check-diff against origin/main. Before
-implementation cutover require the above fixtures,
-anthropic_never_leaves_floor, check-compact, test-postgres, copy and rollback
-rehearsals, Card budget and secret isolation checks, and separately authorized
-host and continuity receipts. No synthetic result establishes live
-confinement.
+Run Vasco check and check-diff against origin/main. Before cutover require
+the fixtures above, anthropic_never_leaves_floor, check-compact, test-postgres,
+copy and rollback rehearsals, Card budget and isolation checks, and separately
+authorized host and continuity receipts.
