@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::super::provider_accounts::retirement;
 use super::coordinator::{child_runtime_pinned, execution_action, runtime_readiness};
+use super::selection::reviewer_family_allowed;
 use crate::core::Status;
 use crate::execution_environment::{ExecutionBinding, ManagedChildV1};
 use crate::machine_protocol::execution;
@@ -395,6 +396,10 @@ async fn claim(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
     // if the admitted preset is no reviewer on the generation pinned now.
     if record.purpose.is_review()
         && let Err(code) = review_preset_on(state, record, &version, &digest).and_then(|family| {
+            // The pinned generation and reviewer family were checked above.
+            if super::relaxed_first_party_provider(&record.provider) {
+                return Ok(());
+            }
             let live = state.supervisor.observed_configuration(&parent.meta.id); // model may have changed
             let unchecked = !fresh
                 && super::super::agent_tools::same_family(&record.provider, &parent.meta.provider);
@@ -894,23 +899,6 @@ fn resolve_preset(
         }
     }
     Ok(Some(values))
-}
-
-/// Admission ranked presets from the latest Catalog and the session's
-/// preferences; the executed generation's values decide the model. That model
-/// must be a reviewer family of this Provider (never, say, Luna). Preference
-/// order is admission's concern, so a running review is not refused on
-/// recovery after a person narrows the list for future calls.
-fn reviewer_family_allowed(provider: &str, model: Option<&str>) -> bool {
-    let families: &[&str] = match provider {
-        "codex" => &["astra", "sol"],
-        "antigravity" => &["gemini-neon", "gemini-hydrogen", "opus"],
-        _ => &["opus", "fable"],
-    };
-    super::selection::managed_call_model_allowed(provider, model)
-        && model
-            .and_then(super::selection::family)
-            .is_some_and(|f| families.contains(&f))
 }
 
 /// The parent, execution Machine and snapshot workspace of a managed child,

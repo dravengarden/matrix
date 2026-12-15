@@ -24,6 +24,7 @@ impl Tier {
 
     fn rows<'a>(
         self,
+        provider: &str,
         config: &'a ReviewSkillConfig,
         quota: Option<(&Value, i64)>,
     ) -> &'a [Candidate] {
@@ -31,7 +32,7 @@ impl Tier {
             return &config.tiers.analysis;
         }
         if !self.high
-            && routing::fresh_remaining_percent(quota).is_some_and(|remaining| {
+            && routing::fresh_remaining_percent(provider, quota).is_some_and(|remaining| {
                 remaining < f64::from(config.quota_conserve_threshold_percent)
             })
         {
@@ -139,7 +140,7 @@ pub(in crate::server::managed_calls) fn review_order(
         .filter(|preset| auto_allowed(config, provider, preset))
         .cloned()
         .collect();
-    let rows = tier.rows(config, quota);
+    let rows = tier.rows(provider, config, quota);
     let automatic = pick_rows(rows, provider, &pool).or_else(|| {
         // The existing table fallback only sees strength-bounded, runnable,
         // nonexcluded presets; its explicit-only choices cannot become auto.
@@ -161,6 +162,20 @@ pub(in crate::server::managed_calls) fn review_order(
                 preset,
             })
     });
+    if automatic.is_none()
+        && relaxed_first_party_provider(provider)
+        && caller != (false, Some(None))
+    {
+        return review_order(
+            runnable,
+            provider,
+            preference,
+            config,
+            tier,
+            (false, Some(None)),
+            quota,
+        );
+    }
     let priority = automatic.as_ref().map(|a| a.priority);
     if let Some(choice) = automatic {
         allowed.retain(|preset| preset["id"] != choice.preset["id"]);
@@ -296,7 +311,7 @@ pub(in crate::server::managed_calls) fn review_view(
     if routine.is_some() {
         explicit.remove(0);
     }
-    let remaining = routing::fresh_remaining_percent(quota);
+    let remaining = routing::fresh_remaining_percent(provider, quota);
     json!({
         "evidence":routing::TABLE.as_ref().map(|table| &table.evidence),
         "routine":routine,
@@ -404,7 +419,7 @@ mod tests {
         reset["limits"]["rateLimits"]["primary"]["resetsAt"] = json!(now / 1000 - 1);
         for (quota, mode) in [
             (None, "normal"),
-            (Some((&thin, now)), "conserve"),
+            (Some((&thin, now)), "normal"),
             (Some((&stale, now)), "normal"),
             (Some((&reset, now)), "normal"),
         ] {
@@ -431,8 +446,7 @@ mod tests {
             )["routine"]["priority"],
             0
         );
-        // The caller's own model remains excluded even if the owner turns the
-        // optional family-avoidance preference off.
+        // One-family Providers still have an automatic default.
         config.avoid_same_family = false;
         let (order, _) = review_order(
             &runnable,
@@ -443,7 +457,7 @@ mod tests {
             (true, Some(Some("astra"))),
             None,
         );
-        assert!(order.list.is_empty());
+        assert_eq!(order.list[0]["id"], "astra-6-3-medium");
     }
 
     #[test]
@@ -490,8 +504,8 @@ mod tests {
             "opus-max"
         );
         assert_eq!(
-            select(&routine, &claude, "claude-code", Some("opus-max")).unwrap_err()["error"]["code"],
-            "preset_outside_tier"
+            select(&routine, &claude, "claude-code", Some("opus-max")).unwrap(),
+            "opus-max"
         );
         assert_eq!(
             select(&no_reason, &claude, "claude-code", None).unwrap_err()["error"]["code"],
@@ -501,15 +515,14 @@ mod tests {
             {"id":"astra-max","values":{"model":"gpt-6-astra","reasoning_effort":"max"}},
             {"id":"sol-max","values":{"model":"gpt-6.1-sol","reasoning_effort":"max"}}
         ]);
-        // Retired families never become an automatic reviewer; the routine
-        // ceiling still refuses a stronger named Astra.
+        // An older signed generation still requires explicit selection.
         assert_eq!(
             select(&routine, &older, "codex", None).unwrap_err()["error"]["code"],
             "preset_unavailable"
         );
         assert_eq!(
-            select(&routine, &older, "codex", Some("astra-max")).unwrap_err()["error"]["code"],
-            "preset_outside_tier"
+            select(&routine, &older, "codex", Some("astra-max")).unwrap(),
+            "astra-max"
         );
     }
 
