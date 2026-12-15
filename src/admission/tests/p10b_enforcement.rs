@@ -12,7 +12,7 @@ use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
 use ring::signature::Ed25519KeyPair;
 use std::collections::BTreeSet;
 
-const OWNER_ALICE: &str = "0123456789abcdef0123456789abcdef";
+pub(super) const OWNER_ALICE: &str = "0123456789abcdef0123456789abcdef";
 
 fn test_postgres_url() -> String {
     std::env::var("MATRIX_TEST_POSTGRES_URL")
@@ -37,7 +37,7 @@ fn sign_floor_evidence(e: &Evidence) -> (Vec<u8>, Vec<u8>) {
     (bytes, sig)
 }
 
-fn p7_floors(limit_micros: u64) -> Vec<Floor> {
+pub(super) fn p7_floors(limit_micros: u64) -> Vec<Floor> {
     use Input::*;
     [
         Global,
@@ -70,7 +70,7 @@ fn p7_floors(limit_micros: u64) -> Vec<Floor> {
     .collect()
 }
 
-async fn seed_pre_p7_and_p7_sessions(store: &Store) -> (String, String, String, String) {
+pub(super) async fn seed_pre_p7_and_p7_sessions(store: &Store) -> (String, String, String, String) {
     store
         .execute_for_test(&format!(
             "INSERT INTO users(id, username, password_algo, password_hash) \
@@ -90,12 +90,37 @@ async fn seed_pre_p7_and_p7_sessions(store: &Store) -> (String, String, String, 
     let mut pre_p7 = fixture_session("sess-pre-p7");
     pre_p7.owner_user_id = Some(OWNER_ALICE.to_owned());
     pre_p7.machine_id = "Hawk".to_owned();
+    pre_p7.provider_generation_digest = "g1".to_owned();
     pre_p7.created_at_ms = Some(1_700_000_001_000);
     store.insert_session(&pre_p7).await.unwrap();
+
+    let p7_binding =
+        crate::execution_environment::ExecutionBinding::from_record(serde_json::json!({
+            "schema": 1,
+            "id": "binding-p7-v1",
+            "revision": 1,
+            "runtime": { "machine_id": "Ovh", "cwd": "/runtime/sess-p7-v1" },
+            "environment": {
+                "machine_id": "Hawk",
+                "id": "env-hawk-1",
+                "incarnation": "inc-1",
+                "executor_digest": format!("sha256:{}", "ab".repeat(32)),
+                "protocol": 1,
+            },
+            "workspace": {
+                "id": "matrix",
+                "worktree_id": "sess-p7-v1",
+                "source_path": "/sources/matrix",
+                "cwd": "/tasks/sess-p7-v1",
+            },
+            "access": "project",
+        }));
 
     let mut p7 = fixture_session("sess-p7-v1");
     p7.owner_user_id = Some(OWNER_ALICE.to_owned());
     p7.machine_id = "Ovh".to_owned();
+    p7.provider_generation_digest = "g1".to_owned();
+    p7.execution_binding = Some(p7_binding);
     p7.created_at_ms = Some(1_700_000_002_000);
     store.insert_session(&p7).await.unwrap();
     store
@@ -809,22 +834,26 @@ async fn reservation_ledger_atomicity_idempotency_uncertain_retention_and_class_
     for bad_bound in [None, Some(0)] {
         assert!(
             store
-                .p10_hold_bound(&NewP10Reservation {
-                    owner_user_id: OWNER_ALICE.into(),
-                    operation_id: "op-bad".into(),
-                    effect_id: "eff-bad".into(),
-                    pool: "pool-usd".into(),
-                    window_id: "2026-12".into(),
-                    kind: P10HardKind::UsdMicros,
-                    intent_digest: "a".repeat(64),
-                    policy_revision: 1,
-                    pricing_revision: 1,
-                    lease_epoch: 1,
-                    limit_amount: 100_000,
-                    bound_amount: bad_bound,
-                    admission_id: None,
-                    now_ms: 1000,
-                })
+                .p10_hold_bound(
+                    &["global"],
+                    &["launch"],
+                    &NewP10Reservation {
+                        owner_user_id: OWNER_ALICE.into(),
+                        operation_id: "op-bad".into(),
+                        effect_id: "eff-bad".into(),
+                        pool: "pool-usd".into(),
+                        window_id: "2026-12".into(),
+                        kind: P10HardKind::UsdMicros,
+                        intent_digest: "a".repeat(64),
+                        policy_revision: 1,
+                        pricing_revision: 1,
+                        lease_epoch: 1,
+                        limit_amount: 100_000,
+                        bound_amount: bad_bound,
+                        admission_id: None,
+                        now_ms: 1000,
+                    },
+                )
                 .await
                 .is_err()
         );
@@ -847,31 +876,52 @@ async fn reservation_ledger_atomicity_idempotency_uncertain_retention_and_class_
         admission_id: None,
         now_ms: 1000,
     };
-    let row1 = store.p10_hold_bound(&r1).await.unwrap();
+    let row1 = store
+        .p10_hold_bound(&["global"], &["launch"], &r1)
+        .await
+        .unwrap();
     assert_eq!(row1.state, P10ReservationState::Prepared);
 
     // Double reservation refused.
-    assert!(store.p10_hold_bound(&r1).await.is_err());
+    assert!(
+        store
+            .p10_hold_bound(&["global"], &["launch"], &r1)
+            .await
+            .is_err()
+    );
 
     // Conflicting intent_digest on same operation_id refused.
     let mut conflict_intent = r1.clone();
     conflict_intent.effect_id = "eff-1b".into();
     conflict_intent.intent_digest = "b".repeat(64);
-    assert!(store.p10_hold_bound(&conflict_intent).await.is_err());
+    assert!(
+        store
+            .p10_hold_bound(&["global"], &["launch"], &conflict_intent)
+            .await
+            .is_err()
+    );
 
     // Exceeding remaining limit (60_000 + 50_000 > 100_000) refused.
     let mut over = r1.clone();
     over.operation_id = "op-over".into();
     over.effect_id = "eff-over".into();
     over.bound_amount = Some(50_000);
-    assert!(store.p10_hold_bound(&over).await.is_err());
+    assert!(
+        store
+            .p10_hold_bound(&["global"], &["launch"], &over)
+            .await
+            .is_err()
+    );
 
     // Reserve second 30_000 (total held = 90_000), cancel as non_dispatch -> frees 30_000.
     let mut r2 = r1.clone();
     r2.operation_id = "op-2".into();
     r2.effect_id = "eff-2".into();
     r2.bound_amount = Some(30_000);
-    store.p10_hold_bound(&r2).await.unwrap();
+    store
+        .p10_hold_bound(&["global"], &["launch"], &r2)
+        .await
+        .unwrap();
     let k2 = P10ReservationKey {
         owner_user_id: OWNER_ALICE.into(),
         operation_id: "op-2".into(),
@@ -979,11 +1029,11 @@ async fn reservation_ledger_atomicity_idempotency_uncertain_retention_and_class_
     );
     assert_eq!(pre_freeze.preserved_uncertain_holds, 1);
 
-    // Freeze without draining -> refused (InFlightNotDrained).
+    // Freeze affected capability without draining -> refused (InFlightNotDrained).
     reopened
         .p10_freeze_admission(&P10FreezeRequest {
             scope: "global".into(),
-            capability: "all".into(),
+            capability: "launch".into(),
             reason: "class-b-rollback".into(),
             in_flight_drained: false,
             min_reader_schema: 1,
@@ -1000,9 +1050,10 @@ async fn reservation_ledger_atomicity_idempotency_uncertain_retention_and_class_
         vec![ClassBDowngradeRefusal::InFlightNotDrained]
     );
 
-    // Mark drained -> now check incompatible target (missing Guard B / missing P10 reader).
+    // Mark drained (op-1 is reconciled unknown, op-2 is non_dispatch: 0 prepared/dispatched)
+    // -> now check incompatible target (missing Guard B / missing P10 reader).
     reopened
-        .p10_mark_freeze_drained("global", "all", 2100)
+        .p10_mark_freeze_drained("global", "launch", 2100)
         .await
         .unwrap();
     let missing_guard = check_class_b_rollback(
@@ -1199,6 +1250,14 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
     .unwrap();
     assert_eq!(p7.admission.cohort, P10AdmissionCohort::P7SchemaV1);
 
+    let k1 = P10ReservationKey {
+        owner_user_id: OWNER_ALICE.into(),
+        operation_id: "op-pg-1".into(),
+        effect_id: "eff-pg-1".into(),
+        pool: "pool-pg".into(),
+        window_id: "w-pg".into(),
+        kind: P10HardKind::UsdMicros,
+    };
     let k2 = P10ReservationKey {
         owner_user_id: OWNER_ALICE.into(),
         operation_id: "op-pg-2".into(),
@@ -1216,15 +1275,92 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
         .await
         .unwrap();
 
+    // Finding 8 on PostgreSQL: direct SQL insert with cohort='p7_schema_v1' and NULL required_policy_schema is rejected.
+    let null_p7_sql = format!(
+        "INSERT INTO p10_admission_records VALUES ('{OWNER_ALICE}','adm-bad-pg','{p7_id}',1,'eff-bad','op-bad','{}','p7_schema_v1',NULL,'{}','{{}}','Ovh','Hawk','g1','{}',1,'admitted',NULL,500350)",
+        "1".repeat(64),
+        "2".repeat(64),
+        "3".repeat(64),
+    );
+    assert!(store.execute_for_test(&null_p7_sql).await.is_err());
+
+    // Finding 5 on PostgreSQL: freezing with in_flight_drained=true is refused while op-pg-1 is still prepared.
+    assert!(
+        store
+            .p10_freeze_admission(&P10FreezeRequest {
+                scope: "global".into(),
+                capability: "launch".into(),
+                reason: "pg-copy-check".into(),
+                in_flight_drained: true,
+                min_reader_schema: 1,
+                now_ms: 500_400,
+            })
+            .await
+            .is_err()
+    );
     store
         .p10_freeze_admission(&P10FreezeRequest {
             scope: "global".into(),
             capability: "launch".into(),
             reason: "pg-copy-check".into(),
-            in_flight_drained: true,
+            in_flight_drained: false,
             min_reader_schema: 1,
             now_ms: 500_400,
         })
+        .await
+        .unwrap();
+
+    // Finding 4 on PostgreSQL: frozen scope blocks MarkDispatched on already-Prepared op-pg-1.
+    assert!(
+        store
+            .p10_transition_reservation(&k1, &P10ReservationTransition::MarkDispatched, 500_410)
+            .await
+            .is_err()
+    );
+    // Marking freeze drained is refused while op-pg-1 remains prepared.
+    assert!(
+        store
+            .p10_mark_freeze_drained("global", "launch", 500_420)
+            .await
+            .is_err()
+    );
+
+    let pg_target = TargetReaderCapabilities {
+        reader_schema_version: 1,
+        guards: EnforcementGuardSupport {
+            guard_a: true,
+            guard_b: true,
+            machine_local_floor: true,
+        },
+        supports_p10_admission_ledger: true,
+        preserves_additive_tables: true,
+        disabled_paths: DowngradePathDisable {
+            affected_paths_across_restart: false,
+            legacy_entry_points_across_restart: false,
+        },
+    };
+    // Downgrade is REFUSED while op-pg-1 is still prepared.
+    let undrained_pg = check_class_b_rollback(&store, &pg_target).await.unwrap();
+    assert!(!undrained_pg.allowed);
+    assert!(
+        undrained_pg
+            .refusals
+            .contains(&ClassBDowngradeRefusal::InFlightNotDrained)
+    );
+
+    // Drain op-pg-1 via proven non_dispatch (op-pg-2 remains reconciled unknown hold).
+    store
+        .p10_transition_reservation(
+            &k1,
+            &P10ReservationTransition::MarkNonDispatch {
+                receipt_ref: "rcpt-pg-drain-1".into(),
+            },
+            500_450,
+        )
+        .await
+        .unwrap();
+    store
+        .p10_mark_freeze_drained("global", "launch", 500_460)
         .await
         .unwrap();
 
@@ -1268,29 +1404,11 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
         )
         .await
         .unwrap();
-    assert_eq!(copied_exp.held, 125_000);
+    assert_eq!(copied_exp.held, 75_000);
     assert_eq!(copied_exp.uncertain_held, 75_000);
-    assert_eq!(copied_exp.remaining, 75_000);
+    assert_eq!(copied_exp.remaining, 125_000);
 
-    let copied_rollback = check_class_b_rollback(
-        &copied,
-        &TargetReaderCapabilities {
-            reader_schema_version: 1,
-            guards: EnforcementGuardSupport {
-                guard_a: true,
-                guard_b: true,
-                machine_local_floor: true,
-            },
-            supports_p10_admission_ledger: true,
-            preserves_additive_tables: true,
-            disabled_paths: DowngradePathDisable {
-                affected_paths_across_restart: false,
-                legacy_entry_points_across_restart: false,
-            },
-        },
-    )
-    .await
-    .unwrap();
+    let copied_rollback = check_class_b_rollback(&copied, &pg_target).await.unwrap();
     assert!(copied_rollback.allowed);
     assert_eq!(copied_rollback.preserved_admission_rows, 2);
     assert_eq!(copied_rollback.preserved_reservation_rows, 2);

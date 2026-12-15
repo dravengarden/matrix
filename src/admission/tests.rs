@@ -1,4 +1,5 @@
 mod p10b_enforcement;
+mod p10b_review_regressions;
 mod regressions;
 mod shadow_parity;
 use super::*;
@@ -534,6 +535,21 @@ fn controller_outage_does_not_revoke_existing_work_local_failure_latches() {
     assert_eq!(lease().renew(90, "a", 1, Pass, 200), Lifetime::Fence);
     assert_eq!(lease().renew(1, "a", 2, Pass, 200), Lifetime::Fence);
     assert_eq!(lease().renew(1, "b", 1, Pass, 200), Lifetime::Fence);
+
+    // Late ticks beyond 30s scheduled cadence (31s, 45s) renew cleanly while < deadline;
+    // reaching deadline (90s or authority_expiry) or backward clock fences immediately.
+    let mut jitter = lease();
+    assert_eq!(jitter.renew(31, "a", 1, Pass, 200), Lifetime::Continue);
+    assert_eq!(jitter.deadline, 121);
+    assert_eq!(jitter.renew(76, "a", 1, Pass, 200), Lifetime::Continue);
+    assert_eq!(jitter.deadline, 166);
+    assert_eq!(jitter.renew(165, "a", 1, Pass, 200), Lifetime::Continue);
+    assert_eq!(jitter.deadline, 200);
+    assert_eq!(jitter.renew(200, "a", 1, Pass, 200), Lifetime::Fence);
+    assert_eq!(lease().renew(89, "a", 1, Pass, 200), Lifetime::Continue);
+    let mut back = lease();
+    assert_eq!(back.renew(40, "a", 1, Pass, 200), Lifetime::Continue);
+    assert_eq!(back.renew(39, "a", 1, Pass, 200), Lifetime::Fence);
 }
 #[test]
 fn reboot_termination_requires_exact_site_and_preserves_frozen_maximum() {

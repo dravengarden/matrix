@@ -121,7 +121,6 @@ pub struct LocalRevalidationProbe {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FenceReason {
     LeaseExpired,
-    RevalidationOverdue,
     ConfinementProbeFailed,
     AddressOrRouteDrift,
     LocalFloorChanged,
@@ -214,6 +213,12 @@ impl LeaseEpochSupervisor {
         self.deadline
     }
 
+    pub fn next_revalidation_boottime(&self) -> u64 {
+        self.last_revalidated_at
+            .saturating_add(REVALIDATION_INTERVAL_SECS)
+            .min(self.deadline)
+    }
+
     pub fn is_fenced(&self) -> bool {
         self.fenced_reason.is_some()
     }
@@ -252,11 +257,14 @@ impl LeaseEpochSupervisor {
         self.revalidate(now, probe)
     }
 
-    /// Perform local 30s revalidation on monotonic `CLOCK_BOOTTIME`.
+    /// Perform local revalidation on monotonic `CLOCK_BOOTTIME`.
     ///
+    /// `REVALIDATION_INTERVAL_SECS` (30s) is the scheduled revalidation cadence
+    /// while `self.deadline` (90s, capped by `earliest_authority_expiry`) is
+    /// the fencing limit, so normal timer jitter does not fence a healthy lease.
     /// Controller disconnection does NOT fence an already-admitted confined
     /// lease; local confinement failure, address/route drift, floor digest
-    /// change, authority expiry, or overdue revalidation immediately latches.
+    /// change, authority expiry, or reaching the deadline immediately latches.
     pub fn revalidate(
         &mut self,
         now_boottime: u64,
@@ -287,14 +295,11 @@ impl LeaseEpochSupervisor {
         if !probe.hard_limits_ok || !probe.grant_valid {
             return self.latch_fence(FenceReason::HardLimitOrGrantInvalid);
         }
+        if now_boottime < self.last_revalidated_at {
+            return self.latch_fence(FenceReason::ClockUnavailable);
+        }
         if now_boottime >= self.deadline {
             return self.latch_fence(FenceReason::LeaseExpired);
-        }
-        if now_boottime
-            .checked_sub(self.last_revalidated_at)
-            .is_none_or(|elapsed| elapsed > REVALIDATION_INTERVAL_SECS)
-        {
-            return self.latch_fence(FenceReason::RevalidationOverdue);
         }
         self.earliest_authority_expiry = self
             .earliest_authority_expiry
@@ -587,6 +592,55 @@ mod tests {
         assert_eq!(
             sup.authorize_local_operation(LocalOperationKind::ContinueExistingStream, 260),
             Err(FenceReason::LeaseExpired)
+        );
+    }
+
+    #[test]
+    fn late_revalidation_jitter_within_90s_renews_cleanly_while_deadline_fences() {
+        let mut sup = LeaseEpochSupervisor::start(base_identity(), 100, 300).unwrap();
+        assert_eq!(sup.next_revalidation_boottime(), 130);
+        assert_eq!(sup.deadline_boottime(), 190);
+        let probe = base_probe();
+
+        // Normal timer jitter: +31s and +45s elapsed while still < 90s deadline renew cleanly.
+        assert_eq!(sup.revalidate(131, &probe), WatchdogAction::ContinueActive);
+        assert_eq!(sup.deadline_boottime(), 221);
+        assert_eq!(sup.next_revalidation_boottime(), 161);
+
+        assert_eq!(sup.revalidate(176, &probe), WatchdogAction::ContinueActive);
+        assert_eq!(sup.deadline_boottime(), 266);
+
+        // Even +89s elapsed (< 90s deadline) still renews cleanly and caps at authority_expiry (300).
+        assert_eq!(sup.revalidate(265, &probe), WatchdogAction::ContinueActive);
+        assert_eq!(sup.deadline_boottime(), 300);
+
+        // At authority_expiry (now == deadline == 300), revalidation fences immediately.
+        assert_eq!(
+            sup.revalidate(300, &probe),
+            WatchdogAction::FencedIsolateIo {
+                reason: FenceReason::LeaseExpired,
+                stop_if_unisolatable: true,
+            }
+        );
+
+        // Separate lease reaching the 90s lease deadline without revalidation fences immediately.
+        let mut sup90 = LeaseEpochSupervisor::start(base_identity(), 100, 500).unwrap();
+        assert_eq!(
+            sup90.revalidate(190, &probe),
+            WatchdogAction::FencedIsolateIo {
+                reason: FenceReason::LeaseExpired,
+                stop_if_unisolatable: true,
+            }
+        );
+
+        // Backward clock jump fences immediately.
+        let mut sup_back = LeaseEpochSupervisor::start(base_identity(), 100, 500).unwrap();
+        assert_eq!(
+            sup_back.revalidate(99, &probe),
+            WatchdogAction::FencedIsolateIo {
+                reason: FenceReason::ClockUnavailable,
+                stop_if_unisolatable: true,
+            }
         );
     }
 

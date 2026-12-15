@@ -1147,28 +1147,31 @@ mod tests {
         };
         for statement in [
             "ALTER TABLE p10_reservation_ledger ADD CONSTRAINT p10_durable_sync CHECK(current_setting('synchronous_commit')='on')",
-            "INSERT INTO p10_admission_freezes VALUES ('global','launch','frozen',FALSE,'cutover-drain',1,NULL,NULL,1000,1000,NULL,TRUE,TRUE,1)",
             "INSERT INTO p10_admission_records VALUES ('o','adm-00000001','s',0,'eff-00000001','op-p10-1',repeat('c',64),'pre_p7',NULL,NULL,'{}','Ovh','Hawk','g1',repeat('d',64),1,'admitted',NULL,1000)",
         ] {
             source.execute_for_test(statement).await.unwrap();
         }
         source
-            .p10_hold_bound(&NewP10Reservation {
-                owner_user_id: "o".into(),
-                operation_id: "op-p10-1".into(),
-                effect_id: "eff-00000001".into(),
-                pool: "pool-main".into(),
-                window_id: "w-2026-12".into(),
-                kind: P10HardKind::UsdMicros,
-                intent_digest: "e".repeat(64),
-                policy_revision: 1,
-                pricing_revision: 1,
-                lease_epoch: 1,
-                limit_amount: 100_000,
-                bound_amount: Some(25_000),
-                admission_id: Some("adm-00000001".into()),
-                now_ms: 1000,
-            })
+            .p10_hold_bound(
+                &["global"],
+                &["launch"],
+                &NewP10Reservation {
+                    owner_user_id: "o".into(),
+                    operation_id: "op-p10-1".into(),
+                    effect_id: "eff-00000001".into(),
+                    pool: "pool-main".into(),
+                    window_id: "w-2026-12".into(),
+                    kind: P10HardKind::UsdMicros,
+                    intent_digest: "e".repeat(64),
+                    policy_revision: 1,
+                    pricing_revision: 1,
+                    lease_epoch: 1,
+                    limit_amount: 100_000,
+                    bound_amount: Some(25_000),
+                    admission_id: Some("adm-00000001".into()),
+                    now_ms: 1000,
+                },
+            )
             .await
             .unwrap();
         let key = P10ReservationKey {
@@ -1181,6 +1184,12 @@ mod tests {
         };
         source
             .p10_transition_reservation(&key, &P10ReservationTransition::MarkUnknown, 1001)
+            .await
+            .unwrap();
+        source
+            .execute_for_test(
+                "INSERT INTO p10_admission_freezes VALUES ('global','launch','frozen',FALSE,'cutover-drain',1,NULL,NULL,1000,1000,NULL,TRUE,TRUE,1)",
+            )
             .await
             .unwrap();
         key
@@ -1207,6 +1216,10 @@ mod tests {
         let res = target.load_p10_reservation(key).await.unwrap().unwrap();
         assert_eq!(res.state, P10ReservationState::Unknown);
         assert_eq!(res.bound_amount, 25_000);
+        assert_eq!(
+            res.freeze_keys,
+            vec![("global".to_owned(), "launch".to_owned())]
+        );
     }
 
     #[tokio::test]

@@ -32,7 +32,7 @@ CREATE TABLE p10_admission_records (
     cohort TEXT NOT NULL CHECK (cohort IN ('pre_p7', 'p7_schema_v1', 'p10_native')),
     required_policy_schema BIGINT CHECK (
         (cohort = 'pre_p7' AND required_policy_schema IS NULL)
-        OR (cohort = 'p7_schema_v1' AND required_policy_schema = 1)
+        OR (cohort = 'p7_schema_v1' AND required_policy_schema IS NOT NULL AND required_policy_schema = 1)
         OR (cohort = 'p10_native' AND required_policy_schema IS NOT NULL AND required_policy_schema >= 1)
     ),
     policy_digest TEXT CHECK (
@@ -71,6 +71,7 @@ CREATE TABLE p10_reservation_ledger (
     dispatched BOOLEAN NOT NULL DEFAULT FALSE,
     receipt_ref TEXT CHECK (receipt_ref IS NULL OR length(receipt_ref) > 0),
     admission_id TEXT CHECK (admission_id IS NULL OR length(admission_id) > 0),
+    freeze_keys_json TEXT NOT NULL CHECK (length(freeze_keys_json) > 2 AND freeze_keys_json <> '[]'),
     created_at_ms BIGINT NOT NULL CHECK (created_at_ms > 0),
     updated_at_ms BIGINT NOT NULL CHECK (updated_at_ms > 0),
     PRIMARY KEY (owner_user_id, operation_id, effect_id, pool, window_id, kind),

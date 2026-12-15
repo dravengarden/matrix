@@ -72,7 +72,9 @@ impl LeaseEpoch {
     }
 
     /// Local CLOCK_BOOTTIME only. Loss of the Controller is intentionally not
-    /// a parameter. Failure latches the fence even if proof later recovers.
+    /// a parameter. `REFRESH_SECONDS` (30s) is the scheduled revalidation
+    /// cadence while `self.deadline` (90s, capped by `authority_expiry`) is the
+    /// fencing limit. Failure latches the fence even if proof later recovers.
     pub fn renew(
         &mut self,
         now: u64,
@@ -84,10 +86,8 @@ impl LeaseEpoch {
         if boot != self.boot
             || epoch != self.epoch
             || local != Condition::Verified
+            || now < self.checked
             || now >= self.deadline
-            || now
-                .checked_sub(self.checked)
-                .is_none_or(|age| age > REFRESH_SECONDS)
             || boot.is_empty()
             || epoch == 0
         {
@@ -98,6 +98,7 @@ impl LeaseEpoch {
         self.deadline = now.saturating_add(LEASE_SECONDS).min(self.authority_expiry);
         self.checked = now;
         if now >= self.deadline {
+            self.deadline = 0;
             Lifetime::Fence
         } else {
             Lifetime::Continue
