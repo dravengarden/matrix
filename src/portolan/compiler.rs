@@ -2,6 +2,7 @@
 //! include attacker-controlled names, values or parser diagnostics.
 pub mod files;
 mod json;
+pub mod p10;
 pub use json::{canonical, parse as closed_json};
 mod nfc;
 use super::authority::{Decision, Effects, decide};
@@ -22,7 +23,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 impl Error {
     // Source diagnostics can contain credentials, paths and untrusted key names.
-    fn redacted<T>(self) -> impl FnOnce(T) -> Self {
+    pub(super) fn redacted<T>(self) -> impl FnOnce(T) -> Self {
         move |cause| {
             tracing::debug!(
                 gate = self.0,
@@ -182,6 +183,9 @@ fn schema(kind: &str, id: &str, v: &Value) -> Result<()> {
             }
             _ => false,
         }),
+        "placement-profiles" | "call-policies" | "environment-profiles" => {
+            p10::validate_fields(kind, &v["fields"])
+        }
         _ => false,
     };
     if allowed { Ok(()) } else { Err(Error(5)) }
@@ -269,6 +273,23 @@ pub struct Resolution {
     // Concrete admission receipts cover host/catalog, enabled named
     // account and owner definition separately. They authorize no expansion.
     pub(crate) admissions: BTreeSet<String>,
+}
+impl Resolution {
+    #[must_use]
+    pub fn without_admissions(
+        revision: String,
+        before: Effects,
+        after: Effects,
+        bounds: Option<[Effects; 3]>,
+    ) -> Self {
+        Self {
+            revision,
+            before,
+            after,
+            bounds,
+            admissions: BTreeSet::new(),
+        }
+    }
 }
 #[derive(Default)]
 pub struct Context {

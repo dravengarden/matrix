@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0149_p10_management_plane.sql",
+        "2b922f306b408893b308037e433874ac5f516c707da7b4c8f752c5d3934ef35e",
+    ),
+    (
         "0148_p10_admission_enforcement.sql",
         "d92ca1d1bbce12069d0eebbd630386278ad6b82f6928c1fc7532bf04a12b528c",
     ),
@@ -472,6 +476,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0122_p10_management_plane.sql",
+        "2b922f306b408893b308037e433874ac5f516c707da7b4c8f752c5d3934ef35e",
+    ),
     (
         "0121_p10_admission_enforcement.sql",
         "d92ca1d1bbce12069d0eebbd630386278ad6b82f6928c1fc7532bf04a12b528c",
@@ -1419,5 +1427,13 @@ fn p10_admission_enforcement_migrations_have_identical_bytes() {
     assert_eq!(
         include_bytes!("../migrations/0148_p10_admission_enforcement.sql"),
         include_bytes!("../migrations/sqlite/0121_p10_admission_enforcement.sql"),
+    );
+}
+
+#[test]
+fn p10_management_plane_migrations_have_identical_bytes() {
+    assert_eq!(
+        include_bytes!("../migrations/0149_p10_management_plane.sql"),
+        include_bytes!("../migrations/sqlite/0122_p10_management_plane.sql"),
     );
 }

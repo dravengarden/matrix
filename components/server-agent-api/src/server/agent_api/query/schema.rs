@@ -14,7 +14,37 @@ pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
         "bindings" => matches!(path, "agent" | "revision"),
         "usage" => matches!(path, "sessions" | "bindings"),
         "stream" => matches!(path, "position" | "status"),
-        "placement" => matches!(path, "agent_mode" | "hosts_projects"),
+        "placement" => matches!(
+            path,
+            "agent_mode"
+                | "hosts_projects"
+                | "required_filters"
+                | "preferences"
+                | "site_roles"
+                | "evidence_freshness"
+                | "profile"
+        ),
+        "eligibility" => matches!(
+            path,
+            "state"
+                | "selectable"
+                | "reasons"
+                | "unmet_gates"
+                | "manual_only"
+                | "tool_only"
+                | "live_facts"
+        ),
+        "budget" => matches!(
+            path,
+            "applicable_limits"
+                | "settled"
+                | "reserved"
+                | "unknown"
+                | "remaining"
+                | "pools"
+                | "admission_counts"
+                | "live_cutover_enabled"
+        ),
         "projects" => matches!(path, "id" | "machine"),
         _ => path.rsplit_once('.').is_some_and(|(field, leaf)| {
             (matches!(leaf, "effective" | "activation")
@@ -114,7 +144,48 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
             }
         }
         if f == "placement" {
-            tree = json!({"agent_mode":"string","hosts_projects":"boolean"})
+            tree = if k.name == "workspace" {
+                json!({
+                    "agent_mode": "string",
+                    "hosts_projects": "boolean",
+                    "required_filters": "object",
+                    "preferences": "object[]",
+                    "site_roles": "object",
+                    "evidence_freshness": "object",
+                    "profile": "object|null"
+                })
+            } else {
+                json!({
+                    "required_filters": "object",
+                    "preferences": "object[]",
+                    "site_roles": "object",
+                    "evidence_freshness": "object",
+                    "profile": "object|null"
+                })
+            };
+        }
+        if f == "eligibility" {
+            tree = json!({
+                "state": "string",
+                "selectable": "boolean",
+                "reasons": "string[]",
+                "unmet_gates": "string[]",
+                "manual_only": "boolean",
+                "tool_only": "boolean",
+                "live_facts": "object"
+            });
+        }
+        if f == "budget" {
+            tree = json!({
+                "applicable_limits": "object",
+                "settled": "number",
+                "reserved": "number",
+                "unknown": "number",
+                "remaining": "number",
+                "pools": "object[]",
+                "admission_counts": "object",
+                "live_cutover_enabled": "boolean"
+            });
         }
         if f == "projects" {
             tree = json!({"id":"string","machine":"string"})

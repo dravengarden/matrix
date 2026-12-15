@@ -171,6 +171,13 @@ fn build() -> Registry {
     documents(&mut map);
     card_fields(&mut map);
     tables(&mut map);
+    settings_and_preferences(&mut map);
+    core_resources(&mut map);
+    p10_resources(&mut map);
+    map
+}
+
+fn settings_and_preferences(map: &mut Registry) {
     for key in include_str!("settings.txt").lines() {
         let (bucket, authority, activation) = match key {
             "agent_tools:" | "agent_review_effort:" | "agent_turn_budget:" => {
@@ -181,7 +188,7 @@ fn build() -> Registry {
             _ => (X, Neutral, Live),
         };
         add(
-            &mut map,
+            map,
             entry(key, "setting", "hub", bucket, authority, activation),
         );
     }
@@ -200,10 +207,13 @@ fn build() -> Registry {
             _ => (C, Bounded, Live),
         };
         add(
-            &mut map,
+            map,
             entry(line, "preference", scope, bucket, authority, activation),
         );
     }
+}
+
+fn core_resources(map: &mut Registry) {
     for (writer, keys, bucket, authority, activation) in [
         (
             "accounts",
@@ -309,12 +319,35 @@ fn build() -> Registry {
     ] {
         for key in keys.split_whitespace() {
             add(
-                &mut map,
+                map,
                 entry(key, "resource", writer, bucket, authority, activation),
             );
         }
     }
-    map
+}
+
+fn p10_resources(map: &mut Registry) {
+    for (writer, keys) in [
+        (
+            "placement_profiles",
+            "placement-profiles placement-profiles.runtime placement-profiles.execution placement-profiles.descendants",
+        ),
+        (
+            "call_policies",
+            "call-policies call-policies.classes call-policies.targets call-policies.tiers call-policies.risks call-policies.efforts call-policies.lineages call-policies.offerings call-policies.max_depth call-policies.design_rounds call-policies.implementation_rounds call-policies.defer_above_used_percent call-policies.remaining_floor_percent call-policies.max_age_seconds",
+        ),
+        (
+            "environment_profiles",
+            "environment-profiles environment-profiles.runtime environment-profiles.execution",
+        ),
+    ] {
+        for key in keys.split_whitespace() {
+            add(
+                map,
+                entry(key, "resource", writer, B, Bounded, NextExecution),
+            );
+        }
+    }
 }
 
 fn tables(map: &mut Registry) {

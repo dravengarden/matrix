@@ -242,6 +242,7 @@ pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
         )
         .route("/api/providers", get(api_providers))
         .merge(supply_api::routes())
+        .merge(admission_api::routes())
         .route("/api/plugins", get(api_plugins))
         .route(
             "/api/plugins/catalog/refresh",

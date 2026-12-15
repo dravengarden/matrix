@@ -22,6 +22,7 @@ mod config_routes;
 mod context_routes;
 mod diagnostics_routes;
 mod experiments_control;
+mod p10_profiles;
 mod sol_delegation;
 mod spawn;
 pub(super) use apply::apply;
@@ -162,7 +163,7 @@ fn permitted(name: &str, principal: &crate::product_auth::ProductPrincipal) -> b
     if spec.write && !principal.can_reorder() {
         return false;
     }
-    if name == "configuration.service_set" {
+    if name == "configuration.service_set" || name.starts_with("admission.") {
         return principal.role == AdminRole::Owner;
     }
     route(name).is_none_or(|(method, pattern, _)| {
@@ -1105,6 +1106,9 @@ async fn dispatch(
     if name.starts_with("experiments.") {
         return experiments_control::dispatch(state, parent, name, input, operation, auth).await;
     }
+    if name.starts_with("admission.") {
+        return p10_profiles::dispatch(state, parent, name, input, operation, auth).await;
+    }
     if matches!(
         name,
         "plugins.install" | "plugins.uninstall_plan" | "plugins.uninstall"
@@ -1991,7 +1995,8 @@ mod tests {
                             | "plugins.uninstall"
                     )
                     || op.name.starts_with("configuration.")
-                    || op.name.starts_with("experiments."),
+                    || op.name.starts_with("experiments.")
+                    || op.name.starts_with("admission."),
                 "{}",
                 op.name
             );

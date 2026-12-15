@@ -22,14 +22,14 @@ macro_rules! kind {
     };
 }
 pub static KINDS: &[Kind] = &[
-    kind!("agent",[runtime:string,backend:string,usable:boolean,revision:number],&[("account",1),("runtime",1)],&["usage"]),
-    kind!("route",[candidates:number],&[("agent",8)],&[]),
-    kind!("account",[provider:string,provider_key:string,eligible:boolean,ready:boolean],&[("identity",8),("entitlement",8)],&["usage","quota_pools"]),
+    kind!("agent",[runtime:string,backend:string,usable:boolean,revision:number],&[("account",1),("runtime",1)],&["usage","placement","eligibility","budget"]),
+    kind!("route",[candidates:number],&[("agent",8)],&["placement","eligibility"]),
+    kind!("account",[provider:string,provider_key:string,eligible:boolean,ready:boolean],&[("identity",8),("entitlement",8)],&["usage","quota_pools","eligibility","budget"]),
     kind!("identity",[verified:boolean],&[("account",8)],&[]),
     kind!("entitlement",[eligible:boolean],&[("account",1)],&[]),
-    kind!("machine",[connected:boolean,schedulable:boolean,sessions:number],&[],&["declared_budgets"]),
-    kind!("service",[active:boolean],&[],&[]),
-    kind!("session",[runtime:string,status:string,queued:number],&[("machine",1),("runtime",1)],&["stream"]),
+    kind!("machine",[connected:boolean,schedulable:boolean,sessions:number],&[],&["declared_budgets","placement"]),
+    kind!("service",[active:boolean],&[],&["budget"]),
+    kind!("session",[runtime:string,status:string,queued:number],&[("machine",1),("runtime",1)],&["stream","placement","budget"]),
     kind!("call",[runtime:string,status:string],&[("session",1)],&[]),
     kind!("runtime",[available:boolean],&[("machine",8)],&[]),
     kind!("model",[family:string,vendor:string,maker:string,revision:number],&[("offering",8)],&["supply"]),
@@ -38,8 +38,8 @@ pub static KINDS: &[Kind] = &[
     kind!("policy_profile",[revision:number,bindings:number,shared:boolean],&[("agent",8)],&["bindings"]),
     kind!("automation",[active_revision:string,pending_revision:string,approval_pending:boolean,status:string],&[],&[]),
     kind!("workspace",[available:boolean],&[("machine",1)],&["placement","projects"]),
-    kind!("provider",[provider_key:string,revision:number],&[("account",8),("runtime",1),("offering",8)],&["supply"]),
-    kind!("offering",[revision:number,task:string,context_window:number],&[("provider",1),("model",1),("runtime",1),("agent",8)],&["supply"]),
+    kind!("provider",[provider_key:string,revision:number],&[("account",8),("runtime",1),("offering",8)],&["supply","eligibility"]),
+    kind!("offering",[revision:number,task:string,context_window:number],&[("provider",1),("model",1),("runtime",1),("agent",8)],&["supply","placement","eligibility","budget"]),
 ];
 pub fn sections(kind: &str) -> impl Iterator<Item = &'static super::registry::ConfigSurface> {
     let writer = match kind {

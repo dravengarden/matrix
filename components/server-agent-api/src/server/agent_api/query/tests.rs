@@ -1094,3 +1094,287 @@ async fn resource_budget_precedes_payload_and_relationship_pages_include_retaine
     assert_eq!(p.cost.nodes, 17);
     assert!(run(&reader, "owner", &p, Profile::ALL).await.is_err());
 }
+
+#[tokio::test]
+async fn p10c_card_facets_enforce_redaction_visibility_budget_and_ui_mcp_parity() {
+    use super::super::{Bridge, Grant, Host, Ledger};
+    use crate::store::admission_ledger::{
+        NewP10Reservation, P10HardKind, P10ReservationKey, P10ReservationTransition,
+    };
+    use crate::store::p10_management::{
+        P10AccountGrantLimits, P10AccountGrantScope, P10GranteeGrantView, P10ProfileKind,
+        PutP10ManagementProfile,
+    };
+    use crate::store::supply::{Card as SupplyCard, Pin as SupplyPin, Protocol, Task};
+    use crate::{core::Hub, server::capability_exposure::test_support::Fixture};
+    use std::{sync::Arc, time::Duration};
+
+    // 1. Redaction helper rejects raw IPv4/IPv6 literals and secret patterns.
+    assert!(adapters::p10_facets::is_redacted_token("ovh-prod"));
+    assert!(!adapters::p10_facets::is_redacted_token("192.0.2.15"));
+    assert!(!adapters::p10_facets::is_redacted_token("2001:db8::1"));
+    assert!(!adapters::p10_facets::is_redacted_token("Bearer secret"));
+    assert!(!adapters::p10_facets::is_redacted_token("host-10.0.0.1"));
+
+    // 2. Unauthorized supply is filtered BEFORE listing/counting/searching/caching.
+    let make_offering = |id: &str| {
+        (
+            SupplyPin {
+                id: id.into(),
+                revision: 1,
+            },
+            SupplyCard::Offering {
+                provider: SupplyPin {
+                    id: "prv-1".into(),
+                    revision: 1,
+                },
+                model: SupplyPin {
+                    id: "mdl-1".into(),
+                    revision: 1,
+                },
+                remote_id: "gpt-test".into(),
+                endpoint: "https://api.example.org".into(),
+                protocol: Protocol::OpenaiChat,
+                pricing_revision: 1,
+                context_window: 128_000,
+                data_policy: "zdr".into(),
+                capabilities: Default::default(),
+                task: Task::Agentic,
+                serving_hosts: vec![],
+            },
+        )
+    };
+    let all_supply = vec![make_offering("off-allowed"), make_offering("off-hidden")];
+    let grantee_grant = P10GranteeGrantView {
+        grant_id: "grt-1".into(),
+        account_id: "acct-1".into(),
+        entitlement_id: "ent-1".into(),
+        credential_schema: "ordinary-api-key-v1".into(),
+        allowed_tasks: vec!["agentic".into()],
+        allowed_agents: vec!["agent-1".into()],
+        allowed_offerings: vec!["off-allowed".into()],
+        scope: P10AccountGrantScope::default(),
+        limits: P10AccountGrantLimits::default(),
+        expires_at_ms: 9_999_999_999_999,
+        revision: 1,
+    };
+    let filtered = adapters::p10_facets::filter_authorized_supply(
+        all_supply.clone(),
+        false,
+        std::slice::from_ref(&grantee_grant),
+    );
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].0.id, "off-allowed");
+    assert!(adapters::p10_facets::filter_authorized_supply(all_supply, false, &[]).is_empty());
+
+    // 3. Eligibility states: eligible (selectable), blocked (disabled + bounded reasons),
+    //    and unresolved (incomplete context, never selectable).
+    let unresolved = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        &[],
+        None,
+        &[],
+    );
+    assert_eq!(unresolved["state"], "unresolved");
+    assert_eq!(unresolved["selectable"], false);
+
+    let eligible = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        &[],
+        None,
+        &["hawk".into()],
+    );
+    assert_eq!(eligible["state"], "eligible");
+    assert_eq!(eligible["selectable"], true);
+
+    let blocked_tool = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-hidden",
+        "ok",
+        Some(Task::Embed),
+        false,
+        &[grantee_grant],
+        &[],
+        None,
+        &["hawk".into()],
+    );
+    assert_eq!(blocked_tool["state"], "blocked");
+    assert_eq!(blocked_tool["selectable"], false);
+    assert_eq!(blocked_tool["tool_only"], true);
+    assert!(
+        blocked_tool["unmet_gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g == "principal_grant")
+    );
+
+    // 4. End-to-end UI (`catalog_query`) and MCP (`query.batch`) redacted parity on
+    //    `placement` and `budget` facets, within 8192-byte bound, no raw IPs, no double counting.
+    let f = Fixture::with_hub_url(Arc::new(Bridge), Hub::new(), "p10c-cards", None, None).await;
+    let meta = f.add("p10c-parent", "codex", false).await;
+    let state = &f.state;
+    *state.query_fixture.write() = Profile::ALL;
+    state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"owner","grants":[]}),
+    );
+    let store = state.store.as_ref().unwrap();
+    let owner = meta.owner_user_id.as_deref().unwrap();
+    let placement_payload = r#"{"runtime":{"required":["ovh","192.0.2.9"],"preferred":[{"enrollment":"ovh","weight":90},{"enrollment":"2001:db8::9","weight":50}],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"execution":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"descendants":{"runtime":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}},"execution":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}}}}"#;
+    store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: owner.into(),
+                kind: P10ProfileKind::PlacementProfile,
+                slug: "site-policy".into(),
+                expected_revision: 0,
+                payload_json: placement_payload.into(),
+                payload_digest: crate::digest::hex_sha256(placement_payload.as_bytes()),
+                archived: false,
+                operation_id: "op-card-place-1".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 1_000,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    store
+        .p10_hold_bound(
+            &["global"],
+            &["launch"],
+            &NewP10Reservation {
+                owner_user_id: owner.into(),
+                operation_id: "op-card-b1".into(),
+                effect_id: "eff-card-b1".into(),
+                pool: "pool-main".into(),
+                window_id: "w-1".into(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: "e".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 40_000,
+                bound_amount: Some(15_000),
+                admission_id: None,
+                now_ms: 1_000,
+            },
+        )
+        .await
+        .unwrap();
+    let card_res_key = P10ReservationKey {
+        owner_user_id: owner.into(),
+        operation_id: "op-card-b1".into(),
+        effect_id: "eff-card-b1".into(),
+        pool: "pool-main".into(),
+        window_id: "w-1".into(),
+        kind: P10HardKind::UsdMicros,
+    };
+    store
+        .p10_transition_reservation(
+            &card_res_key,
+            &P10ReservationTransition::MarkDispatched,
+            1_001,
+        )
+        .await
+        .unwrap();
+    store
+        .p10_transition_reservation(
+            &card_res_key,
+            &P10ReservationTransition::SettleFinal {
+                charged_amount: 10_000,
+                receipt_ref: "rcpt-card-1".into(),
+            },
+            1_002,
+        )
+        .await
+        .unwrap();
+
+    let grant = Grant {
+        grant_id: "grant-p10c".into(),
+        parent_session_id: meta.id.clone(),
+        agent_api: true,
+        agent_actions: false,
+        mcp: false,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = state
+        .machine_control
+        .install("hawk".into(), "epoch".into(), true, 70, tx);
+    let ledger = Ledger::for_parent(store.clone(), &state.service_id, &meta).unwrap();
+    let host = SessionHost {
+        state,
+        connection: &connection,
+        grant: &grant,
+        meta: &meta,
+        ledger: &ledger,
+        query_budget: Default::default(),
+        exposure: crate::agent_api::HelpExposure::ALL,
+        observed_ops: Default::default(),
+        observed_skills: Default::default(),
+        observed_help_topic: Default::default(),
+        observed_paginated: Default::default(),
+        reserved_relays: Default::default(),
+        unresolved_notice_settlements: Default::default(),
+    };
+    let budget_q = json!({"ref": "service:controller", "facet": "budget"});
+    let mcp_res = host
+        .call(
+            "query.batch",
+            json!({"queries": [budget_q.clone(), {"ref": format!("session:{}", meta.id), "facet": "placement"}]}),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_res[0]["data"]["settled"], 10_000, "{mcp_res}");
+    assert_eq!(mcp_res[0]["data"]["reserved"], 0);
+    assert_eq!(mcp_res[0]["data"]["unknown"], 0);
+    assert_eq!(mcp_res[0]["data"]["remaining"], 30_000);
+    assert!(mcp_res[0].to_string().len() <= 8192);
+
+    // Placement facet strips raw IPv4 and IPv6 literals!
+    let placement_str = mcp_res[1].to_string();
+    assert!(placement_str.contains("ovh"), "{placement_str}");
+    assert!(!placement_str.contains("192.0.2.9"), "{placement_str}");
+    assert!(!placement_str.contains("2001:db8::9"), "{placement_str}");
+    assert!(placement_str.len() <= 8192);
+
+    // UI `catalog_query` returns exact parity with MCP `query.batch`.
+    let auth = crate::server::AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: owner.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let ui_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(auth),
+        budget_q.to_string().into(),
+    )
+    .await;
+    assert_eq!(ui_resp.status(), axum::http::StatusCode::OK);
+    let ui_bytes = axum::body::to_bytes(ui_resp.into_body(), 8192)
+        .await
+        .unwrap();
+    let ui_json: Value = serde_json::from_slice(&ui_bytes).unwrap();
+    assert_eq!(ui_json["data"], mcp_res[0]["data"]);
+}

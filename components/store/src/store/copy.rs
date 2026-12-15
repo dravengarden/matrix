@@ -210,6 +210,9 @@ const TABLES: &[&str] = &[
     "p10_admission_freezes",
     "p10_admission_records",
     "p10_reservation_ledger",
+    "p10_account_grants",
+    "p10_management_profiles",
+    "p10_profile_bindings",
 ];
 
 const EVAL_LEDGER_TABLES: &[&str] = &[
@@ -605,10 +608,18 @@ fn require_tables(
     Ok(())
 }
 
+const P10C_TABLES: &[&str] = &[
+    "p10_account_grants",
+    "p10_management_profiles",
+    "p10_profile_bindings",
+];
 const P10B_TABLES: &[&str] = &[
     "p10_admission_freezes",
     "p10_admission_records",
     "p10_reservation_ledger",
+    "p10_account_grants",
+    "p10_management_profiles",
+    "p10_profile_bindings",
 ];
 const P9B_TABLES: &[&str] = &[
     "specialized_tool_grants",
@@ -632,27 +643,41 @@ const POLICY_TABLES: &[&str] = &[
     "session_policy_intents",
 ];
 
-async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool, bool, bool)> {
+struct SourceEras {
+    legacy: bool,
+    skipped: BTreeSet<&'static str>,
+}
+
+impl SourceEras {
+    fn skips(&self, table: &str) -> bool {
+        self.skipped.contains(table)
+    }
+}
+
+async fn check_source(snapshot: &mut PgConnection) -> Result<SourceEras> {
     let available = postgres_tables(snapshot).await?;
-    let pre_p10b = P10B_TABLES.iter().all(|name| !available.contains(*name))
-        && !sql::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 148 AND success)",
-        )
-        .fetch_one(&mut *snapshot)
-        .await?;
-    let pre_p9b = P9B_TABLES.iter().all(|name| !available.contains(*name))
-        && !sql::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 147 AND success)",
-        )
-        .fetch_one(&mut *snapshot)
-        .await?;
-    let pre_dispatch = !available.contains("pi_dispatch_reservations")
-        && !sql::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 146 AND success)",
-        )
-        .fetch_one(&mut *snapshot)
-        .await?;
-    let pre_supply = SUPPLY_TABLES.iter().all(|name| !available.contains(*name));
+    let mut skipped = BTreeSet::new();
+    for (tables, min_migration) in [
+        (P10C_TABLES, 149_i64),
+        (P10B_TABLES, 148_i64),
+        (P9B_TABLES, 147_i64),
+        (&["pi_dispatch_reservations"][..], 146_i64),
+    ] {
+        let missing = tables.iter().all(|name| !available.contains(*name));
+        if missing
+            && !sql::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= $1 AND success)",
+            )
+            .bind(min_migration)
+            .fetch_one(&mut *snapshot)
+            .await?
+        {
+            skipped.extend(tables.iter().copied());
+        }
+    }
+    if SUPPLY_TABLES.iter().all(|name| !available.contains(*name)) {
+        skipped.extend(SUPPLY_TABLES.iter().copied());
+    }
     let legacy = POLICY_TABLES.iter().all(|name| !available.contains(*name))
         && !postgres_columns(snapshot, "sessions")
             .await?
@@ -661,20 +686,20 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool, 
             .await?
             .keys()
             .any(|key| matches!(key.as_str(), "policy_digest" | "policy_snapshot"));
+    if legacy {
+        skipped.extend(POLICY_TABLES.iter().copied());
+    }
+    let eras = SourceEras { legacy, skipped };
     require_tables(
         &available,
         TABLES
             .iter()
             .chain(EVAL_LEDGER_TABLES)
             .copied()
-            .filter(|name| !pre_p10b || !P10B_TABLES.contains(name))
-            .filter(|name| !pre_p9b || !P9B_TABLES.contains(name))
-            .filter(|name| !pre_dispatch || *name != "pi_dispatch_reservations")
-            .filter(|name| !pre_supply || !SUPPLY_TABLES.contains(name))
-            .filter(|name| !legacy || !POLICY_TABLES.contains(name)),
+            .filter(|name| !eras.skips(name)),
         "PostgreSQL",
     )?;
-    Ok((legacy, pre_supply, pre_dispatch, pre_p9b, pre_p10b))
+    Ok(eras)
 }
 
 async fn copy_snapshot(
@@ -690,7 +715,7 @@ async fn copy_snapshot(
         .execute(&mut *snapshot)
         .await
         .context("configuring source snapshot")?;
-    let (legacy, pre_supply, pre_dispatch, pre_p9b, pre_p10b) = check_source(&mut snapshot).await?;
+    let eras = check_source(&mut snapshot).await?;
     require_tables(
         &sqlite_tables(main).await?,
         TABLES.iter().copied(),
@@ -733,12 +758,7 @@ async fn copy_snapshot(
         (&mut *evals_tx, EVAL_LEDGER_TABLES),
     ] {
         for &table in tables {
-            if (legacy && POLICY_TABLES.contains(&table))
-                || (pre_supply && SUPPLY_TABLES.contains(&table))
-                || (pre_dispatch && table == "pi_dispatch_reservations")
-                || (pre_p9b && P9B_TABLES.contains(&table))
-                || (pre_p10b && P10B_TABLES.contains(&table))
-            {
+            if eras.skips(table) {
                 copied.insert(table.to_owned(), 0);
                 continue;
             }
@@ -751,7 +771,7 @@ async fn copy_snapshot(
             }
             copied.insert(
                 table.to_owned(),
-                copy_table(&mut snapshot, destination, table, legacy).await?,
+                copy_table(&mut snapshot, destination, table, eras.legacy).await?,
             );
         }
         verify_copy_counts(destination, tables, &copied).await?;
@@ -1229,6 +1249,110 @@ mod tests {
         );
     }
 
+    async fn seed_p10c_copy(source: &Store) {
+        use crate::store::p10_management::{
+            NewP10AccountGrant, NewP10ProfileBinding, P10AccountGrantLimits, P10AccountGrantScope,
+            P10BindingTargetKind, P10ProfileKind, PutP10ManagementProfile,
+        };
+        source
+            .p10_issue_account_grant(&NewP10AccountGrant {
+                owner_user_id: "o".into(),
+                grant_id: Some("grt-p10c-001".into()),
+                grantee_principal: "member-bob".into(),
+                account_id: ACCOUNT.into(),
+                credential_id: "cred-1".into(),
+                entitlement_id: "ent-00000001".into(),
+                credential_schema: "ordinary-api-key-v1".into(),
+                allowed_tasks: vec!["chat".into()],
+                allowed_agents: vec!["a".into()],
+                allowed_offerings: vec!["off-00000001".into()],
+                scope: P10AccountGrantScope {
+                    runtime: Some("pi".into()),
+                    provider: Some("openrouter".into()),
+                    credential_realm: Some("ordinary".into()),
+                    workspace_ids: vec!["ws-1".into()],
+                    allow_agent_initiated: false,
+                },
+                limits: P10AccountGrantLimits {
+                    max_usd_micros: Some(500_000),
+                    max_tokens: Some(100_000),
+                    max_concurrency: Some(2),
+                    max_requests_per_window: Some(10),
+                    window_seconds: Some(3600),
+                },
+                expires_at_ms: 9_999_999_999_999,
+                now_ms: 1000,
+            })
+            .await
+            .unwrap();
+        let payload = r#"{"runtime":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"execution":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"descendants":{"runtime":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}},"execution":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}}}}"#;
+        let digest = crate::digest::hex_sha256(payload.as_bytes());
+        source
+            .p10_put_management_profile(
+                &PutP10ManagementProfile {
+                    owner_user_id: "o".into(),
+                    kind: P10ProfileKind::PlacementProfile,
+                    slug: "default-hawk".into(),
+                    expected_revision: 0,
+                    payload_json: payload.into(),
+                    payload_digest: digest.clone(),
+                    archived: false,
+                    operation_id: "op-p10c-profile-1".into(),
+                    agent_session: None,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    privileged: false,
+                    now_ms: 1000,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        source
+            .p10_bind_profile_revision(&NewP10ProfileBinding {
+                owner_user_id: "o".into(),
+                target_kind: P10BindingTargetKind::Agent,
+                target_id: "a".into(),
+                target_revision: 1,
+                profile_kind: P10ProfileKind::PlacementProfile,
+                profile_slug: "default-hawk".into(),
+                profile_revision: 1,
+                payload_digest: digest,
+                now_ms: 1001,
+            })
+            .await
+            .unwrap();
+    }
+
+    async fn check_p10c_copy(target: &Store) {
+        use crate::store::p10_management::{P10BindingTargetKind, P10ProfileKind};
+        let grant = target
+            .p10_get_account_grant("o", "grt-p10c-001")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(grant.grantee_principal, "member-bob");
+        assert_eq!(grant.credential_schema, "ordinary-api-key-v1");
+        let grantee_views = target
+            .p10_list_grantee_active_grants("member-bob", 2000)
+            .await
+            .unwrap();
+        assert_eq!(grantee_views.len(), 1);
+        assert_eq!(grantee_views[0].grant_id, "grt-p10c-001");
+        let prof = target
+            .p10_get_management_profile("o", P10ProfileKind::PlacementProfile, "default-hawk", None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prof.revision, 1);
+        let bindings = target
+            .p10_list_profile_bindings("o", P10BindingTargetKind::Agent, "a", Some(1))
+            .await
+            .unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].profile_slug, "default-hawk");
+    }
+
     #[tokio::test]
     #[ignore = "run nix develop -c just test-postgres"]
     async fn postgres_reader_floor_copy() {
@@ -1289,6 +1413,7 @@ mod tests {
             source.execute_for_test(statement).await.unwrap();
         }
         let p10_key = seed_p10b_copy(&source).await;
+        seed_p10c_copy(&source).await;
         source
             .reserve_pi_dispatch(
                 "owner",
@@ -1315,12 +1440,16 @@ mod tests {
         for table in P10B_TABLES {
             assert_eq!(report.tables[*table], 1);
         }
+        for table in P10C_TABLES {
+            assert_eq!(report.tables[*table], 1);
+        }
         assert_eq!(report.integrity_check, "ok");
         let target = Store::connect(&target_url, artifacts).await.unwrap();
         check_dispatch_replay(&target).await;
         target.migrate().await.unwrap();
         check_readers(&target).await;
         check_p10b_copy(&target, &p10_key).await;
+        check_p10c_copy(&target).await;
         check_replacement_fences(&target).await;
         check_overlay_copy(&source, &target).await;
         check_reverse(&source, &target).await;

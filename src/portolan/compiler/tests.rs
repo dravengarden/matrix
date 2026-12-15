@@ -189,3 +189,257 @@ fn policy_profiles_require_complete_registry_projections() {
     v["fields"]["revision"] = Value::from(0);
     assert!(schema("resources", "skl-one", &v).is_err());
 }
+
+#[test]
+fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_widening() {
+    use crate::portolan::authority::Decision;
+    use crate::portolan::registry::{Activation, Authority, Bucket, lookup};
+    use crate::store::p10_management::P10ProfileKind;
+
+    // 1. Registry entries are Bucket B, Bounded, NextExecution; C/H/S/X remain outside Blueprints.
+    for key in [
+        "placement-profiles",
+        "placement-profiles.runtime",
+        "call-policies",
+        "call-policies.offerings",
+        "environment-profiles",
+        "environment-profiles.execution",
+    ] {
+        let s = lookup(key).unwrap();
+        assert_eq!(s.bucket, Bucket::B, "{key}");
+        assert_eq!(s.authority, Authority::Bounded, "{key}");
+        assert_eq!(s.activation, Activation::NextExecution, "{key}");
+    }
+    assert_eq!(lookup("AccountGrant").unwrap().bucket, Bucket::C);
+    assert_eq!(lookup("trusted_machine_tags").unwrap().bucket, Bucket::H);
+    assert_eq!(lookup("credential_material").unwrap().bucket, Bucket::S);
+    assert_eq!(
+        lookup("table.postgres.p10_account_grants").unwrap().bucket,
+        Bucket::X
+    );
+
+    // 2. Round-trip all three closed P10 Portolan B schemas.
+    let placement_wide = json!({
+        "runtime": {"required": ["ovh", "hawk"], "preferred": [{"enrollment": "ovh", "weight": 80}], "resources": {"cpu_millis": 2000, "memory_mib": 1024, "slots": 2}},
+        "execution": {"required": ["hawk", "falcon"], "preferred": [], "resources": {"cpu_millis": 2000, "memory_mib": 1024, "slots": 2}},
+        "descendants": {
+            "runtime": {"required": ["ovh", "hawk"], "preferred": [], "resources": {"cpu_millis": 1000, "memory_mib": 512, "slots": 1}},
+            "execution": {"required": ["hawk"], "preferred": [], "resources": {"cpu_millis": 1000, "memory_mib": 512, "slots": 1}}
+        }
+    });
+    let placement_narrow = json!({
+        "runtime": {"required": ["ovh"], "preferred": [{"enrollment": "ovh", "weight": 80}], "resources": {"cpu_millis": 1000, "memory_mib": 512, "slots": 1}},
+        "execution": {"required": ["hawk"], "preferred": [], "resources": {"cpu_millis": 1000, "memory_mib": 512, "slots": 1}},
+        "descendants": {
+            "runtime": {"required": ["ovh"], "preferred": [], "resources": {"cpu_millis": 1000, "memory_mib": 512, "slots": 1}},
+            "execution": {"required": ["hawk"], "preferred": [], "resources": {"cpu_millis": 1000, "memory_mib": 512, "slots": 1}}
+        }
+    });
+    let call_wide = json!({
+        "classes": ["interactive", "delegated"],
+        "targets": ["codex", "claude"],
+        "tiers": ["routine", "high"],
+        "risks": ["routine", "high"],
+        "efforts": ["medium", "high"],
+        "lineages": ["openai", "anthropic"],
+        "offerings": ["off-a", "off-b"],
+        "max_depth": 3,
+        "design_rounds": 3,
+        "implementation_rounds": 3,
+        "defer_above_used_percent": 90,
+        "remaining_floor_percent": 10,
+        "max_age_seconds": 600
+    });
+    let call_narrow = json!({
+        "classes": ["interactive"],
+        "targets": ["codex"],
+        "tiers": ["routine"],
+        "risks": ["routine"],
+        "efforts": ["medium"],
+        "lineages": ["openai"],
+        "offerings": ["off-a"],
+        "max_depth": 2,
+        "design_rounds": 1,
+        "implementation_rounds": 1,
+        "defer_above_used_percent": 80,
+        "remaining_floor_percent": 20,
+        "max_age_seconds": 300
+    });
+    let env_wide = json!({
+        "runtime": {
+            "classes": ["host_process", "host_confined"],
+            "drivers": ["systemd", "firecracker"],
+            "isolated": false,
+            "mounts": ["workspace", "cache"],
+            "network": {"allow": ["api.openai.com", "github.com"], "deny": ["evil.example"], "require": ["no_public_ipv6"]},
+            "mediated_egress": false
+        },
+        "execution": {
+            "classes": ["host_process"],
+            "drivers": ["systemd"],
+            "isolated": false,
+            "mounts": ["workspace"],
+            "network": {"allow": ["github.com"], "deny": [], "require": []},
+            "mediated_egress": false
+        }
+    });
+    let env_narrow = json!({
+        "runtime": {
+            "classes": ["host_confined"],
+            "drivers": ["systemd"],
+            "isolated": true,
+            "mounts": ["workspace"],
+            "network": {"allow": ["api.openai.com"], "deny": ["evil.example", "other.example"], "require": ["no_public_ipv6", "no_inet6_sockets"]},
+            "mediated_egress": true
+        },
+        "execution": {
+            "classes": ["host_process"],
+            "drivers": ["systemd"],
+            "isolated": true,
+            "mounts": ["workspace"],
+            "network": {"allow": ["github.com"], "deny": ["bad.example"], "require": []},
+            "mediated_egress": true
+        }
+    });
+
+    for (kind, slug, wide, narrow) in [
+        (
+            P10ProfileKind::PlacementProfile,
+            "prod-site",
+            &placement_wide,
+            &placement_narrow,
+        ),
+        (
+            P10ProfileKind::CallPolicy,
+            "review-bounds",
+            &call_wide,
+            &call_narrow,
+        ),
+        (
+            P10ProfileKind::EnvironmentProfile,
+            "confined-env",
+            &env_wide,
+            &env_narrow,
+        ),
+    ] {
+        let files_narrow = p10::build_p10_files(kind, slug, narrow, &[]).unwrap();
+        let cand = validate(&files_narrow).unwrap();
+        let key = format!("{}/{slug}", kind.portolan_kind());
+        let (before, after, bounds, incomparable) =
+            p10::resolve_p10_effects(kind.portolan_kind(), Some(wide), narrow, None).unwrap();
+        assert!(!incomparable);
+        let mut ctx = Context {
+            owner: "owner-1".into(),
+            base: 1,
+            human: false,
+            ..Default::default()
+        };
+        ctx.writable.insert(key.clone());
+        ctx.resolved.insert(
+            key.clone(),
+            Resolution {
+                revision: cand.revision(&key).unwrap(),
+                before,
+                after,
+                bounds: Some(bounds),
+                admissions: BTreeSet::new(),
+            },
+        );
+        let planned = plan(&files_narrow, &ctx).unwrap();
+        assert!(
+            !planned.requires_step_up,
+            "narrowing must be agent-allowed for {key}"
+        );
+
+        // Widening (narrow -> wide) requires Human + fresh Cardea step-up.
+        let files_wide = p10::build_p10_files(kind, slug, wide, &[]).unwrap();
+        let cand_w = validate(&files_wide).unwrap();
+        let (bw, aw, bdw, inc_w) =
+            p10::resolve_p10_effects(kind.portolan_kind(), Some(narrow), wide, None).unwrap();
+        assert!(inc_w);
+        ctx.incomparable.insert(key.clone());
+        ctx.resolved.insert(
+            key.clone(),
+            Resolution {
+                revision: cand_w.revision(&key).unwrap(),
+                before: bw,
+                after: aw,
+                bounds: Some(bdw),
+                admissions: BTreeSet::new(),
+            },
+        );
+        let planned_w = plan(&files_wide, &ctx).unwrap();
+        assert!(
+            planned_w.requires_step_up,
+            "widening must require Cardea step-up for {key}"
+        );
+    }
+
+    // 3. Indirect widening (removing required filter or EnvironmentEntry or network.allow) requires step-up!
+    let mut indirect_env = env_narrow.clone();
+    indirect_env["execution"] = Value::Null;
+    let (_, _, _, inc_env) = p10::resolve_p10_effects(
+        "environment-profiles",
+        Some(&env_narrow),
+        &indirect_env,
+        None,
+    )
+    .unwrap();
+    assert!(
+        inc_env,
+        "removing execution EnvironmentEntry is indirect widening"
+    );
+
+    let mut indirect_place = placement_narrow.clone();
+    indirect_place["runtime"]["required"] = Value::Null;
+    let (_, _, _, inc_place) = p10::resolve_p10_effects(
+        "placement-profiles",
+        Some(&placement_narrow),
+        &indirect_place,
+        None,
+    )
+    .unwrap();
+    assert!(inc_place, "dropping required filter is indirect widening");
+
+    // 4. Reject unknown/host-fact/toleration/approval/secret fields & mixed-bucket patches.
+    let mut with_toleration = placement_narrow.clone();
+    with_toleration["tolerations"] = json!(["*"]);
+    let bad_files = p10::build_p10_files(
+        P10ProfileKind::PlacementProfile,
+        "bad-tol",
+        &with_toleration,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(validate(&bad_files).unwrap_err(), Error(5));
+
+    // Mixed-bucket patch (Portolan B + unregistered Bucket C/H path) rejected atomically.
+    let mut mixed = p10::build_p10_files(
+        P10ProfileKind::PlacementProfile,
+        "mixed",
+        &placement_narrow,
+        &[],
+    )
+    .unwrap();
+    mixed.insert(
+        "account-grants/g1/grant.json".into(),
+        br#"{"version":1,"kind":"account-grants","id":"g1","fields":{}}"#.to_vec(),
+    );
+    assert_eq!(validate(&mixed).unwrap_err(), Error(1));
+
+    // Out-of-bounds call policy exceeding ceiling rejected (Deny).
+    assert_eq!(
+        p10::resolve_p10_effects(
+            "call-policies",
+            Some(&call_narrow),
+            &call_wide,
+            Some(&call_narrow),
+        )
+        .unwrap_err(),
+        Error(9)
+    );
+    assert_eq!(
+        decide(lookup("AccountGrant").unwrap(), true, None),
+        Decision::Deny
+    );
+}

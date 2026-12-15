@@ -74,7 +74,12 @@ fn offering_label(remote: &str) -> &str {
 }
 
 pub(super) fn project(p: &Plan, s: &mut Snapshot) {
-    for (pin, data) in &p.inputs.supply {
+    let visible = adapters::p10_facets::filter_authorized_supply(
+        p.inputs.supply.clone(),
+        p.inputs.p10_is_owner,
+        &p.inputs.p10_grantee_grants,
+    );
+    for (pin, data) in &visible {
         let mut links = p
             .inputs
             .supply_links

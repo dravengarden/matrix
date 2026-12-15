@@ -10,6 +10,7 @@
 //! Machine connections use one-time enrollment plus an OpenSSH Ed25519
 //! challenge before WebSocket protocol negotiation.
 
+pub mod admission_api;
 pub mod agent_tools;
 pub mod agents;
 pub mod artifact_browser;

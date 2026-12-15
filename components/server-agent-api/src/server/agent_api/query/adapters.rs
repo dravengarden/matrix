@@ -1,4 +1,5 @@
 //! Populate only from existing owner-filtered views. Never copy an upstream object.
+pub(super) mod p10_facets;
 use super::{eval::Snapshot, *};
 use crate::server::{agents, provider_accounts};
 use cowboy::portolan::compiler::sensitive;
@@ -695,6 +696,7 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Re
         }
     }
     supply::project(p, &mut s);
+    p10_facets::attach_for_plan(p, &mut s);
     if kinds.contains("model") {
         for (id, m) in models()? {
             s.insert(card(
