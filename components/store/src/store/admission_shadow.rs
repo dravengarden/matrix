@@ -75,7 +75,8 @@ impl SessionShadowRecord {
     }
 }
 
-/// Verified versioned row from `policy_profiles`.
+/// Verified versioned row from `policy_profiles`, paired with its head's
+/// archive flag (`MAX(revision)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyProfileFloorRecord {
     pub owner_user_id: String,
@@ -83,6 +84,7 @@ pub struct PolicyProfileFloorRecord {
     pub revision: i64,
     pub digest: String,
     pub archived: bool,
+    pub head_archived: bool,
     pub policy: EffectivePolicy,
 }
 
@@ -220,11 +222,18 @@ pub struct ShadowReadQuery {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShadowStoreSnapshot {
     pub owner_user_id: String,
+    pub requested_session_id: Option<String>,
     pub session: Option<SessionShadowRecord>,
+    pub requested_policy_profiles: Vec<(String, i64)>,
     pub policy_profiles: Vec<PolicyProfileFloorRecord>,
+    pub missing_policy_profiles: Vec<(String, i64)>,
+    pub requested_agent_policy_pin: Option<(String, i64)>,
     pub agent_policy_profiles: Vec<AgentPolicyProfileRecord>,
+    pub requested_account: Option<(String, i64)>,
     pub account: Option<AccountShadowRecord>,
+    pub requested_offering: Option<Pin>,
     pub offering: Option<SupplyOfferingShadowRecord>,
+    pub requested_pi_dispatch_operation_id: Option<String>,
     pub pi_dispatch_reservation: Option<PiDispatchReservationShadowRecord>,
 }
 
@@ -264,6 +273,7 @@ struct PolicyProfileRow {
     payload: String,
     digest: String,
     archived: bool,
+    head_archived: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -274,6 +284,7 @@ struct AgentPolicyProfileRow {
     payload: String,
     digest: String,
     archived: bool,
+    head_archived: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -323,6 +334,7 @@ fn decode_policy_profile(
     payload: &str,
     digest: String,
     archived: bool,
+    head_archived: bool,
 ) -> Result<PolicyProfileFloorRecord> {
     ensure!(revision > 0, "policy profile revision must be positive");
     ensure!(is_hex_digest(&digest), "invalid policy profile digest");
@@ -346,6 +358,7 @@ fn decode_policy_profile(
         revision,
         digest,
         archived,
+        head_archived,
         policy,
     })
 }
@@ -431,16 +444,32 @@ const SQLITE_ACTIVE_AGENT_SQL: &str = "SELECT agent_no, provider, provider_accou
     policy_digest, policy_snapshot \
     FROM session_agents WHERE session_id = $1 AND state = 'active'";
 
-const POLICY_PROFILE_SQL: &str = "SELECT payload, digest, archived FROM policy_profiles \
-    WHERE owner_user_id = $1 AND id = $2 AND revision = $3 AND schema_version = 1";
+const POLICY_PROFILE_SQL: &str = "SELECT r.payload, r.digest, r.archived, \
+    h.archived AS head_archived \
+    FROM policy_profiles r \
+    JOIN policy_profiles h \
+      ON h.owner_user_id = r.owner_user_id \
+     AND h.id = r.id \
+     AND h.revision = ( \
+         SELECT MAX(m.revision) FROM policy_profiles m \
+         WHERE m.owner_user_id = r.owner_user_id AND m.id = r.id \
+     ) \
+    WHERE r.owner_user_id = $1 AND r.id = $2 AND r.revision = $3 AND r.schema_version = 1";
 
 const AGENT_POLICY_PROFILES_SQL: &str = "SELECT b.resource_id, b.resource_revision, \
-    b.constraints, p.payload, p.digest, p.archived \
+    b.constraints, p.payload, p.digest, p.archived, h.archived AS head_archived \
     FROM agent_policy_profiles b \
     JOIN policy_profiles p \
       ON p.owner_user_id = b.owner_user_id \
      AND p.id = b.resource_id \
      AND p.revision = b.resource_revision \
+    JOIN policy_profiles h \
+      ON h.owner_user_id = p.owner_user_id \
+     AND h.id = p.id \
+     AND h.revision = ( \
+         SELECT MAX(m.revision) FROM policy_profiles m \
+         WHERE m.owner_user_id = p.owner_user_id AND m.id = p.id \
+     ) \
     WHERE b.owner_user_id = $1 \
       AND b.agent_id = $2 \
       AND b.agent_revision = $3 \
@@ -502,28 +531,320 @@ fn decode_active_agent(agent: ActiveAgentRow) -> Result<ActiveSessionAgent> {
     })
 }
 
-impl Store {
-    async fn read_active_session_agent(
-        &self,
-        session_id: &str,
-    ) -> Result<Option<ActiveSessionAgent>> {
-        let agent_row: Option<ActiveAgentRow> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(PG_ACTIVE_AGENT_SQL)
-                    .bind(session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(SQLITE_ACTIVE_AGENT_SQL)
-                    .bind(session_id)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
-        agent_row.map(decode_active_agent).transpose()
-    }
+fn decode_session_record(
+    row: SessionRow,
+    pending_policy_intent: bool,
+    agent_row: Option<ActiveAgentRow>,
+) -> Result<SessionShadowRecord> {
+    let active_agent = agent_row.map(decode_active_agent).transpose()?;
+    let cohort = match row.required_policy_schema {
+        None => SessionCohort::PreP7,
+        Some(1) => SessionCohort::P7SchemaV1,
+        Some(other) => SessionCohort::Unsupported(other),
+    };
+    Ok(SessionShadowRecord {
+        session_id: row.id,
+        owner_user_id: row.owner_user_id.unwrap_or_else(|| "local".to_owned()),
+        cohort,
+        required_policy_schema: row.required_policy_schema,
+        machine_id: row.machine_id,
+        provider: row.provider,
+        provider_account_id: row.provider_account_id,
+        provider_version: row.provider_version,
+        provider_generation_digest: row.provider_generation_digest,
+        provider_auth_generation: row.provider_auth_generation,
+        execution_binding: parse_optional_json(
+            row.execution_binding,
+            "sessions.execution_binding",
+        )?,
+        incarnation: row.created_at_ms,
+        pending_policy_intent,
+        active_agent,
+    })
+}
 
+fn decode_agent_policy_rows(
+    owner: &str,
+    rows: Vec<AgentPolicyProfileRow>,
+) -> Result<Vec<AgentPolicyProfileRecord>> {
+    rows.into_iter()
+        .map(|r| {
+            let profile = decode_policy_profile(
+                owner,
+                &r.resource_id,
+                r.resource_revision,
+                &r.payload,
+                r.digest,
+                r.archived,
+                r.head_archived,
+            )?;
+            let constraints = r
+                .constraints
+                .map(|raw| {
+                    serde_json::from_str::<EffectivePolicy>(&raw)
+                        .context("decoding agent_policy_profiles.constraints")
+                })
+                .transpose()?;
+            Ok(AgentPolicyProfileRecord {
+                profile,
+                constraints,
+            })
+        })
+        .collect()
+}
+
+fn decode_account_row(
+    owner: &str,
+    expected_revision: i64,
+    account_id: &str,
+    row: Option<(i64, String)>,
+) -> Result<Option<AccountShadowRecord>> {
+    let Some((row_revision, value)) = row else {
+        return Ok(None);
+    };
+    let registry: Registry =
+        serde_json::from_str(&value).context("decoding provider_account_registries.value")?;
+    ensure!(
+        registry.revision == row_revision,
+        "provider_account_registries revision column disagrees with payload"
+    );
+    let Some(account) = registry
+        .accounts
+        .into_iter()
+        .find(|a| a.id.as_str() == account_id)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(AccountShadowRecord {
+        owner_user_id: owner.to_owned(),
+        registry_revision: row_revision,
+        expected_revision,
+        account_id: account.id.as_str().to_owned(),
+        provider_id: account.provider_id,
+        enabled: account.enabled,
+        revoking: account.revoking,
+        portable_credentials: account.portable_credentials,
+        admission_revision: account.admission_revision,
+    }))
+}
+
+fn decode_offering_row(owner: &str, row: OfferingJoinRow) -> Result<SupplyOfferingShadowRecord> {
+    let provider = decode_provider(
+        owner,
+        Pin {
+            id: row.provider_id,
+            revision: row.provider_revision,
+        },
+        &row.provider_key,
+        &row.descriptor_digest,
+        &row.provider_payload,
+    )?;
+    let model = decode_model(
+        owner,
+        Pin {
+            id: row.model_id,
+            revision: row.model_revision,
+        },
+        &row.model_payload,
+    )?;
+    let card: Card =
+        serde_json::from_str(&row.offering_payload).context("decoding offerings payload")?;
+    let Card::Offering {
+        provider: card_provider,
+        model: card_model,
+        remote_id,
+        endpoint,
+        protocol,
+        pricing_revision,
+        context_window,
+        data_policy,
+        capabilities,
+        task,
+    } = card
+    else {
+        anyhow::bail!("unexpected card kind in offerings table");
+    };
+    ensure!(
+        card_provider == provider.pin
+            && card_model == model.pin
+            && pricing_revision > 0
+            && context_window > 0,
+        "offerings row references disagree with payload"
+    );
+    Ok(SupplyOfferingShadowRecord {
+        owner_user_id: owner.to_owned(),
+        pin: Pin {
+            id: row.offering_id,
+            revision: row.offering_revision,
+        },
+        provider,
+        model,
+        remote_id,
+        endpoint,
+        protocol,
+        pricing_revision,
+        context_window,
+        data_policy,
+        capabilities,
+        task,
+    })
+}
+
+fn decode_pi_dispatch_row(
+    owner: &str,
+    operation_id: &str,
+    recipient_digest: String,
+    dispatch_digest: String,
+) -> Result<PiDispatchReservationShadowRecord> {
+    ensure!(
+        is_hex_digest(&recipient_digest) && is_hex_digest(&dispatch_digest),
+        "invalid pi_dispatch_reservations digest"
+    );
+    Ok(PiDispatchReservationShadowRecord {
+        owner_user_id: owner.to_owned(),
+        operation_id: operation_id.to_owned(),
+        recipient_digest,
+        dispatch_digest,
+    })
+}
+
+macro_rules! read_snapshot_tx {
+    ($tx:expr, $query:expr, $session_sql:expr, $agent_sql:expr) => {{
+        let owner = $query.owner_user_id.as_str();
+        let session = if let Some(session_id) = &$query.session_id {
+            ensure!(!session_id.is_empty(), "missing session_id");
+            let session_row: Option<SessionRow> = sql::query_as($session_sql)
+                .bind(session_id)
+                .bind(owner)
+                .fetch_optional(&mut *$tx)
+                .await?;
+            match session_row {
+                Some(row) => {
+                    let pending: bool = sql::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM session_policy_intents WHERE session_id = $1)",
+                    )
+                    .bind(session_id)
+                    .fetch_one(&mut *$tx)
+                    .await?;
+                    let agent_row: Option<ActiveAgentRow> = sql::query_as($agent_sql)
+                        .bind(session_id)
+                        .fetch_optional(&mut *$tx)
+                        .await?;
+                    Some(decode_session_record(row, pending, agent_row)?)
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let mut policy_profiles = Vec::with_capacity($query.policy_profiles.len());
+        let mut missing_policy_profiles = Vec::new();
+        for (id, revision) in &$query.policy_profiles {
+            ensure!(
+                !id.is_empty() && *revision > 0,
+                "invalid policy profile key"
+            );
+            let row: Option<PolicyProfileRow> = sql::query_as(POLICY_PROFILE_SQL)
+                .bind(owner)
+                .bind(id)
+                .bind(*revision)
+                .fetch_optional(&mut *$tx)
+                .await?;
+            if let Some(r) = row {
+                policy_profiles.push(decode_policy_profile(
+                    owner,
+                    id,
+                    *revision,
+                    &r.payload,
+                    r.digest,
+                    r.archived,
+                    r.head_archived,
+                )?);
+            } else {
+                missing_policy_profiles.push((id.clone(), *revision));
+            }
+        }
+
+        let agent_policy_profiles = if let Some((agent_id, revision)) = &$query.agent_policy_pin {
+            ensure!(
+                !agent_id.is_empty() && *revision > 0,
+                "invalid agent policy binding key"
+            );
+            let rows: Vec<AgentPolicyProfileRow> = sql::query_as(AGENT_POLICY_PROFILES_SQL)
+                .bind(owner)
+                .bind(agent_id)
+                .bind(*revision)
+                .fetch_all(&mut *$tx)
+                .await?;
+            decode_agent_policy_rows(owner, rows)?
+        } else {
+            Vec::new()
+        };
+
+        let account = if let Some((account_id, expected_revision)) = &$query.account {
+            ensure!(
+                *expected_revision >= 0 && !account_id.is_empty(),
+                "invalid account lookup key"
+            );
+            let row: Option<(i64, String)> = sql::query_as(ACCOUNT_REGISTRY_SQL)
+                .bind(owner)
+                .fetch_optional(&mut *$tx)
+                .await?;
+            decode_account_row(owner, *expected_revision, account_id, row)?
+        } else {
+            None
+        };
+
+        let offering = if let Some(pin) = &$query.offering {
+            ensure!(
+                !pin.id.is_empty() && pin.revision > 0,
+                "invalid offering pin"
+            );
+            let row: Option<OfferingJoinRow> = sql::query_as(OFFERING_JOIN_SQL)
+                .bind(owner)
+                .bind(&pin.id)
+                .bind(pin.revision)
+                .fetch_optional(&mut *$tx)
+                .await?;
+            row.map(|r| decode_offering_row(owner, r)).transpose()?
+        } else {
+            None
+        };
+
+        let pi_dispatch_reservation = if let Some(op) = &$query.pi_dispatch_operation_id {
+            ensure!(!op.is_empty(), "missing operation_id");
+            let row: Option<(String, String)> = sql::query_as(PI_DISPATCH_ONE_SQL)
+                .bind(owner)
+                .bind(op)
+                .fetch_optional(&mut *$tx)
+                .await?;
+            row.map(|(r, d)| decode_pi_dispatch_row(owner, op, r, d))
+                .transpose()?
+        } else {
+            None
+        };
+
+        ShadowStoreSnapshot {
+            owner_user_id: owner.to_owned(),
+            requested_session_id: $query.session_id.clone(),
+            session,
+            requested_policy_profiles: $query.policy_profiles.clone(),
+            policy_profiles,
+            missing_policy_profiles,
+            requested_agent_policy_pin: $query.agent_policy_pin.clone(),
+            agent_policy_profiles,
+            requested_account: $query.account.clone(),
+            account,
+            requested_offering: $query.offering.clone(),
+            offering,
+            requested_pi_dispatch_operation_id: $query.pi_dispatch_operation_id.clone(),
+            pi_dispatch_reservation,
+        }
+    }};
+}
+
+impl Store {
     /// Read a session's authoritative creation cohort (`sessions.required_policy_schema`),
     /// pending policy-intent status, and active `session_agents` projection for one owner.
     ///
@@ -534,65 +855,18 @@ impl Store {
         owner: &str,
         session_id: &str,
     ) -> Result<Option<SessionShadowRecord>> {
-        ensure_owner(owner)?;
-        ensure!(!session_id.is_empty(), "missing session_id");
-
-        let session_row: Option<SessionRow> = match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_as(PG_SESSION_SQL)
-                    .bind(session_id)
-                    .bind(owner)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_as(SQLITE_SESSION_SQL)
-                    .bind(session_id)
-                    .bind(owner)
-                    .fetch_optional(&db.pool)
-                    .await?
-            }
-        };
-        let Some(row) = session_row else {
-            return Ok(None);
-        };
-
-        let pending_policy_intent: bool = read_backend!(
-            self,
-            db,
-            sql::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM session_policy_intents WHERE session_id = $1)",
-            )
-            .bind(session_id)
-            .fetch_one(&db.pool)
-            .await?
-        );
-        let active_agent = self.read_active_session_agent(session_id).await?;
-        let cohort = match row.required_policy_schema {
-            None => SessionCohort::PreP7,
-            Some(1) => SessionCohort::P7SchemaV1,
-            Some(other) => SessionCohort::Unsupported(other),
-        };
-
-        Ok(Some(SessionShadowRecord {
-            session_id: row.id,
-            owner_user_id: row.owner_user_id.unwrap_or_else(|| "local".to_owned()),
-            cohort,
-            required_policy_schema: row.required_policy_schema,
-            machine_id: row.machine_id,
-            provider: row.provider,
-            provider_account_id: row.provider_account_id,
-            provider_version: row.provider_version,
-            provider_generation_digest: row.provider_generation_digest,
-            provider_auth_generation: row.provider_auth_generation,
-            execution_binding: parse_optional_json(
-                row.execution_binding,
-                "sessions.execution_binding",
-            )?,
-            incarnation: row.created_at_ms,
-            pending_policy_intent,
-            active_agent,
-        }))
+        let snap = self
+            .read_shadow_snapshot(&ShadowReadQuery {
+                owner_user_id: owner.to_owned(),
+                session_id: Some(session_id.to_owned()),
+                policy_profiles: Vec::new(),
+                agent_policy_pin: None,
+                account: None,
+                offering: None,
+                pi_dispatch_operation_id: None,
+            })
+            .await?;
+        Ok(snap.session)
     }
 
     /// Read one exact revision of an owner's `policy_profiles` floor and verify its digest.
@@ -614,8 +888,18 @@ impl Store {
                 .fetch_optional(&db.pool)
                 .await?
         );
-        row.map(|r| decode_policy_profile(owner, id, revision, &r.payload, r.digest, r.archived))
-            .transpose()
+        row.map(|r| {
+            decode_policy_profile(
+                owner,
+                id,
+                revision,
+                &r.payload,
+                r.digest,
+                r.archived,
+                r.head_archived,
+            )
+        })
+        .transpose()
     }
 
     /// Read all `policy_profiles` bound to an exact `(owner_user_id, agent_id, agent_revision)`.
@@ -640,29 +924,7 @@ impl Store {
                 .fetch_all(&db.pool)
                 .await?
         );
-        rows.into_iter()
-            .map(|r| {
-                let profile = decode_policy_profile(
-                    owner,
-                    &r.resource_id,
-                    r.resource_revision,
-                    &r.payload,
-                    r.digest,
-                    r.archived,
-                )?;
-                let constraints = r
-                    .constraints
-                    .map(|raw| {
-                        serde_json::from_str::<EffectivePolicy>(&raw)
-                            .context("decoding agent_policy_profiles.constraints")
-                    })
-                    .transpose()?;
-                Ok(AgentPolicyProfileRecord {
-                    profile,
-                    constraints,
-                })
-            })
-            .collect()
+        decode_agent_policy_rows(owner, rows)
     }
 
     /// Read an owner's account from `provider_account_registries` and compare its exact revision.
@@ -685,33 +947,7 @@ impl Store {
                 .fetch_optional(&db.pool)
                 .await?
         );
-        let Some((row_revision, value)) = row else {
-            return Ok(None);
-        };
-        let registry: Registry =
-            serde_json::from_str(&value).context("decoding provider_account_registries.value")?;
-        ensure!(
-            registry.revision == row_revision,
-            "provider_account_registries revision column disagrees with payload"
-        );
-        let Some(account) = registry
-            .accounts
-            .into_iter()
-            .find(|a| a.id.as_str() == account_id)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(AccountShadowRecord {
-            owner_user_id: owner.to_owned(),
-            registry_revision: row_revision,
-            expected_revision,
-            account_id: account.id.as_str().to_owned(),
-            provider_id: account.provider_id,
-            enabled: account.enabled,
-            revoking: account.revoking,
-            portable_credentials: account.portable_credentials,
-            admission_revision: account.admission_revision,
-        }))
+        decode_account_row(owner, expected_revision, account_id, row)
     }
 
     /// Read one exact revision from `providers` scoped to `owner`.
@@ -791,68 +1027,7 @@ impl Store {
                 .fetch_optional(&db.pool)
                 .await?
         );
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let provider = decode_provider(
-            owner,
-            Pin {
-                id: row.provider_id,
-                revision: row.provider_revision,
-            },
-            &row.provider_key,
-            &row.descriptor_digest,
-            &row.provider_payload,
-        )?;
-        let model = decode_model(
-            owner,
-            Pin {
-                id: row.model_id,
-                revision: row.model_revision,
-            },
-            &row.model_payload,
-        )?;
-        let card: Card =
-            serde_json::from_str(&row.offering_payload).context("decoding offerings payload")?;
-        let Card::Offering {
-            provider: card_provider,
-            model: card_model,
-            remote_id,
-            endpoint,
-            protocol,
-            pricing_revision,
-            context_window,
-            data_policy,
-            capabilities,
-            task,
-        } = card
-        else {
-            anyhow::bail!("unexpected card kind in offerings table");
-        };
-        ensure!(
-            card_provider == provider.pin
-                && card_model == model.pin
-                && pricing_revision > 0
-                && context_window > 0,
-            "offerings row references disagree with payload"
-        );
-        Ok(Some(SupplyOfferingShadowRecord {
-            owner_user_id: owner.to_owned(),
-            pin: Pin {
-                id: row.offering_id,
-                revision: row.offering_revision,
-            },
-            provider,
-            model,
-            remote_id,
-            endpoint,
-            protocol,
-            pricing_revision,
-            context_window,
-            data_policy,
-            capabilities,
-            task,
-        }))
+        row.map(|r| decode_offering_row(owner, r)).transpose()
     }
 
     /// Read one P9 dispatch hold from `pi_dispatch_reservations` by exact
@@ -873,19 +1048,8 @@ impl Store {
                 .fetch_optional(&db.pool)
                 .await?
         );
-        row.map(|(recipient_digest, dispatch_digest)| {
-            ensure!(
-                is_hex_digest(&recipient_digest) && is_hex_digest(&dispatch_digest),
-                "invalid pi_dispatch_reservations digest"
-            );
-            Ok(PiDispatchReservationShadowRecord {
-                owner_user_id: owner.to_owned(),
-                operation_id: operation_id.to_owned(),
-                recipient_digest,
-                dispatch_digest,
-            })
-        })
-        .transpose()
+        row.map(|(r, d)| decode_pi_dispatch_row(owner, operation_id, r, d))
+            .transpose()
     }
 
     /// List one owner's P9 dispatch holds in deterministic `operation_id` order.
@@ -906,73 +1070,36 @@ impl Store {
                 .await?
         );
         rows.into_iter()
-            .map(|(operation_id, recipient_digest, dispatch_digest)| {
-                ensure!(
-                    is_hex_digest(&recipient_digest) && is_hex_digest(&dispatch_digest),
-                    "invalid pi_dispatch_reservations digest"
-                );
-                Ok(PiDispatchReservationShadowRecord {
-                    owner_user_id: owner.to_owned(),
-                    operation_id,
-                    recipient_digest,
-                    dispatch_digest,
-                })
-            })
+            .map(|(op, r, d)| decode_pi_dispatch_row(owner, &op, r, d))
             .collect()
     }
 
-    /// Capture one owner's complete read-only shadow snapshot across all requested tables.
+    /// Capture one owner's complete read-only shadow snapshot inside a single
+    /// atomic read-only transaction (`REPEATABLE READ READ ONLY` on `PostgreSQL`,
+    /// deferred read transaction on `SQLite`).
     pub async fn read_shadow_snapshot(
         &self,
         query: &ShadowReadQuery,
     ) -> Result<ShadowStoreSnapshot> {
         ensure_owner(&query.owner_user_id)?;
-        let owner = &query.owner_user_id;
-
-        let session = match &query.session_id {
-            Some(id) => self.read_shadow_session(owner, id).await?,
-            None => None,
-        };
-        let mut policy_profiles = Vec::with_capacity(query.policy_profiles.len());
-        for (id, revision) in &query.policy_profiles {
-            if let Some(record) = self
-                .read_shadow_policy_profile(owner, id, *revision)
-                .await?
-            {
-                policy_profiles.push(record);
+        match &self.backend {
+            StorageBackend::Postgres(db) => {
+                let mut tx = sql::begin(&db.pool).await?;
+                sql::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    .execute(&mut *tx)
+                    .await?;
+                let snapshot = read_snapshot_tx!(tx, query, PG_SESSION_SQL, PG_ACTIVE_AGENT_SQL);
+                sql::commit(tx).await?;
+                Ok(snapshot)
+            }
+            StorageBackend::Sqlite(db) => {
+                let mut tx = sql::begin(&db.pool).await?;
+                let snapshot =
+                    read_snapshot_tx!(tx, query, SQLITE_SESSION_SQL, SQLITE_ACTIVE_AGENT_SQL);
+                sql::commit(tx).await?;
+                Ok(snapshot)
             }
         }
-        let agent_policy_profiles = match &query.agent_policy_pin {
-            Some((agent_id, revision)) => {
-                self.read_shadow_agent_policy_profiles(owner, agent_id, *revision)
-                    .await?
-            }
-            None => Vec::new(),
-        };
-        let account = match &query.account {
-            Some((account_id, expected_revision)) => {
-                self.read_shadow_provider_account(owner, *expected_revision, account_id)
-                    .await?
-            }
-            None => None,
-        };
-        let offering = match &query.offering {
-            Some(pin) => self.read_shadow_supply_offering(owner, pin).await?,
-            None => None,
-        };
-        let pi_dispatch_reservation = match &query.pi_dispatch_operation_id {
-            Some(op) => self.read_shadow_pi_dispatch_reservation(owner, op).await?,
-            None => None,
-        };
-        Ok(ShadowStoreSnapshot {
-            owner_user_id: owner.clone(),
-            session,
-            policy_profiles,
-            agent_policy_profiles,
-            account,
-            offering,
-            pi_dispatch_reservation,
-        })
     }
 }
 
@@ -1130,6 +1257,11 @@ mod tests {
             .await?
         );
 
+        populate_profiles_and_agent(store, alice).await?;
+        Ok(())
+    }
+
+    async fn populate_profiles_and_agent(store: &Store, alice: &str) -> Result<()> {
         let profile_resource = Resource::Profile(EffectivePolicy {
             tools: Some(BTreeSet::from(["read".to_owned()])),
             concurrency: Some(2),
@@ -1151,7 +1283,121 @@ mod tests {
             .execute(&db.pool)
             .await?
         );
+        for (rev, archived) in [(1_i64, false), (2_i64, true)] {
+            exec_backend!(
+                store,
+                db,
+                sql::query(
+                    "INSERT INTO policy_profiles(owner_user_id, id, revision, schema_version, payload, digest, archived) \
+                     VALUES($1, $2, $3, 1, $4, $5, $6)",
+                )
+                .bind(alice)
+                .bind("pol-archived")
+                .bind(rev)
+                .bind(&profile_payload)
+                .bind(&profile_digest)
+                .bind(archived)
+                .execute(&db.pool)
+                .await?
+            );
+        }
+        exec_backend!(
+            store,
+            db,
+            sql::query(
+                "INSERT INTO agents(owner_user_id, id, name, archived, current_revision) \
+                 VALUES($1, $2, 'Primary Agent', FALSE, 1)",
+            )
+            .bind(alice)
+            .bind("agt-00000001")
+            .execute(&db.pool)
+            .await?
+        );
+        exec_backend!(
+            store,
+            db,
+            sql::query(
+                "INSERT INTO agent_revisions(owner_user_id, agent_id, revision, schema_version, payload) \
+                 VALUES($1, $2, 1, 1, '{}')",
+            )
+            .bind(alice)
+            .bind("agt-00000001")
+            .execute(&db.pool)
+            .await?
+        );
+        exec_backend!(
+            store,
+            db,
+            sql::query(
+                "INSERT INTO agent_policy_profiles(owner_user_id, agent_id, agent_revision, resource_id, resource_revision, constraints) \
+                 VALUES($1, $2, 1, $3, 1, NULL)",
+            )
+            .bind(alice)
+            .bind("agt-00000001")
+            .bind("pol-00000001")
+            .execute(&db.pool)
+            .await?
+        );
         Ok(())
+    }
+
+    async fn populate_supply_and_reservation(
+        store: &Store,
+        alice: &str,
+        account_id: &str,
+    ) -> Result<Pin> {
+        let provider_pin = store
+            .append_supply(
+                alice,
+                None,
+                &Card::Provider {
+                    provider_key: "anthropic".to_owned(),
+                    descriptor_digest: "a".repeat(64),
+                    label: "Anthropic".to_owned(),
+                    endpoint: "https://api.anthropic.com".to_owned(),
+                },
+            )
+            .await?;
+        let model_pin = store
+            .append_supply(
+                alice,
+                None,
+                &Card::Model {
+                    canonical_id: "claude-sonnet-4".to_owned(),
+                    maker: "anthropic".to_owned(),
+                    lineage: Lineage::Exact,
+                },
+            )
+            .await?;
+        let offering_pin = store
+            .append_supply(
+                alice,
+                None,
+                &Card::Offering {
+                    provider: provider_pin,
+                    model: model_pin,
+                    remote_id: "claude-sonnet-4".to_owned(),
+                    endpoint: "/v1/messages".to_owned(),
+                    protocol: Protocol::AnthropicMessages,
+                    pricing_revision: 1,
+                    context_window: 200_000,
+                    data_policy: "standard".to_owned(),
+                    capabilities: BTreeMap::from([("tools".to_owned(), Evidence::Verified)]),
+                    task: Task::Agentic,
+                },
+            )
+            .await?;
+        store
+            .reserve_pi_dispatch(
+                alice,
+                3,
+                account_id,
+                "op-shadow-01",
+                &"1".repeat(64),
+                &"2".repeat(64),
+            )
+            .await?;
+        Ok(offering_pin)
     }
 
     async fn populate_shadow_fixture(store: &Store) -> Result<ShadowReadQuery> {
@@ -1195,64 +1441,18 @@ mod tests {
             .await?
         );
 
-        let provider_pin = store
-            .append_supply(
-                alice,
-                None,
-                &Card::Provider {
-                    provider_key: "anthropic".to_owned(),
-                    descriptor_digest: "a".repeat(64),
-                    label: "Anthropic".to_owned(),
-                    endpoint: "https://api.anthropic.com".to_owned(),
-                },
-            )
-            .await?;
-        let model_pin = store
-            .append_supply(
-                alice,
-                None,
-                &Card::Model {
-                    canonical_id: "claude-sonnet-4".to_owned(),
-                    maker: "anthropic".to_owned(),
-                    lineage: Lineage::Exact,
-                },
-            )
-            .await?;
-        let offering_pin = store
-            .append_supply(
-                alice,
-                None,
-                &Card::Offering {
-                    provider: provider_pin,
-                    model: model_pin,
-                    remote_id: "claude-sonnet-4".to_owned(),
-                    endpoint: "/v1/messages".to_owned(),
-                    protocol: Protocol::AnthropicMessages,
-                    pricing_revision: 1,
-                    context_window: 200_000,
-                    data_policy: "standard".to_owned(),
-                    capabilities: BTreeMap::from([("tools".to_owned(), Evidence::Verified)]),
-                    task: Task::Agentic,
-                },
-            )
-            .await?;
-
-        store
-            .reserve_pi_dispatch(
-                alice,
-                3,
-                account_id.as_str(),
-                "op-shadow-01",
-                &"1".repeat(64),
-                &"2".repeat(64),
-            )
-            .await?;
+        let offering_pin =
+            populate_supply_and_reservation(store, alice, account_id.as_str()).await?;
 
         Ok(ShadowReadQuery {
             owner_user_id: alice.to_owned(),
             session_id: Some("sess-p7".to_owned()),
-            policy_profiles: vec![("pol-00000001".to_owned(), 1)],
-            agent_policy_pin: None,
+            policy_profiles: vec![
+                ("pol-00000001".to_owned(), 1),
+                ("pol-archived".to_owned(), 1),
+                ("pol-missing".to_owned(), 9),
+            ],
+            agent_policy_pin: Some(("agt-00000001".to_owned(), 1)),
             account: Some((account_id.as_str().to_owned(), 3)),
             offering: Some(offering_pin),
             pi_dispatch_operation_id: Some("op-shadow-01".to_owned()),
@@ -1274,7 +1474,16 @@ mod tests {
         assert_eq!(p7.required_policy_schema, Some(1));
         assert!(!p7.pending_policy_intent);
         assert!(p7.p7_scope().is_some());
-        assert_eq!(snapshot.policy_profiles.len(), 1);
+        assert_eq!(snapshot.policy_profiles.len(), 2);
+        assert!(!snapshot.policy_profiles[0].head_archived);
+        assert!(!snapshot.policy_profiles[1].archived);
+        assert!(snapshot.policy_profiles[1].head_archived);
+        assert_eq!(
+            snapshot.missing_policy_profiles,
+            vec![("pol-missing".to_owned(), 9)]
+        );
+        assert_eq!(snapshot.agent_policy_profiles.len(), 1);
+        assert!(!snapshot.agent_policy_profiles[0].profile.head_archived);
         let acct = snapshot.account.as_ref().expect("alice account");
         assert!(acct.is_admissible_at_exact_revision());
         assert!(acct.portable_credentials);

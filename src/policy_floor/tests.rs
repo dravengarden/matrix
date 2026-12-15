@@ -516,6 +516,42 @@ fn set_mode(path: &std::path::Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &std::path::Path, _mode: u32) {}
 
+#[cfg(unix)]
+pub(crate) fn path_owner_uid(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::metadata(path).unwrap().uid()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn path_owner_uid(_path: &std::path::Path) -> u32 {
+    0
+}
+
+fn valid_floor_toml(kind: HostKind, ipv4: Ipv4Addr, enrollment_key_sha256: &str) -> String {
+    if kind == HostKind::Ovh {
+        format!(
+            "version = 1\n\
+             enrollment_key_sha256 = \"{enrollment_key_sha256}\"\n\
+             deny_vendors = []\n\n\
+             [vendor.anthropic]\n\
+             ipv4_egress = \"{ipv4}\"\n\
+             require_network = \"ipv4_only_v1\"\n\n\
+             [vendor.google]\n\
+             ipv4_egress = \"{ipv4}\"\n\
+             require_network = \"ipv4_only_v1\"\n"
+        )
+    } else {
+        format!(
+            "version = 1\n\
+             enrollment_key_sha256 = \"{enrollment_key_sha256}\"\n\
+             deny_vendors = [\"anthropic\"]\n\n\
+             [vendor.google]\n\
+             ipv4_egress = \"{ipv4}\"\n\
+             require_network = \"ipv4_only_v1\"\n"
+        )
+    }
+}
+
 pub(crate) fn write_local_root_fixture(
     dir: &std::path::Path,
     provider: Provider,
@@ -524,14 +560,17 @@ pub(crate) fn write_local_root_fixture(
 ) -> (LocalRootPaths, Evidence) {
     let (v, mut e) = fixture(provider, kind, boundary);
     let canonical_dir = std::fs::canonicalize(dir).unwrap();
+    set_mode(&canonical_dir, 0o700);
     let floor_path = canonical_dir.join("machine-floor.toml");
     let key_path = canonical_dir.join("verifying.key");
     let manifest_path = canonical_dir.join("local-root.json");
 
-    let floor_bytes = b"schema = 1\nstrict = true\n";
-    let floor_digest = sha256_hex(floor_bytes);
     let key_bytes = signer().public_key().as_ref().to_vec();
     let key_sha256 = sha256_hex(&key_bytes);
+    let enrollment_key_sha256 = sha256_hex(format!("enroll:{kind:?}").as_bytes());
+    let floor_text = valid_floor_toml(kind, v.roots.ipv4, &enrollment_key_sha256);
+    let floor_bytes = floor_text.as_bytes();
+    let floor_digest = sha256_hex(floor_bytes);
 
     std::fs::write(&floor_path, floor_bytes).unwrap();
     std::fs::write(&key_path, &key_bytes).unwrap();
@@ -539,12 +578,17 @@ pub(crate) fn write_local_root_fixture(
     set_mode(&key_path, 0o600);
 
     let r = &v.roots;
+    let google = match kind {
+        HostKind::Ovh => BTreeSet::from([Provider::Antigravity]),
+        _ => r.google.clone(),
+    };
     let manifest = serde_json::json!({
         "version": 1,
         "boundary": r.boundary,
         "ovh": r.ovh,
         "ipv4": r.ipv4,
         "enrollment": r.enrollment,
+        "enrollment_key_sha256": enrollment_key_sha256,
         "kind": r.kind,
         "floor_digest": floor_digest,
         "verifying_key_sha256": key_sha256,
@@ -555,7 +599,7 @@ pub(crate) fn write_local_root_fixture(
         "enrollments": r.enrollments,
         "antigravity_runtime": r.antigravity_runtime,
         "other_homes": r.other_homes,
-        "google": r.google,
+        "google": google,
         "registered": r.registered,
         "account": r.account,
     });
@@ -582,7 +626,8 @@ fn local_root_loader_bootstraps_verifier_and_dry_sink_permits() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (paths, mut evidence) = write_local_root_fixture(dir.path(), provider, kind, boundary);
-        let mut verifier = Verifier::from_local_root(&paths).unwrap();
+        let uid = path_owner_uid(&paths.manifest);
+        let mut verifier = Verifier::from_local_root_for_test(&paths, uid).unwrap();
         let proof = verifier.verify(Signed::new(&evidence).raw(), 10).unwrap();
         assert_eq!(proof.boundary(), boundary);
         assert_eq!(proof.digest(), evidence.floor_digest);
@@ -595,7 +640,6 @@ fn local_root_loader_bootstraps_verifier_and_dry_sink_permits() {
             .unwrap();
     }
 
-    // Hex-encoded verifying key is also accepted when its 32-byte digest matches.
     let dir = tempfile::tempdir().unwrap();
     let (paths, evidence) = write_local_root_fixture(
         dir.path(),
@@ -603,6 +647,7 @@ fn local_root_loader_bootstraps_verifier_and_dry_sink_permits() {
         HostKind::Ovh,
         Boundary::Machine,
     );
+    let uid = path_owner_uid(&paths.manifest);
     let hex_key: String = signer()
         .public_key()
         .as_ref()
@@ -611,42 +656,64 @@ fn local_root_loader_bootstraps_verifier_and_dry_sink_permits() {
         .collect();
     std::fs::write(&paths.verifying_key, format!("{hex_key}\n")).unwrap();
     set_mode(&paths.verifying_key, 0o600);
-    let verifier = Verifier::from_local_root(&paths).unwrap();
+    let verifier = Verifier::from_local_root_for_test(&paths, uid).unwrap();
     assert!(verifier.verify(Signed::new(&evidence).raw(), 0).is_ok());
 }
 
 #[test]
-fn local_root_loader_refuses_unsafe_paths_symlinks_and_sizes() {
+fn local_root_loader_refuses_unsafe_paths_symlinks_owners_and_ancestors() {
     let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("sealed");
+    std::fs::create_dir(&nested).unwrap();
+    set_mode(&nested, 0o700);
     let (paths, _) = write_local_root_fixture(
-        dir.path(),
+        &nested,
         Provider::ClaudeCode,
         HostKind::Ovh,
         Boundary::Machine,
     );
-    let canonical_dir = std::fs::canonicalize(dir.path()).unwrap();
+    let uid = path_owner_uid(&paths.manifest);
+    let canonical_dir = std::fs::canonicalize(&nested).unwrap();
+
+    // Production root-owner requirement rejects user-owned files when expected_uid == 0.
+    #[cfg(unix)]
+    if uid != 0 {
+        assert_eq!(
+            Verifier::from_local_root_for_test(&paths, 0).err(),
+            Some(LocalRootError::UntrustedOwner)
+        );
+    }
 
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            manifest: std::path::PathBuf::from("relative/local-root.json"),
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                manifest: std::path::PathBuf::from("relative/local-root.json"),
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::NonCanonicalPath)
     );
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            manifest: canonical_dir.join("sub/../local-root.json"),
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                manifest: canonical_dir.join("sub/../local-root.json"),
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::NonCanonicalPath)
     );
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            floor_file: canonical_dir.clone(),
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                floor_file: canonical_dir.clone(),
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::NotRegularFile)
     );
@@ -675,7 +742,7 @@ fn local_root_loader_refuses_unsafe_paths_symlinks_and_sizes() {
             },
         ] {
             assert_eq!(
-                Verifier::from_local_root(&bad).err(),
+                Verifier::from_local_root_for_test(&bad, uid).err(),
                 Some(LocalRootError::Symlink)
             );
         }
@@ -683,19 +750,30 @@ fn local_root_loader_refuses_unsafe_paths_symlinks_and_sizes() {
         let sym_dir = canonical_dir.join("sym-dir");
         symlink(&canonical_dir, &sym_dir).unwrap();
         assert_eq!(
-            Verifier::from_local_root(&LocalRootPaths {
-                manifest: sym_dir.join("local-root.json"),
-                ..paths.clone()
-            })
+            Verifier::from_local_root_for_test(
+                &LocalRootPaths {
+                    manifest: sym_dir.join("local-root.json"),
+                    ..paths.clone()
+                },
+                uid,
+            )
             .err(),
-            Some(LocalRootError::NonCanonicalPath)
+            Some(LocalRootError::Symlink)
         );
 
+        // Writable ancestor directory is refused.
+        set_mode(&canonical_dir, 0o775);
+        assert_eq!(
+            Verifier::from_local_root_for_test(&paths, uid).err(),
+            Some(LocalRootError::InsecurePermissions)
+        );
+        set_mode(&canonical_dir, 0o700);
+
         set_mode(&paths.floor_file, 0o644);
-        assert!(Verifier::from_local_root(&paths).is_ok());
+        assert!(Verifier::from_local_root_for_test(&paths, uid).is_ok());
         set_mode(&paths.floor_file, 0o664);
         assert_eq!(
-            Verifier::from_local_root(&paths).err(),
+            Verifier::from_local_root_for_test(&paths, uid).err(),
             Some(LocalRootError::InsecurePermissions)
         );
         set_mode(&paths.floor_file, 0o600);
@@ -705,10 +783,13 @@ fn local_root_loader_refuses_unsafe_paths_symlinks_and_sizes() {
     std::fs::write(&big_floor, vec![b'a'; 70_000]).unwrap();
     set_mode(&big_floor, 0o600);
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            floor_file: big_floor,
-            ..paths
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                floor_file: big_floor,
+                ..paths
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::SizeExceeded)
     );
@@ -723,16 +804,20 @@ fn local_root_loader_refuses_forged_digests_keys_and_manifests() {
         HostKind::Ovh,
         Boundary::Machine,
     );
+    let uid = path_owner_uid(&paths.manifest);
     let canonical_dir = std::fs::canonicalize(dir.path()).unwrap();
 
     let forged_floor = canonical_dir.join("forged-floor.toml");
     std::fs::write(&forged_floor, b"tampered = true\n").unwrap();
     set_mode(&forged_floor, 0o600);
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            floor_file: forged_floor,
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                floor_file: forged_floor,
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::DigestMismatch)
     );
@@ -741,10 +826,13 @@ fn local_root_loader_refuses_forged_digests_keys_and_manifests() {
     std::fs::write(&wrong_key, [9u8; 32]).unwrap();
     set_mode(&wrong_key, 0o600);
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            verifying_key: wrong_key,
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                verifying_key: wrong_key,
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::DigestMismatch)
     );
@@ -752,10 +840,13 @@ fn local_root_loader_refuses_forged_digests_keys_and_manifests() {
     std::fs::write(&zero_key, [0u8; 32]).unwrap();
     set_mode(&zero_key, 0o600);
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            verifying_key: zero_key,
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                verifying_key: zero_key,
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::InvalidKey)
     );
@@ -767,10 +858,13 @@ fn local_root_loader_refuses_forged_digests_keys_and_manifests() {
     std::fs::write(&bad_manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
     set_mode(&bad_manifest, 0o600);
     assert!(matches!(
-        Verifier::from_local_root(&LocalRootPaths {
-            manifest: bad_manifest.clone(),
-            ..paths.clone()
-        }),
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                manifest: bad_manifest.clone(),
+                ..paths.clone()
+            },
+            uid,
+        ),
         Err(LocalRootError::Malformed { .. })
     ));
 
@@ -782,10 +876,13 @@ fn local_root_loader_refuses_forged_digests_keys_and_manifests() {
         .push(serde_json::json!(["Ovh", "ovh"]));
     std::fs::write(&bad_manifest, serde_json::to_vec(&dup_doc).unwrap()).unwrap();
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            manifest: bad_manifest.clone(),
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                manifest: bad_manifest.clone(),
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::InvalidInventory)
     );
@@ -795,10 +892,13 @@ fn local_root_loader_refuses_forged_digests_keys_and_manifests() {
     home_doc["other_homes"] = serde_json::json!(["/alice"]);
     std::fs::write(&bad_manifest, serde_json::to_vec(&home_doc).unwrap()).unwrap();
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            manifest: bad_manifest.clone(),
-            ..paths.clone()
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                manifest: bad_manifest.clone(),
+                ..paths.clone()
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::InvalidCustody)
     );
@@ -808,11 +908,81 @@ fn local_root_loader_refuses_forged_digests_keys_and_manifests() {
     ip_doc["ipv4"] = serde_json::json!("127.0.0.1");
     std::fs::write(&bad_manifest, serde_json::to_vec(&ip_doc).unwrap()).unwrap();
     assert_eq!(
-        Verifier::from_local_root(&LocalRootPaths {
-            manifest: bad_manifest,
-            ..paths
-        })
+        Verifier::from_local_root_for_test(
+            &LocalRootPaths {
+                manifest: bad_manifest,
+                ..paths
+            },
+            uid,
+        )
         .err(),
         Some(LocalRootError::InvalidManifest)
+    );
+}
+
+#[test]
+fn local_root_loader_refuses_malformed_and_contradictory_floor_policies() {
+    let update_floor = |paths: &LocalRootPaths, content: &str| {
+        let digest = sha256_hex(content.as_bytes());
+        std::fs::write(&paths.floor_file, content.as_bytes()).unwrap();
+        set_mode(&paths.floor_file, 0o600);
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.manifest).unwrap()).unwrap();
+        doc["floor_digest"] = serde_json::json!(digest);
+        std::fs::write(&paths.manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+        set_mode(&paths.manifest, 0o600);
+    };
+
+    // OVH host: malformed floor, wrong enrollment key, denied Anthropic, wrong IPv4 pin.
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, _) = write_local_root_fixture(
+        dir.path(),
+        Provider::ClaudeCode,
+        HostKind::Ovh,
+        Boundary::Machine,
+    );
+    let uid = path_owner_uid(&paths.manifest);
+    let manifest_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&paths.manifest).unwrap()).unwrap();
+    let enroll_key = manifest_doc["enrollment_key_sha256"].as_str().unwrap();
+
+    for bad_floor in [
+        "version = 1\nunknown_key = true\n".to_owned(),
+        format!(
+            "version = 1\nenrollment_key_sha256 = \"{}\"\ndeny_vendors = []\n\n[vendor.anthropic]\nipv4_egress = \"192.0.2.3\"\nrequire_network = \"ipv4_only_v1\"\n",
+            "0".repeat(64)
+        ),
+        format!(
+            "version = 1\nenrollment_key_sha256 = \"{enroll_key}\"\ndeny_vendors = [\"anthropic\"]\n\n[vendor.google]\nipv4_egress = \"192.0.2.3\"\nrequire_network = \"ipv4_only_v1\"\n"
+        ),
+        format!(
+            "version = 1\nenrollment_key_sha256 = \"{enroll_key}\"\ndeny_vendors = []\n\n[vendor.anthropic]\nipv4_egress = \"198.51.100.9\"\nrequire_network = \"ipv4_only_v1\"\n\n[vendor.google]\nipv4_egress = \"192.0.2.3\"\nrequire_network = \"ipv4_only_v1\"\n"
+        ),
+    ] {
+        update_floor(&paths, &bad_floor);
+        assert_eq!(
+            Verifier::from_local_root_for_test(&paths, uid).err(),
+            Some(LocalRootError::InvalidFloor)
+        );
+    }
+
+    // Hawk host: floor that fails to deny Anthropic is refused.
+    let hawk_dir = tempfile::tempdir().unwrap();
+    let (hawk_paths, _) = write_local_root_fixture(
+        hawk_dir.path(),
+        Provider::Antigravity,
+        HostKind::Hawk,
+        Boundary::Machine,
+    );
+    let hawk_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&hawk_paths.manifest).unwrap()).unwrap();
+    let hawk_key = hawk_doc["enrollment_key_sha256"].as_str().unwrap();
+    let bad_hawk_floor = format!(
+        "version = 1\nenrollment_key_sha256 = \"{hawk_key}\"\ndeny_vendors = []\n\n[vendor.anthropic]\nipv4_egress = \"192.0.2.3\"\nrequire_network = \"ipv4_only_v1\"\n\n[vendor.google]\nipv4_egress = \"192.0.2.3\"\nrequire_network = \"ipv4_only_v1\"\n"
+    );
+    update_floor(&hawk_paths, &bad_hawk_floor);
+    assert_eq!(
+        Verifier::from_local_root_for_test(&hawk_paths, uid).err(),
+        Some(LocalRootError::InvalidFloor)
     );
 }

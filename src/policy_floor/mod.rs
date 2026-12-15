@@ -3,7 +3,9 @@
 //! with dry-sink permits only (no process, file, or network effect adapters).
 mod permit;
 pub use permit::*;
-pub use root::{LocalRootError, LocalRootPaths};
+pub use root::LocalRootError;
+#[cfg(test)]
+pub(crate) use root::LocalRootPaths;
 #[cfg(all(test, feature = "full"))]
 mod compile_fail;
 #[cfg(test)]
@@ -597,13 +599,39 @@ mod root {
     const MAX_MANIFEST_BYTES: u64 = 65_536;
     const MAX_FLOOR_BYTES: u64 = 65_536;
     const MAX_KEY_BYTES: u64 = 128;
+    const MAX_SYMLINK_HOPS: usize = 40;
 
-    /// Host-owned local trust-root file paths for bootstrapping a [`Verifier`].
+    /// Host-owned local trust-root file paths (test-only override).
+    #[cfg(test)]
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct LocalRootPaths {
+    pub(crate) struct LocalRootPaths {
         pub manifest: PathBuf,
         pub verifying_key: PathBuf,
         pub floor_file: PathBuf,
+    }
+
+    #[cfg(not(test))]
+    struct LocalRootPaths {
+        manifest: PathBuf,
+        verifying_key: PathBuf,
+        floor_file: PathBuf,
+    }
+
+    impl LocalRootPaths {
+        fn host_fixed(boundary: Boundary) -> Self {
+            match boundary {
+                Boundary::Controller => Self {
+                    manifest: PathBuf::from("/etc/matrix/controller-local-root.json"),
+                    verifying_key: PathBuf::from("/etc/matrix/controller-verifying.key"),
+                    floor_file: PathBuf::from("/etc/matrix/placement.toml"),
+                },
+                Boundary::Machine => Self {
+                    manifest: PathBuf::from("/etc/matrix/machine-local-root.json"),
+                    verifying_key: PathBuf::from("/etc/matrix/machine-verifying.key"),
+                    floor_file: PathBuf::from("/etc/matrix/machine-floor.toml"),
+                },
+            }
+        }
     }
 
     /// Errors returned when loading or validating host-owned local trust roots.
@@ -612,11 +640,13 @@ mod root {
         Io(std::io::ErrorKind),
         NonCanonicalPath,
         Symlink,
+        UntrustedOwner,
         NotRegularFile,
         InsecurePermissions,
         SizeExceeded,
         Malformed { line: usize, column: usize },
         InvalidManifest,
+        InvalidFloor,
         InvalidKey,
         DigestMismatch,
         InvalidInventory,
@@ -631,6 +661,7 @@ mod root {
         ovh: String,
         ipv4: Ipv4Addr,
         enrollment: String,
+        enrollment_key_sha256: String,
         kind: HostKind,
         floor_digest: String,
         verifying_key_sha256: String,
@@ -644,6 +675,26 @@ mod root {
         google: BTreeSet<Provider>,
         registered: Supply,
         account: Identity,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum FloorVendor {
+        Anthropic,
+        Google,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct FloorRule {
+        ipv4_egress: Option<Ipv4Addr>,
+        require_network: String,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct FloorPolicy {
+        version: u32,
+        enrollment_key_sha256: String,
+        deny_vendors: BTreeSet<FloorVendor>,
+        vendor: BTreeMap<FloorVendor, FloorRule>,
     }
 
     fn hex_sha256(bytes: &[u8]) -> String {
@@ -704,7 +755,259 @@ mod root {
         Ok(key)
     }
 
-    fn read_sealed_regular_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, LocalRootError> {
+    fn parse_u32_strict(raw: &str) -> Option<u32> {
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut acc: u32 = 0;
+        for b in raw.bytes() {
+            acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
+        }
+        Some(acc)
+    }
+
+    fn parse_ipv4_strict(raw: &str) -> Option<Ipv4Addr> {
+        let mut parts = raw.split('.');
+        let mut octets = [0u8; 4];
+        for slot in &mut octets {
+            let seg = parts.next()?;
+            if seg.is_empty() || (seg.len() > 1 && seg.starts_with('0')) {
+                return None;
+            }
+            let val = parse_u32_strict(seg)?;
+            *slot = u8::try_from(val).ok()?;
+        }
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Ipv4Addr::from(octets))
+    }
+
+    fn parse_toml_string(raw: &str) -> Result<String, LocalRootError> {
+        let inner = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or(LocalRootError::InvalidFloor)?;
+        if inner.contains('"') || inner.contains('\\') || inner.chars().any(char::is_control) {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        Ok(inner.to_owned())
+    }
+
+    fn parse_floor_vendor(name: &str) -> Result<FloorVendor, LocalRootError> {
+        match name {
+            "anthropic" => Ok(FloorVendor::Anthropic),
+            "google" => Ok(FloorVendor::Google),
+            _ => Err(LocalRootError::InvalidFloor),
+        }
+    }
+
+    fn parse_deny_vendors(raw: &str) -> Result<BTreeSet<FloorVendor>, LocalRootError> {
+        let inner = raw
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or(LocalRootError::InvalidFloor)?
+            .trim();
+        let mut out = BTreeSet::new();
+        if inner.is_empty() {
+            return Ok(out);
+        }
+        for item in inner.split(',') {
+            let name = parse_toml_string(item.trim())?;
+            let vendor = parse_floor_vendor(&name)?;
+            if !out.insert(vendor) {
+                return Err(LocalRootError::InvalidFloor);
+            }
+        }
+        Ok(out)
+    }
+
+    fn strip_comment(line: &str) -> &str {
+        let mut in_quotes = false;
+        for (idx, ch) in line.char_indices() {
+            match ch {
+                '"' => in_quotes = !in_quotes,
+                '#' if !in_quotes => return &line[..idx],
+                _ => {}
+            }
+        }
+        line
+    }
+
+    fn parse_floor_policy(bytes: &[u8]) -> Result<FloorPolicy, LocalRootError> {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Err(LocalRootError::InvalidFloor);
+        };
+        let mut version: Option<u32> = None;
+        let mut enrollment_key: Option<String> = None;
+        let mut deny_vendors: Option<BTreeSet<FloorVendor>> = None;
+        let mut vendors: BTreeMap<FloorVendor, (Option<Ipv4Addr>, Option<String>)> =
+            BTreeMap::new();
+        let mut section: Option<FloorVendor> = None;
+
+        for raw_line in text.lines() {
+            let line = strip_comment(raw_line).trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let vendor_name = header
+                    .trim()
+                    .strip_prefix("vendor.")
+                    .ok_or(LocalRootError::InvalidFloor)?;
+                let vendor = parse_floor_vendor(vendor_name)?;
+                if vendors.contains_key(&vendor) {
+                    return Err(LocalRootError::InvalidFloor);
+                }
+                vendors.insert(vendor, (None, None));
+                section = Some(vendor);
+                continue;
+            }
+            let (k, v) = line.split_once('=').ok_or(LocalRootError::InvalidFloor)?;
+            let key = k.trim();
+            let val = v.trim();
+            match (section, key) {
+                (None, "version") if version.is_none() => {
+                    version = Some(parse_u32_strict(val).ok_or(LocalRootError::InvalidFloor)?);
+                }
+                (None, "enrollment_key_sha256") if enrollment_key.is_none() => {
+                    enrollment_key = Some(parse_toml_string(val)?);
+                }
+                (None, "deny_vendors") if deny_vendors.is_none() => {
+                    deny_vendors = Some(parse_deny_vendors(val)?);
+                }
+                (Some(vendor), "ipv4_egress") => {
+                    let entry = vendors
+                        .get_mut(&vendor)
+                        .ok_or(LocalRootError::InvalidFloor)?;
+                    if entry.0.is_some() {
+                        return Err(LocalRootError::InvalidFloor);
+                    }
+                    let ip_str = parse_toml_string(val)?;
+                    entry.0 = Some(parse_ipv4_strict(&ip_str).ok_or(LocalRootError::InvalidFloor)?);
+                }
+                (Some(vendor), "require_network") => {
+                    let entry = vendors
+                        .get_mut(&vendor)
+                        .ok_or(LocalRootError::InvalidFloor)?;
+                    if entry.1.is_some() {
+                        return Err(LocalRootError::InvalidFloor);
+                    }
+                    entry.1 = Some(parse_toml_string(val)?);
+                }
+                _ => return Err(LocalRootError::InvalidFloor),
+            }
+        }
+
+        let version = version.ok_or(LocalRootError::InvalidFloor)?;
+        let enrollment_key_sha256 = enrollment_key.ok_or(LocalRootError::InvalidFloor)?;
+        let deny_vendors = deny_vendors.ok_or(LocalRootError::InvalidFloor)?;
+        if version != 1 || !is_lower_hex64(&enrollment_key_sha256) {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        let has_anthropic_rule = vendors.contains_key(&FloorVendor::Anthropic);
+        let mut parsed_vendor = BTreeMap::new();
+        for (vendor, (ipv4_egress, require_network)) in vendors {
+            let require_network = require_network.ok_or(LocalRootError::InvalidFloor)?;
+            let optional_ip = vendor == FloorVendor::Google
+                && deny_vendors.contains(&FloorVendor::Anthropic)
+                && !has_anthropic_rule;
+            if require_network != "ipv4_only_v1"
+                || !ipv4_egress.map_or(optional_ip, valid_static_ipv4)
+            {
+                return Err(LocalRootError::InvalidFloor);
+            }
+            parsed_vendor.insert(
+                vendor,
+                FloorRule {
+                    ipv4_egress,
+                    require_network,
+                },
+            );
+        }
+        Ok(FloorPolicy {
+            version,
+            enrollment_key_sha256,
+            deny_vendors,
+            vendor: parsed_vendor,
+        })
+    }
+
+    fn verify_floor_matches_manifest(
+        floor: &FloorPolicy,
+        manifest: &LocalRootManifest,
+    ) -> Result<(), LocalRootError> {
+        if floor.version != 1 || floor.enrollment_key_sha256 != manifest.enrollment_key_sha256 {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        let anthropic_denied = floor.deny_vendors.contains(&FloorVendor::Anthropic);
+        let anthropic_rule = floor.vendor.get(&FloorVendor::Anthropic);
+        if manifest.kind == HostKind::Ovh {
+            if anthropic_denied
+                || anthropic_rule.is_none_or(|r| r.ipv4_egress != Some(manifest.ipv4))
+            {
+                return Err(LocalRootError::InvalidFloor);
+            }
+        } else if !anthropic_denied || anthropic_rule.is_some() {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        if manifest.registered.credential_realm == Realm::Anthropic
+            && (anthropic_denied
+                || anthropic_rule.is_none_or(|r| r.ipv4_egress != Some(manifest.ipv4)))
+        {
+            return Err(LocalRootError::InvalidFloor);
+        }
+
+        let google_denied = floor.deny_vendors.contains(&FloorVendor::Google);
+        let google_rule = floor.vendor.get(&FloorVendor::Google);
+        let needs_google =
+            !manifest.google.is_empty() || manifest.registered.credential_realm == Realm::Google;
+        if needs_google {
+            if google_denied
+                || google_rule.is_none_or(|r| r.ipv4_egress.is_some_and(|pin| pin != manifest.ipv4))
+            {
+                return Err(LocalRootError::InvalidFloor);
+            }
+        } else if google_denied && google_rule.is_some() {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn check_component_security(
+        resolved: &Path,
+        meta: &fs::Metadata,
+        expected_uid: u32,
+        is_leaf_or_parent: bool,
+    ) -> Result<(), LocalRootError> {
+        use std::os::unix::fs::MetadataExt as _;
+        let uid = meta.uid();
+        let owner_ok = if expected_uid == 0 || is_leaf_or_parent {
+            uid == expected_uid
+        } else {
+            uid == 0 || uid == expected_uid
+        };
+        if !owner_ok {
+            return Err(LocalRootError::UntrustedOwner);
+        }
+        let store = Path::new("/nix/store");
+        let mode = meta.mode();
+        if mode & 0o022 != 0 && !(resolved == store && mode & 0o1002 == 0o1000) {
+            return Err(LocalRootError::InsecurePermissions);
+        }
+        if resolved.starts_with(store) && resolved != store && mode & 0o222 != 0 {
+            return Err(LocalRootError::InsecurePermissions);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn resolve_sealed_path(
+        path: &Path,
+        expected_uid: u32,
+        allow_root_nix_store_links: bool,
+    ) -> Result<(PathBuf, fs::Metadata), LocalRootError> {
         if !path.is_absolute()
             || path
                 .components()
@@ -712,29 +1015,84 @@ mod root {
         {
             return Err(LocalRootError::NonCanonicalPath);
         }
-        let meta = fs::symlink_metadata(path).map_err(|error| LocalRootError::Io(error.kind()))?;
-        if meta.file_type().is_symlink() {
-            return Err(LocalRootError::Symlink);
-        }
-        if !meta.file_type().is_file() {
+        let mut pending = path.to_path_buf();
+        let mut followed_symlink = false;
+        'resolve: for _ in 0..MAX_SYMLINK_HOPS {
+            let mut resolved = PathBuf::new();
+            let comps: Vec<_> = pending.components().collect();
+            let total = comps.len();
+            for (idx, part) in comps.iter().enumerate() {
+                if *part == Component::ParentDir {
+                    resolved.pop();
+                    continue;
+                }
+                resolved.push(part);
+                let meta = fs::symlink_metadata(&resolved)
+                    .map_err(|error| LocalRootError::Io(error.kind()))?;
+                let is_leaf_or_parent = idx + 2 >= total;
+                if meta.file_type().is_symlink() {
+                    if !(allow_root_nix_store_links && expected_uid == 0) {
+                        return Err(LocalRootError::Symlink);
+                    }
+                    use std::os::unix::fs::MetadataExt as _;
+                    if meta.uid() != 0 {
+                        return Err(LocalRootError::UntrustedOwner);
+                    }
+                    let link = fs::read_link(&resolved)
+                        .map_err(|error| LocalRootError::Io(error.kind()))?;
+                    resolved.pop();
+                    let mut next = resolved.join(link);
+                    for rest in &comps[idx + 1..] {
+                        next.push(rest);
+                    }
+                    pending = next;
+                    followed_symlink = true;
+                    continue 'resolve;
+                }
+                check_component_security(&resolved, &meta, expected_uid, is_leaf_or_parent)?;
+                if idx + 1 == total {
+                    if !meta.file_type().is_file() {
+                        return Err(LocalRootError::NotRegularFile);
+                    }
+                    if followed_symlink && !resolved.starts_with("/nix/store") {
+                        return Err(LocalRootError::Symlink);
+                    }
+                    return Ok((resolved, meta));
+                }
+            }
             return Err(LocalRootError::NotRegularFile);
         }
-        let canonical = fs::canonicalize(path).map_err(|error| LocalRootError::Io(error.kind()))?;
-        if canonical != path {
-            return Err(LocalRootError::NonCanonicalPath);
-        }
-        check_permissions(&meta)?;
+        Err(LocalRootError::Symlink)
+    }
+
+    #[cfg(not(unix))]
+    fn resolve_sealed_path(
+        _path: &Path,
+        _expected_uid: u32,
+        _allow_root_nix_store_links: bool,
+    ) -> Result<(PathBuf, fs::Metadata), LocalRootError> {
+        Err(LocalRootError::UntrustedOwner)
+    }
+
+    fn read_sealed_regular_file(
+        path: &Path,
+        max_bytes: u64,
+        expected_uid: u32,
+        allow_root_nix_store_links: bool,
+    ) -> Result<Vec<u8>, LocalRootError> {
+        let (resolved, meta) = resolve_sealed_path(path, expected_uid, allow_root_nix_store_links)?;
         if meta.len() > max_bytes {
             return Err(LocalRootError::SizeExceeded);
         }
-        let file = File::open(path).map_err(|error| LocalRootError::Io(error.kind()))?;
+        let file = File::open(&resolved).map_err(|error| LocalRootError::Io(error.kind()))?;
         let opened_meta = file
             .metadata()
             .map_err(|error| LocalRootError::Io(error.kind()))?;
         if !opened_meta.file_type().is_file() || !same_file_identity(&meta, &opened_meta) {
             return Err(LocalRootError::NotRegularFile);
         }
-        check_permissions(&opened_meta)?;
+        #[cfg(unix)]
+        check_component_security(&resolved, &opened_meta, expected_uid, true)?;
         let mut bytes = Vec::with_capacity(usize::try_from(opened_meta.len()).unwrap_or(0));
         file.take(max_bytes.saturating_add(1))
             .read_to_end(&mut bytes)
@@ -746,20 +1104,6 @@ mod root {
     }
 
     #[cfg(unix)]
-    fn check_permissions(meta: &fs::Metadata) -> Result<(), LocalRootError> {
-        use std::os::unix::fs::MetadataExt as _;
-        if meta.mode() & 0o022 != 0 {
-            return Err(LocalRootError::InsecurePermissions);
-        }
-        Ok(())
-    }
-
-    #[cfg(not(unix))]
-    fn check_permissions(_meta: &fs::Metadata) -> Result<(), LocalRootError> {
-        Ok(())
-    }
-
-    #[cfg(unix)]
     fn same_file_identity(before: &fs::Metadata, after: &fs::Metadata) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         before.dev() == after.dev() && before.ino() == after.ino()
@@ -767,14 +1111,15 @@ mod root {
 
     #[cfg(not(unix))]
     fn same_file_identity(_before: &fs::Metadata, _after: &fs::Metadata) -> bool {
-        true
+        false
     }
 
     fn valid_static_ipv4(addr: Ipv4Addr) -> bool {
-        !addr.is_unspecified()
-            && !addr.is_loopback()
-            && !addr.is_broadcast()
-            && !addr.is_multicast()
+        !(addr.is_unspecified()
+            || addr.is_loopback()
+            || addr.is_link_local()
+            || addr.is_broadcast()
+            || addr.is_multicast())
     }
 
     fn valid_supply(s: &Supply) -> bool {
@@ -803,18 +1148,52 @@ mod root {
     }
 
     impl Verifier {
-        /// Construct a [`Verifier`] from host-owned local root files.
+        /// Construct a [`Verifier`] from fixed root-owned local trust files for `boundary`.
         ///
-        /// Every file must be a non-symlink regular file at a canonical absolute
-        /// path within bounded size limits, with matching SHA-256 digests for both
-        /// the local floor file and the Ed25519 verifying key, a valid enrollment
+        /// Production callers cannot supply arbitrary paths or raw keys: every
+        /// file and ancestor directory must be owned by `root` (UID 0), non-writable
+        /// by group/other, within bounded size limits, with matching SHA-256 digests,
+        /// strictly parsed floor policy agreeing with the manifest, valid enrollment
         /// inventory (`valid_inventory()`), and disjoint normalized custody homes.
-        pub fn from_local_root(paths: &LocalRootPaths) -> Result<Self, LocalRootError> {
-            let manifest_bytes = read_sealed_regular_file(&paths.manifest, MAX_MANIFEST_BYTES)?;
-            let key_bytes = read_sealed_regular_file(&paths.verifying_key, MAX_KEY_BYTES)?;
-            let floor_bytes = read_sealed_regular_file(&paths.floor_file, MAX_FLOOR_BYTES)?;
+        pub fn from_local_root(boundary: Boundary) -> Result<Self, LocalRootError> {
+            let paths = LocalRootPaths::host_fixed(boundary);
+            Self::load_sealed_local_root(&paths, Some(boundary), 0, true)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn from_local_root_for_test(
+            paths: &LocalRootPaths,
+            expected_uid: u32,
+        ) -> Result<Self, LocalRootError> {
+            Self::load_sealed_local_root(paths, None, expected_uid, false)
+        }
+
+        fn load_sealed_local_root(
+            paths: &LocalRootPaths,
+            expected_boundary: Option<Boundary>,
+            expected_uid: u32,
+            allow_root_nix_store_links: bool,
+        ) -> Result<Self, LocalRootError> {
+            let manifest_bytes = read_sealed_regular_file(
+                &paths.manifest,
+                MAX_MANIFEST_BYTES,
+                expected_uid,
+                allow_root_nix_store_links,
+            )?;
+            let key_bytes = read_sealed_regular_file(
+                &paths.verifying_key,
+                MAX_KEY_BYTES,
+                expected_uid,
+                allow_root_nix_store_links,
+            )?;
+            let floor_bytes = read_sealed_regular_file(
+                &paths.floor_file,
+                MAX_FLOOR_BYTES,
+                expected_uid,
+                allow_root_nix_store_links,
+            )?;
             if floor_bytes.is_empty() {
-                return Err(LocalRootError::InvalidManifest);
+                return Err(LocalRootError::InvalidFloor);
             }
 
             let manifest: LocalRootManifest =
@@ -822,12 +1201,14 @@ mod root {
                     line: e.line(),
                     column: e.column(),
                 })?;
-            if manifest.version != 1
+            if expected_boundary.is_some_and(|b| manifest.boundary != b)
+                || manifest.version != 1
                 || manifest.policy == 0
                 || manifest.challenge.is_empty()
                 || manifest.route.is_empty()
                 || manifest.boot.is_empty()
                 || !valid_static_ipv4(manifest.ipv4)
+                || !is_lower_hex64(&manifest.enrollment_key_sha256)
                 || !is_lower_hex64(&manifest.floor_digest)
                 || !is_lower_hex64(&manifest.verifying_key_sha256)
                 || !valid_supply(&manifest.registered)
@@ -842,6 +1223,8 @@ mod root {
             if hex_sha256(&floor_bytes) != manifest.floor_digest {
                 return Err(LocalRootError::DigestMismatch);
             }
+            let floor_policy = parse_floor_policy(&floor_bytes)?;
+            verify_floor_matches_manifest(&floor_policy, &manifest)?;
 
             let roots = Roots {
                 boundary: manifest.boundary,

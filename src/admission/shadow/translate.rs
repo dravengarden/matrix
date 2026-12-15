@@ -6,12 +6,14 @@
 //! reservation, and quarantines ambiguous or unmappable legacy bindings.
 
 use super::*;
+use crate::execution_environment::ExecutionBinding as WireExecutionBinding;
 use crate::store::admission_shadow::{
     PiDispatchReservationShadowRecord, SessionCohort, SessionShadowRecord, ShadowStoreSnapshot,
     SupplyOfferingShadowRecord,
 };
 use crate::store::policy_profiles::{EffectivePolicy, Floor};
 use crate::store::supply::{Lineage, Protocol, Task};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LegacyBudgetUnit {
@@ -32,6 +34,8 @@ pub struct LegacyLimit {
     pub settled: i64,
     pub held: i64,
     pub bound: Option<i64>,
+    /// Operation IDs explicitly known to be included in `held`.
+    pub included_operations: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +62,7 @@ pub enum QuarantineReason {
     AmbiguousLegacyBudget(String),
     UnsupportedCohort(i64),
     MismatchedOperationIdentity,
+    MismatchedSupplyIntent(&'static str),
     MissingLegacyDecision,
 }
 
@@ -95,6 +100,11 @@ pub struct ShadowEvaluation {
     pub supply_revisions: Vec<(String, u64)>,
 }
 
+enum SupplyBindError {
+    Quarantine(QuarantineReason),
+    Deny(Refusal),
+}
+
 fn quarantined(reason: QuarantineReason, exposure: Option<Exposure>) -> ShadowEvaluation {
     ShadowEvaluation {
         comparison: Comparison::Quarantine,
@@ -106,24 +116,38 @@ fn quarantined(reason: QuarantineReason, exposure: Option<Exposure>) -> ShadowEv
     }
 }
 
-/// Closed provider mapping for legacy and P9 identifiers. Never guesses or
-/// silently substitutes unknown aliases.
+/// Closed legacy provider -> backend table matching the signed provider SDK contract.
+pub fn legacy_backend(provider: &str) -> Option<&'static str> {
+    Some(match provider {
+        "claude-code" => "claude-code.anthropic",
+        "claude-deepseek" => "claude-code.deepseek",
+        "codex" => "codex.openai",
+        "codex-deepseek" => "codex.deepseek",
+        "matrix-pi-openai" => "matrix-pi.openai",
+        "matrix-pi-anthropic" => "matrix-pi.anthropic",
+        "matrix-pi-deepseek" => "matrix-pi.deepseek",
+        "matrix-pi-gemini" => "matrix-pi.google",
+        "antigravity" => "antigravity.google",
+        "grok" => "grok.xai",
+        "deepseek-harness" => "deepseek-harness.deepseek",
+        _ => return None,
+    })
+}
+
+/// Closed provider mapping for shipped legacy packages and P9 `matrix-pi`.
+/// Never guesses or silently substitutes unknown aliases or contradictory backends.
 pub fn map_legacy_provider(
     provider_id: &str,
     backend_id: Option<&str>,
     protocol: Option<Protocol>,
 ) -> Result<(Provider, Runtime), QuarantineReason> {
-    match provider_id {
-        "claude-code" => Ok((Provider::ClaudeCode, Runtime::Claude)),
-        "antigravity" => Ok((Provider::Antigravity, Runtime::Antigravity)),
-        "claude-deepseek" => Ok((Provider::ClaudeDeepseek, Runtime::Claude)),
-        "codex" | "codex-deepseek" => Ok((Provider::Ordinary, Runtime::Native)),
-        "matrix-pi" => match (backend_id, protocol) {
+    if provider_id == "matrix-pi" {
+        return match (backend_id, protocol) {
             (Some("pi.anthropic_messages"), None | Some(Protocol::AnthropicMessages))
             | (None, Some(Protocol::AnthropicMessages)) => {
                 Ok((Provider::MatrixPiAnthropic, Runtime::Pi))
             }
-            (Some("pi.google_ai_ultra"), _) => Ok((Provider::PiGoogleAiUltra, Runtime::Pi)),
+            (Some("pi.google_ai_ultra"), None) => Ok((Provider::PiGoogleAiUltra, Runtime::Pi)),
             (Some("pi.openai_chat"), None | Some(Protocol::OpenaiChat))
             | (Some("pi.openai_responses"), None | Some(Protocol::OpenaiResponses))
             | (None, Some(Protocol::OpenaiChat | Protocol::OpenaiResponses)) => {
@@ -132,7 +156,33 @@ pub fn map_legacy_provider(
             _ => Err(QuarantineReason::AmbiguousProviderMapping(format!(
                 "{provider_id}:{backend_id:?}:{protocol:?}"
             ))),
-        },
+        };
+    }
+
+    let Some(expected_backend) = legacy_backend(provider_id) else {
+        return Err(QuarantineReason::AmbiguousProviderMapping(
+            provider_id.to_owned(),
+        ));
+    };
+    if let Some(actual) = backend_id
+        && actual != expected_backend
+    {
+        return Err(QuarantineReason::AmbiguousProviderMapping(format!(
+            "{provider_id}:{actual}"
+        )));
+    }
+
+    match provider_id {
+        "claude-code" => Ok((Provider::ClaudeCode, Runtime::Claude)),
+        "claude-deepseek" => Ok((Provider::ClaudeDeepseek, Runtime::Claude)),
+        "antigravity" => Ok((Provider::Antigravity, Runtime::Antigravity)),
+        "matrix-pi-anthropic" => Ok((Provider::MatrixPiAnthropic, Runtime::Pi)),
+        "matrix-pi-openai" | "matrix-pi-deepseek" | "matrix-pi-gemini" => {
+            Ok((Provider::Ordinary, Runtime::Pi))
+        }
+        "codex" | "codex-deepseek" | "grok" | "deepseek-harness" => {
+            Ok((Provider::Ordinary, Runtime::Native))
+        }
         other => Err(QuarantineReason::AmbiguousProviderMapping(other.to_owned())),
     }
 }
@@ -149,6 +199,59 @@ fn supply_task_name(task: Task) -> &'static str {
     }
 }
 
+fn validate_wire_execution_binding(session: &SessionShadowRecord) -> Result<(), QuarantineReason> {
+    if let Some(agent) = &session.active_agent
+        && agent.execution_binding != session.execution_binding
+    {
+        return Err(QuarantineReason::AmbiguousExecutionBinding);
+    }
+    let Some(raw) = &session.execution_binding else {
+        return Ok(());
+    };
+    let wire = WireExecutionBinding::from_record(raw.clone());
+    if wire.preparation().is_some()
+        || wire.recovery().is_some()
+        || wire.colocated_pending().is_some()
+    {
+        return Err(QuarantineReason::AmbiguousExecutionBinding);
+    }
+    if let Ok(v1) = wire.decode() {
+        return if v1.runtime.machine_id == session.machine_id {
+            Ok(())
+        } else {
+            Err(QuarantineReason::AmbiguousExecutionBinding)
+        };
+    }
+    if let Some(colocated) = wire.colocated() {
+        return if colocated.pending.machine_id == session.machine_id
+            && colocated.pending.session_id == session.session_id
+        {
+            Ok(())
+        } else {
+            Err(QuarantineReason::AmbiguousExecutionBinding)
+        };
+    }
+    if let Some(managed) = wire.managed_child() {
+        return if managed.machine_id == session.machine_id
+            && managed.session_id == session.session_id
+        {
+            Ok(())
+        } else {
+            Err(QuarantineReason::AmbiguousExecutionBinding)
+        };
+    }
+    if let Some(auto_run) = wire.automation_run() {
+        return if auto_run.runtime_machine_id == session.machine_id
+            && auto_run.session_id == session.session_id
+        {
+            Ok(())
+        } else {
+            Err(QuarantineReason::AmbiguousExecutionBinding)
+        };
+    }
+    Err(QuarantineReason::AmbiguousExecutionBinding)
+}
+
 fn validate_session_mapping(
     session: &SessionShadowRecord,
     offering: Option<&SupplyOfferingShadowRecord>,
@@ -162,16 +265,7 @@ fn validate_session_mapping(
     {
         return Err(QuarantineReason::AmbiguousSessionBinding);
     }
-    if let Some(binding) = &session.execution_binding {
-        let Some(obj) = binding.as_object() else {
-            return Err(QuarantineReason::AmbiguousExecutionBinding);
-        };
-        if let Some(bound_machine) = obj.get("machine_id").and_then(serde_json::Value::as_str)
-            && !bound_machine.eq_ignore_ascii_case(&session.machine_id)
-        {
-            return Err(QuarantineReason::AmbiguousExecutionBinding);
-        }
-    }
+    validate_wire_execution_binding(session)?;
     let backend_id = session
         .active_agent
         .as_ref()
@@ -180,7 +274,9 @@ fn validate_session_mapping(
     map_legacy_provider(&session.provider, backend_id, protocol)
 }
 
-fn translate_legacy_limits(limits: &[LegacyLimit]) -> Result<Vec<Budget>, QuarantineReason> {
+fn translate_legacy_limits(
+    limits: &[LegacyLimit],
+) -> Result<Vec<(Budget, BTreeSet<String>)>, QuarantineReason> {
     let mut budgets = Vec::with_capacity(limits.len());
     for item in limits {
         let kind = match &item.unit {
@@ -205,27 +301,118 @@ fn translate_legacy_limits(limits: &[LegacyLimit]) -> Result<Vec<Budget>, Quaran
         let settled = to_u64(item.settled)?;
         let held = to_u64(item.held)?;
         let bound = item.bound.map(to_u64).transpose()?;
-        budgets.push(Budget {
-            pool: item.pool.clone(),
-            window: item.window.clone(),
-            dimension: BudgetDimension::HardReservable {
-                kind,
-                limit,
-                settled,
-                held,
-                bound,
+        budgets.push((
+            Budget {
+                pool: item.pool.clone(),
+                window: item.window.clone(),
+                dimension: BudgetDimension::HardReservable {
+                    kind,
+                    limit,
+                    settled,
+                    held,
+                    bound,
+                },
             },
-        });
+            item.included_operations.clone(),
+        ));
     }
     Ok(budgets)
 }
 
+fn merge_hold_into_budgets(
+    exp: &ExpectedPiDispatchHold,
+    exp_result: &Exposure,
+    budgets: &mut Vec<(Budget, BTreeSet<String>)>,
+) -> Result<(), QuarantineReason> {
+    let mut matched = None;
+    for (idx, (budget, _)) in budgets.iter().enumerate() {
+        if budget.pool == exp.pool
+            && budget.window == exp.window
+            && matches!(
+                &budget.dimension,
+                BudgetDimension::HardReservable { kind, .. } if *kind == exp.kind
+            )
+        {
+            if matched.is_some() {
+                return Err(QuarantineReason::AmbiguousLegacyBudget(format!(
+                    "{}:{}:duplicate",
+                    exp.pool, exp.window
+                )));
+            }
+            matched = Some(idx);
+        }
+    }
+
+    let Some(idx) = matched else {
+        // Count the current operation's hold once as demand (`bound`), never
+        // double-charging it as both `held` and `bound`.
+        budgets.push((
+            Budget {
+                pool: exp.pool.clone(),
+                window: exp.window.clone(),
+                dimension: BudgetDimension::HardReservable {
+                    kind: exp.kind.clone(),
+                    limit: exp.limit,
+                    settled: 0,
+                    held: 0,
+                    bound: Some(exp.bound),
+                },
+            },
+            BTreeSet::from([exp.operation_id.clone()]),
+        ));
+        return Ok(());
+    };
+
+    let (budget, included) = &mut budgets[idx];
+    let BudgetDimension::HardReservable {
+        limit, held, bound, ..
+    } = &mut budget.dimension
+    else {
+        return Err(QuarantineReason::AmbiguousLegacyBudget(format!(
+            "{}:{}:dimension",
+            exp.pool, exp.window
+        )));
+    };
+    if *limit != exp.limit || bound.is_some_and(|b| b != exp.bound) {
+        return Err(QuarantineReason::AmbiguousLegacyBudget(format!(
+            "{}:{}:mismatch",
+            exp.pool, exp.window
+        )));
+    }
+    if included.contains(&exp.operation_id) {
+        let Some(other_held) = held.checked_sub(exp_result.held) else {
+            return Err(QuarantineReason::AmbiguousLegacyBudget(format!(
+                "{}:{}:underflow",
+                exp.pool, exp.window
+            )));
+        };
+        *held = other_held;
+        *bound = Some(exp.bound);
+        Ok(())
+    } else if *held > 0 {
+        // Cannot prove whether `held` already includes this operation -> quarantine.
+        Err(QuarantineReason::AmbiguousLegacyBudget(format!(
+            "{}:{}:unproven_inclusion",
+            exp.pool, exp.window
+        )))
+    } else {
+        *bound = Some(exp.bound);
+        Ok(())
+    }
+}
+
 fn fold_pi_dispatch_hold(
     owner: &str,
+    intent_operation_id: &str,
     record: Option<&PiDispatchReservationShadowRecord>,
     expected: Option<&ExpectedPiDispatchHold>,
-    budgets: &mut Vec<Budget>,
+    budgets: &mut Vec<(Budget, BTreeSet<String>)>,
 ) -> Result<(Option<Exposure>, Option<Refusal>, Condition), QuarantineReason> {
+    if let Some(exp) = expected
+        && exp.operation_id != intent_operation_id
+    {
+        return Err(QuarantineReason::MismatchedOperationIdentity);
+    }
     match (record, expected) {
         (None, None) => Ok((None, None, Condition::Verified)),
         (None, Some(_)) => Ok((None, None, Condition::Failed)),
@@ -266,29 +453,7 @@ fn fold_pi_dispatch_hold(
                 ],
             ) {
                 Ok(exp_result) => {
-                    // Fold the uncertain hold once without creating a duplicate budget dimension.
-                    let already_counted = budgets.iter().any(|b| {
-                        b.pool == exp.pool
-                            && b.window == exp.window
-                            && matches!(
-                                &b.dimension,
-                                BudgetDimension::HardReservable { kind, held, .. }
-                                    if *kind == exp.kind && *held >= exp_result.held
-                            )
-                    });
-                    if !already_counted {
-                        budgets.push(Budget {
-                            pool: exp.pool.clone(),
-                            window: exp.window.clone(),
-                            dimension: BudgetDimension::HardReservable {
-                                kind: exp.kind.clone(),
-                                limit: exp.limit,
-                                settled: 0,
-                                held: exp_result.held,
-                                bound: Some(exp.bound),
-                            },
-                        });
-                    }
+                    merge_hold_into_budgets(exp, &exp_result, budgets)?;
                     Ok((Some(exp_result), None, Condition::Verified))
                 }
                 Err(refusal) => Ok((None, Some(refusal), Condition::Failed)),
@@ -299,9 +464,13 @@ fn fold_pi_dispatch_hold(
 
 fn profile_record_to_floor(
     profile: &crate::store::admission_shadow::PolicyProfileFloorRecord,
+    allow_archived_head: bool,
 ) -> Result<Floor, Refusal> {
     if profile.revision <= 0 || profile.id.is_empty() {
         return Err(Refusal::Context);
+    }
+    if !allow_archived_head && (profile.archived || profile.head_archived) {
+        return Err(Refusal::Policy);
     }
     Ok(Floor {
         kind: crate::store::policy_profiles::Input::Profile,
@@ -311,13 +480,19 @@ fn profile_record_to_floor(
     })
 }
 
-fn collect_profile_floors(snapshot: &ShadowStoreSnapshot) -> Result<Vec<Floor>, Refusal> {
+fn collect_profile_floors(
+    snapshot: &ShadowStoreSnapshot,
+    allow_archived_head: bool,
+) -> Result<Vec<Floor>, Refusal> {
+    if !snapshot.missing_policy_profiles.is_empty() {
+        return Err(Refusal::Policy);
+    }
     let mut floors = Vec::new();
     for profile in &snapshot.policy_profiles {
-        floors.push(profile_record_to_floor(profile)?);
+        floors.push(profile_record_to_floor(profile, allow_archived_head)?);
     }
     for bound in &snapshot.agent_policy_profiles {
-        let mut floor = profile_record_to_floor(&bound.profile)?;
+        let mut floor = profile_record_to_floor(&bound.profile, allow_archived_head)?;
         if let Some(limits) = &bound.constraints {
             floor.policy.restrict(limits);
         }
@@ -389,29 +564,71 @@ fn deny_decision(refusal: Refusal) -> AdmissionDecision {
     }
 }
 
+fn verify_supply_matches_intent(
+    offering: &SupplyOfferingShadowRecord,
+    intent: &InvocationIntent,
+    expected_pi_hold: Option<&ExpectedPiDispatchHold>,
+) -> Result<(), SupplyBindError> {
+    if intent.offering != offering.pin.id {
+        return Err(SupplyBindError::Quarantine(
+            QuarantineReason::MismatchedSupplyIntent("offering"),
+        ));
+    }
+    if intent.task != supply_task_name(offering.task) {
+        return Err(SupplyBindError::Quarantine(
+            QuarantineReason::MismatchedSupplyIntent("task"),
+        ));
+    }
+    match offering.model.lineage {
+        Lineage::Exact => {
+            if intent.lineage != offering.model.canonical_id {
+                return Err(SupplyBindError::Quarantine(
+                    QuarantineReason::MismatchedSupplyIntent("lineage"),
+                ));
+            }
+        }
+        Lineage::Family => {
+            if intent.lineage != offering.model.maker {
+                return Err(SupplyBindError::Quarantine(
+                    QuarantineReason::MismatchedSupplyIntent("lineage"),
+                ));
+            }
+        }
+        Lineage::Unknown => return Err(SupplyBindError::Deny(Refusal::Lineage)),
+    }
+    if let Some(exp) = expected_pi_hold
+        && u64::try_from(offering.pricing_revision).ok() != Some(exp.pricing_revision)
+    {
+        return Err(SupplyBindError::Quarantine(
+            QuarantineReason::MismatchedOperationIdentity,
+        ));
+    }
+    Ok(())
+}
+
 fn bind_supply_revisions(
     owner: &str,
     capture: &mut ShadowCapture,
     mapped_session: Option<(Provider, Runtime)>,
     account_provider: Option<(Provider, Runtime)>,
-) -> Result<Vec<(String, u64)>, Refusal> {
+) -> Result<Vec<(String, u64)>, SupplyBindError> {
     let mut supply_revisions = Vec::new();
     if let Some(account) = &capture.snapshot.account
         && let Ok(rev) = u64::try_from(account.registry_revision)
     {
         supply_revisions.push((format!("account_registry:{}", account.account_id), rev));
     }
+    let offering_requested =
+        capture.require_offering || capture.snapshot.requested_offering.is_some();
     let offering_ok = if let Some(offering) = &capture.snapshot.offering {
         if offering.owner_user_id != owner {
             false
         } else {
-            capture.intent.offering = offering.pin.id.clone();
-            capture.intent.task = supply_task_name(offering.task).to_owned();
-            capture.intent.lineage = match offering.model.lineage {
-                Lineage::Exact => offering.model.canonical_id.clone(),
-                Lineage::Family => offering.model.maker.clone(),
-                Lineage::Unknown => String::new(),
-            };
+            verify_supply_matches_intent(
+                offering,
+                &capture.intent,
+                capture.expected_pi_hold.as_ref(),
+            )?;
             if let Ok(r) = u64::try_from(offering.provider.pin.revision) {
                 supply_revisions.push((format!("provider:{}", offering.provider.pin.id), r));
             }
@@ -424,10 +641,12 @@ fn bind_supply_revisions(
             true
         }
     } else {
-        !capture.require_offering
+        !offering_requested
     };
 
-    let profile_floors = collect_profile_floors(&capture.snapshot)?;
+    let allow_archived_head = capture.intent.kind == InvocationKind::Recovery;
+    let profile_floors = collect_profile_floors(&capture.snapshot, allow_archived_head)
+        .map_err(SupplyBindError::Deny)?;
     for candidate in &mut capture.candidates {
         if !offering_ok {
             candidate.compatibility = Condition::Failed;
@@ -473,10 +692,207 @@ fn denied_eval(
     }
 }
 
+fn evaluate_recovery_per_candidate(
+    base: &AdmissionEvaluator,
+    capture: &ShadowCapture,
+) -> AdmissionDecision {
+    if capture.candidates.is_empty() {
+        return match build_recovery_context(
+            capture.snapshot.session.as_ref(),
+            capture.binding.as_ref(),
+            &capture.intent,
+            capture.recorded_legacy_policy.as_ref(),
+            &[],
+        ) {
+            Ok(recovery) => {
+                let evaluator = AdmissionEvaluator {
+                    recovery,
+                    now: base.now,
+                    stage: base.stage,
+                    call: base.call.clone(),
+                    budgets: base.budgets.clone(),
+                    authority: base.authority,
+                    ancestry: base.ancestry,
+                    profiles: base.profiles,
+                    approval: base.approval,
+                    prior_non_dispatch: base.prior_non_dispatch,
+                    binding: base.binding.clone(),
+                    reservation: base.reservation,
+                };
+                evaluator.evaluate(&capture.intent, &[])
+            }
+            Err(refusal) => deny_decision(refusal),
+        };
+    }
+
+    let mut excluded = BTreeSet::new();
+    let mut best = None;
+    for candidate in &capture.candidates {
+        let recovery = match build_recovery_context(
+            capture.snapshot.session.as_ref(),
+            capture.binding.as_ref(),
+            &capture.intent,
+            capture.recorded_legacy_policy.as_ref(),
+            &candidate.floors,
+        ) {
+            Ok(ctx) => ctx,
+            Err(refusal) => {
+                excluded.insert(refusal);
+                continue;
+            }
+        };
+        let evaluator = AdmissionEvaluator {
+            recovery,
+            now: base.now,
+            stage: base.stage,
+            call: base.call.clone(),
+            budgets: base.budgets.clone(),
+            authority: base.authority,
+            ancestry: base.ancestry,
+            profiles: base.profiles,
+            approval: base.approval,
+            prior_non_dispatch: base.prior_non_dispatch,
+            binding: base.binding.clone(),
+            reservation: base.reservation,
+        };
+        let result = evaluator.evaluate(&capture.intent, std::slice::from_ref(candidate));
+        excluded.extend(result.explain.excluded);
+        if let Some(plan) = result.plan {
+            let sites = &plan.binding.sites;
+            let rank = (
+                std::cmp::Reverse(plan.score),
+                sites.runtime.enrollment.clone(),
+                sites.execution.enrollment.clone(),
+                sites.runtime.environment.clone(),
+                sites.execution.environment.clone(),
+            );
+            if best.as_ref().is_none_or(|(old, _)| rank < *old) {
+                best = Some((rank, plan));
+            }
+        }
+    }
+
+    let plan = best.map(|(_, plan)| plan);
+    let sites = plan.as_ref().map(|p| &p.binding.sites);
+    let refusal_code = plan
+        .is_none()
+        .then(|| excluded.first().copied().unwrap_or(Refusal::NoCandidate));
+    let decision = match refusal_code {
+        None => Decision::Eligible,
+        Some(Refusal::Quota) if capture.intent.kind == InvocationKind::Automation => {
+            Decision::Defer
+        }
+        _ => Decision::Deny,
+    };
+    AdmissionDecision {
+        explain: PlacementExplain {
+            decision,
+            topology: sites.map(|s| {
+                if s.runtime.enrollment == s.execution.enrollment {
+                    Topology::Colocated
+                } else {
+                    Topology::Split
+                }
+            }),
+            runtime: sites.map(|s| s.runtime.enrollment.clone()),
+            execution: sites.map(|s| s.execution.enrollment.clone()),
+            excluded: excluded.into_iter().collect(),
+            refusal_code,
+        },
+        plan,
+    }
+}
+
+struct CheckedIdentity {
+    authority: Condition,
+    account_provider: Option<(Provider, Runtime)>,
+}
+
+fn check_identity_and_account(
+    owner: &str,
+    capture: &ShadowCapture,
+    exposure_value: Option<Exposure>,
+) -> Result<CheckedIdentity, Box<ShadowEvaluation>> {
+    if owner != capture.intent.scope.identity.owner {
+        return Err(Box::new(denied_eval(
+            Refusal::Context,
+            capture.legacy_decision,
+            exposure_value,
+            None,
+            Vec::new(),
+        )));
+    }
+    if let Some(req_sess) = &capture.snapshot.requested_session_id {
+        match &capture.snapshot.session {
+            None => {
+                let code = if capture.intent.kind == InvocationKind::Recovery {
+                    Refusal::Recovery
+                } else {
+                    Refusal::Context
+                };
+                return Err(Box::new(denied_eval(
+                    code,
+                    capture.legacy_decision,
+                    exposure_value,
+                    None,
+                    Vec::new(),
+                )));
+            }
+            Some(sess) if &sess.session_id != req_sess => {
+                return Err(Box::new(quarantined(
+                    QuarantineReason::AmbiguousSessionBinding,
+                    exposure_value,
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+    let mut authority = capture.authority;
+    if let Some(sess) = &capture.snapshot.session
+        && sess.provider_account_id != capture.intent.scope.identity.account
+    {
+        authority = Condition::Failed;
+    }
+    let account_requested = capture.require_account || capture.snapshot.requested_account.is_some();
+    let mut account_provider = None;
+    if let Some(account) = &capture.snapshot.account {
+        let protocol = capture.snapshot.offering.as_ref().map(|o| o.protocol);
+        let backend_id = capture
+            .snapshot
+            .session
+            .as_ref()
+            .and_then(|s| s.active_agent.as_ref())
+            .and_then(|a| a.backend_id.as_deref());
+        match map_legacy_provider(&account.provider_id, backend_id, protocol) {
+            Ok(pair) => account_provider = Some(pair),
+            Err(reason) => return Err(Box::new(quarantined(reason, exposure_value))),
+        }
+        if account.owner_user_id != owner
+            || account.account_id != capture.intent.scope.identity.account
+            || !account.is_admissible_at_exact_revision()
+            || (capture.require_portable_credentials && !account.portable_credentials)
+        {
+            authority = Condition::Failed;
+        }
+    } else if account_requested {
+        authority = Condition::Failed;
+    }
+    Ok(CheckedIdentity {
+        authority,
+        account_provider,
+    })
+}
+
 /// Translate captured store snapshots and legacy limits into P10 evaluator inputs
 /// and compare the deterministic P10 decision against the legacy decision.
 pub fn evaluate_shadow(mut capture: ShadowCapture) -> ShadowEvaluation {
     let owner = capture.snapshot.owner_user_id.clone();
+
+    if let Some(req_op) = &capture.snapshot.requested_pi_dispatch_operation_id
+        && req_op != &capture.intent.scope.operation_id
+    {
+        return quarantined(QuarantineReason::MismatchedOperationIdentity, None);
+    }
 
     let mapped_session_provider = match &capture.snapshot.session {
         Some(session) => {
@@ -488,17 +904,17 @@ pub fn evaluate_shadow(mut capture: ShadowCapture) -> ShadowEvaluation {
         None => None,
     };
 
-    let mut budgets = match translate_legacy_limits(&capture.legacy_limits) {
+    let mut tagged_budgets = match translate_legacy_limits(&capture.legacy_limits) {
         Ok(b) => b,
         Err(reason) => return quarantined(reason, None),
     };
-    budgets.extend(std::mem::take(&mut capture.extra_budgets));
 
     let (exposure_value, exposure_refusal, reservation_cond) = match fold_pi_dispatch_hold(
         &owner,
+        &capture.intent.scope.operation_id,
         capture.snapshot.pi_dispatch_reservation.as_ref(),
         capture.expected_pi_hold.as_ref(),
-        &mut budgets,
+        &mut tagged_budgets,
     ) {
         Ok(res) => res,
         Err(reason) => return quarantined(reason, None),
@@ -513,29 +929,13 @@ pub fn evaluate_shadow(mut capture: ShadowCapture) -> ShadowEvaluation {
         );
     }
 
-    let mut authority = capture.authority;
-    let mut account_provider: Option<(Provider, Runtime)> = None;
-    if let Some(account) = &capture.snapshot.account {
-        let protocol = capture.snapshot.offering.as_ref().map(|o| o.protocol);
-        let backend_id = capture
-            .snapshot
-            .session
-            .as_ref()
-            .and_then(|s| s.active_agent.as_ref())
-            .and_then(|a| a.backend_id.as_deref());
-        match map_legacy_provider(&account.provider_id, backend_id, protocol) {
-            Ok(pair) => account_provider = Some(pair),
-            Err(reason) => return quarantined(reason, exposure_value),
-        }
-        if account.owner_user_id != owner
-            || !account.is_admissible_at_exact_revision()
-            || (capture.require_portable_credentials && !account.portable_credentials)
-        {
-            authority = Condition::Failed;
-        }
-    } else if capture.require_account {
-        authority = Condition::Failed;
-    }
+    let CheckedIdentity {
+        authority,
+        account_provider,
+    } = match check_identity_and_account(&owner, &capture, exposure_value.clone()) {
+        Ok(checked) => checked,
+        Err(eval) => return *eval,
+    };
 
     let supply_revisions = match bind_supply_revisions(
         &owner,
@@ -544,7 +944,10 @@ pub fn evaluate_shadow(mut capture: ShadowCapture) -> ShadowEvaluation {
         account_provider,
     ) {
         Ok(revs) => revs,
-        Err(refusal) => {
+        Err(SupplyBindError::Quarantine(reason)) => {
+            return quarantined(reason, exposure_value);
+        }
+        Err(SupplyBindError::Deny(refusal)) => {
             return denied_eval(
                 refusal,
                 capture.legacy_decision,
@@ -555,28 +958,8 @@ pub fn evaluate_shadow(mut capture: ShadowCapture) -> ShadowEvaluation {
         }
     };
 
-    let recovery_floors = capture
-        .candidates
-        .first()
-        .map_or(&[][..], |c| c.floors.as_slice());
-    let recovery = match build_recovery_context(
-        capture.snapshot.session.as_ref(),
-        capture.binding.as_ref(),
-        &capture.intent,
-        capture.recorded_legacy_policy.as_ref(),
-        recovery_floors,
-    ) {
-        Ok(ctx) => ctx,
-        Err(refusal) => {
-            return denied_eval(
-                refusal,
-                capture.legacy_decision,
-                exposure_value,
-                None,
-                supply_revisions,
-            );
-        }
-    };
+    let mut budgets: Vec<Budget> = tagged_budgets.into_iter().map(|(b, _)| b).collect();
+    budgets.extend(std::mem::take(&mut capture.extra_budgets));
 
     let prior_non_dispatch = if exposure_value.as_ref().is_some_and(|e| e.uncertain) {
         Condition::Unknown
@@ -587,18 +970,23 @@ pub fn evaluate_shadow(mut capture: ShadowCapture) -> ShadowEvaluation {
     let evaluator = AdmissionEvaluator {
         now: capture.now,
         stage: capture.stage,
-        call: capture.call,
+        call: capture.call.clone(),
         budgets,
         authority,
         ancestry: capture.ancestry,
         profiles: capture.profiles,
         approval: capture.approval,
         prior_non_dispatch,
-        binding: capture.binding,
-        recovery,
+        binding: capture.binding.clone(),
+        recovery: None,
         reservation: reservation_cond,
     };
-    let decision = evaluator.evaluate(&capture.intent, &capture.candidates);
+
+    let decision = if capture.intent.kind == InvocationKind::Recovery {
+        evaluate_recovery_per_candidate(&evaluator, &capture)
+    } else {
+        evaluator.evaluate(&capture.intent, &capture.candidates)
+    };
     let comparison = decision.compare(capture.legacy_decision);
     let quarantine =
         (comparison == Comparison::Quarantine).then_some(QuarantineReason::MissingLegacyDecision);

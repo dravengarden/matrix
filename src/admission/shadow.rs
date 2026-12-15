@@ -53,7 +53,7 @@ pub enum Receipt {
     NonDispatch(String),
     Final { reference: String, charged: u64 },
 }
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exposure {
     pub held: u64,
     pub settled: u64,
