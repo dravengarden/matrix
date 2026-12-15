@@ -143,25 +143,51 @@ impl Headroom {
 /// inactive file cache. Cache is an estimate, not a guarantee of cheap reclaim.
 /// Subtract cache from usage before saturating: usage may already exceed high.
 fn cgroup_headroom(high: &str, max: &str, current: &str, stat: &str) -> Option<u64> {
+    headroom_excluding_build(high, max, current, stat, 0)
+}
+
+fn headroom_excluding_build(
+    high: &str,
+    max: &str,
+    current: &str,
+    stat: &str,
+    build: u64,
+) -> Option<u64> {
     let limit = cgroup_limit(high, max)?;
+    Some(limit.saturating_sub(working_set(current, stat)?.saturating_sub(build)))
+}
+
+fn working_set(current: &str, stat: &str) -> Option<u64> {
     let current = current.trim().parse::<u64>().ok()?;
     let inactive_file = stat
         .lines()
         .find_map(|line| line.strip_prefix("inactive_file "))
         .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(0);
-    Some(limit.saturating_sub(current.saturating_sub(inactive_file)))
+    Some(current.saturating_sub(inactive_file))
 }
 
 /// The smallest headroom from the Agent worker slice (or, without one, the
 /// user manager) up to the cgroup root.
-fn cgroup_memory_headroom() -> Option<Headroom> {
+fn cgroup_memory_headroom(reclaim: bool) -> Option<Headroom> {
     let cgroup = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let root = Path::new("/sys/fs/cgroup");
     let manager = root.join(user_manager_root(&cgroup)?.trim_start_matches('/'));
     let agents = manager.join("cowboy.slice/cowboy-agents.slice");
-    let mut directory = if agents.is_dir() { agents } else { manager };
     let read = |directory: &Path, name: &str| std::fs::read_to_string(directory.join(name));
+    // Charge build usage to admission, but never to interactive reclaim.
+    // Only shared ancestors contain the build slice. Discount its working
+    // set exactly once (inactive file cache was already credited).
+    let build = manager.join("cowboy.slice/cowboy-build.slice");
+    let build_bytes = if reclaim {
+        read(&build, "memory.current")
+            .ok()
+            .and_then(|current| working_set(&current, &read(&build, "memory.stat").ok()?))
+            .unwrap_or_default()
+    } else {
+        0
+    };
+    let mut directory = if agents.is_dir() { agents } else { manager };
     let mut smallest: Option<Headroom> = None;
     while directory.starts_with(root) && directory != root {
         if let (Ok(high), Ok(max), Ok(current)) = (
@@ -169,12 +195,14 @@ fn cgroup_memory_headroom() -> Option<Headroom> {
             read(&directory, "memory.max"),
             read(&directory, "memory.current"),
         ) && let (Some(bytes), Some(bound)) = (
-            cgroup_headroom(
-                &high,
-                &max,
-                &current,
-                &read(&directory, "memory.stat").unwrap_or_default(),
-            ),
+            {
+                let stat = read(&directory, "memory.stat").unwrap_or_default();
+                if build_bytes > 0 && build.starts_with(&directory) {
+                    headroom_excluding_build(&high, &max, &current, &stat, build_bytes)
+                } else {
+                    cgroup_headroom(&high, &max, &current, &stat)
+                }
+            },
             cgroup_limit(&high, &max),
         ) {
             let headroom = Headroom { bytes, bound };
@@ -191,12 +219,16 @@ fn cgroup_memory_headroom() -> Option<Headroom> {
 /// without a finite cgroup still have a physical memory admission boundary.
 pub fn memory_headroom_bytes() -> Option<u64> {
     let (total, available, _, _) = parse_meminfo(&std::fs::read_to_string("/proc/meminfo").ok()?)?;
+    Some(effective_headroom(total, available, false))
+}
+
+fn effective_headroom(total: u64, available: u64, reclaim: bool) -> u64 {
     let host = Headroom {
         bytes: available,
         bound: total,
     };
-    let tightest = cgroup_memory_headroom().map_or(host, |cgroup| host.tighter(cgroup));
-    Some(admission_headroom(tightest, memory_stalled()))
+    let tightest = cgroup_memory_headroom(reclaim).map_or(host, |cgroup| host.tighter(cgroup));
+    admission_headroom(tightest, memory_stalled())
 }
 
 /// A stall counts as scarcity only while the tightest scope has less than
@@ -260,6 +292,22 @@ fn stall_is_scarcity(stalled: bool, ancestor_at_high: bool, units: &[UnitPressur
     !throttled || shared
 }
 
+// A sibling build can raise PSI all the way up to the host. Its local
+// throttle cannot starve idle workers. Still honor shared limits, real
+// MemAvailable scarcity and stalls in the interactive slice itself.
+fn build_slice_stall_is_shared(
+    aggregate: bool,
+    ancestor_at_high: bool,
+    agents_stalled: bool,
+    build_stalled: bool,
+    units: &[UnitPressure],
+) -> bool {
+    if build_stalled && !agents_stalled && !ancestor_at_high && !units.iter().any(|u| u.stalled) {
+        return false;
+    }
+    stall_is_scarcity(aggregate, ancestor_at_high, units)
+}
+
 /// Pause cold allocations while memory stalls consume at least 1% of the
 /// last ten seconds. Existing work continues; the launch queue stays bounded.
 pub fn memory_stalled() -> bool {
@@ -290,6 +338,8 @@ pub fn memory_stalled() -> bool {
             ),
         })
         .collect();
+    let agents_stalled = stalled(&agents);
+    let build_stalled = stalled(&manager.join("cowboy.slice/cowboy-build.slice"));
     let mut ancestor_at_high = false;
     let mut directory = if agents.is_dir() { agents } else { manager };
     while directory.starts_with(root) && directory != root {
@@ -302,7 +352,7 @@ pub fn memory_stalled() -> bool {
             break;
         }
     }
-    stall_is_scarcity(any, ancestor_at_high, &units)
+    build_slice_stall_is_shared(any, ancestor_at_high, agents_stalled, build_stalled, &units)
 }
 
 /// Observe this host. `None` on platforms or hosts without the Linux sources.
@@ -328,7 +378,11 @@ pub fn sample(state_dir: &Path) -> Option<HostResources> {
         disk_total_bytes: disk.f_blocks.saturating_mul(block),
         disk_available_bytes: disk.f_bavail.saturating_mul(block),
         agent_memory_bytes: agent_memory_bytes(),
-        memory_headroom_bytes: memory_headroom_bytes(),
+        memory_headroom_bytes: Some(effective_headroom(
+            memory_total_bytes,
+            memory_available_bytes,
+            true,
+        )),
         uptime_seconds: std::fs::read_to_string("/proc/uptime")
             .ok()
             .and_then(|text| parse_uptime_seconds(&text))
@@ -480,6 +534,33 @@ mod tests {
             0,
             "the tighter scope decides"
         );
+    }
+
+    #[test]
+    fn build_slice_pressure_alone_preserves_interactive_headroom() {
+        let build = working_set("400", "inactive_file 100").unwrap();
+        assert_eq!(
+            cgroup_headroom("1000", "max", "1110", "inactive_file 150"),
+            Some(40)
+        );
+        assert_eq!(
+            headroom_excluding_build("1000", "max", "1110", "inactive_file 150", build),
+            Some(340)
+        );
+        let headroom = Headroom {
+            bytes: 10 << 30,
+            bound: 48 << 30,
+        };
+        let observed = |high, agents, build| {
+            admission_headroom(
+                headroom,
+                build_slice_stall_is_shared(true, high, agents, build, &[]),
+            )
+        };
+        assert_eq!(observed(false, false, true), headroom.bytes);
+        assert_eq!(observed(false, true, true), 0);
+        assert_eq!(observed(true, false, true), 0);
+        assert_eq!(observed(false, false, false), 0);
     }
 
     #[test]
