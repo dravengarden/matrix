@@ -286,17 +286,19 @@ export async function promoteBtwSession(
     },
   );
   const text = await apiFetchText(response, true);
-  let record: Record<string, unknown> = {};
+  let parsed: unknown = null;
   try {
-    const parsed: unknown = apiParseJson(response, text);
-    if (parsed && typeof parsed === "object") record = parsed as Record<string, unknown>;
+    parsed = apiParseJson(response, text);
   } catch {
-    // A proxy can return a plain-text failure.
+    parsed = null;
   }
+  const record = parsed !== null && typeof parsed === "object"
+    ? parsed as Record<string, unknown>
+    : {};
   if (response.status === 201 && typeof record.session_id === "string" && record.session_id &&
     typeof record.draft_id === "string" && record.draft_id) {
     return { session_id: record.session_id, draft_id: record.draft_id };
   }
-  throw new Error(typeof record.error === "string" ? record.error :
-    `Promotion failed (HTTP ${String(response.status)})`);
+  const detail = typeof record.error === "string" ? record.error : text.trim();
+  throw new Error(detail || `Promotion failed (HTTP ${String(response.status)})`);
 }

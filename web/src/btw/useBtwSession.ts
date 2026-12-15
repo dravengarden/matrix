@@ -14,7 +14,7 @@ export function useBtwFork(id: string) {
 }
 
 export function copyAnswer(answer: string) {
-  void copyText(answer).then((ok) =>
-    notify(ok ? "Copied" : "Could not copy answer", ok ? "info" : "warning"),
-  );
+  void copyText(answer)
+    .then((ok) => notify(ok ? "Copied" : "Could not copy answer", ok ? "info" : "warning"))
+    .catch(() => notify("Could not copy answer", "warning"));
 }
