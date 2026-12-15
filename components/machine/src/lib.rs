@@ -79,3 +79,6 @@ mod machine_control_matrix_tests;
 mod worker_execution_tests;
 #[cfg(all(test, feature = "full", feature = "machine-host"))]
 mod worker_trace_tests;
+
+#[cfg(feature = "machine-host")]
+mod machine_floor;

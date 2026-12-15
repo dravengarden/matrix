@@ -141,6 +141,59 @@ where
     }
 }
 
+pub(super) fn signed_hello(
+    config: &ControllerConfig,
+    pre_dial: PreDialHelloSnapshot,
+    proof_version: u16,
+    challenge_id: String,
+    nonce: String,
+    expires_at_ms: i64,
+) -> Result<MachineHello> {
+    let (workspace_snapshot, workspace_identities) = config.workspaces.advertisement();
+    let mut hello = MachineHello {
+        serialized_accounts: config.providers.admissions.serialized_accounts()?,
+        machine_id: config.machine_id.clone(),
+        display_name: config.display_name.clone(),
+        platform: current_platform(),
+        arch: std::env::consts::ARCH.to_owned(),
+        connection_mode: if config.local {
+            ConnectionMode::LocalUds
+        } else {
+            ConnectionMode::OutboundTls
+        },
+        min_protocol: MIN_MACHINE_PROTOCOL_VERSION,
+        max_protocol: MACHINE_PROTOCOL_VERSION,
+        min_runtime_protocol: crate::runtime_wire::MIN_PROTOCOL_VERSION,
+        max_runtime_protocol: crate::runtime_wire::PROTOCOL_VERSION,
+        host_build: env!("CARGO_PKG_VERSION").to_owned(),
+        challenge_id: Some(challenge_id.clone()),
+        challenge_signature: None,
+        encryption_public_key: Some(config.providers.encryption_public_key().to_owned()),
+        components: pre_dial.components,
+        plugins: pre_dial.plugins,
+        provider_contracts: Some(cowboy_provider_sdk::ProviderContractInventory::current_machine()),
+        plugin_contracts: Some(cowboy_plugin_sdk::PluginContractInventory::current_machine(
+            crate::plugin_host::PLUGIN_HOST_SCHEMA_VERSION,
+        )),
+        workspace_identities,
+        workspaces: workspace_snapshot.workspaces,
+        workspace_revision: workspace_snapshot.revision,
+        workspace_owner: Some(workspace_snapshot.owner),
+        capacity: config.capacity.clone(),
+        browser: pre_dial.browser,
+        background_commands: Some(config.background_commands.capability()),
+    };
+    let proof = command_sessions::compute_challenge_proof(
+        proof_version,
+        &challenge_id,
+        &nonce,
+        expires_at_ms,
+        &hello,
+    );
+    hello.challenge_signature = Some(config.identity.sign(&proof)?);
+    Ok(hello)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

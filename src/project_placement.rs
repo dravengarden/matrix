@@ -1,6 +1,14 @@
 //! Service-owned runtime policy. Project roots remain owned by their Machines.
 mod floor;
+// The resident release excludes Controller placement sources. Both releases
+// include these two resident contracts, independent of the retained wire.
+
+#[path = "../components/machine/src/machine_floor/immutable.rs"]
+mod immutable;
+#[path = "../components/machine/src/machine_floor/observation.rs"]
+mod observation;
 use anyhow::ensure;
+pub use floor::EgressConnection;
 pub(crate) use floor::{Operation, validate_signed_floor};
 use floor::{PlacementFloor, Refusal, Vendor};
 use serde::{Deserialize, Serialize};
@@ -13,7 +21,16 @@ use std::{
 /// CLI arguments keep this out of durable reader formats: an older Controller
 /// rejects the unknown flag instead of silently ignoring a new restriction.
 #[derive(Debug, Default)]
-pub struct RuntimeRestrictions(BTreeMap<String, BTreeSet<String>>, Option<PlacementFloor>);
+pub struct RuntimeRestrictions(BTreeMap<String, BTreeSet<String>>, HostFloor);
+
+#[derive(Debug, Default)]
+enum HostFloor {
+    #[default]
+    Missing,
+    Enforced(PlacementFloor),
+    #[cfg(any(test, feature = "test-support"))]
+    GuardAFixture,
+}
 
 /// Host-owned preference order, independent of the hard admission policy.
 /// No persistent schema or Machine wire field is needed for this hint.
@@ -52,7 +69,17 @@ pub(crate) fn restriction_key(name: &str) -> &str {
 }
 
 impl RuntimeRestrictions {
+    // The shared server test fixtures exercise Guard A in isolation.
+    // Host startup always goes through from_host, even in all-features builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn parse(bindings: &[String]) -> anyhow::Result<Self> {
+        Ok(Self(
+            Self::parse_bindings(bindings)?,
+            HostFloor::GuardAFixture,
+        ))
+    }
+
+    fn parse_bindings(bindings: &[String]) -> anyhow::Result<BTreeMap<String, BTreeSet<String>>> {
         let mut providers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut antigravity_aliases = BTreeSet::new();
         for binding in bindings {
@@ -83,13 +110,15 @@ impl RuntimeRestrictions {
             );
             providers.insert("antigravity".into(), antigravity_aliases);
         }
-        Ok(Self(providers, None))
+        Ok(providers)
     }
 
     pub fn from_host(bindings: &[String], path: Option<&Path>) -> anyhow::Result<Self> {
-        let mut pins = Self::parse(bindings)?;
-        pins.1 = path.map(PlacementFloor::load).transpose()?;
-        Ok(pins)
+        let floor = match path {
+            None => HostFloor::Missing,
+            Some(path) => HostFloor::Enforced(PlacementFloor::load(path)?),
+        };
+        Ok(Self(Self::parse_bindings(bindings)?, floor))
     }
 
     pub fn allows(&self, provider: &str, machine: &str) -> bool {
@@ -131,6 +160,36 @@ impl RuntimeRestrictions {
     }
 
     pub(crate) fn admit(&self, provider: &str, machine: &str, operation: Operation) -> bool {
+        let (vendor, pinned, unmapped) = self.static_guards(provider, machine, operation);
+        let live = match unmapped {
+            Some(reason) => Err(reason),
+            None => self.guard_b(vendor, machine),
+        };
+        floor::record(operation, vendor, pinned, live)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_inventory(bindings: &[String], text: &str) -> anyhow::Result<Self> {
+        Ok(Self(
+            Self::parse_bindings(bindings)?,
+            HostFloor::Enforced(PlacementFloor::fixture(text)?),
+        ))
+    }
+
+    pub(crate) fn can_await_evidence(&self, provider: &str, machine: &str, key: &str) -> bool {
+        let (vendor, pinned, unmapped) = self.static_guards(provider, machine, Operation::Runtime);
+        pinned
+            && unmapped.is_none()
+            && vendor != Vendor::Other
+            && matches!(&self.1, HostFloor::Enforced(floor) if floor.enrolled(vendor, key))
+    }
+
+    fn static_guards(
+        &self,
+        provider: &str,
+        machine: &str,
+        operation: Operation,
+    ) -> (Vendor, bool, Option<Refusal>) {
         use cowboy_provider_sdk::backend::{backend_parts, legacy_backend};
         let key = restriction_key(provider);
         let backend = legacy_backend(key).unwrap_or(key);
@@ -156,10 +215,10 @@ impl RuntimeRestrictions {
                     || self.allows(provider, machine)
             }
         };
-        let b = if crate::supply::requires_supply_evidence(provider) {
-            Err(Refusal::ForbiddenSchema)
+        let unmapped = if crate::supply::requires_supply_evidence(provider) {
+            Some(Refusal::ForbiddenSchema)
         } else if vendor != Vendor::Other && guard.is_none() {
-            Err(
+            Some(
                 if matches!(base, "pi" | "matrix-pi" | "matrix-pi-anthropic") {
                     Refusal::ForbiddenSchema
                 } else {
@@ -167,9 +226,21 @@ impl RuntimeRestrictions {
                 },
             )
         } else {
-            self.1.as_ref().map_or(Ok(()), |floor| floor.check(vendor))
+            None
         };
-        floor::record(operation, vendor, a, b)
+        (vendor, a, unmapped)
+    }
+
+    fn guard_b(&self, vendor: Vendor, machine: &str) -> Result<(), Refusal> {
+        if vendor == Vendor::Other {
+            return Ok(());
+        }
+        match &self.1 {
+            HostFloor::Missing => Err(Refusal::MissingPolicy),
+            HostFloor::Enforced(floor) => floor.check(vendor, machine),
+            #[cfg(any(test, feature = "test-support"))]
+            HostFloor::GuardAFixture => Ok(()),
+        }
     }
 
     pub fn check(&self, provider: &str, machine: &str) -> Result<(), String> {
@@ -707,5 +778,16 @@ mod tests {
         let restart = Store::new(dir.path(), None).unwrap();
         assert_eq!(restart.snapshot().revision, saved.revision);
         assert!(!restart.snapshot().allows("ovh", "ovh"));
+    }
+
+    #[test]
+    fn machine_floor_host_requires_policy_even_with_pins() {
+        let pins = RuntimeRestrictions::from_host(&["claude-code=ovh".into()], None).unwrap();
+        assert_eq!(
+            pins.guard_b(Vendor::Anthropic, "ovh"),
+            Err(Refusal::MissingPolicy)
+        );
+        assert!(pins.check("claude-code", "ovh").is_err());
+        assert!(pins.check("claude-deepseek", "hawk").is_ok());
     }
 }

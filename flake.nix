@@ -903,6 +903,15 @@
         postInstall = cowboy-controller-postInstall;
       });
 
+      machine-runtime-path = pkgs.lib.makeBinPath (
+        [ pkgs.openssh pkgs.gh bun pkgs.python3 ]
+        ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.iproute2
+      );
+      cowboy-machine-runtime-path = pkgs.runCommandLocal "cowboy-machine-runtime-path"
+        { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+        makeWrapper ${pkgs.bash}/bin/bash "$out" --prefix PATH : ${machine-runtime-path}
+        PATH= "$out" -c 'test "$(command -v ip)" = "${pkgs.iproute2}/bin/ip" && ip -Version'
+      '';
       cowboy-machine-common = cowboy-release-cenv // {
         pname = "cowboy-machine";
         version = "0.1.0";
@@ -927,7 +936,7 @@
           wrapProgram $out/bin/cowboy \
             --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
           wrapProgram $out/bin/cowboy-machine \
-            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 ]}
+            --prefix PATH : ${machine-runtime-path}
         '';
         meta = {
           description = "Stable Cowboy Machine host for detached ACP workers";
@@ -1557,6 +1566,8 @@
           cowboy-web cowboy-web-check cowboy-controller-release cowboy-web-release
           cowboy-zed-integration cowboy-zed-adapter cowboy-zed-server;
         cowboy-worker-registry-input = worker-registry-check;
+      } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+        inherit cowboy-machine-runtime-path;
       } // machine-release-checks;
 
       # Android native-shell builds on Linux. The Rust and Tauri CLI versions

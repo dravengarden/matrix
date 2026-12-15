@@ -15,6 +15,11 @@ impl BrowserManager {
             Ok(instance) => instance,
             Err(event) => return (*event).with_request(request_id),
         };
+        if !browser_floor_permits(instance.policy_variant) {
+            return instance
+                .state(Some(request_id.into()))
+                .with_reason(Reason::HostRequirements);
+        }
         if !matches!(
             instance.live.lock().phase,
             Phase::Detached | Phase::Attached
@@ -190,6 +195,9 @@ impl BrowserManager {
             Ok(instance) => instance,
             Err(event) => return Some((*event).with_request(request_id)),
         };
+        if let Err(reason) = supervision::require_live_floor(&instance) {
+            return Some(instance.state(Some(request_id.into())).with_reason(reason));
+        }
         let now = Instant::now();
         let renewed = {
             let mut live = instance.live.lock();
@@ -381,6 +389,9 @@ impl BrowserManager {
         url: &str,
         attachment_id: Option<&str>,
     ) -> Result<(), Navigation> {
+        if !browser_floor_permits(instance.policy_variant) {
+            return Err(Navigation::Violation(Reason::HostRequirements));
+        }
         let held = |instance: &Instance| {
             let live = instance.live.lock();
             live.navigable()

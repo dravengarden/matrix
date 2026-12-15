@@ -675,3 +675,46 @@ async fn a_stopping_instance_s_teardown_is_not_latched_but_its_listener_is() {
         Some(Reason::ConfinementUnverified)
     );
 }
+
+#[tokio::test]
+async fn browser_floor_loss_latches_periodic_stop_and_refuses_lease_renewal() {
+    for periodic in [true, false] {
+        let f = fixture().await;
+        let _display = recheck_passes(&f);
+        let instance = &f.instance;
+        let expires = Instant::now() + Duration::from_secs(1);
+        instance.live.lock().attachment = Some(Attachment {
+            id: "viewer".into(),
+            lease_expires: expires,
+            stream: None,
+        });
+        let renew = || {
+            f.manager
+                .lease("req", &instance.reference(), "viewer", unix_ms() + 20_000)
+        };
+        crate::machine_floor::MISSING_POLICY
+            .scope((), async {
+                if periodic {
+                    assert_eq!(
+                        f.manager.recheck_periodic_async(instance).await,
+                        Err(Reason::HostRequirements)
+                    );
+                } else {
+                    assert_eq!(renew().unwrap().reason, Some(Reason::HostRequirements));
+                }
+            })
+            .await;
+        assert_eq!(instance.latched_reason(), Some(Reason::HostRequirements));
+        assert!(renew().is_some());
+        assert_eq!(
+            instance
+                .live
+                .lock()
+                .attachment
+                .as_ref()
+                .unwrap()
+                .lease_expires,
+            expires
+        );
+    }
+}

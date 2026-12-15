@@ -13,6 +13,7 @@
 )]
 
 mod account_sandbox;
+use account_sandbox::FloorUnit;
 mod antigravity_refresh;
 mod artifact_cache;
 mod auth_export;
@@ -77,7 +78,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -143,20 +143,27 @@ impl From<anyhow::Error> for PluginHostInvocationFailure {
 
 struct PreparedUsageSidecars {
     children: Vec<tokio::process::Child>,
+    units: Vec<FloorUnit>,
     admissions: std::collections::HashMap<String, crate::account_admission::Lease>,
     targets: Vec<serde_json::Value>,
 }
 
 impl PreparedUsageSidecars {
-    async fn stop_and_settle(&mut self, store: &MachinePluginStore) {
+    async fn stop_and_settle(&mut self, store: &MachinePluginStore) -> Result<()> {
         for child in &mut self.children {
             let _ = child.kill().await;
+        }
+        let mut exit = Ok(());
+        for unit in self.units.drain(..) {
+            exit = exit.and(unit.finish().await);
         }
         for (_, lease) in self.admissions.drain() {
             if let Err(error) = lease.finish(store).await {
                 tracing::warn!(%error, "retaining serialized usage sidecar ownership");
+                exit = exit.and(Err(error));
             }
         }
+        exit
     }
 
     async fn accept_start(
@@ -165,20 +172,21 @@ impl PreparedUsageSidecars {
         target: &PluginUsageSidecar,
         plugin_id: &str,
         serialized: bool,
-        result: Result<(tokio::process::Child, String)>,
+        result: Result<(tokio::process::Child, String, Option<FloorUnit>)>,
     ) -> Result<()> {
         match result {
-            Ok((child, base_url)) => {
+            Ok((child, base_url, unit)) => {
+                self.units.extend(unit);
                 self.children.push(child);
                 self.targets.push(serde_json::json!({
                     "id": target.id,
                     "url": format!("{base_url}{}", target.path),
                 }));
             }
-            Err(error) if serialized => {
+            Err(error) if serialized || crate::machine_floor::required(plugin_id) => {
                 // A partially started set owns process trees, not just
                 // futures. Settle them before returning the failed admission.
-                self.stop_and_settle(store).await;
+                self.stop_and_settle(store).await?;
                 return Err(error);
             }
             Err(error) => {
@@ -213,6 +221,7 @@ impl PreparedUsageSidecars {
 }
 
 struct ResolvedPluginHostInvocation {
+    floor_unit: Option<FloorUnit>,
     command: Vec<String>,
     environment: BTreeMap<String, String>,
     collector_sidecars: Vec<PluginUsageSidecar>,
@@ -431,7 +440,7 @@ pub struct MachinePluginStore {
 enum PreparedProviderAuth {
     Wipe,
     NotInstalled,
-    Apply(PortableCredentialBundle),
+    Apply(PortableCredentialBundle, [u8; 32]),
 }
 
 #[derive(Debug)]
@@ -1268,6 +1277,7 @@ impl MachinePluginStore {
         } else {
             PreparedUsageSidecars {
                 children: Vec::new(),
+                units: Vec::new(),
                 admissions: std::collections::HashMap::new(),
                 targets: Vec::new(),
             }
@@ -1279,8 +1289,15 @@ impl MachinePluginStore {
             environment.extend(variables);
             home
         });
-        let (program, command_args) = resolved
-            .command
+        let mut command = resolved.command;
+        let floor_unit =
+            crate::machine_floor::process::plugin(&plugin_id, &mut command, &mut environment)?
+                .map(FloorUnit::prepare)
+                .transpose()?;
+        if let Some(unit) = &floor_unit {
+            unit.bind()?;
+        }
+        let (program, command_args) = command
             .split_first()
             .context("Plugin host operation has no executable")
             .map_err(PluginHostInvocationFailure::from)?;
@@ -1288,7 +1305,7 @@ impl MachinePluginStore {
             .map_err(anyhow::Error::from)
             .map_err(PluginHostInvocationFailure::from)?;
         if let Some(Err(error)) = admission.map(native_usage::HostAdmission::remaining) {
-            prepared_sidecars.stop_and_settle(self).await;
+            prepared_sidecars.stop_and_settle(self).await?;
             return Err(error.into());
         }
         let preparation_ms = admitted_at.elapsed().as_millis();
@@ -1320,8 +1337,15 @@ impl MachinePluginStore {
             on_started,
         )
         .await;
+        let exit = FloorUnit::finish_optional(floor_unit).await;
         tracing::info!(%plugin_id, ?operation, command_ms = command_started.elapsed().as_millis(), total_ms = admitted_at.elapsed().as_millis(), completed = output.is_ok(), "Plugin host command completed");
-        prepared_sidecars.stop_and_settle(self).await;
+        exit.and(prepared_sidecars.stop_and_settle(self).await)
+            .map_err(|error| PluginHostInvocationFailure {
+                started: output
+                    .as_ref()
+                    .map_or_else(|failure| failure.started, |_| true),
+                error,
+            })?;
         native_usage::remove_private_home(private, operation)?;
         let output = output.map_err(|failure| PluginHostInvocationFailure {
             started: failure.started,
@@ -1486,6 +1510,7 @@ impl MachinePluginStore {
             launch_ms = launch_started.elapsed().as_millis(), "Plugin host resolution completed");
         let host_root = content.join("host").to_string_lossy().into_owned();
         Ok(ResolvedPluginHostInvocation {
+            floor_unit: None,
             command: command
                 .iter()
                 .map(|argument| argument.replace("${PLUGIN_DIR}", &host_root))
@@ -1618,6 +1643,7 @@ impl MachinePluginStore {
         let allowed = admission.and_then(native_usage::HostAdmission::sidecars);
         let mut prepared = PreparedUsageSidecars {
             children: Vec::new(),
+            units: Vec::new(),
             admissions: std::collections::HashMap::new(),
             targets: Vec::new(),
         };
@@ -1789,6 +1815,7 @@ impl MachinePluginStore {
         admission: Option<&native_usage::HostAdmission>,
         policy: launch_context::CredentialHomePolicy,
     ) -> Result<ProviderLaunchContext> {
+        let network = self.floor_network(package)?;
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
         // Bind canonical generation paths for retained workers as well: they
         // compare the entrypoint with their independently resolved commands.
@@ -1858,7 +1885,7 @@ impl MachinePluginStore {
                 .remove_environment_prefixes
                 .clone(),
             home,
-            network: package.manifest.runtime.network,
+            network,
             portable_auth_evidence,
             native_donor_auth_evidence,
         })
@@ -2010,9 +2037,10 @@ impl MachinePluginStore {
         let package = self
             .active_package(&envelope.provider_id)?
             .map(|value| value.0);
+
         let prepared = self.preflight_auth(envelope, package.as_ref())?;
         let runtime_changed = match (&prepared, package.as_ref()) {
-            (PreparedProviderAuth::Apply(bundle), Some(package)) => {
+            (PreparedProviderAuth::Apply(bundle, _), Some(package)) => {
                 !self.runtime_projects_bundle_without_roll(package, bundle)
             }
             _ => true,
@@ -2101,8 +2129,14 @@ impl MachinePluginStore {
                 Ok(ProviderMaterializationState::NotInstalled)
             }
             PreparedProviderAuth::NotInstalled => Ok(ProviderMaterializationState::NotInstalled),
-            PreparedProviderAuth::Apply(bundle) => {
+            PreparedProviderAuth::Apply(bundle, identity) => {
                 let package = package.context("Provider disappeared before auth activation")?;
+                ensure!(
+                    identity == Self::prepared_identity(package, envelope)?,
+                    "prepared auth binding changed"
+                );
+                self.check_custody(envelope)?;
+                self.floor_network(package)?;
                 self.materialize_bundle_for_envelope(package, envelope, &bundle)?;
                 Ok(ProviderMaterializationState::Current)
             }
@@ -3275,6 +3309,7 @@ impl MachinePluginStore {
         if auth.refresh != RefreshOwnership::CompareAndSwap {
             return Ok(Vec::new());
         }
+        self.floor_network(&package)?;
         let Some(envelope) = self.latest_auth_envelope(provider_id)? else {
             return Ok(Vec::new());
         };
@@ -4388,86 +4423,7 @@ impl Drop for StagedProbeHome {
     }
 }
 
-async fn probe_released_component(
-    executable: &Path,
-    artifact: &ReleasedPrivateComponent,
-) -> Result<bool> {
-    let directory = std::env::temp_dir().join(format!(
-        "cowboy-component-probe-{:032x}",
-        rand::random::<u128>()
-    ));
-    fs::DirBuilder::new().mode(0o700).create(&directory)?;
-    let home = StagedProbeHome(directory);
-    let mut child = None;
-    let mut containment = None;
-    for attempt in 0..=4 {
-        let mut command = tokio::process::Command::new(executable);
-        command
-            .args(&artifact.probe.args)
-            .current_dir(&home.0)
-            .env_clear()
-            .env("HOME", &home.0)
-            .env("XDG_CONFIG_HOME", home.0.join(".config"))
-            .env("XDG_CACHE_HOME", home.0.join(".cache"))
-            .env("XDG_DATA_HOME", home.0.join(".local/share"))
-            .env("XDG_STATE_HOME", home.0.join(".local/state"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        for name in ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE"] {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
-        command.as_std_mut().process_group(0);
-        let prepared_containment =
-            crate::cgroup::containment::Containment::prepare(&mut command).ok();
-        match command.spawn() {
-            Ok(spawned) => {
-                child = Some(spawned);
-                containment = prepared_containment;
-                break;
-            }
-            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) && attempt < 4 => {
-                tokio::time::sleep(Duration::from_millis(5_u64 << attempt)).await;
-            }
-            Err(error) => {
-                return Err(error).context("starting staged Provider component probe");
-            }
-        }
-    }
-    let mut child = child.context("starting staged Provider component probe")?;
-    let process_group = child
-        .id()
-        .map(crate::plugin_process::PluginProcessGroup::new);
-    let status = if let Ok(status) = tokio::time::timeout(
-        Duration::from_millis(artifact.probe.timeout_ms),
-        child.wait(),
-    )
-    .await
-    {
-        status.context("waiting for staged Provider component probe")?
-    } else {
-        let _ = child.kill().await;
-        drop(process_group);
-        if let Some(group) = containment {
-            let _ = group.finish().await;
-        }
-        bail!("staged Provider component probe timed out");
-    };
-    drop(process_group);
-    let tree_exit_confirmed = match containment {
-        Some(group) => group.finish().await.is_ok(),
-        None => false,
-    };
-    ensure!(
-        status.success(),
-        "staged Provider component probe exited {status}"
-    );
-    Ok(tree_exit_confirmed)
-}
-
+use runtime_probe::probe_released_component;
 fn runtime_command(package_path: &Path, command: &str) -> Result<PathBuf> {
     let content = package_path
         .parent()
@@ -4626,7 +4582,7 @@ async fn start_usage_sidecar(
     context: &ProviderLaunchContext,
     (platform, architecture): (&Platform, &str),
     admission: Option<&native_usage::HostAdmission>,
-) -> Result<(tokio::process::Child, String)> {
+) -> Result<(tokio::process::Child, String, Option<FloorUnit>)> {
     // The admission's absolute deadline and connection bound the spawn and
     // every readiness poll; no fresh relative timer starts after spawn.
     let admitted = || admission.map_or(Ok(()), |admission| admission.remaining().map(drop));
@@ -4668,7 +4624,14 @@ async fn start_usage_sidecar(
                 .context("usage sidecar executable has no parent")?,
         )
         .env_clear()
-        .envs(usage_sidecar_environment(context, sidecar)?)
+        .envs(usage_sidecar_environment(context, sidecar)?);
+    let unit = if crate::machine_floor::required(&package.manifest.id) {
+        crate::machine_floor::check(&package.manifest.id)?;
+        Some(FloorUnit::helper(&mut command)?)
+    } else {
+        None
+    };
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -4696,7 +4659,7 @@ async fn start_usage_sidecar(
             .await
             .is_ok_and(|response| response.status().is_success())
         {
-            return Ok((child, base_url));
+            return Ok((child, base_url, unit));
         }
         if Instant::now() >= deadline || admitted().is_err() {
             let _ = child.kill().await;
@@ -5332,6 +5295,7 @@ mod tests {
         };
         let mut prepared = PreparedUsageSidecars {
             children: Vec::new(),
+            units: Vec::new(),
             admissions,
             targets: Vec::new(),
         };
@@ -5347,7 +5311,7 @@ mod tests {
                 &target,
                 "first",
                 true,
-                Ok((child, "http://127.0.0.1:1".into())),
+                Ok((child, "http://127.0.0.1:1".into(), None)),
             )
             .await
             .unwrap();
@@ -6235,6 +6199,87 @@ mod tests {
             )
             .unwrap();
         envelope
+    }
+
+    #[tokio::test]
+    async fn anthropic_never_leaves_floor_permissive_device_cannot_grant_machine_floor() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(
+            MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap(),
+        );
+        store
+            .use_device_config(crate::config::Handle::new(
+                anthropic_custody_config().config.unwrap(),
+            ))
+            .unwrap();
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                .unwrap();
+        let package = anthropic_package();
+        let envelope = seal_auth_for_test(
+            &scoped,
+            &package,
+            &signer,
+            2,
+            &anthropic_test_credential(&package, 2),
+        );
+        let root = scoped.auth_provider_root(&envelope.provider_id);
+        scoped.check_custody(&envelope).unwrap();
+        let prepared = scoped
+            .prepare_auth_inner(&envelope, Some(&package))
+            .unwrap();
+        crate::machine_floor::MISSING_POLICY
+            .scope((), async {
+                assert!(
+                    store
+                        .apply_auth(&envelope)
+                        .await
+                        .unwrap_err()
+                        .to_string()
+                        .contains("machine_floor_missing_policy")
+                );
+                assert!(
+                    scoped
+                        .prepare_auth_inner(&envelope, Some(&package))
+                        .is_err()
+                );
+                assert!(
+                    scoped
+                        .commit_prepared_auth(
+                            &envelope,
+                            Some(&package),
+                            prepared,
+                            &scoped.auth_candidates.lock()
+                        )
+                        .is_err()
+                );
+                assert!(!root.exists());
+                let mut wipe = envelope.clone();
+                wipe.action = ProviderAuthAction::Wipe;
+                wipe.signature = signer
+                    .sign_namespaced(
+                        crate::machine_auth::PROVIDER_AUTH_SIGNATURE_NAMESPACE,
+                        &wipe.proof(),
+                    )
+                    .unwrap();
+                store.apply_auth(&wipe).await.unwrap();
+                assert!(root.join("replica-current.json").exists());
+                assert!(scoped.require_custody("claude-deepseek").is_ok());
+                store
+                    .watch_custody(|_, _| async { panic!("missing evidence must not wipe") })
+                    .await
+                    .unwrap();
+                assert!(root.exists());
+            })
+            .await;
+        crate::machine_floor::DENIED_POLICY
+            .scope((), async {
+                store.watch_custody(|_, _| async { Ok(()) }).await.unwrap();
+                assert!(!root.exists());
+            })
+            .await;
     }
 
     #[tokio::test]

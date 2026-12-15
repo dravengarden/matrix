@@ -3,10 +3,20 @@
 use super::*;
 use crate::store::policy_profiles::snapshot::Snapshot;
 
+pub(in crate::server) const RESUME_RETRY: &str = "retry";
+
+/// Sticky across both sessions and all ancestors. Only resume_child can
+/// create this inspection, and it cannot succeed after a deferral.
+#[derive(Default)]
+pub(super) struct Resume {
+    pub(super) deferred: bool,
+}
+
 pub(super) async fn machine_floors(
     state: &AppState,
     runtime: &str,
     execution: &str,
+    mut resume: Option<(&Snapshot, &mut Resume)>,
 ) -> Result<Vec<Floor>> {
     use crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION;
     if runtime == "local" || execution == "local" {
@@ -46,31 +56,28 @@ pub(super) async fn machine_floors(
         .collect());
     }
     let machines = store(state)?.list_machines().await?;
+    // Validate both enrollments before classifying either connection as transient.
+    let enrolled = |id: &str| {
+        machines
+            .iter()
+            .find(|m| m.id == id && !m.revoked)
+            .context("machine_unavailable")
+    };
     let mut rows = Vec::new();
-    for (id, kind, capabilities) in [
-        (runtime, Input::RuntimeMachine, Input::RuntimeCapabilities),
+    for (id, record, kind, capabilities) in [
+        (
+            runtime,
+            enrolled(runtime)?,
+            Input::RuntimeMachine,
+            Input::RuntimeCapabilities,
+        ),
         (
             execution,
+            enrolled(execution)?,
             Input::WorkspaceMachine,
             Input::WorkspaceCapabilities,
         ),
     ] {
-        let record = machines
-            .iter()
-            .find(|m| m.id == id && !m.revoked)
-            .context("machine_unavailable")?;
-        let protocol = state
-            .machine_control
-            .connection_protocol(id)
-            .context("machine_disconnected")?
-            .1;
-        let mut policy = placement(runtime);
-        if protocol < MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION {
-            policy.mcp = Some(Vec::new());
-        }
-        if !state.machine_control.supports_managed_resume(id) {
-            policy.denials.insert("managed_resume".into());
-        }
         let revision = revision_of(&json!([
             record.platform,
             record.architecture,
@@ -78,7 +85,30 @@ pub(super) async fn machine_floors(
             record.fingerprint
         ]))?;
         rows.push(floor(kind, id, revision, placement(runtime)));
-        rows.push(floor(capabilities, id, u64::from(protocol), policy));
+        let mut policy = placement(runtime);
+        let capabilities_now = state.machine_control.connection_protocol_and_resume(id);
+        let revision = if let Some((protocol, managed_resume)) = capabilities_now {
+            if protocol < MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION {
+                policy.mcp = Some(Vec::new());
+            }
+            if !managed_resume {
+                policy.denials.insert("managed_resume".into());
+            }
+            u64::from(protocol)
+        } else {
+            // No live capability can be inferred here. Keep the frozen ceiling
+            // while checking independently available denials, then wait.
+            let (snapshot, pending) = resume.as_mut().context("machine_disconnected")?;
+            pending.deferred = true;
+            ensure!(
+                snapshot.input_id(capabilities) == Some(id),
+                "authority_changed"
+            );
+            snapshot
+                .input_revision(capabilities)
+                .context("missing_floor")?
+        };
+        rows.push(floor(capabilities, id, revision, policy));
     }
     Ok(rows)
 }
@@ -181,20 +211,29 @@ pub(in crate::server) async fn check(state: &AppState, id: &str) -> Result<(), S
         })
 }
 
+fn resume_refusal(cause: anyhow::Error) -> &'static str {
+    tracing::debug!(
+        depth = cause.chain().count(),
+        "managed resume policy refused"
+    );
+    "policy_refused"
+}
+
 pub(in crate::server) async fn resume_child(
     state: &AppState,
     record: &crate::managed_calls::lifecycle::Record,
-) -> bool {
+) -> Result<(), &'static str> {
     let parent = &record.placement.parent_session_id;
-    let Ok(parent_policy) = Box::pin(super::current(state, parent)).await else {
-        return false;
-    };
+    let mut pending = Resume::default();
+    let parent_policy = Box::pin(super::evaluate(state, parent, Some(&mut pending)))
+        .await
+        .map_err(resume_refusal)?;
     if let Some(policy) = parent_policy {
         let (Some(info), Some(db)) = (state.hub.session_info(parent), &state.store) else {
-            return false;
+            return Err("policy_refused");
         };
         let Ok(Some(request)) = db.managed_call_input(parent, &record.call_id).await else {
-            return false;
+            return Err("policy_refused");
         };
         if request.purpose != record.purpose
             || request.digest() != record.request_digest
@@ -206,12 +245,21 @@ pub(in crate::server) async fn resume_child(
                 &agent_tools::effective(state, &info.meta).calls,
             )
         {
-            return false;
+            return Err("policy_refused");
         }
     }
-    match Box::pin(super::current(state, &record.child_session_id)).await {
-        Ok(Some(policy)) => !policy.denials.contains("managed_resume"),
-        Ok(None) => true,
-        Err(_) => false,
+    let child = Box::pin(super::evaluate(
+        state,
+        &record.child_session_id,
+        Some(&mut pending),
+    ))
+    .await
+    .map_err(resume_refusal)?;
+    if child.is_some_and(|policy| policy.denials.contains("managed_resume")) {
+        return Err("policy_refused");
     }
+    if pending.deferred {
+        return Err(RESUME_RETRY);
+    }
+    Ok(())
 }

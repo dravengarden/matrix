@@ -1041,34 +1041,6 @@ impl super::Broker {
         self.route_prompt_inner(None, session_id, command);
     }
 
-    fn dispatch_prior_epoch_prompt(
-        &self,
-        workers: &std::collections::HashMap<String, super::WorkerPeer>,
-        session_id: &str,
-        prev_epoch: &str,
-        command_id: String,
-        command: WorkerCommand,
-    ) -> Option<(String, String)> {
-        if let Some(worker) = workers.get(session_id)
-            && worker.welcomed
-            && worker.epoch == prev_epoch
-            && worker
-                .tx
-                .send(Frame::WorkerCommand {
-                    session_id: session_id.to_owned(),
-                    command: self.trace_worker_dispatch(session_id, command),
-                })
-                .is_ok()
-        {
-            None
-        } else {
-            Some((
-                command_id,
-                "delivery_ambiguous: original worker changed after prompt handoff".to_owned(),
-            ))
-        }
-    }
-
     fn route_prompt_inner(
         &self,
         expected_lease: Option<u64>,
@@ -1109,21 +1081,20 @@ impl super::Broker {
                     reason
                 }
             };
-            let reject_inner = if !dispatched.was_ingressed_or_uncertain(session_id, &command_id)
+            let reject_inner = if prior_epoch.is_some() {
+                Some((
+                    command_id,
+                    "delivery_ambiguous: original prompt handoff unconfirmed".to_owned(),
+                ))
+            } else if let Some(reason) = self.floor_refusal(workers.get(session_id)) {
+                Some((command_id, refusal_reason(reason)))
+            } else if !dispatched.was_ingressed_or_uncertain(session_id, &command_id)
                 && dispatched.at_capacity()
             {
                 Some((
                     command_id,
                     "unhanded: broker prompt replay history at capacity; retry".to_owned(),
                 ))
-            } else if let Some(prev_epoch) = prior_epoch {
-                self.dispatch_prior_epoch_prompt(
-                    &workers,
-                    session_id,
-                    &prev_epoch,
-                    command_id,
-                    command,
-                )
             } else {
                 let refusal = workers.get(session_id).and_then(|worker| {
                     super::account_unit::crashed_or_draining_prompt_refusal(
@@ -1132,7 +1103,8 @@ impl super::Broker {
                     )
                 });
                 let hold = workers.get(session_id).is_some_and(|worker| {
-                    self.hold_prompt_for_rollout(session_id, worker, cannot_cutover)
+                    Self::awaiting_launch(worker)
+                        || self.hold_prompt_for_rollout(session_id, worker, cannot_cutover)
                 });
                 match workers.get(session_id) {
                     Some(_) if refusal.is_some() => {
@@ -1437,6 +1409,24 @@ impl super::Broker {
                             reason
                         }
                     };
+                    if dispatched.get(session_id, command_id).is_some() {
+                        rejects.push((
+                            command_id.clone(),
+                            "delivery_ambiguous: original prompt handoff unconfirmed".into(),
+                        ));
+                        continue;
+                    }
+                    if Self::awaiting_launch(worker) {
+                        remaining.push_back(command);
+                        continue;
+                    }
+                    if !self.floor_prompt_allowed(worker) {
+                        rejects.push((
+                            command_id.clone(),
+                            refusal_reason("unhanded: machine floor refused".into()),
+                        ));
+                        continue;
+                    }
                     if let Some(reason) = super::account_unit::crashed_or_draining_prompt_refusal(
                         worker,
                         expected_epoch,
@@ -1980,6 +1970,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -2387,6 +2379,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -2590,6 +2584,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -2618,9 +2614,8 @@ mod tests {
             } if command_id == "cmd-stale" && reason.starts_with("unhanded:")
         ));
 
-        // 2. First dispatch to e1 succeeds and records handoff; same-epoch retry
-        // still forwards to e1 even if e1 later acquires an uncertain_effect
-        // so e1 can return its authoritative duplicate ack.
+        // 2. A lost acknowledgement leaves the original handoff ambiguous,
+        // including when the same worker is still connected.
         let first = WorkerCommand::Prompt {
             command_id: "cmd-once".into(),
             turn_id: "t-once".into(),
@@ -2646,7 +2641,14 @@ mod tests {
             sequence: 7,
         });
         broker.route_prompt_guarded("s1", first.clone());
-        assert!(w1_rx.try_recv().is_ok());
+        assert!(w1_rx.try_recv().is_err());
+        assert!(
+            matches!(ctrl_rx.try_recv(),Ok(Frame::CommandAck{accepted:false,reason:Some(reason),..}) if reason.starts_with("delivery_ambiguous:"))
+        );
+        assert_eq!(
+            broker.dispatched_prompts.lock().get("s1", "cmd-once"),
+            Some("e1")
+        );
 
         // 3. After replacement worker e2 takes over, retrying cmd-once emits
         // `delivery_ambiguous:` instead of `unhanded:`.
@@ -2679,6 +2681,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -2747,6 +2751,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -2906,6 +2912,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -3065,6 +3073,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -3320,6 +3330,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -3565,6 +3577,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );
@@ -3919,6 +3933,8 @@ mod tests {
                 crashed_drain_fenced: false,
                 pending_prompt_watermark_seq: 0,
                 validated_terminal_detail: None,
+                floor_confined: false,
+                floor_binding: None,
                 peer_pid: None,
             },
         );

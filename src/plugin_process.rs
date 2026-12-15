@@ -171,7 +171,10 @@ pub async fn run_plugin_command_with_containment_timeout_on_started(
         input,
         timeout,
         Some(environment),
-        containment,
+        SpawnPolicy {
+            containment,
+            expires_at_ms: None,
+        },
         on_started,
     )
     .await
@@ -193,7 +196,7 @@ pub async fn run_plugin_command_with_environment_on_started(
         input,
         PLUGIN_COMMAND_TIMEOUT,
         Some(environment),
-        None,
+        SpawnPolicy::default(),
         |_| on_started(),
     )
     .await
@@ -216,7 +219,95 @@ async fn run_plugin_command_with_timeout_and_environment(
     timeout: Duration,
     environment: Option<&BTreeMap<String, String>>,
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
-    run_plugin_command_admitted(program, args, input, timeout, environment, None, |_| {}).await
+    run_plugin_command_admitted(
+        program,
+        args,
+        input,
+        timeout,
+        environment,
+        SpawnPolicy::default(),
+        |_| {},
+    )
+    .await
+}
+
+#[derive(Default)]
+struct SpawnPolicy<'a> {
+    containment: Option<&'a dyn ContainedPluginSpawn>,
+    expires_at_ms: Option<i64>,
+}
+
+/// Only the resident helper can emit this pair. Never forward the reserved
+/// exit status from a collector, even if its stdout imitates the refusal.
+#[cfg(feature = "machine-host")]
+pub mod floor_reply {
+    use super::{PluginCommandFailure, PluginCommandOutput};
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::ExitStatus;
+
+    const REFUSED: i32 = 79;
+    const EXPIRED: &[u8] = br#"{"started":false,"detail":"native_reset_expired"}"#;
+
+    pub fn encode(
+        result: Result<PluginCommandOutput, PluginCommandFailure>,
+    ) -> anyhow::Result<PluginCommandOutput> {
+        match result {
+            Err(failure)
+                if !failure.started && failure.error.to_string() == "native_reset_expired" =>
+            {
+                Ok(PluginCommandOutput {
+                    status: ExitStatus::from_raw(REFUSED << 8),
+                    stdout: EXPIRED.to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+            Err(failure) => Err(failure.error),
+            Ok(mut output) => {
+                if output.status.code() == Some(REFUSED) {
+                    output.status = ExitStatus::from_raw(1 << 8);
+                }
+                Ok(output)
+            }
+        }
+    }
+
+    pub fn decode(
+        output: PluginCommandOutput,
+    ) -> Result<PluginCommandOutput, PluginCommandFailure> {
+        if output.status.code() == Some(REFUSED) && output.stdout == EXPIRED {
+            return Err(PluginCommandFailure {
+                started: false,
+                timed_out: false,
+                error: anyhow::anyhow!("native_reset_expired"),
+            });
+        }
+        Ok(output)
+    }
+}
+
+/// Recheck the Controller's absolute deadline inside the restricted unit,
+/// after systemd startup, stdin transfer and command setup.
+#[cfg(feature = "machine-host")]
+pub async fn run_floor_collector(
+    program: &str,
+    args: &[String],
+    input: &[u8],
+    environment: &BTreeMap<String, String>,
+    expires_at_ms: Option<i64>,
+) -> Result<PluginCommandOutput, PluginCommandFailure> {
+    run_plugin_command_admitted(
+        program,
+        args,
+        input,
+        PLUGIN_COMMAND_TIMEOUT,
+        Some(environment),
+        SpawnPolicy {
+            containment: None,
+            expires_at_ms,
+        },
+        |_| {},
+    )
+    .await
 }
 
 async fn run_plugin_command_admitted(
@@ -225,7 +316,7 @@ async fn run_plugin_command_admitted(
     input: &[u8],
     timeout: Duration,
     environment: Option<&BTreeMap<String, String>>,
-    containment: Option<&dyn ContainedPluginSpawn>,
+    spawn: SpawnPolicy<'_>,
     on_started: impl FnOnce(Option<u32>),
 ) -> Result<PluginCommandOutput, PluginCommandFailure> {
     if input.len() > MAX_PLUGIN_COMMAND_INPUT_BYTES {
@@ -250,6 +341,17 @@ async fn run_plugin_command_admitted(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.as_std_mut().process_group(0);
+    let SpawnPolicy {
+        containment,
+        expires_at_ms,
+    } = spawn;
+    if expires_at_ms.is_some_and(|deadline| chrono::Utc::now().timestamp_millis() >= deadline) {
+        return Err(PluginCommandFailure {
+            started: false,
+            timed_out: false,
+            error: anyhow::anyhow!("native_reset_expired"),
+        });
+    }
     let mut child = match containment {
         Some(owner) => owner.spawn_contained(&mut command),
         None => command.spawn().context("spawn plugin command"),
@@ -609,6 +711,16 @@ async fn read_bounded(
 mod tests {
     use super::*;
 
+    #[cfg(feature = "machine-host")]
+    #[tokio::test]
+    async fn floor_collector_expired_during_outer_start_never_spawns() {
+        let failure = run_floor_collector("true", &[], b"", &BTreeMap::new(), Some(1))
+            .await
+            .unwrap_err();
+        assert!(!failure.started);
+        assert_eq!(failure.error.to_string(), "native_reset_expired");
+    }
+
     #[tokio::test]
     async fn admission_callback_requires_a_successful_spawn_and_survives_timeout() {
         let admitted = std::cell::Cell::new(false);
@@ -618,7 +730,7 @@ mod tests {
             b"",
             Duration::from_secs(1),
             None,
-            None,
+            SpawnPolicy::default(),
             |_| admitted.set(true),
         )
         .await
@@ -631,7 +743,7 @@ mod tests {
             b"",
             Duration::from_millis(20),
             None,
-            None,
+            SpawnPolicy::default(),
             |_| admitted.set(true),
         )
         .await
