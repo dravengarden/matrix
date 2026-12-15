@@ -7,6 +7,26 @@ use super::{
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
 
+// Acquire the SQLite writer before reading pins or approval state. A deferred
+// transaction cannot upgrade a stale WAL snapshot after a concurrent commit.
+impl crate::store::SqliteStorage {
+    pub(in crate::store) async fn policy_write_tx(
+        &self,
+        label: &'static str,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
+        Ok(sql::immediate(&self.pool, label).await?)
+    }
+}
+
+impl crate::store::PostgresStorage {
+    pub(in crate::store) async fn policy_write_tx(
+        &self,
+        _label: &'static str,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+        Ok(sql::begin(&self.pool).await?)
+    }
+}
+
 #[derive(sqlx::FromRow)]
 pub(in crate::store) struct Evidence {
     schema: i64,
@@ -310,7 +330,11 @@ impl Store {
             .is_some_and(|(a, b)| a.id == b.id);
         let mut inputs = inputs.to_vec();
         macro_rules! reserve {($db:expr)=>{{
-                let mut tx = sql::begin(&$db.pool).await?;
+                let mut tx = if session.is_some() {
+                    $db.policy_write_tx("policy_profiles::policy_bundle").await?
+                } else {
+                    sql::begin(&$db.pool).await?
+                };
                 if current {
                     // A conditional write locks the matching row until commit on
                     // PostgreSQL and serializes against the SQLite writer too.
@@ -499,7 +523,7 @@ impl Store {
             "invalid context key"
         );
         macro_rules! stage {($db:expr,$statement:literal,$stamp:expr)=>{{
-            let mut tx=sql::begin(&$db.pool).await?;
+            let mut tx=$db.policy_write_tx("policy_profiles::stage_context_at_head").await?;
             let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL").bind(owner).bind(agent).bind(revision).execute(&mut *tx).await?;
             if locked.rows_affected()!=1 {return Ok(false)}
             let saved=sql::query($statement).bind(key).bind(value).bind($stamp).bind(expected).execute(&mut *tx).await?.rows_affected()==1;
