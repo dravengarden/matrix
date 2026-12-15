@@ -3,10 +3,31 @@
 use super::{StorageBackend, Store, observed_sql as sql};
 use anyhow::Result;
 
+// Keep the scope predicates static. A nullable OR filter forces SQLite to
+// scan the projection under the metadata writer's immediate transaction.
+macro_rules! projection_sql {
+    ($created:literal, $diff:literal, $session:literal, $agent:literal) => {
+        [
+            concat!(
+                "INSERT INTO session_agents(session_id, agent_no, state, provider, provider_account_id, provider_version, provider_generation_digest, provider_auth_generation, provider_behavior, config_preferences, execution_binding, agent_session_id, created_at_ms) ",
+                "SELECT s.id, 1, 'active', s.provider, s.provider_account_id, s.provider_version, s.provider_generation_digest, s.provider_auth_generation, s.provider_behavior, s.config_preferences, s.execution_binding, s.agent_session_id, ", $created,
+                " FROM sessions s WHERE (s.required_policy_schema IS NULL OR EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id=s.id AND i.owner_user_id=COALESCE(s.owner_user_id,'local'))) AND ", $session, " AND NOT EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id = s.id) ON CONFLICT DO NOTHING"
+            ),
+            concat!(
+                "INSERT INTO session_agent_segments(session_id, start_seq, agent_no) SELECT a.session_id, 0, 1 FROM session_agents a WHERE a.agent_no=1 AND ", $agent, " ON CONFLICT DO NOTHING"
+            ),
+            concat!(
+                "UPDATE session_agents AS a SET provider=s.provider, provider_account_id=s.provider_account_id, provider_version=s.provider_version, provider_generation_digest=s.provider_generation_digest, provider_auth_generation=s.provider_auth_generation, provider_behavior=s.provider_behavior, config_preferences=s.config_preferences, execution_binding=s.execution_binding, agent_session_id=s.agent_session_id ",
+                "FROM sessions s WHERE a.session_id=s.id AND a.state='active' AND ", $session, " AND (", $diff, ")"
+            ),
+        ]
+    };
+}
+
 // The projection is copied under the same lock and transaction as its writer.
 // Startup uses the same statements without the session filter.
 macro_rules! projection_queries {
-    ($mirror:ident, $reconcile:ident, $db:ty, $created:literal, $diff:literal) => {
+    ($mirror:ident, $reconcile:ident, $statements:ident, $db:ty, $created:literal, $diff:literal) => {
         pub(super) async fn $mirror(
             tx: &mut sqlx::Transaction<'_, $db>,
             session: &str,
@@ -19,7 +40,7 @@ macro_rules! projection_queries {
             super::policy_profiles::Reservation::verify(session,intent.as_ref())?;
             if intent.is_none(){
                 use super::policy_profiles::fence::{Evidence,evidence};
-                if let Some(row)=sql::query_as::<_,Evidence>(evidence!($created)).bind(session).fetch_optional(&mut **tx).await?{
+                if let Some(row)=sql::query_as::<_,Evidence>(evidence!($created, one)).bind(session).fetch_optional(&mut **tx).await?{
                     row.verify()?;
                 }
             }
@@ -43,23 +64,28 @@ macro_rules! projection_queries {
                 use super::policy_profiles::fence::{Evidence,evidence};
                 let pending:bool=sql::query_scalar("SELECT EXISTS(SELECT 1 FROM session_policy_intents)").fetch_one(&mut **tx).await?;
                 anyhow::ensure!(!pending,"pending_policy_intent");
-                for row in sql::query_as::<_,Evidence>(evidence!($created)).bind(session).fetch_all(&mut **tx).await? {
+                for row in sql::query_as::<_,Evidence>(evidence!($created, all)).fetch_all(&mut **tx).await? {
                     row.verify()?;
                 }
             }
-            let inserted = sql::query(concat!(
-                "INSERT INTO session_agents(session_id, agent_no, state, provider, provider_account_id, provider_version, provider_generation_digest, provider_auth_generation, provider_behavior, config_preferences, execution_binding, agent_session_id, created_at_ms) ",
-                "SELECT s.id, 1, 'active', s.provider, s.provider_account_id, s.provider_version, s.provider_generation_digest, s.provider_auth_generation, s.provider_behavior, s.config_preferences, s.execution_binding, s.agent_session_id, ", $created,
-                " FROM sessions s WHERE (s.required_policy_schema IS NULL OR EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id=s.id AND i.owner_user_id=COALESCE(s.owner_user_id,'local'))) AND (CAST($1 AS TEXT) IS NULL OR s.id = $1) AND NOT EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id = s.id) ON CONFLICT DO NOTHING"
-            )).bind(session).execute(&mut **tx).await?.rows_affected();
-            let segments = sql::query(
-                "INSERT INTO session_agent_segments(session_id, start_seq, agent_no) SELECT a.session_id, 0, 1 FROM session_agents a WHERE a.agent_no=1 AND (CAST($1 AS TEXT) IS NULL OR a.session_id=$1) ON CONFLICT DO NOTHING"
-            ).bind(session).execute(&mut **tx).await?.rows_affected();
-            let repaired = sql::query(concat!(
-                "UPDATE session_agents AS a SET provider=s.provider, provider_account_id=s.provider_account_id, provider_version=s.provider_version, provider_generation_digest=s.provider_generation_digest, provider_auth_generation=s.provider_auth_generation, provider_behavior=s.provider_behavior, config_preferences=s.config_preferences, execution_binding=s.execution_binding, agent_session_id=s.agent_session_id ",
-                "FROM sessions s WHERE a.session_id=s.id AND a.state='active' AND (CAST($1 AS TEXT) IS NULL OR s.id=$1) AND (", $diff, ")"
-            )).bind(session).execute(&mut **tx).await?.rows_affected();
-            Ok(inserted + segments + repaired)
+            let mut changed = 0;
+            for statement in $statements(session.is_some()) {
+                let query = sql::query(statement);
+                let query = match session {
+                    Some(id) => query.bind(id),
+                    None => query,
+                };
+                changed += query.execute(&mut **tx).await?.rows_affected();
+            }
+            Ok(changed)
+        }
+
+        fn $statements(single: bool) -> [&'static str; 3] {
+            if single {
+                projection_sql!($created, $diff, "s.id = $1", "a.session_id = $1")
+            } else {
+                projection_sql!($created, $diff, "TRUE", "TRUE")
+            }
         }
     };
 }
@@ -67,6 +93,7 @@ macro_rules! projection_queries {
 projection_queries!(
     mirror_pg,
     reconcile_pg,
+    pg_statements,
     sqlx::Postgres,
     "round(extract(epoch FROM s.created_at) * 1000)::bigint",
     "(a.provider,a.provider_account_id,a.provider_version,a.provider_generation_digest,a.provider_auth_generation,a.provider_behavior,a.config_preferences,a.execution_binding,a.agent_session_id) IS DISTINCT FROM (s.provider,s.provider_account_id,s.provider_version,s.provider_generation_digest,s.provider_auth_generation,s.provider_behavior,s.config_preferences,s.execution_binding,s.agent_session_id)"
@@ -74,6 +101,7 @@ projection_queries!(
 projection_queries!(
     mirror_sqlite,
     reconcile_sqlite,
+    sqlite_statements,
     sqlx::Sqlite,
     "s.created_at_ms",
     "(a.provider,a.provider_account_id,a.provider_version,a.provider_generation_digest,a.provider_auth_generation,a.provider_behavior,a.config_preferences,a.execution_binding,a.agent_session_id) IS NOT (s.provider,s.provider_account_id,s.provider_version,s.provider_generation_digest,s.provider_auth_generation,s.provider_behavior,s.config_preferences,s.execution_binding,s.agent_session_id)"
@@ -158,6 +186,110 @@ mod tests {
             .unwrap();
         store.migrate().await.unwrap();
         (dir, store)
+    }
+
+    #[tokio::test]
+    async fn sqlite_single_session_plans_use_index_searches() -> Result<()> {
+        use crate::store::policy_profiles::fence::{PENDING_SESSION, evidence};
+        let (_dir, store) = fixture("sqlite::memory:").await;
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            unreachable!()
+        };
+        let [insert, segments, repair] = sqlite_statements(true);
+        for (statement, aliases) in [
+            (insert, &["s", "a", "i"][..]),
+            (segments, &["a"][..]),
+            (repair, &["s", "a"][..]),
+            (evidence!("s.created_at_ms", one), &["s", "a"][..]),
+            (PENDING_SESSION, &["i"][..]),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> =
+                sql::query_as(&format!("EXPLAIN QUERY PLAN {statement}"))
+                    .bind("target")
+                    .fetch_all(&db.pool)
+                    .await?;
+            for alias in aliases {
+                let search = format!("SEARCH {alias} ");
+                let scan = format!("SCAN {alias} ");
+                assert!(
+                    plan.iter().any(|row| row.3.starts_with(&search)),
+                    "{statement}: {plan:?}"
+                );
+                assert!(
+                    !plan.iter().any(|row| row.3.starts_with(&scan)),
+                    "{statement}: {plan:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[derive(Debug, PartialEq, sqlx::FromRow)]
+    struct Projection {
+        session_id: String,
+        agent_no: i64,
+        state: String,
+        provider: String,
+        agent_session_id: Option<String>,
+        start_seq: Option<i64>,
+    }
+
+    async fn projection(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<Vec<Projection>> {
+        Ok(sql::query_as(
+            "SELECT a.session_id,a.agent_no,a.state,a.provider,a.agent_session_id,g.start_seq
+             FROM session_agents a LEFT JOIN session_agent_segments g USING(session_id,agent_no)
+             ORDER BY a.session_id,a.agent_no,g.start_seq",
+        )
+        .fetch_all(&mut **tx)
+        .await?)
+    }
+
+    #[tokio::test]
+    async fn sqlite_mirrors_match_startup_for_legacy_and_replacement_agents() -> Result<()> {
+        let (_dir, store) = fixture("sqlite::memory:").await;
+        for id in ["legacy", "segment", "replacement"] {
+            store.insert_session(&session(id)).await?;
+        }
+        store
+            .update_agent_session_id("replacement", Some("old"))
+            .await?;
+        advance_agent(&store, "replacement", 2, "claude-code", "default", None).await;
+        store
+            .execute_for_test("DELETE FROM session_agents WHERE session_id='legacy'")
+            .await?;
+        store
+            .execute_for_test("DELETE FROM session_agent_segments WHERE session_id='segment'")
+            .await?;
+        store
+            .execute_for_test("UPDATE sessions SET agent_session_id='new' WHERE id='replacement'")
+            .await?;
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            unreachable!()
+        };
+        let mut tx = sql::begin(&db.pool).await?;
+        mirror_sqlite(&mut tx, "replacement").await?;
+        let partial = projection(&mut tx).await?;
+        assert!(partial.iter().all(|row| row.session_id != "legacy"));
+        assert!(
+            partial
+                .iter()
+                .any(|row| row.session_id == "segment" && row.start_seq.is_none())
+        );
+        assert!(partial.iter().any(|row| row.state == "retired" && row.agent_session_id.as_deref() == Some("old")));
+        assert!(partial.iter().any(|row| row.agent_no == 2
+            && row.state == "active"
+            && row.agent_session_id.as_deref() == Some("new")));
+        mirror_sqlite(&mut tx, "legacy").await?;
+        mirror_sqlite(&mut tx, "segment").await?;
+        let mirrored = projection(&mut tx).await?;
+        sql::rollback(tx).await?;
+
+        let mut tx = sql::begin(&db.pool).await?;
+        assert_eq!(reconcile_sqlite(&mut tx, None).await?, 4);
+        assert_eq!(projection(&mut tx).await?, mirrored);
+        assert_eq!(reconcile_sqlite(&mut tx, None).await?, 0);
+        sql::rollback(tx).await?;
+        Ok(())
     }
 
     async fn mirror_contract(url: &str) {

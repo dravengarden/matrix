@@ -1,6 +1,6 @@
 //! Content-addressed storage for large image payloads in durable events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,6 +29,34 @@ static PIN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// object is visible to a pin or a reuse only once its installation is
 /// durable. Taken after [`PIN_LOCK`] when both are held.
 static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// Registration and the collector's final check are ordered by PIN_LOCK.
+// Release only needs this short accounting lock, never a filesystem lock.
+// Conservatively protect identical content in any store in this process.
+static EVENT_PINS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, usize>>> =
+    std::sync::LazyLock::new(std::sync::Mutex::default);
+
+#[derive(Default)]
+pub(crate) struct EventPins(HashSet<String>);
+
+impl Drop for EventPins {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut pins = EVENT_PINS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for name in &self.0 {
+            if let Some(count) = pins.get_mut(name) {
+                *count -= 1;
+                if *count == 0 {
+                    pins.remove(name);
+                }
+            }
+        }
+    }
+}
 
 // The worker-side half (prompt-echo image references) lives in `echo.rs`, the
 // only part of this module hashed into the worker generation.
@@ -97,6 +125,29 @@ impl ArtifactStore {
             serde_json::Value::Array(items) => items.iter().any(Self::contains_image),
             _ => false,
         }
+    }
+
+    /// Keep both reused and newly installed objects alive until the caller
+    /// finishes its transaction. On cancellation, rollback or partial failure
+    /// leave durable objects to the ordinary reachability sweep. Unlinking
+    /// directly could destroy an object already adopted by another writer.
+    pub(crate) fn prepare_event_images(
+        &self,
+        values: &mut [serde_json::Value],
+    ) -> Result<EventPins> {
+        let _pin = self.pin_guard(ArtifactCaller::EventBatch);
+        let mut names = HashSet::new();
+        for value in values {
+            self.externalize_images_for(value, ArtifactCaller::EventBatch)?;
+            collect_references(value, &mut names);
+        }
+        let mut pins = EVENT_PINS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for name in &names {
+            *pins.entry(name.clone()).or_default() += 1;
+        }
+        Ok(EventPins(names))
     }
 
     /// Replace embedded ACP image data with a stable HTTP reference. Live ACP
@@ -495,7 +546,12 @@ impl ArtifactStore {
                 .map_or(true, |modified| {
                     now.duration_since(modified).unwrap_or_default() < minimum_age
                 });
-            if fresh {
+            if fresh
+                || EVENT_PINS
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(&name)
+            {
                 continue;
             }
             std::fs::remove_file(entry.path())
@@ -835,6 +891,31 @@ mod tests {
             ArtifactCaller::Widget as u8
         );
         assert_eq!(observed.0[ArtifactPhase::DirectorySync as usize].0, 2);
+    }
+
+    #[test]
+    fn artifact_event_pins_survive_reuse_and_partial_staging_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = ArtifactStore::new(dir.path().to_owned())?;
+        let image = |byte| {
+            serde_json::json!({
+                "type": "image",
+                "data": base64::engine::general_purpose::STANDARD.encode(vec![byte; 40_000]),
+            })
+        };
+        let first = store.prepare_event_images(&mut [image(1)])?;
+        let second = store.prepare_event_images(&mut [image(1)])?;
+        drop(first);
+        FAIL_STAGE_AFTER.with(|count| count.set(Some(1)));
+        let failed = store.prepare_event_images(&mut [image(2), image(3)]);
+        FAIL_STAGE_AFTER.with(|count| count.set(None));
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
+        let empty = HashSet::new();
+        assert_eq!(store.prune_unreferenced(&empty, Duration::ZERO)?, 1);
+        drop(second);
+        assert_eq!(store.prune_unreferenced(&empty, Duration::ZERO)?, 1);
+        Ok(())
     }
 
     #[test]
