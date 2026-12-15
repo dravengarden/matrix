@@ -128,6 +128,15 @@ pub struct SessionScope {
 }
 
 fn valid_backend(id: &str) -> bool {
+    if matches!(
+        id,
+        "pi.openai_chat" | "pi.openai_responses" | "pi.anthropic_messages"
+    ) {
+        return true;
+    }
+    if id.starts_with("pi.") {
+        return false;
+    }
     let mut parts = id.split('.');
     let slug = |s: &str| {
         !s.is_empty()

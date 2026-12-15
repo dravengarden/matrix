@@ -131,6 +131,8 @@ pub mod machine_convergence;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod machine_lanes;
 #[cfg(any(feature = "full", feature = "machine-host"))]
+pub mod supply;
+#[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::machine_protocol;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::mcp_binding;

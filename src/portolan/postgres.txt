@@ -3,6 +3,7 @@ active_client_leases
 admin_passkeys
 agent_api_operations
 agent_mcp_servers
+agent_offering_shortlists
 agent_policy_profiles
 agent_replacements
 agent_revisions
@@ -77,9 +78,11 @@ managed_call_notices
 managed_review_inputs
 managed_review_sources
 mcp_servers
+models
 native_conversation_purges
 notification_deliveries
 notification_intents
+offerings
 oidc_logout_jtis
 peer_notices
 peer_watches
@@ -116,6 +119,7 @@ provider_session_transition_stops
 provider_session_transitions
 provider_usage_events
 provider_usage_producers
+providers
 quota_observation_pools
 quota_pools
 route_receipts

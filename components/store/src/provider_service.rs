@@ -46,6 +46,7 @@ static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 mod antigravity_refresh;
 mod deliveries;
+mod supply;
 mod vault_encoding;
 pub use deliveries::{Delivery, ObservedDelivery, Recipient};
 pub mod grants;
@@ -997,16 +998,7 @@ impl ProviderAuthService {
             Vec::new()
         };
 
-        let ephemeral = StaticSecret::from(random_bytes::<32>()?);
-        let ephemeral_public = PublicKey::from(&ephemeral);
-        let shared = ephemeral.diffie_hellman(&PublicKey::from(recipient));
-        ensure!(
-            shared.as_bytes().iter().any(|byte| *byte != 0),
-            "Machine encryption public key is non-contributory"
-        );
-        let key = derive_seal_key(shared.as_bytes());
-        let nonce = random_bytes::<24>()?;
-        let mut envelope = SealedProviderAuth {
+        let envelope = SealedProviderAuth {
             envelope_schema: if self.account_id.is_default() {
                 AUTH_ENVELOPE_SCHEMA
             } else {
@@ -1018,30 +1010,13 @@ impl ProviderAuthService {
             auth_contract_fingerprint: stored.auth_contract_fingerprint,
             projection_schema: stored.projection_schema,
             action: stored.action,
-            ephemeral_public_key: base64::engine::general_purpose::STANDARD
-                .encode(ephemeral_public.as_bytes()),
-            nonce: base64::engine::general_purpose::STANDARD.encode(nonce),
+            ephemeral_public_key: String::new(),
+            nonce: String::new(),
             ciphertext: String::new(),
             service_public_key: self.signer.public_key().to_owned(),
             signature: String::new(),
         };
-        let ciphertext = XChaCha20Poly1305::new(Key::from_slice(&key))
-            .encrypt(
-                XNonce::from_slice(&nonce),
-                Payload {
-                    msg: &plaintext,
-                    aad: &provider_auth_aad(&envelope),
-                },
-            )
-            .map_err(|error| {
-                record_failure(SignalCode::CowboyProviderVaultFailed, "seal", "AeadError");
-                anyhow::anyhow!("sealing Provider credentials failed: {error}")
-            })?;
-        envelope.ciphertext = base64::engine::general_purpose::STANDARD.encode(ciphertext);
-        envelope.signature = self
-            .signer
-            .sign_namespaced(PROVIDER_AUTH_SIGNATURE_NAMESPACE, &envelope.proof())?;
-        Ok(envelope)
+        self.encrypt_replica(recipient, envelope, &plaintext)
     }
 
     pub fn mark_distribution(

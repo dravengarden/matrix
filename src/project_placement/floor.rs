@@ -316,7 +316,9 @@ pub(crate) fn validate_signed_floor(
         record(Operation::Catalog, Vendor::Anthropic, true, Err(reason));
         anyhow::anyhow!("signed placement contract refused: {reason:?}")
     };
-    if !auth_ok(&manifest.authentication) {
+    if crate::supply::signed_package(provider, &manifest.authentication.portable_schema).is_err()
+        || !auth_ok(&manifest.authentication)
+    {
         return Err(refuse(Refusal::ForbiddenSchema));
     }
     for backend in manifest.backends.iter().flatten() {

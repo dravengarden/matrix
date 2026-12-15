@@ -178,6 +178,10 @@ const TABLES: &[&str] = &[
     "agent_policy_profiles",
     "session_policy_intents",
     "routes",
+    "providers",
+    "models",
+    "offerings",
+    "agent_offering_shortlists",
     "agent_replacements",
     "binding_snapshots",
     "automation_revision_bindings",
@@ -590,6 +594,12 @@ fn require_tables(
     Ok(())
 }
 
+const SUPPLY_TABLES: &[&str] = &[
+    "providers",
+    "models",
+    "offerings",
+    "agent_offering_shortlists",
+];
 const POLICY_TABLES: &[&str] = &[
     "skills",
     "agent_skills",
@@ -600,8 +610,9 @@ const POLICY_TABLES: &[&str] = &[
     "session_policy_intents",
 ];
 
-async fn check_source(snapshot: &mut PgConnection) -> Result<bool> {
+async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool)> {
     let available = postgres_tables(snapshot).await?;
+    let pre_supply = SUPPLY_TABLES.iter().all(|name| !available.contains(*name));
     let legacy = POLICY_TABLES.iter().all(|name| !available.contains(*name))
         && !postgres_columns(snapshot, "sessions")
             .await?
@@ -616,10 +627,11 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<bool> {
             .iter()
             .chain(EVAL_LEDGER_TABLES)
             .copied()
+            .filter(|name| !pre_supply || !SUPPLY_TABLES.contains(name))
             .filter(|name| !legacy || !POLICY_TABLES.contains(name)),
         "PostgreSQL",
     )?;
-    Ok(legacy)
+    Ok((legacy, pre_supply))
 }
 
 async fn copy_snapshot(
@@ -635,7 +647,7 @@ async fn copy_snapshot(
         .execute(&mut *snapshot)
         .await
         .context("configuring source snapshot")?;
-    let legacy = check_source(&mut snapshot).await?;
+    let (legacy, pre_supply) = check_source(&mut snapshot).await?;
     require_tables(
         &sqlite_tables(main).await?,
         TABLES.iter().copied(),
@@ -678,7 +690,9 @@ async fn copy_snapshot(
         (&mut *evals_tx, EVAL_LEDGER_TABLES),
     ] {
         for &table in tables {
-            if legacy && POLICY_TABLES.contains(&table) {
+            if (legacy && POLICY_TABLES.contains(&table))
+                || (pre_supply && SUPPLY_TABLES.contains(&table))
+            {
                 copied.insert(table.to_owned(), 0);
                 continue;
             }
@@ -1101,10 +1115,21 @@ mod tests {
             .await
             .unwrap();
         check_replacement_fences(&source).await;
+        for statement in [
+            "INSERT INTO providers VALUES ('o','prv-00000001',1,'openai',repeat('a',64),'{}')",
+            "INSERT INTO models VALUES ('o','mdl-00000001',1,'{}')",
+            "INSERT INTO offerings VALUES ('o','off-00000001',1,'prv-00000001',1,'mdl-00000001',1,'{}')",
+            "INSERT INTO agent_offering_shortlists VALUES ('o','a',1,'off-00000001',1,TRUE)",
+        ] {
+            source.execute_for_test(statement).await.unwrap();
+        }
         let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
         let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
             .await
             .unwrap();
+        for table in SUPPLY_TABLES {
+            assert_eq!(report.tables[*table], 1);
+        }
         assert_eq!(report.integrity_check, "ok");
         let target = Store::connect(&target_url, artifacts).await.unwrap();
         target.migrate().await.unwrap();

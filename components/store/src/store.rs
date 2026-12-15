@@ -48,6 +48,7 @@ mod auth_generation_retention;
 pub mod mcp_servers;
 pub mod policy_profiles;
 pub mod skills;
+pub mod supply;
 pub use auth_generation_retention::{NativeAuthRetentionSnapshot, SessionAuthGeneration};
 pub mod automations;
 pub mod background_commands;

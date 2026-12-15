@@ -988,43 +988,7 @@ mod tests {
         let state = &fixture.state;
         let parent = fixture.add("parent", "codex", false).await;
         let store = state.store.as_ref().unwrap();
-        let crate::store::provider_accounts::MutationResult::Applied(created) = store
-            .mutate_provider_accounts(
-                OWNER_ID,
-                "seed",
-                &crate::store::provider_accounts::Mutation {
-                    expected_revision: 0,
-                    change: crate::store::provider_accounts::Change::Create {
-                        provider_id: "codex".into(),
-                        label: "OpenAI API".into(),
-                    },
-                },
-            )
-            .await
-            .unwrap()
-        else {
-            panic!("create refused")
-        };
-        let account = created.account_id;
-        store
-            .backfill_account_metadata(
-                OWNER_ID,
-                &account,
-                "codex",
-                &cowboy_provider_sdk::backend::BackendMethod {
-                    id: "api-key".into(),
-                    kind: cowboy_provider_sdk::backend::CredentialKind::ApiKey,
-                    custody: cowboy_provider_sdk::backend::Custody::Portable,
-                    credential_schema: "key-v1".into(),
-                    requires_host_placement_pin: false,
-                    service_admission_required: false,
-                    network_constraints: vec![],
-                    identity_extractor: String::new(),
-                },
-                "openai",
-            )
-            .await
-            .unwrap();
+        let account = web::agents::tests_support::deny_account(state).await;
         let auth = web::AuthenticatedProductRequest {
             principal: crate::product_auth::ProductPrincipal {
                 user_id: OWNER_ID.into(),

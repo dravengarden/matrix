@@ -6,6 +6,8 @@ const UNAVAILABLE: &str = "source_unavailable";
 
 #[derive(Default)]
 pub(super) struct Inputs {
+    pub supply: Vec<(crate::store::supply::Pin, crate::store::supply::Card)>,
+    pub supply_links: BTreeMap<String, Vec<String>>,
     pub keys: BTreeMap<&'static str, Vec<String>>,
     pub routes: BTreeMap<String, Vec<String>>,
     pub resources: BTreeMap<&'static str, Vec<(String, i64, i64)>>,
@@ -156,8 +158,8 @@ impl Plan {
                             reads += self.pin_resources(db, owner, name, &mut inputs).await?;
                             continue;
                         }
-                        ("model", _) => {
-                            reads += adapters::models()?.len();
+                        ("provider" | "offering" | "model", _) => {
+                            reads += supply::pin(h, name, &mut inputs).await?;
                             continue;
                         }
                         _ => {

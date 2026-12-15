@@ -156,7 +156,9 @@ impl RuntimeRestrictions {
                     || self.allows(provider, machine)
             }
         };
-        let b = if vendor != Vendor::Other && guard.is_none() {
+        let b = if crate::supply::requires_supply_evidence(provider) {
+            Err(Refusal::ForbiddenSchema)
+        } else if vendor != Vendor::Other && guard.is_none() {
             Err(
                 if matches!(base, "pi" | "matrix-pi" | "matrix-pi-anthropic") {
                     Refusal::ForbiddenSchema
@@ -591,7 +593,7 @@ mod tests {
                 assert!(allowed.check(key, "other").is_err());
                 assert!(RuntimeRestrictions::default().check(key, "ovh").is_err());
             }
-            assert!(allowed.check("claude-code.deepseek", "other").is_ok());
+            assert!(allowed.check("claude-code.deepseek", "other").is_err());
         }
     }
 

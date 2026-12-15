@@ -36,6 +36,7 @@ mod launch_context;
 mod machine_browser;
 mod service_trust;
 pub(crate) mod session_agents;
+mod supply;
 pub use machine_browser::{
     BrowserDrain, DrainFuture, GenerationRetirement, MachineBrowserRuntimePlan,
 };
@@ -1920,23 +1921,6 @@ impl MachinePluginStore {
             return Ok(());
         }
         self.finalize_completed_auth_candidate(provider_id, request_id)
-    }
-
-    pub async fn apply_auth(
-        &self,
-        envelope: &SealedProviderAuth,
-    ) -> Result<PluginInventoryReceipt> {
-        self.check_custody(envelope)?;
-        if self.account_id.is_default() && !envelope.account_id.is_default() {
-            let mut scoped = self.clone();
-            scoped.account_id = envelope.account_id.clone();
-            scoped.auth_root = self
-                .auth_base
-                .join("accounts")
-                .join(scoped.account_id.as_str());
-            return scoped.apply_scoped_auth(envelope).await;
-        }
-        self.apply_scoped_auth(envelope).await
     }
 
     async fn apply_scoped_auth(
@@ -6756,7 +6740,7 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
         // A fresh Machine: no default-account apply ever pinned the Service.
         assert!(!store.auth_base.join("service.pub").exists());
         let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../../plugins/claude-deepseek/provider.json"),
+            include_str!("../../../plugins/matrix-pi-openai/provider.json"),
         )
         .unwrap();
         let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
@@ -6778,22 +6762,25 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
         // The default account has no replica; a named launch never uses it.
         assert!(
             store
-                .prepare_launch_auth_home("claude-deepseek", &package, 3, &digest)
+                .prepare_launch_auth_home("matrix-pi-openai", &package, 3, &digest)
                 .is_err()
         );
         let home = scoped
-            .prepare_launch_auth_home("claude-deepseek", &package, 3, &digest)
+            .prepare_launch_auth_home("matrix-pi-openai", &package, 3, &digest)
             .unwrap();
         assert!(home.starts_with(&scoped.auth_root));
         assert_eq!(
-            fs::read_to_string(home.join(".config/credentials/deepseek-claude-api-key")).unwrap(),
+            serde_json::from_slice::<serde_json::Value>(
+                &fs::read(home.parent().unwrap().join("environment.json")).unwrap()
+            )
+            .unwrap()["OPENAI_API_KEY"],
             "sk-named"
         );
         // Later worker launches open a fresh account scope over the same files.
         let relaunch = store
             .for_account(&id)
             .unwrap()
-            .prepare_launch_auth_home("claude-deepseek", &package, 3, &digest)
+            .prepare_launch_auth_home("matrix-pi-openai", &package, 3, &digest)
             .unwrap();
         assert_eq!(relaunch, home);
         // The first portable apply pinned the Service; another Service key
@@ -6889,7 +6876,7 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
         let first = store.for_account(&first_id).unwrap();
         let second = store.for_account(&second_id).unwrap();
         let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../../plugins/claude-deepseek/provider.json"),
+            include_str!("../../../plugins/matrix-pi-openai/provider.json"),
         )
         .unwrap();
         let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();

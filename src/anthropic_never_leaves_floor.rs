@@ -41,7 +41,8 @@ fn current_pins_cover_runtime_requests_and_delivery() {
             assert!(!missing.vendor_request_allowed(id, machine));
             assert!(!missing.credential_delivery_allowed(id, machine));
         }
-        assert!(pinned.runtime_allowed("claude-deepseek", machine));
+        assert!(!pinned.runtime_allowed("claude-deepseek", machine));
+        assert!(!pinned.runtime_allowed("matrix-pi-gemini", machine));
         assert!(!pinned.credential_apply_allowed("matrix-pi-anthropic", machine, None));
     }
 }
