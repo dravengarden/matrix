@@ -1,4 +1,4 @@
-# cowboy — build + quality tasks. Run `just` to list.
+# Matrix — build + quality tasks. Run `just` to list.
 
 # The one all-feature Rust test graph. `test`, `composition-check` and
 # `test-postgres` share it, so each gate run compiles it once; a different
@@ -18,7 +18,7 @@ rust_test_args := "-p cowboy -p cowboy-cli -p cowboy-store -p cowboy-evals-stats
 # even inside `check-compact`: after a one-file edit it rebuilt in 25s against
 # 114s without (2026-11-21 on Hawk), for about 9G of incremental cache. Each
 # invocation must agree, since the setting is part of Cargo's fingerprint.
-rust_test_env := "env -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
+rust_test_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
 # The standalone Machine and code-adapter test slices select features of
 # their own, so they share no workspace artifacts with the main graph. They
 # compile under a Cargo profile of their own (`gate-slices`, identical to dev):
@@ -30,7 +30,7 @@ rust_test_env := "env -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
 # edit is on the gate's critical path. Their workspace crates could not hit
 # sccache across worktrees anyway (each key carries the checkout's
 # CARGO_MANIFEST_DIR).
-rust_slice_env := "env -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
+rust_slice_env := "env -u MATRIX_PROVIDER_PACKAGE_PATH -u COWBOY_PROVIDER_PACKAGE_PATH -u CARGO_INCREMENTAL"
 rust_slice_profile := "gate-slices"
 rust_machine_args := "--locked --no-default-features --features machine-host -p cowboy -p cowboy-cli -p cowboy-store -p cowboy-machine --lib"
 rust_code_adapter_args := "--locked --no-default-features --features code-adapter --lib"
@@ -40,8 +40,8 @@ default:
 
 toolchain-check: worktree-deps-check
     required="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "cowboy") | .rust_version')"; actual="$(rustc --version --verbose | awk '/^release:/ { print $2 }')"; test "$required" = "$actual" || { echo "rust-version $required does not match pinned rustc $actual" >&2; exit 1; }
-    actual="$(bun --version)"; test "$actual" = "$COWBOY_BUN_VERSION" || { echo "Bun $actual does not match pinned Bun $COWBOY_BUN_VERSION" >&2; exit 1; }
-    actual="$(node --version)"; test "$actual" = "v$COWBOY_NODE_VERSION" || { echo "Node $actual does not match pinned Node $COWBOY_NODE_VERSION" >&2; exit 1; }
+    actual="$(bun --version)"; test "$actual" = "$MATRIX_BUN_VERSION" || { echo "Bun $actual does not match pinned Bun $MATRIX_BUN_VERSION" >&2; exit 1; }
+    actual="$(node --version)"; test "$actual" = "v$MATRIX_NODE_VERSION" || { echo "Node $actual does not match pinned Node $MATRIX_NODE_VERSION" >&2; exit 1; }
 
 # Reject dependency views borrowed from another checkout. Bun's global cache
 # may be shared, but node_modules and workspace links belong to this tree.
@@ -59,11 +59,11 @@ install:
 
 # Run the daemon in the foreground (dev). Pair with `just dev-web` for HMR.
 # Default SQLite so /admin can create a product user; override with
-# COWBOY_DATABASE_URL. Product login stays off unless explicitly enabled.
+# MATRIX_DATABASE_URL. Product login stays off unless explicitly enabled.
 dev *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    export COWBOY_DATABASE_URL="${COWBOY_DATABASE_URL:-sqlite:///${PWD}/.cowboy-dev.sqlite}"
+    export MATRIX_DATABASE_URL="${MATRIX_DATABASE_URL-${COWBOY_DATABASE_URL-sqlite:///${PWD}/.cowboy-dev.sqlite}}"
     cargo run --locked -p cowboy-server --bin cowboy-controller -- serve {{ARGS}}
 
 # Frontend dev server (Vite), proxying /ws + /healthz to a running daemon.
@@ -74,7 +74,7 @@ dev-web:
 build-web:
     cd web && bun run build
 
-# Optional real IndexedDB gate. Build .#cowboy-idb-test-browser and pass its
+# Optional real IndexedDB gate. Build .#matrix-idb-test-browser and pass its
 # absolute /bin/firefox; never use an authenticated/system browser profile.
 # The Desktop keyboard/UI gate. Required before shipping Desktop keyboard,
 # leader, label, modal or Draft-page changes: the keyboard suites in pinned
@@ -85,8 +85,8 @@ build-web:
 desktop-browser-gate CDP_ENDPOINT="http://127.0.0.1:9222" OUT="/tmp/cowboy-desktop-acceptance":
     #!/usr/bin/env bash
     set -euo pipefail
-    firefox="$(nix build --no-link --print-out-paths .#cowboy-idb-test-browser)/bin/firefox"
-    chromium="$(nix build --no-link --print-out-paths .#cowboy-chromium-test-browser)/bin/chromium"
+    firefox="$(nix build --no-link --print-out-paths .#matrix-idb-test-browser)/bin/firefox"
+    chromium="$(nix build --no-link --print-out-paths .#matrix-chromium-test-browser)/bin/chromium"
     for browser in "$firefox" "$chromium"; do
       for suite in session-action-wait option-popups desktop-palette sidebar-peek rename desktop-composer draft-documents session-fold sheet-keyboard message-documents; do
         for theme in light dark; do
@@ -166,7 +166,7 @@ settings-recovery-browser-conformance BROWSER:
 # Disposable authenticated HTTP + WebSocket handshakes against exact releases.
 product-sync-controller-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_PRODUCT_SYNC_MATRIX="$1" COWBOY_TEST_PRODUCT_SYNC_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::probe::product_sync::immutable_product_sync -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_PRODUCT_SYNC_MATRIX="$1" MATRIX_TEST_PRODUCT_SYNC_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::probe::product_sync::immutable_product_sync -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Same isolated browser runner, real React development StrictMode + MUI.
 provider-ui-browser-conformance BROWSER:
@@ -225,7 +225,7 @@ workspace-extensions-browser-conformance BROWSER:
 
 idb-conformance-check:
     bun x --no-install biome format tools/idb-browser-conformance.ts tools/idb-browser-bundle.mjs tools/cdp-fixture.ts tools/cdp-browser-conformance.ts tools/cdp-keyboard-acceptance.ts
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
 
 # Retain an actual product-store bundle before and after a latency change.
 send-latency-bundle OUTPUT:
@@ -246,7 +246,7 @@ build-site:
 # Keep the published ecosystem synchronized with the real Plugin Catalog inputs.
 site-check:
     bun x --no-install biome format site/build.ts site/build_test.ts site/site.js
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./site/build_test.ts
     just build-site
 
@@ -282,7 +282,7 @@ native-plugin-conformance RUNTIME="auto":
 # Source/dependency and keyboard checks also run on Linux in the pinned shell.
 native-shell-check:
     bun x --no-install biome format tools/check-native-shell.ts tools/check-native-shell_test.ts tools/native-shell-probe.js tools/native-shell-probe_test.ts
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./tools/check-native-shell_test.ts ./tools/native-shell-probe_test.ts ./tools/native-shell-loader_test.ts
     python3 -m unittest discover -s tools -p 'native_shell_smoke_test.py'
     python3 -m unittest discover -s tools -p 'native_swift_rs_compat_test.py'
@@ -323,7 +323,7 @@ component-package-check:
 plugin-check: component-package-check
     bun x --no-install biome format plugins/claude-code/collector/credits.js plugins/claude-code/collector/resets.js plugins/claude-code/resets.test.js
     bun x --no-install biome format plugins/codex/collector/index.js plugins/grok/collector/index.js plugins/claude-deepseek/collector/index.js plugins/claude-deepseek/collector/pricing.js plugins/collector-sidecars.test.js plugins/claude-deepseek/pricing.test.js plugins/claude-code/collector/index.js plugins/claude-code/collector/usage.js plugins/claude-code/collector/process.js plugins/codex/collector/process.js plugins/grok/collector/process.js plugins/claude-code/usage.test.js
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./components/plugin-api/*.test.ts ./components/state-store/*.test.ts ./components/app-shell/*.test.ts
     bun test ./tools/check-plugin-components_test.ts ./tools/plugin-component-closure_test.ts
     bun test ./tools/plugin-source-digest_test.ts
@@ -341,13 +341,13 @@ plugin-build PLUGIN:
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{PLUGIN}}" in (*[!a-z0-9-]*|"") echo "invalid plugin id" >&2; exit 2;; esac
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then
       bun tools/check-plugin-components.ts
     fi
     test -f "plugins/{{PLUGIN}}/plugin.json"
     mkdir -p "dist/plugins/{{PLUGIN}}"
-    if [ -n "${COWBOY_PLUGIN_PACK_BIN:-}" ] && [ -x "$COWBOY_PLUGIN_PACK_BIN" ]; then
-      "$COWBOY_PLUGIN_PACK_BIN" build \
+    if [ -n "${MATRIX_PLUGIN_PACK_BIN:-}" ] && [ -x "$MATRIX_PLUGIN_PACK_BIN" ]; then
+      "$MATRIX_PLUGIN_PACK_BIN" build \
         "plugins/{{PLUGIN}}" "dist/plugins/{{PLUGIN}}/{{PLUGIN}}.cowboy-plugin" \
         "cowboy-plugin://{{PLUGIN}}"
     else
@@ -362,8 +362,8 @@ example-auth-bundle PLUGIN:
     case "{{PLUGIN}}" in (*[!a-z0-9-]*|"") echo "invalid plugin id" >&2; exit 2;; esac
     test -f "examples/authentication/{{PLUGIN}}/plugin.json"
     mkdir -p "dist/plugins/{{PLUGIN}}"
-    if [ -n "${COWBOY_PLUGIN_PACK_BIN:-}" ] && [ -x "$COWBOY_PLUGIN_PACK_BIN" ]; then
-      "$COWBOY_PLUGIN_PACK_BIN" build \
+    if [ -n "${MATRIX_PLUGIN_PACK_BIN:-}" ] && [ -x "$MATRIX_PLUGIN_PACK_BIN" ]; then
+      "$MATRIX_PLUGIN_PACK_BIN" build \
         "examples/authentication/{{PLUGIN}}" "dist/plugins/{{PLUGIN}}/{{PLUGIN}}.cowboy-plugin" \
         "cowboy-plugin://{{PLUGIN}}"
     else
@@ -382,7 +382,7 @@ editor-plugin-pack DIR OUT:
 example-auth-build-all:
     #!/usr/bin/env bash
     set -euo pipefail
-    pack="${COWBOY_PLUGIN_PACK_BIN:-}"
+    pack="${MATRIX_PLUGIN_PACK_BIN:-}"
     if [ -z "$pack" ]; then
       cargo build --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
       pack="$PWD/target/debug/cowboy-plugin-pack"
@@ -391,7 +391,7 @@ example-auth-build-all:
     for host in examples/authentication/*/host.json; do
       source_dir="${host%/host.json}"
       test -f "$source_dir/plugin.json"
-      COWBOY_PLUGIN_PACK_BIN="$pack" just example-auth-bundle "${source_dir##*/}" &
+      MATRIX_PLUGIN_PACK_BIN="$pack" just example-auth-bundle "${source_dir##*/}" &
       pids+=("$!")
     done
     status=0
@@ -405,8 +405,8 @@ example-telemetry-bundle PLUGIN:
     case "{{PLUGIN}}" in (*[!a-z0-9-]*|"") echo "invalid plugin id" >&2; exit 2;; esac
     test -f "examples/telemetry/{{PLUGIN}}/plugin.json"
     mkdir -p "dist/plugins/{{PLUGIN}}"
-    if [ -n "${COWBOY_PLUGIN_PACK_BIN:-}" ] && [ -x "$COWBOY_PLUGIN_PACK_BIN" ]; then
-      "$COWBOY_PLUGIN_PACK_BIN" build \
+    if [ -n "${MATRIX_PLUGIN_PACK_BIN:-}" ] && [ -x "$MATRIX_PLUGIN_PACK_BIN" ]; then
+      "$MATRIX_PLUGIN_PACK_BIN" build \
         "examples/telemetry/{{PLUGIN}}" "dist/plugins/{{PLUGIN}}/{{PLUGIN}}.cowboy-plugin" \
         "cowboy-plugin://{{PLUGIN}}"
     else
@@ -418,10 +418,10 @@ example-telemetry-bundle PLUGIN:
 plugin-build-all:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then
       bun tools/check-plugin-components.ts
     fi
-    pack="${COWBOY_PLUGIN_PACK_BIN:-}"
+    pack="${MATRIX_PLUGIN_PACK_BIN:-}"
     if [ -z "$pack" ]; then
       cargo build --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
       pack="$PWD/target/debug/cowboy-plugin-pack"
@@ -429,7 +429,7 @@ plugin-build-all:
     pids=()
     for manifest in plugins/*/plugin.json; do
       plugin="${manifest%/plugin.json}"
-      COWBOY_CHECK_DEDUPE=1 COWBOY_PLUGIN_PACK_BIN="$pack" just plugin-build "${plugin##*/}" &
+      MATRIX_CHECK_DEDUPE=1 MATRIX_PLUGIN_PACK_BIN="$pack" just plugin-build "${plugin##*/}" &
       pids+=("$!")
     done
     status=0
@@ -447,7 +447,7 @@ plugin-isolation-check PLUGIN="codex":
     isolation_root="$(mktemp -d -p "$scratch" cowboy-plugin-isolation.XXXXXX)"
     cleanup() { rm -r -- "$isolation_root"; }
     trap cleanup EXIT
-    pack="${COWBOY_PLUGIN_PACK_BIN:-}"
+    pack="${MATRIX_PLUGIN_PACK_BIN:-}"
     if [ -z "$pack" ]; then
       cargo build --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
       pack="$repo_root/target/debug/cowboy-plugin-pack"
@@ -541,24 +541,24 @@ zed-plugin-runtime-build ARTIFACT_BASE:
 zed-plugin-conformance ADAPTER SERVER:
     cargo build --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml --example navigation_lsp
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export TMPDIR=/tmp; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export COWBOY_TEST_ZED_ADAPTER="$1" COWBOY_TEST_ZED_SERVER="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib machine_plugins::tests::released_zed_runtime_installs_and_drains -- --ignored --exact --nocapture' conformance "{{ADAPTER}}" "{{SERVER}}"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export TMPDIR=/tmp; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export MATRIX_TEST_ZED_ADAPTER="$1" MATRIX_TEST_ZED_SERVER="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib machine_plugins::tests::released_zed_runtime_installs_and_drains -- --ignored --exact --nocapture' conformance "{{ADAPTER}}" "{{SERVER}}"
 
 # Actual private native conditional effect, isolated from ordinary Zed and the
 # live Machine. No network, host PID visibility or writable cgroup hierarchy.
 # TMPDIR=/tmp keeps the private server's Unix socket paths within their limit.
 zed-native-sync-conformance SERVER:
     cargo build --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml --example navigation_lsp
-    COWBOY_TEST_NAVIGATION_LSP="$(cargo metadata --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"] + "/debug/examples/navigation_lsp")')" unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export TMPDIR=/tmp; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export COWBOY_TEST_NATIVE_SYNC_SERVER="$1"; exec cargo test --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml sync_native::connected::immutable_native_sync -- --ignored --exact --nocapture' conformance "{{SERVER}}"
+    MATRIX_TEST_NAVIGATION_LSP="$(cargo metadata --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"] + "/debug/examples/navigation_lsp")')" unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export TMPDIR=/tmp; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export MATRIX_TEST_NATIVE_SYNC_SERVER="$1"; exec scripts/with-zed-test-env cargo test --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml sync_native::connected::immutable_native_sync -- --ignored --exact --nocapture' conformance "{{SERVER}}"
 
 # The same isolated gate also drives the exact distributable adapter's socket.
 zed-native-navigation-conformance ADAPTER SERVER:
-    COWBOY_TEST_NATIVE_NAVIGATION_ADAPTER="{{ADAPTER}}" just zed-native-sync-conformance "{{SERVER}}"
+    MATRIX_TEST_NATIVE_NAVIGATION_ADAPTER="{{ADAPTER}}" just zed-native-sync-conformance "{{SERVER}}"
 
 # Real authenticated Controller/Machine/Code chain. No production state or egress.
 code-buffer-connected-conformance INPUT RECEIPT:
     cargo build --offline --locked --manifest-path plugins/zed/adapter/Cargo.toml --example navigation_lsp
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export COWBOY_TEST_CODE_CONNECTED_INPUT="$1" COWBOY_TEST_CODE_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib immutable_connected_code_buffers -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; mount -t tmpfs -o ro,nosuid,nodev,noexec none /sys/fs/cgroup; export MATRIX_TEST_CODE_CONNECTED_INPUT="$1" MATRIX_TEST_CODE_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib immutable_connected_code_buffers -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 # Agent artifact probes run on the actual target OS; Code uses the gate above.
 # Worker acceptance additionally
@@ -649,7 +649,7 @@ execution-worker-conformance INPUT RECEIPT:
     # The target's home is a fresh directory: its user files are fixtures, never this account's.
     source="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("zion_source") or "")' "{{INPUT}}")"; \
       if [ -n "$source" ]; then ZION_FIXTURE_BINARY="$(just --quiet zion-fixture-build "$source")" && export ZION_FIXTURE_BINARY || exit 1; fi; \
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export COWBOY_TEST_EXECUTION_INPUT="$1" COWBOY_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_worker_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_worker_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 # A packaged managed Claude turn through a real read-only keeper (see
 # docs/managed-agent-calls.md). Same isolation as the worker gate.
@@ -658,12 +658,12 @@ execution-managed-conformance INPUT RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
     # Namespace setup needs capabilities; native sandbox helpers expect an ordinary user afterward.
     # The target's home is a fresh directory: its user files are fixtures, never this account's.
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export COWBOY_TEST_EXECUTION_INPUT="$1" COWBOY_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_claude_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"; export HOME="$(mktemp -d)"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_claude_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 execution-image-conformance INPUT RECEIPT:
     cargo build --locked --no-default-features --features machine-host -p cowboy-machine --bin cowboy-execution-host
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export COWBOY_TEST_EXECUTION_INPUT="$1" COWBOY_TEST_EXECUTION_RECEIPT="$2"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_image_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; export MATRIX_TEST_EXECUTION_INPUT="$1" MATRIX_TEST_EXECUTION_RECEIPT="$2"; exec setpriv --inh-caps=-all --ambient-caps=-all cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib native_managed_image_execution -- --ignored --nocapture' conformance "{{INPUT}}" "{{RECEIPT}}"
 
 # Actual public login, signed fixture installation and two enrolled Machines.
 # All state is disposable; the fixture Agent makes no model requests.
@@ -684,26 +684,26 @@ catalog-reader-conformance BRIDGE BASELINE CANDIDATE SDK LEGACY_PACKAGE RECEIPT 
 # Clean source, no external network, installation admission or live state.
 plugin-machine-install-reader-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_MACHINE_INSTALL_READER_MATRIX="$1" COWBOY_TEST_MACHINE_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::machine_installation::immutable_machine_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_MACHINE_INSTALL_READER_MATRIX="$1" MATRIX_TEST_MACHINE_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::machine_installation::immutable_machine_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Service-only installation journal floor; Machine attempts have their own gate.
 plugin-install-reader-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_INSTALL_READER_MATRIX="$1" COWBOY_TEST_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation::immutable_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_INSTALL_READER_MATRIX="$1" MATRIX_TEST_INSTALL_READER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation::immutable_installation_readers -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Real active writer pair; nine reader pairs independently reopen each stopped
 # result twice. Recovery readers are NOT asked to admit fresh installation.
 # No production credentials, Plugin installation, policy, export or sessions.
 plugin-install-connected-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_INSTALL_CONNECTED_MATRIX="$1" COWBOY_TEST_INSTALL_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation_connected::immutable_connected_installation -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_INSTALL_CONNECTED_MATRIX="$1" MATRIX_TEST_INSTALL_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::installation_connected::immutable_connected_installation -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Separate telemetry evidence and policy floors remain mandatory.
 telemetry-reader-conformance MATRIX RECEIPT:
     #!/usr/bin/env bash
     set -euo pipefail
     executable="$(just telemetry-reader-test-bin)"
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_READER_MATRIX="$1" COWBOY_TEST_TELEMETRY_READER_RECEIPT="$2"; exec "$3" server::telemetry_binding::resolution::tests::reader_conformance::immutable_telemetry_readers --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}" "$executable"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_READER_MATRIX="$1" MATRIX_TEST_TELEMETRY_READER_RECEIPT="$2"; exec "$3" server::telemetry_binding::resolution::tests::reader_conformance::immutable_telemetry_readers --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}" "$executable"
 
 # Full role coverage for matrices containing schema-one writer hosts. Build
 # as the caller, then run only the test ELF in private root namespaces.
@@ -730,20 +730,20 @@ telemetry-reader-test-bin:
 # stopped optional export, local recording and no legacy fallback on restart.
 telemetry-background-startup-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_STARTUP_MATRIX="$1" COWBOY_TEST_TELEMETRY_STARTUP_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::startup::immutable_background_startup -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_STARTUP_MATRIX="$1" MATRIX_TEST_TELEMETRY_STARTUP_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::startup::immutable_background_startup -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Actual private writer-policy startup, independent finite purposes and durable
 # reopen. Synthetic Operator/peer only; never admits production writers.
 telemetry-writer-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_WRITER_MATRIX="$1" COWBOY_TEST_TELEMETRY_WRITER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::admission::immutable_writer_admission -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_WRITER_MATRIX="$1" MATRIX_TEST_TELEMETRY_WRITER_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::admission::immutable_writer_admission -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Connected immutable release pairs, real fixture authentication and bounded
 # packet-loss/disconnect faults plus managed OTLP delivery to an isolated HTTP
 # receiver. No production credentials, policy, external destination or sessions.
 telemetry-connected-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_TELEMETRY_CONNECTED_MATRIX="$1" COWBOY_TEST_TELEMETRY_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::connected::immutable_connected_telemetry -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_TELEMETRY_CONNECTED_MATRIX="$1" MATRIX_TEST_TELEMETRY_CONNECTED_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib server::telemetry_binding::resolution::tests::reader_conformance::connected::immutable_connected_telemetry -- --ignored --exact --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Deployment preflight: every embedded Agent Provider version must have an
 # exact signed publication receipt and immutable artifact set in the target
@@ -794,7 +794,7 @@ claude-remote-relay:
     cargo clippy --locked --manifest-path plugins/claude-code/relay/Cargo.toml --all-targets
     cargo test --locked --manifest-path plugins/claude-code/relay/Cargo.toml
     cargo build --locked --release --manifest-path plugins/claude-code/relay/Cargo.toml
-    COWBOY_MCP_RELAY="$PWD/plugins/claude-code/relay/target/release/cowboy-mcp-relay" node --test tools/claude-mcp-relay.test.mjs
+    MATRIX_MCP_RELAY="$PWD/plugins/claude-code/relay/target/release/cowboy-mcp-relay" node --test tools/claude-mcp-relay.test.mjs
     bun x --no-install biome format tools/claude-mcp-relay.test.mjs
 
 antigravity-remote-relay:
@@ -802,7 +802,7 @@ antigravity-remote-relay:
     cargo clippy --locked --manifest-path plugins/antigravity/relay/Cargo.toml --all-targets
     cargo test --locked --manifest-path plugins/antigravity/relay/Cargo.toml
     cargo build --locked --release --manifest-path plugins/antigravity/relay/Cargo.toml
-    COWBOY_AGY_RELAY="$PWD/plugins/antigravity/relay/target/release/cowboy-agy-relay" node --test tools/antigravity-relay.test.mjs
+    MATRIX_AGY_RELAY="$PWD/plugins/antigravity/relay/target/release/cowboy-agy-relay" node --test tools/antigravity-relay.test.mjs
     bun x --no-install biome format tools/antigravity-relay.test.mjs
 
 # Node and Python suites over sources and the prepared execution host.
@@ -814,7 +814,7 @@ claude-remote-scripts: claude-remote-prepare
     node --import ./tools/register-memory-client.mjs --test tools/claude-remote-privacy.test.mjs
     bun x --no-install biome format tools/claude-remote-privacy.test.mjs
     bun x --no-install biome format tools/claude-remote-routing.test.mjs tools/claude-remote-agents.test.mjs tools/claude-remote-permissions.test.mjs tools/claude-remote-hooks.test.mjs tools/claude-remote-shell.test.mjs tools/claude-remote-shell-jobs.test.mjs tools/claude-remote-shell-fixture.mjs tools/claude-remote-context.test.mjs tools/claude-remote-skills.test.mjs tools/claude-remote-mcp.test.mjs tools/claude-remote-native-baseline.test.mjs tools/claude-remote-hooks-baseline.test.mjs tools/claude-remote-mods-baseline.test.mjs tools/claude-remote-permissions-baseline.test.mjs tools/claude-remote-context-baseline.test.mjs tools/claude-remote-tools-baseline.test.mjs
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     python3 -m unittest discover -s tools -p remote_impact_test.py
 
 # Cross-language package/linker conformance. This is also the Agent Plugin
@@ -861,7 +861,7 @@ provider-runtime-scripts: claude-source-deps
     node --import ./tools/register-memory-client.mjs --test plugins/codex/runtime/launch.test.mjs
     node --import ./tools/register-memory-client.mjs --test plugins/codex/runtime/execution-mcp.test.mjs
     bun x --no-install biome format plugins/codex/runtime/build.ts plugins/codex/runtime/launch.mjs plugins/codex/runtime/launch.test.mjs plugins/codex/runtime/memory.mjs plugins/codex/runtime/otel-observation.mjs plugins/codex/runtime/otel-headers.mjs plugins/codex/runtime/execution-mcp.mjs plugins/codex/runtime/execution-mcp.test.mjs plugins/codex/runtime/package.json plugins/codex/runtime/package-lock.json
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./tools/check-provider-release-coverage_test.ts
     bun test ./tools/provider-runtime-platforms_test.ts ./tools/owned-sources_test.ts
     bun test ./tools/upgrades/*_test.ts
@@ -882,16 +882,16 @@ provider-runtime-scripts: claude-source-deps
 provider-build-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then
       cargo test --locked -p cowboy-provider-sdk --all-targets
       cargo test --locked -p cowboy-plugin-sdk --all-targets
     fi
-    pack="${COWBOY_PLUGIN_PACK_BIN:-}"
+    pack="${MATRIX_PLUGIN_PACK_BIN:-}"
     if [ -z "$pack" ]; then
       {{rust_slice_env}} cargo build --profile {{rust_slice_profile}} --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
       pack="$PWD/target/{{rust_slice_profile}}/cowboy-plugin-pack"
     fi
-    export COWBOY_PLUGIN_PACK_BIN="$pack"
+    export MATRIX_PLUGIN_PACK_BIN="$pack"
     just plugin-build-all &
     p_plugins=$!
     just example-auth-build-all &
@@ -908,13 +908,13 @@ provider-build-check:
     done
     for pid in "${pids[@]}"; do wait "$pid" || status=$?; done
     if ((status != 0)); then exit "$status"; fi
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then
       (cd web && bun run typecheck)
     fi
     bun components/provider-ui/validate-packages.ts dist/plugins/*/*.cowboy-plugin
     bun x --no-install biome format tools/check-provider-ui-execution.ts
     bun tools/check-provider-ui-execution.ts dist/plugins/*/*.cowboy-plugin
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then
       (cd web && bun test ./src/providerSdk.test.ts)
     fi
 
@@ -924,11 +924,11 @@ composition-generate:
 
 composition-check:
     bun x --no-install biome format tools/generate-composition-contract.ts tools/generate-composition-contract_test.ts tools/composition-link-conformance.ts contracts
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then bun run typecheck; fi
     bun test ./tools/generate-composition-contract_test.ts
     bun tools/generate-composition-contract.ts
     bun test ./contracts/composition.test.ts ./contracts/composition-check.test.ts ./contracts/widget-v1.test.ts
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" != "1" ]; then {{rust_test_env}} cargo test {{rust_test_args}} composition::; fi
     cowboy="$(just test-graph-bin cowboy)" && bun tools/composition-link-conformance.ts "$cowboy"
 
 fmt:
@@ -970,7 +970,7 @@ zed-check: zed-lint zed-test
 lint-plugins:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ "${COWBOY_CHECK_DEDUPE:-0}" = "1" ]; then
+    if [ "${MATRIX_CHECK_DEDUPE:-0}" = "1" ]; then
       (cd web && bun x --no-install oxlint --ignore-pattern public/wasm_exec.js)
     else
       (cd web && bun run lint)
@@ -1042,10 +1042,15 @@ structure-check:
 perf-antipattern-check:
     bun tools/check-perf-antipatterns.ts
 
+# Guard both tracked sources and new files before the expensive test lanes finish.
+namespace-check:
+    ops/check-cowboy-remnants
+    ops/check-cowboy-remnants --self-test
+
 # Evaluate the exact release guard without building or activating a Machine.
 retained-worker-interface-check:
     nix eval --file nix/retained-worker-interface_test.nix
-    nix eval --json .#checks.x86_64-linux.cowboy-retained-worker-interface.report
+    nix eval --json .#checks.x86_64-linux.matrix-retained-worker-interface.report
 
 # Registry, generated tables, static and real type-aware per-file debt.
 failure-signals-check:
@@ -1086,7 +1091,7 @@ release-sources-check:
     scratch="$target/trees"
     # Evaluate and materialize the closures in one Nix invocation; preserve
     # its exit code rather than masking a failure in process substitution.
-    built_sources="$(nix build --no-link --print-out-paths .#cowboy-machine-src .#cowboy-code-adapter-src .#cowboy-plugin-pack-src)"
+    built_sources="$(nix build --no-link --print-out-paths .#matrix-machine-src .#matrix-code-adapter-src .#matrix-plugin-pack-src)"
     readarray -t built_sources <<< "$built_sources"
     test "${#built_sources[@]}" -eq 3
     check() {
@@ -1168,7 +1173,7 @@ test-rust-slices-build: claude-remote-prepare
 # Ignored PostgreSQL tests each get a fresh database in a private, temporary
 # cluster. Never consumes a caller-provided database URL or starts a TCP listener.
 test-postgres:
-    {{rust_test_env}} COWBOY_RUST_TEST_ARGS="{{rust_test_args}}" bash tools/test-postgres.sh
+    {{rust_test_env}} MATRIX_RUST_TEST_ARGS="{{rust_test_args}}" bash tools/test-postgres.sh
 
 # Actual immutable private writer ELFs; no production writer or host namespace.
 session-deletion-writer-conformance OLD NEW READER RECEIPT:
@@ -1242,7 +1247,7 @@ check-gate: toolchain-check
     tokens=$((cores > 4 ? cores - 4 : 2))
     printf "%${tokens}s" "" | tr ' ' '+' >&9
     cargo_js="MAKEFLAGS=--jobserver-auth=fifo:$js_fifo"
-    export COWBOY_CHECK_DEDUPE=1
+    export MATRIX_CHECK_DEDUPE=1
     rm -f target/test-graph/artifacts.json
     background() {
       local name="$1"
@@ -1303,6 +1308,7 @@ check-gate: toolchain-check
     background claude-remote-relay "$cargo_js"
     # Antigravity's native facade relay and PreToolUse hook live in their own workspace too.
     background antigravity-remote-relay "$cargo_js"
+    just namespace-check
     just retained-worker-interface-check failure-signals-check failure-signals-approval-check fmt structure-check docs-index-check protocol-contract-check typecheck model-intel-audit
     reap
     env "$cargo_js" just evals-stats-oracle
@@ -1315,7 +1321,7 @@ check-gate: toolchain-check
     collect_named test-rust-slices-build
     background provider-build-check "$cargo_js"
     collect_named test-graph-build
-    export COWBOY_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
+    export MATRIX_TEST_GRAPH_ARTIFACTS="$PWD/target/test-graph/artifacts.json"
     just composition-check
     just evals-registry-check
     reap
@@ -1365,8 +1371,8 @@ logs-conformance:
     # Reuse the shared test graph's library test and CLI executables; the
     # tool's own root-only `cargo test --lib` selection, like a separate
     # `cargo build --bin cowboy`, would compile the workspace again.
-    if [[ -n "${COWBOY_TEST_GRAPH_ARTIFACTS:-}" && -r "$COWBOY_TEST_GRAPH_ARTIFACTS" ]]; then
-      artifacts="$(cat "$COWBOY_TEST_GRAPH_ARTIFACTS")"
+    if [[ -n "${MATRIX_TEST_GRAPH_ARTIFACTS:-}" && -r "$MATRIX_TEST_GRAPH_ARTIFACTS" ]]; then
+      artifacts="$(cat "$MATRIX_TEST_GRAPH_ARTIFACTS")"
     else
       artifacts="$({{rust_test_env}} cargo test {{rust_test_args}} --no-run --message-format=json-render-diagnostics)"
     fi
@@ -1384,8 +1390,8 @@ logs-conformance:
 test-graph-bin NAME:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ -n "${COWBOY_TEST_GRAPH_ARTIFACTS:-}" && -r "$COWBOY_TEST_GRAPH_ARTIFACTS" ]]; then
-      executable="$(jq -r --arg name '{{NAME}}' 'select(.reason == "compiler-artifact" and .target.name == $name and (.profile.test | not) and (.target.kind | index("bin"))) | .executable // empty' "$COWBOY_TEST_GRAPH_ARTIFACTS")"
+    if [[ -n "${MATRIX_TEST_GRAPH_ARTIFACTS:-}" && -r "$MATRIX_TEST_GRAPH_ARTIFACTS" ]]; then
+      executable="$(jq -r --arg name '{{NAME}}' 'select(.reason == "compiler-artifact" and .target.name == $name and (.profile.test | not) and (.target.kind | index("bin"))) | .executable // empty' "$MATRIX_TEST_GRAPH_ARTIFACTS")"
     else
       executable="$({{rust_test_env}} cargo test {{rust_test_args}} --no-run --message-format=json-render-diagnostics |
         jq -r --arg name '{{NAME}}' 'select(.reason == "compiler-artifact" and .target.name == $name and (.profile.test | not) and (.target.kind | index("bin"))) | .executable // empty')"
@@ -1459,15 +1465,16 @@ compact RECIPE:
     set -euo pipefail
     # Full gates from parallel task worktrees share one host. Unbounded, they
     # drove Hawk's load past 400 and timed out worker heartbeats, so a gate
-    # takes one of COWBOY_GATE_SLOTS host-wide slots (default 1 on fast0, otherwise 2; 0 disables)
+    # takes one of MATRIX_GATE_SLOTS host-wide slots (default 1 on fast0, otherwise 2; 0 disables)
     # and waits for a free one. Hold the lock on FD 8 and close 8>&- on every
     # child (especially daemonized sccache) so orphaned children can never pin
     # a slot after this script exits.
     root="$(pwd -P)"
     default_slots=2
     if [[ "$root/" == /srv/storage/fast0/* ]]; then default_slots=1; fi
-    slots="${COWBOY_GATE_SLOTS:-$default_slots}"
-    if [[ "$slots" =~ ^[1-9][0-9]*$ ]] && command -v flock >/dev/null; then
+    slots="${MATRIX_GATE_SLOTS-${COWBOY_GATE_SLOTS-$default_slots}}"
+    [[ "$slots" =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Invalid MATRIX_GATE_SLOTS" >&2; exit 1; }
+    if [[ "$slots" != 0 ]] && command -v flock >/dev/null; then
       slot_dir="${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots"
       mkdir -p "$slot_dir"
       announced=""
@@ -1478,7 +1485,7 @@ compact RECIPE:
           exec 8>&-
         done
         if [[ -z "$announced" ]]; then
-          echo "{{RECIPE}}: all $slots gate slots are busy; waiting (COWBOY_GATE_SLOTS)" >&2
+          echo "{{RECIPE}}: all $slots gate slots are busy; waiting (MATRIX_GATE_SLOTS)" >&2
           announced=1
         fi
         sleep 5
@@ -1488,7 +1495,9 @@ compact RECIPE:
     if [[ "$root/" == /srv/storage/fast0/* ]]; then
       admission=()
       if [[ "{{RECIPE}}" == "warm-lanes" ]]; then admission+=(--speculative); fi
-      deadline=$((SECONDS + ${COWBOY_ADMISSION_WAIT_SECS:-1800}))
+      wait_secs="${MATRIX_ADMISSION_WAIT_SECS-${COWBOY_ADMISSION_WAIT_SECS-1800}}"
+      [[ "$wait_secs" =~ ^[0-9]+$ ]] || { echo "Invalid MATRIX_ADMISSION_WAIT_SECS" >&2; exit 1; }
+      deadline=$((SECONDS + 10#$wait_secs))
       announced=""
       while :; do
         columbus-scratch admit "${admission[@]}" -- just compact-run {{RECIPE}} 8>&- && exit 0
@@ -1552,7 +1561,7 @@ compact-run RECIPE:
 # Only active entries write; other matrix entries are resolved, not reader-tested.
 plugin-local-operator-conformance MATRIX RECEIPT:
     cargo test --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib --no-run
-    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export COWBOY_TEST_LOCAL_OPERATOR_MATRIX="$1" COWBOY_TEST_LOCAL_OPERATOR_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib immutable_local_operator_installation -- --ignored --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; export MATRIX_TEST_LOCAL_OPERATOR_MATRIX="$1" MATRIX_TEST_LOCAL_OPERATOR_RECEIPT="$2"; exec cargo test --offline --locked -p cowboy -p cowboy-server -p cowboy-machine -p cowboy-integration-tests -p cowboy-wire --all-features --lib immutable_local_operator_installation -- --ignored --nocapture' conformance "{{MATRIX}}" "{{RECEIPT}}"
 
 # Iterate on part of the shared test graph: `just test-rust-filter <nextest
 # filters or options>`, for example `just test-rust-filter admin_api` or

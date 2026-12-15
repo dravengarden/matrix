@@ -513,7 +513,7 @@ pub async fn run(args: OperatorArgs) -> Result<()> {
             // resume.
             if let Some(record) = freeze.current() {
                 bail!(
-                    "convergence is frozen by {} ({}); run `cowboy operator unfreeze` before applying",
+                    "convergence is frozen by {} ({}); run `matrix operator unfreeze` before applying",
                     if record.actor.is_empty() {
                         "an unknown actor"
                     } else {

@@ -27,7 +27,7 @@ fn downstream_cannot_forge_or_reuse_capabilities() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("probe.rs");
     // Build from this module's exact sources. A concurrent incremental
-    // rebuild can unlink libcowboy between the control and negative cases.
+    // rebuild can unlink the shared library between the control and negative cases.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/policy_floor/mod.rs");
     let rustc = || {
         let mut cmd = Command::new("rustc");

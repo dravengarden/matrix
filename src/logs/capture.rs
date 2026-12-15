@@ -354,7 +354,7 @@ impl Drop for Guard {
 }
 
 pub fn directory(default: &Path) -> PathBuf {
-    std::env::var_os("COWBOY_LOGS_DIR")
+    super::directory_override()
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             default

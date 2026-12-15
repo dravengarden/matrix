@@ -8,7 +8,15 @@ use super::{Config, Handle, schema};
 use std::path::{Path, PathBuf};
 
 /// Worker environment naming the projection file.
-pub const POLICY_ENV: &str = "COWBOY_FILE_BUFFERS_POLICY";
+pub const POLICY_ENV: &str = "MATRIX_FILE_BUFFERS_POLICY";
+/// Older workers still receive this key from the Machine.
+pub const LEGACY_POLICY_ENV: &str = "COWBOY_FILE_BUFFERS_POLICY";
+pub fn policy_path() -> Option<String> {
+    super::compat::env_os(POLICY_ENV, LEGACY_POLICY_ENV)?
+        .into_string()
+        .ok()
+}
+
 const POLL: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[must_use]

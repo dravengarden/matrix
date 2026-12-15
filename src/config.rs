@@ -1,9 +1,9 @@
-//! Cowboy's unified configuration framework.
+//! Matrix's unified configuration framework.
 //!
 //! The Service (Controller) and each Device (Machine) own one independent TOML
 //! file. Both use the same declarative schema: every setting is a [`Field`] with
 //! a kind, default, reload class and documentation, so parsing, validation,
-//! diagnostics, `cowboy config explain/schema`, the generated example files and
+//! diagnostics, `matrix config explain/schema`, the generated example files and
 //! hot reload come from one place. Adding a setting means adding one `Field` and
 //! one typed [`Key`] in `config/schema.rs`; nothing else changes.
 //!
@@ -50,9 +50,9 @@ const HISTORY_LIMIT: usize = 50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
-    /// The Cowboy Service (Controller): fleet-wide behaviour and decisions.
+    /// The Matrix Service (Controller): fleet-wide behaviour and decisions.
     Service,
-    /// One Cowboy Device (Machine): its own capacity, budgets and local data.
+    /// One Matrix Device (Machine): its own capacity, budgets and local data.
     Device,
 }
 
@@ -645,7 +645,7 @@ pub fn load(scope: Scope, path: &Path) -> anyhow::Result<Config> {
     let rendered = report.render_text();
     report.config.ok_or_else(|| {
         anyhow::anyhow!(
-            "refusing to start with an invalid {} configuration; fix it and run `cowboy config check --scope {}`\n{rendered}",
+            "refusing to start with an invalid {} configuration; fix it and run `matrix config check --scope {}`\n{rendered}",
             scope.as_str(),
             scope.as_str(),
         )
@@ -675,7 +675,7 @@ fn read_file(path: &Path) -> Result<Option<String>, Box<Diagnostic>> {
         return Err(whole_file(
             "not-a-regular-file",
             "the configuration path is a symlink or not a regular file".to_owned(),
-            Some("replace it with a regular file; `cowboy config apply` writes one atomically"),
+            Some("replace it with a regular file; `matrix config apply` writes one atomically"),
         ));
     }
     if metadata.len() > MAX_FILE_BYTES {
@@ -802,7 +802,7 @@ impl Checker<'_> {
                     format_bytes(high)
                 )),
                 hint: Some(format!(
-                    "lower `{lower}` or raise `{upper}`; run `cowboy config explain --scope {} {lower}`",
+                    "lower `{lower}` or raise `{upper}`; run `matrix config explain --scope {} {lower}`",
                     self.scope.as_str()
                 )),
             });
@@ -824,12 +824,12 @@ impl Checker<'_> {
                 path: "schema".to_owned(),
                 line,
                 column,
-                message: "this Cowboy build does not understand the declared schema version"
+                message: "this Matrix build does not understand the declared schema version"
                     .to_owned(),
                 expected: Some(SCHEMA_VERSION.to_string()),
                 found: Some(self.snippet(value.span())),
                 hint: Some(
-                    "a newer schema needs a newer Cowboy; an older one needs `cowboy config` from the release that wrote it"
+                    "a newer schema needs a newer Matrix; an older one needs `matrix config` from the release that wrote it"
                         .to_owned(),
                 ),
             });
@@ -888,7 +888,7 @@ impl Checker<'_> {
             hint: Some(suggestion.map_or_else(
                 || {
                     format!(
-                        "run `cowboy config explain --scope {}` to list every setting",
+                        "run `matrix config explain --scope {}` to list every setting",
                         self.scope.as_str()
                     )
                 },
@@ -925,7 +925,7 @@ impl Checker<'_> {
                     expected: Some(field.kind.describe()),
                     found: Some(self.snippet(span)),
                     hint: Some(format!(
-                        "the default is {}; run `cowboy config explain --scope {} {}`",
+                        "the default is {}; run `matrix config explain --scope {} {}`",
                         field.default.to_toml(),
                         self.scope.as_str(),
                         field.key
@@ -1234,9 +1234,7 @@ fn edit_distance(left: &str, right: &str) -> usize {
 #[must_use]
 pub fn example(scope: Scope) -> String {
     let mut out = format!(
-        "# Cowboy {} configuration (`{}`).\n# Every setting is optional; the values below are the defaults.\n# Validate edits with `cowboy config check --scope {}`; see docs/configuration.md.\nschema = {SCHEMA_VERSION}\n",
-        scope.as_str(),
-        scope.file_name(),
+        "# Matrix {0} configuration (`matrix-{0}.toml`).\n# Every setting is optional; the values below are the defaults.\n# Validate edits with `matrix config check --scope {0}`; see docs/configuration.md.\nschema = {SCHEMA_VERSION}\n",
         scope.as_str()
     );
     let mut section = "";

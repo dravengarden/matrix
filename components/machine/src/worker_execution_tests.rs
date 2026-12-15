@@ -196,7 +196,7 @@ async fn native_worker_execution() {
     use sha2::{Digest as _, Sha256};
 
     let input: Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("COWBOY_TEST_EXECUTION_INPUT").unwrap()).unwrap(),
+        &std::fs::read(std::env::var("MATRIX_TEST_EXECUTION_INPUT").unwrap()).unwrap(),
     )
     .unwrap();
     let input_path = |name| PathBuf::from(input[name].as_str().unwrap());
@@ -622,7 +622,7 @@ async fn native_worker_execution() {
         .arg("--target")
         .arg(&binding.workspace.cwd)
         .arg("--receipt")
-        .arg(std::env::var("COWBOY_TEST_EXECUTION_RECEIPT").unwrap())
+        .arg(std::env::var("MATRIX_TEST_EXECUTION_RECEIPT").unwrap())
         .status()
         .await
         .unwrap();
@@ -733,7 +733,7 @@ async fn native_worker_execution() {
         }
     ));
     let _ = std::fs::remove_file(alias);
-    let receipt_path = std::env::var("COWBOY_TEST_EXECUTION_RECEIPT").unwrap();
+    let receipt_path = std::env::var("MATRIX_TEST_EXECUTION_RECEIPT").unwrap();
     let mut receipt: Value =
         serde_json::from_slice(&std::fs::read(&receipt_path).unwrap()).unwrap();
     if !legacy {

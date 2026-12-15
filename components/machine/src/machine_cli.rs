@@ -599,14 +599,13 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
     log_context.generation = desired_generation.clone();
     let log_guard = crate::logs::init(log_directory.clone(), log_context)?.track_outcome();
     let mut worker_environment = managed_provider_environment(&components, &worker_command)?;
-    worker_environment.insert(
-        "COWBOY_LOGS_DIR".into(),
-        log_directory.display().to_string(),
-    );
-    worker_environment.insert(
-        crate::config::file_buffers::POLICY_ENV.into(),
-        file_buffers_policy.display().to_string(),
-    );
+    for key in ["MATRIX_LOGS_DIR", "COWBOY_LOGS_DIR"] {
+        worker_environment.insert(key.into(), log_directory.display().to_string());
+    }
+    use crate::config::file_buffers::{LEGACY_POLICY_ENV, POLICY_ENV};
+    for key in [POLICY_ENV, LEGACY_POLICY_ENV] {
+        worker_environment.insert(key.into(), file_buffers_policy.display().to_string());
+    }
     let worktree_roots = machine_worktree_roots(args.worktree_root.clone(), &args.state_dir)
         .with_storage(args.workspace_storage_roots)?;
     let execution_env = validate_execution_env(args.execution_env.clone())?;
@@ -823,7 +822,7 @@ fn managed_provider_environment(
         }
         for suffix in ["CMD", "ARGS", "EXECUTABLE"] {
             let key = crate::plugin_runtime_args::acp_env_key(plugin_id, suffix);
-            if let Ok(value) = std::env::var(&key)
+            if let Some(value) = crate::config::compat::adapter_env(&key)
                 && !value.trim().is_empty()
             {
                 environment.insert(key, value);
@@ -835,7 +834,8 @@ fn managed_provider_environment(
         if disabled.iter().any(|slot| slot == plugin_id) {
             continue;
         }
-        let Some(shell) = crate::claude_shell::resolve(plugin_id, &|key| std::env::var(key).ok())
+        let Some(shell) =
+            crate::claude_shell::resolve(plugin_id, &crate::config::compat::adapter_env)
         else {
             continue;
         };
@@ -964,9 +964,7 @@ fn command_on_path(command: &str) -> Option<PathBuf> {
 }
 
 fn disabled_provider_slots() -> Vec<String> {
-    disabled_provider_slots_from(
-        &std::env::var("COWBOY_MACHINE_DISABLED_PROVIDERS").unwrap_or_default(),
-    )
+    disabled_provider_slots_from(&crate::config::compat::disabled_providers())
 }
 
 fn disabled_provider_slots_from(value: &str) -> Vec<String> {
@@ -1070,6 +1068,7 @@ async fn supervise_code_adapter(
         let mut process = tokio::process::Command::new(&executable);
         process.arg("--socket").arg(&socket);
         process
+            .env("MATRIX_LOGS_DIR", &logs)
             .env("COWBOY_LOGS_DIR", &logs)
             .env("COWBOY_LOGS_MACHINE_ID", &machine_id);
         for root in code_adapter_trusted_roots(&worktree_roots, &workspace_snapshot.workspaces) {
@@ -4987,6 +4986,7 @@ mod tests {
         for name in [
             "PATH",
             "COWBOY_LOGS_DIR",
+            "MATRIX_FILE_BUFFERS_POLICY",
             "CODEX_HOME",
             "OPENAI_API_KEY",
             "GITHUB_TOKEN",

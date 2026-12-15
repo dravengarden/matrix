@@ -356,6 +356,7 @@ fn standalone_runner_result_failure_reaches_machine_log_store() {
     let output = Command::new(cowboy_machine_bin())
         .args([BG_RUNNER_SUBCOMMAND, "--protocol", "1", "--spec"])
         .arg(spec_path)
+        .env_remove("MATRIX_LOGS_DIR")
         .env_remove("COWBOY_LOGS_DIR")
         .output()
         .unwrap();

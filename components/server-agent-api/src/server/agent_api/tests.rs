@@ -1135,7 +1135,7 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
         return;
     }
     let sandbox::BlitzSelection::Ready(tools) = sandbox::configured_blitz_selection() else {
-        panic!("COWBOY_BLITZ_TESTS=1 requires COWBOY_AGENT_SANDBOX_WORKERD/ESBUILD/SUPERVISOR");
+        panic!("COWBOY_BLITZ_TESTS=1 requires MATRIX_AGENT_SANDBOX_WORKERD/ESBUILD/SUPERVISOR");
     };
     let run_root_dir = tempfile::tempdir().expect("tempdir for blitz run_root");
     let cfg = cowboy_codeact_runtime::blitz::BlitzConfig {

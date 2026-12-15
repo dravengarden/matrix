@@ -66,7 +66,7 @@ def main():
     require([name for _, name in socket.if_nameindex()] == ["lo"], "loopback namespace required")
     require(args.receipt.is_absolute() and not args.receipt.exists(), "new absolute receipt required")
     launcher = Path("components/provider-runtime/packages/codex-acp/launch.mjs").resolve()
-    inputs = json.loads(Path(os.environ["COWBOY_TEST_EXECUTION_INPUT"]).read_text())
+    inputs = json.loads(Path(os.environ["MATRIX_TEST_EXECUTION_INPUT"]).read_text())
     packaged = Path(inputs["adapter_launcher"]) if inputs.get("adapter_launcher") else None
     if packaged:
         require(packaged.is_absolute() and packaged.is_file(), "packaged launcher missing")

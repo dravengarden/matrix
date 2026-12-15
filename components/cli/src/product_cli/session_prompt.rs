@@ -1,4 +1,4 @@
-//! `cowboy session prompt` (including `--notify`) and `cowboy session wait`:
+//! `matrix session prompt` (including `--notify`) and `matrix session wait`:
 //! hand work to another session, then either end the turn and receive a
 //! Matrix notice or stay in the turn until that prompt's turn ends.
 
@@ -57,7 +57,7 @@ fn plain_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 
-/// `cowboy session prompt` through this computer's login.
+/// `matrix session prompt` through this computer's login.
 pub(super) async fn prompt(client: &Client, args: PromptArgs) -> Result<()> {
     let PromptArgs {
         session,
@@ -217,7 +217,7 @@ pub(super) async fn wait(client: &Client, args: WaitArgs) -> Result<()> {
         }
         match done {
             Some(state) => progress["state"] = json!(state),
-            None => progress["next"] = json!(format!("cowboy session wait {session} {prompt}")),
+            None => progress["next"] = json!(format!("matrix session wait {session} {prompt}")),
         }
         println!("{}", serde_json::to_string(&progress)?);
         return Ok(());

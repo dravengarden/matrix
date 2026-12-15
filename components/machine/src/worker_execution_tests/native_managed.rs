@@ -32,7 +32,7 @@ async fn native_managed_image_execution() {
 
 async fn native_managed_execution(images: bool) {
     let input: Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("COWBOY_TEST_EXECUTION_INPUT").unwrap()).unwrap(),
+        &std::fs::read(std::env::var("MATRIX_TEST_EXECUTION_INPUT").unwrap()).unwrap(),
     )
     .unwrap();
     let input_path = |name: &str| PathBuf::from(input[name].as_str().unwrap());
@@ -304,7 +304,7 @@ async fn native_managed_execution(images: bool) {
             command.arg("--protocol-version").arg("2");
         }
     }
-    let receipt = std::env::var("COWBOY_TEST_EXECUTION_RECEIPT").unwrap();
+    let receipt = std::env::var("MATRIX_TEST_EXECUTION_RECEIPT").unwrap();
     let status = command
         .arg("--descriptor")
         .arg(endpoint.descriptor().unwrap())

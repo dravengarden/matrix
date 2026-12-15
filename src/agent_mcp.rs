@@ -1,4 +1,4 @@
-//! `cowboy mcp`: a stdio MCP server for the agent of a Cowboy session.
+//! `matrix mcp`: a stdio MCP server for the agent of a Matrix session.
 //!
 //! It forwards each tool call as one gateway action and holds no connection
 //! between calls, so an idle server costs nothing. Outside a Cowboy session,
@@ -49,9 +49,9 @@ impl LaunchProfile {
     }
 }
 
-/// Resolve the immutable Cowboy MCP launch profile directly from the
-/// authenticated `COWBOY_CALL_CONTEXT` or `COWBOY_SESSION_EXTENSIONS`
-/// descriptor prepared BEFORE `cowboy mcp` starts — never waiting on
+/// Resolve the immutable Matrix MCP launch profile directly from the
+/// authenticated `MATRIX_CALL_CONTEXT` or `MATRIX_SESSION_EXTENSIONS`
+/// descriptor prepared before `matrix mcp` starts — never waiting on
 /// `AgentStatus` so `tools/list` and `instructions` remain deterministic across
 /// gateway startup delays or reconnects.
 fn launch_profile_from_descriptors() -> LaunchProfile {
@@ -460,7 +460,7 @@ async fn handle_request(
                 let types = reply
                     .pointer("/value/types")
                     .and_then(Value::as_str)
-                    .ok_or((-32002, "Controller SDK unavailable; retry resources/read or cowboy_read({help:\"read\"}) when the session is connected".into()))?;
+                    .ok_or((-32002, "Controller SDK unavailable; retry resources/read or matrix_read({help:\"read\"}) when the session is connected".into()))?;
                 Ok(
                     json!({"contents": [{"uri": SDK_URI, "mimeType": "text/typescript", "text": types}]}),
                 )

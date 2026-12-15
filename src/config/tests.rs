@@ -564,7 +564,7 @@ fn checked_in_examples_match_the_schema() {
         assert_eq!(
             checked_in,
             example(scope),
-            "{} is stale; regenerate it with `cowboy config init --scope {} --print`",
+            "{} is stale; regenerate it with `matrix config init --scope {} --print`",
             path.display(),
             scope.as_str()
         );
@@ -986,7 +986,7 @@ fn device_execution_user_mcp_defaults_and_allowlist_grammar() {
 fn experiments_policy_keys_are_operator_host_only_for_writes_and_null_resets() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cowboy-service.toml");
-    // Host-level install (`cowboy config apply --scope service`) succeeds for valid [experiments].
+    // Host-level install (`matrix config apply --scope service`) succeeds for valid [experiments].
     let initial = "schema = 1\n\n[experiments]\nenabled = true\nai_control_policy = \"read_only\"\nhard_min_sessions_per_arm = 30\n";
     let report = install(Scope::Service, &path, initial).unwrap();
     assert!(report.is_valid(), "{:?}", codes(&report));

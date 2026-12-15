@@ -1519,7 +1519,7 @@ def main():
     args = parser.parse_args()
     require([name for _, name in socket.if_nameindex()] == ["lo"], "loopback namespace required")
     require(args.receipt.is_absolute() and not args.receipt.exists(), "new receipt required")
-    inputs = json.loads(Path(os.environ["COWBOY_TEST_EXECUTION_INPUT"]).read_text())
+    inputs = json.loads(Path(os.environ["MATRIX_TEST_EXECUTION_INPUT"]).read_text())
     selected = set(inputs["phases"] if "phases" in inputs else PHASES)
     require(selected <= set(PHASES), "unknown acceptance phase: " + ", ".join(sorted(selected - set(PHASES))))
     binary = Path(inputs["claude_cli"])

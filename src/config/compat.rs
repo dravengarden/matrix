@@ -80,6 +80,33 @@ pub fn env_os(matrix: &str, cowboy: &str) -> Option<OsString> {
     std::env::var_os(matrix).or_else(|| std::env::var_os(cowboy))
 }
 
+/// Keep the CLI, Controller runtime and its startup diagnostics in agreement.
+pub fn tokio_workers() -> Option<String> {
+    env_os("MATRIX_TOKIO_WORKERS", "COWBOY_TOKIO_WORKERS")?
+        .into_string()
+        .ok()
+}
+
+/// Only registry-selected adapter keys are translated. Keep the worker-facing
+/// key unchanged until every retained adapter understands the new spelling.
+pub fn adapter_env(key: &str) -> Option<String> {
+    match key.strip_prefix("COWBOY_ACP_") {
+        Some(suffix) => env_os(&format!("MATRIX_ACP_{suffix}"), key)?
+            .into_string()
+            .ok(),
+        None => std::env::var(key).ok(),
+    }
+}
+
+pub fn disabled_providers() -> String {
+    env_os(
+        "MATRIX_MACHINE_DISABLED_PROVIDERS",
+        "COWBOY_MACHINE_DISABLED_PROVIDERS",
+    )
+    .and_then(|value| value.into_string().ok())
+    .unwrap_or_default()
+}
+
 #[cfg(feature = "full")]
 mod sqlite {
     use std::path::Path;
@@ -134,6 +161,51 @@ pub use sqlite::existing_url as existing_sqlite_url;
 #[cfg(test)]
 mod namespace_tests {
     use super::*;
+
+    #[test]
+    fn matrix_env_only_falls_back_when_absent() {
+        const PRIMARY: &str = "MATRIX_TOKIO_WORKERS";
+        const LEGACY: &str = "COWBOY_TOKIO_WORKERS";
+        if let Ok(expected) = std::env::var("MATRIX_TEST_EXPECTED") {
+            let key = env_name(PRIMARY, LEGACY);
+            assert_eq!(adapter_env("COWBOY_ACP_CODEX_CMD"), tokio_workers());
+            assert_eq!(adapter_env("ZION_CONFIG").as_deref(), Some("independent"));
+            assert_eq!(key, if expected == "7" { LEGACY } else { PRIMARY });
+            assert_eq!(
+                tokio_workers().as_deref(),
+                (expected != "absent").then_some(expected.as_str())
+            );
+            return;
+        }
+        for (primary, legacy, expected) in [
+            (None, None, "absent"),
+            (None, Some("7"), "7"),
+            (Some("4"), None, "4"),
+            (Some("4"), Some("7"), "4"),
+            (Some(""), Some("7"), ""),
+            (Some("invalid"), Some("7"), "invalid"),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .arg("--exact")
+                .arg("config::compat::namespace_tests::matrix_env_only_falls_back_when_absent")
+                .env_clear()
+                .env("ZION_CONFIG", "independent")
+                .env("MATRIX_TEST_EXPECTED", expected);
+            if let Some(value) = primary {
+                child.env(PRIMARY, value).env("MATRIX_ACP_CODEX_CMD", value);
+            }
+            if let Some(value) = legacy {
+                child.env(LEGACY, value).env("COWBOY_ACP_CODEX_CMD", value);
+            }
+            let output = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+        }
+    }
 
     #[test]
     fn fresh_service_prefers_matrix_without_shadowing_existing_cowboy_state() {

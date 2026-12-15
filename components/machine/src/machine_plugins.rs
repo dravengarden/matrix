@@ -7904,7 +7904,7 @@ pinned_custody_allowed = ["matrix-pi-anthropic"]"#,
         .unwrap();
         let bytes = package.canonical_bytes().unwrap();
         let mut binaries = Vec::new();
-        for name in ["COWBOY_TEST_ZED_ADAPTER", "COWBOY_TEST_ZED_SERVER"] {
+        for name in ["MATRIX_TEST_ZED_ADAPTER", "MATRIX_TEST_ZED_SERVER"] {
             let path =
                 PathBuf::from(std::env::var_os(name).expect("explicit Zed conformance binary"));
             assert!(path.is_absolute(), "conformance binaries must be absolute");

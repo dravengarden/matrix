@@ -622,6 +622,10 @@ async fn shim_errors_point_to_discovery_and_receipts_without_echoing_values() {
         .unwrap_err();
     assert_eq!(unknown.0, -32602);
     for tool in [
+        "matrix_status",
+        "matrix_read",
+        "matrix_execute",
+        "matrix_receipt",
         "cowboy_status",
         "cowboy_read",
         "cowboy_execute",
@@ -643,7 +647,7 @@ async fn shim_errors_point_to_discovery_and_receipts_without_echoing_values() {
         error["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("cowboy_status")
+            .contains("matrix_status")
     );
     let overflow = handle(
         "resources/read",
@@ -666,7 +670,7 @@ async fn shim_errors_point_to_discovery_and_receipts_without_echoing_values() {
         error["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("cowboy_receipt")
+            .contains("matrix_receipt")
     );
     assert!(
         problems::error("context_unavailable")["error"]["message"]

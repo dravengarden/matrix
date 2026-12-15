@@ -220,8 +220,8 @@ struct AdmissionReceipt {
 #[ignore = "just telemetry-writer-conformance; immutable isolated inputs required"]
 async fn immutable_writer_admission() -> Result<()> {
     manifest::require_isolation()?;
-    let matrix = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_WRITER_MATRIX")?);
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_WRITER_RECEIPT")?);
+    let matrix = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_WRITER_MATRIX")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_WRITER_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
         "new absolute receipt required"

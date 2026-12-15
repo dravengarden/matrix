@@ -183,8 +183,8 @@ struct Receipt {
 #[ignore = "just telemetry-connected-conformance; isolated immutable inputs required"]
 async fn immutable_connected_telemetry() -> Result<()> {
     manifest::require_isolation()?;
-    let matrix = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_CONNECTED_MATRIX")?);
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_CONNECTED_RECEIPT")?);
+    let matrix = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_CONNECTED_MATRIX")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_CONNECTED_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
         "new absolute receipt required"

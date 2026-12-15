@@ -812,10 +812,10 @@
       # Pinned at build time; the Agent API runs only in the contained
       # workerd runtime, with no Bun or unsandboxed fallback.
       cowboy-agent-sandbox = {
-        COWBOY_AGENT_SANDBOX_BWRAP = "${cowboy-sandbox-runtime}/bin/bwrap";
-        COWBOY_AGENT_SANDBOX_WORKERD = "${cowboy-sandbox-runtime}/bin/workerd";
-        COWBOY_AGENT_SANDBOX_ESBUILD = "${cowboy-sandbox-runtime}/bin/esbuild";
-        COWBOY_AGENT_SANDBOX_SUPERVISOR = "${cowboy-sandbox-runtime}/bin/cowboy-sandbox-supervisor";
+        MATRIX_AGENT_SANDBOX_BWRAP = "${cowboy-sandbox-runtime}/bin/bwrap";
+        MATRIX_AGENT_SANDBOX_WORKERD = "${cowboy-sandbox-runtime}/bin/workerd";
+        MATRIX_AGENT_SANDBOX_ESBUILD = "${cowboy-sandbox-runtime}/bin/esbuild";
+        MATRIX_AGENT_SANDBOX_SUPERVISOR = "${cowboy-sandbox-runtime}/bin/cowboy-sandbox-supervisor";
         MATRIX_TSGO = "${pkgs.typescript-go}/bin/tsgo";
       };
       # This derived digest must never become a stale worker-generation pin.
@@ -860,6 +860,13 @@
         cargoCheckCommand = "true";
         doCheck = false;
       });
+      # Keep the same runnable links in the package and its hermetic check.
+      matrix-controller-links = ''
+        ln -s cowboy "$out/bin/matrix"
+        ln -s cowboy-acp-worker "$out/bin/matrix-machine-worker"
+        test -x "$out/bin/matrix"
+        test -x "$out/bin/matrix-machine-worker"
+      '';
       cowboy = craneLib.buildPackage (cowboy-controller-common // cowboy-agent-sandbox // {
         cargoVendorDir = cowboy-crane-vendor;
         cargoArtifacts = cowboy-controller-deps;
@@ -871,6 +878,7 @@
         doCheck = false;
         preBuild = cowboy-controller-preBuild;
         postInstall = cowboy-controller-postInstall;
+        postFixup = matrix-controller-links;
         passthru.workerGeneration = worker-generation;
         meta = {
           description = "Drive coding-agent CLIs from anywhere over ACP";
@@ -901,6 +909,7 @@
           export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
         '';
         postInstall = cowboy-controller-postInstall;
+        postFixup = matrix-controller-links;
       });
 
       machine-runtime-path = pkgs.lib.makeBinPath (
@@ -949,9 +958,9 @@
       cowboy-machine-writer = assert release-revision != null;
         cowboy-machine.overrideAttrs (_old: {
           pname = "cowboy-machine-writer";
-          COWBOY_SESSION_DELETION_WRITER_BUILD = "schema1";
-          COWBOY_SESSION_INCARNATION_WRITER_BUILD = "schema1";
-          COWBOY_SESSION_DELETION_WRITER_REVISION = release-revision;
+          MATRIX_SESSION_DELETION_WRITER_BUILD = "schema1";
+          MATRIX_SESSION_INCARNATION_WRITER_BUILD = "schema1";
+          MATRIX_SESSION_DELETION_WRITER_REVISION = release-revision;
         });
 
       # Immutable private broker fixtures. This is deliberately not a Machine
@@ -1291,10 +1300,10 @@
         ${
           if bootstrap then
             ''makeWrapper "$out/libexec/cowboy-machine" "$out/bin/cowboy-machine" \
-              --set COWBOY_DEFAULT_EXECUTION_CONFIG ${execution-config}''
+              --set MATRIX_DEFAULT_EXECUTION_CONFIG ${execution-config}''
           else
             ''makeWrapper "$out/libexec/cowboy-machine" "$out/bin/cowboy-machine" \
-              --set COWBOY_DEFAULT_EXECUTION_CONFIG ${execution-config} \
+              --set MATRIX_DEFAULT_EXECUTION_CONFIG ${execution-config} \
               --add-flags "--desired-generation ${if retain-workers then retained-worker-package.workerGeneration else worker-generation}"''
         }
         # Registration finds companions beside the native current_exe. Keep
@@ -1513,9 +1522,15 @@
           | jq -e '.type == "worktree" and .leases == 0' >/dev/null
         touch "$out"
       '';
+      # Both public spellings point at exactly one derivation. This includes
+      # the host-only releases and their retained-worker interface assertion.
+      withMatrixNames = outputs: outputs // pkgs.lib.mapAttrs'
+        (name: value: pkgs.lib.nameValuePair
+          (pkgs.lib.replaceStrings [ "cowboy" ] [ "matrix" ] name) value)
+        (pkgs.lib.filterAttrs (name: _: name == "cowboy" || pkgs.lib.hasPrefix "cowboy-" name) outputs);
     in
     {
-      packages.${system} = {
+      packages.${system} = withMatrixNames ({
         cowboy-execution-runtime = execution-runtime;
         inherit cowboy-cargo-deps cowboy-sandbox-runtime cowboy-sandbox-supervisor;
         default = cowboy;
@@ -1544,23 +1559,15 @@
         cowboy-chromium-test-browser = pkgs.chromium;
         cowboy-controller-release = cowboy-controller-release;
         cowboy-web-release = cowboy-web-release;
-        # Canonical release names are aliases of the exact same derivations.
-        # In particular, host-only releases keep the original retained-worker
-        # interface assertion; using Matrix cannot select a newer worker.
-        matrix-controller-release = cowboy-controller-release;
-        matrix-web-release = cowboy-web-release;
-        matrix-machine-release = machine-releases.cowboy-machine-release;
-        matrix-machine-host-release = machine-releases.cowboy-machine-host-release;
-        matrix-machine-writer-host-release = machine-releases.cowboy-machine-writer-host-release;
-        matrix-machine-bootstrap-release = machine-releases.cowboy-machine-bootstrap-release;
-        matrix-machine-host-bootstrap-release = machine-releases.cowboy-machine-host-bootstrap-release;
-      } // machine-releases;
+        matrix-cli = cowboy // { meta = cowboy.meta // { mainProgram = "matrix"; }; };
+        matrix-machine-worker = cowboy // { meta = cowboy.meta // { mainProgram = "matrix-machine-worker"; }; };
+      } // machine-releases);
 
       # `cowboy-tests` runs the Rust tests hermetically in `nix flake check`;
       # the release package itself skips them (see `cowboy`). cowboy-web's
       # build runs TypeScript checking before Vite. Developer lint/test policy
       # is enforced by `just check` before a commit reaches a release.
-      checks.${system} = {
+      checks.${system} = withMatrixNames ({
         inherit cowboy-tests cowboy-retained-worker-interface;
         inherit cowboy cowboy-machine cowboy-code-adapter cowboy-source-boundary
           cowboy-web cowboy-web-check cowboy-controller-release cowboy-web-release
@@ -1568,7 +1575,7 @@
         cowboy-worker-registry-input = worker-registry-check;
       } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
         inherit cowboy-machine-runtime-path;
-      } // machine-release-checks;
+      } // machine-release-checks);
 
       # Android native-shell builds on Linux. The Rust and Tauri CLI versions
       # come from apps/native-shell/toolchain.json, so the shell cannot drift
@@ -1611,7 +1618,7 @@
           doCheck = false;
         };
       in pkgs.mkShell {
-        COWBOY_NATIVE_ANDROID_SHELL = "1";
+        MATRIX_NATIVE_ANDROID_SHELL = "1";
         JAVA_HOME = "${pkgs.jdk21}/lib/openjdk";
         nativeBuildInputs = [
           androidRust
@@ -1638,8 +1645,8 @@
         # (Cowboy's pinned Bun; node 24 remains for the Agent Plugin launchers,
         # which run on Node in production and are tested on it).
         ZION_SOURCE_DEFAULT = "${zion}";
-        COWBOY_BUN_VERSION = bun.version;
-        COWBOY_NODE_VERSION = cowboy-nodejs.version;
+        MATRIX_BUN_VERSION = bun.version;
+        MATRIX_NODE_VERSION = cowboy-nodejs.version;
         # tikv-jemalloc-sys links this instead of building jemalloc in every
         # build directory (see cowboy-dev-jemalloc).
         JEMALLOC_OVERRIDE = "${cowboy-dev-jemalloc}/lib/libjemalloc_pic.a";
@@ -1679,7 +1686,7 @@
         ] ++ [ bun cowboy-nodejs cowboy-sandbox-runtime vascoPkg ];
 
         shellHook = ''
-          echo "cowboy dev shell — rust + optional sccache + bun + sandbox runtime"
+          echo "matrix dev shell — rust + optional sccache + bun + sandbox runtime"
           sccache --version >/dev/null 2>&1 && echo "sccache: $(sccache --version)"
           echo "bun $(bun --version 2>/dev/null)"
         '';
