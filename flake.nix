@@ -858,6 +858,13 @@
         cargoCheckCommand = "true";
         doCheck = false;
       });
+      # Keep the same runnable links in the package and its hermetic check.
+      matrix-controller-links = ''
+        ln -s cowboy "$out/bin/matrix"
+        ln -s cowboy-acp-worker "$out/bin/matrix-machine-worker"
+        test -x "$out/bin/matrix"
+        test -x "$out/bin/matrix-machine-worker"
+      '';
       cowboy = craneLib.buildPackage (cowboy-controller-common // cowboy-agent-sandbox // {
         cargoVendorDir = cowboy-crane-vendor;
         cargoArtifacts = cowboy-controller-deps;
@@ -869,12 +876,7 @@
         doCheck = false;
         preBuild = cowboy-controller-preBuild;
         postInstall = cowboy-controller-postInstall;
-        postFixup = ''
-          ln -s cowboy "$out/bin/matrix"
-          ln -s cowboy-acp-worker "$out/bin/matrix-machine-worker"
-          test -x "$out/bin/matrix"
-          test -x "$out/bin/matrix-machine-worker"
-        '';
+        postFixup = matrix-controller-links;
         passthru.workerGeneration = worker-generation;
         meta = {
           description = "Drive coding-agent CLIs from anywhere over ACP";
@@ -905,12 +907,7 @@
           export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
         '';
         postInstall = cowboy-controller-postInstall;
-        postFixup = ''
-          ln -s cowboy "$out/bin/matrix"
-          ln -s cowboy-acp-worker "$out/bin/matrix-machine-worker"
-          test -x "$out/bin/matrix"
-          test -x "$out/bin/matrix-machine-worker"
-        '';
+        postFixup = matrix-controller-links;
       });
 
       cowboy-machine-common = cowboy-release-cenv // {
