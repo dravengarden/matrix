@@ -40,6 +40,50 @@ pub(super) fn provider_for_request<'a>(
     std::borrow::Cow::Borrowed(provider)
 }
 
+fn registered_route(
+    provider: &crate::oidc::OidcProvider,
+    origins: &[String],
+    peer: SocketAddr,
+    headers: &HeaderMap,
+    uri: &Uri,
+    route: &str,
+) -> bool {
+    let Some(profile) = provider.v4() else {
+        return true;
+    };
+    let name = if headers.contains_key("x-forwarded-host") {
+        "x-forwarded-host"
+    } else {
+        "host"
+    };
+    let mut values = headers.get_all(name).iter();
+    let Some(host) = values.next().and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let origin = format!("https://{host}");
+    peer.ip().is_loopback()
+        && crate::product_auth::request_is_https(headers)
+        && values.next().is_none()
+        && origins.contains(&origin)
+        && profile.callback() == format!("{origin}/api/auth/providers/cardea/callback")
+        && uri.path() == format!("/api/auth/providers/cardea/{route}")
+}
+
+async fn exchange(
+    state: &ProductAuthState,
+    provider: &crate::oidc::OidcProvider,
+    tx: &crate::oidc::OidcTransaction,
+    code: &str,
+) -> anyhow::Result<crate::oidc::VerifiedIdentity> {
+    match provider.v4() {
+        Some(v4) => {
+            v4.exchange(state.store.as_ref().context("missing store")?, tx, code)
+                .await
+        }
+        None => provider.exchange(tx, code).await,
+    }
+}
+
 async fn start_oidc_authorization(
     state: &ProductAuthState,
     peer: SocketAddr,
@@ -146,6 +190,16 @@ pub async fn api_auth_oidc_start(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if !registered_route(
+        provider,
+        &state.public_origins,
+        peer,
+        &headers,
+        &uri,
+        "start",
+    ) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let target = match (
         query.client.as_deref(),
         query.code_challenge,
@@ -201,6 +255,16 @@ pub async fn api_auth_oidc_launch(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if !registered_route(
+        provider,
+        &state.public_origins,
+        peer,
+        &headers,
+        &uri,
+        "launch",
+    ) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if query.client.is_some()
         || query.code_challenge.is_some()
         || query.handoff_challenge.is_some()
@@ -307,7 +371,14 @@ pub async fn api_auth_oidc_callback_form(
                     .eq_ignore_ascii_case("application/x-www-form-urlencoded")
             })
         });
-    if !form_content_type || body.len() > MAX_OIDC_CALLBACK_FORM_BYTES {
+    if uri.query().is_some()
+        || state
+            .product_authentication
+            .provider(authentication_provider_id(uri.path(), "callback").unwrap_or("cardea"))
+            .is_some_and(|p| p.v4().is_some())
+        || !form_content_type
+        || body.len() > MAX_OIDC_CALLBACK_FORM_BYTES
+    {
         return oidc_callback_error_for_path(StatusCode::BAD_REQUEST, uri.path(), secure, true);
     }
     let Ok(query) = parse_oidc_callback_pairs(&body) else {
@@ -366,6 +437,16 @@ pub async fn api_auth_oidc_callback_inner(
     else {
         return oidc_callback_error_for_path(StatusCode::NOT_FOUND, uri.path(), secure, false);
     };
+    if !registered_route(
+        provider,
+        &state.public_origins,
+        peer,
+        &headers,
+        &uri,
+        "callback",
+    ) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let provider = provider_for_request(provider, &state.public_origins, peer, &headers);
     let provider = provider.as_ref();
     let callback_path = provider.callback_path();
@@ -399,7 +480,11 @@ pub async fn api_auth_oidc_callback_inner(
             &target,
         );
     }
-    if query.user.as_ref().is_some_and(|user| user.len() > 8_192) {
+    if query
+        .user
+        .as_ref()
+        .is_some_and(|user| provider.v4().is_some() || user.len() > 8_192)
+    {
         return oidc_callback_target_error(
             &state,
             provider_id,
@@ -433,7 +518,7 @@ pub async fn api_auth_oidc_callback_inner(
             &target,
         );
     };
-    let identity = match provider.exchange(&transaction, code).await {
+    let identity = match exchange(&state, provider, &transaction, code).await {
         Ok(identity) => identity,
         Err(error) => {
             tracing::info!(%error, "oidc_exchange_rejected");
@@ -488,12 +573,6 @@ pub async fn api_auth_oidc_callback_inner(
     tracing::info!(
         provider_id,
         username = user.username,
-        issuer = identity.issuer,
-        subject = identity.subject,
-        issued_at = identity.issued_at,
-        authenticated_at = ?identity.authenticated_at,
-        authentication_context = ?identity.authentication_context,
-        authentication_methods = ?identity.authentication_methods,
         ok = true,
         "product_oidc_login"
     );
@@ -719,7 +798,8 @@ pub fn oidc_admin_session_cookie(
         return Ok(None);
     };
     let mut identities = admin_identities(&state.hub);
-    let token = identities.login_federated(account, auth_now_ms())?;
+    let token =
+        identities.login_federated(account, provider.id(), provider.issuer(), auth_now_ms())?;
     persist_admin_identities(&state.hub, &identities);
     Ok(Some(crate::admin::session_cookie(
         &token,
@@ -1134,4 +1214,52 @@ pub fn native_router() -> Router<ProductAuthState> {
             "/api/auth/oidc/native/complete",
             get(api_auth_oidc_native_complete),
         )
+}
+
+#[test]
+fn cardea_v4_accepts_only_registered_tls_route_and_unambiguous_callback() {
+    let root = tempfile::tempdir().unwrap();
+    let provider = crate::server::cardea_grant::v4::cardea_v4_provider(root.path());
+    let origins = vec![
+        "https://matrix.stormbird.xyz".into(),
+        "https://cowboy.stormbird.xyz".into(),
+    ];
+    let peer = "127.0.0.1:3333".parse().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-proto", "https".parse().unwrap());
+    headers.insert("x-forwarded-host", "matrix.stormbird.xyz".parse().unwrap());
+    for route in ["launch", "start", "callback"] {
+        let uri = format!("/api/auth/providers/cardea/{route}")
+            .parse()
+            .unwrap();
+        assert!(registered_route(
+            &provider, &origins, peer, &headers, &uri, route
+        ));
+        let legacy = format!("/api/auth/oidc/{route}").parse().unwrap();
+        assert!(!registered_route(
+            &provider, &origins, peer, &headers, &legacy, route
+        ));
+        let mut changed = headers.clone();
+        changed.insert("x-forwarded-host", "cowboy.stormbird.xyz".parse().unwrap());
+        assert!(!registered_route(
+            &provider, &origins, peer, &changed, &uri, route
+        ));
+        changed.append("x-forwarded-host", "matrix.stormbird.xyz".parse().unwrap());
+        assert!(!registered_route(
+            &provider, &origins, peer, &changed, &uri, route
+        ));
+        assert!(!registered_route(
+            &provider,
+            &origins,
+            "192.0.2.1:3333".parse().unwrap(),
+            &headers,
+            &uri,
+            route
+        ));
+    }
+    for name in ["code", "state", "iss"] {
+        assert!(parse_oidc_callback_pairs(format!("{name}=a&{name}=a").as_bytes()).is_err());
+    }
+    assert!(!provider.matches_issuer("https://cardea.stormbird.xyz"));
+    assert!(provider.matches_issuer(crate::oidc::cardea_v4::ISSUER));
 }

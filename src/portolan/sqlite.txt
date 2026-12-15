@@ -34,6 +34,9 @@ browser_placements
 capacity_waiters
 cardea_operation_capacity
 cardea_operations
+cardea_v4_intents
+cardea_v4_logins
+cardea_v4_proofs
 ci_hosts
 ci_jobs
 ci_workers

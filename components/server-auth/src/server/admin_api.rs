@@ -4,10 +4,22 @@
 use super::*;
 
 pub fn admin_identities(hub: &Hub) -> crate::admin::AdminIdentities {
-    crate::admin::AdminIdentities::from_setting(
-        hub.settings_snapshot()
-            .get(crate::admin::ADMIN_IDENTITIES_SETTING),
-    )
+    use crate::admin::AdminSessionAuth;
+    let mut identities = crate::admin::AdminIdentities::from_setting(
+        hub.setting(crate::admin::ADMIN_IDENTITIES_SETTING).as_ref(),
+    );
+    let active = hub.admin_cardea_issuer();
+    let v4 = crate::oidc::cardea_v4::ISSUER;
+    identities.sessions.retain(|session| match &session.auth {
+        None => active != Some(v4),
+        Some(AdminSessionAuth::Password) => true,
+        Some(AdminSessionAuth::Federated {
+            provider_id,
+            issuer,
+        }) if provider_id == "cardea" => active == Some(issuer.as_str()),
+        Some(AdminSessionAuth::Federated { issuer, .. }) => issuer != v4,
+    });
+    identities
 }
 
 pub async fn admin_session_response(
@@ -955,4 +967,49 @@ pub async fn prepare_admin_setup_for(
         }
     }
     Ok(setup)
+}
+
+#[test]
+fn cardea_v4_admin_sessions_are_scoped_to_the_minting_profile() {
+    use crate::admin::{AdminCredentials, AdminIdentities, AdminRole};
+    let legacy = "https://cardea.stormbird.xyz";
+    let v4 = crate::oidc::cardea_v4::ISSUER;
+    let now = auth_now_ms();
+    let mut identities = AdminIdentities::default();
+    let password = identities
+        .bootstrap(
+            &AdminCredentials {
+                account: "owner".into(),
+                password: "Correct-horse-bat1".into(),
+            },
+            now,
+        )
+        .unwrap();
+    let accepted = |ids: &AdminIdentities, token: &str, active: &str| {
+        let hub = Hub::new();
+        hub.select_admin_cardea_issuer(Some(active));
+        hub.load_settings(vec![(
+            crate::admin::ADMIN_IDENTITIES_SETTING.into(),
+            serde_json::to_value(ids).unwrap(),
+        )]);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("cowboy_admin={token}").parse().unwrap(),
+        );
+        require_admin_role(&hub, &headers, AdminRole::Owner).is_ok()
+    };
+    assert!(accepted(&identities, &password, legacy));
+    assert!(accepted(&identities, &password, v4));
+    let mut old = identities.clone();
+    old.sessions[0].auth = None;
+    assert!(accepted(&old, &password, legacy));
+    assert!(!accepted(&old, &password, v4));
+    for (issuer, other) in [(legacy, v4), (v4, legacy)] {
+        let token = identities
+            .login_federated("owner", "cardea", issuer, now)
+            .unwrap();
+        assert!(accepted(&identities, &token, issuer));
+        assert!(!accepted(&identities, &token, other));
+    }
 }

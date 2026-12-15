@@ -34,6 +34,9 @@ browser_placements
 capacity_waiters
 cardea_operation_capacity
 cardea_operations
+cardea_v4_intents
+cardea_v4_logins
+cardea_v4_proofs
 core_security_authority
 doc_translation_cache
 draft_document_history

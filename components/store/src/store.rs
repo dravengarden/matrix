@@ -511,6 +511,7 @@ pub struct LoadedSession {
 
 #[derive(Clone)]
 pub struct Store {
+    cardea_v4_subject: Option<std::sync::Arc<str>>,
     advance_policy: std::sync::Arc<std::sync::OnceLock<session_agents::advance::Resolver>>,
     portolan: std::sync::Arc<portolan::Barrier>,
     ci: std::sync::Arc<tokio::sync::OnceCell<ci::Stores>>,
@@ -1335,6 +1336,7 @@ macro_rules! dispatch_storage {
         }
     };
 }
+pub mod cardea_v4;
 
 impl Store {
     /// Connect to the durable store selected by the URL scheme.
@@ -2060,17 +2062,6 @@ impl Store {
             self,
             admit_user_session(session, limit, enforce, newest_wins)
         )
-    }
-
-    /// Load a login session by stored token hash.
-    ///
-    /// # Errors
-    /// Returns when the query fails.
-    pub async fn user_session_by_token_hash(
-        &self,
-        token_hash: &str,
-    ) -> Result<Option<ProductUserSession>> {
-        dispatch_storage!(self, user_session_by_token_hash(token_hash))
     }
 
     /// Delete one login session.

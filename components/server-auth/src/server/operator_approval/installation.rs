@@ -40,7 +40,8 @@ impl OperatorApproval {
         target: InstallTarget,
     ) -> Result<InstallationAuthority> {
         ensure!(
-            self.cardea_installation_matches(machine, desired, &operation_id, &target),
+            !self.installation_requires_review
+                && self.cardea_installation_matches(machine, desired, &operation_id, &target),
             "reviewed installation target changed"
         );
         let expires_at_ms = self.installation_expiry();
