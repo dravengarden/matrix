@@ -654,11 +654,14 @@ export function UsageQuotasSection() {
         </Text>
       )}
       <RefreshUsageRow usage={usage} />
-      {passiveSpendEntriesFromCards([...cards.values()]).length > 0 && (
-        <Box sx={{ px: uiSize(10), pt: uiSize(8) }}>
-          <PassiveSpendPanel entries={passiveSpendEntriesFromCards([...cards.values()])} />
-        </Box>
-      )}
+      {(() => {
+        const spendEntries = passiveSpendEntriesFromCards([...cards.values()], usage.snapshot);
+        return spendEntries.length > 0 ? (
+          <Box sx={{ px: uiSize(10), pt: uiSize(8) }}>
+            <PassiveSpendPanel entries={spendEntries} />
+          </Box>
+        ) : null;
+      })()}
     </Box>
   );
 }

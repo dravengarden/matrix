@@ -23,11 +23,13 @@ import {
   validateServingHostPin,
   type CustomEndpointDraft,
   type CustomEndpointProtocol,
+  type CustomEndpointSummary,
   type RelaceGrantDraft,
   type RelaceGrantSummary,
   type ServingHostPinInput,
   type SupplyAccount,
   type SupplyAgentRef,
+  type SupplyFeedback,
   type SupplyOffering,
   type SupplyProvider,
 } from "./supplyModel";
@@ -39,6 +41,9 @@ export interface SupplySetupPanelProps {
   readonly agents?: readonly SupplyAgentRef[] | undefined;
   readonly offerings?: readonly SupplyOffering[] | undefined;
   readonly grants?: readonly RelaceGrantSummary[] | undefined;
+  readonly customEndpoints?: readonly CustomEndpointSummary[] | undefined;
+  readonly feedback?: SupplyFeedback | null | undefined;
+  readonly busy?: boolean | undefined;
   readonly pageSize?: number | undefined;
   readonly onSubmitAccount?:
     | ((providerKey: string, fields: Readonly<Record<string, string>>) => void)
@@ -526,8 +531,10 @@ function RelaceGrantsSection({
 }
 
 function CustomEndpointSection({
+  customEndpoints = [],
   onSaveCustomEndpoint,
 }: {
+  readonly customEndpoints?: readonly CustomEndpointSummary[] | undefined;
   readonly onSaveCustomEndpoint?: SupplySetupPanelProps["onSaveCustomEndpoint"];
 }) {
   const [providerKey, setProviderKey] = useState("custom-lab");
@@ -536,8 +543,10 @@ function CustomEndpointSection({
   const [protocol, setProtocol] = useState<CustomEndpointProtocol>("openai_chat");
   const [apiKey, setApiKey] = useState("");
   const [modelsText, setModelsText] = useState("");
-  const [previousOrigin] = useState<string | undefined>(undefined);
   const [ownerConfirmedOriginChange, setOwnerConfirmedOriginChange] = useState(false);
+
+  const existingEndpoint = customEndpoints.find((ep) => ep.providerKey === providerKey.trim());
+  const previousOrigin = existingEndpoint?.origin;
 
   const draft: CustomEndpointDraft = {
     providerKey,
@@ -559,6 +568,20 @@ function CustomEndpointSection({
         Owner-only HTTPS endpoint with static models. Floor overrides and reserved destinations are
         rejected.
       </Typography>
+      {customEndpoints.length > 0 && (
+        <Stack spacing={0.5} data-custom-endpoints-list>
+          {customEndpoints.map((ep) => (
+            <Typography
+              key={`${ep.providerKey}@${ep.revision}`}
+              variant="caption"
+              color="text.secondary"
+            >
+              {ep.label} ({ep.providerKey} rev {ep.revision}) · {ep.origin}
+              {ep.path} · key gen {ep.credentialGeneration} · {ep.models.join(", ")}
+            </Typography>
+          ))}
+        </Stack>
+      )}
       {onSaveCustomEndpoint ? (
         <>
           <Stack direction="row" spacing={1}>
@@ -658,6 +681,9 @@ export function SupplySetupPanel({
   agents = [],
   offerings = [],
   grants = [],
+  customEndpoints = [],
+  feedback = null,
+  busy = false,
   pageSize = 20,
   onSubmitAccount,
   onSaveServingHostPin,
@@ -672,6 +698,20 @@ export function SupplySetupPanel({
   );
   return (
     <Stack spacing={2} data-supply-setup-panel>
+      {busy && (
+        <Typography variant="caption" color="text.secondary" data-supply-busy>
+          Saving model supply changes…
+        </Typography>
+      )}
+      {feedback && (
+        <Typography
+          variant="caption"
+          color={feedback.tone === "error" ? "error" : "success.main"}
+          data-supply-feedback={feedback.tone}
+        >
+          {feedback.message}
+        </Typography>
+      )}
       {accounts.length > 0 && (
         <Stack spacing={0.5} data-supply-accounts-summary>
           <Typography variant="subtitle2">Configured Accounts</Typography>
@@ -699,7 +739,10 @@ export function SupplySetupPanel({
         onIssueRelaceGrant={onIssueRelaceGrant}
         onRevokeRelaceGrant={onRevokeRelaceGrant}
       />
-      <CustomEndpointSection onSaveCustomEndpoint={onSaveCustomEndpoint} />
+      <CustomEndpointSection
+        customEndpoints={customEndpoints}
+        onSaveCustomEndpoint={onSaveCustomEndpoint}
+      />
     </Stack>
   );
 }

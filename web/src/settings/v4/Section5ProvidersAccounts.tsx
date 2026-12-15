@@ -16,6 +16,7 @@ import { Action, Notice, StatusBadge, useUiTokens } from "../../ui/primitives";
 import { UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { SupplySetupPanel, type SupplySetupPanelProps } from "../../supply/SupplySetupPanel";
+import { useSupplyController } from "./useSupplyController";
 
 function ProviderCatalogSummary(): React.JSX.Element {
   const { catalog, error, refresh } = useProviderCatalog();
@@ -187,9 +188,11 @@ export function Section5ProvidersAccounts({
   onInspectUpgrades?: (() => void) | undefined;
   supplyProps?: SupplySetupPanelProps | undefined;
 }): React.JSX.Element {
+  const supplyController = useSupplyController({ enabled: supplyProps === undefined });
+  const resolvedSupplyProps = supplyProps ?? supplyController.supplyProps;
   return (
     <Stack spacing={0} data-section-5-providers-accounts>
-      <SettingsGroup title="Accounts" shortcuts={supplyProps ? "as" : "a"}>
+      <SettingsGroup title="Accounts" shortcuts={resolvedSupplyProps ? "as" : "a"}>
         <SettingsCard
           title="Accounts & sign-in"
           shortcut="A"
@@ -208,14 +211,14 @@ export function Section5ProvidersAccounts({
             authenticationRequestId={providerIntent?.requestId}
           />
         </SettingsCard>
-        {supplyProps && (
+        {resolvedSupplyProps && (
           <SettingsCard
             title="Model supply & endpoints"
             shortcut="S"
             description="Provider presets, OpenRouter Serving Hosts, Relace grants and Custom Endpoints"
             icon={<ExtensionOutlined />}
           >
-            <SupplySetupPanel {...supplyProps} />
+            <SupplySetupPanel {...resolvedSupplyProps} />
           </SettingsCard>
         )}
       </SettingsGroup>

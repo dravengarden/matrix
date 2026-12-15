@@ -1,16 +1,203 @@
 //! Usage, executor and provider reset handlers.
 
 use super::*;
+use crate::store::supply::{BillingMode, Card, ChargeKind, CostProvenance, Facet};
+use std::collections::BTreeMap;
 
-pub async fn api_usage(State(state): State<Arc<AppState>>) -> Response {
+const PASSIVE_SPEND_PROJECTION_LIMIT: u16 = 500;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PassiveSpendEntryPayload {
+    pub receipt_id: String,
+    pub contribution_key: String,
+    pub account_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entitlement_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offering_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offering_revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing_revision: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downstream_host: Option<String>,
+    pub cost_provenance: CostProvenance,
+    pub cost_usd_micros: Option<i64>,
+    pub billing_mode: BillingMode,
+    pub charge_kind: ChargeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<i64>,
+    pub recorded_at_ms: i64,
+}
+
+async fn project_passive_spend_entries(
+    store: &Store,
+    owner: &str,
+) -> anyhow::Result<Vec<PassiveSpendEntryPayload>> {
+    let rows = store
+        .list_passive_spend(owner, PASSIVE_SPEND_PROJECTION_LIMIT)
+        .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let account_labels: BTreeMap<String, String> = store
+        .provider_accounts(owner)
+        .await
+        .map(|reg| {
+            reg.accounts
+                .into_iter()
+                .map(|a| (a.id.as_str().to_owned(), a.label))
+                .collect()
+        })
+        .unwrap_or_default();
+    let provider_labels: BTreeMap<String, String> = store
+        .supply_cards(owner, Facet::Provider, "", 100)
+        .await
+        .map(|cards| {
+            cards
+                .into_iter()
+                .filter_map(|(_, card)| match card {
+                    Card::Provider {
+                        provider_key,
+                        label,
+                        ..
+                    } => Some((provider_key, label)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let model_labels: BTreeMap<String, String> = store
+        .supply_cards(owner, Facet::Model, "", 100)
+        .await
+        .map(|cards| {
+            cards
+                .into_iter()
+                .filter_map(|(pin, card)| match card {
+                    Card::Model { canonical_id, .. } => Some((pin.id, canonical_id)),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let agent_labels: BTreeMap<String, String> = store
+        .agents(owner)
+        .await
+        .map(|agents| agents.into_iter().map(|(id, a)| (id, a.name)).collect())
+        .unwrap_or_default();
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let cost_usd_micros = match row.cost_provenance {
+                CostProvenance::Unknown => None,
+                CostProvenance::Reported | CostProvenance::Estimated => row.cost_usd_micros,
+            };
+            let account_label = account_labels.get(&row.account_id).cloned();
+            let provider_label = row
+                .provider_key
+                .as_ref()
+                .and_then(|key| provider_labels.get(key))
+                .cloned();
+            let model_label = row
+                .model_id
+                .as_ref()
+                .and_then(|id| model_labels.get(id))
+                .cloned();
+            let agent_label = row
+                .agent_id
+                .as_ref()
+                .and_then(|id| agent_labels.get(id))
+                .cloned();
+            PassiveSpendEntryPayload {
+                receipt_id: row.receipt_id,
+                contribution_key: row.contribution_key,
+                account_id: row.account_id,
+                account_label,
+                entitlement_id: row.entitlement_id,
+                provider_key: row.provider_key,
+                provider_label,
+                offering_id: row.offering_id,
+                offering_revision: row.offering_revision,
+                model_id: row.model_id,
+                model_label,
+                runtime: row.runtime,
+                agent_id: row.agent_id,
+                agent_label,
+                pricing_revision: row.pricing_revision,
+                downstream_host: row.downstream_host,
+                cost_provenance: row.cost_provenance,
+                cost_usd_micros,
+                billing_mode: row.billing_mode,
+                charge_kind: row.charge_kind,
+                input_tokens: row.input_tokens,
+                output_tokens: row.output_tokens,
+                recorded_at_ms: row.recorded_at_ms,
+            }
+        })
+        .collect())
+}
+
+pub async fn usage_response_for_owner(
+    state: &AppState,
+    snapshot: crate::usage::UsageSnapshot,
+    owner: Option<&str>,
+) -> Response {
     let bindings = state.usage.plugin_bindings();
-    let snapshot = crate::usage::with_session_usage(
-        state.usage.snapshot().await,
+    let enriched = crate::usage::with_session_usage(
+        snapshot,
         &state.hub.session_list(),
         &state.provider_catalog,
         &bindings,
     );
-    Json(snapshot).into_response()
+    let mut payload = match serde_json::to_value(&enriched) {
+        Ok(value) => value,
+        Err(_) => return Json(enriched).into_response(),
+    };
+    if let (Some(store), Some(owner)) = (state.store.as_ref(), owner.filter(|o| !o.is_empty())) {
+        match project_passive_spend_entries(store, owner).await {
+            Ok(spend_entries) => {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert(
+                        "passive".to_owned(),
+                        serde_json::json!({ "spend_entries": spend_entries }),
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "passive spend ledger projection failed");
+            }
+        }
+    }
+    ([(header::CACHE_CONTROL, "no-store")], Json(payload)).into_response()
+}
+
+pub async fn api_usage(
+    State(state): State<Arc<AppState>>,
+    authenticated: Option<Extension<AuthenticatedProductRequest>>,
+) -> Response {
+    let owner = authenticated
+        .as_ref()
+        .map(|Extension(auth)| auth.principal.user_id.as_str());
+    usage_response_for_owner(&state, state.usage.snapshot().await, owner).await
 }
 
 pub async fn api_usage_executors(State(state): State<Arc<AppState>>) -> Response {
@@ -61,32 +248,39 @@ pub async fn api_usage_refresh(
     authenticated: Option<Extension<AuthenticatedProductRequest>>,
     Query(query): Query<UsageRefreshQuery>,
 ) -> Response {
+    let owner = authenticated
+        .as_ref()
+        .map(|Extension(auth)| auth.principal.user_id.as_str());
     // One global refresh covers every account the caller sees, named ones
     // included, instead of one client request per account.
-    if let Some(Extension(auth)) = &authenticated {
-        provider_accounts::usage::refresh_owner_accounts(&state.accounts, &auth.principal.user_id);
+    if let Some(owner) = owner {
+        provider_accounts::usage::refresh_owner_accounts(&state.accounts, owner);
     }
     if query.wait == Some(false) {
         return match state.usage.request_refresh(None).await {
-            Ok(snapshot) => usage_response(&state, snapshot),
+            Ok(snapshot) => usage_response_for_owner(&state, snapshot, owner).await,
             Err(error) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
         };
     }
-    usage_response(&state, state.usage.refresh().await)
+    usage_response_for_owner(&state, state.usage.refresh().await, owner).await
 }
 
 pub async fn api_usage_provider_refresh(
     State(state): State<Arc<AppState>>,
+    authenticated: Option<Extension<AuthenticatedProductRequest>>,
     axum::extract::Path(provider): axum::extract::Path<String>,
     Query(query): Query<UsageRefreshQuery>,
 ) -> Response {
+    let owner = authenticated
+        .as_ref()
+        .map(|Extension(auth)| auth.principal.user_id.as_str());
     let result = if query.wait == Some(false) {
         state.usage.request_refresh(Some(&provider)).await
     } else {
         state.usage.refresh_provider(&provider).await
     };
     match result {
-        Ok(snapshot) => usage_response(&state, snapshot),
+        Ok(snapshot) => usage_response_for_owner(&state, snapshot, owner).await,
         Err(error) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
     }
 }
@@ -454,5 +648,210 @@ pub async fn api_identity_usage(
         )
             .into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod passive_spend_projection_tests {
+    use super::*;
+    use crate::admin::AdminRole;
+    use crate::product_auth::ProductPrincipal;
+    use crate::prompt_origin::RequestCaller;
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    use crate::store::supply::PassiveSpendRecord;
+    use axum::body::to_bytes;
+    use serde_json::Value;
+
+    fn auth_for(owner: &str) -> AuthenticatedProductRequest {
+        AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: owner.to_owned(),
+                username: owner.to_owned(),
+                role: AdminRole::Owner,
+            },
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        }
+    }
+
+    async fn decode_json(response: Response) -> Value {
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn api_usage_projects_owner_scoped_passive_spend_preserving_zero_and_provenance() {
+        let fixture = peer_notices::tests::fixture().await;
+        let state = fixture.state.clone();
+        let store = state.store.as_ref().unwrap();
+        let acc_a = "11111111-1111-4111-8111-111111111111";
+        let acc_b = "22222222-2222-4222-8222-222222222222";
+        let reg = format!(
+            r#"{{"revision":1,"accounts":[{{"id":"{acc_a}","provider_id":"matrix-pi","label":"OpenRouter Main","enabled":true,"portable_credentials":true}},{{"id":"{acc_b}","provider_id":"matrix-pi","label":"Relace Tools","enabled":true,"portable_credentials":true}}],"defaults":{{}}}}"#
+        );
+        store
+            .execute_for_test(&format!(
+                "INSERT OR REPLACE INTO provider_account_registries VALUES ('{OWNER_ID}',1,'{reg}')"
+            ))
+            .await
+            .unwrap();
+
+        // $0.00 reported cost (must stay reported + 0, never unknown)
+        store
+            .append_passive_spend(
+                OWNER_ID,
+                &PassiveSpendRecord {
+                    receipt_id: "rcpt-zero".into(),
+                    contribution_key: "turn:1".into(),
+                    account_id: acc_a.into(),
+                    entitlement_id: Some("ent-or".into()),
+                    provider_key: Some("openrouter".into()),
+                    offering_id: Some("off-1".into()),
+                    offering_revision: Some(1),
+                    model_id: Some("mdl-1".into()),
+                    runtime: Some("pi".into()),
+                    agent_id: Some("agt-1".into()),
+                    pricing_revision: Some(1),
+                    downstream_host: Some("anthropic".into()),
+                    cost_provenance: CostProvenance::Reported,
+                    cost_usd_micros: Some(0),
+                    billing_mode: BillingMode::ApiUsd,
+                    charge_kind: ChargeKind::Turn,
+                    input_tokens: Some(100),
+                    output_tokens: Some(50),
+                    recorded_at_ms: 3_000,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Estimated tool charge on second billing account
+        store
+            .append_passive_spend(
+                OWNER_ID,
+                &PassiveSpendRecord {
+                    receipt_id: "rcpt-tool".into(),
+                    contribution_key: "tool:op-1".into(),
+                    account_id: acc_b.into(),
+                    entitlement_id: Some("ent-relace".into()),
+                    provider_key: Some("relace".into()),
+                    offering_id: Some("off-2".into()),
+                    offering_revision: Some(1),
+                    model_id: Some("mdl-2".into()),
+                    runtime: Some("pi".into()),
+                    agent_id: Some("agt-1".into()),
+                    pricing_revision: Some(2),
+                    downstream_host: None,
+                    cost_provenance: CostProvenance::Estimated,
+                    cost_usd_micros: Some(125_000),
+                    billing_mode: BillingMode::ApiUsd,
+                    charge_kind: ChargeKind::Tool,
+                    input_tokens: Some(500),
+                    output_tokens: None,
+                    recorded_at_ms: 2_000,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Unknown cost provenance (must serialize cost_usd_micros: null, never 0)
+        store
+            .append_passive_spend(
+                OWNER_ID,
+                &PassiveSpendRecord {
+                    receipt_id: "rcpt-unknown".into(),
+                    contribution_key: "turn:2".into(),
+                    account_id: acc_a.into(),
+                    entitlement_id: None,
+                    provider_key: Some("custom-lab".into()),
+                    offering_id: None,
+                    offering_revision: None,
+                    model_id: None,
+                    runtime: Some("pi".into()),
+                    agent_id: None,
+                    pricing_revision: None,
+                    downstream_host: None,
+                    cost_provenance: CostProvenance::Unknown,
+                    cost_usd_micros: None,
+                    billing_mode: BillingMode::ApiUsd,
+                    charge_kind: ChargeKind::Turn,
+                    input_tokens: None,
+                    output_tokens: None,
+                    recorded_at_ms: 1_000,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Foreign owner row must never leak to OWNER_ID
+        store
+            .append_passive_spend(
+                "foreign-owner",
+                &PassiveSpendRecord {
+                    receipt_id: "rcpt-foreign".into(),
+                    contribution_key: "turn:foreign".into(),
+                    account_id: "99999999-9999-4999-8999-999999999999".into(),
+                    entitlement_id: None,
+                    provider_key: Some("openrouter".into()),
+                    offering_id: None,
+                    offering_revision: None,
+                    model_id: None,
+                    runtime: Some("pi".into()),
+                    agent_id: None,
+                    pricing_revision: None,
+                    downstream_host: None,
+                    cost_provenance: CostProvenance::Reported,
+                    cost_usd_micros: Some(9_999_999),
+                    billing_mode: BillingMode::ApiUsd,
+                    charge_kind: ChargeKind::Turn,
+                    input_tokens: None,
+                    output_tokens: None,
+                    recorded_at_ms: 4_000,
+                },
+            )
+            .await
+            .unwrap();
+
+        let owner_resp = api_usage(State(state.clone()), Some(Extension(auth_for(OWNER_ID)))).await;
+        assert_eq!(owner_resp.status(), StatusCode::OK);
+        let body = decode_json(owner_resp).await;
+        let entries = body["passive"]["spend_entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0]["receipt_id"], "rcpt-zero");
+        assert_eq!(entries[0]["account_id"], acc_a);
+        assert_eq!(entries[0]["account_label"], "OpenRouter Main");
+        assert_eq!(entries[0]["cost_provenance"], "reported");
+        assert_eq!(entries[0]["cost_usd_micros"], 0);
+        assert_eq!(entries[0]["downstream_host"], "anthropic");
+
+        assert_eq!(entries[1]["receipt_id"], "rcpt-tool");
+        assert_eq!(entries[1]["account_id"], acc_b);
+        assert_eq!(entries[1]["account_label"], "Relace Tools");
+        assert_eq!(entries[1]["cost_provenance"], "estimated");
+        assert_eq!(entries[1]["cost_usd_micros"], 125_000);
+        assert_eq!(entries[1]["charge_kind"], "tool");
+
+        assert_eq!(entries[2]["receipt_id"], "rcpt-unknown");
+        assert_eq!(entries[2]["cost_provenance"], "unknown");
+        assert!(entries[2]["cost_usd_micros"].is_null());
+        assert!(!body.to_string().contains("rcpt-foreign"));
+
+        // Foreign owner sees only their own row
+        let foreign_resp = api_usage(
+            State(state.clone()),
+            Some(Extension(auth_for("foreign-owner"))),
+        )
+        .await;
+        let foreign_body = decode_json(foreign_resp).await;
+        let foreign_entries = foreign_body["passive"]["spend_entries"].as_array().unwrap();
+        assert_eq!(foreign_entries.len(), 1);
+        assert_eq!(foreign_entries[0]["receipt_id"], "rcpt-foreign");
+
+        // Unauthenticated caller sees no owner ledger rows
+        let anon_resp = api_usage(State(state), None).await;
+        let anon_body = decode_json(anon_resp).await;
+        assert!(anon_body.get("passive").is_none());
     }
 }

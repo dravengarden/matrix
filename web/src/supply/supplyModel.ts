@@ -145,6 +145,38 @@ export interface CustomEndpointDraft {
   readonly freshKeyProvided: boolean;
 }
 
+export interface CustomEndpointSummary {
+  readonly providerId: string;
+  readonly providerRevision: number;
+  readonly providerKey: string;
+  readonly revision: number;
+  readonly label: string;
+  readonly origin: string;
+  readonly path: string;
+  readonly baseUrl: string;
+  readonly protocol: RuntimeProtocol;
+  readonly models: readonly string[];
+  readonly credentialGeneration: number;
+  readonly descriptorDigest: string;
+}
+
+export interface SavedServingHostPinSummary {
+  readonly scopeKey: string;
+  readonly offeringId: string;
+  readonly offeringRevision: number;
+  readonly agentId?: string | undefined;
+  readonly agentRevision?: number | undefined;
+  readonly pinnedHosts: readonly string[];
+  readonly allowFallbacks: boolean;
+  readonly requireZdr: boolean;
+  readonly dataCollectionDeny: boolean;
+}
+
+export interface SupplyFeedback {
+  readonly tone: "success" | "error";
+  readonly message: string;
+}
+
 export interface ValidationResult {
   readonly ok: boolean;
   readonly errors: readonly string[];

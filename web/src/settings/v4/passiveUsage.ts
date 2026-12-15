@@ -120,49 +120,97 @@ export function passiveReading(account: UsageAccountCard) {
   return { summary: `30d · ${summary(month, api)}`, facts, remaining, api, failed: false };
 }
 
-/** Project passive spend ledger entries carried on Usage cards without inventing $0 for unknown costs. */
+function parseSpendEntry(
+  row: JsonRecord,
+  fallback: {
+    readonly accountId?: string | undefined;
+    readonly accountLabel?: string | undefined;
+    readonly group?: string | undefined;
+    readonly observedAtMs?: number | undefined;
+  },
+): PassiveSpendEntry | undefined {
+  if (typeof row.receipt_id !== "string" || typeof row.contribution_key !== "string") {
+    return undefined;
+  }
+  const accountId =
+    typeof row.account_id === "string" && row.account_id.trim()
+      ? row.account_id
+      : (fallback.accountId ?? "");
+  if (!accountId) return undefined;
+  const accountLabel =
+    typeof row.account_label === "string" && row.account_label.trim()
+      ? row.account_label
+      : (fallback.accountLabel ?? accountId);
+  const provenance =
+    row.cost_provenance === "reported" || row.cost_provenance === "estimated"
+      ? row.cost_provenance
+      : "unknown";
+  const micros = num(row.cost_usd_micros);
+  return {
+    receiptId: row.receipt_id,
+    contributionKey: row.contribution_key,
+    accountId,
+    accountLabel,
+    entitlementId: typeof row.entitlement_id === "string" ? row.entitlement_id : undefined,
+    providerKey: typeof row.provider_key === "string" ? row.provider_key : fallback.group,
+    providerLabel: typeof row.provider_label === "string" ? row.provider_label : undefined,
+    offeringId: typeof row.offering_id === "string" ? row.offering_id : undefined,
+    offeringRevision: num(row.offering_revision),
+    modelId: typeof row.model_id === "string" ? row.model_id : undefined,
+    modelLabel: typeof row.model_label === "string" ? row.model_label : undefined,
+    runtime: typeof row.runtime === "string" ? row.runtime : undefined,
+    agentId: typeof row.agent_id === "string" ? row.agent_id : undefined,
+    agentLabel: typeof row.agent_label === "string" ? row.agent_label : undefined,
+    pricingRevision: num(row.pricing_revision),
+    downstreamHost: typeof row.downstream_host === "string" ? row.downstream_host : undefined,
+    costProvenance: provenance,
+    costUsdMicros: provenance === "unknown" ? null : (micros ?? null),
+    billingMode: row.billing_mode === "subscription" ? "subscription" : "api_usd",
+    chargeKind: row.charge_kind === "tool" ? "tool" : "turn",
+    inputTokens: num(row.input_tokens),
+    outputTokens: num(row.output_tokens),
+    recordedAtMs: num(row.recorded_at_ms) ?? fallback.observedAtMs ?? 0,
+  };
+}
+
+/** Project passive spend ledger entries carried on Usage cards or Usage snapshot without inventing $0 for unknown costs. */
 export function passiveSpendEntriesFromCards(
   cards: readonly UsageAccountCard[],
+  snapshot?: unknown,
 ): PassiveSpendEntry[] {
   const out: PassiveSpendEntry[] = [];
+  const cardById = new Map(cards.map((card) => [card.id, card]));
   for (const card of cards) {
     const passive = record(record(card.native)?.passive);
     const rawEntries = passive?.spend_entries;
     if (!Array.isArray(rawEntries)) continue;
     for (const item of rawEntries) {
       const row = record(item);
-      if (!row || typeof row.receipt_id !== "string" || typeof row.contribution_key !== "string") {
-        continue;
-      }
-      const provenance =
-        row.cost_provenance === "reported" || row.cost_provenance === "estimated"
-          ? row.cost_provenance
-          : "unknown";
-      const micros = num(row.cost_usd_micros);
-      out.push({
-        receiptId: row.receipt_id,
-        contributionKey: row.contribution_key,
+      if (!row) continue;
+      const parsed = parseSpendEntry(row, {
         accountId: card.id,
         accountLabel: card.title,
-        providerKey: typeof row.provider_key === "string" ? row.provider_key : card.group,
-        providerLabel: typeof row.provider_label === "string" ? row.provider_label : undefined,
-        offeringId: typeof row.offering_id === "string" ? row.offering_id : undefined,
-        offeringRevision: num(row.offering_revision),
-        modelId: typeof row.model_id === "string" ? row.model_id : undefined,
-        modelLabel: typeof row.model_label === "string" ? row.model_label : undefined,
-        runtime: typeof row.runtime === "string" ? row.runtime : undefined,
-        agentId: typeof row.agent_id === "string" ? row.agent_id : undefined,
-        agentLabel: typeof row.agent_label === "string" ? row.agent_label : undefined,
-        pricingRevision: num(row.pricing_revision),
-        downstreamHost: typeof row.downstream_host === "string" ? row.downstream_host : undefined,
-        costProvenance: provenance,
-        costUsdMicros: provenance === "unknown" ? null : (micros ?? null),
-        billingMode: row.billing_mode === "subscription" ? "subscription" : "api_usd",
-        chargeKind: row.charge_kind === "tool" ? "tool" : "turn",
-        inputTokens: num(row.input_tokens),
-        outputTokens: num(row.output_tokens),
-        recordedAtMs: num(row.recorded_at_ms) ?? card.usage.observed_at_ms,
+        group: card.group,
+        observedAtMs: card.usage.observed_at_ms,
       });
+      if (parsed) out.push(parsed);
+    }
+  }
+  const snapshotPassive = record(record(snapshot)?.passive);
+  const snapshotEntries = snapshotPassive?.spend_entries;
+  if (Array.isArray(snapshotEntries)) {
+    for (const item of snapshotEntries) {
+      const row = record(item);
+      if (!row) continue;
+      const accountId = typeof row.account_id === "string" ? row.account_id : undefined;
+      const card = accountId ? cardById.get(accountId) : undefined;
+      const parsed = parseSpendEntry(row, {
+        accountId,
+        accountLabel: card?.title,
+        group: card?.group,
+        observedAtMs: card?.usage.observed_at_ms,
+      });
+      if (parsed) out.push(parsed);
     }
   }
   return out;

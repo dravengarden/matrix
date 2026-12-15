@@ -400,3 +400,59 @@ test("empty passive windows keep OpenAI throttling visible and failed reads dist
   assert.match(failed, /Usage unavailable/);
   assert.doesNotMatch(failed, /No turns observed/);
 });
+
+test("passiveSpendEntriesFromCards projects Usage snapshot spend_entries including $0.00 reported and unknown costs into PassiveSpendPanel", async () => {
+  const { passiveSpendEntriesFromCards } = await import("./passiveUsage");
+  const { PassiveSpendPanel } = await import("../../supply/PassiveSpendPanel");
+  const entries = passiveSpendEntriesFromCards([pika()], {
+    refreshed_at_ms: NOW,
+    next_refresh_at_ms: NOW + 60_000,
+    refresh_interval_ms: 60_000,
+    providers: [],
+    passive: {
+      spend_entries: [
+        {
+          receipt_id: "rcpt-zero",
+          contribution_key: "turn:1",
+          account_id: "acc-or",
+          account_label: "OpenRouter Main",
+          provider_key: "openrouter",
+          provider_label: "OpenRouter",
+          model_id: "mdl-1",
+          model_label: "Claude Opus",
+          downstream_host: "anthropic",
+          cost_provenance: "reported",
+          cost_usd_micros: 0,
+          billing_mode: "api_usd",
+          charge_kind: "turn",
+          recorded_at_ms: NOW,
+        },
+        {
+          receipt_id: "rcpt-unknown",
+          contribution_key: "turn:2",
+          account_id: "acc-custom",
+          account_label: "Custom Lab",
+          provider_key: "custom-lab",
+          cost_provenance: "unknown",
+          cost_usd_micros: null,
+          billing_mode: "api_usd",
+          charge_kind: "turn",
+          recorded_at_ms: NOW,
+        },
+      ],
+    },
+  });
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0]?.costProvenance, "reported");
+  assert.equal(entries[0]?.costUsdMicros, 0);
+  assert.equal(entries[1]?.costProvenance, "unknown");
+  assert.equal(entries[1]?.costUsdMicros, null);
+
+  const html = renderToStaticMarkup(createElement(PassiveSpendPanel, { entries }));
+  assert.match(html, /OpenRouter Main/);
+  assert.match(html, /reported \$0\.00/);
+  assert.match(html, /Serving Host: anthropic \(1\)/);
+  assert.match(html, /Custom Lab/);
+  assert.match(html, /Unknown/);
+  assert.doesNotMatch(html, /\bVendor\b/i);
+});
