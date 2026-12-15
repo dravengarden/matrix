@@ -1,3 +1,4 @@
+mod p10b_enforcement;
 mod regressions;
 mod shadow_parity;
 use super::*;

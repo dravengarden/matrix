@@ -1,5 +1,8 @@
 //! No credential values in argv. Forward only names from the prepared
 //! environment, then rebuild that closed environment inside the restricted unit.
+#[path = "lease_watchdog.rs"]
+pub mod lease_watchdog;
+
 use super::*;
 use std::time::Duration;
 #[cfg(test)]

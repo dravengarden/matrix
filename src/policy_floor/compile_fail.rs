@@ -47,7 +47,9 @@ fn downstream_cannot_forge_or_reuse_capabilities() {
         let source = format!(
             "use matrix_policy_floor::*;
             fn probe(v:&mut Verifier,p:EffectPermit<Launch>,s:SignedEvidence<'_>,
-                     f:SafetyFloor,t:Verified){{{body}}}"
+                     f:SafetyFloor,t:Verified,cg:&ControllerGate,mg:&MachineGate,
+                     dg:&DualGuardGate,ml:&MachineLocalStatus,o2:&Option2AContext,
+                     e:EnforcedEffect<Launch>){{{body}}}"
         );
         fs::write(&path, source).unwrap();
         rustc()
@@ -80,7 +82,7 @@ fn downstream_cannot_forge_or_reuse_capabilities() {
                 }
                 let control = compile(
                     &json,
-                    "let _=serde_json::from_str::<Role>(\"null\"); let _=v.launch(p,s,0);",
+                    "let _=serde_json::from_str::<Role>(\"null\"); let _=cg.enforce_launch(v,p,s,0,dg,o2); let _=e.effect_id(); let _=mg.mode(); let _=ml.lease_fenced;",
                 );
                 assert!(
                     control.status.success(),
@@ -128,6 +130,34 @@ fn downstream_cannot_forge_or_reuse_capabilities() {
                         "let _=Verifier::from_local_root_for_test(todo!(),0);",
                         "E0599",
                     ),
+                    ("let _=EnforcedEffect::<Launch>{..e};", "private"),
+                    (
+                        "let _=serde_json::from_str::<EnforcedEffect<Launch>>(\"{}\");",
+                        "Deserialize",
+                    ),
+                    ("let _=serde_json::to_string(&e);", "Serialize"),
+                    ("let _=e.clone();", "E0599"),
+                    ("let _=cg.enforce_launch(v,s,0,dg,o2);", "E0061"),
+                    ("let _=cg.enforce_connect(v,p,s,0,dg,o2);", "E0308"),
+                    ("let _=mg.enforce_launch(v,s,0,ml,o2);", "E0061"),
+                    ("let _=mg.enforce_connect(v,p,s,0,ml,o2);", "E0308"),
+                    (
+                        "let _=cg.enforce_launch(v,p,s,0,dg,o2); let _=mg.enforce_launch(v,p,s,0,ml,o2);",
+                        "E0382",
+                    ),
+                    (
+                        "let _=ControllerGate{mode:EnforcementMode::Active};",
+                        "private",
+                    ),
+                    (
+                        "let _=MachineGate{mode:EnforcementMode::Active};",
+                        "private",
+                    ),
+                    ("let _=raw_launch_sink(todo!());", "E0425"),
+                    ("let _=raw_apply_sink(todo!());", "E0425"),
+                    ("let _=raw_project_sink(todo!());", "E0425"),
+                    ("let _=raw_browse_sink(todo!());", "E0425"),
+                    ("let _=raw_connect_sink(todo!());", "E0425"),
                 ] {
                     let result = compile(&json, body);
                     let err = String::from_utf8_lossy(&result.stderr);
@@ -150,6 +180,8 @@ fn no_raw_effect_adapter_or_public_issuer_in_shadow_module() {
             "pub fn issue",
             "pub fn consume",
             "pub(crate) fn issue",
+            "pub fn raw_",
+            "pub(crate) fn raw_",
             "Command::",
             "TcpStream",
             "reqwest::",

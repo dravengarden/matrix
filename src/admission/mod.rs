@@ -1,5 +1,6 @@
 //! Pure P10-A shadow admission. No dispatch, reservation, writer or live probe.
 mod budget;
+mod enforcement;
 mod lifetime;
 mod profiles;
 mod shadow;
@@ -7,6 +8,7 @@ mod sites;
 use crate::matrix_policy_floor::*;
 use crate::store::policy_profiles::{EffectivePolicy, Floor};
 pub use budget::*;
+pub use enforcement::*;
 pub use lifetime::*;
 pub use profiles::*;
 pub use shadow::*;
@@ -42,6 +44,7 @@ pub enum Refusal {
     Approval,
     Lineage,
     ReviewLimit,
+    Frozen,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]

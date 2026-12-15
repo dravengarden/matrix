@@ -207,6 +207,9 @@ const TABLES: &[&str] = &[
     "portolan_audit",
     "portolan_outbox",
     "portolan_watermark",
+    "p10_admission_freezes",
+    "p10_admission_records",
+    "p10_reservation_ledger",
 ];
 
 const EVAL_LEDGER_TABLES: &[&str] = &[
@@ -602,6 +605,11 @@ fn require_tables(
     Ok(())
 }
 
+const P10B_TABLES: &[&str] = &[
+    "p10_admission_freezes",
+    "p10_admission_records",
+    "p10_reservation_ledger",
+];
 const P9B_TABLES: &[&str] = &[
     "specialized_tool_grants",
     "specialized_tool_holds",
@@ -624,8 +632,14 @@ const POLICY_TABLES: &[&str] = &[
     "session_policy_intents",
 ];
 
-async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool, bool)> {
+async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool, bool, bool)> {
     let available = postgres_tables(snapshot).await?;
+    let pre_p10b = P10B_TABLES.iter().all(|name| !available.contains(*name))
+        && !sql::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 148 AND success)",
+        )
+        .fetch_one(&mut *snapshot)
+        .await?;
     let pre_p9b = P9B_TABLES.iter().all(|name| !available.contains(*name))
         && !sql::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 147 AND success)",
@@ -653,13 +667,14 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool, 
             .iter()
             .chain(EVAL_LEDGER_TABLES)
             .copied()
+            .filter(|name| !pre_p10b || !P10B_TABLES.contains(name))
             .filter(|name| !pre_p9b || !P9B_TABLES.contains(name))
             .filter(|name| !pre_dispatch || *name != "pi_dispatch_reservations")
             .filter(|name| !pre_supply || !SUPPLY_TABLES.contains(name))
             .filter(|name| !legacy || !POLICY_TABLES.contains(name)),
         "PostgreSQL",
     )?;
-    Ok((legacy, pre_supply, pre_dispatch, pre_p9b))
+    Ok((legacy, pre_supply, pre_dispatch, pre_p9b, pre_p10b))
 }
 
 async fn copy_snapshot(
@@ -675,7 +690,7 @@ async fn copy_snapshot(
         .execute(&mut *snapshot)
         .await
         .context("configuring source snapshot")?;
-    let (legacy, pre_supply, pre_dispatch, pre_p9b) = check_source(&mut snapshot).await?;
+    let (legacy, pre_supply, pre_dispatch, pre_p9b, pre_p10b) = check_source(&mut snapshot).await?;
     require_tables(
         &sqlite_tables(main).await?,
         TABLES.iter().copied(),
@@ -722,6 +737,7 @@ async fn copy_snapshot(
                 || (pre_supply && SUPPLY_TABLES.contains(&table))
                 || (pre_dispatch && table == "pi_dispatch_reservations")
                 || (pre_p9b && P9B_TABLES.contains(&table))
+                || (pre_p10b && P10B_TABLES.contains(&table))
             {
                 copied.insert(table.to_owned(), 0);
                 continue;
@@ -1125,6 +1141,74 @@ mod tests {
         );
     }
 
+    async fn seed_p10b_copy(source: &Store) -> crate::store::admission_ledger::P10ReservationKey {
+        use crate::store::admission_ledger::{
+            NewP10Reservation, P10HardKind, P10ReservationKey, P10ReservationTransition,
+        };
+        for statement in [
+            "ALTER TABLE p10_reservation_ledger ADD CONSTRAINT p10_durable_sync CHECK(current_setting('synchronous_commit')='on')",
+            "INSERT INTO p10_admission_freezes VALUES ('global','launch','frozen',FALSE,'cutover-drain',1,NULL,NULL,1000,1000,NULL,TRUE,TRUE,1)",
+            "INSERT INTO p10_admission_records VALUES ('o','adm-00000001','s',0,'eff-00000001','op-p10-1',repeat('c',64),'pre_p7',NULL,NULL,'{}','Ovh','Hawk','g1',repeat('d',64),1,'admitted',NULL,1000)",
+        ] {
+            source.execute_for_test(statement).await.unwrap();
+        }
+        source
+            .p10_hold_bound(&NewP10Reservation {
+                owner_user_id: "o".into(),
+                operation_id: "op-p10-1".into(),
+                effect_id: "eff-00000001".into(),
+                pool: "pool-main".into(),
+                window_id: "w-2026-12".into(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: "e".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 100_000,
+                bound_amount: Some(25_000),
+                admission_id: Some("adm-00000001".into()),
+                now_ms: 1000,
+            })
+            .await
+            .unwrap();
+        let key = P10ReservationKey {
+            owner_user_id: "o".into(),
+            operation_id: "op-p10-1".into(),
+            effect_id: "eff-00000001".into(),
+            pool: "pool-main".into(),
+            window_id: "w-2026-12".into(),
+            kind: P10HardKind::UsdMicros,
+        };
+        source
+            .p10_transition_reservation(&key, &P10ReservationTransition::MarkUnknown, 1001)
+            .await
+            .unwrap();
+        key
+    }
+
+    async fn check_p10b_copy(
+        target: &Store,
+        key: &crate::store::admission_ledger::P10ReservationKey,
+    ) {
+        use crate::store::admission_ledger::{P10FreezeState, P10ReservationState};
+        let freeze = target
+            .load_p10_admission_freeze("global", "launch")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(freeze.state, P10FreezeState::Frozen);
+        assert!(!freeze.enforcement_enabled);
+        let adm = target
+            .load_p10_admission("o", "adm-00000001")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(adm.session_id, "s");
+        let res = target.load_p10_reservation(key).await.unwrap().unwrap();
+        assert_eq!(res.state, P10ReservationState::Unknown);
+        assert_eq!(res.bound_amount, 25_000);
+    }
+
     #[tokio::test]
     #[ignore = "run nix develop -c just test-postgres"]
     async fn postgres_reader_floor_copy() {
@@ -1184,6 +1268,7 @@ mod tests {
         ] {
             source.execute_for_test(statement).await.unwrap();
         }
+        let p10_key = seed_p10b_copy(&source).await;
         source
             .reserve_pi_dispatch(
                 "owner",
@@ -1207,11 +1292,15 @@ mod tests {
         for table in P9B_TABLES {
             assert_eq!(report.tables[*table], 1);
         }
+        for table in P10B_TABLES {
+            assert_eq!(report.tables[*table], 1);
+        }
         assert_eq!(report.integrity_check, "ok");
         let target = Store::connect(&target_url, artifacts).await.unwrap();
         check_dispatch_replay(&target).await;
         target.migrate().await.unwrap();
         check_readers(&target).await;
+        check_p10b_copy(&target, &p10_key).await;
         check_replacement_fences(&target).await;
         check_overlay_copy(&source, &target).await;
         check_reverse(&source, &target).await;
