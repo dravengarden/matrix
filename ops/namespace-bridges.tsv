@@ -68,6 +68,9 @@ MATRIX_TELEMETRY_RETAINED_FILES	COWBOY_TELEMETRY_RETAINED_FILES	read-if-absent	W
 MATRIX_TELEMETRY_RETAIN_SECONDS	COWBOY_TELEMETRY_RETAIN_SECONDS	read-if-absent	W4	src/serve_args.rs
 MATRIX_TELEMETRY_SEGMENT_BYTES	COWBOY_TELEMETRY_SEGMENT_BYTES	read-if-absent	W4	src/serve_args.rs
 MATRIX_TELEMETRY_WRITER_POLICY	COWBOY_TELEMETRY_WRITER_POLICY	read-if-absent	W4	src/serve_args.rs
+MATRIX_TEST_NATIVE_NAVIGATION_ADAPTER	COWBOY_TEST_NATIVE_NAVIGATION_ADAPTER	pinned Zed harness projection	W4	scripts/with-zed-test-env
+MATRIX_TEST_NATIVE_SYNC_SERVER	COWBOY_TEST_NATIVE_SYNC_SERVER	pinned Zed harness projection	W4	scripts/with-zed-test-env
+MATRIX_TEST_NAVIGATION_LSP	COWBOY_TEST_NAVIGATION_LSP	pinned Zed harness projection	W4	scripts/with-zed-test-env
 MATRIX_TOKIO_WORKERS	COWBOY_TOKIO_WORKERS	read-if-absent	W4	src/config/compat.rs,components/cli/src/main.rs,components/server/src/main.rs,components/server-runtime/src/server/startup_tasks.rs
 MATRIX_USER_TOKEN	COWBOY_USER_TOKEN	read-if-absent	W4	src/serve_args.rs
 MATRIX_WEB_ROOT	COWBOY_WEB_ROOT	read-if-absent	W4	src/serve_args.rs

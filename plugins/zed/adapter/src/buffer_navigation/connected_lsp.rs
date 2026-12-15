@@ -15,7 +15,7 @@ const B: &str = "// b🙂q\npub struct Target;\n";
 
 pub(crate) fn configure(root: &Path) {
     let fixture = std::fs::canonicalize(
-        std::env::var_os("MATRIX_TEST_NAVIGATION_LSP")
+        std::env::var_os("COWBOY_TEST_NAVIGATION_LSP")
             .expect("the conformance recipe must supply its exact built LSP fixture"),
     )
     .expect("build the test-only LSP example first");
