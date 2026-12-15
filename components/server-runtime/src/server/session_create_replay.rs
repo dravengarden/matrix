@@ -770,10 +770,15 @@ pub(super) async fn p10_reload_provider_upgrade(
             (StatusCode::ACCEPTED, "reloading installed Provider version").into_response()
         }
         Err(error) => {
-            if error.contains("session no longer exists")
+            if error.starts_with(super::session_maintenance::WAIT_PREFIX)
+                || error == crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD
+                || error.contains("session no longer exists")
                 || error.contains("execution environment was lost")
                 || error.contains("session has an active turn")
                 || error.contains("agent advance is pending")
+                || error.contains("session is finishing hibernation")
+                || error.contains("session Machine is not connected")
+                || error.contains("is not connected")
             {
                 p10_settle_proven_non_delivery(
                     state,

@@ -342,12 +342,17 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
 }
 
 fn is_proven_non_delivery_send_error(error: &str) -> bool {
-    error.contains("is not connected")
+    error.starts_with(super::super::session_maintenance::WAIT_PREFIX)
+        || error == crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD
+        || error.contains("agent advance is pending")
+        || error.contains("finishing hibernation")
+        || error.contains("is not connected")
         || error.contains("disconnected before prompt handoff")
         || error.contains("is not permitted")
         || error.contains("P10 admission frozen")
         || error.contains("lacks fresh authenticated egress")
         || error.contains("Execution recovery failed")
+        || error.contains("execution environment was lost")
         || error.contains("session workspace")
         || error.contains("unknown session")
         || error.contains("trashed")
@@ -1168,5 +1173,172 @@ mod sol_delivery_tests {
             store.get_setting(&key).await.unwrap(),
             Some(json!(confirmed))
         );
+    }
+
+    #[tokio::test]
+    async fn p10_wake_admission_waiting_for_resources_refusal_retries_cleanly() {
+        use crate::store::admission_ledger::{P10FreezeRequest, P10HardKind, P10UnfreezeRequest};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let frozen = store
+            .p10_freeze_admission(&P10FreezeRequest {
+                scope: crate::supervisor::p10::P10_SCOPE_GLOBAL.into(),
+                capability: crate::supervisor::p10::P10_CAP_DELIVER.into(),
+                reason: "r3-wake-test".into(),
+                in_flight_drained: true,
+                min_reader_schema: 1,
+                now_ms: 100_000,
+            })
+            .await
+            .unwrap();
+        store
+            .p10_unfreeze_admission(&P10UnfreezeRequest {
+                scope: crate::supervisor::p10::P10_SCOPE_GLOBAL.into(),
+                capability: crate::supervisor::p10::P10_CAP_DELIVER.into(),
+                expected_freeze_epoch: frozen.freeze_epoch,
+                evidence_digest: "e".repeat(64),
+                evidence_observed_at_ms: 100_500,
+                explicit_unfreeze: true,
+                enable_enforcement: true,
+                now_ms: 101_000,
+            })
+            .await
+            .unwrap();
+        store
+            .execute_for_test(
+                "INSERT INTO users(id, username, password_algo, password_hash) \
+                 VALUES ('alice', 'alice', 'argon2id', 'hash') ON CONFLICT DO NOTHING",
+            )
+            .await
+            .unwrap();
+        store
+            .execute_for_test(
+                "INSERT INTO machines(id, display_name, connection_mode, platform, architecture) \
+                 VALUES ('local', 'Local', 'local', 'linux', 'x86_64') ON CONFLICT DO NOTHING",
+            )
+            .await
+            .unwrap();
+
+        let id = "sess-r3-wake-wait";
+        let meta: crate::core::SessionMeta = serde_json::from_value(json!({
+            "id": id,
+            "provider": "custom-test",
+            "machine_id": "local",
+            "cwd": "/tmp",
+            "title": "Wake wait test",
+            "status": "running",
+            "owner_user_id": "alice",
+            "provider_version": "1.0.0",
+            "provider_generation_digest": "sha256:gen-r3-1"
+        }))
+        .unwrap();
+        store.insert_session(&meta).await.unwrap();
+        assert!(state.hub.project_persisted_session(meta));
+
+        // Register a mock RemoteRuntime on "local" with NO worker yet so
+        // `delivery_admission` invokes `wake_admission`.
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![]);
+        state.runtime_router.install("local".into(), runtime);
+
+        let block_wake = Arc::new(AtomicBool::new(true));
+        let block_flag = Arc::clone(&block_wake);
+        state
+            .supervisor
+            .set_wake_admission(Arc::new(move |_session_id| {
+                if block_flag.load(Ordering::SeqCst) {
+                    Err(format!(
+                        "{}all worker slots are occupied",
+                        super::super::session_maintenance::WAIT_PREFIX
+                    ))
+                } else {
+                    Ok(Box::new(()))
+                }
+            }));
+
+        let cmid = "api:r3-wake-prompt-1";
+        let blocks = vec![ContentBlock::from("hello after wake".to_owned())];
+        // Attempt 1: wake_admission refuses with "Waiting for resources: ...".
+        let first = dispatch_with_p10_guard(
+            state,
+            None,
+            id,
+            "hello after wake",
+            &[],
+            blocks.clone(),
+            cmid,
+            None,
+            None,
+            None,
+        )
+        .await;
+        match first {
+            SyncSendOutcome::SendError(ref msg) => {
+                assert!(
+                    msg.starts_with(super::super::session_maintenance::WAIT_PREFIX),
+                    "expected WAIT_PREFIX, got {msg}"
+                );
+            }
+            SyncSendOutcome::Sent { .. } => panic!("unexpected Sent"),
+            SyncSendOutcome::RequeueByFence => panic!("unexpected RequeueByFence"),
+            SyncSendOutcome::WakeForAgent(r) => panic!("unexpected WakeForAgent({r:?})"),
+            SyncSendOutcome::HandoffRefusal(r) => panic!("unexpected HandoffRefusal({r})"),
+            SyncSendOutcome::Ready => panic!("unexpected Ready"),
+        }
+
+        // Must NOT leak a slot or latch an Unknown reservation.
+        let exp1 = store
+            .p10_pool_exposure(
+                "alice",
+                &format!("session:{id}"),
+                "active",
+                P10HardKind::Concurrency,
+                64,
+            )
+            .await
+            .unwrap();
+        assert_eq!(exp1.held, 0);
+        assert_eq!(exp1.uncertain_held, 0);
+
+        // Attempt 2: capacity frees up -> same prompt cmid delivers cleanly!
+        block_wake.store(false, Ordering::SeqCst);
+        let second = dispatch_with_p10_guard(
+            state,
+            None,
+            id,
+            "hello after wake",
+            &[],
+            blocks,
+            cmid,
+            None,
+            None,
+            None,
+        )
+        .await;
+        match second {
+            SyncSendOutcome::Sent { .. } => {}
+            SyncSendOutcome::SendError(err) => {
+                panic!("retry after Waiting for resources failed with SendError: {err}")
+            }
+            SyncSendOutcome::HandoffRefusal(r) => {
+                panic!("retry after Waiting for resources failed with HandoffRefusal: {r}")
+            }
+            _ => panic!("retry after Waiting for resources returned unexpected outcome"),
+        }
+        let exp2 = store
+            .p10_pool_exposure(
+                "alice",
+                &format!("session:{id}"),
+                "active",
+                P10HardKind::Concurrency,
+                64,
+            )
+            .await
+            .unwrap();
+        assert_eq!(exp2.held, 0);
+        assert_eq!(exp2.uncertain_held, 0);
+        assert_eq!(exp2.settled, 0);
     }
 }

@@ -428,11 +428,19 @@ impl P10EffectGuard {
     /// the real effect. Replaying an already `Dispatched`, `Final`, or
     /// `NonDispatch` operation returns its recorded state rather than a false
     /// `admission_frozen` error; `Unknown` always fails closed.
+    ///
+    /// For multi-key guards (e.g. `Concurrency` + `UsdMicros`), tracks ONLY
+    /// keys newly transitioned from `Prepared -> Dispatched` in this call and
+    /// settles those keys with `SettleFinal(0)` if a later key fails, so an
+    /// earlier key is never stranded in `Dispatched` while keys that were
+    /// already `Dispatched` on entry are never auto-settled.
     pub async fn mark_dispatched_checked(
         &self,
         store: &Store,
         now_ms: i64,
     ) -> std::result::Result<P10DispatchTransition, P10LiveGateError> {
+        let ts = now_ms.max(1);
+        let mut states = Vec::with_capacity(self.keys.len());
         let mut outcome = P10DispatchTransition::DispatchedNow;
         for key in &self.keys {
             let Some(row) = store
@@ -450,38 +458,46 @@ impl P10EffectGuard {
                         operation_id: key.operation_id.clone(),
                     });
                 }
-                P10ReservationState::Final => {
-                    outcome = P10DispatchTransition::AlreadyFinal;
-                }
+                P10ReservationState::Final => outcome = P10DispatchTransition::AlreadyFinal,
                 P10ReservationState::NonDispatch => {
                     outcome = P10DispatchTransition::AlreadyNonDispatch;
                 }
                 P10ReservationState::Dispatched => {
                     outcome = P10DispatchTransition::AlreadyDispatched;
                 }
-                P10ReservationState::Prepared => {
-                    store
-                        .p10_transition_reservation(
-                            key,
-                            &P10ReservationTransition::MarkDispatched,
-                            now_ms.max(1),
-                        )
-                        .await
-                        .map_err(|err| {
-                            let msg = err.to_string();
-                            tracing::warn!(%err, operation = %key.operation_id, "P10 MarkDispatched failed");
-                            if msg.contains("frozen") {
-                                P10LiveGateError::Frozen {
-                                    capability: key.pool.clone(),
-                                }
-                            } else {
-                                P10LiveGateError::StoreUnavailable(msg)
-                            }
-                        })?;
+                P10ReservationState::Prepared => {}
+            }
+            states.push(row.state);
+        }
+        if outcome != P10DispatchTransition::DispatchedNow {
+            return Ok(outcome);
+        }
+
+        let mut newly_dispatched: Vec<&P10ReservationKey> = Vec::new();
+        for (key, state) in self.keys.iter().zip(states) {
+            if state != P10ReservationState::Prepared {
+                continue;
+            }
+            match store
+                .p10_transition_reservation(key, &P10ReservationTransition::MarkDispatched, ts)
+                .await
+            {
+                Ok(_) => newly_dispatched.push(key),
+                Err(err) => {
+                    rollback_newly_dispatched(store, &newly_dispatched, ts).await;
+                    let msg = err.to_string();
+                    tracing::warn!(%err, operation = %key.operation_id, "P10 MarkDispatched failed");
+                    return Err(if msg.contains("frozen") {
+                        P10LiveGateError::Frozen {
+                            capability: key.pool.clone(),
+                        }
+                    } else {
+                        P10LiveGateError::StoreUnavailable(msg)
+                    });
                 }
             }
         }
-        Ok(outcome)
+        Ok(P10DispatchTransition::DispatchedNow)
     }
 
     pub async fn settle_final(
@@ -642,6 +658,28 @@ pub async fn cancel_queued_prepared_session_hold(
         }
     }
     Ok(cancelled)
+}
+
+async fn rollback_newly_dispatched(
+    store: &Store,
+    newly_dispatched: &[&P10ReservationKey],
+    now_ms: i64,
+) {
+    for key in newly_dispatched {
+        let transition = P10ReservationTransition::SettleFinal {
+            receipt_ref: format!("partial-dispatch-rollback:{}", key.effect_id),
+            charged_amount: 0,
+        };
+        if let Err(err) = transition_with_retry(store, key, &transition, now_ms).await {
+            tracing::error!(
+                %err,
+                operation = %key.operation_id,
+                effect = %key.effect_id,
+                pool = %key.pool,
+                "failed to roll back newly-dispatched P10 reservation key after partial failure"
+            );
+        }
+    }
 }
 
 async fn transition_with_retry(

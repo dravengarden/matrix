@@ -1257,3 +1257,211 @@ async fn live_generation_and_policy_changes_invalidate_and_wake_egress_bridge_im
         .expect("policy change must wake EgressBridge::challenge() immediately");
     assert_ne!(third_payload, second_payload);
 }
+
+#[tokio::test]
+async fn multi_key_mark_dispatched_partial_failure_rolls_back_only_newly_dispatched_keys() {
+    use crate::store::admission_ledger::{NewP10Reservation, P10ReservationTransition};
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}",
+        dir.path().join("r3-multikey.sqlite").display()
+    );
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let (pre_p7_id, _p7_id, _digest, _snap) = seed_pre_p7_and_p7_sessions(&store).await;
+    enable_p10_capability(&store, P10_SCOPE_GLOBAL, P10_CAP_DELIVER).await;
+    enable_p10_capability(&store, P10_SCOPE_GLOBAL, P10_CAP_LAUNCH).await;
+
+    let intent = "a".repeat(64);
+    let r1 = store
+        .p10_hold_bound(
+            &[P10_SCOPE_GLOBAL],
+            &[P10_CAP_DELIVER],
+            &NewP10Reservation {
+                owner_user_id: OWNER_ALICE.into(),
+                operation_id: "op-r3-partial".into(),
+                effect_id: "eff-r3-partial".into(),
+                pool: format!("session:{pre_p7_id}"),
+                window_id: "active".into(),
+                kind: P10HardKind::Concurrency,
+                intent_digest: intent.clone(),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 64,
+                bound_amount: Some(1),
+                admission_id: None,
+                now_ms: 500_000,
+            },
+        )
+        .await
+        .unwrap();
+    let r2 = store
+        .p10_hold_bound(
+            &[P10_SCOPE_GLOBAL],
+            &[P10_CAP_LAUNCH],
+            &NewP10Reservation {
+                owner_user_id: OWNER_ALICE.into(),
+                operation_id: "op-r3-partial".into(),
+                effect_id: "eff-r3-partial".into(),
+                pool: format!("session_spend:{pre_p7_id}"),
+                window_id: "lifetime".into(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: intent,
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 100_000,
+                bound_amount: Some(1),
+                admission_id: None,
+                now_ms: 500_000,
+            },
+        )
+        .await
+        .unwrap();
+    let guard = P10EffectGuard::from_records(None, &[r1, r2]);
+
+    // Freeze ONLY key 2's capability (`launch`) so key 1 transitions Prepared -> Dispatched
+    // while key 2 fails MarkDispatched with Frozen.
+    store
+        .p10_freeze_admission(&P10FreezeRequest {
+            scope: P10_SCOPE_GLOBAL.into(),
+            capability: P10_CAP_LAUNCH.into(),
+            reason: "r3-partial-key2-freeze".into(),
+            in_flight_drained: false,
+            min_reader_schema: 1,
+            now_ms: 500_100,
+        })
+        .await
+        .unwrap();
+
+    let err = guard
+        .mark_dispatched_checked(&store, 500_200)
+        .await
+        .expect_err("key 2 frozen must fail MarkDispatched");
+    assert!(matches!(err, P10LiveGateError::Frozen { .. }));
+
+    // Key 1 (newly transitioned in this call) must be rolled back to Final(0), NOT stranded in Dispatched!
+    let k1_after = store
+        .load_p10_reservation(&guard.keys[0])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(k1_after.state, P10ReservationState::Final);
+    assert_eq!(k1_after.charged_amount, Some(0));
+
+    // Caller's `cancel_if_prepared` cleans up key 2 cleanly.
+    guard
+        .cancel_if_prepared(&store, "cancel-key2", 500_210)
+        .await;
+    let k2_after = store
+        .load_p10_reservation(&guard.keys[1])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(k2_after.state, P10ReservationState::NonDispatch);
+
+    // Zero leaked holds -> freeze drain succeeds cleanly!
+    let exp = store
+        .p10_pool_exposure(
+            OWNER_ALICE,
+            &format!("session:{pre_p7_id}"),
+            "active",
+            P10HardKind::Concurrency,
+            64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(exp.held, 0);
+    assert_eq!(exp.settled, 0);
+    store
+        .p10_freeze_admission(&P10FreezeRequest {
+            scope: P10_SCOPE_GLOBAL.into(),
+            capability: P10_CAP_DELIVER.into(),
+            reason: "r3-verify-drain".into(),
+            in_flight_drained: true,
+            min_reader_schema: 1,
+            now_ms: 500_300,
+        })
+        .await
+        .expect("no stranded Dispatched keys so drain must succeed");
+
+    // Also verify: if key 1 was ALREADY Dispatched on entry, mark_dispatched_checked
+    // returns AlreadyDispatched WITHOUT auto-settling key 1!
+    let intent_b = "b".repeat(64);
+    let b1 = store
+        .p10_hold_bound(
+            &[P10_SCOPE_GLOBAL],
+            &[P10_CAP_CREATE],
+            &NewP10Reservation {
+                owner_user_id: OWNER_ALICE.into(),
+                operation_id: "op-r3-already-disp".into(),
+                effect_id: "eff-r3-already-disp".into(),
+                pool: format!("session:{pre_p7_id}"),
+                window_id: "active".into(),
+                kind: P10HardKind::Concurrency,
+                intent_digest: intent_b.clone(),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 64,
+                bound_amount: Some(1),
+                admission_id: None,
+                now_ms: 500_400,
+            },
+        )
+        .await
+        .unwrap();
+    let b2 = store
+        .p10_hold_bound(
+            &[P10_SCOPE_GLOBAL],
+            &[P10_CAP_CREATE],
+            &NewP10Reservation {
+                owner_user_id: OWNER_ALICE.into(),
+                operation_id: "op-r3-already-disp".into(),
+                effect_id: "eff-r3-already-disp".into(),
+                pool: format!("session_spend:{pre_p7_id}"),
+                window_id: "lifetime".into(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: intent_b,
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 100_000,
+                bound_amount: Some(1),
+                admission_id: None,
+                now_ms: 500_400,
+            },
+        )
+        .await
+        .unwrap();
+    let guard_b = P10EffectGuard::from_records(None, &[b1, b2]);
+    store
+        .p10_transition_reservation(
+            &guard_b.keys[0],
+            &P10ReservationTransition::MarkDispatched,
+            500_410,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        guard_b
+            .mark_dispatched_checked(&store, 500_420)
+            .await
+            .unwrap(),
+        P10DispatchTransition::AlreadyDispatched
+    );
+    // Key 1 remains Dispatched (NEVER auto-settled!).
+    assert_eq!(
+        store
+            .load_p10_reservation(&guard_b.keys[0])
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        P10ReservationState::Dispatched
+    );
+}

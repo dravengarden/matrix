@@ -2110,6 +2110,9 @@ impl Broker {
                 if unit_verified {
                     peer.floor_confined = true;
                 }
+                if host_cgroup_verified {
+                    peer.host_cgroup_confined = true;
+                }
                 peer.snapshot.launch.as_ref().map(|l| l.provider.clone())
             } else {
                 None
@@ -2136,7 +2139,7 @@ impl Broker {
             return;
         }
         let unit = format!("{}.service", worker_unit_name(&self.args.socket, id));
-        let (provider, floor_confined) = {
+        let (provider, floor_confined, host_cgroup_confined) = {
             let workers = self.workers.lock();
             let Some(peer) = workers.get(id) else {
                 return;
@@ -2144,6 +2147,7 @@ impl Broker {
             (
                 peer.snapshot.launch.as_ref().map(|l| l.provider.clone()),
                 peer.floor_confined,
+                peer.host_cgroup_confined,
             )
         };
         crate::machine_floor::p10_runtime::observe_worker_unit_confinement(
@@ -2151,7 +2155,7 @@ impl Broker {
             &unit,
             provider.as_deref(),
             floor_confined,
-            false,
+            host_cgroup_confined,
         );
     }
     pub(super) fn floor_prompt_allowed(&self, peer: &WorkerPeer) -> bool {

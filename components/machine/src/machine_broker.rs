@@ -320,8 +320,7 @@ struct WorkerPeer {
     welcomed: bool,
     replay_deferred: bool,
     last_seen: Instant,
-    /// Duplicate of the broker end of this connection, used only to measure
-    /// frames the worker already delivered but the broker has not read.
+    /// Duplicate broker fd used only to measure unread delivered worker frames.
     receive_probe: Option<Arc<OwnedFd>>,
     liveness: Option<Arc<liveness::Connection>>,
     negotiated_protocol: u16,
@@ -331,6 +330,7 @@ struct WorkerPeer {
     last_hinted_target: Option<crate::runtime_wire::DeliveryTarget>,
     crashed_drain_fenced: bool,
     floor_confined: bool,
+    host_cgroup_confined: bool,
     floor_binding: Option<(String, String)>,
     peer_pid: Option<u32>,
     /// Highest `runtime_seq` reflected in `snapshot.pending_prompt_count` so
@@ -5833,6 +5833,81 @@ mod tests {
             })
             .await;
 
+        crate::machine_floor::p10_runtime::remove_worker_lease(id);
+    }
+
+    #[tokio::test]
+    async fn active_mode_surviving_host_cgroup_confined_worker_gets_lease_on_first_launch() {
+        let (mut broker, mut launch, _) = reconnecting_worker_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        broker.args.provider_store = Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                dir.path(),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".into(),
+            )
+            .unwrap(),
+        );
+        broker
+            .args
+            .provider_store
+            .install_floor_worker_fixture(&mut launch);
+        let id = "sess-r3-restart-cgroup";
+        launch.session_id = id.into();
+        let mut snapshot = broker.workers.lock().remove("sess-1").unwrap().snapshot;
+        snapshot.session_id = id.into();
+        snapshot.launch = Some(launch);
+        snapshot.state = WorkerState::Running;
+        snapshot.current_turn_id = None;
+        // Simulate Machine restart: broker.sessions is empty and peer connects with launch=None.
+        broker.sessions.lock().clear();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (ctrl, _acks) = mpsc::unbounded_channel();
+        broker.install_controller(ctrl);
+        crate::machine_floor::p10_runtime::remove_worker_lease(id);
+
+        let isolated = Arc::new(Mutex::new(Vec::<String>::new()));
+        let isolated_sink = Arc::clone(&isolated);
+        crate::machine_floor::p10_runtime::resident_leases().set_isolation_hook(Some(Arc::new(
+            move |key, _unit, _reason| {
+                isolated_sink.lock().push(key.to_owned());
+            },
+        )));
+
+        crate::machine_floor::p10_runtime::TEST_P10_MACHINE_MODE
+            .scope(crate::matrix_policy_floor::EnforcementMode::Active, async {
+                crate::machine_floor::TEST_ADMITTED_VENDOR
+                    .scope("antigravity", async {
+                        let mut peer = account_unit::new_registered_peer(
+                            id, "epoch-1", "gen-1", None, 2, tx, false, false,
+                        );
+                        // Simulate observe_worker_floor result: unit_verified=false,
+                        // host_cgroup_verified=true persisted on WorkerPeer while launch=None.
+                        peer.floor_confined = false;
+                        peer.host_cgroup_confined = true;
+                        broker.workers.lock().insert(id.into(), peer);
+                        broker.mark_worker_welcomed(id, 2);
+
+                        // First launch snapshot arrives after restart.
+                        assert!(broker.update_snapshot(snapshot.clone(), 2));
+                        assert!(
+                            crate::machine_floor::p10_runtime::worker_lease_allows_prompt(
+                                id,
+                                "antigravity"
+                            ),
+                            "surviving host-cgroup-confined protected worker must receive a lease on first launch"
+                        );
+                    })
+                    .await;
+            })
+            .await;
+
+        crate::machine_floor::p10_runtime::resident_leases().set_isolation_hook(None);
+        assert!(
+            !isolated.lock().iter().any(|k| k.contains(id)),
+            "host-cgroup-confined surviving worker must NOT be isolated: {:?}",
+            isolated.lock()
+        );
         crate::machine_floor::p10_runtime::remove_worker_lease(id);
     }
 

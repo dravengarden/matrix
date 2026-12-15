@@ -1065,6 +1065,7 @@ pub(super) fn new_registered_peer(
         last_hinted_target: None,
         crashed_drain_fenced: false,
         floor_confined: false,
+        host_cgroup_confined: false,
         floor_binding: None,
         peer_pid: None,
         pending_prompt_watermark_seq: 0,
