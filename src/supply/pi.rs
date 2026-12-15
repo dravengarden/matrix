@@ -232,11 +232,23 @@ impl Inference<'_> {
         let target = endpoint.clone();
         let client =
             tokio::task::spawn_blocking(move || destination::client(&target, &resolver)).await??;
+        self.dispatch_with_client(client, endpoint, body, issuer, release)
+            .await
+    }
+
+    async fn dispatch_with_client(
+        &self,
+        client: reqwest::Client,
+        endpoint: url::Url,
+        body: Value,
+        issuer: &SupplyV1,
+        release: impl FnOnce() -> Result<super::custody::Enrolled>,
+    ) -> Result<Value> {
         let stored = release()?;
         let key = stored.key();
         ensure!(issuer == key.issuer, "wrong credential issuer");
         self.authorize(&key)?;
-        let request = client.post(endpoint.clone()).json(&body);
+        let request = client.post(endpoint).json(&body);
         let request = match self.descriptor.auth() {
             Auth::Bearer => request.bearer_auth(key.token),
             Auth::ApiKey => request.header("x-api-key", key.token),
@@ -257,6 +269,36 @@ impl Inference<'_> {
             data.extend_from_slice(&bytes);
         }
         Ok(serde_json::from_slice(&data)?)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn send_to_test_endpoint(
+        &self,
+        endpoint: url::Url,
+        issuer: &SupplyV1,
+        release: impl FnOnce() -> Result<super::custody::Enrolled>,
+    ) -> Result<Value> {
+        let body = self.body()?;
+        self.dispatch_to_test_endpoint(endpoint, body, issuer, release)
+            .await
+    }
+
+    #[cfg(feature = "test-support")]
+    async fn dispatch_to_test_endpoint(
+        &self,
+        endpoint: url::Url,
+        body: Value,
+        issuer: &SupplyV1,
+        release: impl FnOnce() -> Result<super::custody::Enrolled>,
+    ) -> Result<Value> {
+        issuer.floor(Some(self.descriptor))?.admit(None)?;
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()?;
+        self.dispatch_with_client(client, endpoint, body, issuer, release)
+            .await
     }
 }
 
@@ -279,6 +321,19 @@ impl PinnedInference<'_> {
         let body = self.body()?;
         self.inference
             .send_body(body, issuer, resolver, release)
+            .await
+    }
+
+    #[cfg(feature = "test-support")]
+    pub async fn send_to_test_endpoint(
+        &self,
+        endpoint: url::Url,
+        issuer: &SupplyV1,
+        release: impl FnOnce() -> Result<super::custody::Enrolled>,
+    ) -> Result<Value> {
+        let body = self.body()?;
+        self.inference
+            .dispatch_to_test_endpoint(endpoint, body, issuer, release)
             .await
     }
 }

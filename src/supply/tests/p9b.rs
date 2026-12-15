@@ -1372,8 +1372,9 @@ async fn custom_endpoint_same_origin_rev2_and_vault_first_validation() -> Result
             .is_err()
         );
         assert!(
-            db.custom_endpoint_head("owner", "custom-same")
+            db.custom_endpoint_state("owner", "custom-same", None)
                 .await?
+                .0
                 .is_none()
         );
     }
@@ -1460,7 +1461,10 @@ async fn custom_endpoint_same_origin_rev2_and_vault_first_validation() -> Result
         .is_err()
     );
     assert_eq!(
-        db.custom_endpoint_head("owner", "custom-same").await?,
+        db.custom_endpoint_state("owner", "custom-same", None)
+            .await?
+            .0
+            .map(|(r, o, c, _)| (r, o, c)),
         Some((2, "https://one.example.org".into(), 2))
     );
     // Retrying new origin without confirmation MUST still be refused.
@@ -1504,6 +1508,73 @@ async fn custom_endpoint_same_origin_rev2_and_vault_first_validation() -> Result
     .await?;
     assert_eq!(v3.record.revision, 3);
     assert_eq!(v3.record.origin, "https://two.example.org");
+
+    // Stale provider_head fails BEFORE mutating vault (generation stays 3) or DB (rev stays 3).
+    let spec_v4 = CustomEndpointSpec {
+        provider_key: "custom-same".into(),
+        revision: 4,
+        label: "Lab v4".into(),
+        base_url: "https://two.example.org/v4/chat/completions".into(),
+        protocol: descriptor::Protocol::OpenaiChat,
+        auth: Auth::Bearer,
+        models: vec!["lab-4".into()],
+    };
+    assert!(
+        register_custom_endpoint(
+            &db,
+            &auth,
+            &spec_v4,
+            &CustomEndpointRegistration {
+                owner: "owner",
+                account_id: account,
+                expected_revision: 3,
+                provider_head: Some(&v1.provider_pin), // stale rev 1 instead of rev 3
+                credential_generation: 4,
+                owner_confirmed_origin_change: false,
+                api_token: "opaque-v4",
+                now_ms: 4_000,
+            },
+            &GOOD,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        crate::supply::custody::vault_current_generation(&auth, account)?,
+        Some(3)
+    );
+    assert_eq!(
+        db.custom_endpoint_state("owner", "custom-same", None)
+            .await?
+            .0
+            .map(|(r, o, c, _)| (r, o, c)),
+        Some((3, "https://two.example.org".into(), 3))
+    );
+
+    // Exact idempotent replay of v3 returns the exact stored record and Provider pin cleanly.
+    let v3_replay = register_custom_endpoint(
+        &db,
+        &auth,
+        &spec_v3_new_origin,
+        &CustomEndpointRegistration {
+            owner: "owner",
+            account_id: account,
+            expected_revision: 2,
+            provider_head: Some(&v2.provider_pin),
+            credential_generation: 3,
+            owner_confirmed_origin_change: true,
+            api_token: "opaque-v3",
+            now_ms: 3_200,
+        },
+        &GOOD,
+    )
+    .await?;
+    assert_eq!(v3_replay.record, v3.record);
+    assert_eq!(v3_replay.provider_pin, v3.provider_pin);
+    assert_eq!(
+        crate::supply::custody::vault_current_generation(&auth, account)?,
+        Some(3)
+    );
     Ok(())
 }
 
@@ -1640,6 +1711,25 @@ async fn openrouter_discovered_model_signed_pinned_launch_emits_host_and_zdr_pin
         require_zdr: true,
         data_collection_deny: true,
     };
+    // Plain Admission::sign() refuses discovered models BEFORE burning operation_id.
+    assert!(
+        Admission {
+            catalog: &catalog,
+            initiator: Initiator::Person,
+            owner: "owner",
+            agent: &agent,
+            selection: Selector::Exact(&choice),
+            projection: &projection,
+            descriptor: &d,
+            operation_id: "op-or-pinned-1",
+            machine_key: "hawk-key",
+            input: "Explain why sk-ant-example should never appear in provider options",
+        }
+        .sign(&db, &auth)
+        .await
+        .is_err()
+    );
+    // Same operation_id succeeds immediately via sign_pinned (proving sign() did not burn it).
     let signed = Admission {
         catalog: &catalog,
         initiator: Initiator::Person,
@@ -2093,5 +2183,244 @@ async fn relace_grant_dispatch_refuses_disabled_account_rotated_credential_and_a
         err.to_string()
             .contains("rotated_or_mismatched_credential_generation")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn openrouter_catalog_refresh_preserves_verified_and_invalidates_breaking_changes()
+-> Result<()> {
+    let d = descriptor::openrouter()?;
+    let (_dir, db, _agent) =
+        setup_store_with_agent("openrouter", "66666666-6666-4666-8666-666666666666").await?;
+    let provider = d.register(&db, "owner", None, &GOOD).await?;
+    let mut registry = LineageRegistry::new(1)?;
+    registry.register(
+        "openrouter",
+        "anthropic/claude-opus-4.6",
+        LineageRecord {
+            canonical_id: "claude-opus-4.6".into(),
+            maker: "anthropic".into(),
+            family: ModelFamily::Claude,
+            precision: Lineage::Exact,
+        },
+    )?;
+    let entry = OpenRouterCatalogEntry {
+        remote_id: "anthropic/claude-opus-4.6".into(),
+        context_window: 200_000,
+        pricing_revision: 1,
+        data_policy: "zdr".into(),
+        zdr_supported: true,
+        serving_hosts: vec!["anthropic".into()],
+    };
+    let first = ingest_openrouter_catalog(
+        &db,
+        "owner",
+        &provider,
+        &d,
+        &registry,
+        std::slice::from_ref(&entry),
+    )
+    .await?;
+    assert_eq!(first[0].revision, 1);
+
+    // Independently promote agentic -> Verified and tools -> Unsupported on rev 2.
+    let mut card = db
+        .supply_revision("owner", crate::store::supply::Facet::Offering, &first[0])
+        .await?;
+    if let Card::Offering { capabilities, .. } = &mut card {
+        capabilities.insert("agentic".into(), Evidence::Verified);
+        capabilities.insert("tools".into(), Evidence::Unsupported);
+    }
+    let promoted = db.append_supply("owner", Some(&first[0]), &card).await?;
+    assert_eq!(promoted.revision, 2);
+
+    // Re-ingesting identical remote catalog MUST be a no-op preserving Verified & Unsupported.
+    let refreshed = ingest_openrouter_catalog(
+        &db,
+        "owner",
+        &provider,
+        &d,
+        &registry,
+        std::slice::from_ref(&entry),
+    )
+    .await?;
+    assert_eq!(refreshed[0], promoted);
+    let Card::Offering { capabilities, .. } = db
+        .supply_revision(
+            "owner",
+            crate::store::supply::Facet::Offering,
+            &refreshed[0],
+        )
+        .await?
+    else {
+        anyhow::bail!("expected offering");
+    };
+    assert_eq!(capabilities.get("agentic"), Some(&Evidence::Verified));
+    assert_eq!(capabilities.get("tools"), Some(&Evidence::Unsupported));
+
+    // Breaking change (protocol changes) invalidates Verified/Unsupported back to Discovered.
+    let model_card = Card::Model {
+        canonical_id: "claude-opus-4.6".into(),
+        maker: "anthropic".into(),
+        lineage: Lineage::Exact,
+    };
+    let breaking_offer = Card::Offering {
+        provider: provider.clone(),
+        model: Pin {
+            id: "mdl_placeholder".into(),
+            revision: 1,
+        },
+        remote_id: "anthropic/claude-opus-4.6".into(),
+        endpoint: d.endpoint(None)?.to_string(),
+        protocol: Protocol::OpenaiResponses, // breaking protocol change
+        pricing_revision: 1,
+        context_window: 200_000,
+        data_policy: "zdr".into(),
+        capabilities: BTreeMap::from([("agentic".into(), Evidence::Discovered)]),
+        task: Task::Agentic,
+        serving_hosts: vec!["anthropic".into()],
+    };
+    let invalidated = db
+        .ingest_catalog_offerings("owner", &provider, &[(model_card.clone(), breaking_offer)])
+        .await?;
+    assert_eq!(invalidated[0].id, promoted.id);
+    assert_eq!(invalidated[0].revision, 3);
+    let Card::Offering { capabilities, .. } = db
+        .supply_revision(
+            "owner",
+            crate::store::supply::Facet::Offering,
+            &invalidated[0],
+        )
+        .await?
+    else {
+        anyhow::bail!("expected offering");
+    };
+    assert_eq!(capabilities.get("agentic"), Some(&Evidence::Discovered));
+    assert!(!capabilities.contains_key("tools"));
+
+    // Promote rev 3 -> rev 4 Verified, then breaking endpoint change invalidates it on rev 5.
+    let mut card3 = db
+        .supply_revision(
+            "owner",
+            crate::store::supply::Facet::Offering,
+            &invalidated[0],
+        )
+        .await?;
+    if let Card::Offering { capabilities, .. } = &mut card3 {
+        capabilities.insert("agentic".into(), Evidence::Verified);
+    }
+    let rev4 = db
+        .append_supply("owner", Some(&invalidated[0]), &card3)
+        .await?;
+    let breaking_ep_offer = Card::Offering {
+        provider: provider.clone(),
+        model: Pin {
+            id: "mdl_placeholder".into(),
+            revision: 1,
+        },
+        remote_id: "anthropic/claude-opus-4.6".into(),
+        endpoint: "https://openrouter.ai/api/v2/chat/completions".into(), // breaking endpoint change
+        protocol: Protocol::OpenaiResponses,
+        pricing_revision: 1,
+        context_window: 200_000,
+        data_policy: "zdr".into(),
+        capabilities: BTreeMap::from([("agentic".into(), Evidence::Discovered)]),
+        task: Task::Agentic,
+        serving_hosts: vec!["anthropic".into()],
+    };
+    let ep_invalidated = db
+        .ingest_catalog_offerings("owner", &provider, &[(model_card, breaking_ep_offer)])
+        .await?;
+    assert_eq!(ep_invalidated[0].revision, rev4.revision + 1);
+    let Card::Offering { capabilities, .. } = db
+        .supply_revision(
+            "owner",
+            crate::store::supply::Facet::Offering,
+            &ep_invalidated[0],
+        )
+        .await?
+    else {
+        anyhow::bail!("expected offering");
+    };
+    assert_eq!(capabilities.get("agentic"), Some(&Evidence::Discovered));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL test fixture"]
+async fn postgres_p9b_concurrent_catalog_ingest_and_custom_endpoint_tx() -> Result<()> {
+    let url = std::env::vars()
+        .find_map(|(k, v)| k.ends_with("_TEST_POSTGRES_URL").then_some(v))
+        .expect("isolated PostgreSQL gate required");
+    let dir = tempfile::tempdir()?;
+    let db = std::sync::Arc::new(Store::connect(&url, dir.path().join("artifacts")).await?);
+    db.migrate().await?;
+
+    let d = std::sync::Arc::new(descriptor::openrouter()?);
+    let provider = d.register(&db, "owner", None, &GOOD).await?;
+    let registry = std::sync::Arc::new(LineageRegistry::new(1)?);
+    let entries: std::sync::Arc<Vec<OpenRouterCatalogEntry>> = std::sync::Arc::new(
+        (0..40)
+            .map(|i| OpenRouterCatalogEntry {
+                remote_id: format!("seller-{i}/model-{i}"),
+                context_window: 65_536,
+                pricing_revision: 1,
+                data_policy: "standard".into(),
+                zdr_supported: false,
+                serving_hosts: vec!["fireworks".into()],
+            })
+            .collect(),
+    );
+    let mut handles = Vec::new();
+    for _ in 0..4 {
+        let db = db.clone();
+        let provider = provider.clone();
+        let d = d.clone();
+        let registry = registry.clone();
+        let entries = entries.clone();
+        handles.push(tokio::spawn(async move {
+            ingest_openrouter_catalog(&db, "owner", &provider, &d, &registry, &entries).await
+        }));
+    }
+    let mut first_pins: Option<Vec<Pin>> = None;
+    for handle in handles {
+        let pins = handle.await??;
+        assert_eq!(pins.len(), 40);
+        if let Some(expected) = &first_pins {
+            assert_eq!(&pins, expected);
+        } else {
+            first_pins = Some(pins);
+        }
+    }
+    let page = db
+        .page_offerings("owner", Some(&provider.id), Some(Task::Agentic), "", 100)
+        .await?;
+    assert_eq!(page.len(), 40);
+
+    // Verify single-tx custom_endpoints + providers insert and idempotent replay on PostgreSQL.
+    let auth = ProviderAuthService::open(dir.path())?;
+    let spec = CustomEndpointSpec {
+        provider_key: "pg-custom".into(),
+        revision: 1,
+        label: "PG Custom".into(),
+        base_url: "https://pg.example.org/v1/chat/completions".into(),
+        protocol: descriptor::Protocol::OpenaiChat,
+        auth: Auth::Bearer,
+        models: vec!["pg-m1".into()],
+    };
+    let reg = CustomEndpointRegistration {
+        owner: "owner",
+        account_id: "77777777-7777-4777-8777-777777777777",
+        expected_revision: 0,
+        provider_head: None,
+        credential_generation: 1,
+        owner_confirmed_origin_change: false,
+        api_token: "pg-opaque-1",
+        now_ms: 1_000,
+    };
+    let r1 = register_custom_endpoint(&db, &auth, &spec, &reg, &GOOD).await?;
+    let r1_replay = register_custom_endpoint(&db, &auth, &spec, &reg, &GOOD).await?;
+    assert_eq!(r1_replay.record, r1.record);
+    assert_eq!(r1_replay.provider_pin, r1.provider_pin);
     Ok(())
 }

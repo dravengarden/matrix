@@ -243,10 +243,19 @@ impl Admission<'_> {
 
     /// Paid API inference requires already verified capability and an exact
     /// lineage. Manual warnings and unknown-lineage exceptions aren't implied.
+    /// Models outside the descriptor's static allowlist (e.g. discovered catalog
+    /// offerings) or Serving Host/ZDR pins must use `sign_pinned`.
     pub async fn sign(self, db: &Store, service: &ProviderAuthService) -> Result<SignedLaunch> {
         let (pinned, registry_revision, signed_release, row) =
             self.prepare_launch(db, None).await?;
         let launch = pinned.launch;
+        ensure!(
+            self.descriptor
+                .models()
+                .iter()
+                .any(|m| m == &launch.remote_id),
+            "discovered catalog model requires sign_pinned"
+        );
         let account = serde_json::from_value(serde_json::Value::String(
             self.projection.binding.account.clone(),
         ))?;

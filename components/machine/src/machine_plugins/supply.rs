@@ -74,13 +74,19 @@ impl MachinePluginStore {
             .join(format!("current-{key:x}")))
     }
 
-    fn pi_current(&self, expected: &Projection) -> Result<Option<(u64, bool)>> {
+    fn read_pi_marker(&self, expected: &Projection) -> Result<Option<(Projection, bool)>> {
         let path = self.pi_marker(expected)?;
         if !path.try_exists()? {
             return Ok(None);
         }
         ensure!(path.symlink_metadata()?.is_file(), "invalid Pi marker");
-        let (mut stored, revoked): (Projection, bool) = serde_json::from_slice(&fs::read(path)?)?;
+        Ok(Some(serde_json::from_slice(&fs::read(path)?)?))
+    }
+
+    fn pi_current(&self, expected: &Projection) -> Result<Option<(u64, bool)>> {
+        let Some((mut stored, revoked)) = self.read_pi_marker(expected)? else {
+            return Ok(None);
+        };
         let generation = stored.binding.generation;
         stored.binding.generation = expected.binding.generation;
         ensure!(generation > 0 && stored == *expected, "wrong Pi lineage");
@@ -101,7 +107,23 @@ impl MachinePluginStore {
     // blocks both old and new dispatch until the signed apply is redelivered.
     fn advance_pi_marker(&self, projection: &Projection, wipe: bool) -> Result<()> {
         let generation = projection.binding.generation;
-        if let Some((current, revoked)) = self.pi_current(projection)? {
+        if let Some((stored, revoked)) = self.read_pi_marker(projection)? {
+            let current = stored.binding.generation;
+            let mut same_gen = stored.clone();
+            same_gen.binding.generation = generation;
+            let exact_lineage = same_gen == *projection;
+            let descriptor_rotation = !wipe
+                && generation > current
+                && stored.binding.owner == projection.binding.owner
+                && stored.binding.account == projection.binding.account
+                && stored.binding.custody == projection.binding.custody
+                && stored.binding.supply_v1 == projection.binding.supply_v1
+                && projection.binding.supply_v1.credential_schema == "ordinary-api-key-v1"
+                && stored.account_id == projection.account_id;
+            ensure!(
+                current > 0 && (exact_lineage || descriptor_rotation),
+                "wrong Pi lineage"
+            );
             ensure!(
                 generation > current || (current == generation && (!revoked || wipe)),
                 "obsolete Pi generation"
@@ -153,6 +175,29 @@ impl MachinePluginStore {
         let hint: Projection = serde_json::from_str(&e.projection_schema)?;
         let d = builtin(&hint.binding.supply_v1.provider_key)?;
         self.apply_descriptor_replica(e, &d)
+    }
+
+    /// Apply a signed replica bound to a verified Tier 3 Custom Endpoint.
+    /// Rejects unverified/unsigned envelopes, descriptor digest mismatches,
+    /// SSRF/reserved destinations, and Floor violations.
+    pub fn apply_custom_auth(
+        &self,
+        envelope: &SealedProviderAuth,
+        spec: &crate::supply::descriptor::CustomEndpointSpec,
+        resolver: &impl crate::supply::destination::Resolver,
+    ) -> Result<PluginInventoryReceipt> {
+        let d = crate::supply::descriptor::custom(spec, resolver)?;
+        self.apply_descriptor_replica(envelope, &d)
+    }
+
+    pub fn apply_custom_auth_json(
+        &self,
+        envelope: &SealedProviderAuth,
+        raw_spec: &[u8],
+        resolver: &impl crate::supply::destination::Resolver,
+    ) -> Result<PluginInventoryReceipt> {
+        let d = crate::supply::descriptor::custom_from_json(raw_spec, resolver)?;
+        self.apply_descriptor_replica(envelope, &d)
     }
     pub fn apply_descriptor_replica(
         &self,
@@ -286,35 +331,122 @@ impl MachinePluginStore {
         Ok(())
     }
 
-    /// Signatures cover the exact request, billing revision, recipient and
-    /// operation. An interrupted dispatch remains consumed across restart.
-    pub async fn run_pi_inference(
+    fn verify_pi_launch_frame(
         &self,
         d: &Verified,
-        frame: &crate::supply::custody::SignedLaunch,
+        frame: PiLaunchFrame<'_>,
         input: &str,
-    ) -> Result<serde_json::Value> {
-        use crate::supply::{destination::HostResolver, pi::Inference};
-        let launch = &frame.launch;
-        let projection = &launch.projection;
-        self.verify_pi_frame(b"matrix-pi-launch-v1\n", &launch.proof()?, &frame.signature)?;
+    ) -> Result<Vec<u8>> {
+        let (launch, proof, signature) = match frame {
+            PiLaunchFrame::Standard(f) => (&f.launch, f.launch.proof()?, f.signature.as_str()),
+            PiLaunchFrame::Pinned(f) => (&f.launch.launch, f.launch.proof()?, f.signature.as_str()),
+        };
+        self.verify_pi_frame(b"matrix-pi-launch-v1\n", &proof, signature)?;
         ensure!(
             launch.machine_key == self.encryption.public_key()
                 && launch.input_digest == format!("{:x}", Sha256::digest(input)),
             "launch request mismatch"
         );
-        projection.check(d)?;
-        let request = Inference {
-            descriptor: d,
-            account_id: projection.account_id.as_deref(),
-            model: &launch.remote_id,
-            input,
-        };
-        request
-            .send(&projection.binding.supply_v1, HostResolver, || {
-                self.release_pi_launch(projection, d, &launch.operation_id, &launch.proof()?)
-            })
-            .await
+        launch.projection.check(d)?;
+        Ok(proof)
+    }
+
+    /// Signatures cover the exact request, billing revision, serving-host pin,
+    /// recipient and operation. An interrupted dispatch remains consumed across restart.
+    pub async fn run_pi_inference<'a>(
+        &self,
+        d: &Verified,
+        frame: impl Into<PiLaunchFrame<'a>>,
+        input: &str,
+    ) -> Result<serde_json::Value> {
+        use crate::supply::{destination::HostResolver, pi::Inference};
+        let frame = frame.into();
+        let proof = self.verify_pi_launch_frame(d, frame, input)?;
+        match frame {
+            PiLaunchFrame::Standard(f) => {
+                let launch = &f.launch;
+                let projection = &launch.projection;
+                let request = Inference {
+                    descriptor: d,
+                    account_id: projection.account_id.as_deref(),
+                    model: &launch.remote_id,
+                    input,
+                };
+                request
+                    .send(&projection.binding.supply_v1, HostResolver, || {
+                        self.release_pi_launch(projection, d, &launch.operation_id, &proof)
+                    })
+                    .await
+            }
+            PiLaunchFrame::Pinned(f) => {
+                let launch = &f.launch.launch;
+                let projection = &launch.projection;
+                f.launch
+                    .inference(d, input)
+                    .send(&projection.binding.supply_v1, HostResolver, || {
+                        self.release_pi_launch(projection, d, &launch.operation_id, &proof)
+                    })
+                    .await
+            }
+        }
+    }
+
+    #[cfg(all(test, feature = "test-support"))]
+    async fn run_pi_inference_to_test_endpoint<'a>(
+        &self,
+        d: &Verified,
+        frame: impl Into<PiLaunchFrame<'a>>,
+        input: &str,
+        test_url: url::Url,
+    ) -> Result<serde_json::Value> {
+        use crate::supply::pi::Inference;
+        let frame = frame.into();
+        let proof = self.verify_pi_launch_frame(d, frame, input)?;
+        match frame {
+            PiLaunchFrame::Standard(f) => {
+                let launch = &f.launch;
+                let projection = &launch.projection;
+                let request = Inference {
+                    descriptor: d,
+                    account_id: projection.account_id.as_deref(),
+                    model: &launch.remote_id,
+                    input,
+                };
+                request
+                    .send_to_test_endpoint(test_url, &projection.binding.supply_v1, || {
+                        self.release_pi_launch(projection, d, &launch.operation_id, &proof)
+                    })
+                    .await
+            }
+            PiLaunchFrame::Pinned(f) => {
+                let launch = &f.launch.launch;
+                let projection = &launch.projection;
+                f.launch
+                    .inference(d, input)
+                    .send_to_test_endpoint(test_url, &projection.binding.supply_v1, || {
+                        self.release_pi_launch(projection, d, &launch.operation_id, &proof)
+                    })
+                    .await
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum PiLaunchFrame<'a> {
+    Standard(&'a crate::supply::custody::SignedLaunch),
+    Pinned(&'a crate::supply::custody::SignedPinnedLaunch),
+}
+
+impl<'a> From<&'a crate::supply::custody::SignedLaunch> for PiLaunchFrame<'a> {
+    fn from(frame: &'a crate::supply::custody::SignedLaunch) -> Self {
+        Self::Standard(frame)
+    }
+}
+
+impl<'a> From<&'a crate::supply::custody::SignedPinnedLaunch> for PiLaunchFrame<'a> {
+    fn from(frame: &'a crate::supply::custody::SignedPinnedLaunch) -> Self {
+        Self::Pinned(frame)
     }
 }
 
@@ -487,5 +619,347 @@ async fn supply_delayed_launch_after_rotation_and_restart() -> Result<()> {
     machine
         .release_pi_launch(&rotated, &d, "fresh", b"new")?
         .validate(&rotated, &d)?;
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full", feature = "test-support"))]
+async fn serve_pinned_openrouter_once(
+    listener: tokio::net::TcpListener,
+    expected_model: &str,
+) -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await?;
+    let mut buf = vec![0u8; 8192];
+    let mut total = 0usize;
+    let header_end = loop {
+        let n = socket.read(&mut buf[total..]).await?;
+        ensure!(n > 0, "unexpected EOF");
+        total += n;
+        if let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let headers = std::str::from_utf8(&buf[..header_end])?;
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer or-wire-token")
+    );
+    let content_len: usize = headers
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse().ok())?
+        })
+        .unwrap_or(0);
+    while total < header_end + content_len {
+        let n = socket.read(&mut buf[total..]).await?;
+        ensure!(n > 0, "truncated body");
+        total += n;
+    }
+    let body: serde_json::Value =
+        serde_json::from_slice(&buf[header_end..header_end + content_len])?;
+    assert_eq!(body["model"], serde_json::json!(expected_model));
+    assert_eq!(body["provider"]["only"], serde_json::json!(["fireworks"]));
+    assert_eq!(body["provider"]["order"], serde_json::json!(["fireworks"]));
+    assert_eq!(
+        body["provider"]["allow_fallbacks"],
+        serde_json::json!(false)
+    );
+    assert_eq!(body["provider"]["zdr"], serde_json::json!(true));
+    assert_eq!(
+        body["provider"]["data_collection"],
+        serde_json::json!("deny")
+    );
+    let reply = r#"{"id":"cmpl-1","choices":[]}"#;
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        reply.len(),
+        reply
+    );
+    socket.write_all(response.as_bytes()).await?;
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full", feature = "test-support"))]
+#[tokio::test]
+async fn supply_pinned_launch_dispatches_discovered_openrouter_model_and_host_zdr_pins_over_http()
+-> Result<()> {
+    use crate::supply::{
+        SupplyV1,
+        custody::{Binding, Launch, PinnedLaunch, SignedPinnedLaunch},
+        pi::ServingHostPin,
+    };
+
+    let root = tempfile::tempdir()?;
+    let machine = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into())?;
+    let service =
+        crate::provider_service::ProviderAuthService::open(&root.path().join("controller"))?;
+    let d = builtin("openrouter")?;
+    let account = "33333333-3333-4333-8333-333333333333";
+    let projection = Projection {
+        binding: Binding {
+            supply_v1: SupplyV1 {
+                runtime: "pi".into(),
+                provider_key: d.key().into(),
+                credential_schema: "ordinary-api-key-v1".into(),
+            },
+            backend: "pi.openai_chat".into(),
+            owner: "owner".into(),
+            account: account.into(),
+            custody: "portable".into(),
+            generation: 1,
+        },
+        descriptor_digest: d.digest().into(),
+        account_id: None,
+    };
+    projection.enroll(&service, &d, "or-wire-token")?;
+    let apply = projection.seal(&service, &d, machine.encryption_public_key(), false)?;
+    machine.pin_service_key(&apply.service_public_key)?;
+    machine.apply_auth(&apply).await?;
+
+    let db = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts")).await?;
+    db.migrate().await?;
+    db.execute_for_test(&format!(
+        r#"INSERT INTO provider_account_registries VALUES ('owner',1,'{{"revision":1,"accounts":[{{"id":"{account}","provider_id":"matrix-pi","label":"or","enabled":true,"portable_credentials":true}}],"defaults":{{}}}}')"#
+    ))
+    .await?;
+
+    // Discovered model NOT in openrouter.json static list, with Serving Host + ZDR pin.
+    let remote_id = "x-ai/grok-4-discovered";
+    assert!(!d.models().iter().any(|m| m == remote_id));
+    let prompt = "Summarize safely even when prompt mentions sk-ant-example";
+    let pinned = PinnedLaunch {
+        launch: Launch {
+            projection,
+            agent_id: "agt-or".into(),
+            agent_revision: 1,
+            offering_id: "off-discovered-1".into(),
+            offering_revision: 2,
+            pricing_revision: 1,
+            remote_id: remote_id.into(),
+            machine_key: machine.encryption_public_key().into(),
+            operation_id: "op-wire-pinned-1".into(),
+            input_digest: format!("{:x}", Sha256::digest(prompt)),
+        },
+        offering_data_policy: "zdr".into(),
+        supported_serving_hosts: vec!["fireworks".into(), "together".into()],
+        serving_host_pin: Some(ServingHostPin {
+            pinned_hosts: vec!["fireworks".into()],
+            allow_fallbacks: false,
+            require_zdr: true,
+            data_collection_deny: true,
+        }),
+    };
+    let signature = service
+        .account(&apply.account_id)?
+        .sign_pi_launch(&db, 1, &serde_json::to_vec(&pinned)?)
+        .await?;
+    let signed = SignedPinnedLaunch {
+        launch: pinned,
+        signature,
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let test_url = url::Url::parse(&format!("http://{addr}/api/v1/chat/completions"))?;
+    let (srv_res, cli_res) = tokio::join!(
+        serve_pinned_openrouter_once(listener, remote_id),
+        machine.run_pi_inference_to_test_endpoint(&d, &signed, prompt, test_url.clone())
+    );
+    srv_res?;
+    assert_eq!(cli_res?["id"], serde_json::json!("cmpl-1"));
+    assert!(
+        machine
+            .run_pi_inference_to_test_endpoint(&d, &signed, prompt, test_url)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full"))]
+fn test_custom_spec(
+    key: &str,
+    revision: u64,
+    label: &str,
+    url: &str,
+    models: &[&str],
+) -> crate::supply::descriptor::CustomEndpointSpec {
+    use crate::supply::descriptor::{Auth, CustomEndpointSpec, Protocol};
+    CustomEndpointSpec {
+        provider_key: key.into(),
+        revision,
+        label: label.into(),
+        base_url: url.into(),
+        protocol: Protocol::OpenaiChat,
+        auth: Auth::Bearer,
+        models: models.iter().map(|m| (*m).into()).collect(),
+    }
+}
+
+#[cfg(all(test, feature = "full"))]
+fn test_custom_proj(d: &Verified, account: &str, generation: u64) -> Projection {
+    use crate::supply::{SupplyV1, custody::Binding};
+    Projection {
+        binding: Binding {
+            supply_v1: SupplyV1 {
+                runtime: "pi".into(),
+                provider_key: d.key().into(),
+                credential_schema: "ordinary-api-key-v1".into(),
+            },
+            backend: "pi.openai_chat".into(),
+            owner: "owner".into(),
+            account: account.into(),
+            custody: "portable".into(),
+            generation,
+        },
+        descriptor_digest: d.digest().into(),
+        account_id: None,
+    }
+}
+
+#[cfg(all(test, feature = "full"))]
+fn apply_custom_rev(
+    machine: &MachinePluginStore,
+    service: &crate::provider_service::ProviderAuthService,
+    spec: &crate::supply::descriptor::CustomEndpointSpec,
+    account: &str,
+    auth: (u64, &str, bool),
+    resolver: &impl crate::supply::destination::Resolver,
+) -> Result<(Verified, Projection)> {
+    let (generation, token, confirmed) = auth;
+    let d = crate::supply::descriptor::custom(spec, resolver)?;
+    let p = test_custom_proj(&d, account, generation);
+    p.sync_custom_vault(service, &d, token, confirmed)?;
+    let env = p.seal(service, &d, machine.encryption_public_key(), false)?;
+    if generation == 1 {
+        machine.pin_service_key(&env.service_public_key)?;
+    }
+    machine.apply_custom_auth(&env, spec, resolver)?;
+    Ok((d, p))
+}
+
+#[cfg(all(test, feature = "full"))]
+struct TestPublicDns;
+#[cfg(all(test, feature = "full"))]
+impl crate::supply::destination::Resolver for TestPublicDns {
+    fn resolve(&self, _host: &str) -> Result<crate::supply::destination::Resolution> {
+        Ok(crate::supply::destination::Resolution {
+            aliases: Vec::new(),
+            addresses: vec!["93.184.216.34".parse()?],
+        })
+    }
+}
+
+#[cfg(all(test, feature = "full"))]
+#[tokio::test]
+async fn supply_custom_endpoint_apply_and_rotation_same_origin_and_origin_change() -> Result<()> {
+    use crate::supply::descriptor::custom;
+    let root = tempfile::tempdir()?;
+    let machine = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into())?;
+    let service =
+        crate::provider_service::ProviderAuthService::open(&root.path().join("controller"))?;
+    let acct = "44444444-4444-4444-8444-444444444444";
+
+    let spec_v1 = test_custom_spec(
+        "custom-edge",
+        1,
+        "Edge v1",
+        "https://one.example.org/v1/chat/completions",
+        &["edge-1"],
+    );
+    let (d1, p1) = apply_custom_rev(
+        &machine,
+        &service,
+        &spec_v1,
+        acct,
+        (1, "edge-tok-1", false),
+        &TestPublicDns,
+    )?;
+    let env1 = p1.seal(&service, &d1, machine.encryption_public_key(), false)?;
+    for (lbl, url) in [
+        ("Edge v1", "https://127.0.0.1/v1/chat/completions"),
+        ("Edge v1", "https://api.anthropic.com/v1/messages"),
+        ("Tampered", "https://one.example.org/v1/chat/completions"),
+    ] {
+        let bad = test_custom_spec("custom-edge", 1, lbl, url, &["edge-1"]);
+        assert!(
+            machine
+                .apply_custom_auth(&env1, &bad, &TestPublicDns)
+                .is_err()
+        );
+    }
+    machine
+        .release_pi_launch(&p1, &d1, "custom-op-1", b"proof-1")?
+        .validate(&p1, &d1)?;
+
+    // Same-origin rotation to rev 2 (gen 2).
+    let spec_v2 = test_custom_spec(
+        "custom-edge",
+        2,
+        "Edge v2",
+        "https://one.example.org/v2/chat/completions",
+        &["edge-1", "edge-2"],
+    );
+    let (d2, p2) = apply_custom_rev(
+        &machine,
+        &service,
+        &spec_v2,
+        acct,
+        (2, "edge-tok-2", false),
+        &TestPublicDns,
+    )?;
+    assert!(
+        machine
+            .release_pi_launch(&p1, &d1, "stale-1", b"p")
+            .is_err()
+    );
+    machine
+        .release_pi_launch(&p2, &d2, "custom-op-2", b"proof-2")?
+        .validate(&p2, &d2)?;
+
+    // Origin-change rotation to rev 3 (gen 3, confirmed).
+    let spec_v3 = test_custom_spec(
+        "custom-edge",
+        3,
+        "Edge v3",
+        "https://two.example.org/v1/chat/completions",
+        &["edge-3"],
+    );
+    let (d3, p3) = apply_custom_rev(
+        &machine,
+        &service,
+        &spec_v3,
+        acct,
+        (3, "edge-tok-3", true),
+        &TestPublicDns,
+    )?;
+    assert!(
+        machine
+            .release_pi_launch(&p2, &d2, "stale-2", b"p")
+            .is_err()
+    );
+    machine
+        .release_pi_launch(&p3, &d3, "custom-op-3", b"proof-3")?
+        .validate(&p3, &d3)?;
+
+    // Cross-provider swap at gen 4 is refused as wrong Pi lineage.
+    let df = custom(
+        &test_custom_spec(
+            "custom-other",
+            1,
+            "Other",
+            "https://three.example.org/v1/chat/completions",
+            &["other-1"],
+        ),
+        &TestPublicDns,
+    )?;
+    assert!(
+        machine
+            .advance_pi_marker(&test_custom_proj(&df, acct, 4), false)
+            .is_err()
+    );
     Ok(())
 }

@@ -587,16 +587,7 @@ pub struct ToolGrantHoldRequest {
     pub now_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HoldState {
-    Held,
-    Uncertain,
-    Settled,
-    Released,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(deny_unknown_fields)]
 pub struct ToolGrantHold {
     pub operation_id: String,
@@ -628,6 +619,18 @@ pub enum ToolGrantSettlement {
     ProvenNotDispatched,
 }
 
+pub type CustomEndpointHeadRow = (i64, String, i64, String);
+pub type ProviderHeadRow = (String, i64, String, String);
+
+pub struct CustomEndpointBind<'a> {
+    pub expected_revision: i64,
+    pub provider_head: Option<&'a Pin>,
+    pub verified: &'a crate::supply_descriptor::Verified,
+    pub credential_generation: i64,
+    pub owner_confirmed_origin_change: bool,
+    pub now_ms: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustomEndpointRecord {
@@ -647,41 +650,35 @@ pub struct CustomEndpointRecord {
 macro_rules! sql_enum {
     ($ty:ident, $err:literal, $($var:ident => $str:literal),+ $(,)?) => {
         impl $ty {
-            pub fn as_str(self) -> &'static str {
-                match self { $(Self::$var => $str),+ }
-            }
-            fn parse(raw: &str) -> Result<Self> {
-                match raw { $($str => Ok(Self::$var),)+ _ => anyhow::bail!($err) }
+            pub fn as_str(self) -> &'static str { match self { $(Self::$var => $str),+ } }
+            fn parse(raw: &str) -> Result<Self> { match raw { $($str => Ok(Self::$var),)+ _ => anyhow::bail!($err) } }
+        }
+        impl<DB: sqlx::Database> sqlx::Type<DB> for $ty where str: sqlx::Type<DB> {
+            fn type_info() -> DB::TypeInfo { <str as sqlx::Type<DB>>::type_info() }
+            fn compatible(ty: &DB::TypeInfo) -> bool { <str as sqlx::Type<DB>>::compatible(ty) }
+        }
+        impl<'r, DB: sqlx::Database> sqlx::Decode<'r, DB> for $ty where &'r str: sqlx::Decode<'r, DB> {
+            fn decode(value: <DB as sqlx::Database>::ValueRef<'r>) -> std::result::Result<Self, sqlx::error::BoxDynError> {
+                Self::parse(<&'r str as sqlx::Decode<'r, DB>>::decode(value)?).map_err(Into::into)
             }
         }
     };
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CostProvenance {
-    Reported,
-    Estimated,
-    Unknown,
+macro_rules! define_sql_enum {
+    ($ty:ident, $err:literal, $($var:ident => $str:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $ty { $($var),+ }
+        sql_enum!($ty, $err, $($var => $str),+);
+    };
 }
-sql_enum!(CostProvenance, "invalid cost provenance", Reported => "reported", Estimated => "estimated", Unknown => "unknown");
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BillingMode {
-    ApiUsd,
-    Subscription,
-}
-sql_enum!(BillingMode, "invalid billing mode", ApiUsd => "api_usd", Subscription => "subscription");
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChargeKind {
-    Turn,
-    Tool,
-}
+define_sql_enum!(HoldState, "invalid hold state", Held => "held", Uncertain => "uncertain", Settled => "settled", Released => "released");
+define_sql_enum!(CostProvenance, "invalid cost provenance", Reported => "reported", Estimated => "estimated", Unknown => "unknown");
+define_sql_enum!(BillingMode, "invalid billing mode", ApiUsd => "api_usd", Subscription => "subscription");
+define_sql_enum!(ChargeKind, "invalid charge kind", Turn => "turn", Tool => "tool");
 sql_enum!(ToolGrantTask, "invalid specialized tool task", Apply => "apply", Embed => "embed");
-sql_enum!(HoldState, "invalid hold state", Held => "held", Uncertain => "uncertain", Settled => "settled", Released => "released");
-sql_enum!(ChargeKind, "invalid charge kind", Turn => "turn", Tool => "tool");
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(deny_unknown_fields)]
 pub struct PassiveSpendRecord {
     pub receipt_id: String,
@@ -705,110 +702,90 @@ pub struct PassiveSpendRecord {
     pub recorded_at_ms: i64,
 }
 
-#[derive(sqlx::FromRow)]
-struct GrantRow {
-    grant_id: String,
-    agent_id: String,
-    agent_revision: i64,
-    tool_id: String,
-    tool_revision: i64,
-    task: String,
-    offering_id: String,
-    offering_revision: i64,
-    account_id: String,
-    credential_generation: i64,
-    entitlement_id: String,
-    expires_at_ms: i64,
-    cap_usd_micros: i64,
-    spent_usd_micros: i64,
-    held_usd_micros: i64,
-    revoked: bool,
-    created_at_ms: i64,
-    revoked_at_ms: Option<i64>,
+macro_rules! impl_grant_from_row {
+    ($row:ty) => {
+        impl<'r> sqlx::FromRow<'r, $row> for SpecializedToolGrant {
+            fn from_row(r: &'r $row) -> std::result::Result<Self, sqlx::Error> {
+                use sqlx::Row;
+                Ok(Self {
+                    grant_id: r.try_get(0)?,
+                    agent: Pin {
+                        id: r.try_get(1)?,
+                        revision: r.try_get(2)?,
+                    },
+                    tool_id: r.try_get(3)?,
+                    tool_revision: r.try_get(4)?,
+                    task: r.try_get(5)?,
+                    offering: Pin {
+                        id: r.try_get(6)?,
+                        revision: r.try_get(7)?,
+                    },
+                    account_id: r.try_get(8)?,
+                    credential_generation: r.try_get(9)?,
+                    entitlement_id: r.try_get(10)?,
+                    expires_at_ms: r.try_get(11)?,
+                    cap_usd_micros: r.try_get(12)?,
+                    spent_usd_micros: r.try_get(13)?,
+                    held_usd_micros: r.try_get(14)?,
+                    revoked: r.try_get(15)?,
+                    created_at_ms: r.try_get(16)?,
+                    revoked_at_ms: r.try_get(17)?,
+                })
+            }
+        }
+    };
 }
-
-fn grant_from_row(row: GrantRow) -> Result<SpecializedToolGrant> {
-    Ok(SpecializedToolGrant {
-        grant_id: row.grant_id,
-        agent: Pin {
-            id: row.agent_id,
-            revision: row.agent_revision,
-        },
-        tool_id: row.tool_id,
-        tool_revision: row.tool_revision,
-        task: ToolGrantTask::parse(&row.task)?,
-        offering: Pin {
-            id: row.offering_id,
-            revision: row.offering_revision,
-        },
-        account_id: row.account_id,
-        credential_generation: row.credential_generation,
-        entitlement_id: row.entitlement_id,
-        expires_at_ms: row.expires_at_ms,
-        cap_usd_micros: row.cap_usd_micros,
-        spent_usd_micros: row.spent_usd_micros,
-        held_usd_micros: row.held_usd_micros,
-        revoked: row.revoked,
-        created_at_ms: row.created_at_ms,
-        revoked_at_ms: row.revoked_at_ms,
-    })
-}
-
-#[derive(sqlx::FromRow)]
-struct SpendRow {
-    receipt_id: String,
-    contribution_key: String,
-    account_id: String,
-    entitlement_id: Option<String>,
-    provider_key: Option<String>,
-    offering_id: Option<String>,
-    offering_revision: Option<i64>,
-    model_id: Option<String>,
-    runtime: Option<String>,
-    agent_id: Option<String>,
-    pricing_revision: Option<i64>,
-    downstream_host: Option<String>,
-    cost_provenance: String,
-    cost_usd_micros: Option<i64>,
-    billing_mode: String,
-    charge_kind: String,
-    input_tokens: Option<i64>,
-    output_tokens: Option<i64>,
-    recorded_at_ms: i64,
-}
+impl_grant_from_row!(sqlx::postgres::PgRow);
+impl_grant_from_row!(sqlx::sqlite::SqliteRow);
 
 fn valid_text(v: &str) -> bool {
     !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control)
 }
-fn protocol_str(p: crate::supply_descriptor::Protocol) -> Result<&'static str> {
-    use crate::supply_descriptor::Protocol as P;
-    match p {
-        P::OpenaiChat => Ok("openai_chat"),
-        P::OpenaiResponses => Ok("openai_responses"),
-        P::AnthropicMessages => Ok("anthropic_messages"),
-        P::EmbeddingsV1 => anyhow::bail!("embeddings_v1 is not a custom inference protocol"),
-    }
-}
-fn parse_protocol(raw: &str) -> Result<Protocol> {
-    match raw {
-        "openai_chat" => Ok(Protocol::OpenaiChat),
-        "openai_responses" => Ok(Protocol::OpenaiResponses),
-        "anthropic_messages" => Ok(Protocol::AnthropicMessages),
-        _ => anyhow::bail!("invalid custom endpoint protocol"),
-    }
-}
 const GRANT_COLS: &str = "grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms";
-fn for_update(is_pg: bool, sql: &str) -> String {
-    if is_pg {
-        format!("{sql} FOR UPDATE")
-    } else {
-        sql.to_owned()
+fn reconcile_offering_evidence(old: &Card, incoming: &mut Card) {
+    if let (
+        Card::Offering {
+            protocol: op,
+            endpoint: oe,
+            capabilities: oc,
+            ..
+        },
+        Card::Offering {
+            protocol: np,
+            endpoint: ne,
+            capabilities: nc,
+            ..
+        },
+    ) = (old, incoming)
+        && op == np
+        && oe == ne
+    {
+        for (cap, ev) in oc {
+            if *ev == Evidence::Unsupported || (*ev == Evidence::Verified && nc.contains_key(cap)) {
+                nc.insert(cap.clone(), *ev);
+            }
+        }
     }
+}
+fn index_cards(rows: Vec<(String, i64, String)>) -> Result<BTreeMap<String, (Pin, Card)>> {
+    let mut map = BTreeMap::new();
+    for (id, revision, payload) in rows {
+        let card: Card = serde_json::from_str(&payload)?;
+        let key = match &card {
+            Card::Model { canonical_id, .. } => canonical_id.clone(),
+            Card::Offering { remote_id, .. } => remote_id.clone(),
+            Card::Provider { provider_key, .. } => provider_key.clone(),
+        };
+        map.insert(key, (Pin { id, revision }, card));
+    }
+    Ok(map)
 }
 
 impl Store {
     /// Idempotently ingest catalog models and offerings in one transaction.
-    /// Existing identical cards reuse their head pin; changed cards advance revision.
+    /// Serializes per-owner ingests on PostgreSQL, preserves `Verified`/`Unsupported`
+    /// capability evidence across non-breaking refreshes, and invalidates evidence
+    /// when `protocol` or `endpoint` changes.
     pub async fn ingest_catalog_offerings(
         &self,
         owner: &str,
@@ -819,28 +796,21 @@ impl Store {
             valid_text(owner) && !entries.is_empty() && entries.len() <= 2000,
             "invalid catalog ingest batch"
         );
+        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
         let mut pins = Vec::with_capacity(entries.len());
         write!(self, tx, {
-            let mut models_map: BTreeMap<String, (Pin, Card)> = BTreeMap::new();
-            let model_rows: Vec<(String, i64, String)> = sql::query_as(
+            if is_pg {
+                sql::query("SELECT pg_advisory_xact_lock(hashtext('matrix:supply:ingest:' || $1))")
+                    .bind(owner)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            let mut models_map = index_cards(sql::query_as(
                 "SELECT id,revision,payload FROM models c WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM models h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
-            ).bind(owner).fetch_all(&mut *tx).await?;
-            for (id, revision, payload) in model_rows {
-                let card: Card = serde_json::from_str(&payload)?;
-                if let Card::Model { canonical_id, .. } = &card {
-                    models_map.insert(canonical_id.clone(), (Pin { id, revision }, card));
-                }
-            }
-            let mut offers_map: BTreeMap<String, (Pin, Card)> = BTreeMap::new();
-            let offer_rows: Vec<(String, i64, String)> = sql::query_as(
+            ).bind(owner).fetch_all(&mut *tx).await?)?;
+            let mut offers_map = index_cards(sql::query_as(
                 "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND provider_id=$2 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
-            ).bind(owner).bind(&provider.id).fetch_all(&mut *tx).await?;
-            for (id, revision, payload) in offer_rows {
-                let card: Card = serde_json::from_str(&payload)?;
-                if let Card::Offering { remote_id, .. } = &card {
-                    offers_map.insert(remote_id.clone(), (Pin { id, revision }, card));
-                }
-            }
+            ).bind(owner).bind(&provider.id).fetch_all(&mut *tx).await?)?;
             for (model_card, offer_template) in entries {
                 ensure!(
                     model_card.validate()? as u8 == Facet::Model as u8,
@@ -881,6 +851,9 @@ impl Store {
                 *p_slot = provider.clone();
                 *m_slot = model_pin.clone();
                 let remote_key = remote_id.clone();
+                if let Some((_, old)) = offers_map.get(&remote_key) {
+                    reconcile_offering_evidence(old, &mut offer_card);
+                }
                 offer_card.validate()?;
                 let offer_pin = match offers_map.get(&remote_key) {
                     Some((pin, old)) if old == &offer_card => pin.clone(),
@@ -1041,35 +1014,29 @@ impl Store {
         Ok(())
     }
 
-    pub async fn load_tool_grant(
-        &self,
-        owner: &str,
-        grant_id: &str,
-    ) -> Result<SpecializedToolGrant> {
+    pub async fn load_tool_grant(&self, owner: &str, id: &str) -> Result<SpecializedToolGrant> {
         let q = format!(
             "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
         );
-        grant_from_row(read!(
+        Ok(read!(
             self,
             db,
             sql::query_as(&q)
                 .bind(owner)
-                .bind(grant_id)
+                .bind(id)
                 .fetch_one(&db.pool)
                 .await?
         ))
     }
-
     pub async fn list_tool_grants(&self, owner: &str) -> Result<Vec<SpecializedToolGrant>> {
         let q = format!(
             "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 ORDER BY created_at_ms DESC, grant_id ASC"
         );
-        let rows: Vec<GrantRow> = read!(
+        Ok(read!(
             self,
             db,
             sql::query_as(&q).bind(owner).fetch_all(&db.pool).await?
-        );
-        rows.into_iter().map(grant_from_row).collect()
+        ))
     }
 
     /// Atomically lock Account registry, verify active current Agent revision
@@ -1092,15 +1059,11 @@ impl Store {
             "invalid hold request"
         );
         let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let reg_sql = for_update(
-            is_pg,
-            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
-        );
-        let grant_sql = for_update(
-            is_pg,
-            &format!(
-                "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
-            ),
+        let lock = if is_pg { " FOR UPDATE" } else { "" };
+        let reg_sql =
+            format!("SELECT value FROM provider_account_registries WHERE owner_user_id=$1{lock}");
+        let grant_sql = format!(
+            "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2{lock}"
         );
         write!(self, tx, {
             if is_pg {
@@ -1127,13 +1090,11 @@ impl Store {
                 "SELECT COUNT(*) FROM agents WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL",
             ).bind(owner).bind(&req.agent.id).bind(req.agent.revision).fetch_one(&mut *tx).await?;
             ensure!(active_agent == 1, "grant agent archived or superseded");
-            let grant = grant_from_row(
-                sql::query_as(&grant_sql)
-                    .bind(owner)
-                    .bind(&req.grant_id)
-                    .fetch_one(&mut *tx)
-                    .await?,
-            )?;
+            let grant: SpecializedToolGrant = sql::query_as(&grant_sql)
+                .bind(owner)
+                .bind(&req.grant_id)
+                .fetch_one(&mut *tx)
+                .await?;
             ensure!(
                 !grant.revoked && req.now_ms < grant.expires_at_ms,
                 "specialized tool grant revoked or expired"
@@ -1188,13 +1149,12 @@ impl Store {
             "invalid settlement request"
         );
         let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
-        let hold_sql = for_update(
-            is_pg,
-            "SELECT grant_id,reserved_usd_micros,state,receipt_id,settled_usd_micros FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2",
+        let lock = if is_pg { " FOR UPDATE" } else { "" };
+        let hold_sql = format!(
+            "SELECT grant_id,reserved_usd_micros,state,receipt_id,settled_usd_micros FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2{lock}"
         );
-        let grant_sql = for_update(
-            is_pg,
-            "SELECT agent_id,offering_id,offering_revision,account_id,entitlement_id FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2",
+        let grant_sql = format!(
+            "SELECT agent_id,offering_id,offering_revision,account_id,entitlement_id FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2{lock}"
         );
         write!(self, tx, {
             if is_pg {
@@ -1273,95 +1233,128 @@ impl Store {
     }
 
     pub async fn load_tool_grant_hold(&self, owner: &str, op_id: &str) -> Result<ToolGrantHold> {
-        let r: (String, String, String, i64, Option<i64>, String, Option<String>, i64, i64) = read!(
+        Ok(read!(
             self,
             db,
             sql::query_as("SELECT operation_id,grant_id,task,reserved_usd_micros,settled_usd_micros,state,receipt_id,created_at_ms,updated_at_ms FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2")
                 .bind(owner).bind(op_id).fetch_one(&db.pool).await?
-        );
-        Ok(ToolGrantHold {
-            operation_id: r.0,
-            grant_id: r.1,
-            task: ToolGrantTask::parse(&r.2)?,
-            reserved_usd_micros: r.3,
-            settled_usd_micros: r.4,
-            state: HoldState::parse(&r.5)?,
-            receipt_id: r.6,
-            created_at_ms: r.7,
-            updated_at_ms: r.8,
-        })
-    }
-
-    pub async fn custom_endpoint_head(
-        &self,
-        owner: &str,
-        key: &str,
-    ) -> Result<Option<(i64, String, i64)>> {
-        Ok(read!(
-            self,
-            db,
-            sql::query_as("SELECT revision,origin,credential_generation FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 ORDER BY revision DESC LIMIT 1")
-                .bind(owner).bind(key).fetch_optional(&db.pool).await?
         ))
     }
 
-    /// Persist a Tier 3 Custom Endpoint revision. Changing origin requires both
-    /// explicit owner confirmation and a strictly newer credential generation.
+    pub async fn custom_endpoint_state(
+        &self,
+        owner: &str,
+        key: &str,
+        provider_id: Option<&str>,
+    ) -> Result<(Option<CustomEndpointHeadRow>, Option<ProviderHeadRow>)> {
+        let ep = read!(
+            self,
+            db,
+            sql::query_as("SELECT revision,origin,credential_generation,descriptor_digest FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 ORDER BY revision DESC LIMIT 1")
+                .bind(owner).bind(key).fetch_optional(&db.pool).await?
+        );
+        let prov = read!(
+            self,
+            db,
+            sql::query_as("SELECT id,revision,provider_key,descriptor_digest FROM providers WHERE owner_user_id=$1 AND (($2 IS NOT NULL AND id=$2) OR ($2 IS NULL AND provider_key=$3)) ORDER BY revision DESC LIMIT 1")
+                .bind(owner).bind(provider_id).bind(key).fetch_optional(&db.pool).await?
+        );
+        Ok((ep, prov))
+    }
+
+    /// Atomically persist both `custom_endpoints` and `providers` revisions in one
+    /// DB transaction (`synchronous_commit = on` on PG), or return the stored pair
+    /// on exact idempotent replay.
     pub async fn bind_custom_endpoint(
         &self,
         owner: &str,
-        expected_revision: i64,
-        verified: &crate::supply_descriptor::Verified,
-        credential_generation: i64,
-        owner_confirmed_origin_change: bool,
-        now_ms: i64,
-    ) -> Result<CustomEndpointRecord> {
-        ensure!(
-            verified.is_custom()
-                && valid_text(owner)
-                && expected_revision >= 0
-                && credential_generation > 0
-                && now_ms > 0,
-            "invalid custom endpoint binding"
-        );
-        let next_revision = expected_revision
+        req: &CustomEndpointBind<'_>,
+    ) -> Result<(CustomEndpointRecord, Pin)> {
+        let next_rev = req
+            .expected_revision
             .checked_add(1)
             .context("revision overflow")?;
         ensure!(
-            i64::try_from(verified.revision())? == next_revision,
-            "custom endpoint revision conflict"
+            req.verified.is_custom()
+                && valid_text(owner)
+                && req.expected_revision >= 0
+                && req.credential_generation > 0
+                && req.now_ms > 0
+                && i64::try_from(req.verified.revision())? == next_rev,
+            "invalid custom endpoint binding"
         );
-        let base_url = verified.endpoint(None)?.to_string();
-        let protocol = protocol_str(verified.protocol())?;
-        let models_json = serde_json::to_string(verified.models())?;
+        let base_url = req.verified.endpoint(None)?.to_string();
+        ensure!(
+            req.verified.protocol() != crate::supply_descriptor::Protocol::EmbeddingsV1,
+            "embeddings_v1 is not a custom inference protocol"
+        );
+        let protocol = serde_json::to_value(req.verified.protocol())?
+            .as_str()
+            .context("invalid protocol")?
+            .to_owned();
+        let models_json = serde_json::to_string(req.verified.models())?;
+        let card = Card::Provider {
+            provider_key: req.verified.key().into(),
+            descriptor_digest: req.verified.digest().into(),
+            label: req.verified.label().into(),
+            endpoint: req.verified.origin().into(),
+        };
+        card.validate()?;
+        let provider_payload = serde_json::to_string(&card)?;
+        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
+        let prov_id = req.provider_head.map(|p| p.id.as_str());
+        let committed_pin;
         write!(self, tx, {
-            let current: i64 = sql::query_scalar(
-                "SELECT COALESCE(MAX(revision),0) FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2",
-            ).bind(owner).bind(verified.key()).fetch_one(&mut *tx).await?;
-            ensure!(current == expected_revision, "custom endpoint CAS conflict");
-            if expected_revision > 0 {
-                let (prior_origin, prior_gen): (String, i64) = sql::query_as(
-                    "SELECT origin,credential_generation FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 AND revision=$3",
-                ).bind(owner).bind(verified.key()).bind(expected_revision).fetch_one(&mut *tx).await?;
-                if prior_origin != verified.origin() {
-                    ensure!(
-                        owner_confirmed_origin_change,
-                        "origin change requires explicit owner confirmation"
-                    );
-                    ensure!(
-                        credential_generation > prior_gen,
-                        "origin change requires fresh credential binding"
-                    );
-                }
+            if is_pg {
+                sql::query("SET LOCAL synchronous_commit = on")
+                    .execute(&mut *tx)
+                    .await?;
+                sql::query("SELECT pg_advisory_xact_lock(hashtext('matrix:supply:custom:' || $1))")
+                    .bind(owner)
+                    .execute(&mut *tx)
+                    .await?;
             }
-            sql::query("INSERT INTO custom_endpoints(owner_user_id,provider_key,revision,label,base_url,origin,path,protocol,credential_generation,models_json,descriptor_digest,created_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
-                .bind(owner).bind(verified.key()).bind(next_revision).bind(verified.label())
-                .bind(&base_url).bind(verified.origin()).bind(verified.path()).bind(protocol)
-                .bind(credential_generation).bind(&models_json).bind(verified.digest()).bind(now_ms)
-                .execute(&mut *tx).await?;
+            let head: Option<CustomEndpointHeadRow> = sql::query_as(
+                "SELECT revision,origin,credential_generation,descriptor_digest FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 ORDER BY revision DESC LIMIT 1",
+            ).bind(owner).bind(req.verified.key()).fetch_optional(&mut *tx).await?;
+            let prov: Option<ProviderHeadRow> = sql::query_as(
+                "SELECT id,revision,provider_key,descriptor_digest FROM providers WHERE owner_user_id=$1 AND (($2 IS NOT NULL AND id=$2) OR ($2 IS NULL AND provider_key=$3)) ORDER BY revision DESC LIMIT 1",
+            ).bind(owner).bind(prov_id).bind(req.verified.key()).fetch_optional(&mut *tx).await?;
+            if let Some(pin) = resolve_custom_cas(head.as_ref(), prov.as_ref(), next_rev, req)? {
+                committed_pin = pin;
+            } else {
+                let (pid, next_p_rev) = match req.provider_head {
+                    None => (short_id::mint_m(Facet::Provider.prefix()), 1),
+                    Some(p) => (
+                        p.id.clone(),
+                        p.revision.checked_add(1).context("revision overflow")?,
+                    ),
+                };
+                sql::query("INSERT INTO custom_endpoints(owner_user_id,provider_key,revision,label,base_url,origin,path,protocol,credential_generation,models_json,descriptor_digest,created_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
+                    .bind(owner).bind(req.verified.key()).bind(next_rev).bind(req.verified.label())
+                    .bind(&base_url).bind(req.verified.origin()).bind(req.verified.path()).bind(protocol)
+                    .bind(req.credential_generation).bind(&models_json).bind(req.verified.digest()).bind(req.now_ms)
+                    .execute(&mut *tx).await?;
+                sql::query("INSERT INTO providers VALUES($1,$2,$3,$4,$5,$6)")
+                    .bind(owner)
+                    .bind(&pid)
+                    .bind(next_p_rev)
+                    .bind(req.verified.key())
+                    .bind(req.verified.digest())
+                    .bind(&provider_payload)
+                    .execute(&mut *tx)
+                    .await?;
+                committed_pin = Pin {
+                    id: pid,
+                    revision: next_p_rev,
+                };
+            }
         });
-        self.load_custom_endpoint(owner, verified.key(), next_revision)
-            .await
+        Ok((
+            self.load_custom_endpoint(owner, req.verified.key(), next_rev)
+                .await?,
+            committed_pin,
+        ))
     }
 
     pub async fn load_custom_endpoint(
@@ -1383,7 +1376,7 @@ impl Store {
             base_url: r.3,
             origin: r.4,
             path: r.5,
-            protocol: parse_protocol(&r.6)?,
+            protocol: serde_json::from_value(serde_json::Value::String(r.6))?,
             credential_generation: r.7,
             models: serde_json::from_str(&r.8)?,
             descriptor_digest: r.9,
@@ -1394,22 +1387,20 @@ impl Store {
     /// Append a passive spend contribution keyed by (owner, receipt, contribution).
     /// Retries deduplicate cleanly; Unknown provenance never persists $0.
     pub async fn append_passive_spend(&self, owner: &str, r: &PassiveSpendRecord) -> Result<bool> {
+        let cost_ok = match r.cost_provenance {
+            CostProvenance::Unknown => r.cost_usd_micros.is_none(),
+            CostProvenance::Reported | CostProvenance::Estimated => {
+                r.cost_usd_micros.is_some_and(|v| v >= 0)
+            }
+        };
         ensure!(
             valid_text(owner)
                 && valid_text(&r.receipt_id)
                 && valid_text(&r.contribution_key)
                 && valid_text(&r.account_id)
-                && r.recorded_at_ms > 0,
+                && r.recorded_at_ms > 0
+                && cost_ok,
             "invalid passive spend record"
-        );
-        ensure!(
-            match r.cost_provenance {
-                CostProvenance::Unknown => r.cost_usd_micros.is_none(),
-                CostProvenance::Reported | CostProvenance::Estimated => {
-                    r.cost_usd_micros.is_some_and(|v| v >= 0)
-                }
-            },
-            "invalid passive spend cost provenance"
         );
         let inserted;
         write!(self, tx, {
@@ -1428,45 +1419,63 @@ impl Store {
         });
         Ok(inserted)
     }
-
     pub async fn list_passive_spend(
         &self,
         owner: &str,
         limit: u16,
     ) -> Result<Vec<PassiveSpendRecord>> {
         ensure!((1..=500).contains(&limit), "invalid passive spend limit");
-        let rows: Vec<SpendRow> = read!(
+        Ok(read!(
             self,
             db,
             sql::query_as("SELECT receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms FROM passive_spend_ledger WHERE owner_user_id=$1 ORDER BY recorded_at_ms DESC, receipt_id ASC, contribution_key ASC LIMIT $2")
                 .bind(owner).bind(i64::from(limit)).fetch_all(&db.pool).await?
-        );
-        rows.into_iter()
-            .map(|r| {
-                Ok(PassiveSpendRecord {
-                    receipt_id: r.receipt_id,
-                    contribution_key: r.contribution_key,
-                    account_id: r.account_id,
-                    entitlement_id: r.entitlement_id,
-                    provider_key: r.provider_key,
-                    offering_id: r.offering_id,
-                    offering_revision: r.offering_revision,
-                    model_id: r.model_id,
-                    runtime: r.runtime,
-                    agent_id: r.agent_id,
-                    pricing_revision: r.pricing_revision,
-                    downstream_host: r.downstream_host,
-                    cost_provenance: CostProvenance::parse(&r.cost_provenance)?,
-                    cost_usd_micros: r.cost_usd_micros,
-                    billing_mode: BillingMode::parse(&r.billing_mode)?,
-                    charge_kind: ChargeKind::parse(&r.charge_kind)?,
-                    input_tokens: r.input_tokens,
-                    output_tokens: r.output_tokens,
-                    recorded_at_ms: r.recorded_at_ms,
-                })
-            })
-            .collect()
+        ))
     }
+}
+
+fn resolve_custom_cas(
+    head: Option<&CustomEndpointHeadRow>,
+    prov: Option<&ProviderHeadRow>,
+    next_rev: i64,
+    req: &CustomEndpointBind<'_>,
+) -> Result<Option<Pin>> {
+    let v = req.verified;
+    if let Some((rev, _, cg, dig)) = head
+        && (*rev, *cg, dig.as_str()) == (next_rev, req.credential_generation, v.digest())
+    {
+        let (id, r, k, d) = prov.context("custom endpoint provider replay mismatch")?;
+        let want = req.provider_head.map_or(1, |p| p.revision + 1);
+        ensure!(
+            (*r, k.as_str(), d.as_str()) == (want, v.key(), v.digest()),
+            "custom endpoint provider replay mismatch"
+        );
+        return Ok(Some(Pin {
+            id: id.clone(),
+            revision: *r,
+        }));
+    }
+    match head {
+        None => ensure!(req.expected_revision == 0, "custom endpoint CAS conflict"),
+        Some((r, orig, pg, _)) => {
+            ensure!(*r == req.expected_revision, "custom endpoint CAS conflict");
+            ensure!(
+                orig == v.origin()
+                    || (req.owner_confirmed_origin_change && req.credential_generation > *pg),
+                "origin change requires fresh credential and explicit owner confirmation"
+            );
+        }
+    }
+    let prov_ok = match req.provider_head {
+        None => req.expected_revision == 0 && prov.is_none(),
+        Some(p) => {
+            req.expected_revision > 0
+                && p.revision > 0
+                && prov.is_some_and(|(_, r, k, _)| *r == p.revision && k == v.key())
+        }
+    };
+    ensure!(prov_ok, "stale provider head");
+    Ok(None)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use crate::{
     provider_service::ProviderAuthService,
     store::{
         Store,
-        supply::{Card, CustomEndpointRecord, Pin},
+        supply::{CustomEndpointBind, CustomEndpointRecord, Pin},
     },
     supply::{
         SupplyV1,
@@ -13,7 +13,7 @@ use crate::{
         destination,
     },
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 pub struct CustomEndpointRegistration<'a> {
     pub owner: &'a str,
@@ -88,37 +88,78 @@ async fn persist_verified_custom(
         account_id: None,
     };
     projection.check(&verified)?;
-    let db_head = db.custom_endpoint_head(reg.owner, verified.key()).await?;
-    let next_revision = i64::try_from(verified.revision())?;
-    let db_origin_changed = match &db_head {
-        None => {
-            ensure!(
-                reg.expected_revision == 0 && next_revision == 1,
-                "custom endpoint revision conflict"
-            );
-            false
-        }
-        Some((head_rev, prior_origin, prior_cred_gen)) => {
-            ensure!(
-                *head_rev == reg.expected_revision && next_revision == head_rev + 1,
-                "custom endpoint revision conflict"
-            );
-            let changed = prior_origin != verified.origin();
-            if changed {
+    let next_revision = reg
+        .expected_revision
+        .checked_add(1)
+        .context("revision overflow")?;
+    ensure!(
+        reg.expected_revision >= 0 && i64::try_from(verified.revision())? == next_revision,
+        "custom endpoint revision conflict"
+    );
+    let (ep_head, prov_head) = db
+        .custom_endpoint_state(
+            reg.owner,
+            verified.key(),
+            reg.provider_head.map(|p| p.id.as_str()),
+        )
+        .await?;
+    let is_replay = matches!(
+        &ep_head,
+        Some((rev, _, cg, dig))
+            if *rev == next_revision
+                && *cg == reg.credential_generation
+                && dig == verified.digest()
+    );
+    if is_replay {
+        let want_p_rev = reg.provider_head.map_or(1, |p| p.revision + 1);
+        ensure!(
+            prov_head.as_ref().is_some_and(|(_, r, k, d)| {
+                *r == want_p_rev && k == verified.key() && d == verified.digest()
+            }),
+            "custom endpoint provider replay mismatch"
+        );
+    } else {
+        let db_origin_changed = match &ep_head {
+            None => {
                 ensure!(
-                    reg.owner_confirmed_origin_change
-                        && reg.credential_generation > *prior_cred_gen,
+                    reg.expected_revision == 0,
+                    "custom endpoint revision conflict"
+                );
+                false
+            }
+            Some((head_rev, prior_origin, prior_cred_gen, _)) => {
+                ensure!(
+                    *head_rev == reg.expected_revision,
+                    "custom endpoint revision conflict"
+                );
+                let changed = prior_origin != verified.origin();
+                ensure!(
+                    !changed
+                        || (reg.owner_confirmed_origin_change
+                            && reg.credential_generation > *prior_cred_gen),
                     "origin change requires fresh credential and explicit owner confirmation"
                 );
+                changed
             }
-            changed
+        };
+        match reg.provider_head {
+            None => ensure!(
+                reg.expected_revision == 0 && prov_head.is_none(),
+                "stale provider head"
+            ),
+            Some(p) => ensure!(
+                reg.expected_revision > 0
+                    && p.revision > 0
+                    && prov_head
+                        .as_ref()
+                        .is_some_and(|(_, r, k, _)| *r == p.revision && k == verified.key()),
+                "stale provider head"
+            ),
         }
-    };
-    let vault_origin_changed = vault_bound_origin(auth, reg.account_id)?
-        .is_some_and(|(_, vault_origin)| vault_origin != verified.origin());
-    if db_origin_changed || vault_origin_changed {
+        let vault_origin_changed = vault_bound_origin(auth, reg.account_id)?
+            .is_some_and(|(_, vault_origin)| vault_origin != verified.origin());
         ensure!(
-            reg.owner_confirmed_origin_change,
+            !(db_origin_changed || vault_origin_changed) || reg.owner_confirmed_origin_change,
             "origin change requires explicit owner confirmation"
         );
     }
@@ -128,25 +169,16 @@ async fn persist_verified_custom(
         reg.api_token,
         reg.owner_confirmed_origin_change,
     )?;
-    let record = db
+    let (record, provider_pin) = db
         .bind_custom_endpoint(
             reg.owner,
-            reg.expected_revision,
-            &verified,
-            reg.credential_generation,
-            reg.owner_confirmed_origin_change,
-            reg.now_ms,
-        )
-        .await?;
-    let provider_pin = db
-        .append_supply(
-            reg.owner,
-            reg.provider_head,
-            &Card::Provider {
-                provider_key: verified.key().into(),
-                descriptor_digest: verified.digest().into(),
-                label: verified.label().into(),
-                endpoint: verified.origin().into(),
+            &CustomEndpointBind {
+                expected_revision: reg.expected_revision,
+                provider_head: reg.provider_head,
+                verified: &verified,
+                credential_generation: reg.credential_generation,
+                owner_confirmed_origin_change: reg.owner_confirmed_origin_change,
+                now_ms: reg.now_ms,
             },
         )
         .await?;
