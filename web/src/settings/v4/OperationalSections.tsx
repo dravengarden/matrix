@@ -10,7 +10,7 @@ import {
   StorageOutlined,
   TerminalOutlined,
 } from "@mui/icons-material";
-import { Box, Stack } from "@mui/material";
+import { Box, Link, Paper, Stack } from "@mui/material";
 import { useContext, useState } from "react";
 import { Action, Text } from "../../ui/primitives";
 import { AgentToolsSettings } from "../../AgentToolsPanel";
@@ -31,7 +31,6 @@ import { Section8Account } from "./Section8Account";
 import { UsageQuotasSection } from "./UsageQuotasSection";
 import { ObservabilityDashboard } from "../../observability/ObservabilityDashboard";
 import { OpenEvalsLink } from "../../evals/EvalsLazy";
-import { FleetOpsDashboard } from "../../fleet-ops/FleetOpsDashboard";
 import { UpgradesDashboard } from "../../upgrades/UpgradesDashboard";
 import { UPGRADE_TABS } from "../../upgrades/upgradesModel";
 import { OBSERVABILITY_TABS, type ObservabilityTab } from "../../observability/dashboardModel";
@@ -133,6 +132,22 @@ export function ObservabilityPerformance({ initialTab }: { initialTab: Observabi
     </Stack>
   );
 }
+export function FleetHandoff() {
+  return (
+    <Paper variant="outlined" sx={{ p: 2 }}>
+      <Stack spacing={1} alignItems="flex-start">
+        <Link href="https://fleet.stormbird.xyz" target="_blank" rel="noopener noreferrer">
+          Fleet CI/CD Ops ↗
+        </Link>
+        <Text role="body">
+          Open Fleet in a new tab to inspect jobs and manage CI/CD. From a terminal, use the
+          standalone <code>fleet</code> CLI. For agent sessions, use <code>fleet-mcp</code>.
+        </Text>
+      </Stack>
+    </Paper>
+  );
+}
+
 export function UpgradesRollouts() {
   const scope = useContext(SettingsSearchScope);
   const [surface, setSurface] = useState<"upgrades" | "fleet-ops">("upgrades");
@@ -168,7 +183,7 @@ export function UpgradesRollouts() {
         </Action>
       </Box>
       {activeSurface === "fleet-ops" ? (
-        <FleetOpsDashboard />
+        <FleetHandoff />
       ) : (
         <UpgradesDashboard key={tab} initialTab={tab} searchShortcuts={shortcuts} />
       )}

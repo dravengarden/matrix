@@ -2,6 +2,7 @@
 //! owner of a native executor or its jobs. A lost keeper cannot be relaunched
 //! under the same incarnation, and admitted effects cannot be retried as new.
 
+pub mod build_slice;
 pub mod file_helper;
 mod identity;
 mod ledger;
@@ -288,9 +289,15 @@ impl Host {
                             outcome: Outcome::Completed { reply },
                         })
                     } else {
-                        let read_only::Decision::Forward(native) = native else {
+                        let read_only::Decision::Forward(mut native) = native else {
                             unreachable!("refusals return above")
                         };
+                        if !self.read_only
+                            && invocation.method == "process/start"
+                            && let Some(helper) = self.tree_helper.as_deref()
+                        {
+                            build_slice::route(&mut native, helper).await;
+                        }
                         match self.admit(&invocation, &native) {
                             Ok(Admission::Existing(receiver) | Admission::New { receiver, .. }) => {
                                 Ok(Response::Operation {
