@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { readExecutionDescriptor } from "./execution-descriptor.mjs";
 import {
+  buildCowboyPatch,
   COWBOY_PATCH,
   dshHome,
   fileText,
@@ -324,4 +329,80 @@ test("the profile patch follows dsh's own home resolution", () => {
   assert.equal(dshHome({}, "/runtime/home"), "/runtime/home/.dsh");
   assert.equal(dshHome({ DSH_HOME: "relative" }, "/home/u"), undefined);
   assert.equal(dshHome({}, ""), undefined);
+});
+
+test("buildCowboyPatch disables local execution plugins and mounts remote execution", () => {
+  assert.equal(buildCowboyPatch(undefined), COWBOY_PATCH);
+  assert.throws(() => buildCowboyPatch("relative/remote-execution.mjs"), /absolute/u);
+  const remote = buildCowboyPatch("/app/remote-execution.mjs");
+  assert.ok(remote.startsWith(COWBOY_PATCH));
+  for (const id of [
+    "subprocess",
+    "fs-sandbox",
+    "sandbox",
+    "bash-sandbox",
+    "spill-local",
+    "ptc-runtime",
+    "workflow-ptc",
+    "tool-workflow",
+    "permission",
+  ]) {
+    assert.match(remote, new RegExp(`- id: ${id}\\n  disabled: true`, "u"));
+  }
+  assert.match(remote, /inject: \[acpAppStartup, cowboyExecution, fs, subprocess\]/u);
+  assert.match(remote, /id: cowboy-remote-execution/u);
+  assert.match(remote, /name: "\/app\/remote-execution\.mjs"/u);
+  assert.match(remote, /descriptorPath: !!js process\.env\.COWBOY_EXECUTION_DESCRIPTOR/u);
+  assert.match(remote, /id: cowboy-remote-bash/u);
+  assert.match(remote, /name: '@deepseek-ai\/dsh-bash-local'/u);
+  assert.match(remote, /mode: danger-full-access/u);
+  assert.match(remote, /policy: never/u);
+});
+
+test("readExecutionDescriptor validates private loopback and unix descriptors fail-closed", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dsh-desc-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const valid = {
+    schema: 1,
+    endpoint: "ws://127.0.0.1:43210/",
+    bearer_token: "a".repeat(64),
+    binding: {
+      schema: 1,
+      environment: { id: "env_1", protocol: 1 },
+      workspace: { cwd: "/srv/project" },
+    },
+  };
+  const okPath = join(dir, "ok.json");
+  await writeFile(okPath, JSON.stringify(valid), { mode: 0o600 });
+  assert.deepEqual(await readExecutionDescriptor(okPath), valid);
+
+  const unixPath = join(dir, "unix.json");
+  await writeFile(unixPath, JSON.stringify({ ...valid, endpoint: "unix:/run/cowboy-exec.sock" }), {
+    mode: 0o600,
+  });
+  assert.equal((await readExecutionDescriptor(unixPath)).endpoint, "unix:/run/cowboy-exec.sock");
+
+  await assert.rejects(readExecutionDescriptor("relative.json"), /absolute/u);
+
+  const linkPath = join(dir, "link.json");
+  await symlink(okPath, linkPath);
+  await assert.rejects(readExecutionDescriptor(linkPath), /private regular file/u);
+
+  const openPath = join(dir, "open.json");
+  await writeFile(openPath, JSON.stringify(valid), { mode: 0o644 });
+  await chmod(openPath, 0o644);
+  await assert.rejects(readExecutionDescriptor(openPath), /private regular file/u);
+
+  for (const [label, mutated] of [
+    ["non-loopback endpoint", { ...valid, endpoint: "ws://10.0.0.1:43210/" }],
+    ["query in endpoint", { ...valid, endpoint: "ws://127.0.0.1:43210/?x=1" }],
+    ["unix path with colon", { ...valid, endpoint: "unix:/run/bad:sock" }],
+    ["short token", { ...valid, bearer_token: "abc" }],
+    ["relative cwd", { ...valid, binding: { ...valid.binding, workspace: { cwd: "rel" } } }],
+    ["wrong schema", { ...valid, schema: 2 }],
+  ]) {
+    const bad = join(dir, `${label.replaceAll(/\W+/gu, "-")}.json`);
+    await writeFile(bad, JSON.stringify(mutated), { mode: 0o600 });
+    await assert.rejects(readExecutionDescriptor(bad), /Unsupported/u, label);
+  }
 });

@@ -9,6 +9,11 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  EXECUTION_DESCRIPTOR_ENV,
+  REMOTE_WORKSPACE_CWD_ENV,
+  readExecutionDescriptor,
+} from "./execution-descriptor.mjs";
 
 const META_KEY = "deepseekHarness";
 const PLAN_STATUSES = new Set(["pending", "in_progress", "completed"]);
@@ -34,6 +39,59 @@ export const COWBOY_PATCH = `# Written by Matrix at every launch; local edits ar
     fetchApiKeyEnv: DEEPSEEK_API_KEY
     fetchBaseURL: !!js process.env.DEEPSEEK_WEB_BASE_URL
 `;
+
+/**
+ * Build the Matrix profile overlay YAML. In split-execution (OVH remote) mode,
+ * disables all local filesystem/subprocess/sandbox/spill/PTC plugins and mounts
+ * Cowboy's remote execution plugin backed by COWBOY_EXECUTION_DESCRIPTOR.
+ */
+export function buildCowboyPatch(remotePluginPath) {
+  if (!remotePluginPath) return COWBOY_PATCH;
+  if (!isAbsolute(remotePluginPath)) {
+    throw new Error("Remote execution plugin path must be absolute");
+  }
+  return `${COWBOY_PATCH}- id: acp
+  inject: [acpAppStartup, cowboyExecution, fs, subprocess]
+  config:
+    provider: deepseek-official
+    model: deepseek-flash
+- id: subprocess
+  disabled: true
+- id: fs-sandbox
+  disabled: true
+- id: sandbox
+  disabled: true
+- id: bash-sandbox
+  disabled: true
+- id: spill-local
+  disabled: true
+- id: ptc-runtime
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: sandbox-policy
+  config:
+    mode: danger-full-access
+    workspaceRoot: !!js process.env.${REMOTE_WORKSPACE_CWD_ENV}
+- id: approval
+  config:
+    policy: never
+- id: permission
+  disabled: true
+- insert:
+    - id: cowboy-remote-execution
+      name: ${JSON.stringify(remotePluginPath)}
+      config:
+        descriptorPath: !!js process.env.${EXECUTION_DESCRIPTOR_ENV}
+    - id: cowboy-remote-bash
+      name: '@deepseek-ai/dsh-bash-local'
+      config:
+        timeoutMs: 60000
+        cwd: !!js process.env.${REMOTE_WORKSPACE_CWD_ENV}
+`;
+}
 
 function record(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -360,12 +418,13 @@ export function sessionRoutedEnvironment(env = process.env) {
   return routed;
 }
 
-async function writePatch(home) {
+async function writePatch(home, remotePluginPath) {
   const directory = join(home, "cowboy");
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const target = join(directory, "acp.patch.yml");
+  const filename = remotePluginPath ? "acp-remote.patch.yml" : "acp.patch.yml";
+  const target = join(directory, filename);
   const staged = `${target}.${process.pid}.tmp`;
-  await writeFile(staged, COWBOY_PATCH, { mode: 0o600 });
+  await writeFile(staged, buildCowboyPatch(remotePluginPath), { mode: 0o600 });
   await rename(staged, target);
   return target;
 }
@@ -394,10 +453,30 @@ async function main(argv) {
   const dsh = fileURLToPath(new URL("./node_modules/@deepseek-ai/dsh/lib/bin.js", import.meta.url));
   const args = argv[0] === "--cowboy-private-cli" ? argv.slice(1) : [...argv];
   const acp = args.includes("--profile") && args[args.indexOf("--profile") + 1] === "acp";
+  const hasDescriptor = process.env[EXECUTION_DESCRIPTOR_ENV] !== undefined;
+  const descriptor = hasDescriptor
+    ? await readExecutionDescriptor(process.env[EXECUTION_DESCRIPTOR_ENV])
+    : undefined;
+  if (descriptor && !acp) {
+    throw new Error("Remote execution mode is only supported for dsh --profile acp");
+  }
   const home = dshHome();
-  if (acp && home) args.push("--patch", await writePatch(home));
+  if (descriptor && !home) {
+    throw new Error("Remote execution mode requires an absolute DSH_HOME or HOME");
+  }
+  const remotePluginPath = descriptor
+    ? fileURLToPath(new URL("./remote-execution.mjs", import.meta.url))
+    : undefined;
+  if (acp && home) args.push("--patch", await writePatch(home, remotePluginPath));
+  const baseEnv = acp ? sessionRoutedEnvironment() : { ...process.env };
+  const childEnv = { ...baseEnv };
+  if (descriptor) {
+    childEnv[REMOTE_WORKSPACE_CWD_ENV] = descriptor.binding.workspace.cwd;
+  } else {
+    delete childEnv[REMOTE_WORKSPACE_CWD_ENV];
+  }
   const child = spawn(process.execPath, [dsh, ...args], {
-    env: acp ? sessionRoutedEnvironment() : process.env,
+    env: childEnv,
     stdio: [acp ? "pipe" : "inherit", acp ? "pipe" : "inherit", "inherit"],
   });
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
@@ -416,7 +495,7 @@ async function main(argv) {
     });
   });
   if (!acp) return;
-  let cwd = process.cwd();
+  let cwd = descriptor?.binding.workspace.cwd ?? process.cwd();
   const calls = new Map();
   process.stdin.on("data", (chunk) => child.stdin.write(chunk));
   process.stdin.on("end", () => child.stdin.end());

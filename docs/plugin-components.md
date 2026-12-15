@@ -83,6 +83,22 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.255.0 records `cowboy.provider-runtime` 1.3.113:
+`deepseek-harness` 1.0.140 adds OVH remote / split-execution mode
+(`provider.execution-jsonrpc.v1` + `runtime.behavior.execution` pinned to the
+accepted `0.159.3` executor digest) backed by Cowboy-owned Cordis remote
+filesystem and subprocess plugins (`execution-descriptor.mjs`,
+`remote-execution.mjs`, `remote-fs.mjs`, `remote-subprocess.mjs`, and shared
+`execution-connection.mjs`) that route workspace files, search (`rg`), shell,
+and background jobs to the bound project Machine while failing closed on
+descriptor or connection errors and preserving colocated mode when
+`COWBOY_EXECUTION_DESCRIPTOR` is absent. The ten other Plugins pinning
+`provider-runtime` advance one patch version with unchanged runtime pins
+(`antigravity` 0.2.127, `claude-code` 3.20.172, `claude-deepseek` 3.1.184,
+`codex` 3.7.14, `codex-deepseek` 3.1.183, `grok` 3.2.125,
+`matrix-pi-anthropic` 0.1.10, `matrix-pi-deepseek` 0.1.30,
+`matrix-pi-gemini` 0.1.14, `matrix-pi-openai` 0.1.26).
+
 Component release 3.254.0 records `cowboy.provider-runtime` 1.3.112:
 `@deepseek-ai/dsh` 0.3.0-rc.2 (with `web-deepseek-api` fetch overlay updated
 to `fetchApiKeyEnv` / `fetchBaseURL`) for `deepseek-harness` 1.0.139;
