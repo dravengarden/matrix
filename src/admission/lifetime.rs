@@ -16,9 +16,11 @@ pub struct ExecutionBinding {
     pub account: Identity,
     pub maximum: EffectivePolicy,
     pub network: Roles<Network>,
+    pub environment: EnvironmentProfile,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseEpoch {
+    site: Site,
     pub epoch: u64,
     pub instance: String,
     pub boot: String,
@@ -37,7 +39,38 @@ pub enum Lifetime {
     Fence,
     Terminated,
 }
+pub struct LeaseInstance {
+    pub instance: String,
+    pub boot: String,
+    pub driver_release: String,
+    pub floor_digest: String,
+    pub admission: String,
+}
 impl LeaseEpoch {
+    pub fn start(
+        site: Site,
+        epoch: u64,
+        instance: LeaseInstance,
+        now: u64,
+        authority_expiry: u64,
+    ) -> Self {
+        Self {
+            site,
+            epoch,
+            instance: instance.instance,
+            boot: instance.boot,
+            driver_release: instance.driver_release,
+            floor_digest: instance.floor_digest,
+            admission: instance.admission,
+            checked: now,
+            deadline: now.saturating_add(LEASE_SECONDS).min(authority_expiry),
+            authority_expiry,
+        }
+    }
+    pub fn site(&self) -> &Site {
+        &self.site
+    }
+
     /// Local CLOCK_BOOTTIME only. Loss of the Controller is intentionally not
     /// a parameter. Failure latches the fence even if proof later recovers.
     pub fn renew(
@@ -72,11 +105,14 @@ impl LeaseEpoch {
     }
     pub fn lost(
         &self,
-        site: &Site,
         fresh_boot: Option<(&str, &str)>,
-        destruction: Option<(&str, u64)>,
+        destruction: Option<(&Site, &str, u64)>,
     ) -> Lifetime {
-        if destruction == Some((&self.instance, self.epoch))
+        let site = &self.site;
+        if site.enrollment.is_empty() || self.epoch == 0 || self.instance.is_empty() {
+            return Lifetime::Fence;
+        }
+        if destruction == Some((site, &self.instance, self.epoch))
             || (site.class == EnvironmentClass::HostProcess
                 && site.driver == Driver::Systemd
                 && fresh_boot.is_some_and(|(host, boot)| {
@@ -144,6 +180,23 @@ impl ExecutionBinding {
         {
             return Err(Refusal::Binding);
         }
+        // The candidate must have passed placement with the full effective
+        // ceiling. Never accept a wider candidate and discard the difference.
+        let mut ceiling = candidate.environment.clone();
+        ceiling.restrict(&self.environment);
+        if candidate.environment != ceiling {
+            return Err(Refusal::Environment);
+        }
+        for (site, entry) in [
+            (&candidate.sites.runtime, &ceiling.runtime),
+            (&candidate.sites.execution, &ceiling.execution),
+        ] {
+            if entry.as_ref().is_some_and(|e| {
+                !e.classes.contains(&site.class) || !e.drivers.contains(&site.driver)
+            }) {
+                return Err(Refusal::Environment);
+            }
+        }
         let mut result = self.maximum.clone();
         result.restrict(current_floor);
         result.restrict(&candidate.maximum);
@@ -154,5 +207,50 @@ impl ExecutionBinding {
             return Err(Refusal::Policy);
         }
         Ok(result)
+    }
+}
+
+/// Only a completed cohort check can supply this maximum. Keep the exact
+/// binding with it so replacing the evaluator's pin invalidates the proof.
+#[derive(Debug)]
+pub struct RecoveryContext {
+    binding: ExecutionBinding,
+    maximum: EffectivePolicy,
+    agent: Option<String>,
+}
+impl RecoveryContext {
+    pub fn verify(
+        binding: &ExecutionBinding,
+        row: CreationRow<'_>,
+        current: &[Floor],
+    ) -> Result<Self, Refusal> {
+        let agent = if row.required_policy_schema == Some(1) {
+            let scope = row.active_agent.ok_or(Refusal::Recovery)?;
+            if scope.owner != binding.account.owner
+                || scope.placement != binding.sites.runtime.enrollment
+            {
+                return Err(Refusal::Recovery);
+            }
+            Some(scope.agent.clone())
+        } else {
+            None
+        };
+        let maximum = recover(Some(row), current)?;
+        Ok(Self {
+            binding: binding.clone(),
+            maximum,
+            agent,
+        })
+    }
+
+    pub(super) fn maximum(
+        &self,
+        binding: Option<&ExecutionBinding>,
+        agent: &str,
+    ) -> Result<&EffectivePolicy, Refusal> {
+        if binding != Some(&self.binding) || self.agent.as_ref().is_some_and(|id| id != agent) {
+            return Err(Refusal::Recovery);
+        }
+        Ok(&self.maximum)
     }
 }

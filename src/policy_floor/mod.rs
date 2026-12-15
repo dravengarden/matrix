@@ -169,6 +169,15 @@ pub struct SafetyFloor {
     provider: Provider,
 }
 impl SafetyFloor {
+    fn preserves(&self, issued: &Self) -> bool {
+        self.provider == issued.provider
+            && self.host == issued.host
+            && (self.principal == issued.principal
+                || self.principal == PrincipalRequirement::AccountOwnerOnly)
+            && issued.guarantees.is_subset(&self.guarantees)
+            && (!self.local_root_residual || issued.local_root_residual)
+    }
+
     pub fn host(&self) -> &HostRequirement {
         &self.host
     }
@@ -198,6 +207,8 @@ pub struct Verified {
     supply: Supply,
     digest: String,
     challenge: String,
+    route: String,
+    policy: u64,
 }
 impl Verified {
     pub fn floor(&self) -> &SafetyFloor {
@@ -215,6 +226,12 @@ impl Verified {
     pub fn challenge(&self) -> &str {
         &self.challenge
     }
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+    pub fn policy(&self) -> u64 {
+        self.policy
+    }
     pub fn scope(&self) -> &EffectScope {
         &self.scope
     }
@@ -229,6 +246,9 @@ impl Verified {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Evidence {
+    pub boundary: Boundary,
+    pub route: String,
+    pub policy: u64,
     pub scope: EffectScope,
     pub supply: Supply,
     pub custody: Identity,
@@ -276,6 +296,8 @@ struct Roots {
     kind: HostKind,
     digest: String,
     challenge: String,
+    route: String,
+    policy: u64,
     boot: String,
     // Includes offline entries. Never reconstruct the unique pin from hello.
     enrollments: Vec<(String, HostKind)>,
@@ -286,7 +308,37 @@ struct Roots {
     account: Identity,
 }
 
+impl Boundary {
+    // Authenticate the domain before parsing the untrusted payload, even
+    // when the two enforcers happen to share a verification key.
+    fn signed_message(self, bytes: &[u8]) -> Vec<u8> {
+        let tag: &[u8] = match self {
+            Self::Controller => b"matrix-policy-floor/v1/controller\0",
+            Self::Machine => b"matrix-policy-floor/v1/machine\0",
+        };
+        [tag, bytes].concat()
+    }
+}
+
+// Roots supply resolved POSIX paths. Reject ambiguous spellings without
+// consulting a filesystem during shadow evaluation.
+fn normalized_home(home: &str) -> bool {
+    !home.contains('\0')
+        && home
+            .strip_prefix('/')
+            .is_some_and(|tail| tail.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
 impl Roots {
+    fn separate_home(&self) -> bool {
+        let home = std::path::Path::new(&self.account.home);
+        normalized_home(&self.account.home)
+            && self.other_homes.iter().all(|other| {
+                normalized_home(other)
+                    && !home.starts_with(other)
+                    && !std::path::Path::new(other).starts_with(home)
+            })
+    }
+
     fn valid_inventory(&self) -> bool {
         let mut seen = BTreeSet::new();
         self.enrollments.iter().all(|(id, kind)| {
@@ -399,12 +451,15 @@ impl Verifier {
             return Err(Denial::Registration);
         }
         UnparsedPublicKey::new(&ED25519, r.key)
-            .verify(raw.bytes, raw.signature)
+            .verify(&r.boundary.signed_message(raw.bytes), raw.signature)
             .map_err(|ring::error::Unspecified| Denial::InvalidSignature)?;
         let e: Evidence = serde_json::from_slice(raw.bytes).map_err(|error| Denial::Malformed {
             line: error.line(),
             column: error.column(),
         })?;
+        if e.boundary != r.boundary {
+            return Err(Denial::Scope);
+        }
         let q = &e.scope;
         if e.sequence <= self.sequence {
             return Err(Denial::Replay);
@@ -413,6 +468,10 @@ impl Verifier {
             return Err(Denial::Expired);
         }
         if !r.valid_inventory()
+            || e.route.is_empty()
+            || e.route != r.route
+            || e.policy == 0
+            || e.policy != r.policy
             || e.challenge != r.challenge
             || r.challenge.is_empty()
             || q.boot != r.boot
@@ -455,7 +514,7 @@ impl Verifier {
         if matches!(&floor.host,HostRequirement::Exact(id) if id!=&r.enrollment) {
             return Err(Denial::Host);
         }
-        if r.other_homes.contains(&r.account.home)
+        if !r.separate_home()
             || q.identity != r.account
             || e.custody != r.account
             || r.account.schema != e.supply.schema
@@ -520,6 +579,8 @@ impl Verifier {
             supply: e.supply,
             digest: e.floor_digest,
             challenge: e.challenge,
+            route: e.route,
+            policy: e.policy,
         })
     }
 }

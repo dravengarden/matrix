@@ -1,3 +1,4 @@
+mod regressions;
 use super::*;
 use crate::matrix_policy_floor::tests::{fixture, verified};
 use crate::store::policy_profiles::{
@@ -143,6 +144,9 @@ fn record<T>(value: T) -> Revision<T> {
 fn setup() -> (AdmissionEvaluator, InvocationIntent, Candidate) {
     let c = pair(Provider::ClaudeCode, HostKind::Ovh);
     let i = InvocationIntent {
+        required_tools: Names::new(),
+        call_purpose: Some(CallPurpose::Standard),
+        workload: Roles::default(),
         scope: c.controller.scope().clone(),
         kind: InvocationKind::ImplementationReview,
         root_turn: "turn".into(),
@@ -188,6 +192,7 @@ fn setup() -> (AdmissionEvaluator, InvocationIntent, Candidate) {
         approval: Pass,
         prior_non_dispatch: Pass,
         binding: None,
+        recovery: None,
         reservation: Pass,
     };
     (evaluator, i, c)
@@ -274,7 +279,7 @@ fn dual_guards_freshness_and_independent_denial() {
             c.runtime
                 .facts
                 .taints
-                .push(HostTaint::Reserved(Provider::Ordinary))
+                .push(HostTaint::Reserved(WorkloadClass(1.try_into().unwrap())))
         },
         |c: &mut Candidate| c.runtime.facts.taints.push(HostTaint::Draining),
         |c: &mut Candidate| c.compatibility = Condition::Unknown,
@@ -494,17 +499,22 @@ fn recovery_never_downgrades_missing_p7_evidence() {
     }
 }
 fn lease() -> LeaseEpoch {
-    LeaseEpoch {
-        epoch: 1,
-        instance: "remote".into(),
-        boot: "a".into(),
-        driver_release: "1".into(),
-        floor_digest: "digest".into(),
-        admission: "a".into(),
-        checked: 0,
-        deadline: 90,
-        authority_expiry: 200,
-    }
+    lease_at(host("Ovh").facts.site)
+}
+fn lease_at(site: Site) -> LeaseEpoch {
+    LeaseEpoch::start(
+        site,
+        1,
+        LeaseInstance {
+            instance: "remote".into(),
+            boot: "a".into(),
+            driver_release: "1".into(),
+            floor_digest: "digest".into(),
+            admission: "a".into(),
+        },
+        0,
+        200,
+    )
 }
 #[test]
 fn controller_outage_does_not_revoke_existing_work_local_failure_latches() {
@@ -527,26 +537,20 @@ fn reboot_termination_requires_exact_site_and_preserves_frozen_maximum() {
     let (a, i, c) = setup();
     let mut binding = a.pair(&i, &c).unwrap().binding;
     let site = &binding.sites.runtime;
-    assert_eq!(lease().lost(site, None, None), Lifetime::Fence);
-    assert_eq!(
-        lease().lost(site, Some(("Hawk", "b")), None),
-        Lifetime::Fence
-    );
-    assert_eq!(
-        lease().lost(site, Some(("Ovh", "b")), None),
-        Lifetime::Terminated
-    );
+    assert_eq!(lease().lost(None, None), Lifetime::Fence);
+    assert_eq!(lease().lost(Some(("Hawk", "b")), None), Lifetime::Fence);
+    assert_eq!(lease().lost(Some(("Ovh", "b")), None), Lifetime::Terminated);
     let remote = Site {
         driver: Driver::E2b,
         class: EnvironmentClass::Isolate,
         ..site.clone()
     };
     assert_eq!(
-        lease().lost(&remote, Some(("Ovh", "b")), None),
+        lease_at(remote.clone()).lost(Some(("Ovh", "b")), None),
         Lifetime::Fence
     );
     assert_eq!(
-        lease().lost(&remote, None, Some(("remote", 1))),
+        lease_at(remote.clone()).lost(None, Some((&remote, "remote", 1))),
         Lifetime::Terminated
     );
     let mut relaxed = binding.clone();

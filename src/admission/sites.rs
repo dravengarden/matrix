@@ -1,10 +1,15 @@
 use super::*;
 use std::collections::BTreeSet;
 
+/// Assigned by trusted workload classification, independently of supply.
+/// A Blueprint cannot assign its own class or toleration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkloadClass(pub std::num::NonZeroU64);
+
 #[derive(Clone, Debug)]
 pub enum HostTaint {
     RuntimeOnly,
-    Reserved(Provider),
+    Reserved(WorkloadClass),
     Draining,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +159,7 @@ impl CandidateSite {
     pub fn check(
         &self,
         role: Role,
-        provider: Provider,
+        workload: Option<WorkloadClass>,
         req: &PlacementRequirements,
         inherited: &PlacementRequirements,
         profile: Option<&EnvironmentEntry>,
@@ -178,7 +183,7 @@ impl CandidateSite {
         }
         if self.facts.taints.iter().any(|t| match t {
             HostTaint::RuntimeOnly => !matches!(role, Role::Runtime | Role::Custody),
-            HostTaint::Reserved(p) => role == Role::Execution || provider != *p,
+            HostTaint::Reserved(class) => workload != Some(*class),
             HostTaint::Draining => true,
         }) {
             return Err(Refusal::Taint);

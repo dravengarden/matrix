@@ -6,6 +6,12 @@ use std::marker::PhantomData;
 #[must_use]
 pub struct EffectPermit<Op> {
     scope: EffectScope,
+    floor: SafetyFloor,
+    transit: BTreeSet<String>,
+    route: String,
+    policy: u64,
+    digest: String,
+    challenge: String,
     expires: u64,
     boundary: Boundary,
     issuer: std::sync::Arc<()>,
@@ -28,6 +34,12 @@ impl Verifier {
         self.sequence = proof.sequence;
         Ok(EffectPermit {
             scope: proof.scope,
+            floor: proof.floor,
+            transit: proof.transit,
+            route: proof.route,
+            policy: proof.policy,
+            digest: proof.digest,
+            challenge: proof.challenge,
             expires: proof.expires,
             boundary: proof.boundary,
             issuer: self.issuer.clone(),
@@ -47,9 +59,19 @@ impl Verifier {
         if !std::sync::Arc::ptr_eq(&self.issuer, &permit.issuer)
             || permit.scope != proof.scope
             || permit.boundary != proof.boundary
+            || permit.route != proof.route
+            || permit.policy != proof.policy
+            || permit.digest != proof.digest
+            || permit.challenge != proof.challenge
             || !self.issued.contains(&permit.scope.effect_id)
         {
             return Err(Denial::Scope);
+        }
+        if !proof.floor.preserves(&permit.floor) {
+            return Err(Denial::Confinement);
+        }
+        if !proof.transit.is_subset(&permit.transit) {
+            return Err(Denial::Destination);
         }
         self.sequence = proof.sequence;
         Ok(())

@@ -22,9 +22,9 @@ pub enum Refusal {
     Policy,
     Recovery,
     Binding,
-    Quota,
     Budget,
     UnknownBound,
+    Quota,
     Disconnected,
     Evidence,
     Stale,
@@ -107,7 +107,27 @@ pub enum InvocationKind {
     Continuation,
     Fallback,
 }
+/// Same purpose keys as server/agents/policy/eligibility.rs. A configured
+/// choice alone is never a purpose-qualified grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallPurpose {
+    Standard,
+    Context,
+    Image { own_family: bool },
+}
+impl CallPurpose {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Context => "context",
+            Self::Image { .. } => "image",
+        }
+    }
+}
 pub struct InvocationIntent {
+    pub required_tools: Names,
+    pub call_purpose: Option<CallPurpose>,
+    pub workload: Roles<Option<WorkloadClass>>,
     pub scope: EffectScope,
     pub kind: InvocationKind,
     pub root_turn: String,
@@ -153,10 +173,20 @@ pub struct AdmissionEvaluator {
     pub approval: Condition,
     pub prior_non_dispatch: Condition,
     pub binding: Option<ExecutionBinding>,
+    pub recovery: Option<RecoveryContext>,
     pub reservation: Condition,
 }
 impl AdmissionEvaluator {
+    fn recovery_maximum(&self, i: &InvocationIntent) -> Result<Option<&EffectivePolicy>, Refusal> {
+        if i.kind != InvocationKind::Recovery || self.stage == Stage::Definition {
+            return Ok(None);
+        }
+        let context = self.recovery.as_ref().ok_or(Refusal::Recovery)?;
+        context.maximum(self.binding.as_ref(), &i.agent).map(Some)
+    }
+
     fn context(&self, i: &InvocationIntent) -> Result<(), Refusal> {
+        self.recovery_maximum(i)?;
         let p = &self.call.value;
         if self.call.version != 1
             || self.call.revision == 0
@@ -244,9 +274,14 @@ impl AdmissionEvaluator {
             || q.enrollment != key.enrollment
             || q.boot != key.boot
             || q.generation != key.generation
-            || [&c.controller, &c.machine]
-                .iter()
-                .any(|p| p.digest() != key.digest || p.challenge() != key.challenge)
+            || [&c.controller, &c.machine].iter().any(|p| {
+                p.digest() != key.digest
+                    || p.challenge() != key.challenge
+                    || p.route() != key.route
+                    || p.policy() != key.policy
+                    || p.route() != c.runtime.status.observed.route
+                    || p.policy() != c.runtime.status.observed.policy
+            })
         {
             return Err(Refusal::Binding);
         }
@@ -260,7 +295,78 @@ impl AdmissionEvaluator {
         Ok(())
     }
 
+    fn effective_policy(
+        &self,
+        i: &InvocationIntent,
+        c: &Candidate,
+    ) -> Result<EffectivePolicy, Refusal> {
+        let cohort = self.recovery_maximum(i)?;
+        let mut policy = EffectivePolicy::resolve(&c.floors).map_err(policy_refusal)?;
+        if let Some(original) = &self.binding {
+            policy.restrict(&original.maximum)
+        }
+        if let Some(maximum) = cohort {
+            policy.restrict(maximum)
+        }
+        let tool_denied = |name: &str| {
+            name.is_empty()
+                || policy.denials.contains(name)
+                || policy.tools.as_ref().is_some_and(|s| !s.contains(name))
+        };
+        if policy
+            .targets
+            .as_ref()
+            .is_some_and(|s| !s.contains(&i.target))
+            || policy.denials.contains(&i.target)
+            || policy
+                .placements
+                .as_ref()
+                .is_some_and(|s| !s.contains(&c.runtime.facts.site.enrollment))
+            || policy.delegation.is_some_and(|n| i.depth > n)
+            || policy.sandboxes.as_ref().is_some_and(BTreeSet::is_empty)
+            || i.required_tools.iter().any(|t| tool_denied(t))
+        {
+            return Err(Refusal::Policy);
+        }
+        if let Some(purpose) = i.call_purpose {
+            let qualified = format!("{}:{}", purpose.key(), i.target);
+            if tool_denied("calls.start")
+                || policy
+                    .actions
+                    .as_ref()
+                    .is_some_and(|a| !a.contains("calls"))
+                || policy.delegation == Some(0)
+                || policy.concurrency == Some(0)
+                || ["calls", purpose.key(), &qualified]
+                    .iter()
+                    .any(|key| policy.denials.contains(*key))
+                || policy
+                    .call_eligibility
+                    .as_ref()
+                    .is_some_and(|g| !g.contains(&qualified))
+                || matches!(purpose, CallPurpose::Image { .. }) && policy.denials.contains("images")
+                || matches!(purpose, CallPurpose::Image { own_family: true })
+                    && policy.denials.contains("self_images")
+            {
+                return Err(Refusal::Policy);
+            }
+        } else if i.required_tools.contains("calls.start")
+            || matches!(
+                i.kind,
+                InvocationKind::Managed
+                    | InvocationKind::DesignReview
+                    | InvocationKind::ImplementationReview
+                    | InvocationKind::Delegate
+                    | InvocationKind::Subagent
+            )
+        {
+            return Err(Refusal::Context);
+        }
+        Ok(policy)
+    }
+
     fn pair(&self, i: &InvocationIntent, c: &Candidate) -> Result<Plan, Refusal> {
+        let policy = self.effective_policy(i, c)?;
         self.evidence(i, c)?;
         let role = i.scope.role;
         let r = &c.runtime;
@@ -297,22 +403,22 @@ impl AdmissionEvaluator {
         } else {
             None
         };
+        let mut environment = i.restrictions.environment.clone().unwrap_or_default();
+        if let Some(original) = &self.binding {
+            environment.restrict(&original.environment)
+        }
         let mut score = 0;
         for (host, role, req, demand) in [
             (r, role, &placement.runtime, rd),
             (e, Role::Execution, &placement.execution, ed),
         ] {
-            let profile = i
-                .restrictions
-                .environment
-                .as_ref()
-                .and_then(|p| p.get(role).as_ref());
+            let profile = environment.get(role).as_ref();
             if profile.is_some_and(|p| !i.required_mounts.get(role).is_subset(&p.mounts)) {
                 return Err(Refusal::Environment);
             }
             score += host.check(
                 role,
-                floor.provider(),
+                *i.workload.get(role),
                 req,
                 i.inherited.get(role),
                 profile,
@@ -335,23 +441,6 @@ impl AdmissionEvaluator {
             return Err(Refusal::Network);
         }
 
-        let mut policy = EffectivePolicy::resolve(&c.floors).map_err(policy_refusal)?;
-        if let Some(original) = &self.binding {
-            policy.restrict(&original.maximum)
-        }
-        if policy
-            .targets
-            .as_ref()
-            .is_some_and(|s| !s.contains(&i.target))
-            || policy.denials.contains(&i.target)
-            || policy
-                .placements
-                .as_ref()
-                .is_some_and(|s| !s.contains(&r.facts.site.enrollment))
-            || policy.delegation.is_some_and(|n| i.depth > n)
-        {
-            return Err(Refusal::Policy);
-        }
         let binding = ExecutionBinding {
             sites: Roles {
                 runtime: r.facts.site.clone(),
@@ -361,6 +450,7 @@ impl AdmissionEvaluator {
             workspace: i.workspace.clone(),
             account: i.scope.identity.clone(),
             maximum: policy,
+            environment,
             network: Roles {
                 runtime: runtime.clone(),
                 execution: execution.clone(),
@@ -372,14 +462,13 @@ impl AdmissionEvaluator {
             return Err(Refusal::Binding);
         }
         if let Some(pinned) = &self.binding {
-            pinned.relaunch(&binding, &binding.maximum, &Names::new())?;
+            pinned.relaunch(&binding, &binding.maximum, &i.required_tools)?;
         }
         let demand = if self.stage == Stage::Definition {
             vec![]
         } else {
-            preview(&self.call.value, &self.budgets, self.now)?
+            preview_with_limits(&self.call.value, &self.budgets, self.now, &binding.maximum)?
         };
-        enforce_limits(&binding.maximum, &demand, self.stage)?;
         let mut revisions: Vec<_> = c
             .floors
             .iter()

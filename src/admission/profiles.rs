@@ -305,3 +305,26 @@ impl PlacementScope {
         }
     }
 }
+
+impl EnvironmentProfile {
+    /// Missing entries are the identity, including after a profile was
+    /// removed. Explicit empty sets remain absorbing.
+    pub(super) fn restrict(&mut self, other: &Self) {
+        for (selected, overlay) in [
+            (&mut self.runtime, &other.runtime),
+            (&mut self.execution, &other.execution),
+        ] {
+            let Some(limit) = overlay else { continue };
+            if let Some(entry) = selected {
+                entry.classes.retain(|c| limit.classes.contains(c));
+                entry.drivers.retain(|d| limit.drivers.contains(d));
+                entry.mounts.retain(|m| limit.mounts.contains(m));
+                entry.isolated |= limit.isolated;
+                entry.mediated_egress |= limit.mediated_egress;
+                entry.network.restrict(&limit.network);
+            } else {
+                *selected = Some(limit.clone());
+            }
+        }
+    }
+}

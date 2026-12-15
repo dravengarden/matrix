@@ -134,6 +134,7 @@ mod tests {
                 window: "w".into(),
                 kind: HardKind::UsdMicros,
                 bound: 100,
+                checked_total: 100,
             },
         };
         let prepared = Receipt::Prepared;

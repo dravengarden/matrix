@@ -9,7 +9,7 @@ struct Signed(Vec<u8>, Vec<u8>);
 impl Signed {
     fn new(e: &Evidence) -> Self {
         let bytes = serde_json::to_vec(e).unwrap();
-        let signature = signer().sign(&bytes);
+        let signature = signer().sign(&e.boundary.signed_message(&bytes));
         Self(bytes, signature.as_ref().to_vec())
     }
     fn raw(&self) -> SignedEvidence<'_> {
@@ -88,6 +88,8 @@ pub(crate) fn fixture(
         kind,
         digest: "digest".into(),
         challenge: "nonce".into(),
+        route: "route".into(),
+        policy: 1,
         boot: "boot".into(),
         enrollments: vec![
             ("Ovh".into(), HostKind::Ovh),
@@ -117,6 +119,7 @@ pub(crate) fn fixture(
         revision: 1,
     };
     let evidence = Evidence {
+        boundary,
         scope,
         supply,
         custody: identity,
@@ -124,6 +127,8 @@ pub(crate) fn fixture(
         transit: BTreeSet::new(),
         floor_digest: "digest".into(),
         challenge: "nonce".into(),
+        route: "route".into(),
+        policy: 1,
         observed: 0,
         expires: 120,
         sequence: 1,
@@ -357,4 +362,138 @@ fn no_permit_transfer_between_local_verifiers() {
         second.launch(p, Signed::new(&e).raw(), 1),
         Err(Denial::Scope)
     );
+}
+
+#[test]
+fn permit_rechecks_issued_confinement_and_transit() {
+    let (mut v, mut e) = fixture(Provider::Antigravity, HostKind::Hawk, Boundary::Machine);
+    e.single_user_opt_in = false;
+    let permit = v.permit_launch(Signed::new(&e).raw(), 0).unwrap();
+    e.sequence += 1;
+    e.single_user_opt_in = true;
+    assert!(verified(&v, &e).unwrap().floor().local_root_residual());
+    assert_eq!(
+        v.launch(permit, Signed::new(&e).raw(), 1),
+        Err(Denial::Confinement)
+    );
+
+    for expand in [true, false] {
+        let (mut v, mut e) = fixture(Provider::ClaudeCode, HostKind::Ovh, Boundary::Machine);
+        e.supply
+            .destinations
+            .insert("relay.test".into(), Realm::Anthropic);
+        v.roots.registered = e.supply.clone();
+        if !expand {
+            e.transit.insert("relay.test".into());
+        }
+        let permit = v.permit_launch(Signed::new(&e).raw(), 0).unwrap();
+        e.sequence += 1;
+        if expand {
+            e.transit.insert("relay.test".into());
+        } else {
+            e.transit.clear();
+        }
+        let result = v.launch(permit, Signed::new(&e).raw(), 1);
+        assert_eq!(
+            result,
+            if expand {
+                Err(Denial::Destination)
+            } else {
+                Ok(())
+            }
+        );
+    }
+}
+
+#[test]
+fn every_issued_floor_predicate_survives_reverification() {
+    let (v, e) = fixture(Provider::ClaudeCode, HostKind::Ovh, Boundary::Machine);
+    let issued = compile(&v.roots, &e).unwrap();
+    for weaken in [
+        |f: &mut SafetyFloor| f.host = HostRequirement::Enrolled,
+        |f: &mut SafetyFloor| f.principal = PrincipalRequirement::Shareable,
+        |f: &mut SafetyFloor| f.local_root_residual = true,
+        |f: &mut SafetyFloor| f.guarantees.clear(),
+    ] {
+        let mut current = compile(&v.roots, &e).unwrap();
+        weaken(&mut current);
+        assert!(!current.preserves(&issued));
+    }
+}
+
+#[test]
+fn signed_proofs_cannot_cross_boundaries_even_with_the_same_key() {
+    use Boundary::*;
+    for (source, target) in [(Controller, Machine), (Machine, Controller)] {
+        let (_, e) = fixture(Provider::ClaudeCode, HostKind::Ovh, source);
+        let (v, _) = fixture(Provider::ClaudeCode, HostKind::Ovh, target);
+        let mut raw = Signed::new(&e);
+        assert_eq!(
+            v.verify(raw.raw(), 0).unwrap_err(),
+            Denial::InvalidSignature
+        );
+        raw.1 = signer()
+            .sign(&target.signed_message(&raw.0))
+            .as_ref()
+            .to_vec();
+        assert_eq!(v.verify(raw.raw(), 0).unwrap_err(), Denial::Scope);
+    }
+}
+
+#[test]
+fn custody_requires_disjoint_normalized_absolute_homes() {
+    let (mut v, mut e) = fixture(Provider::PiGoogleAiUltra, HostKind::Hawk, Boundary::Machine);
+    for home in [
+        "",
+        "/",
+        "relative",
+        "/a/..",
+        "/a/./b",
+        "//a",
+        "/a//b",
+        "/a/",
+        "/a\0b",
+        "/accounts/alice/ultra",
+    ] {
+        e.scope.identity.home = home.into();
+        e.custody = e.scope.identity.clone();
+        v.roots.account = e.custody.clone();
+        if home != "/accounts/alice/ultra" {
+            assert_eq!(verified(&v, &e).unwrap_err(), Denial::Custody);
+        }
+    }
+    for other in [
+        "/accounts/alice",
+        "/accounts/alice/ultra/browser",
+        "/accounts/alice/./ultra",
+        "/accounts/alice/ultra/",
+        "/accounts/other/../alice/ultra",
+        "relative",
+    ] {
+        v.roots.other_homes = BTreeSet::from([other.into()]);
+        assert_eq!(verified(&v, &e).unwrap_err(), Denial::Custody);
+    }
+    v.roots.other_homes = BTreeSet::from(["/accounts/alice/ultra2".into()]);
+    assert!(verified(&v, &e).is_ok());
+}
+
+#[test]
+fn changed_route_or_policy_invalidates_pending_permit() {
+    for route in [true, false] {
+        let (mut v, mut e) = fixture(Provider::ClaudeCode, HostKind::Ovh, Boundary::Machine);
+        let permit = v.permit_launch(Signed::new(&e).raw(), 0).unwrap();
+        e.sequence += 1;
+        if route {
+            v.roots.route = "new".into()
+        } else {
+            v.roots.policy += 1
+        }
+        assert_eq!(verified(&v, &e).unwrap_err(), Denial::Host);
+        e.route = v.roots.route.clone();
+        e.policy = v.roots.policy;
+        assert_eq!(
+            v.launch(permit, Signed::new(&e).raw(), 1),
+            Err(Denial::Scope)
+        );
+    }
 }
