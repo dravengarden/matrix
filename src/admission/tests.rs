@@ -1,4 +1,5 @@
 mod regressions;
+mod shadow_parity;
 use super::*;
 use crate::matrix_policy_floor::tests::{fixture, verified};
 use crate::store::policy_profiles::{

@@ -14,9 +14,11 @@
 //!
 //! All aliases resolve through the same signed registration. No adapters are
 //! installed here. Existing guards remain authoritative on every path.
+mod translate;
 use super::*;
+pub use translate::*;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
     Agreement,
     Divergence,

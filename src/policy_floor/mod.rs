@@ -1,7 +1,9 @@
 //! matrix-policy-floor. Kept inside the shared crate while retained workers pin
-//! Cargo.toml and Cargo.lock. No trust root or effect adapter installed in A.
+//! Cargo.toml and Cargo.lock. Sealed local-root Verifier bootstrap is installed
+//! with dry-sink permits only (no process, file, or network effect adapters).
 mod permit;
 pub use permit::*;
+pub use root::{LocalRootError, LocalRootPaths};
 #[cfg(all(test, feature = "full"))]
 mod compile_fail;
 #[cfg(test)]
@@ -285,8 +287,8 @@ pub struct SignedEvidence<'a> {
     pub signature: &'a [u8],
 }
 
-// No public bootstrap from caller-supplied keys. The P10-B local file
-// adapter must install these independently at each enforcement boundary.
+// No public bootstrap from caller-supplied keys. Only `Verifier::from_local_root`
+// constructs these from host-owned local root files at each enforcement boundary.
 struct Roots {
     boundary: Boundary,
     key: [u8; 32],
@@ -582,5 +584,297 @@ impl Verifier {
             route: e.route,
             policy: e.policy,
         })
+    }
+}
+
+mod root {
+    use super::*;
+    use ring::digest::{SHA256, digest};
+    use std::fs::{self, File};
+    use std::io::Read as _;
+    use std::path::{Component, Path, PathBuf};
+
+    const MAX_MANIFEST_BYTES: u64 = 65_536;
+    const MAX_FLOOR_BYTES: u64 = 65_536;
+    const MAX_KEY_BYTES: u64 = 128;
+
+    /// Host-owned local trust-root file paths for bootstrapping a [`Verifier`].
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct LocalRootPaths {
+        pub manifest: PathBuf,
+        pub verifying_key: PathBuf,
+        pub floor_file: PathBuf,
+    }
+
+    /// Errors returned when loading or validating host-owned local trust roots.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum LocalRootError {
+        Io(std::io::ErrorKind),
+        NonCanonicalPath,
+        Symlink,
+        NotRegularFile,
+        InsecurePermissions,
+        SizeExceeded,
+        Malformed { line: usize, column: usize },
+        InvalidManifest,
+        InvalidKey,
+        DigestMismatch,
+        InvalidInventory,
+        InvalidCustody,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LocalRootManifest {
+        version: u32,
+        boundary: Boundary,
+        ovh: String,
+        ipv4: Ipv4Addr,
+        enrollment: String,
+        kind: HostKind,
+        floor_digest: String,
+        verifying_key_sha256: String,
+        challenge: String,
+        route: String,
+        policy: u64,
+        boot: String,
+        enrollments: Vec<(String, HostKind)>,
+        antigravity_runtime: bool,
+        other_homes: BTreeSet<String>,
+        google: BTreeSet<Provider>,
+        registered: Supply,
+        account: Identity,
+    }
+
+    fn hex_sha256(bytes: &[u8]) -> String {
+        let sum = digest(&SHA256, bytes);
+        let mut out = String::with_capacity(64);
+        for byte in sum.as_ref() {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        out
+    }
+
+    fn is_lower_hex64(value: &str) -> bool {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    fn decode_hex_key(text: &str) -> Option<[u8; 32]> {
+        let trimmed = text.strip_suffix('\n').unwrap_or(text);
+        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        if !is_lower_hex64(trimmed) {
+            return None;
+        }
+        let bytes = trimmed.as_bytes();
+        let mut key = [0u8; 32];
+        for (idx, slot) in key.iter_mut().enumerate() {
+            let hi = hex_nibble(bytes[idx * 2])?;
+            let lo = hex_nibble(bytes[idx * 2 + 1])?;
+            *slot = (hi << 4) | lo;
+        }
+        Some(key)
+    }
+
+    fn hex_nibble(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            _ => None,
+        }
+    }
+
+    fn parse_verifying_key(raw: &[u8]) -> Result<[u8; 32], LocalRootError> {
+        let key = if raw.len() == 32 {
+            let mut buf = [0u8; 32];
+            buf.copy_from_slice(raw);
+            buf
+        } else if let Ok(text) = std::str::from_utf8(raw) {
+            decode_hex_key(text).ok_or(LocalRootError::InvalidKey)?
+        } else {
+            return Err(LocalRootError::InvalidKey);
+        };
+        if key.iter().all(|&b| b == 0) {
+            return Err(LocalRootError::InvalidKey);
+        }
+        Ok(key)
+    }
+
+    fn read_sealed_regular_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, LocalRootError> {
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+        {
+            return Err(LocalRootError::NonCanonicalPath);
+        }
+        let meta = fs::symlink_metadata(path).map_err(|error| LocalRootError::Io(error.kind()))?;
+        if meta.file_type().is_symlink() {
+            return Err(LocalRootError::Symlink);
+        }
+        if !meta.file_type().is_file() {
+            return Err(LocalRootError::NotRegularFile);
+        }
+        let canonical = fs::canonicalize(path).map_err(|error| LocalRootError::Io(error.kind()))?;
+        if canonical != path {
+            return Err(LocalRootError::NonCanonicalPath);
+        }
+        check_permissions(&meta)?;
+        if meta.len() > max_bytes {
+            return Err(LocalRootError::SizeExceeded);
+        }
+        let file = File::open(path).map_err(|error| LocalRootError::Io(error.kind()))?;
+        let opened_meta = file
+            .metadata()
+            .map_err(|error| LocalRootError::Io(error.kind()))?;
+        if !opened_meta.file_type().is_file() || !same_file_identity(&meta, &opened_meta) {
+            return Err(LocalRootError::NotRegularFile);
+        }
+        check_permissions(&opened_meta)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(opened_meta.len()).unwrap_or(0));
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|error| LocalRootError::Io(error.kind()))?;
+        if (bytes.len() as u64) > max_bytes {
+            return Err(LocalRootError::SizeExceeded);
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(unix)]
+    fn check_permissions(meta: &fs::Metadata) -> Result<(), LocalRootError> {
+        use std::os::unix::fs::MetadataExt as _;
+        if meta.mode() & 0o022 != 0 {
+            return Err(LocalRootError::InsecurePermissions);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn check_permissions(_meta: &fs::Metadata) -> Result<(), LocalRootError> {
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn same_file_identity(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        before.dev() == after.dev() && before.ino() == after.ino()
+    }
+
+    #[cfg(not(unix))]
+    fn same_file_identity(_before: &fs::Metadata, _after: &fs::Metadata) -> bool {
+        true
+    }
+
+    fn valid_static_ipv4(addr: Ipv4Addr) -> bool {
+        !addr.is_unspecified()
+            && !addr.is_loopback()
+            && !addr.is_broadcast()
+            && !addr.is_multicast()
+    }
+
+    fn valid_supply(s: &Supply) -> bool {
+        s.version > 0
+            && !s.generation.is_empty()
+            && !s.executable.is_empty()
+            && !s.audience.is_empty()
+            && s.contacts == BTreeSet::from([s.credential_realm])
+            && !s.destinations.is_empty()
+            && s.destinations
+                .iter()
+                .all(|(dest, realm)| !dest.is_empty() && s.contacts.contains(realm))
+    }
+
+    fn valid_account(account: &Identity, registered: &Supply) -> bool {
+        account.schema == registered.schema
+            && ![
+                &account.owner,
+                &account.account,
+                &account.credential,
+                &account.home,
+                &account.generation,
+            ]
+            .iter()
+            .any(|v| v.is_empty())
+    }
+
+    impl Verifier {
+        /// Construct a [`Verifier`] from host-owned local root files.
+        ///
+        /// Every file must be a non-symlink regular file at a canonical absolute
+        /// path within bounded size limits, with matching SHA-256 digests for both
+        /// the local floor file and the Ed25519 verifying key, a valid enrollment
+        /// inventory (`valid_inventory()`), and disjoint normalized custody homes.
+        pub fn from_local_root(paths: &LocalRootPaths) -> Result<Self, LocalRootError> {
+            let manifest_bytes = read_sealed_regular_file(&paths.manifest, MAX_MANIFEST_BYTES)?;
+            let key_bytes = read_sealed_regular_file(&paths.verifying_key, MAX_KEY_BYTES)?;
+            let floor_bytes = read_sealed_regular_file(&paths.floor_file, MAX_FLOOR_BYTES)?;
+            if floor_bytes.is_empty() {
+                return Err(LocalRootError::InvalidManifest);
+            }
+
+            let manifest: LocalRootManifest =
+                serde_json::from_slice(&manifest_bytes).map_err(|e| LocalRootError::Malformed {
+                    line: e.line(),
+                    column: e.column(),
+                })?;
+            if manifest.version != 1
+                || manifest.policy == 0
+                || manifest.challenge.is_empty()
+                || manifest.route.is_empty()
+                || manifest.boot.is_empty()
+                || !valid_static_ipv4(manifest.ipv4)
+                || !is_lower_hex64(&manifest.floor_digest)
+                || !is_lower_hex64(&manifest.verifying_key_sha256)
+                || !valid_supply(&manifest.registered)
+            {
+                return Err(LocalRootError::InvalidManifest);
+            }
+
+            let key = parse_verifying_key(&key_bytes)?;
+            if hex_sha256(&key) != manifest.verifying_key_sha256 {
+                return Err(LocalRootError::DigestMismatch);
+            }
+            if hex_sha256(&floor_bytes) != manifest.floor_digest {
+                return Err(LocalRootError::DigestMismatch);
+            }
+
+            let roots = Roots {
+                boundary: manifest.boundary,
+                key,
+                ovh: manifest.ovh,
+                ipv4: manifest.ipv4,
+                enrollment: manifest.enrollment,
+                kind: manifest.kind,
+                digest: manifest.floor_digest,
+                challenge: manifest.challenge,
+                route: manifest.route,
+                policy: manifest.policy,
+                boot: manifest.boot,
+                enrollments: manifest.enrollments,
+                antigravity_runtime: manifest.antigravity_runtime,
+                other_homes: manifest.other_homes,
+                google: manifest.google,
+                registered: manifest.registered,
+                account: manifest.account,
+            };
+            if !roots.valid_inventory() {
+                return Err(LocalRootError::InvalidInventory);
+            }
+            if !valid_account(&roots.account, &roots.registered) || !roots.separate_home() {
+                return Err(LocalRootError::InvalidCustody);
+            }
+
+            Ok(Self {
+                roots,
+                sequence: 0,
+                issued: BTreeSet::new(),
+                issuer: std::sync::Arc::new(()),
+            })
+        }
     }
 }
