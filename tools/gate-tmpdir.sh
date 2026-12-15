@@ -4,7 +4,14 @@ set -euo pipefail
 
 fast0=/srv/storage/fast0
 host="$(hostname -s)"
-if [[ "$host" == hawk || "$host" == falcon || "$(pwd -P)/" == "$fast0/"* ]]; then
+if [[ "$host" == falcon ]]; then
+  scratch="$(cd -- "${TMPDIR:-/var/tmp}" && pwd -P)"
+  [[ -w "$scratch" && -x "$scratch" ]] || {
+    echo "Set TMPDIR to a writable directory before running Matrix gates or builds" >&2
+    exit 1
+  }
+  printf '%s\n' "$scratch"
+elif [[ "$host" == hawk || "$(pwd -P)/" == "$fast0/"* ]]; then
   if [[ -n "${TMPDIR:-}" ]] && scratch="$(cd -- "$TMPDIR" && pwd -P)" &&
     [[ "$scratch/" == "$fast0/"* && -w "$scratch" ]] &&
     mountpoint -q "$fast0" && [[ "$(stat -c %d "$scratch")" == "$(stat -c %d "$fast0")" ]]; then
