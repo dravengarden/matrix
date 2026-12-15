@@ -17,6 +17,13 @@ pub async fn api_save_serving_host_pin(
         Ok(store) => store,
         Err(resp) => return *resp,
     };
+    if request.agent_id.is_some() || request.agent_revision.is_some() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "agent_scoped_pin_unsupported",
+            "Serving Host pins apply to the Offering revision and cannot be scoped to an individual Agent",
+        );
+    }
     let offering_pin = Pin {
         id: request.offering_id.clone(),
         revision: request.offering_revision,
@@ -67,30 +74,6 @@ pub async fn api_save_serving_host_pin(
             "Serving Host pins are only supported on OpenRouter Offerings",
         );
     };
-    if let Some(agent_id) = request.agent_id.as_deref() {
-        let agent = match store.agent(owner, agent_id).await {
-            Ok(Some(agent)) if !agent.archived && agent.alias_of.is_none() => agent,
-            _ => {
-                return error_response(
-                    StatusCode::NOT_FOUND,
-                    "agent_not_found",
-                    "Scoped Agent was not found or is archived",
-                );
-            }
-        };
-        if let Some(expected_rev) = request.agent_revision
-            && agent.current_revision != expected_rev
-        {
-            return error_response(
-                StatusCode::CONFLICT,
-                "stale_agent_revision",
-                format!(
-                    "Agent revision {expected_rev} is stale; current revision is {}",
-                    agent.current_revision
-                ),
-            );
-        }
-    }
     let pin = ServingHostPin {
         pinned_hosts: request.pinned_hosts.clone(),
         allow_fallbacks: request.allow_fallbacks,
@@ -123,16 +106,11 @@ pub async fn api_save_serving_host_pin(
         }
     };
     let saved = SavedServingHostPin {
-        scope_key: pin_scope_key(
-            &next_pin.id,
-            next_pin.revision,
-            request.agent_id.as_deref(),
-            request.agent_revision,
-        ),
+        scope_key: pin_scope_key(&next_pin.id, next_pin.revision, None, None),
         offering_id: next_pin.id,
         offering_revision: next_pin.revision,
-        agent_id: request.agent_id,
-        agent_revision: request.agent_revision,
+        agent_id: None,
+        agent_revision: None,
         pinned_hosts: request.pinned_hosts,
         allow_fallbacks: request.allow_fallbacks,
         require_zdr: request.require_zdr,

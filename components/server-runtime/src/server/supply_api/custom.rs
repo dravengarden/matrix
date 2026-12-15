@@ -145,7 +145,7 @@ fn build_static_offering_entries(
         .map(|model_id| {
             (
                 Card::Model {
-                    canonical_id: model_id.clone(),
+                    canonical_id: format!("custom:{provider_key}:{model_id}"),
                     maker: provider_key.to_owned(),
                     lineage: Lineage::Exact,
                 },
@@ -282,13 +282,7 @@ async fn prepare_custom_endpoint_save(
             0
         }
     };
-    let credential_generation = request.credential_generation.unwrap_or_else(|| {
-        ep_head
-            .as_ref()
-            .map_or(0, |(_, _, cg, _)| *cg)
-            .max(live_gen)
-            + 1
-    });
+    let credential_generation = request.credential_generation.unwrap_or(live_gen + 1);
     Ok(PreparedCustomSave {
         spec,
         expected_revision,

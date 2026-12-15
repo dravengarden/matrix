@@ -585,6 +585,13 @@ async fn reauthorize_candidate(
     let (offering_card, persisted_pin) = db
         .supply_offering_revision_with_pin(ctx.owner, &candidate.offering)
         .await?;
+    let (latest_rev, _, latest_pin) = db
+        .latest_offering_revision_with_pin(ctx.owner, &candidate.offering.id)
+        .await?;
+    ensure!(
+        latest_rev == candidate.offering.revision || latest_pin == persisted_pin,
+        "stale_offering_serving_host_pin"
+    );
     let Card::Offering {
         provider,
         model,

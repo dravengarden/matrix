@@ -2,7 +2,12 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { SupplyOverviewParams, SupplyOverviewResponse } from "../../api/supplyApi";
+import {
+  SupplyApiError,
+  type IssueToolGrantRequest,
+  type SupplyOverviewParams,
+  type SupplyOverviewResponse,
+} from "../../api/supplyApi";
 import { BrowserProductTheme } from "../../browserProductTheme";
 import { SurfaceProvider } from "../../surface/SurfaceProfile";
 import { SupplySetupPanel } from "../../supply/SupplySetupPanel";
@@ -10,6 +15,8 @@ import { Section5ProvidersAccounts } from "./Section5ProvidersAccounts";
 import {
   buildCustomEndpointRequest,
   buildRelaceGrantRequest,
+  createGrantRetryCache,
+  executeRelaceGrantAttempt,
   executeSupplyMutation,
   loadPagedSupplySnapshot,
   useSupplyController,
@@ -481,9 +488,84 @@ test("executeSupplyMutation refreshes overview on success, flags refresh failure
     successMessage: "Custom Endpoint saved.",
     failureFallback: "Could not save Custom Endpoint.",
   });
-  assert.deepEqual(failed, {
-    tone: "error",
-    message: "origin change requires explicit owner confirmation",
-  });
+  assert.equal(failed.tone, "error");
+  assert.equal(failed.message, "origin change requires explicit owner confirmation");
   assert.equal(refreshes, 1);
+});
+
+test("executeRelaceGrantAttempt reuses exact operation_id and expires_at_ms across uncertain-failure retries and clears on 4xx/edit/success", async () => {
+  const cache = createGrantRetryCache();
+  let clock = 1_000_000;
+  let refreshes = 0;
+  const submitted: IssueToolGrantRequest[] = [];
+  const draft = {
+    task: "embed" as const,
+    agentId: "agt-1",
+    agentRevision: 9,
+    offeringId: "off-embed",
+    offeringRevision: 3,
+    accountId: "acc-relace-1",
+    capUsd: "1.50",
+    expiryHours: 12,
+    ownerConfirmed: true,
+  };
+
+  // 1. First POST fails with an uncertain 500/network error after server commit -> refreshes overview and keeps cache
+  const first = await executeRelaceGrantAttempt({
+    draft,
+    nowMs: () => clock,
+    cache,
+    submit: async (req) => {
+      submitted.push(req);
+      throw new SupplyApiError("gateway timeout", 504);
+    },
+    refresh: async () => {
+      refreshes += 1;
+      return true;
+    },
+  });
+  assert.equal(first.tone, "error");
+  assert.equal(refreshes, 1);
+  assert.equal(submitted.length, 1);
+
+  // 2. Second click 60s later reuses the EXACT same operation_id and expires_at_ms
+  clock += 60_000;
+  const second = await executeRelaceGrantAttempt({
+    draft,
+    nowMs: () => clock,
+    cache,
+    submit: async (req) => {
+      submitted.push(req);
+      return { grant_id: "stg-idempotent" };
+    },
+    refresh: async () => {
+      refreshes += 1;
+      return true;
+    },
+  });
+  assert.equal(second.tone, "success");
+  assert.equal(refreshes, 2);
+  assert.equal(submitted.length, 2);
+  assert.equal(submitted[1]?.operation_id, submitted[0]?.operation_id);
+  assert.equal(submitted[1]?.expires_at_ms, submitted[0]?.expires_at_ms);
+  assert.equal(cache.peek(), null);
+
+  // 3. Definitive 4xx clears cache so next attempt mints a fresh operation_id
+  clock += 60_000;
+  const clientErr = await executeRelaceGrantAttempt({
+    draft,
+    nowMs: () => clock,
+    cache,
+    submit: async (req) => {
+      submitted.push(req);
+      throw new SupplyApiError("stale_agent_revision", 409);
+    },
+    refresh: async () => {
+      refreshes += 1;
+      return true;
+    },
+  });
+  assert.equal(clientErr.tone, "error");
+  assert.equal(cache.peek(), null);
+  assert.notEqual(submitted[2]?.operation_id, submitted[0]?.operation_id);
 });

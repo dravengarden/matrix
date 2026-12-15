@@ -667,14 +667,23 @@ async fn custom_endpoint_provisions_account_offerings_admits_launch_and_enforces
         .collect();
     assert_eq!(custom_offerings.len(), 2);
 
-    // Bind shortlist to a new Pi Agent and verify shortlist + revocation enforcement
+    // Bind shortlist to a new Pi Agent and verify shortlist + removed-model retirement + revocation
     let agent = seed_agent(store, OWNER_ID, &account_id, "Custom Lab Agent").await;
+    let llama_offering = custom_offerings
+        .iter()
+        .find(|o| o["remote_id"] == json!("llama-3"))
+        .unwrap();
+    let qwen_offering = custom_offerings
+        .iter()
+        .find(|o| o["remote_id"] == json!("qwen-2.5"))
+        .unwrap();
     let choice = Choice {
-        offering_id: custom_offerings[0]["offering_id"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
-        offering_revision: custom_offerings[0]["offering_revision"].as_i64().unwrap(),
+        offering_id: llama_offering["offering_id"].as_str().unwrap().to_owned(),
+        offering_revision: llama_offering["offering_revision"].as_i64().unwrap(),
+    };
+    let qwen_choice = Choice {
+        offering_id: qwen_offering["offering_id"].as_str().unwrap().to_owned(),
+        offering_revision: qwen_offering["offering_revision"].as_i64().unwrap(),
     };
     store
         .bind_shortlist(OWNER_ID, &agent, &choice, std::slice::from_ref(&choice))
@@ -686,7 +695,7 @@ async fn custom_endpoint_provisions_account_offerings_admits_launch_and_enforces
         .unwrap();
     assert_eq!(selected, choice);
 
-    // Same-origin update + origin-change gate still hold with the provisioned Account
+    // Same-origin update dropping qwen-2.5 retires qwen-2.5 from overview and shortlist binding (Fix 5)
     let updated = save_custom_endpoint_with_resolver(
         &state,
         store,
@@ -710,6 +719,38 @@ async fn custom_endpoint_provisions_account_offerings_admits_launch_and_enforces
     )
     .await;
     assert_eq!(updated.status(), StatusCode::OK);
+
+    let mut ov_after_drop = Request::builder()
+        .method(Method::GET)
+        .uri("/api/supply/overview")
+        .body(Body::empty())
+        .unwrap();
+    ov_after_drop.extensions_mut().insert(owner_auth(OWNER_ID));
+    let (status, after_drop, _) =
+        read_json(app.clone().oneshot(ov_after_drop).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let remaining_custom: Vec<&str> = after_drop["offerings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["provider_key"] == json!("custom-lab"))
+        .map(|o| o["remote_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(remaining_custom, vec!["llama-3"]);
+
+    let agent_for_qwen = seed_agent(store, OWNER_ID, &account_id, "Qwen Agent").await;
+    assert!(
+        store
+            .bind_shortlist(
+                OWNER_ID,
+                &agent_for_qwen,
+                &qwen_choice,
+                std::slice::from_ref(&qwen_choice),
+            )
+            .await
+            .is_err(),
+        "removed Custom Endpoint model must be rejected by bind_shortlist"
+    );
 
     let unconfirmed = save_custom_endpoint_with_resolver(
         &state,
@@ -735,18 +776,18 @@ async fn custom_endpoint_provisions_account_offerings_admits_launch_and_enforces
     .await;
     assert_eq!(unconfirmed.status(), StatusCode::CONFLICT);
 
-    // Revoking the provisioned Account via registry blocks further custom endpoint saves & dispatch
+    // Merely disabling the Account (enabled=false, revoking=false) refuses both explicit and auto-provisioned saves
     let reg = store.provider_accounts(OWNER_ID).await.unwrap();
     let parsed_id: crate::provider_account::ProviderAccountId =
         serde_json::from_value(Value::String(account_id.clone())).unwrap();
     let mutation = store
         .mutate_provider_accounts(
             OWNER_ID,
-            "revoke-custom-lab-op",
+            "disable-custom-lab-op",
             &crate::store::provider_accounts::Mutation {
                 expected_revision: reg.revision,
                 change: crate::store::provider_accounts::Change::SetEnabled {
-                    id: parsed_id,
+                    id: parsed_id.clone(),
                     enabled: false,
                 },
             },
@@ -757,7 +798,7 @@ async fn custom_endpoint_provisions_account_offerings_admits_launch_and_enforces
         mutation,
         crate::store::provider_accounts::MutationResult::Applied(_)
     ));
-    let after_revoke = save_custom_endpoint_with_resolver(
+    let after_disable_auto = save_custom_endpoint_with_resolver(
         &state,
         store,
         OWNER_ID,
@@ -769,7 +810,7 @@ async fn custom_endpoint_provisions_account_offerings_admits_launch_and_enforces
             auth: Some("bearer".into()),
             models: vec!["llama-3".into()],
             api_token: secret_v3.into(),
-            account_id: Some(account_id),
+            account_id: None,
             expected_revision: None,
             provider_id: None,
             provider_revision: None,
@@ -779,7 +820,123 @@ async fn custom_endpoint_provisions_account_offerings_admits_launch_and_enforces
         &FixedPublicResolver,
     )
     .await;
-    assert_eq!(after_revoke.status(), StatusCode::FORBIDDEN);
+    assert_eq!(after_disable_auto.status(), StatusCode::FORBIDDEN);
+
+    // Revoking (BeginRevocation -> revoking=true) does NOT permanently lock out custom-lab:
+    // re-saving without explicit account_id allocates a fresh Account at vault gen 1 (Fix 2)
+    let reg2 = store.provider_accounts(OWNER_ID).await.unwrap();
+    let revoke_mutation = store
+        .mutate_provider_accounts(
+            OWNER_ID,
+            "revoke-custom-lab-op",
+            &crate::store::provider_accounts::Mutation {
+                expected_revision: reg2.revision,
+                change: crate::store::provider_accounts::Change::BeginRevocation { id: parsed_id },
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        revoke_mutation,
+        crate::store::provider_accounts::MutationResult::Applied(_)
+    ));
+    let reprovisioned = save_custom_endpoint_with_resolver(
+        &state,
+        store,
+        OWNER_ID,
+        SaveCustomEndpointRequest {
+            provider_key: "custom-lab".into(),
+            label: "Lab LLM Fresh Account".into(),
+            base_url: "https://llm-b.example.org/v1/chat/completions".into(),
+            protocol: Protocol::OpenaiChat,
+            auth: Some("bearer".into()),
+            models: vec!["llama-3".into()],
+            api_token: secret_v3.into(),
+            account_id: None,
+            expected_revision: None,
+            provider_id: None,
+            provider_revision: None,
+            credential_generation: None,
+            owner_confirmed_origin_change: true,
+        },
+        &FixedPublicResolver,
+    )
+    .await;
+    let (status, reprov_body, _) = read_json(reprovisioned).await;
+    assert_eq!(status, StatusCode::OK);
+    let fresh_account_id = reprov_body["account_id"].as_str().unwrap();
+    assert_ne!(fresh_account_id, account_id);
+    assert_eq!(reprov_body["credential_generation"], json!(1));
+    assert_eq!(reprov_body["revision"], json!(3));
+    assert_eq!(reprov_body["origin"], json!("https://llm-b.example.org"));
+}
+
+#[tokio::test]
+async fn custom_endpoint_models_namespace_canonical_id_without_clobbering_openrouter() {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = fixture.state.clone();
+    let store = state.store.as_ref().unwrap();
+    // Seed OpenRouter model canonical_id="claude-opus-4.6", maker="anthropic", lineage=Exact
+    let (_or_provider, _zdr_offering, _std_offering) =
+        seed_openrouter_offerings(store, OWNER_ID).await;
+
+    // Save a Custom Endpoint declaring a static model with the exact same name "claude-opus-4.6"
+    let saved = save_custom_endpoint_with_resolver(
+        &state,
+        store,
+        OWNER_ID,
+        SaveCustomEndpointRequest {
+            provider_key: "custom-lab".into(),
+            label: "Custom Lab".into(),
+            base_url: "https://llm-a.example.org/v1/chat/completions".into(),
+            protocol: Protocol::OpenaiChat,
+            auth: Some("bearer".into()),
+            models: vec!["claude-opus-4.6".into()],
+            api_token: "sk-custom-namespace-secret".into(),
+            account_id: None,
+            expected_revision: None,
+            provider_id: None,
+            provider_revision: None,
+            credential_generation: None,
+            owner_confirmed_origin_change: false,
+        },
+        &FixedPublicResolver,
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::CREATED);
+
+    let app = routes().with_state(state);
+    let mut ov_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/supply/overview")
+        .body(Body::empty())
+        .unwrap();
+    ov_req.extensions_mut().insert(owner_auth(OWNER_ID));
+    let (status, overview, _) = read_json(app.oneshot(ov_req).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    let models = overview["models"].as_array().unwrap();
+    let openrouter_model = models
+        .iter()
+        .find(|m| m["canonical_id"] == json!("claude-opus-4.6"))
+        .expect("OpenRouter Model card must remain intact");
+    assert_eq!(openrouter_model["maker"], json!("anthropic"));
+    assert_eq!(openrouter_model["lineage"], json!("exact"));
+    let custom_model = models
+        .iter()
+        .find(|m| m["canonical_id"] == json!("custom:custom-lab:claude-opus-4.6"))
+        .expect("Custom Endpoint Model card must be namespaced");
+    assert_eq!(custom_model["maker"], json!("custom-lab"));
+    let custom_offering = overview["offerings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["provider_key"] == json!("custom-lab"))
+        .unwrap();
+    assert_eq!(custom_offering["remote_id"], json!("claude-opus-4.6"));
+    assert_eq!(
+        custom_offering["canonical_id"],
+        json!("custom:custom-lab:claude-opus-4.6")
+    );
 }
 
 #[tokio::test]
@@ -1074,8 +1231,8 @@ async fn serving_host_pins_persist_in_offerings_table_without_side_files_and_bum
         StatusCode::BAD_REQUEST
     );
 
-    // Valid pin persists directly in offerings table as revision 2 (zero side JSON files!)
-    let mut good_pin = Request::builder()
+    // Agent-scoped Serving Host pin requests are explicitly refused -> 400 (Fix 3)
+    let mut agent_scoped = Request::builder()
         .method(Method::POST)
         .uri("/api/supply/serving-host-pins")
         .header(header::CONTENT_TYPE, "application/json")
@@ -1093,10 +1250,37 @@ async fn serving_host_pins_persist_in_offerings_table_without_side_files_and_bum
             .to_string(),
         ))
         .unwrap();
+    agent_scoped.extensions_mut().insert(owner_auth(OWNER_ID));
+    let (status, err, _) = read_json(app.clone().oneshot(agent_scoped).await.unwrap()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(err["error"]["code"], json!("agent_scoped_pin_unsupported"));
+
+    // Valid offering-level pin persists directly in offerings table as revision 2 (zero side JSON files!)
+    let mut good_pin = Request::builder()
+        .method(Method::POST)
+        .uri("/api/supply/serving-host-pins")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            json!({
+                "offering_id": zdr_offering.id,
+                "offering_revision": zdr_offering.revision,
+                "pinned_hosts": ["anthropic"],
+                "allow_fallbacks": false,
+                "require_zdr": true,
+                "data_collection_deny": true
+            })
+            .to_string(),
+        ))
+        .unwrap();
     good_pin.extensions_mut().insert(owner_auth(OWNER_ID));
     let (status, saved, _) = read_json(app.clone().oneshot(good_pin).await.unwrap()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(saved["offering_revision"], json!(2));
+    assert_eq!(
+        saved["scope_key"],
+        json!(format!("offering:{}@2", zdr_offering.id))
+    );
+    assert!(saved.get("agent_id").is_none());
     assert_eq!(saved["pinned_hosts"], json!(["anthropic"]));
     assert_eq!(saved["require_zdr"], json!(true));
 

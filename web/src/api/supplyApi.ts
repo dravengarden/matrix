@@ -208,6 +208,16 @@ export interface SaveServingHostPinRequest {
   readonly data_collection_deny: boolean;
 }
 
+export class SupplyApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "SupplyApiError";
+    this.status = status;
+  }
+}
+
 async function readApiError(response: Response, fallback: string): Promise<Error> {
   try {
     const raw = await apiFetchText(response);
@@ -215,19 +225,19 @@ async function readApiError(response: Response, fallback: string): Promise<Error
       try {
         const parsed = JSON.parse(raw) as { error?: { message?: unknown; code?: unknown } };
         if (typeof parsed?.error?.message === "string" && parsed.error.message.trim()) {
-          return new Error(parsed.error.message);
+          return new SupplyApiError(parsed.error.message, response.status);
         }
         if (typeof parsed?.error?.code === "string" && parsed.error.code.trim()) {
-          return new Error(parsed.error.code);
+          return new SupplyApiError(parsed.error.code, response.status);
         }
       } catch {
-        return new Error(raw.trim());
+        return new SupplyApiError(raw.trim(), response.status);
       }
     }
   } catch (cause) {
-    return new Error(`${fallback} (${response.status})`, { cause });
+    return new SupplyApiError(`${fallback} (${response.status})`, response.status, { cause });
   }
-  return new Error(`${fallback} (${response.status})`);
+  return new SupplyApiError(`${fallback} (${response.status})`, response.status);
 }
 
 async function expectJson<T>(response: Response, fallback: string): Promise<T> {
@@ -392,35 +402,39 @@ export function mapSupplyOverview(overview: SupplyOverviewResponse): MappedSuppl
     currentRevision: a.current_revision,
   }));
 
-  const offerings: SupplyOffering[] = overview.offerings.map((o) => ({
-    offeringId: o.offering_id,
-    offeringRevision: o.offering_revision,
-    providerKey: o.provider_key,
-    providerLabel: o.provider_label,
-    modelId: o.model_id,
-    modelName: o.canonical_id,
-    makerKey: o.maker,
-    runtimeLabel: o.protocol === "native" ? "Native" : "Pi",
-    remoteId: o.remote_id,
-    task: o.task,
-    lineage: o.lineage,
-    contextWindow: o.context_window,
-    dataPolicy: o.data_policy,
-    zdrSupported: o.zdr_supported,
-    servingHosts: o.serving_hosts,
-    ...(o.serving_host_pin
-      ? {
-          servingHostPin: {
-            pinnedHosts: o.serving_host_pin.pinned_hosts,
-            allowFallbacks: o.serving_host_pin.allow_fallbacks,
-            requireZdr: o.serving_host_pin.require_zdr,
-            dataCollectionDeny: o.serving_host_pin.data_collection_deny,
-          },
-        }
-      : {}),
-    capabilities: o.capabilities,
-    protocol: o.protocol,
-  }));
+  const offerings: SupplyOffering[] = overview.offerings.map((o) => {
+    const customPrefix = `custom:${o.provider_key}:`;
+    const modelName = o.canonical_id.startsWith(customPrefix) ? o.remote_id : o.canonical_id;
+    return {
+      offeringId: o.offering_id,
+      offeringRevision: o.offering_revision,
+      providerKey: o.provider_key,
+      providerLabel: o.provider_label,
+      modelId: o.model_id,
+      modelName,
+      makerKey: o.maker,
+      runtimeLabel: o.protocol === "native" ? "Native" : "Pi",
+      remoteId: o.remote_id,
+      task: o.task,
+      lineage: o.lineage,
+      contextWindow: o.context_window,
+      dataPolicy: o.data_policy,
+      zdrSupported: o.zdr_supported,
+      servingHosts: o.serving_hosts,
+      ...(o.serving_host_pin
+        ? {
+            servingHostPin: {
+              pinnedHosts: o.serving_host_pin.pinned_hosts,
+              allowFallbacks: o.serving_host_pin.allow_fallbacks,
+              requireZdr: o.serving_host_pin.require_zdr,
+              dataCollectionDeny: o.serving_host_pin.data_collection_deny,
+            },
+          }
+        : {}),
+      capabilities: o.capabilities,
+      protocol: o.protocol,
+    };
+  });
 
   const grants: RelaceGrantSummary[] = overview.tool_grants.map((g) => ({
     grantId: g.grant_id,

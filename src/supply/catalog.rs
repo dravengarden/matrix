@@ -154,6 +154,13 @@ impl Admission<'_> {
         let (offering_card, persisted_pin) = db
             .supply_offering_revision_with_pin(self.owner, &pin)
             .await?;
+        let (latest_rev, _, latest_pin) = db
+            .latest_offering_revision_with_pin(self.owner, &pin.id)
+            .await?;
+        ensure!(
+            latest_rev == pin.revision || latest_pin == persisted_pin,
+            "stale_offering_serving_host_pin"
+        );
         let Card::Offering {
             provider,
             model,

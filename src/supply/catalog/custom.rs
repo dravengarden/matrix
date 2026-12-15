@@ -110,6 +110,8 @@ async fn persist_verified_custom(
                 && *cg == reg.credential_generation
                 && dig == verified.digest()
     );
+    let vault_prior = vault_bound_origin(auth, reg.account_id)?;
+    let fresh_account_vault = vault_prior.is_none() && reg.credential_generation == 1;
     if is_replay {
         let want_p_rev = reg.provider_head.map_or(1, |p| p.revision + 1);
         ensure!(
@@ -133,10 +135,9 @@ async fn persist_verified_custom(
                     "custom endpoint revision conflict"
                 );
                 let changed = prior_origin != verified.origin();
+                let cred_fresh = reg.credential_generation > *prior_cred_gen || fresh_account_vault;
                 ensure!(
-                    !changed
-                        || (reg.owner_confirmed_origin_change
-                            && reg.credential_generation > *prior_cred_gen),
+                    !changed || (reg.owner_confirmed_origin_change && cred_fresh),
                     "origin change requires fresh credential and explicit owner confirmation"
                 );
                 changed
@@ -156,8 +157,8 @@ async fn persist_verified_custom(
                 "stale provider head"
             ),
         }
-        let vault_origin_changed = vault_bound_origin(auth, reg.account_id)?
-            .is_some_and(|(_, vault_origin)| vault_origin != verified.origin());
+        let vault_origin_changed =
+            vault_prior.is_some_and(|(_, vault_origin)| vault_origin != verified.origin());
         ensure!(
             !(db_origin_changed || vault_origin_changed) || reg.owner_confirmed_origin_change,
             "origin change requires explicit owner confirmation"
@@ -178,6 +179,7 @@ async fn persist_verified_custom(
                 verified: &verified,
                 credential_generation: reg.credential_generation,
                 owner_confirmed_origin_change: reg.owner_confirmed_origin_change,
+                fresh_account_vault,
                 now_ms: reg.now_ms,
             },
         )

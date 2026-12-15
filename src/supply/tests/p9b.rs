@@ -2850,3 +2850,161 @@ async fn custom_endpoint_provisioned_account_and_offerings_pass_admission_and_re
     assert!(denied.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn new_launch_refuses_stale_unpinned_offering_after_serving_host_pin_saved() -> Result<()> {
+    let d = descriptor::openrouter()?;
+    let account = "33333333-3333-4333-8333-333333333335";
+    let (dir, db, agent) = setup_store_with_agent("openrouter", account).await?;
+    let auth = ProviderAuthService::open(dir.path())?;
+    let catalog = test_pi_catalog_for(d.key())?;
+
+    let provider = d.register(&db, "owner", None, &GOOD).await?;
+    let remote_id = "x-ai/grok-4-stale-pin";
+    let mut registry = LineageRegistry::new(1)?;
+    registry.register(
+        "openrouter",
+        remote_id,
+        LineageRecord {
+            canonical_id: "grok-4".into(),
+            maker: "xai".into(),
+            family: ModelFamily::Grok,
+            precision: Lineage::Exact,
+        },
+    )?;
+    let ingested = ingest_openrouter_catalog(
+        &db,
+        "owner",
+        &provider,
+        &d,
+        &registry,
+        &[OpenRouterCatalogEntry {
+            remote_id: remote_id.into(),
+            context_window: 131_072,
+            pricing_revision: 2,
+            data_policy: "zdr".into(),
+            zdr_supported: true,
+            serving_hosts: vec!["fireworks".into(), "together".into()],
+        }],
+    )
+    .await?;
+    let mut card = db
+        .supply_revision("owner", crate::store::supply::Facet::Offering, &ingested[0])
+        .await?;
+    if let Card::Offering { capabilities, .. } = &mut card {
+        capabilities.insert("agentic".into(), Evidence::Verified);
+    }
+    // 1. Bind shortlist FIRST to unpinned rev 2.
+    let unpinned_rev = db.append_supply("owner", Some(&ingested[0]), &card).await?;
+    let stale_choice = Choice {
+        offering_id: unpinned_rev.id.clone(),
+        offering_revision: unpinned_rev.revision,
+    };
+    db.bind_shortlist(
+        "owner",
+        &agent,
+        &stale_choice,
+        std::slice::from_ref(&stale_choice),
+    )
+    .await?;
+
+    // 2. Owner saves a Serving Host / ZDR pin SECOND -> appends rev 3 with serving_host_pin.
+    let saved_pin = ServingHostPin {
+        pinned_hosts: vec!["fireworks".into()],
+        allow_fallbacks: false,
+        require_zdr: true,
+        data_collection_deny: true,
+    };
+    let _pinned_head = db
+        .append_offering_with_pin("owner", Some(&unpinned_rev), &card, Some(&saved_pin))
+        .await?;
+
+    let projection = Projection {
+        binding: Binding {
+            supply_v1: supply(d.key(), "pi", "ordinary-api-key-v1"),
+            backend: "pi.openai_chat".into(),
+            owner: "owner".into(),
+            account: account.into(),
+            custody: "portable".into(),
+            generation: 1,
+        },
+        descriptor_digest: d.digest().into(),
+        account_id: None,
+    };
+    projection.enroll(&auth, &d, "or-stale-secret")?;
+
+    // 3. New launch against stale unpinned rev 2 MUST be refused with stale_offering_serving_host_pin.
+    let launch_err = Admission {
+        catalog: &catalog,
+        initiator: Initiator::Person,
+        owner: "owner",
+        agent: &agent,
+        selection: Selector::Default,
+        projection: &projection,
+        descriptor: &d,
+        operation_id: "op-stale-unpinned-launch",
+        machine_key: "m-1",
+        input: "hello",
+    }
+    .sign_pinned(&db, &auth, None)
+    .await
+    .err()
+    .expect("stale unpinned offering must be refused on new launch");
+    assert!(
+        launch_err
+            .to_string()
+            .contains("stale_offering_serving_host_pin"),
+        "unexpected error: {launch_err}"
+    );
+
+    // 4. Route evaluation against stale unpinned rev 2 MUST also refuse.
+    let ctx = RouteEvaluationContext {
+        owner: "owner",
+        route_id: "rt-stale",
+        route_revision: 1,
+        now_ms: 1_000,
+        primary_billing: BillingClass::PaidApi,
+        selection: SelectionContext::Route,
+        gates: GateCheckRequest {
+            risk: RiskTier::Routine,
+            effort: EffortLevel::Medium,
+            explicit_fable_request: false,
+            explicit_owner_effort_approval: false,
+            author_family: None,
+            is_review: false,
+        },
+        lineage: &registry,
+        paid_fallback_auth: None,
+    };
+    let decision = evaluate_route_with_fallback(
+        &db,
+        &ctx,
+        &GOOD,
+        &[RouteCandidate {
+            agent,
+            offering: unpinned_rev,
+            descriptor: &d,
+            descriptor_account_id: None,
+            supply_v1: supply(d.key(), "pi", "ordinary-api-key-v1"),
+            host_proof: None,
+            billing: BillingClass::PaidApi,
+            permitted: true,
+            agent_initiated_allowed: true,
+            quota_available: true,
+            estimated_cost_usd_micros: 100,
+            spend_cap_usd_micros: Some(1_000),
+            prior_attempt: CandidateAttemptState::Untried,
+            serving_host_pin: None,
+        }],
+    )
+    .await?;
+    assert!(decision.selected.is_none());
+    assert!(
+        decision.refusals[0]
+            .reason
+            .contains("stale_offering_serving_host_pin"),
+        "unexpected refusal: {:?}",
+        decision.refusals
+    );
+    Ok(())
+}

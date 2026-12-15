@@ -423,7 +423,7 @@ impl Store {
             definition.validate()?;
             ensure!(definition.runtime == "pi", "incompatible runtime");
             for c in choices {
-                let payload:String=sql::query_scalar("SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4").bind(owner).bind(&c.offering_id).bind(c.offering_revision).bind(&definition.account_id).fetch_one(&mut *tx).await?;
+                let payload:String=sql::query_scalar("SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4 AND NOT EXISTS (SELECT 1 FROM custom_endpoints ce WHERE ce.owner_user_id=o.owner_user_id AND ce.provider_key=p.provider_key AND o.provider_revision < (SELECT MAX(p2.revision) FROM providers p2 WHERE p2.owner_user_id=o.owner_user_id AND p2.id=o.provider_id))").bind(owner).bind(&c.offering_id).bind(c.offering_revision).bind(&definition.account_id).fetch_one(&mut *tx).await?;
                 let card: Card = serde_json::from_str(&payload)?;
                 let Card::Offering {
                     task: Task::Agentic,
@@ -641,6 +641,7 @@ pub struct CustomEndpointBind<'a> {
     pub verified: &'a crate::supply_descriptor::Verified,
     pub credential_generation: i64,
     pub owner_confirmed_origin_change: bool,
+    pub fresh_account_vault: bool,
     pub now_ms: i64,
 }
 
@@ -954,7 +955,7 @@ impl Store {
         let mut cursor = after.to_owned();
         let mut out = Vec::new();
         let target = usize::from(limit);
-        let q = "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND ($2 IS NULL OR provider_id=$2) AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) ORDER BY id LIMIT $4";
+        let q = "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND ($2 IS NULL OR provider_id=$2) AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) AND NOT EXISTS (SELECT 1 FROM custom_endpoints ce JOIN providers p ON p.owner_user_id=c.owner_user_id AND p.id=c.provider_id AND p.revision=c.provider_revision WHERE ce.owner_user_id=c.owner_user_id AND ce.provider_key=p.provider_key AND c.provider_revision < (SELECT MAX(p2.revision) FROM providers p2 WHERE p2.owner_user_id=c.owner_user_id AND p2.id=c.provider_id)) ORDER BY id LIMIT $4";
         while out.len() < target {
             let batch: Vec<(String, i64, String)> = read!(
                 self,
@@ -1467,9 +1468,10 @@ fn resolve_custom_cas(
         None => ensure!(req.expected_revision == 0, "custom endpoint CAS conflict"),
         Some((r, orig, pg, _)) => {
             ensure!(*r == req.expected_revision, "custom endpoint CAS conflict");
+            let cred_fresh = req.credential_generation > *pg
+                || (req.fresh_account_vault && req.credential_generation == 1);
             ensure!(
-                orig == v.origin()
-                    || (req.owner_confirmed_origin_change && req.credential_generation > *pg),
+                orig == v.origin() || (req.owner_confirmed_origin_change && cred_fresh),
                 "origin change requires fresh credential and explicit owner confirmation"
             );
         }

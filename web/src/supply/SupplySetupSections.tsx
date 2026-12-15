@@ -46,6 +46,30 @@ function formatActivePinSummary(pin: ServingHostPinInput): string {
   return parts.join(" · ");
 }
 
+export const CLEAR_SERVING_HOST_PIN: ServingHostPinInput = {
+  pinnedHosts: [],
+  allowFallbacks: false,
+  requireZdr: false,
+  dataCollectionDeny: false,
+};
+
+export function buildServingHostPinInput(state: {
+  readonly pinnedHostsText: string;
+  readonly allowFallbacks: boolean;
+  readonly requireZdr: boolean;
+  readonly dataCollectionDeny: boolean;
+}): ServingHostPinInput {
+  return {
+    pinnedHosts: state.pinnedHostsText
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
+    allowFallbacks: state.allowFallbacks,
+    requireZdr: state.requireZdr,
+    dataCollectionDeny: state.requireZdr ? true : state.dataCollectionDeny,
+  };
+}
+
 export function ServingHostPinBox({
   offering,
   disabled = false,
@@ -60,17 +84,17 @@ export function ServingHostPinBox({
   const savedPin = offering.servingHostPin;
   const [pinnedHostsText, setPinnedHostsText] = useState(savedPin?.pinnedHosts.join(", ") ?? "");
   const [requireZdr, setRequireZdr] = useState(savedPin?.requireZdr ?? false);
+  const [dataCollectionDeny, setDataCollectionDeny] = useState(
+    savedPin?.dataCollectionDeny ?? false,
+  );
   const [allowFallbacks, setAllowFallbacks] = useState(savedPin?.allowFallbacks ?? false);
 
-  const pinInput: ServingHostPinInput = {
-    pinnedHosts: pinnedHostsText
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
+  const pinInput = buildServingHostPinInput({
+    pinnedHostsText,
     allowFallbacks,
     requireZdr,
-    dataCollectionDeny: requireZdr || Boolean(savedPin?.dataCollectionDeny),
-  };
+    dataCollectionDeny,
+  });
   const pinValidation = validateServingHostPin(offering, pinInput);
 
   return (
@@ -103,10 +127,28 @@ export function ServingHostPinBox({
                   size="small"
                   checked={requireZdr}
                   disabled={disabled}
-                  onChange={(e) => setRequireZdr(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRequireZdr(checked);
+                    if (!checked && savedPin?.requireZdr) {
+                      setDataCollectionDeny(false);
+                    }
+                  }}
                 />
               }
               label="Require Zero Data Retention (ZDR)"
+            />
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  data-deny-data-collection
+                  checked={pinInput.dataCollectionDeny}
+                  disabled={disabled || requireZdr}
+                  onChange={(e) => setDataCollectionDeny(e.target.checked)}
+                />
+              }
+              label="Deny data collection"
             />
             <FormControlLabel
               control={
@@ -124,16 +166,40 @@ export function ServingHostPinBox({
                 {err}
               </Typography>
             ))}
-            <Button
-              size="small"
-              variant="outlined"
-              disabled={disabled || !pinValidation.ok}
-              onClick={() =>
-                onSaveServingHostPin(offering.offeringId, offering.offeringRevision, pinInput)
-              }
-            >
-              Save Serving Host pin
-            </Button>
+            <Stack direction="row" spacing={1}>
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={disabled || !pinValidation.ok}
+                onClick={() =>
+                  onSaveServingHostPin(offering.offeringId, offering.offeringRevision, pinInput)
+                }
+              >
+                Save Serving Host pin
+              </Button>
+              {savedPin && (
+                <Button
+                  size="small"
+                  variant="text"
+                  color="warning"
+                  data-clear-serving-host-pin
+                  disabled={disabled}
+                  onClick={() => {
+                    setPinnedHostsText("");
+                    setRequireZdr(false);
+                    setDataCollectionDeny(false);
+                    setAllowFallbacks(false);
+                    onSaveServingHostPin(
+                      offering.offeringId,
+                      offering.offeringRevision,
+                      CLEAR_SERVING_HOST_PIN,
+                    );
+                  }}
+                >
+                  Clear pin
+                </Button>
+              )}
+            </Stack>
           </>
         ) : (
           <Typography variant="caption" color="text.secondary" data-supply-readonly-notice>

@@ -6,6 +6,7 @@ import {
   revokeRelaceToolGrant,
   saveCustomEndpoint,
   saveServingHostPin,
+  SupplyApiError,
   type IssueToolGrantRequest,
   type MappedSupplyOverview,
   type SaveCustomEndpointRequest,
@@ -117,6 +118,92 @@ export function buildRelaceGrantRequest(
   };
 }
 
+export function isDefinitiveClientError(error: unknown): boolean {
+  return error instanceof SupplyApiError && error.status >= 400 && error.status < 500;
+}
+
+export interface GrantRetryCache {
+  readonly resolve: (draft: RelaceGrantDraft, nowMs: () => number) => IssueToolGrantRequest;
+  readonly clear: () => void;
+  readonly peek: () => IssueToolGrantRequest | null;
+}
+
+function grantDraftKey(draft: RelaceGrantDraft): string {
+  return JSON.stringify([
+    draft.task,
+    draft.agentId,
+    draft.agentRevision,
+    draft.offeringId,
+    draft.offeringRevision,
+    draft.accountId ?? "",
+    draft.capUsd.trim(),
+    draft.expiryHours,
+    draft.ownerConfirmed,
+  ]);
+}
+
+/**
+ * Cache the full built Relace grant request (including `operation_id` and
+ * absolute `expires_at_ms`) across uncertain-failure retries until a definitive
+ * success, a definitive 4xx error, or a draft edit.
+ */
+export function createGrantRetryCache(): GrantRetryCache {
+  let entry: { readonly draftKey: string; readonly request: IssueToolGrantRequest } | null = null;
+  return {
+    resolve(draft, nowMs) {
+      const key = grantDraftKey(draft);
+      if (entry && entry.draftKey === key) {
+        return entry.request;
+      }
+      const request = buildRelaceGrantRequest(draft, nowMs());
+      entry = { draftKey: key, request };
+      return request;
+    },
+    clear() {
+      entry = null;
+    },
+    peek() {
+      return entry ? entry.request : null;
+    },
+  };
+}
+
+export async function executeRelaceGrantAttempt(options: {
+  readonly draft: RelaceGrantDraft;
+  readonly nowMs: () => number;
+  readonly cache: GrantRetryCache;
+  readonly submit: (request: IssueToolGrantRequest) => Promise<unknown>;
+  readonly refresh: () => Promise<boolean>;
+}): Promise<SupplyFeedback> {
+  const request = options.cache.resolve(options.draft, options.nowMs);
+  try {
+    await options.submit(request);
+    options.cache.clear();
+    const refreshed = await options.refresh();
+    if (!refreshed) {
+      return {
+        tone: "error",
+        message: "Specialized tool grant issued. Refresh failed; retry to load current state.",
+      };
+    }
+    return { tone: "success", message: "Specialized tool grant issued." };
+  } catch (error) {
+    if (isDefinitiveClientError(error)) {
+      options.cache.clear();
+      return {
+        tone: "error",
+        message: errorMessage(error, "Could not issue specialized tool grant."),
+      };
+    }
+    // Uncertain failure (network/5xx): keep cached request for idempotent retry and reconcile state.
+    await options.refresh();
+    return {
+      tone: "error",
+      message: `${errorMessage(error, "Could not issue specialized tool grant.")} Retry to safely reconcile the same operation.`,
+    };
+  }
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
 }
@@ -202,6 +289,7 @@ function useSupplyMutations(
   const [mutating, setMutating] = useState(false);
   const [feedback, setFeedback] = useState<SupplyFeedback | null>(null);
   const inFlightRef = useRef(false);
+  const grantRetryCacheRef = useRef<GrantRetryCache>(createGrantRetryCache());
 
   const runMutation = useCallback(
     async (action: () => Promise<void>, successMessage: string, failureFallback: string) => {
@@ -251,16 +339,29 @@ function useSupplyMutations(
 
   const onIssueRelaceGrant = useCallback(
     async (draft: RelaceGrantDraft) => {
-      const opId = createGrantOperationId();
-      await runMutation(
-        async () => {
-          await client.issueRelaceToolGrant(buildRelaceGrantRequest(draft, nowMs(), opId));
-        },
-        "Specialized tool grant issued.",
-        "Could not issue specialized tool grant.",
-      );
+      if (inFlightRef.current || staleRef.current) return;
+      inFlightRef.current = true;
+      setMutating(true);
+      setFeedback(null);
+      try {
+        const outcome = await executeRelaceGrantAttempt({
+          draft,
+          nowMs,
+          cache: grantRetryCacheRef.current,
+          submit: (req) => client.issueRelaceToolGrant(req),
+          refresh,
+        });
+        if (mountedRef.current) {
+          setFeedback(outcome);
+        }
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current) {
+          setMutating(false);
+        }
+      }
     },
-    [client, nowMs, runMutation],
+    [client, mountedRef, nowMs, refresh, staleRef],
   );
 
   const onRevokeRelaceGrant = useCallback(

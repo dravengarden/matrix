@@ -274,12 +274,20 @@ macro_rules! write_backend {
     };
 }
 
-fn deterministic_custom_account_id(owner: &str, provider_key: &str) -> Result<ProviderAccountId> {
+fn deterministic_custom_account_id_attempt(
+    owner: &str,
+    provider_key: &str,
+    attempt: u32,
+) -> Result<ProviderAccountId> {
     let mut hasher = Sha256::new();
     hasher.update(b"matrix:supply:custom-endpoint-account:v1\0");
     hasher.update(owner.as_bytes());
     hasher.update(b"\0");
     hasher.update(provider_key.as_bytes());
+    if attempt > 0 {
+        hasher.update(b"\0");
+        hasher.update(attempt.to_string().as_bytes());
+    }
     let digest = hasher.finalize();
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);
@@ -323,12 +331,20 @@ fn append_new_custom_account(
     provider_key: &str,
     label: &str,
 ) -> Result<(String, i64, String)> {
-    let candidate_id = deterministic_custom_account_id(owner, provider_key)?;
+    let mut chosen = None;
+    for attempt in 0..128_u32 {
+        let candidate = deterministic_custom_account_id_attempt(owner, provider_key, attempt)?;
+        match registry.accounts.iter().find(|a| a.id == candidate) {
+            None => {
+                chosen = Some(candidate);
+                break;
+            }
+            Some(existing) if existing.revoking => {}
+            Some(_) => bail!("account_unavailable"),
+        }
+    }
+    let candidate_id = chosen.context("account_unavailable")?;
     let account_id_str = candidate_id.as_str().to_owned();
-    ensure!(
-        !registry.accounts.iter().any(|a| a.id == candidate_id),
-        "account_unavailable"
-    );
     let next_rev = registry
         .revision
         .checked_add(1)
@@ -346,6 +362,14 @@ fn append_new_custom_account(
         portable_credentials: true,
     });
     Ok((account_id_str, next_rev, serde_json::to_string(registry)?))
+}
+
+fn has_disabled_non_revoking_account(registry: &Registry, matching_ids: &[String]) -> bool {
+    matching_ids.iter().any(|id| {
+        registry.accounts.iter().any(|a| {
+            a.id.as_str() == id && a.provider_id == "matrix-pi" && !a.enabled && !a.revoking
+        })
+    })
 }
 
 fn find_reusable_custom_account<'a>(
@@ -554,6 +578,27 @@ impl Store {
         parse_offering_payload(&raw)
     }
 
+    /// Return the latest `(revision, card, serving_host_pin)` for an owner's Offering.
+    pub async fn latest_offering_revision_with_pin(
+        &self,
+        owner: &str,
+        offering_id: &str,
+    ) -> Result<(i64, Card, Option<ServingHostPin>)> {
+        let (revision, raw): (i64, String) = read_backend!(
+            self,
+            db,
+            sql::query_as(
+                "SELECT revision, payload FROM offerings WHERE owner_user_id=$1 AND id=$2 ORDER BY revision DESC LIMIT 1",
+            )
+            .bind(owner)
+            .bind(offering_id)
+            .fetch_one(&db.pool)
+            .await?
+        );
+        let (card, pin) = parse_offering_payload(&raw)?;
+        Ok((revision, card, pin))
+    }
+
     pub async fn append_offering_with_pin(
         &self,
         owner: &str,
@@ -621,7 +666,7 @@ impl Store {
         let mut cursor = after.to_owned();
         let mut out = Vec::new();
         let target = usize::from(limit);
-        let q = "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND ($2 IS NULL OR provider_id=$2) AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) ORDER BY id LIMIT $4";
+        let q = "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND ($2 IS NULL OR provider_id=$2) AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) AND NOT EXISTS (SELECT 1 FROM custom_endpoints ce JOIN providers p ON p.owner_user_id=c.owner_user_id AND p.id=c.provider_id AND p.revision=c.provider_revision WHERE ce.owner_user_id=c.owner_user_id AND ce.provider_key=p.provider_key AND c.provider_revision < (SELECT MAX(p2.revision) FROM providers p2 WHERE p2.owner_user_id=c.owner_user_id AND p2.id=c.provider_id)) ORDER BY id LIMIT $4";
         while out.len() < target {
             let batch: Vec<(String, i64, String)> = read_backend!(
                 self,
@@ -823,6 +868,10 @@ impl Store {
                     created: false,
                 };
             } else {
+                ensure!(
+                    !has_disabled_non_revoking_account(&registry, &matching_ids),
+                    "account_unavailable"
+                );
                 let (account_id_str, next_rev, serialized) =
                     append_new_custom_account(&mut registry, owner, provider_key, label)?;
                 if registry_existed {
