@@ -96,8 +96,16 @@ within the same binding, permissions and reserved aggregate bounds.
 Keep pre-P10 Session bindings immutable on their original P2/P3 and P7 recovery paths. From the
 P10-B cutover, every new effect including queued delivery and relaunch also requires a separate
 P10 admission record and reservation referencing the exact legacy binding, incarnation and effect.
-Intersect its proven maximum with current policy. Never infer new placement or rewrite a snapshot.
-Deny missing binding evidence or protected work without verified local confinement.
+Determine the required schema from durable creation and cutover evidence, never from null fields.
+
+- Proven pre-P7 rows need no `policy_digest` or `policy_snapshot`. Their absence is expected.
+  Derive the maximum from recorded legacy placement, Account, tools and limits intersected with
+  current policy. Store this result only in the linked P10 admission record.
+- For P7-required rows verify the digest and snapshot under req-v2p703 and intersect the frozen
+  maximum with current policy. Pending, missing, corrupt or mismatched snapshots deny recovery.
+
+Never infer placement, backfill bindings or downgrade ambiguous rows to pre-P7. Deny missing
+required legacy evidence or protected work without verified local confinement.
 
 - Verified-by: manual:Replay P0 paths across preview and dispatch. Revoke dependencies between stages. Resume old Sessions and compare binding bytes, reservations and refusal receipts.
 
@@ -108,27 +116,35 @@ In Rust crate `matrix-policy-floor`, keep `SafetyFloor` fields and constructors 
 descriptors. Only compiled Rust matching a verified
 `(Provider, Runtime, CredentialSchema, CredentialRealm, ContactRealms, Operation)` constructs it.
 Pass raw evidence into the crate independently on Controller and Machine. Inside the crate verify
-registration, signed installed generation, custody record, credential audience, principal provenance
-and actual destination including auxiliary and transit traffic against locally trusted roots. Require
+registration, signed installed generation, custody record, credential audience and actual destination
+including auxiliary and transit traffic against locally trusted roots. Verify originating principal
+at Controller and owner-scoped Account binding at Machine as specified below. Require
 a closed operation mapping or retained browser proof for credential-free operations. Seal verified
 inputs inside the crate with no public constructors or caller-implemented verification traits.
 Digests alone never authorize. Deny unknown or conflicting classification.
 
 Only `matrix-policy-floor` may issue a linear `EffectPermit<Op>` after local checks. Bind effect ID,
-operation ID and kind, principal, role, destination, generation and lease epoch.
-Make it non-Clone, non-Copy,
-non-Serialize and non-Deserialize. Each protected launch, credential apply or projection, browser
+operation ID and kind, role, destination, generation, lease epoch and the locally verified identity
+(Controller principal or Machine owner and Account). Make it non-Clone, non-Copy, non-Serialize
+and non-Deserialize. Each protected launch, credential apply or projection, browser
 operation and Provider connector must consume the matching permit by value, rechecking scope,
 freshness and revocation at use. Fence duplicate issuance per local effect ID. Never transport permits
 between processes. Each enforcer verifies anew. Keep raw spawn, projection, browser and connector
 APIs private behind these wrappers.
 
 Compile `PrincipalRequirement::AccountOwnerOnly` into SafetyFloor for every version and alias of claude-code-auth,
-antigravity-auth and pi-google-ai-ultra. Reject non-owner grants at Definition. At Placement and
-Effect both Controller and Machine independently compare the authenticated originating principal
-with the bound Account owner. Require verifiable principal continuity through delegation and
-Automations. A service identity or owner-run worker cannot substitute for the initiator. Only
-schemas explicitly compiled shareable may use a non-owner grant.
+antigravity-auth and pi-google-ai-ultra. Only explicitly shareable schemas permit non-owner grants.
+
+- Controller enforces originating-principal equality with the Account owner at Definition,
+  Placement and Effect. Reject non-owner grants and trace delegation to its authenticated root.
+  For unattended Automations require the owner's current approval of the exact revision and
+  validate its initiating authority. For relaunch recheck the durable original principal and
+  applicable delegation or Automation approval. Missing or revoked authority denies. Never
+  substitute the scheduler, worker or service identity for the initiator.
+- Machine independently enforces host and custody under `machine-floor.toml`. Match the bound
+  owner, Account, supply and generation to local custody and the exact per-owner Account home
+  before access. Reject substitutions even on Controller allow. The Machine trusts Controller
+  for originating-principal, delegation and Automation checks. It needs no live user assertion.
 
 Intersect req-pa7k01, req-v2f001, req-v2p903 and req-v2p904 with the following minima. Never infer
 trust from model maker, protocol, display name, descriptor or scheduling metadata.
@@ -146,7 +162,7 @@ Derive `NetworkGuarantee` evidence from the applied property on the exact unit a
 egress only. It never satisfies `NoInet6Sockets`. Neither proves `StaticIpv4`. A legacy
 `ipv4_only_v1` label alone proves neither property.
 
-Only for explicitly opted-in colocated direct-native Google workers on Hawk/Falcon, accept
+Only for the interactive Google workers eligible under the Option 2A eligibility rules in req-v2a105, accept
 `NoPublicIpv6` under the verified root-managed cgroup v2 IPv6 firewall covering the worker and
 descendants, preserving setuid sudo. Verify membership, effective filtering and live negative probe.
 Otherwise require `NoInet6Sockets`, including on protected browsers. Keep stricter requirements
@@ -232,19 +248,24 @@ enrollment proves prior HostProcess termination. Release its concurrency and cap
 retaining uncertain spend. Missing boot evidence proves nothing. Require exact termination evidence
 for independent remote lifetimes. Mark lost turns interrupted and never replay uncertain effects.
 
-After proven loss, automatically relaunch on the same binding with fresh admission, reservations
-and epoch only if recomputed floor and policy are equal to or narrower than the pinned maximum.
-Reject incomparable or widening changes. Resume pending explicit sends once. Never evict or substitute
-a site on lease expiry, release change or host loss. Replacement requires separate admission.
+After proven loss, automatically relaunch with fresh admission, reservations and epoch under
+`pinned maximum ∩ current floor ∩ current policy`. Ignore later widening and retain every tighter
+restriction. For binding compatibility refuse only if the intersection cannot satisfy the binding's
+required guarantees or exact enrollment, supply or workspace no longer matches. Retry transient
+readiness without human action. Resume pending explicit sends once. Never evict or substitute a
+site on lease expiry, release change or host loss. Replacement requires separate admission.
 
 - Verified-by: manual:Permute ties, race split claims and overload colocated capacity. Simulate reboot with changed and missing boot IDs. Verify same-binding recovery, old-epoch refusal and retained spend.
 
 ### ADDED req-v2a105: Apply scoped placement and network constraints across topologies
 
-`PlacementScope { runtime, execution, descendants }` separates the Provider client and custody site
-from workspace tools. Apply predicates to their named role even when colocated. Define
-`InheritedRestrictions` exclusively as cumulative descendants predicates, data and tool limits and
-denials. Never copy a parent's ProviderFloor, required network guarantees, destination permissions or
+`PlacementScope { runtime, execution, descendants { runtime, execution } }` separates the Provider
+site from workspace tools. Accumulate `InheritedRestrictions[role]` only from matching descendants
+predicates, data and tool limits and denials. Runtime predicates govern supply roles including
+Custody and Browser. Execution predicates govern workspace tools only, even when colocated.
+`WorkspaceRestrictions[Execution]` carries workspace egress allowlists. For Runtime, Custody and
+Browser the workspace may impose only explicit data or supply denials. Never copy a parent's
+ProviderFloor, required network guarantees, destination permissions or
 selected site. A Claude parent's Codex child can resolve to Hawk. Preserve authority ceilings,
 workspace scope and shared budgets through req-v2p702 and req-v2a107 even on fork. Require distinct
 Machines under req-pa7k03.
@@ -252,21 +273,30 @@ Machines under req-pa7k03.
 | Topology | Permitted flow |
 | --- | --- |
 | Colocated Native | Hawk or Falcon runs both roles only when each independently passes. Keep workspace tools within their own rights. |
-| Split Execution | A Hawk Codex or eligible Antigravity parent requesting Claude review resolves the child's Runtime to exact OVH and execution to a read-only scoped Hawk workspace. Falcon may similarly host an authorized workspace. Relay only permitted inputs and results over an authenticated binding. Never project Provider credentials or clients to the workspace. A descendants restriction excluding OVH denies. |
+| Split Execution | A Hawk Codex or eligible Antigravity parent requesting Claude review resolves the child's Runtime to exact OVH and execution to a read-only scoped Hawk workspace. Falcon may similarly host an authorized workspace. Relay only permitted inputs and results over an authenticated binding. Never project Provider credentials or clients to the workspace. A descendants.runtime rule excluding OVH blocks the review. A descendants.execution rule pinning Hawk permits that split. |
 | Cloudflare Durable Object orchestrator + remote environment | DO may coordinate opaque intent and status under the Controller. Require Controller admission, authenticated remote enforcement and fenced receipts. No grant issuance, credential custody, direct Provider effect or implicit trust in the orchestrator. |
 
 Compute `EffectiveNetwork[role]` independently, including helpers.
 
 | Role | Intersection and mandatory evidence |
 | --- | --- |
-| Runtime, Custody, Browser | HostNetworkCeiling ∩ own ProviderFloor ∩ EnvironmentProfile ∩ AccountRestrictions ∩ WorkspaceRestrictions ∩ InheritedRestrictions. Require authenticated enrollment, local floor, verified supply and role-specific kernel and network proof. Vendor-hosted sandboxes are permanently forbidden for restricted supply. |
-| Execution | HostNetworkCeiling ∩ EnvironmentProfile ∩ WorkspaceRestrictions ∩ InheritedRestrictions. Always deny Provider credentials, clients and Matrix-issued Provider effects, including access to restricted destinations. A Hawk tool site never needs the Claude Runtime's OVH pin or static IPv4. Re-admit Provider-backed tools separately under their own supply role. |
+| Runtime, Custody, Browser | HostNetworkCeiling ∩ own ProviderFloor ∩ EnvironmentProfile ∩ AccountRestrictions ∩ WorkspaceRestrictions[role] ∩ InheritedRestrictions[role]. Require authenticated enrollment, local floor, verified supply and role-specific kernel and network proof. Vendor-hosted sandboxes are permanently forbidden for restricted supply. |
+| Execution | HostNetworkCeiling ∩ EnvironmentProfile ∩ WorkspaceRestrictions[Execution] ∩ InheritedRestrictions[Execution]. Deny separate Provider credential or client projection and Matrix-issued Provider effects. A Hawk tool site never needs the Claude Runtime's OVH pin or static IPv4. Re-admit Provider-backed tools separately under their own supply role. |
 
 Require host ceiling, role compatibility evidence, applicable Account and Workspace authority,
 verified ancestry for children and every referenced profile. Missing required evidence denies.
 An absent optional overlay (including an unselected EnvironmentProfile), inapplicable Account or
 Workspace, or root's absent inheritance adds no restriction. Intersect allows, union denials and
 required guarantees. Empty sets allow nothing. Reject unmet guarantees before launch and on reuse.
+
+**Colocated Direct-Native Google Worker (Option 2A).** For an opted-in, single-user interactive
+Google worker with validated direct-native colocation on Hawk/Falcon and verified `NoPublicIpv6`
+under req-v2a102, apply this exception to the isolation and destination rules below. Enforce
+destinations on Matrix-issued Provider operations and launch arguments. Descendant workspace shells
+share the unit's IPv6 firewall and retain workspace networking and sudo. Accept that they can reach
+the Runtime's own projected Account home within that unit. Isolate all other Accounts. Keep
+strict isolation for split execution including OVH, browsers, managed children, Automations, forks,
+swarm and workflow agents, `managed-read-only` and all subagents. Never transfer this exception to a child Session.
 
 Ordinary HostProcess shells on Hawk/Falcon retain workspace networking for cargo, nix and git.
 The destination denial here covers Matrix-issued Provider traffic. No claim covers arbitrary shell
@@ -401,8 +431,12 @@ boundaries. Every refusal must show zero prohibited effects.
 | Missing or changed floor digest, replay, 89s then 90s, lost connection, boot, route or policy change | Valid unchanged evidence may pass at 89s. Expiry or invalidation fences new admissions immediately. |
 | Flip each Guard A/B and Machine result independently, forge Controller allow, omit manifest network, reuse old browser | Only unanimous verified admission passes. Local denial survives bypass. |
 | Controller-restart-during-active-turn on Claude and Antigravity for longer than 90s | Existing confined turns survive local renewal. No new launches, deliveries or secret releases until fresh proof. Inject local probe failure, route drift, policy change or revocation and require immediate isolation. |
-| P10-B resume-pre-P10-session | Legacy bytes and placement stay fixed. Each new effect gets one linked record and reservation. Unconfined protected resume fails. |
-| Non-owner grant, delegated child or Automation on each owner-only schema | Reject grant creation and forged use at both enforcers. Confirm authorized shareable API control. |
+| Relax policy, reboot with fresh authenticated boot ID | Relaunch automatically on the original binding under its pinned maximum. Verify newly allowed tools remain unavailable and uncertain effects stay fenced. |
+| Colocated interactive Antigravity on Hawk/Falcon | Admit both roles. Run git, nix and sudo under NoPublicIpv6. Verify own-home reachability, cross-account denial and absence of the exception in read-only children. |
+| Hawk Git/package-only workspace and descendants.execution = {Hawk} | Admit read-only Hawk execution with Claude review on OVH. Deny when descendants.runtime excludes OVH or the workspace explicitly prohibits that supply. |
+| P10-B resume-pre-P10-session, proven pre-P7 | Resume without snapshot from recorded limits. Verify one linked admission and reservation per effect, unchanged legacy bytes and placement. Reject ambiguous provenance. |
+| P10-B resume-pre-P10-session, post-P7 | Resume with a valid snapshot and linked admission only. Refuse missing or corrupt snapshots and unconfined protected work in either cohort. |
+| Non-owner grant, delegated child or Automation on each owner-only schema | Controller rejects non-owner use at each gate. Machine independently rejects swapped owner, Account or custody home. Confirm unattended approved owner runs and reboot recovery, plus a shareable API control. |
 | Firewall-only unit or legacy label offered as NoInet6Sockets | Deny Anthropic and protected browser use. Verify eligible Google worker sudo and public IPv6 denial on Hawk/Falcon. Require idle cycling receipts for incompatible workers. |
 | Pi OAuth alias, mixed Google homes, IPv6 socket escape, unverified variant, sandbox substitution | Refuse before custody or traffic. Verify confined official OVH and permitted ordinary controls. |
 | Paid fallback, fork or continuation widens scope, approval, lineage or tools | Reject escalation. Preserve original binding, root counters and holds. |
