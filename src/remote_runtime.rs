@@ -55,7 +55,7 @@ mod notice_recovery;
 mod pending_commands;
 mod prompt_tracking;
 mod protocol_gate;
-mod pump_observation;
+pub mod pump_observation;
 mod reset_admission;
 mod reset_lifecycle;
 pub mod session_agent_advance;
@@ -1865,6 +1865,7 @@ async fn settle_connection(
     u16,
 )> {
     let mut buffered = Vec::new();
+    let mut buffered_bytes = 0;
     let now = tokio::time::Instant::now();
     let minimum_settle = now + Duration::from_millis(500);
     let deadline = now + Duration::from_secs(1);
@@ -1886,7 +1887,14 @@ async fn settle_connection(
                         workers.push((**worker).clone());
                     }
                 }
+                buffered_bytes += pump_observation::encoded_bytes(&frame)?;
                 buffered.push(frame);
+                if buffered.len() >= pump_observation::QUEUE_FRAMES
+                    || buffered_bytes
+                        > pump_observation::QUEUE_BYTES - crate::runtime_wire::MAX_FRAME_BYTES
+                {
+                    break;
+                }
             }
             Ok(Ok(None)) => anyhow::bail!("Machine broker closed during runtime settle"),
             Ok(Err(error)) => return Err(error.into()),
@@ -1968,12 +1976,13 @@ async fn connection_manager(
 
 async fn connected(
     shared: &Arc<Shared>,
-    mut reader: FrameReader<OwnedReadHalf>,
+    reader: FrameReader<OwnedReadHalf>,
     mut writer: OwnedWriteHalf,
     buffered: Vec<Frame>,
     notify_rx: &mut mpsc::UnboundedReceiver<()>,
 ) -> Result<()> {
     let pump = &shared.pump_observation;
+    let mut ingress = pump_observation::Ingress::start(reader, pump);
     pump_observation::observe_phase!(
         pump,
         "generation_write",
@@ -1992,29 +2001,17 @@ async fn connected(
         "send_declarations",
         send_declarations(shared, &mut writer)
     )?;
-    let mut buffered = VecDeque::from(buffered);
-    while let Some(frame) = buffered.pop_front() {
-        if shared.shutdown.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        pump_observation::observe_phase!(
-            pump,
-            "drain_ready_ingress",
-            inventory::drain_ready_ingress(shared, &mut writer)
-        )?;
-        pump_observation::observe_phase!(
-            pump,
-            pump_observation::frame_phase(&frame),
-            handle_frame(shared, frame, &mut writer)
-        )?;
+    inventory::process_buffered(shared, &mut writer, buffered).await?;
+    if shared.shutdown.load(Ordering::Acquire) {
+        return Ok(());
     }
     pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
     let mut last_broker_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            incoming = reader.next() => {
-                let Some(frame) = incoming? else { anyhow::bail!("Machine broker closed") };
+            incoming = ingress.next() => {
+                let frame = incoming?;
                 // A stopping Controller can no longer persist what it consumes;
                 // leaving the frame unacknowledged lets the worker replay it.
                 if shared.shutdown.load(Ordering::Acquire) {
@@ -2035,7 +2032,7 @@ async fn connected(
                 pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
             }
             _ = heartbeat.tick() => {
-                if last_broker_frame.elapsed() > Duration::from_secs(35) {
+                if !ingress.has_backlog() && last_broker_frame.elapsed() > Duration::from_secs(35) {
                     anyhow::bail!("Machine broker heartbeat timed out");
                 }
                 pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
