@@ -2080,26 +2080,78 @@ impl Broker {
             return;
         }
         let unit = format!("{}.service", worker_unit_name(&self.args.socket, id));
-        let verified = crate::machine_floor::process::verify_unit(&unit, pid)
+        let unit_verified = crate::machine_floor::process::verify_unit(&unit, pid)
             .await
             .is_ok();
-        let mut provider = None;
-        if let Some(peer) = self
-            .workers
-            .lock()
-            .get_mut(id)
-            .filter(|p| p.connection_id == connection)
-        {
-            if verified {
-                peer.floor_confined = true;
+        let host_cgroup_verified = if !unit_verified {
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(cfg) = self.args.host_ipv4_only_egress.as_ref() {
+                    super::host_ipv4_only::verify_host_cgroup_ipv4_only(cfg)
+                        .await
+                        .is_ok()
+                } else {
+                    false
+                }
             }
-            provider = peer.snapshot.launch.as_ref().map(|l| l.provider.clone());
+            #[cfg(not(target_os = "linux"))]
+            {
+                false
+            }
+        } else {
+            false
+        };
+        let mut provider = {
+            let mut workers = self.workers.lock();
+            if let Some(peer) = workers
+                .get_mut(id)
+                .filter(|p| p.connection_id == connection)
+            {
+                if unit_verified {
+                    peer.floor_confined = true;
+                }
+                peer.snapshot.launch.as_ref().map(|l| l.provider.clone())
+            } else {
+                None
+            }
+        };
+        if provider.is_none() {
+            provider = self.sessions.lock().get(id).map(|s| s.provider.clone());
         }
         crate::machine_floor::p10_runtime::observe_worker_unit_confinement(
             id,
             &unit,
             provider.as_deref(),
-            verified,
+            unit_verified,
+            host_cgroup_verified,
+        );
+    }
+
+    pub(super) fn observe_worker_floor_after_launch(&self, id: &str) {
+        if !crate::machine_floor::configured() {
+            return;
+        }
+        let lease_key = crate::machine_floor::p10_runtime::worker_lease_key(id);
+        if crate::machine_floor::p10_runtime::resident_leases().has_lease(&lease_key) {
+            return;
+        }
+        let unit = format!("{}.service", worker_unit_name(&self.args.socket, id));
+        let (provider, floor_confined) = {
+            let workers = self.workers.lock();
+            let Some(peer) = workers.get(id) else {
+                return;
+            };
+            (
+                peer.snapshot.launch.as_ref().map(|l| l.provider.clone()),
+                peer.floor_confined,
+            )
+        };
+        crate::machine_floor::p10_runtime::observe_worker_unit_confinement(
+            id,
+            &unit,
+            provider.as_deref(),
+            floor_confined,
+            false,
         );
     }
     pub(super) fn floor_prompt_allowed(&self, peer: &WorkerPeer) -> bool {

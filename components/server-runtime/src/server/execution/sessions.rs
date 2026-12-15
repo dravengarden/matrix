@@ -282,33 +282,77 @@ pub async fn create(
         )
             .into_response();
     }
-    if super::super::colocated_preparation::direct_native(
+    let session_id = request
+        .reserved_id
+        .clone()
+        .unwrap_or_else(|| crate::server::session_create_replay::session_id(&state));
+    request.reserved_id = Some(session_id.clone());
+    let p10_guard =
+        match super::super::session_create_replay::p10_gate_session_creation_for_runtime(
+            &state,
+            &authenticated.principal,
+            &request.provider,
+            &request.runtime_machine_id,
+            &session_id,
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err(refusal) => return refusal.into_response(),
+        };
+    if let Err(refusal) = super::super::session_create_replay::p10_require_dispatched_now(
+        &state,
+        p10_guard.as_ref(),
+        &session_id,
+    )
+    .await
+    {
+        return refusal.into_response();
+    }
+    let response = if super::super::colocated_preparation::direct_native(
         &request.provider,
         &request.runtime_machine_id,
         &request.machine_id,
     ) {
-        return create_colocated(
+        create_colocated(
             &state,
             &authenticated,
             request,
             provider_account_id,
             inheritance.as_deref(),
         )
-        .await;
-    }
-    let binding = request.binding.clone();
-    match create_checked(&state, &authenticated, request, provider_account_id, inheritance.as_deref()).await {
-        Ok(meta) => (StatusCode::CREATED, Json(json!({
-            "session_id":meta.id, "provider_version":meta.provider_version,
-            "agent_id":binding.as_ref().map(|b|&b.id),"agent_revision":binding.as_ref().map(|b|b.revision),
-            "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
-            "provider_generation_digest":meta.provider_generation_digest,
-            "provider_auth_generation":meta.provider_auth_generation,
-            "provider_account_id":meta.provider_account_id,
-            "machine_id":meta.machine_id,"cwd":meta.cwd,"execution_binding":meta.execution_binding,
-        }))).into_response(),
-        Err(error) => (StatusCode::CONFLICT, error).into_response(),
-    }
+        .await
+    } else {
+        let binding = request.binding.clone();
+        match create_checked(
+            &state,
+            &authenticated,
+            request,
+            provider_account_id,
+            inheritance.as_deref(),
+        )
+        .await
+        {
+            Ok(meta) => (StatusCode::CREATED, Json(json!({
+                "session_id":meta.id, "provider_version":meta.provider_version,
+                "agent_id":binding.as_ref().map(|b|&b.id),"agent_revision":binding.as_ref().map(|b|b.revision),
+                "initial_prompt_id": has_initial_prompt.then(|| format!("execution-initial:{}", meta.id)),
+                "provider_generation_digest":meta.provider_generation_digest,
+                "provider_auth_generation":meta.provider_auth_generation,
+                "provider_account_id":meta.provider_account_id,
+                "machine_id":meta.machine_id,"cwd":meta.cwd,"execution_binding":meta.execution_binding,
+            }))).into_response(),
+            Err(error) => (StatusCode::CONFLICT, error).into_response(),
+        }
+    };
+    super::super::session_create_replay::p10_settle_session_creation(
+        &state,
+        p10_guard.as_ref(),
+        &session_id,
+        response.status(),
+    )
+    .await;
+    response
 }
 
 /// The Provider runs on the runtime Machine. Split execution uses the target's

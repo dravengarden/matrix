@@ -199,6 +199,10 @@ pub fn required(id: &str) -> bool {
     configured() && vendor(id).is_some()
 }
 pub(crate) fn current_floor_digest() -> Option<String> {
+    #[cfg(test)]
+    if let Ok(v) = TEST_ADMITTED_VENDOR.try_with(|v| *v) {
+        return Some(format!("test-floor-digest-{v}"));
+    }
     Floor::current().ok().map(|f| f.digest.clone())
 }
 #[cfg(test)]

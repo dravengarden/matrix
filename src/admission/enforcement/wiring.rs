@@ -536,6 +536,112 @@ impl P10EffectGuard {
         }
         Ok(())
     }
+
+    /// Settle a reservation when non-delivery / non-commit is positively proven
+    /// (for example: Machine disconnected before handoff, second-gate fence
+    /// requeue, worker `not_delivered` steer receipt, or client-error creation
+    /// refusal):
+    /// - If `dispatched == true`: transitions `Dispatched -> Final` with
+    ///   `charged_amount = 0` so concurrency/spend holds are released cleanly
+    ///   with an auditable proven-non-delivery receipt.
+    /// - If `dispatched == false`: transitions `Prepared -> NonDispatch`.
+    pub async fn settle_proven_non_delivery(
+        &self,
+        store: &Store,
+        receipt_ref: &str,
+        dispatched: bool,
+        now_ms: i64,
+    ) -> Result<()> {
+        if matches!(
+            self.replayed_state,
+            Some(P10ReservationState::Final | P10ReservationState::NonDispatch)
+        ) {
+            return Ok(());
+        }
+        if dispatched {
+            self.settle_final(store, receipt_ref, 0, now_ms).await
+        } else {
+            self.mark_non_dispatch(store, receipt_ref, now_ms).await
+        }
+    }
+
+    /// Cancel any keys still in `Prepared` state (used when `MarkDispatched`
+    /// itself fails or refuses so timestamped/attempt holds never leak).
+    pub async fn cancel_if_prepared(&self, store: &Store, receipt_ref: &str, now_ms: i64) {
+        let transition = P10ReservationTransition::MarkNonDispatch {
+            receipt_ref: receipt_ref.to_owned(),
+        };
+        for key in &self.keys {
+            match store.load_p10_reservation(key).await {
+                Ok(Some(row)) if row.state == P10ReservationState::Prepared => {
+                    let _ = transition_with_retry(store, key, &transition, now_ms.max(1)).await;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        operation = %key.operation_id,
+                        effect = %key.effect_id,
+                        "failed to inspect P10 reservation during Prepared cleanup"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Cancel a prior queued 202 `Prepared` hold (`effect_id == operation_id`) so
+/// actual worker dispatch can admit an attempt-scoped reservation against
+/// current live policy revisions, auth generation, and egress evidence.
+///
+/// Refuses with `UncertainPriorDispatch` if ANY prior attempt for
+/// `(owner_user_id, operation_id)` is still `Dispatched` or `Unknown`.
+pub async fn cancel_queued_prepared_session_hold(
+    store: &Store,
+    owner_user_id: &str,
+    operation_id: &str,
+    receipt_ref: &str,
+    now_ms: i64,
+) -> std::result::Result<bool, P10LiveGateError> {
+    let rows = store
+        .list_p10_reservations_for_operation(owner_user_id, operation_id)
+        .await
+        .map_err(|e| P10LiveGateError::StoreUnavailable(e.to_string()))?;
+    for row in &rows {
+        if matches!(
+            row.state,
+            P10ReservationState::Unknown | P10ReservationState::Dispatched
+        ) {
+            return Err(P10LiveGateError::UnknownPriorDispatch {
+                operation_id: operation_id.to_owned(),
+            });
+        }
+    }
+    let mut cancelled = false;
+    for row in rows {
+        if row.effect_id == operation_id && row.state == P10ReservationState::Prepared {
+            let key = P10ReservationKey {
+                owner_user_id: row.owner_user_id,
+                operation_id: row.operation_id,
+                effect_id: row.effect_id,
+                pool: row.pool,
+                window_id: row.window_id,
+                kind: row.kind,
+            };
+            transition_with_retry(
+                store,
+                &key,
+                &P10ReservationTransition::MarkNonDispatch {
+                    receipt_ref: receipt_ref.to_owned(),
+                },
+                now_ms.max(1),
+            )
+            .await
+            .map_err(|e| P10LiveGateError::StoreUnavailable(e.to_string()))?;
+            cancelled = true;
+        }
+    }
+    Ok(cancelled)
 }
 
 async fn transition_with_retry(
@@ -768,13 +874,13 @@ pub async fn admit_session_effect_if_active(
         req.owner_user_id,
         req.session_id,
         req.operation_id,
-        req.effect_id,
         req.capability,
         req.provider,
         req.runtime_machine_id,
         req.execution_machine_id,
     ]);
-    let admission_id = format!("adm-{}", &intent_digest[..16]);
+    let admission_hash = canonical_hex64_digest(&[&intent_digest, req.effect_id]);
+    let admission_id = format!("adm-{}", &admission_hash[..16]);
     let supply_gen = if req.supply_generation.is_empty() {
         "legacy-unpinned"
     } else {
@@ -896,7 +1002,6 @@ pub async fn reserve_controller_operation_if_active(
     let intent_digest = canonical_hex64_digest(&[
         owner_user_id,
         operation_id,
-        effect_id,
         primary_capability,
         provider,
         runtime_machine_id.unwrap_or("local"),

@@ -228,7 +228,16 @@ pub async fn api_session_reload(
         Ok(guard) => guard,
         Err(refusal) => return refusal.into_response(),
     };
-    let pre_refusal = fence_refusal(&state.plugin_lifecycle_fences.read());
+    let pre_refusal = fence_refusal(&state.plugin_lifecycle_fences.read())
+        .map(str::to_owned)
+        .or_else(|| {
+            recovery.is_none().then(|| {
+                state
+                    .supervisor
+                    .check_reload_preflight(&session_id, query.confirm_active_turn)
+                    .err()
+            })?
+        });
     if let Some(refusal) = pre_refusal {
         super::session_create_replay::p10_settle_status(
             &state,
@@ -240,9 +249,10 @@ pub async fn api_session_reload(
         .await;
         return (StatusCode::CONFLICT, refusal).into_response();
     }
-    if let Err(refusal) = super::session_create_replay::p10_mark_dispatched_session_effect(
+    if let Err(refusal) = super::session_create_replay::p10_require_dispatched_now(
         &state,
         p10_reload_guard.as_ref(),
+        &reload_effect,
     )
     .await
     {
@@ -268,29 +278,13 @@ pub async fn api_session_reload(
             })
         }
     };
-    let (status, response) = match result {
-        Err(refusal) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            (StatusCode::CONFLICT, refusal).into_response(),
-        ),
-        Ok(Ok(())) => (
-            StatusCode::ACCEPTED,
-            (StatusCode::ACCEPTED, "reloading").into_response(),
-        ),
-        Ok(Err(error)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            (StatusCode::CONFLICT, error).into_response(),
-        ),
-    };
-    super::session_create_replay::p10_settle_status(
+    super::session_create_replay::p10_finish_reload_result(
         &state,
         p10_reload_guard.as_ref(),
         &reload_effect,
-        status,
-        true,
+        result,
     )
-    .await;
-    response
+    .await
 }
 
 /// Free an idle session's Agent process and Machine slot without ending it.
@@ -1050,7 +1044,7 @@ async fn create_new_session(
         )
             .into_response();
     }
-    let p10_guard = match super::session_create_replay::p10_gate_session_creation(
+    let p10_guard = match super::session_create_replay::p10_admit_and_dispatch_session_creation(
         &state,
         &principal,
         &req,
@@ -1084,12 +1078,11 @@ async fn create_new_session(
         )
         .await
     };
-    super::session_create_replay::p10_settle_status(
+    super::session_create_replay::p10_settle_session_creation(
         &state,
         p10_guard.as_ref(),
         &session_id,
         response.status(),
-        false,
     )
     .await;
     response

@@ -241,12 +241,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
             .with_runtime_restrictions(runtime_restrictions)
             .with_runtime_preferences(runtime_preferences),
         );
-        if let Some(db) = store.as_ref() {
-            supervisor
-                .load_p10_freezes_from_store(db)
-                .await
-                .context("loading persisted P10 admission freeze state at startup")?;
-        }
+        session_create_replay::p10_startup_reconcile(&supervisor, store.as_ref()).await?;
         let observability = Observability::start_with_wait_cache(
             store.clone(),
             crate::logs::Fanout(local_evidence_sinks(&args, log_directory.clone())?),

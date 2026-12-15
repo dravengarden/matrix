@@ -1188,9 +1188,9 @@ impl Broker {
         drop(sessions);
         self.session_states.lock().insert(session_id.clone(), state);
         drop(cancelled);
-        // Welcome can precede the first launch declaration. Re-enter normal
-        // dispatch only after publishing the binding and releasing all locks.
+        // Welcome can precede first launch; register lease & flush after releasing locks.
         if first_launch {
+            self.observe_worker_floor_after_launch(&session_id);
             self.flush_pending(&session_id);
         }
         true
@@ -5754,6 +5754,86 @@ mod tests {
                 assert!(rx.try_recv().is_err() && acks.try_recv().is_err());
             });
         }
+    }
+
+    #[tokio::test]
+    async fn active_mode_first_launch_of_protected_worker_registers_lease_and_allows_prompt() {
+        let prompt = |id: &str| WorkerCommand::Prompt {
+            command_id: id.into(),
+            turn_id: id.into(),
+            content: vec![],
+            cmid: None,
+            trace: None,
+            echo_artifacts: false,
+            observe_subagents: false,
+            expected_worker_epoch: None,
+            acknowledged_uncertain_sequence: None,
+        };
+        let (mut broker, mut launch, _) = reconnecting_worker_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        broker.args.provider_store = Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                dir.path(),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".into(),
+            )
+            .unwrap(),
+        );
+        broker
+            .args
+            .provider_store
+            .install_floor_worker_fixture(&mut launch);
+        let id = "sess-r2-active-first-launch";
+        launch.session_id = id.into();
+        let mut snapshot = broker.workers.lock().remove("sess-1").unwrap().snapshot;
+        snapshot.session_id = id.into();
+        snapshot.launch = Some(launch);
+        snapshot.state = WorkerState::Running;
+        snapshot.current_turn_id = None;
+        broker.sessions.lock().clear();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (ctrl, _acks) = mpsc::unbounded_channel();
+        broker.install_controller(ctrl);
+        crate::machine_floor::p10_runtime::remove_worker_lease(id);
+
+        crate::machine_floor::p10_runtime::TEST_P10_MACHINE_MODE
+            .scope(crate::matrix_policy_floor::EnforcementMode::Active, async {
+                crate::machine_floor::TEST_ADMITTED_VENDOR
+                    .scope("antigravity", async {
+                        let mut peer = account_unit::new_registered_peer(
+                            id, "epoch-1", "gen-1", None, 2, tx, false, false,
+                        );
+                        peer.floor_confined = true;
+                        broker.workers.lock().insert(id.into(), peer);
+                        broker.mark_worker_welcomed(id, 2);
+                        // Queue a prompt while snapshot.launch is still None.
+                        broker.route_prompt_guarded(id, prompt("p1"));
+                        assert!(rx.try_recv().is_err());
+
+                        // First launch snapshot arrives -> registers lease and flushes prompt!
+                        assert!(broker.update_snapshot(snapshot.clone(), 2));
+                        assert!(
+                            matches!(
+                                rx.try_recv(),
+                                Ok(Frame::WorkerCommand {
+                                    command: WorkerCommand::Prompt { command_id, .. },
+                                    ..
+                                }) if command_id == "p1"
+                            ),
+                            "first launch of protected worker must register lease and deliver prompt in Active mode"
+                        );
+                        assert!(
+                            crate::machine_floor::p10_runtime::worker_lease_allows_prompt(
+                                id,
+                                "antigravity"
+                            )
+                        );
+                    })
+                    .await;
+            })
+            .await;
+
+        crate::machine_floor::p10_runtime::remove_worker_lease(id);
     }
 
     #[tokio::test]

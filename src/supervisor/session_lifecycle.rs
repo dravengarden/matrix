@@ -13,6 +13,48 @@ impl Supervisor {
         Ok(())
     }
 
+    /// Read-only deterministic preflight checks matching `reload_session`
+    /// preconditions so callers can refuse and settle `Prepared -> NonDispatch`
+    /// BEFORE `MarkDispatched` without mutating session state or leaking holds.
+    pub fn check_reload_preflight(
+        &self,
+        session_id: &str,
+        confirm_active_turn: bool,
+    ) -> Result<(), String> {
+        if self.hub.agent_advance_reserved(session_id) {
+            return Err("session agent advance is pending".into());
+        }
+        refuse_trashed(&self.hub, session_id)?;
+        let meta = self
+            .hub
+            .session_list()
+            .into_iter()
+            .find(|meta| meta.id == session_id)
+            .ok_or_else(|| format!("unknown session {session_id:?}"))?;
+        meta.require_colocated_admission()?;
+        self.check_p10_runtime_gate(
+            &meta.provider,
+            &meta.machine_id,
+            crate::admission::P10_CAP_LAUNCH,
+        )?;
+        if meta.awaits_workspace_preparation() && !self.has_worker(session_id) {
+            return Err(if meta.status == Status::Starting {
+                "session workspace is still being prepared; reload it after preparation finishes"
+            } else {
+                "session workspace was never prepared; send a message or Retry to prepare it"
+            }
+            .to_owned());
+        }
+        let active_turn = matches!(meta.status, Status::Busy | Status::Starting)
+            && self.hub.session_has_in_flight_prompt(session_id);
+        if active_turn && !confirm_active_turn {
+            return Err(
+                "session has an active turn; confirm reload to stop it before retrying".to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     /// Validate a session's persisted cwd before any operation that may reuse a
     /// worker. A migrated cwd or crashed worker fences and replaces exactly that
     /// session's worker; the Matrix id and native agent session id remain

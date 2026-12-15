@@ -24,8 +24,8 @@ use crate::store::admission_ledger::{
 use crate::supervisor::p10::{
     Condition, EgressVendor, EnforcementMode, P10_CAP_MANAGED_CALL, P10_CAP_REVIEW,
     P10_SCOPE_GLOBAL, P10LiveGateError, canonical_hex64_digest, check_capability_gate,
-    check_independent_review_rounds, check_no_unknown_prior_dispatch, global_egress_tracker,
-    reserve_controller_operation_if_active, settle_charge_for_kind,
+    check_independent_review_rounds, global_egress_tracker, reserve_controller_operation_if_active,
+    settle_charge_for_kind,
 };
 use serde_json::Value;
 
@@ -82,6 +82,7 @@ fn pool_and_kind(
 /// Deterministically derive the durable [`P10ReservationKey`] for one managed
 /// call from its persisted identity (`owner`, `parent_session_id`,
 /// `request_id`, `purpose`, `owner_turn`). Survives Controller restarts.
+#[cfg(test)]
 pub(crate) fn reservation_key(
     owner: &str,
     parent_session_id: &str,
@@ -113,13 +114,61 @@ fn expected_intent_digest(
     canonical_hex64_digest(&[
         owner,
         request_id,
-        request_id,
         primary,
         provider,
         runtime_machine,
         pool,
         window,
     ])
+}
+
+fn key_from_record(
+    row: &crate::store::admission_ledger::P10ReservationRecord,
+) -> P10ReservationKey {
+    P10ReservationKey {
+        owner_user_id: row.owner_user_id.clone(),
+        operation_id: row.operation_id.clone(),
+        effect_id: row.effect_id.clone(),
+        pool: row.pool.clone(),
+        window_id: row.window_id.clone(),
+        kind: row.kind,
+    }
+}
+
+async fn find_active_or_latest_reservation(
+    store: &Store,
+    owner: &str,
+    parent_session_id: &str,
+    request_id: &str,
+    purpose: Purpose,
+    owner_turn: i64,
+) -> anyhow::Result<Option<crate::store::admission_ledger::P10ReservationRecord>> {
+    let (pool, window, kind, _) = pool_and_kind(parent_session_id, purpose, owner_turn);
+    let rows: Vec<_> = store
+        .list_p10_reservations_for_operation(owner, request_id)
+        .await?
+        .into_iter()
+        .filter(|r| r.pool == pool && r.window_id == window && r.kind == kind)
+        .collect();
+    if let Some(row) = rows
+        .iter()
+        .find(|r| r.state == P10ReservationState::Unknown)
+    {
+        return Ok(Some(row.clone()));
+    }
+    if let Some(row) = rows
+        .iter()
+        .find(|r| r.state == P10ReservationState::Dispatched)
+    {
+        return Ok(Some(row.clone()));
+    }
+    if let Some(row) = rows
+        .iter()
+        .find(|r| r.state == P10ReservationState::Prepared)
+    {
+        return Ok(Some(row.clone()));
+    }
+    Ok(rows.into_iter().last())
 }
 
 fn refusal_from_gate_error(err: P10LiveGateError) -> Value {
@@ -202,14 +251,16 @@ async fn check_escalated_from_prior(
         }
         return Ok(());
     };
-    let prior_key = reservation_key(
+    let prior_res = find_active_or_latest_reservation(
+        store,
         owner,
         parent_session_id,
         &prior.request_id,
         prior.purpose,
         prior_turn,
-    );
-    let prior_res = store.load_p10_reservation(&prior_key).await.map_err(|err| {
+    )
+    .await
+    .map_err(|err| {
         tracing::warn!(%err, prior_call = %prior.call_id, "P10 prior reservation lookup failed");
         error("capacity", "not_submitted")
     })?;
@@ -261,16 +312,52 @@ pub(super) async fn check_and_reserve_managed_call(
 
     let owner = meta.owner_user_id.as_deref().unwrap_or("local");
     let (pool, window, kind, limit_amount) = pool_and_kind(&meta.id, request.purpose, owner_turn);
-    let own_key = reservation_key(
-        owner,
-        &meta.id,
-        &request.request_id,
-        request.purpose,
-        owner_turn,
-    );
-    check_no_unknown_prior_dispatch(store, &own_key)
+    let existing_rows: Vec<_> = store
+        .list_p10_reservations_for_operation(owner, &request.request_id)
         .await
-        .map_err(refusal_from_gate_error)?;
+        .map_err(|err| {
+            tracing::warn!(%err, request_id = %request.request_id, "P10 reservation list failed");
+            error("capacity", "not_submitted")
+        })?
+        .into_iter()
+        .filter(|r| r.pool == pool && r.window_id == window && r.kind == kind)
+        .collect();
+    if existing_rows.iter().any(|r| {
+        matches!(
+            r.state,
+            P10ReservationState::Unknown | P10ReservationState::Dispatched
+        )
+    }) {
+        return Err(error("uncertain_prior_dispatch", "not_submitted"));
+    }
+    if let Some(prepared) = existing_rows
+        .iter()
+        .find(|r| r.state == P10ReservationState::Prepared)
+    {
+        let expected = expected_intent_digest(
+            owner,
+            &request.request_id,
+            request.purpose,
+            target_provider,
+            target_runtime_machine,
+            &pool,
+            &window,
+        );
+        if prepared.intent_digest == expected {
+            // Identical Prepared intent without a committed call yet is an idempotent replay.
+            return Ok(());
+        }
+        return Err(error("conflicting_intent", "not_submitted"));
+    }
+    let prior_non_dispatch = existing_rows
+        .iter()
+        .filter(|r| r.state == P10ReservationState::NonDispatch)
+        .count();
+    let effect_id = if prior_non_dispatch == 0 {
+        request.request_id.clone()
+    } else {
+        format!("{}:attempt:{prior_non_dispatch}", request.request_id)
+    };
 
     // Resolve `escalated_from` to its real durable prior call record and original
     // reservation key across turns, refusing fallback if Unknown/Dispatched/unresolvable.
@@ -333,7 +420,7 @@ pub(super) async fn check_and_reserve_managed_call(
         store,
         owner,
         &request.request_id,
-        &request.request_id,
+        &effect_id,
         target_provider,
         Some(target_runtime_machine),
         caps,
@@ -382,22 +469,25 @@ pub(super) async fn cancel_prepared_on_preinsert_failure(
         }
     }
     let owner = meta.owner_user_id.as_deref().unwrap_or("local");
-    let key = reservation_key(
+    let Ok(Some(row)) = find_active_or_latest_reservation(
+        store,
         owner,
         &meta.id,
         &request.request_id,
         request.purpose,
         owner_turn,
-    );
-    let Ok(Some(row)) = store.load_p10_reservation(&key).await else {
+    )
+    .await
+    else {
         return;
     };
+    let key = key_from_record(&row);
     if row.state == P10ReservationState::Prepared
         && let Err(err) = store
             .p10_transition_reservation(
                 &key,
                 &P10ReservationTransition::MarkNonDispatch {
-                    receipt_ref: format!("preinsert-refused:{}", request.request_id),
+                    receipt_ref: format!("preinsert-refused:{}", row.effect_id),
                 },
                 now_ms(),
             )
@@ -470,14 +560,16 @@ pub(super) async fn check_and_mark_dispatched(
             return ClaimGateDecision::Wait("capacity");
         }
     };
-    let key = reservation_key(
+    let row = match find_active_or_latest_reservation(
+        store,
         owner,
         &record.placement.parent_session_id,
         &record.request_id,
         record.purpose,
         owner_turn,
-    );
-    let row = match store.load_p10_reservation(&key).await {
+    )
+    .await
+    {
         Ok(Some(row)) => row,
         Ok(None) => return ClaimGateDecision::Fail("missing_p10_reservation"),
         Err(err) => {
@@ -485,6 +577,7 @@ pub(super) async fn check_and_mark_dispatched(
             return ClaimGateDecision::Wait("capacity");
         }
     };
+    let key = key_from_record(&row);
     // Verify the exact runtime Machine matches what was pinned at admission!
     let expected_digest = expected_intent_digest(
         owner,
@@ -550,14 +643,16 @@ async fn settle_reservation_for_terminal_record(
     owner_turn: i64,
     pre_dispatch_terminal: bool,
 ) {
-    let key = reservation_key(
+    let row = match find_active_or_latest_reservation(
+        store,
         owner,
         &record.placement.parent_session_id,
         &record.request_id,
         record.purpose,
         owner_turn,
-    );
-    let row = match store.load_p10_reservation(&key).await {
+    )
+    .await
+    {
         Ok(Some(row)) => row,
         Ok(None) => return,
         Err(err) => {
@@ -565,6 +660,7 @@ async fn settle_reservation_for_terminal_record(
             return;
         }
     };
+    let key = key_from_record(&row);
     if !matches!(
         row.state,
         P10ReservationState::Prepared | P10ReservationState::Dispatched
@@ -657,6 +753,60 @@ pub(super) async fn reconcile_recovered_calls(state: &AppState, store: &Store) {
         let pre_dispatch = record.started_at_ms.is_none();
         settle_reservation_for_terminal_record(store, &owner, &record, owner_turn, pre_dispatch)
             .await;
+    }
+    reconcile_orphaned_prepared_reservations(store).await;
+}
+
+async fn reconcile_orphaned_prepared_reservations(store: &Store) {
+    let ts = now_ms();
+    for prefix in ["managed_call:", "review_design:", "review_impl:"] {
+        let rows = match store
+            .list_p10_open_reservations_by_pool_prefix(prefix)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(%err, prefix, "P10 startup orphan reservation scan unavailable");
+                continue;
+            }
+        };
+        for row in rows {
+            if row.state != P10ReservationState::Prepared {
+                continue;
+            }
+            let Some(parent_session_id) = row.pool.strip_prefix(prefix) else {
+                continue;
+            };
+            match store
+                .find_managed_call_for_escalation(parent_session_id, &row.operation_id)
+                .await
+            {
+                Ok(None) => {
+                    let key = key_from_record(&row);
+                    if let Err(err) = store
+                        .p10_transition_reservation(
+                            &key,
+                            &P10ReservationTransition::MarkNonDispatch {
+                                receipt_ref: format!("startup-orphan-cleanup:{}", row.effect_id),
+                            },
+                            ts,
+                        )
+                        .await
+                    {
+                        tracing::error!(
+                            %err,
+                            operation = %row.operation_id,
+                            effect = %row.effect_id,
+                            "failed to cancel orphaned Prepared managed-call reservation"
+                        );
+                    }
+                }
+                Ok(Some(_)) => {}
+                Err(err) => {
+                    tracing::warn!(%err, operation = %row.operation_id, "orphan call lookup failed");
+                }
+            }
+        }
     }
 }
 
@@ -1003,5 +1153,68 @@ mod tests {
                 .await
                 .expect_err("unresolvable escalated_from must refuse");
         assert_eq!(err_missing["error"]["code"], "uncertain_prior_dispatch");
+    }
+
+    #[tokio::test]
+    async fn stable_request_id_retry_after_preinsert_refusal_and_orphan_prepared_cleanup() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        enable_managed_call_p10(store).await;
+        seed_parent_user_and_machine(store).await;
+
+        let parent = make_parent("parent-r2-retry");
+        store.insert_session(&parent).await.unwrap();
+        let ledger =
+            crate::managed_calls::service::Ledger::for_parent(store.clone(), "svc", &parent)
+                .unwrap();
+
+        // 1. Reserve, idempotently replay identical Prepared intent, then fail pre-insert -> NonDispatch.
+        let req = make_request("req-stable-retry", Purpose::Analysis, None);
+        check_and_reserve_managed_call(state, &parent, "codex", "hawk", &req, 1)
+            .await
+            .unwrap();
+        // Identical Prepared intent without ledger call succeeds as idempotent replay.
+        check_and_reserve_managed_call(state, &parent, "codex", "hawk", &req, 1)
+            .await
+            .unwrap();
+        cancel_prepared_on_preinsert_failure(state, &parent, &ledger, &req, 1, true).await;
+
+        // 2. Retry with the EXACT SAME stable request_id succeeds under attempt 1 and claims cleanly!
+        check_and_reserve_managed_call(state, &parent, "codex", "hawk", &req, 1)
+            .await
+            .unwrap();
+        let rec = make_record("call-stable-retry", &parent.id, "child-stable-retry", &req);
+        store
+            .admit_managed_call_in_turn(&rec, &req, Some(1))
+            .await
+            .unwrap();
+        assert_eq!(
+            check_and_mark_dispatched(state, store, &parent, &rec, "hawk").await,
+            ClaimGateDecision::Proceed
+        );
+
+        // 3. Orphaned Prepared hold with no ledger call is cleaned up on startup reconciliation!
+        let orphan_req = make_request("req-orphan-crash", Purpose::Analysis, None);
+        check_and_reserve_managed_call(state, &parent, "codex", "hawk", &orphan_req, 1)
+            .await
+            .unwrap();
+        reconcile_recovered_calls(state, store).await;
+        let orphan_key = reservation_key(
+            "alice",
+            &parent.id,
+            "req-orphan-crash",
+            Purpose::Analysis,
+            1,
+        );
+        assert_eq!(
+            store
+                .load_p10_reservation(&orphan_key)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            P10ReservationState::NonDispatch
+        );
     }
 }

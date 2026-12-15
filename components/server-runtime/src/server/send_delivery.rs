@@ -451,6 +451,34 @@ fn operation_key(operation: &str) -> Option<String> {
     .then(|| format!("send:{operation}"))
 }
 
+fn steer_preflight_refusal(
+    state: &AppState,
+    session: &str,
+    request: &SessionPromptRequest,
+) -> Option<&'static str> {
+    if build_prompt_blocks(&request.text, &request.content).is_none() {
+        return Some("empty prompt");
+    }
+    if let Some(refusal) =
+        super::provider_accounts::retirement::session_refusal(&state.accounts, session)
+    {
+        return Some(refusal);
+    }
+    if request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt) {
+        let Some(target) = request.target.as_ref() else {
+            return Some("interrupt requires an exact turn target");
+        };
+        if state.supervisor.delivery_target(session).as_ref() != Some(target) {
+            return Some("the captured turn has changed");
+        }
+    } else if let Some(target) = request.target.as_ref()
+        && state.supervisor.delivery_target(session).as_ref() != Some(target)
+    {
+        return Some("the captured turn has changed");
+    }
+    None
+}
+
 async fn execute_p10_guarded_steer(
     state: &Arc<AppState>,
     meta: &crate::core::SessionMeta,
@@ -473,31 +501,33 @@ async fn execute_p10_guarded_steer(
                 });
             }
         };
-    let dispatched = if let Some(guard) = guard.as_ref() {
-        match super::session_create_replay::p10_mark_dispatched_session_effect(state, Some(guard))
+    if let Some(refusal) = steer_preflight_refusal(state, session, request) {
+        super::session_create_replay::p10_settle_status(
+            state,
+            guard.as_ref(),
+            operation,
+            StatusCode::CONFLICT,
+            false,
+        )
+        .await;
+        return serde_json::json!({
+            "status": "not_delivered",
+            "delivery": request.delivery,
+            "operation": request.operation,
+            "error": refusal,
+        });
+    }
+    if let Err((_, msg)) =
+        super::session_create_replay::p10_require_dispatched_now(state, guard.as_ref(), operation)
             .await
-        {
-            Ok(_) => true,
-            Err((_, msg)) => {
-                super::session_create_replay::p10_settle_status(
-                    state,
-                    Some(guard),
-                    operation,
-                    StatusCode::CONFLICT,
-                    false,
-                )
-                .await;
-                return serde_json::json!({
-                    "status": "not_delivered",
-                    "delivery": request.delivery,
-                    "operation": request.operation,
-                    "error": msg,
-                });
-            }
-        }
-    } else {
-        false
-    };
+    {
+        return serde_json::json!({
+            "status": "not_delivered",
+            "delivery": request.delivery,
+            "operation": request.operation,
+            "error": msg,
+        });
+    }
     let receipt = if request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt) {
         interrupt_once(state, session, caller, request).await
     } else {
@@ -523,19 +553,37 @@ async fn execute_p10_guarded_steer(
         }
     };
     if let Some(guard) = guard.as_ref() {
-        let status = match receipt["status"].as_str() {
-            Some("submitted" | "injected") => StatusCode::OK,
-            Some("not_delivered") => StatusCode::CONFLICT,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-        super::session_create_replay::p10_settle_status(
-            state,
-            Some(guard),
-            operation,
-            status,
-            dispatched,
-        )
-        .await;
+        match receipt["status"].as_str() {
+            Some("submitted" | "injected") => {
+                super::session_create_replay::p10_settle_status(
+                    state,
+                    Some(guard),
+                    operation,
+                    StatusCode::OK,
+                    true,
+                )
+                .await;
+            }
+            Some("not_delivered") => {
+                super::session_create_replay::p10_settle_proven_non_delivery(
+                    state,
+                    Some(guard),
+                    &format!("proven-non-delivery:steer-not-delivered:{operation}"),
+                    true,
+                )
+                .await;
+            }
+            _ => {
+                super::session_create_replay::p10_settle_status(
+                    state,
+                    Some(guard),
+                    operation,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    true,
+                )
+                .await;
+            }
+        }
     }
     receipt
 }

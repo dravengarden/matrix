@@ -341,6 +341,20 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
     .await;
 }
 
+fn is_proven_non_delivery_send_error(error: &str) -> bool {
+    error.contains("is not connected")
+        || error.contains("disconnected before prompt handoff")
+        || error.contains("is not permitted")
+        || error.contains("P10 admission frozen")
+        || error.contains("lacks fresh authenticated egress")
+        || error.contains("Execution recovery failed")
+        || error.contains("session workspace")
+        || error.contains("unknown session")
+        || error.contains("trashed")
+        || error.contains("colocated")
+        || error.contains("unhanded:")
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_with_p10_guard(
     state: &Arc<AppState>,
@@ -354,14 +368,48 @@ async fn dispatch_with_p10_guard(
     explicit_command_id: Option<String>,
     legacy_order: Option<crate::store::session_widgets::order::ClearOrder>,
 ) -> SyncSendOutcome {
+    let pre_gate = check_sync_dispatch_gates(
+        state,
+        plugin_key,
+        session_id,
+        Some(dispatch_cmid),
+        recovery.is_none(),
+    );
+    if !matches!(pre_gate, SyncSendOutcome::Ready) {
+        drop(legacy_order);
+        return pre_gate;
+    }
+
     let cmid_str = dispatch_cmid.to_owned();
+    let attempt_effect = format!("{dispatch_cmid}:attempt:{}", uuid::Uuid::new_v4().simple());
     let p10_dispatch_guard = if let Some(info) = state.hub.session_info(session_id) {
+        // Cancel any prior 202 queued Prepared hold (`effect_id == dispatch_cmid`)
+        // so live policy/auth/egress updates between enqueue and dispatch never
+        // trigger conflicting-replay errors, while still blocking retries if any
+        // prior attempt ended Unknown or Dispatched (#4, #6).
+        if let Some(store) = state.store.as_ref() {
+            let owner = info.meta.owner_user_id.as_deref().unwrap_or("local");
+            if let Err(err) = crate::supervisor::p10::cancel_queued_prepared_session_hold(
+                store,
+                owner,
+                dispatch_cmid,
+                &format!("superseded-by:{attempt_effect}"),
+                chrono::Utc::now().timestamp_millis(),
+            )
+            .await
+            {
+                let (_, reason) = super::super::session_create_replay::p10_gate_error(err);
+                tracing::warn!(session_id, %reason, "P10 dispatch blocked by prior uncertain attempt");
+                drop(legacy_order);
+                return SyncSendOutcome::SendError(reason);
+            }
+        }
         match super::super::session_create_replay::p10_prepare_session_effect(
             state,
             &info.meta,
             crate::supervisor::p10::P10_CAP_DELIVER,
             dispatch_cmid,
-            dispatch_cmid,
+            &attempt_effect,
         )
         .await
         {
@@ -375,43 +423,48 @@ async fn dispatch_with_p10_guard(
     } else {
         None
     };
-    let mut p10_dispatched = false;
+
     if let Some(guard) = p10_dispatch_guard.as_ref() {
-        let pre_gate = check_sync_dispatch_gates(
-            state,
-            plugin_key,
-            session_id,
-            Some(dispatch_cmid),
-            recovery.is_none(),
-        );
-        if !matches!(pre_gate, SyncSendOutcome::Ready) {
-            drop(legacy_order);
-            if matches!(pre_gate, SyncSendOutcome::HandoffRefusal(_)) {
-                super::super::session_create_replay::p10_settle_status(
-                    state,
-                    Some(guard),
-                    dispatch_cmid,
-                    StatusCode::CONFLICT,
-                    false,
-                )
-                .await;
-            }
-            return pre_gate;
-        }
         match super::super::session_create_replay::p10_mark_dispatched_session_effect(
             state,
             Some(guard),
         )
         .await
         {
-            Ok(_) => p10_dispatched = true,
+            Ok(Some(crate::supervisor::p10::P10DispatchTransition::DispatchedNow) | None) => {}
+            Ok(Some(crate::supervisor::p10::P10DispatchTransition::AlreadyFinal)) => {
+                drop(legacy_order);
+                return SyncSendOutcome::Sent {
+                    title: first_prompt_title(text, content),
+                };
+            }
+            Ok(Some(crate::supervisor::p10::P10DispatchTransition::AlreadyNonDispatch)) => {
+                drop(legacy_order);
+                return SyncSendOutcome::SendError(
+                    "P10 dispatch reservation already non-dispatch; fresh admission required"
+                        .into(),
+                );
+            }
+            Ok(Some(crate::supervisor::p10::P10DispatchTransition::AlreadyDispatched)) => {
+                drop(legacy_order);
+                return SyncSendOutcome::SendError(
+                    "P10 prior dispatch outcome uncertain; refusing duplicate send".into(),
+                );
+            }
             Err((_, reason)) => {
+                super::super::session_create_replay::p10_cancel_prepared(
+                    state,
+                    Some(guard),
+                    &format!("mark-dispatched-refused:{attempt_effect}"),
+                )
+                .await;
                 tracing::warn!(session_id, %reason, "P10 dispatch MarkDispatched refused");
                 drop(legacy_order);
                 return SyncSendOutcome::SendError(reason);
             }
         }
     }
+
     let outcome = send_under_dispatch_fence(
         state,
         plugin_key,
@@ -425,28 +478,75 @@ async fn dispatch_with_p10_guard(
     );
     drop(legacy_order);
     if let Some(guard) = p10_dispatch_guard.as_ref() {
-        let settle_status = match &outcome {
-            SyncSendOutcome::Sent { .. } => Some(StatusCode::OK),
-            SyncSendOutcome::RequeueByFence | SyncSendOutcome::WakeForAgent(_)
-                if !p10_dispatched =>
-            {
-                None
-            }
-            SyncSendOutcome::HandoffRefusal(_) if !p10_dispatched => Some(StatusCode::CONFLICT),
-            _ => Some(StatusCode::INTERNAL_SERVER_ERROR),
-        };
-        if let Some(status) = settle_status {
+        settle_dispatch_p10_outcome(state, guard, &attempt_effect, &outcome).await;
+    }
+    outcome
+}
+
+async fn settle_dispatch_p10_outcome(
+    state: &Arc<AppState>,
+    guard: &crate::supervisor::p10::P10EffectGuard,
+    attempt_effect: &str,
+    outcome: &SyncSendOutcome,
+) {
+    match outcome {
+        SyncSendOutcome::Sent { .. } => {
             super::super::session_create_replay::p10_settle_status(
                 state,
                 Some(guard),
-                dispatch_cmid,
-                status,
-                p10_dispatched,
+                attempt_effect,
+                StatusCode::OK,
+                true,
+            )
+            .await;
+        }
+        SyncSendOutcome::RequeueByFence => {
+            super::super::session_create_replay::p10_settle_proven_non_delivery(
+                state,
+                Some(guard),
+                &format!("proven-non-delivery:requeue-by-fence:{attempt_effect}"),
+                true,
+            )
+            .await;
+        }
+        SyncSendOutcome::WakeForAgent(_) => {
+            super::super::session_create_replay::p10_settle_proven_non_delivery(
+                state,
+                Some(guard),
+                &format!("proven-non-delivery:wake-for-agent:{attempt_effect}"),
+                true,
+            )
+            .await;
+        }
+        SyncSendOutcome::HandoffRefusal(_) => {
+            super::super::session_create_replay::p10_settle_proven_non_delivery(
+                state,
+                Some(guard),
+                &format!("proven-non-delivery:handoff-refusal:{attempt_effect}"),
+                true,
+            )
+            .await;
+        }
+        SyncSendOutcome::SendError(err) if is_proven_non_delivery_send_error(err) => {
+            super::super::session_create_replay::p10_settle_proven_non_delivery(
+                state,
+                Some(guard),
+                &format!("proven-non-delivery:send-refused:{attempt_effect}"),
+                true,
+            )
+            .await;
+        }
+        SyncSendOutcome::Ready | SyncSendOutcome::SendError(_) => {
+            super::super::session_create_replay::p10_settle_status(
+                state,
+                Some(guard),
+                attempt_effect,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                true,
             )
             .await;
         }
     }
-    outcome
 }
 
 /// Fix dispatch provenance as before. Reconcile only pre-existing legacy

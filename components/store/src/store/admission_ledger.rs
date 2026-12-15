@@ -812,6 +812,75 @@ impl Store {
         row.map(ReservationRow::into_record).transpose()
     }
 
+    /// Load all reservation ledger rows for an `(owner_user_id, operation_id)` pair
+    /// across all attempt-scoped `effect_id`s, ordered oldest-first.
+    pub async fn list_p10_reservations_for_operation(
+        &self,
+        owner_user_id: &str,
+        operation_id: &str,
+    ) -> Result<Vec<P10ReservationRecord>> {
+        ensure!(
+            valid_text(owner_user_id) && valid_text(operation_id),
+            "invalid reservation operation query"
+        );
+        let q = format!(
+            "SELECT {RESERVATION_COLS} FROM p10_reservation_ledger \
+             WHERE owner_user_id = $1 AND operation_id = $2 \
+             ORDER BY created_at_ms ASC, effect_id ASC"
+        );
+        let rows: Vec<ReservationRow> = read_backend!(
+            self,
+            db,
+            sql::query_as(&q)
+                .bind(owner_user_id)
+                .bind(operation_id)
+                .fetch_all(&db.pool)
+                .await?
+        );
+        rows.into_iter().map(ReservationRow::into_record).collect()
+    }
+
+    /// List open (`prepared` or `dispatched`) reservations whose `pool` starts
+    /// with `pool_prefix` for startup crash/orphan reconciliation.
+    pub async fn list_p10_open_reservations_by_pool_prefix(
+        &self,
+        pool_prefix: &str,
+    ) -> Result<Vec<P10ReservationRecord>> {
+        ensure!(valid_text(pool_prefix), "invalid reservation pool prefix");
+        let pattern = format!("{pool_prefix}%");
+        let q = format!(
+            "SELECT {RESERVATION_COLS} FROM p10_reservation_ledger \
+             WHERE pool LIKE $1 AND state IN ('prepared', 'dispatched') \
+             ORDER BY created_at_ms ASC"
+        );
+        let rows: Vec<ReservationRow> = read_backend!(
+            self,
+            db,
+            sql::query_as(&q).bind(&pattern).fetch_all(&db.pool).await?
+        );
+        rows.into_iter().map(ReservationRow::into_record).collect()
+    }
+
+    /// Check whether a durable `sessions` row exists for `(session_id, owner_user_id)`.
+    pub async fn p10_session_exists_for_owner(
+        &self,
+        session_id: &str,
+        owner_user_id: &str,
+    ) -> Result<bool> {
+        const SQL: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 \
+             AND (($2 = 'local' AND owner_user_id IS NULL) OR owner_user_id = $2))";
+        let exists: bool = read_backend!(
+            self,
+            db,
+            sql::query_scalar(SQL)
+                .bind(session_id)
+                .bind(owner_user_id)
+                .fetch_one(&db.pool)
+                .await?
+        );
+        Ok(exists)
+    }
+
     /// Compute owner-scoped settled, held, uncertain-held, and remaining totals
     /// for one `(pool, window_id, kind)` without double counting.
     pub async fn p10_pool_exposure(

@@ -313,6 +313,10 @@ impl MachineLeaseRegistry {
             .map(|sup| sup.identity().epoch)
     }
 
+    pub fn has_lease(&self, key: &str) -> bool {
+        self.inner.lock().leases.contains_key(key)
+    }
+
     pub fn has_active_leases(&self) -> bool {
         self.inner
             .lock()
@@ -408,7 +412,7 @@ impl MachineLeaseRegistry {
                     current_floor_digest: current_floor_digest
                         .unwrap_or(&id.floor_digest)
                         .to_owned(),
-                    authority_expiry_boottime_secs: sup.deadline_boottime().saturating_add(90),
+                    authority_expiry_boottime_secs: u64::MAX,
                     hard_limits_ok: true,
                     grant_valid: true,
                     controller_connected,
@@ -730,24 +734,35 @@ pub(crate) fn check_session_agent_declaration(session: &StartSession) -> Result<
 /// Observe worker unit confinement result in `worker_launch.rs::observe_worker_floor`.
 ///
 /// - In `DefaultOff` mode: returns immediately (no leases registered or fenced).
-/// - In `Active` mode: registers with a strictly incrementing epoch (never
-///   overwriting a fenced lease on reconnect with constant epoch 1) and binds
-///   `unit_name` for real systemd isolation on fence.
+/// - Non-protected providers (where `!crate::machine_floor::required(provider)`)
+///   or unidentified workers (`provider == None`) return immediately and are
+///   NEVER isolated.
+/// - In `Active` mode for protected providers: accepts either unit-level
+///   `RestrictAddressFamilies=` (`unit_verified`) or verified host-cgroup IPv6
+///   firewall confinement (`host_cgroup_verified`). Registers with a strictly
+///   incrementing epoch (never overwriting a fenced lease on reconnect) and
+///   isolates ONLY when a protected worker's confinement verification genuinely
+///   failed.
 pub(crate) fn observe_worker_unit_confinement(
     session_id: &str,
     unit_name: &str,
     provider: Option<&str>,
-    verified: bool,
+    unit_verified: bool,
+    host_cgroup_verified: bool,
 ) {
     if enforcement_mode() == EnforcementMode::DefaultOff {
         return;
     }
+    let Some(provider) = provider.filter(|p| super::required(p)) else {
+        return;
+    };
+    let verified = unit_verified || host_cgroup_verified;
     ensure_resident_watchdog_started();
     let key = worker_lease_key(session_id);
     let identity = if verified {
-        provider.and_then(super::vendor_of).and_then(|vendor| {
+        super::vendor_of(provider).and_then(|vendor| {
             let digest = super::current_floor_digest()?;
-            let ip = super::witness::address().ok()?;
+            let ip = resolve_local_ipv4_for_lease()?;
             let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
             Some(MachineLeaseIdentity {
                 instance_id: session_id.to_owned(),
@@ -771,8 +786,19 @@ pub(crate) fn observe_worker_unit_confinement(
         identity,
         verified,
         now,
-        now.saturating_add(3600),
+        u64::MAX,
     );
+}
+
+fn resolve_local_ipv4_for_lease() -> Option<Ipv4Addr> {
+    if let Ok(ip) = super::witness::address() {
+        return Some(ip);
+    }
+    #[cfg(test)]
+    if super::TEST_ADMITTED_VENDOR.try_with(|_| ()).is_ok() {
+        return Some(Ipv4Addr::new(192, 0, 2, 10));
+    }
+    None
 }
 
 /// Remove a worker's active lease on exit, recycle, hibernation, or cleanup.
@@ -890,9 +916,9 @@ pub(crate) fn register_browser_lease(
         return;
     }
     ensure_resident_watchdog_started();
-    if let (Some(digest), Ok(ip), Ok(boot_id), Ok(now)) = (
+    if let (Some(digest), Some(ip), Ok(boot_id), Ok(now)) = (
         super::current_floor_digest(),
-        super::witness::address(),
+        resolve_local_ipv4_for_lease(),
         std::fs::read_to_string("/proc/sys/kernel/random/boot_id"),
         LinuxBoottimeClock.now_boottime_secs(),
     ) {
@@ -913,7 +939,7 @@ pub(crate) fn register_browser_lease(
             Some(unit_name.to_owned()),
             identity,
             now,
-            now.saturating_add(3600),
+            u64::MAX,
         ) {
             tracing::warn!(%error, instance_id, "failed to register P10 browser lease");
         }
@@ -1004,7 +1030,13 @@ mod tests {
         assert_eq!(enforcement_mode(), EnforcementMode::DefaultOff);
         let session = sample_start_session("sess-r1-default-off", "claude-code");
         let unit = "matrix-worker-sess-r1-default-off.service";
-        observe_worker_unit_confinement(&session.session_id, unit, Some("claude-code"), true);
+        observe_worker_unit_confinement(
+            &session.session_id,
+            unit,
+            Some("claude-code"),
+            true,
+            false,
+        );
         // Simulate >90s elapsed + a benign ip monitor route event / drift call.
         on_local_drift_or_probe_failure(
             false,
@@ -1282,5 +1314,183 @@ mod tests {
 
         resident_leases().remove_lease(&key);
         resident_leases().remove_lease(&wkey);
+    }
+
+    #[test]
+    fn healthy_lease_survives_over_one_hour_of_30s_revalidations() {
+        let reg = MachineLeaseRegistry::new();
+        let isolated = Arc::new(Mutex::new(Vec::new()));
+        let isolated_sink = Arc::clone(&isolated);
+        reg.set_isolation_hook(Some(Arc::new(move |key, unit, reason| {
+            isolated_sink
+                .lock()
+                .push((key.to_owned(), Some(unit.to_owned()), reason));
+        })));
+
+        let ip = Ipv4Addr::new(40, 160, 141, 233);
+        let floor_digest = "a".repeat(64);
+        let t0 = 1_000_u64;
+        reg.register_fresh_lease(
+            "worker:long-turn".into(),
+            Some("matrix-worker-long-turn.service".into()),
+            sample_identity("long-turn", LeaseVendor::Anthropic),
+            t0,
+            u64::MAX,
+        )
+        .unwrap();
+        reg.register_fresh_lease(
+            "browser:long-tab".into(),
+            Some("matrix-browser-long-tab.service".into()),
+            sample_identity("long-tab", LeaseVendor::Google),
+            t0,
+            u64::MAX,
+        )
+        .unwrap();
+
+        // Drive 130 ticks x 30s = 3,900s (> 1 hour) while Controller is disconnected.
+        let mut now = t0;
+        for _tick in 0..130 {
+            now += 30;
+            let fenced = reg.revalidate_all_active(
+                now,
+                true,
+                Some(ip),
+                Some("ipv4:40.160.141.233"),
+                Some(&floor_digest),
+                false,
+            );
+            assert!(
+                fenced.is_empty(),
+                "healthy leases must never fence at t={now} (fenced={fenced:?})"
+            );
+        }
+        assert!(isolated.lock().is_empty());
+        assert!(!reg.is_fenced("worker:long-turn"));
+        assert!(!reg.is_fenced("browser:long-tab"));
+        assert!(
+            reg.authorize_operation_in_mode(
+                "worker:long-turn",
+                LocalOperationKind::ContinueExistingStream,
+                now + 30,
+                EnforcementMode::Active,
+            )
+            .is_ok()
+        );
+        assert!(
+            reg.authorize_operation_in_mode(
+                "browser:long-tab",
+                LocalOperationKind::ContinueExistingStream,
+                now + 30,
+                EnforcementMode::Active,
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn active_mode_never_isolates_ordinary_or_host_cgroup_confined_workers() {
+        let isolated = Arc::new(Mutex::new(
+            Vec::<(String, Option<String>, FenceReason)>::new(),
+        ));
+        let sink = Arc::clone(&isolated);
+        resident_leases().set_isolation_hook(Some(Arc::new(move |key, unit, reason| {
+            sink.lock()
+                .push((key.to_owned(), Some(unit.to_owned()), reason));
+        })));
+
+        let ord_id = "sess-r2-ordinary-codex";
+        let cgroup_id = "sess-r2-cgroup-protected";
+        let bad_id = "sess-r2-unconfined-protected";
+
+        TEST_P10_MACHINE_MODE
+            .scope(EnforcementMode::Active, async {
+                super::super::TEST_ADMITTED_VENDOR
+                    .scope("anthropic", async {
+                        // 1. Ordinary worker (codex) with unit_verified=false must NOT be isolated.
+                        observe_worker_unit_confinement(
+                            ord_id,
+                            "matrix-worker-ord.service",
+                            Some("codex"),
+                            false,
+                            false,
+                        );
+                        assert!(worker_lease_allows_prompt(ord_id, "codex"));
+
+                        // 2. Protected worker with verified host-cgroup confinement (omitting
+                        //    unit RestrictAddressFamilies) must register its lease and NOT isolate.
+                        observe_worker_unit_confinement(
+                            cgroup_id,
+                            "matrix-worker-cgroup.service",
+                            Some("claude-code"),
+                            false,
+                            true,
+                        );
+                        assert!(worker_lease_allows_prompt(cgroup_id, "claude-code"));
+
+                        // 3. Protected worker with BOTH unit and host-cgroup confinement failed MUST isolate.
+                        observe_worker_unit_confinement(
+                            bad_id,
+                            "matrix-worker-bad.service",
+                            Some("claude-code"),
+                            false,
+                            false,
+                        );
+                        assert!(!worker_lease_allows_prompt(bad_id, "claude-code"));
+                    })
+                    .await;
+            })
+            .await;
+
+        let events = isolated.lock().clone();
+        assert!(
+            !events.iter().any(|(k, _, _)| k.contains(ord_id)),
+            "ordinary codex worker must never be isolated: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|(k, _, _)| k.contains(cgroup_id)),
+            "host-cgroup-confined worker must never be isolated: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|(k, _, r)| k.contains(bad_id) && *r == FenceReason::ConfinementProbeFailed),
+            "unconfined protected worker must be isolated: {events:?}"
+        );
+
+        resident_leases().set_isolation_hook(None);
+        remove_worker_lease(ord_id);
+        remove_worker_lease(cgroup_id);
+        remove_worker_lease(bad_id);
+    }
+
+    #[tokio::test]
+    async fn active_mode_adopted_browser_registers_lease_and_reopens_cleanly() {
+        let instance_id = "brw-r2-adopted-1";
+        let unit = "matrix-browser-adopted-1.service";
+        remove_browser_lease(instance_id);
+
+        TEST_P10_MACHINE_MODE
+            .scope(EnforcementMode::Active, async {
+                super::super::TEST_ADMITTED_VENDOR
+                    .scope("google", async {
+                        // Before adoption registers a lease, Active reuse fails closed.
+                        assert!(check_browser_admission(instance_id, true, true).is_err());
+
+                        // Adoption registers the surviving browser's lease.
+                        register_browser_lease(instance_id, unit, true);
+
+                        // Reopen now succeeds in Active mode and stays covered by the watchdog.
+                        assert!(check_browser_admission(instance_id, true, true).is_ok());
+                        assert!(resident_leases().has_lease(&browser_lease_key(instance_id)));
+
+                        // Explicit revocation fences the adopted browser immediately.
+                        resident_leases().revoke_lease(&browser_lease_key(instance_id));
+                        assert!(check_browser_admission(instance_id, true, true).is_err());
+                    })
+                    .await;
+            })
+            .await;
+
+        remove_browser_lease(instance_id);
     }
 }

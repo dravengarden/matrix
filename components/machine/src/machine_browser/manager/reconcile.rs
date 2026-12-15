@@ -472,6 +472,13 @@ impl BrowserManager {
         )
         .map_err(|violation| anyhow!("confinement: {violation}"))?;
         instance.live.lock().verified = verified;
+        crate::machine_floor::p10_runtime::register_browser_lease(
+            &instance.instance_id,
+            &instance.unit,
+            crate::machine_floor::configured()
+                && record.policy_variant.unwrap_or(PolicyVariant::Default)
+                    != PolicyVariant::Guarded,
+        );
         Ok(Arc::new(instance))
     }
 
