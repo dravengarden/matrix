@@ -24,7 +24,9 @@ impl Decision {
     }
 
     fn quota(remaining: f64, minimum: i64, blocked: bool) -> Self {
-        let available = !blocked && remaining > minimum as f64;
+        let available = !blocked
+            && (crate::server::managed_calls::relaxed_first_party_provider("codex")
+                || remaining > minimum as f64);
         Self {
             snapshot: GateSnapshot::new(
                 available,

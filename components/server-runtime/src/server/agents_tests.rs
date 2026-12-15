@@ -736,17 +736,76 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
         })
     ));
 
-    // The owner allows it; every path admits again.
+    // Pi stays owner-only even with an explicit account opt-in.
     set_use(state, &account, Allow, "allow-anthropic").await;
-    assert!(initiated::child_allowed(state, &parent).await.is_ok());
-    let (status, body) = create(crate::prompt_origin::RequestCaller::agent("parent")).await;
-    assert_ne!(
-        body["error"]["code"], "agent_initiated_use_denied",
-        "{status} {body}"
+    assert_eq!(
+        initiated::child_allowed(state, &parent)
+            .await
+            .unwrap_err()
+            .code,
+        initiated::DENIED
     );
-    // ...and a later switch back refuses new admissions again.
+    let (_, body) = create(crate::prompt_origin::RequestCaller::agent("parent")).await;
+    assert_eq!(body["error"]["code"], initiated::DENIED);
     set_use(state, &account, Deny, "deny-anthropic").await;
     assert!(initiated::child_allowed(state, &parent).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pi_is_interactive_only_while_first_party_subscriptions_allow_agents() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    for provider in [
+        "matrix-pi",
+        "matrix-pi-anthropic",
+        "matrix-pi-gemini",
+        "matrix-pi-openai",
+        "matrix-pi-deepseek",
+        "matrix-pi-future",
+        "codex",
+        "claude-code",
+        "antigravity",
+    ] {
+        let account = if matches!(
+            provider,
+            "codex" | "claude-code" | "antigravity" | "matrix-pi-gemini"
+        ) {
+            let (_, id) = seed(state, provider).await?;
+            let metadata = store(state)?
+                .account_metadata(OWNER_ID, &id)
+                .await?
+                .unwrap();
+            assert_eq!(metadata.kind, "subscription", "{provider}");
+            assert_eq!(metadata.agent_initiated_use, None);
+            id.parse().unwrap()
+        } else {
+            Default::default()
+        };
+        agent_initiated_allowed(
+            &state.accounts,
+            OWNER_ID,
+            provider,
+            &account,
+            CallerKind::PersonInteractive,
+        )
+        .await
+        .unwrap();
+        let result = agent_initiated_allowed(
+            &state.accounts,
+            OWNER_ID,
+            provider,
+            &account,
+            CallerKind::AgentInitiated,
+        )
+        .await;
+        if matches!(provider, "codex" | "claude-code" | "antigravity") {
+            assert!(result.is_ok(), "{provider}");
+        } else {
+            assert_eq!(result.unwrap_err().code, initiated::DENIED, "{provider}");
+        }
+    }
+    assert!(!initiated::interactive_only("matrix-pilot"));
     Ok(())
 }
 
@@ -859,7 +918,14 @@ async fn agent_facing_agent_lists_hide_owner_started_only_agents() -> Result<()>
     )
     .await;
     let state = &fixture.state;
-    let (id, _) = seed(state, "matrix-pi-anthropic").await?;
+    let (id, account) = seed(state, "matrix-pi-anthropic").await?;
+    set_use(
+        state,
+        &account,
+        crate::store::provider_accounts::agent_use::AgentInitiatedUse::Allow,
+        "allow-pi-list",
+    )
+    .await;
     let list = |kind| {
         let state = state.clone();
         async move {

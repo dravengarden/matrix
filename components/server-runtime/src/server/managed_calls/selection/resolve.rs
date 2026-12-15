@@ -414,46 +414,71 @@ fn delegation_rows<'a>(
     }
 }
 
-fn pool(intent: &Intent, ctx: &Context<'_>, provider: &Provider, traits: &[String]) -> Vec<Value> {
+fn pool(
+    intent: &Intent,
+    ctx: &Context<'_>,
+    provider: &Provider,
+    traits: &[String],
+    explicit: bool,
+) -> Vec<Value> {
     let card = crate::server::model_catalog::topic_help(&format!("models.agents.{}", intent.role))
         .unwrap_or_default();
     let review_config = ctx.skills.review.clone().unwrap_or_default();
-    let same = agent_tools::same_family(&provider.id, ctx.caller_provider);
-    let candidates = if ctx.continuation.is_some() {
-        provider.presets.clone()
-    } else if intent.review() {
-        super::exclude_caller_model(
-            &provider.presets,
-            same,
-            super::caller_family(ctx.caller_configuration),
-        )
+    let relaxed = super::relaxed_first_party_provider(&provider.id);
+    let explicit_override = explicit && relaxed;
+    let fresh = ctx.continuation.is_none();
+    let candidates = if intent.review() && fresh && !explicit_override {
+        super::reviewers(&provider.presets, &provider.id, &ctx.policy.review)
     } else {
-        provider.presets.clone()
+        provider.presets.as_array().cloned().unwrap_or_default()
     };
-    let candidates = if intent.review() && ctx.continuation.is_none() {
-        super::reviewers(&candidates, &provider.id, &ctx.policy.review)
-    } else {
-        candidates.as_array().cloned().unwrap_or_default()
-    };
-    candidates
+    let mut eligible: Vec<_> = candidates
         .into_iter()
         .filter(|p| {
-            if intent.purpose() == Purpose::Analysis
-                && !intent.delegation()
-                && review_config.avoid_same_family
-                && ctx.continuation.is_none()
-                && super::same_model(
-                    same,
-                    skills::analysis_caller_family(ctx.caller_configuration),
-                    routing::model(p).and_then(routing::analysis_family),
+            let model = routing::model(p);
+            if fresh
+                && provider.id == "codex"
+                && crate::server::codex_models::retired_choice(
+                    p["id"].as_str().unwrap_or_default(),
+                    p.get("values"),
                 )
             {
                 return false;
             }
-            (ctx.continuation.is_some() || facts_allow(&provider.id, p, &card, traits))
-                && super::managed_call_model_allowed(&provider.id, routing::model(p))
+            (!fresh || facts_allow(&provider.id, p, &card, traits))
+                && super::managed_call_model_allowed(&provider.id, model)
+                && (!explicit_override
+                    || !fresh
+                    || !intent.review()
+                    || super::reviewer_family_allowed(&provider.id, model))
         })
-        .collect()
+        .collect();
+    if fresh
+        && !explicit_override
+        && !intent.delegation()
+        && (intent.review() || review_config.avoid_same_family)
+    {
+        let same = agent_tools::same_family(&provider.id, ctx.caller_provider);
+        let avoid = |p: &Value| {
+            if intent.review() {
+                super::same_model(
+                    same,
+                    super::caller_family(ctx.caller_configuration),
+                    routing::model(p).and_then(super::family),
+                )
+            } else {
+                super::same_model(
+                    same,
+                    skills::analysis_caller_family(ctx.caller_configuration),
+                    routing::model(p).and_then(routing::analysis_family),
+                )
+            }
+        };
+        if !relaxed || eligible.iter().any(|p| !avoid(p) && automatic_allowed(p)) {
+            eligible.retain(|p| !avoid(p));
+        }
+    }
+    eligible
 }
 
 fn candidates(
@@ -466,7 +491,7 @@ fn candidates(
 ) -> (Vec<Value>, Option<usize>, bool) {
     let config = ctx.skills.review.clone().unwrap_or_default();
     let quota = provider.quota.as_ref().map(|(q, now)| (q, *now));
-    let remaining = routing::fresh_remaining_percent(quota);
+    let remaining = routing::fresh_remaining_percent(&provider.id, quota);
     let floor = if intent.delegation() {
         ctx.skills
             .delegation
@@ -479,7 +504,7 @@ fn candidates(
     if ctx.continuation.is_none() && remaining.is_some_and(|r| r < f64::from(floor)) {
         return (vec![], None, false);
     }
-    let pool = pool(intent, ctx, provider, traits);
+    let pool = pool(intent, ctx, provider, traits, named.is_some());
     let mut rows = routing::shadow_rows(
         &provider.id,
         &intent.role,
@@ -515,7 +540,8 @@ fn candidates(
     if let Some(named) = named {
         let exact = pool.iter().find(|p| p["id"] == named);
         if let Some(p) = exact {
-            let authorized = owner_allows(ctx, intent, &provider.id, p);
+            let authorized = super::relaxed_first_party_provider(&provider.id)
+                || owner_allows(ctx, intent, &provider.id, p);
             // A continued child pinned to a retired model (GPT 6.2) keeps its
             // preset, as live admission does; the table no longer names it.
             let pinned_retired = ctx.continuation.is_some()
@@ -668,11 +694,11 @@ pub(in crate::server::managed_calls) fn resolve_with_route(
         json!({"step":"class","class":class,"traits":traits}),
     ];
     for (index, target) in targets.iter().enumerate() {
-        let Some(provider) = ctx
-            .providers
-            .iter()
-            .find(|p| p.id == target.agent && p.agent_initiated)
-        else {
+        let Some(provider) = ctx.providers.iter().find(|p| {
+            p.id == target.agent
+                && p.agent_initiated
+                && !crate::server::agents::initiated::interactive_only(&p.id)
+        }) else {
             continue;
         };
         let named = ctx
@@ -824,6 +850,35 @@ mod tests {
     }
 
     #[test]
+    fn quota_percentages_do_not_change_first_party_routing() {
+        let now = 1_800_000_000_000_i64;
+        for used in [80, 92, 98, 99, 100] {
+            let thin = json!({"status":"available","stale":false,"limits":{"rateLimits":{"primary":{"usedPercent":used,"resetsAt":now/1000+60}}}});
+            let quota = Some((&thin, now));
+            assert_eq!(
+                routing::fresh_remaining_percent("other", quota),
+                Some(f64::from(100 - used))
+            );
+            for provider in ["codex", "claude-code", "antigravity"] {
+                assert_eq!(routing::fresh_remaining_percent(provider, quota), None);
+            }
+            let mut providers = providers();
+            providers[0].quota = Some((thin, now));
+            with_context(&profile(), |ctx| {
+                let ctx = Context {
+                    providers: &providers,
+                    ..ctx
+                };
+                let mut i = intent();
+                for role in ["reviewer", "implementer"] {
+                    i.role = role.into();
+                    assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-medium");
+                }
+            });
+        }
+    }
+
+    #[test]
     fn routes_exclude_deny_accounts() {
         let mut denied = providers();
         denied[0].agent_initiated = false;
@@ -881,42 +936,44 @@ mod tests {
             for allowed in [false, true] {
                 ctx.owner_astra = allowed;
                 let result = resolve_with_route(&i, &ctx, Some(("codex", &requested)));
-                assert_eq!(
-                    result["eligible_bindings"]
+                assert!(result["eligible_bindings"].as_array().unwrap().iter().any(
+                    |r| r["preset"] == "astra-6-3-max"
+                        && r["explicit_only"] == true
+                        && r["generation"] == "digest"
+                ));
+                assert!(result["why"].as_array().unwrap().iter().any(|v| {
+                    v["eligible"]
                         .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|r| r["preset"] == "astra-6-3-max"
-                            && r["explicit_only"] == true
-                            && r["generation"] == "digest"),
-                    allowed
-                );
-                assert_eq!(
-                    result["why"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|v| v["eligible"]
-                            .as_array()
-                            .is_some_and(|a| a.contains(&json!("astra-6-3-max")))),
-                    allowed
-                );
+                        .is_some_and(|a| a.contains(&json!("astra-6-3-max")))
+                }));
             }
         });
     }
     #[test]
     fn above_ceiling_requires_critical_or_owner() {
         with_context(&profile(), |mut ctx| {
+            let i = intent();
+            let max = &ctx.providers[0].presets[2];
+            // The underlying policy is unchanged for use after the exception.
+            assert!(!owner_allows(&ctx, &i, "codex", max));
+            ctx.owner_astra = true;
+            assert!(owner_allows(&ctx, &i, "codex", max));
+        });
+    }
+
+    #[test]
+    fn explicit_efforts_do_not_require_critical_or_owner() {
+        with_context(&profile(), |mut ctx| {
             let mut i = intent();
             i.risk = Some("elevated".into());
             i.preset = Some("astra-6-3-high".into());
-            assert_eq!(resolve(&i, &ctx)["refusal"]["code"], "preset_outside_class");
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-high");
             i.risk = Some("critical".into());
             i.category = Some(Category::BlastRadius);
             i.reason = Some("Incompatible shared contract".into());
             assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-high");
             i.preset = Some("astra-6-3-max".into());
-            assert_eq!(resolve(&i, &ctx)["refusal"]["code"], "preset_outside_class");
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-max");
             ctx.owner_astra = true;
             assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-max");
         });
@@ -942,7 +999,7 @@ mod tests {
             i.child_session_id = Some("child-review".into());
             assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-medium");
             ctx.continuation = Some(("codex", "astra-6-3-max"));
-            assert_eq!(resolve(&i, &ctx)["refusal"]["code"], "preset_outside_class");
+            assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "astra-6-3-max");
             // A child pinned to GPT 6.2 keeps its preset, as live admission does.
             ctx.continuation = Some(("codex", "sol-6-2-max"));
             assert_eq!(resolve(&i, &ctx)["binding"]["preset"], "sol-6-2-max");

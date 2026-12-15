@@ -237,7 +237,9 @@ pub(super) async fn route_call(
         )
         .await;
     }
-    if let Some(explicit) = preset {
+    if !selection::relaxed_first_party_provider(&target.agent)
+        && let Some(explicit) = preset
+    {
         super::fable_gate::admit_analysis_fable(
             state,
             meta,
@@ -326,7 +328,8 @@ async fn route_review_continuation(
         return Err(error("capacity", "not_submitted"));
     };
     let ui_approval_path = ctx.ask || matches!(ctx.origin, CallOrigin::Gateway);
-    if let Some(child_preset) = previous.preset.as_deref() {
+    let gated = !selection::relaxed_first_party_provider(&target.agent);
+    if gated && let Some(child_preset) = previous.preset.as_deref() {
         super::fable_gate::admit_review_fable(
             state,
             meta,
@@ -369,7 +372,10 @@ async fn route_review_continuation(
             call_id: Some(&ctx.call_id),
         },
     )?;
-    if ui_approval_path && let Some(child_preset) = previous.preset.as_deref() {
+    if gated
+        && ui_approval_path
+        && let Some(child_preset) = previous.preset.as_deref()
+    {
         super::astra_gate::admit_review_astra_max(
             state,
             meta,
@@ -442,7 +448,9 @@ async fn route_review(
         },
     )?;
     let ui_approval_path = ctx.ask || matches!(ctx.origin, CallOrigin::Gateway);
-    if let Some(explicit) = preset {
+    if !selection::relaxed_first_party_provider(&target.agent)
+        && let Some(explicit) = preset
+    {
         super::fable_gate::admit_review_fable(
             state,
             meta,
@@ -486,7 +494,8 @@ async fn route_review(
             call_id: Some(&ctx.call_id),
         },
     )?;
-    if preset.is_none() {
+    let gated = !selection::relaxed_first_party_provider(&target.agent);
+    if gated && preset.is_none() {
         super::fable_gate::admit_review_fable(
             state,
             meta,
@@ -501,7 +510,7 @@ async fn route_review(
         )
         .await?;
     }
-    if preset.is_none() || ui_approval_path {
+    if gated && (preset.is_none() || ui_approval_path) {
         super::astra_gate::admit_review_astra_max(
             state,
             meta,
@@ -680,6 +689,9 @@ async fn ready_target(
     request: &Request,
     continued: Option<&crate::core::SessionMeta>,
 ) -> Result<ReadyTarget, &'static str> {
+    if crate::server::agents::initiated::interactive_only(&target.agent) {
+        return Err(crate::server::agents::initiated::DENIED);
+    }
     if !agent_tools::context_only_request_compatible(&target.agent, request) {
         return Err("unsupported_capability");
     }
@@ -919,6 +931,7 @@ fn auto_targets(
     ) {
         return targets
             .into_iter()
+            .filter(|target| !crate::server::agents::initiated::interactive_only(&target.agent))
             .filter(|target| agent_tools::context_only_request_compatible(&target.agent, &request))
             .collect();
     }
@@ -1029,6 +1042,62 @@ mod skills_routing_tests {
     use super::*;
 
     #[tokio::test]
+    async fn explicit_calls_skip_effort_and_fable_gates_without_owner_messages() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let meta = fixture.add("call-policy", "codex", false).await;
+        let state = &fixture.state;
+        let ledger = Ledger::for_parent(
+            state.store.as_ref().unwrap().clone(),
+            &state.service_id,
+            &meta,
+        )
+        .unwrap();
+        let origin = CallOrigin::Mcp {
+            action: "calls.start".into(),
+            operation: "offline".into(),
+        };
+        let now = 1_800_000_000_000_i64;
+        let thin = json!({"status":"available","stale":false,"limits":{"rateLimits":{"primary":{"usedPercent":99,"resetsAt":now/1000+60}}}});
+        for (provider, id, model, effort) in [
+            ("codex", "astra-6-3-max", "gpt-6.3-astra", "max"),
+            ("claude-code", "fable-max", "claude-fable-5-1", "max"),
+            ("antigravity", "gemini-neon-xhigh", "gemini-4-neon", "xhigh"),
+        ] {
+            let runnable = json!([{"id":id,"values":{"model":model,"reasoning_effort":effort,"effort":effort}}]);
+            let ctx = CallAdmissionCtx::new(&origin, provider, false);
+            for purpose in ["review", "design_review", "analysis"] {
+                let request = serde_json::from_value(json!({
+                    "schema":1,"request_id":"policy","purpose":purpose,"instruction":"Check the change",
+                    "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"}
+                })).unwrap();
+                let mut target = agent_tools::CallTarget {
+                    agent: provider.into(),
+                    preset: None,
+                    options: None,
+                };
+                route_call(
+                    state,
+                    &meta,
+                    &ledger,
+                    &request,
+                    &runnable,
+                    &mut target,
+                    (&Default::default(), 1),
+                    Some(id),
+                    &ctx,
+                    Some(&Default::default()),
+                    Some((&thin, now)),
+                )
+                .await
+                .unwrap();
+                if request.purpose.is_review() {
+                    assert_eq!(target.preset.as_deref(), Some(id));
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn skills_auto_preview_ranks_only_tools_admitted_providers_and_honors_fixed_default() {
         use crate::core::{SessionOrigin, SessionRegistration};
         let fixture = crate::server::peer_notices::tests::fixture().await;
@@ -1065,7 +1134,11 @@ mod skills_routing_tests {
             target.agent = agent.into();
             target
         };
-        policy.targets = vec![target("codex"), target("claude-code")];
+        policy.targets = vec![
+            target("matrix-pi-gemini"),
+            target("codex"),
+            target("claude-code"),
+        ];
         let mut payload = json!({"providers":[
             {"id":"codex","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"sol-max","priority":1}}},
             {"id":"claude-code","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"opus-high","priority":0}}},
@@ -1084,6 +1157,12 @@ mod skills_routing_tests {
                 .unwrap()
                 .iter()
                 .any(|provider| provider == "antigravity")
+        );
+        assert!(
+            !payload["auto_eligible"]["review"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("matrix-pi-gemini"))
         );
         policy.default = "codex".into();
         project_auto_routes(&mut payload, &policy, "grok", true);

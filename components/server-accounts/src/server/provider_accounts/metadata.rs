@@ -119,6 +119,12 @@ pub(super) async fn refresh(
     }
 }
 
+/// Pi is interactive-only even when the underlying subscription or stored
+/// account policy allows agents. Keep the stored preference for other runtimes.
+pub fn interactive_only(provider: &str) -> bool {
+    provider == "matrix-pi" || provider.starts_with("matrix-pi-")
+}
+
 /// The effective agent-initiated-use policy of one concrete Account
 /// (`req-ap7s01`): the owner's stored value, else the kind default. A stored
 /// value that cannot be read fails closed.
@@ -128,6 +134,9 @@ pub async fn effective_agent_use(
     provider: &str,
     account: &ProviderAccountId,
 ) -> AgentInitiatedUse {
+    if interactive_only(provider) {
+        return AgentInitiatedUse::Deny;
+    }
     let manifest = account_manifest(state, provider).ok();
     let unified = provider == "matrix-pi";
     // Ambient native logins predate the named Account registry.

@@ -241,6 +241,9 @@ pub fn high_quota_assessment(
     quota: Option<&Value>,
     now_ms: i64,
 ) -> Option<QuotaAssessment> {
+    if super::relaxed_first_party_provider(provider) {
+        return None;
+    }
     let policy = table
         .providers
         .get(provider)?
@@ -364,7 +367,12 @@ pub fn order(
         Level::Economy => tiers.economy.as_ref().unwrap_or(routine),
     };
     let auto_rows: &[Row] = match (level, tier.quota_ample.as_ref()) {
-        (Level::High, Some(qa)) if evaluate_quota(quota, now_ms, qa).ample => &qa.auto,
+        (Level::High, Some(qa))
+            if !super::relaxed_first_party_provider(provider)
+                && evaluate_quota(quota, now_ms, qa).ample =>
+        {
+            &qa.auto
+        }
         _ => &tier.auto,
     };
     let bounds = if level == Level::High {
@@ -515,7 +523,10 @@ pub(super) fn within_routine_ceiling(
 
 /// Tightest observed remaining quota for the actual target account. No
 /// substitution is justified by stale, malformed, or already reset windows.
-pub(super) fn fresh_remaining_percent(quota: Option<(&Value, i64)>) -> Option<f64> {
+pub(super) fn fresh_remaining_percent(provider: &str, quota: Option<(&Value, i64)>) -> Option<f64> {
+    if super::relaxed_first_party_provider(provider) {
+        return None;
+    }
     let (quota, now_ms) = quota?;
     if quota["status"] != "available" || quota["stale"] != false {
         return None;
