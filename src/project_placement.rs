@@ -215,7 +215,9 @@ impl RuntimeRestrictions {
                     || self.allows(provider, machine)
             }
         };
-        let unmapped = if vendor != Vendor::Other && guard.is_none() {
+        let unmapped = if crate::supply::requires_supply_evidence(provider) {
+            Some(Refusal::ForbiddenSchema)
+        } else if vendor != Vendor::Other && guard.is_none() {
             Some(
                 if matches!(base, "pi" | "matrix-pi" | "matrix-pi-anthropic") {
                     Refusal::ForbiddenSchema
@@ -662,7 +664,7 @@ mod tests {
                 assert!(allowed.check(key, "other").is_err());
                 assert!(RuntimeRestrictions::default().check(key, "ovh").is_err());
             }
-            assert!(allowed.check("claude-code.deepseek", "other").is_ok());
+            assert!(allowed.check("claude-code.deepseek", "other").is_err());
         }
     }
 
@@ -786,6 +788,12 @@ mod tests {
             Err(Refusal::MissingPolicy)
         );
         assert!(pins.check("claude-code", "ovh").is_err());
-        assert!(pins.check("claude-deepseek", "hawk").is_ok());
+        assert!(pins.check("matrix-pi-openai", "hawk").is_ok());
+        for provider in ["matrix-pi", "matrix-pi-gemini", "claude-deepseek"] {
+            for host in ["hawk", "ovh"] {
+                assert!(pins.check(provider, host).is_err());
+                assert!(!pins.can_await_evidence(provider, host, "unverified"));
+            }
+        }
     }
 }

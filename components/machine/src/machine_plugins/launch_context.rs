@@ -118,6 +118,12 @@ impl MachinePluginStore {
         Option<PathBuf>,
         Option<super::account_stop::PortableReplicaCarryEvidence>,
     )> {
+        let manifest = &package.manifest;
+        crate::supply::signed_package(&manifest.id, &manifest.authentication.portable_schema)?;
+        anyhow::ensure!(
+            !crate::supply::requires_supply_evidence(&manifest.id),
+            "missing runtime confinement evidence"
+        );
         if let Some(detail) = Self::account_sandbox_unavailable(package) {
             anyhow::bail!("{detail}");
         }

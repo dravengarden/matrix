@@ -55,7 +55,7 @@ pub(super) fn card(
 fn state(ok: bool) -> &'static str {
     if ok { "ok" } else { "blocked" }
 }
-fn attach(s: &mut Snapshot, v: &mut Value, f: &str, data: Value, rev: Option<&str>) {
+pub(super) fn attach(s: &mut Snapshot, v: &mut Value, f: &str, data: Value, rev: Option<&str>) {
     let key = v["ref"].as_str().unwrap().to_owned();
     v["facets"][f] = json!({"rev":rev.map_or_else(||short(&data),str::to_owned),"tokens":data.to_string().len().div_ceil(3)});
     s.facets.insert((key, f.into()), data);
@@ -126,7 +126,7 @@ async fn accounts(
             id,
             row["label"].as_str().unwrap_or(id),
             state(ready),
-            json!({"provider":row["provider_id"],"eligible":eligible,"ready":ready}),
+            json!({"provider":row["provider_id"],"provider_key":row["provider_key"],"eligible":eligible,"ready":ready}),
             links,
         );
         if let Some(pools) = row["group"]["quota_pool_ids"].as_array() {
@@ -694,6 +694,7 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Re
             }
         }
     }
+    supply::project(p, &mut s);
     if kinds.contains("model") {
         for (id, m) in models()? {
             s.insert(card(

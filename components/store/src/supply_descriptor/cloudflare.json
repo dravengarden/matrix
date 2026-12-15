@@ -1,0 +1,1 @@
+{"schema":1,"provider_key":"cloudflare-workers-ai","revision":1,"label":"Cloudflare Workers AI","origin":"https://api.cloudflare.com","account_id":true,"path":"/ai/v1/chat/completions","protocol":"openai_chat","auth":"bearer","discovery":"static","usage":"reported_tokens","models":["@cf/deepseek-ai/deepseek-r1-distill-qwen-32b"]}

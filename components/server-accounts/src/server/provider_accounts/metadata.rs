@@ -2,7 +2,7 @@
 use super::*;
 use crate::provider_account::ProviderAccountId;
 use crate::store::provider_accounts::agent_use::{
-    AccountUseFacts, AgentInitiatedUse, effective_agent_initiated_use,
+    AgentInitiatedUse, effective_agent_initiated_use,
 };
 use anyhow::ensure;
 use cowboy_provider_sdk::{
@@ -17,7 +17,7 @@ pub fn account_manifest(state: &AccountsState, provider: &str) -> Result<Provide
         .context("provider_unavailable")?;
     let manifest = package.manifest;
     ensure!(manifest.id == provider, "invalid_provider");
-    if manifest.backends.is_some() {
+    if manifest.backends.is_some() && provider != "matrix-pi" {
         manifest.backend(legacy_backend(provider).context("unknown_backend")?)?;
     }
     Ok(manifest)
@@ -119,11 +119,7 @@ pub(super) async fn refresh(
     }
 }
 
-/// Pi is interactive-only even when the underlying subscription or stored
-/// account policy allows agents. Keep the stored preference for other runtimes.
-pub fn interactive_only(provider: &str) -> bool {
-    provider == "matrix-pi" || provider.starts_with("matrix-pi-")
-}
+pub use crate::store::provider_accounts::agent_use::interactive_only;
 
 /// The effective agent-initiated-use policy of one concrete Account
 /// (`req-ap7s01`): the owner's stored value, else the kind default. A stored
@@ -138,25 +134,34 @@ pub async fn effective_agent_use(
         return AgentInitiatedUse::Deny;
     }
     let manifest = account_manifest(state, provider).ok();
-    // The legacy default account is the ambient native login: it has no
-    // metadata row and is classified by its Provider alone.
-    if account.is_default() && manifest.is_none() {
-        return AgentInitiatedUse::Allow;
+    let unified = provider == "matrix-pi";
+    // Ambient native logins predate the named Account registry.
+    if account.is_default() && !unified && !provider.starts_with("matrix-pi-") {
+        return match manifest.as_ref().map(method) {
+            None => AgentInitiatedUse::Allow,
+            Some(Ok(m)) if m.kind == CredentialKind::Subscription => AgentInitiatedUse::Allow,
+            _ => AgentInitiatedUse::Deny,
+        };
     }
-    let Some(db) = state.store.as_ref().filter(|_| !account.is_default()) else {
-        return effective_agent_initiated_use(None, manifest.as_ref());
+    let (Some(db), Some(manifest)) = (state.store.as_ref(), manifest) else {
+        return AgentInitiatedUse::Deny;
     };
     match db.account_metadata(owner, account.as_str()).await {
-        Ok(row) => effective_agent_initiated_use(
-            row.as_ref().map(|row| AccountUseFacts {
-                kind: row.kind.as_str(),
-                explicit: row
-                    .agent_initiated_use
-                    .as_deref()
-                    .and_then(AgentInitiatedUse::parse),
-            }),
-            manifest.as_ref(),
-        ),
+        Ok(Some(row)) => {
+            let methods: Vec<_> = if unified {
+                crate::store::provider_accounts::agent_use::pi_methods(&manifest, &row.vendor)
+            } else {
+                if legacy_backend(provider)
+                    .and_then(|b| b.split_once('.'))
+                    .is_none_or(|(_, key)| key != row.vendor)
+                {
+                    return AgentInitiatedUse::Deny;
+                }
+                method(&manifest).into_iter().collect()
+            };
+            effective_agent_initiated_use(Some(&row), &methods)
+        }
+        Ok(None) => AgentInitiatedUse::Deny,
         Err(error) => {
             tracing::warn!(%error, "account metadata unreadable; agent-initiated use denied");
             AgentInitiatedUse::Deny

@@ -120,6 +120,8 @@ pub use png;
 pub mod files;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_store::first_party_sources;
+// Machine-only builds have no vault. Compile the same closed descriptor
+// policy with the Machine's signature verifier.
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod generation_retention;
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -135,6 +137,11 @@ pub mod machine_control;
 pub mod machine_convergence;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod machine_lanes;
+#[cfg(any(feature = "full", feature = "machine-host"))]
+pub mod supply;
+#[cfg(all(feature = "machine-host", not(feature = "full")))]
+#[path = "../components/store/src/supply_descriptor/mod.rs"]
+pub mod supply_descriptor;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy_wire::machine_protocol;
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -221,7 +228,7 @@ pub mod provider_catalog;
 #[cfg(feature = "full")]
 pub mod provider_info;
 #[cfg(feature = "full")]
-pub use cowboy_store::provider_service;
+pub use cowboy_store::{provider_service, supply_descriptor};
 #[cfg(feature = "full")]
 pub mod remote_runtime;
 #[cfg(feature = "full")]

@@ -13,6 +13,7 @@ mod indexes;
 mod plan;
 mod resolution;
 mod schema;
+mod supply;
 mod ui;
 pub(in crate::server) use ui::{catalog_query, product_query};
 

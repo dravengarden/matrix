@@ -1218,6 +1218,9 @@
   "components/store/src/persistence.rs": {
     "call:remove_session": 1
   },
+  "components/store/src/provider_service/supply.rs": {
+    "call:reserve_pi_dispatch": 1
+  },
   "components/store/src/provider_service/grants/promotion.rs": {
     "call:finish_verified_provider_grant": 1
   },

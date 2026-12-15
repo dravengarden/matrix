@@ -1,15 +1,17 @@
 #[cfg(feature = "full")]
+pub(crate) use cowboy_provider_sdk as sdk;
+#[cfg(feature = "full")]
 mod service_catalog {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use anyhow::{Context as _, Result, bail, ensure};
-    use cowboy_plugin_sdk::PluginCompatibilityRequirements;
-    use cowboy_provider_sdk::{
+    use super::sdk::{
         PlatformTarget, ProviderPackage, ProviderUiManifest, StandardProviderSource, build_package,
     };
+    use anyhow::{Context as _, Result, bail, ensure};
+    use cowboy_plugin_sdk::PluginCompatibilityRequirements;
     use parking_lot::RwLock;
     use serde::Serialize;
 
@@ -610,7 +612,7 @@ mod service_catalog {
     /// a person enters directly: no native login, no Machine-owned refresh.
     /// Its named accounts keep credentials in the account's Service vault.
     #[must_use]
-    pub fn portable_account_contract(auth: &cowboy_provider_sdk::AuthenticationContract) -> bool {
+    pub fn portable_account_contract(auth: &super::sdk::AuthenticationContract) -> bool {
         auth.required
             && auth.refresh == cowboy_provider_sdk::RefreshOwnership::Service
             && !auth.native_accounts()
@@ -627,9 +629,7 @@ mod service_catalog {
     /// verified with the signed recipe) and stores the credential, refreshed
     /// by Service compare-and-swap, in the account's own Service vault.
     #[must_use]
-    pub fn subscription_account_contract(
-        auth: &cowboy_provider_sdk::AuthenticationContract,
-    ) -> bool {
+    pub fn subscription_account_contract(auth: &super::sdk::AuthenticationContract) -> bool {
         auth.required
             && auth.refresh == cowboy_provider_sdk::RefreshOwnership::CompareAndSwap
             && crate::provider_account::portable_contract::subscription_accounts(auth)
@@ -639,7 +639,7 @@ mod service_catalog {
     /// Service vault, delivered to every Machine: an entered key or a
     /// subscription sign-in.
     #[must_use]
-    pub fn account_vault_contract(auth: &cowboy_provider_sdk::AuthenticationContract) -> bool {
+    pub fn account_vault_contract(auth: &super::sdk::AuthenticationContract) -> bool {
         portable_account_contract(auth) || subscription_account_contract(auth)
     }
 
@@ -650,20 +650,28 @@ mod service_catalog {
     }
 
     #[cfg(test)]
-    mod tests {
+    pub(crate) mod tests {
         use super::*;
 
         fn write_legacy_provider_release(root: &Path) -> (String, String, String) {
-            use cowboy_provider_sdk::{
-                PlatformRuntimeArtifacts, PlatformTarget, ProviderArtifactFormat,
-                ProviderArtifactProbe, ReleasedPrivateComponent, StandardProviderSource,
-                build_package,
-            };
+            use cowboy_provider_sdk::{StandardProviderSource, build_package};
 
             let source: StandardProviderSource =
                 serde_json::from_str(include_str!("../plugins/grok/provider.json")).unwrap();
             let package = build_package(source.compile().unwrap()).unwrap();
             let bytes = package.canonical_bytes().unwrap();
+            write_signed_provider(root, &package, &bytes)
+        }
+
+        pub(crate) fn write_signed_provider(
+            root: &Path,
+            package: &ProviderPackage,
+            bytes: &[u8],
+        ) -> (String, String, String) {
+            use cowboy_provider_sdk::{
+                PlatformRuntimeArtifacts, PlatformTarget, ProviderArtifactFormat,
+                ProviderArtifactProbe, ReleasedPrivateComponent,
+            };
             let runtime_artifacts: Vec<PlatformRuntimeArtifacts> = package
                 .manifest
                 .runtime
@@ -679,7 +687,15 @@ mod service_catalog {
                             kind: requirement.kind.clone(),
                             slot: requirement.slot.clone(),
                             dependency: requirement.dependency.clone(),
-                            version: package.manifest.runtime.dependencies[0].version.clone(),
+                            version: package
+                                .manifest
+                                .runtime
+                                .dependencies
+                                .iter()
+                                .find(|d| d.id == requirement.dependency)
+                                .unwrap()
+                                .version
+                                .clone(),
                             command: requirement.command.clone(),
                             artifact_url: "https://example.invalid/runtime".to_owned(),
                             artifact_digest: format!("sha256:{}", "ab".repeat(32)),
@@ -707,7 +723,7 @@ mod service_catalog {
                 release_schema: 2,
                 provider_id: package.manifest.id.clone(),
                 provider_version: package.manifest.version.clone(),
-                package_digest: ProviderPackage::artifact_digest(&bytes),
+                package_digest: ProviderPackage::artifact_digest(bytes),
                 artifact_digest: String::new(),
                 artifact_url: "https://example.invalid/grok.cowboy-provider".to_owned(),
                 publisher: package.manifest.publisher.clone(),
@@ -1022,6 +1038,20 @@ pub use service_catalog::{
     ProviderCatalog, account_vault_contract, agy_build_from_package, portable_account_contract,
     subscription_account_contract,
 };
+
+#[cfg(feature = "full")]
+impl crate::supply::catalog::sealed::Installed for ProviderCatalog {}
+
+#[cfg(feature = "full")]
+impl crate::supply::catalog::PiCatalog for ProviderCatalog {
+    fn signed_pi(&self) -> Option<(String, cowboy_provider_sdk::ProviderManifest)> {
+        let (_, digest, package) = self.latest_package("matrix-pi")?;
+        Some((digest, package.manifest))
+    }
+}
+
+#[cfg(all(test, feature = "full", feature = "test-support"))]
+pub(crate) use service_catalog::tests::write_signed_provider;
 
 #[cfg(test)]
 mod tests {

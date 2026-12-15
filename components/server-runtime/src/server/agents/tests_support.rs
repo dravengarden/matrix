@@ -2,10 +2,10 @@
 use super::*;
 use crate::provider_account::ProviderAccountId;
 use crate::server::capability_exposure::test_support::OWNER_ID;
+use crate::store::provider_accounts::agent_use::AgentInitiatedUse;
 use crate::store::provider_accounts::{Change, Mutation, MutationResult};
-use cowboy_provider_sdk::backend::{BackendMethod, CredentialKind, Custody};
 
-/// A named `codex` API-key Account (owner-started only by default).
+/// A named Codex Account with an explicit, reversible owner-only policy.
 pub async fn deny_account(state: &AppState) -> ProviderAccountId {
     // Named accounts need the Service gate, as in production.
     let report = crate::config::check_text(
@@ -17,6 +17,7 @@ pub async fn deny_account(state: &AppState) -> ProviderAccountId {
     let source: cowboy_provider_sdk::StandardProviderSource =
         serde_json::from_str(include_str!("../../../../../plugins/codex/provider.json")).unwrap();
     let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+    let signed = provider_accounts::metadata::method(&package.manifest).unwrap();
     state.provider_catalog.install_fixture_package(package);
     let db = state.store.as_ref().unwrap();
     let revision = db.provider_accounts(OWNER_ID).await.unwrap().revision;
@@ -37,24 +38,25 @@ pub async fn deny_account(state: &AppState) -> ProviderAccountId {
     else {
         panic!("create refused")
     };
-    db.backfill_account_metadata(
-        OWNER_ID,
-        &created.account_id,
-        "codex",
-        &BackendMethod {
-            id: "api-key".into(),
-            kind: CredentialKind::ApiKey,
-            custody: Custody::Portable,
-            credential_schema: "key-v1".into(),
-            requires_host_placement_pin: false,
-            service_admission_required: false,
-            network_constraints: vec![],
-            identity_extractor: String::new(),
-        },
-        "openai",
-    )
-    .await
-    .unwrap();
+    db.backfill_account_metadata(OWNER_ID, &created.account_id, "codex", &signed, "openai")
+        .await
+        .unwrap();
+    assert!(matches!(
+        db.mutate_provider_accounts(
+            OWNER_ID,
+            &format!("deny-policy-{revision}"),
+            &Mutation {
+                expected_revision: revision + 1,
+                change: Change::SetAgentInitiatedUse {
+                    id: created.account_id.clone(),
+                    value: AgentInitiatedUse::Deny
+                }
+            }
+        )
+        .await
+        .unwrap(),
+        MutationResult::Applied(_)
+    ));
     created.account_id
 }
 

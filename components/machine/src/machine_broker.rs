@@ -11543,14 +11543,15 @@ mod tests {
                 .unwrap();
         let install_version = |version: &str| {
             let mut source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-                include_str!("../../../plugins/claude-deepseek/provider.json"),
+                include_str!("../../../plugins/matrix-pi-deepseek/provider.json"),
             )
             .unwrap();
             source.version = version.to_owned();
             let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
-            let mut manifest: PluginManifest =
-                serde_json::from_str(include_str!("../../../plugins/claude-deepseek/plugin.json"))
-                    .unwrap();
+            let mut manifest: PluginManifest = serde_json::from_str(include_str!(
+                "../../../plugins/matrix-pi-deepseek/plugin.json"
+            ))
+            .unwrap();
             manifest.version = version.to_owned();
             let component_release = manifest.component_release.clone();
             let plugin_package = PluginPackage::new(
@@ -11611,7 +11612,7 @@ mod tests {
                 })
                 .collect();
             let mut release = PluginRelease {
-                release_schema: 1,
+                release_schema: plugin_package.minimum_release_schema(),
                 plugin_id: package.manifest.id.clone(),
                 plugin_version: package.manifest.version.clone(),
                 plugin_kind: cowboy_plugin_sdk::PluginKind::AgentProvider,

@@ -11,6 +11,14 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0146_pi_dispatch_reservations.sql",
+        "0fd7ef0007772704acc2a7aef3d5f74ac05f5a94d040605e2c565ca4ad9b02b9",
+    ),
+    (
+        "0145_model_supply.sql",
+        "0831d4053e38febc302fc14a99bfb3b7718f6080204140e6821128556929cc54",
+    ),
+    (
         "0144_cardea_v4.sql",
         "8aa2a7611d6b276ff38d8e3e56c5800c0845d80823a3bbca8727554626abc947",
     ),
@@ -456,6 +464,14 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0119_pi_dispatch_reservations.sql",
+        "0fd7ef0007772704acc2a7aef3d5f74ac05f5a94d040605e2c565ca4ad9b02b9",
+    ),
+    (
+        "0118_model_supply.sql",
+        "0831d4053e38febc302fc14a99bfb3b7718f6080204140e6821128556929cc54",
+    ),
     (
         "0117_cardea_v4.sql",
         "984b6534290324ea08c228c83ae298be97753b0e9c3780c798e2f05b0270c292",

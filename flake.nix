@@ -330,6 +330,7 @@
           ./plugins/zed/adapter/fixtures/content.json
           ./plugins/zed/adapter/fixtures/text.json
           ./components/store/src/first_party_sources.rs
+          ./components/store/src/supply_descriptor
           ./components/store/src/plugin_auth_probe.rs
           ./components/store/src/plugin_host.rs
           ./components/store/src/plugin_host_bundle.rs
@@ -348,6 +349,8 @@
           ./src/session_deletion_admission.rs
           ./src/session_deletion_admission
           ./src/machine_auth.rs
+          ./src/supply.rs
+          ./src/supply
           ./src/machine_lanes.rs
           ./src/machine_transport.rs
           ./src/machine_transport

@@ -632,7 +632,7 @@ mod tests {
 
     fn build_deepseek_package(version: &str) -> ProviderPackage {
         let mut source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../../../../plugins/claude-deepseek/provider.json"),
+            include_str!("../../../../../plugins/matrix-pi-deepseek/provider.json"),
         )
         .unwrap();
         source.version = version.to_owned();
@@ -748,19 +748,19 @@ mod tests {
             }
         };
         let old = WorkerBinding {
-            provider: "claude-deepseek".into(),
+            provider: "matrix-pi-deepseek".into(),
             version: "3.6.56".into(),
             digest: "sha256:old".into(),
             generation: 2,
         };
         let next = WorkerBinding {
-            provider: "claude-deepseek".into(),
+            provider: "matrix-pi-deepseek".into(),
             version: "3.6.58".into(),
             digest: "sha256:new".into(),
             generation: 2,
         };
         let changed = WorkerBinding {
-            provider: "claude-deepseek".into(),
+            provider: "matrix-pi-deepseek".into(),
             version: "3.6.59".into(),
             digest: "sha256:changed".into(),
             generation: 2,
@@ -769,7 +769,7 @@ mod tests {
         // Compatible portable release carries cleanly.
         assert!(store.release_carries_with(&account, &old, &next, &retained));
         let local_before = scoped
-            .portable_replica_local_carry_evidence_for("claude-deepseek", 2, &cred_paths)
+            .portable_replica_local_carry_evidence_for("matrix-pi-deepseek", 2, &cred_paths)
             .unwrap();
         let full_evidence = scoped
             .portable_replica_carry_evidence_with(&next_pkg, &old, 2, &retained)
@@ -789,13 +789,13 @@ mod tests {
         // A revoked/on-disk native profile generation directory at generation 2
         // MUST prevent carrying via a portable vault replica.
         let native_gen_dir = scoped
-            .native_profile_root("claude-deepseek")
+            .native_profile_root("matrix-pi-deepseek")
             .join("generations/2");
         fs::create_dir_all(&native_gen_dir).unwrap();
         assert!(!store.release_carries_with(&account, &old, &next, &retained));
         assert!(
             scoped
-                .portable_replica_local_carry_evidence_for("claude-deepseek", 2, &cred_paths)
+                .portable_replica_local_carry_evidence_for("matrix-pi-deepseek", 2, &cred_paths)
                 .is_err()
         );
         fs::remove_dir_all(&native_gen_dir).unwrap();
@@ -815,7 +815,7 @@ mod tests {
         assert!(!store.release_carries_with(&account, &old, &next, &retained));
         assert!(
             scoped
-                .portable_replica_local_carry_evidence_for("claude-deepseek", 2, &cred_paths)
+                .portable_replica_local_carry_evidence_for("matrix-pi-deepseek", 2, &cred_paths)
                 .is_err()
         );
     }
@@ -858,7 +858,13 @@ mod tests {
         );
         store.apply_auth(&env_1).await.unwrap();
         let (_, launch_ev_1) = scoped
-            .prepare_launch_auth_home_admitted("claude-deepseek", &prev_pkg, 2, "sha256:old", None)
+            .prepare_launch_auth_home_admitted(
+                "matrix-pi-deepseek",
+                &prev_pkg,
+                2,
+                "sha256:old",
+                None,
+            )
             .unwrap();
         let launch_ev_1 = launch_ev_1.expect("named portable evidence");
 
@@ -883,13 +889,19 @@ mod tests {
         assert_ne!(env_1.signature, env_2.signature);
         store.apply_auth(&env_2).await.unwrap();
         let (_, launch_ev_2) = scoped
-            .prepare_launch_auth_home_admitted("claude-deepseek", &next_pkg, 2, "sha256:new", None)
+            .prepare_launch_auth_home_admitted(
+                "matrix-pi-deepseek",
+                &next_pkg,
+                2,
+                "sha256:new",
+                None,
+            )
             .unwrap();
         let launch_ev_2 = launch_ev_2.expect("named portable evidence");
 
         let launch: crate::runtime_wire::StartSession = serde_json::from_value(serde_json::json!({
             "session_id": "sess-r2-h4",
-            "provider": "claude-deepseek",
+            "provider": "matrix-pi-deepseek",
             "provider_account_id": account.as_str(),
             "provider_version": "3.6.58",
             "provider_generation_digest": "sha256:new",
@@ -1018,7 +1030,7 @@ mod tests {
 
         let cred_rel = &prev_pkg.manifest.authentication.credential_files[0].relative_path;
         let hist_key_path = scoped
-            .auth_provider_root("claude-deepseek")
+            .auth_provider_root("matrix-pi-deepseek")
             .join("runtime/generations/1/home")
             .join(cred_rel);
         assert_eq!(fs::read_to_string(&hist_key_path).unwrap(), "sk-old");
@@ -1044,7 +1056,7 @@ mod tests {
         );
         crate::machine_plugins::atomic_write(
             &scoped
-                .auth_provider_root("claude-deepseek")
+                .auth_provider_root("matrix-pi-deepseek")
                 .join("replica-current.json"),
             &serde_json::to_vec(&env_2).unwrap(),
             0o600,
@@ -1059,7 +1071,7 @@ mod tests {
             }
         };
         let old_binding = WorkerBinding {
-            provider: "claude-deepseek".into(),
+            provider: "matrix-pi-deepseek".into(),
             version: "3.6.56".into(),
             digest: "sha256:old".into(),
             generation: 1,
@@ -1075,14 +1087,20 @@ mod tests {
         );
         assert!(
             scoped
-                .portable_replica_local_carry_evidence_for("claude-deepseek", 1, &cred_paths)
+                .portable_replica_local_carry_evidence_for("matrix-pi-deepseek", 1, &cred_paths)
                 .is_err()
         );
 
         // Historical launch preparation (gen 1 under active env_2) MUST repair
         // the canonical projection to sk-new before producing launch evidence.
         let (_home, evidence) = scoped
-            .prepare_launch_auth_home_admitted("claude-deepseek", &next_pkg, 1, "sha256:new", None)
+            .prepare_launch_auth_home_admitted(
+                "matrix-pi-deepseek",
+                &next_pkg,
+                1,
+                "sha256:new",
+                None,
+            )
             .unwrap();
         let evidence = evidence.expect("named portable evidence");
         assert_eq!(fs::read_to_string(&hist_key_path).unwrap(), "sk-new");
@@ -1096,7 +1114,7 @@ mod tests {
         fs::write(&hist_key_path, "sk-old").unwrap();
         let launch: crate::runtime_wire::StartSession = serde_json::from_value(serde_json::json!({
             "session_id": "sess-r3-h3",
-            "provider": "claude-deepseek",
+            "provider": "matrix-pi-deepseek",
             "provider_account_id": account.as_str(),
             "provider_version": "3.6.58",
             "provider_generation_digest": "sha256:new",

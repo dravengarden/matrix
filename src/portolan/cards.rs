@@ -24,7 +24,7 @@ macro_rules! kind {
 pub static KINDS: &[Kind] = &[
     kind!("agent",[runtime:string,backend:string,usable:boolean,revision:number],&[("account",1),("runtime",1)],&["usage"]),
     kind!("route",[candidates:number],&[("agent",8)],&[]),
-    kind!("account",[provider:string,eligible:boolean,ready:boolean],&[("identity",8),("entitlement",8)],&["usage","quota_pools"]),
+    kind!("account",[provider:string,provider_key:string,eligible:boolean,ready:boolean],&[("identity",8),("entitlement",8)],&["usage","quota_pools"]),
     kind!("identity",[verified:boolean],&[("account",8)],&[]),
     kind!("entitlement",[eligible:boolean],&[("account",1)],&[]),
     kind!("machine",[connected:boolean,schedulable:boolean,sessions:number],&[],&["declared_budgets"]),
@@ -32,12 +32,14 @@ pub static KINDS: &[Kind] = &[
     kind!("session",[runtime:string,status:string,queued:number],&[("machine",1),("runtime",1)],&["stream"]),
     kind!("call",[runtime:string,status:string],&[("session",1)],&[]),
     kind!("runtime",[available:boolean],&[("machine",8)],&[]),
-    kind!("model",[family:string,vendor:string],&[],&[]),
+    kind!("model",[family:string,vendor:string,maker:string,revision:number],&[("offering",8)],&["supply"]),
     kind!("skill",[revision:number,bindings:number],&[("agent",8)],&["bindings"]),
     kind!("mcp_server",[revision:number,bindings:number],&[("agent",8)],&["bindings"]),
     kind!("policy_profile",[revision:number,bindings:number,shared:boolean],&[("agent",8)],&["bindings"]),
     kind!("automation",[active_revision:string,pending_revision:string,approval_pending:boolean,status:string],&[],&[]),
     kind!("workspace",[available:boolean],&[("machine",1)],&["placement","projects"]),
+    kind!("provider",[provider_key:string,revision:number],&[("account",8),("runtime",1),("offering",8)],&["supply"]),
+    kind!("offering",[revision:number,task:string,context_window:number],&[("provider",1),("model",1),("runtime",1),("agent",8)],&["supply"]),
 ];
 pub fn sections(kind: &str) -> impl Iterator<Item = &'static super::registry::ConfigSurface> {
     let writer = match kind {
@@ -88,7 +90,17 @@ impl Profile {
         if owner {
             base
         } else {
-            Self(base.0 & !Self::verified(&["skill", "mcp_server", "policy_profile"]).0)
+            Self(
+                base.0
+                    & !Self::verified(&[
+                        "skill",
+                        "mcp_server",
+                        "policy_profile",
+                        "provider",
+                        "offering",
+                    ])
+                    .0,
+            )
         }
     }
     pub fn independent(self) -> Self {
@@ -158,5 +170,7 @@ pub const RELEASE: Release = Release {
         "policy_profile",
         "automation",
         "workspace",
+        "provider",
+        "offering",
     ],
 };

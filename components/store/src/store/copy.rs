@@ -181,6 +181,11 @@ const TABLES: &[&str] = &[
     "agent_policy_profiles",
     "session_policy_intents",
     "routes",
+    "providers",
+    "models",
+    "offerings",
+    "agent_offering_shortlists",
+    "pi_dispatch_reservations",
     "agent_replacements",
     "binding_snapshots",
     "automation_revision_bindings",
@@ -593,6 +598,12 @@ fn require_tables(
     Ok(())
 }
 
+const SUPPLY_TABLES: &[&str] = &[
+    "providers",
+    "models",
+    "offerings",
+    "agent_offering_shortlists",
+];
 const POLICY_TABLES: &[&str] = &[
     "skills",
     "agent_skills",
@@ -603,8 +614,15 @@ const POLICY_TABLES: &[&str] = &[
     "session_policy_intents",
 ];
 
-async fn check_source(snapshot: &mut PgConnection) -> Result<bool> {
+async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool)> {
     let available = postgres_tables(snapshot).await?;
+    let pre_dispatch = !available.contains("pi_dispatch_reservations")
+        && !sql::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 146 AND success)",
+        )
+        .fetch_one(&mut *snapshot)
+        .await?;
+    let pre_supply = SUPPLY_TABLES.iter().all(|name| !available.contains(*name));
     let legacy = POLICY_TABLES.iter().all(|name| !available.contains(*name))
         && !postgres_columns(snapshot, "sessions")
             .await?
@@ -619,10 +637,12 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<bool> {
             .iter()
             .chain(EVAL_LEDGER_TABLES)
             .copied()
+            .filter(|name| !pre_dispatch || *name != "pi_dispatch_reservations")
+            .filter(|name| !pre_supply || !SUPPLY_TABLES.contains(name))
             .filter(|name| !legacy || !POLICY_TABLES.contains(name)),
         "PostgreSQL",
     )?;
-    Ok(legacy)
+    Ok((legacy, pre_supply, pre_dispatch))
 }
 
 async fn copy_snapshot(
@@ -638,7 +658,7 @@ async fn copy_snapshot(
         .execute(&mut *snapshot)
         .await
         .context("configuring source snapshot")?;
-    let legacy = check_source(&mut snapshot).await?;
+    let (legacy, pre_supply, pre_dispatch) = check_source(&mut snapshot).await?;
     require_tables(
         &sqlite_tables(main).await?,
         TABLES.iter().copied(),
@@ -681,7 +701,10 @@ async fn copy_snapshot(
         (&mut *evals_tx, EVAL_LEDGER_TABLES),
     ] {
         for &table in tables {
-            if legacy && POLICY_TABLES.contains(&table) {
+            if (legacy && POLICY_TABLES.contains(&table))
+                || (pre_supply && SUPPLY_TABLES.contains(&table))
+                || (pre_dispatch && table == "pi_dispatch_reservations")
+            {
                 copied.insert(table.to_owned(), 0);
                 continue;
             }
@@ -1066,13 +1089,38 @@ mod tests {
         sql::query("INSERT INTO agents(owner_user_id,id,name,archived,current_revision,slug,alias_of,model_override) VALUES('o','z','Old',TRUE,1,$1,$2,$3)").bind(alias.0).bind(alias.1).bind(alias.2).execute(&mut *restore).await.unwrap();
         sql::rollback(restore).await.unwrap();
     }
+    async fn check_dispatch_replay(source: &Store) {
+        assert!(
+            source
+                .reserve_pi_dispatch(
+                    "owner",
+                    1,
+                    ACCOUNT,
+                    "paid",
+                    &"c".repeat(64),
+                    &"d".repeat(64)
+                )
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("requires reconciliation")
+        );
+    }
+
     #[tokio::test]
     #[ignore = "run nix develop -c just test-postgres"]
     async fn postgres_reader_floor_copy() {
         let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
         let dir = tempfile::tempdir().unwrap();
         let artifacts = dir.path().join("artifacts");
-        let source = Store::connect(&url, artifacts.clone()).await.unwrap();
+        // Exercise dispatch on a connection that defaults to asynchronous commits.
+        let mut async_url = url::Url::parse(&url).unwrap();
+        async_url
+            .query_pairs_mut()
+            .append_pair("options", "-c synchronous_commit=off");
+        let source = Store::connect(async_url.as_str(), artifacts.clone())
+            .await
+            .unwrap();
         seed_readers(&source).await;
         for statement in [
             "UPDATE agents SET slug='codex-pika' WHERE id='a'",
@@ -1104,12 +1152,39 @@ mod tests {
             .await
             .unwrap();
         check_replacement_fences(&source).await;
+        for statement in [
+            "ALTER TABLE pi_dispatch_reservations ADD CONSTRAINT durable_dispatch CHECK(current_setting('synchronous_commit')='on')",
+            r#"INSERT INTO provider_account_registries VALUES ('owner',1,'{"revision":1,"accounts":[{"id":"12345678-1234-1234-1234-123456789abc","provider_id":"matrix-pi","label":"test","enabled":true,"portable_credentials":true}],"defaults":{}}')"#,
+            "INSERT INTO providers VALUES ('o','prv-00000001',1,'openai',repeat('a',64),'{}')",
+            "INSERT INTO models VALUES ('o','mdl-00000001',1,'{}')",
+            "INSERT INTO offerings VALUES ('o','off-00000001',1,'prv-00000001',1,'mdl-00000001',1,'{}')",
+            "INSERT INTO agent_offering_shortlists VALUES ('o','a',1,'off-00000001',1,TRUE)",
+        ] {
+            source.execute_for_test(statement).await.unwrap();
+        }
+        source
+            .reserve_pi_dispatch(
+                "owner",
+                1,
+                ACCOUNT,
+                "paid",
+                &"a".repeat(64),
+                &"b".repeat(64),
+            )
+            .await
+            .unwrap();
+        check_dispatch_replay(&source).await;
         let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
         let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
             .await
             .unwrap();
+        assert_eq!(report.tables["pi_dispatch_reservations"], 1);
+        for table in SUPPLY_TABLES {
+            assert_eq!(report.tables[*table], 1);
+        }
         assert_eq!(report.integrity_check, "ok");
         let target = Store::connect(&target_url, artifacts).await.unwrap();
+        check_dispatch_replay(&target).await;
         target.migrate().await.unwrap();
         check_readers(&target).await;
         check_replacement_fences(&target).await;

@@ -41,10 +41,18 @@ impl MachinePluginStore {
         envelope: &SealedProviderAuth,
         package: Option<&ProviderPackage>,
     ) -> Result<PreparedProviderAuth> {
+        ensure!(
+            !matches!(envelope.provider_id.as_str(), "matrix-pi" | "pi"),
+            "missing signed supply_v1"
+        );
         if envelope.action == ProviderAuthAction::Wipe {
             return Ok(PreparedProviderAuth::Wipe);
         }
         // Install and reactivation read retained replicas without live preflight.
+        ensure!(
+            !crate::supply::requires_supply_evidence(&envelope.provider_id),
+            "missing runtime confinement evidence"
+        );
         self.check_custody(envelope)?;
         crate::provider_account::portable_credentials_allowed(
             &self.account_id,
@@ -58,6 +66,10 @@ impl MachinePluginStore {
             );
             return Ok(PreparedProviderAuth::NotInstalled);
         };
+        crate::supply::signed_package(
+            &package.manifest.id,
+            &package.manifest.authentication.portable_schema,
+        )?;
         ensure!(
             package.manifest.id == envelope.provider_id,
             "Provider authentication envelope targets a different Provider"

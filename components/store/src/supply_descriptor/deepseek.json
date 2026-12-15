@@ -1,0 +1,1 @@
+{"schema":1,"provider_key":"deepseek","revision":1,"label":"DeepSeek","origin":"https://api.deepseek.com","account_id":false,"path":"/chat/completions","protocol":"openai_chat","auth":"bearer","discovery":"static","usage":"reported_tokens","models":["deepseek-flash"]}

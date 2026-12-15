@@ -92,6 +92,8 @@ pub mod store;
 #[cfg(feature = "full")]
 pub mod superagent;
 #[cfg(feature = "full")]
+pub mod supply_descriptor;
+#[cfg(feature = "full")]
 pub mod task_notifications;
 #[cfg(feature = "full")]
 pub mod telemetry_binding;
