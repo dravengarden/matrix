@@ -15,7 +15,7 @@ import type { ProviderSettingsIntent } from "../../SettingsShell";
 import { Action, Notice, StatusBadge, useUiTokens } from "../../ui/primitives";
 import { UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 import { SettingsCard, SettingsGroup } from "./SettingsCard";
-import { SupplySetupPanel } from "../../supply/SupplySetupPanel";
+import { SupplySetupPanel, type SupplySetupPanelProps } from "../../supply/SupplySetupPanel";
 
 function ProviderCatalogSummary(): React.JSX.Element {
   const { catalog, error, refresh } = useProviderCatalog();
@@ -181,13 +181,15 @@ function MachineProviderInstallations({
 export function Section5ProvidersAccounts({
   providerIntent,
   onInspectUpgrades = openUpgradesSettings,
+  supplyProps,
 }: {
   providerIntent?: ProviderSettingsIntent | undefined;
   onInspectUpgrades?: (() => void) | undefined;
+  supplyProps?: SupplySetupPanelProps | undefined;
 }): React.JSX.Element {
   return (
     <Stack spacing={0} data-section-5-providers-accounts>
-      <SettingsGroup title="Accounts" shortcuts="as">
+      <SettingsGroup title="Accounts" shortcuts={supplyProps ? "as" : "a"}>
         <SettingsCard
           title="Accounts & sign-in"
           shortcut="A"
@@ -206,14 +208,16 @@ export function Section5ProvidersAccounts({
             authenticationRequestId={providerIntent?.requestId}
           />
         </SettingsCard>
-        <SettingsCard
-          title="Model supply & endpoints"
-          shortcut="S"
-          description="Provider presets, OpenRouter Serving Hosts, Relace grants and Custom Endpoints"
-          icon={<ExtensionOutlined />}
-        >
-          <SupplySetupPanel />
-        </SettingsCard>
+        {supplyProps && (
+          <SettingsCard
+            title="Model supply & endpoints"
+            shortcut="S"
+            description="Provider presets, OpenRouter Serving Hosts, Relace grants and Custom Endpoints"
+            icon={<ExtensionOutlined />}
+          >
+            <SupplySetupPanel {...supplyProps} />
+          </SettingsCard>
+        )}
       </SettingsGroup>
       <SettingsGroup title="Provider software" shortcuts="cm">
         <SettingsCard

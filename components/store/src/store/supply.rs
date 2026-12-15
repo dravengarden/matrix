@@ -81,6 +81,8 @@ pub enum Card {
         data_policy: String,
         capabilities: BTreeMap<String, Evidence>,
         task: Task,
+        #[serde(default)]
+        serving_hosts: Vec<String>,
     },
 }
 #[derive(Debug, Clone, Copy)]
@@ -142,6 +144,7 @@ impl Card {
                 pricing_revision,
                 capabilities,
                 data_policy,
+                serving_hosts,
                 ..
             } => {
                 ensure!(
@@ -152,6 +155,12 @@ impl Card {
                         && *pricing_revision > 0
                         && capabilities.len() <= 64
                         && capabilities.keys().all(|k| field(k))
+                        && serving_hosts.len() <= 64
+                        && serving_hosts.iter().all(|h| !h.is_empty()
+                            && h.len() <= 64
+                            && h.bytes().all(|b| b.is_ascii_lowercase()
+                                || b.is_ascii_digit()
+                                || matches!(b, b'-' | b'_' | b'.')))
                         && (*protocol == Protocol::EmbeddingsV1) == (*task == Task::Embed),
                     "invalid offering"
                 );
@@ -506,29 +515,18 @@ pub enum ToolGrantTask {
     Embed,
 }
 impl ToolGrantTask {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Apply => "apply",
-            Self::Embed => "embed",
-        }
-    }
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "apply" => Ok(Self::Apply),
-            "embed" => Ok(Self::Embed),
-            _ => anyhow::bail!("invalid specialized tool task"),
-        }
-    }
     pub fn offering_task(self) -> Task {
-        match self {
-            Self::Apply => Task::Apply,
-            Self::Embed => Task::Embed,
+        if self == Self::Apply {
+            Task::Apply
+        } else {
+            Task::Embed
         }
     }
     pub fn required_protocol(self) -> Protocol {
-        match self {
-            Self::Apply => Protocol::OpenaiChat,
-            Self::Embed => Protocol::EmbeddingsV1,
+        if self == Self::Apply {
+            Protocol::OpenaiChat
+        } else {
+            Protocol::EmbeddingsV1
         }
     }
 }
@@ -597,17 +595,6 @@ pub enum HoldState {
     Settled,
     Released,
 }
-impl HoldState {
-    fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "held" => Ok(Self::Held),
-            "uncertain" => Ok(Self::Uncertain),
-            "settled" => Ok(Self::Settled),
-            "released" => Ok(Self::Released),
-            _ => anyhow::bail!("invalid hold state"),
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -624,10 +611,18 @@ pub struct ToolGrantHold {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolGrantSpendMeta {
+    pub pricing_revision: i64,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolGrantSettlement {
     Settled {
         receipt_id: String,
         actual_usd_micros: i64,
+        spend: Option<ToolGrantSpendMeta>,
     },
     Uncertain,
     ProvenNotDispatched,
@@ -649,6 +644,18 @@ pub struct CustomEndpointRecord {
     pub created_at_ms: i64,
 }
 
+macro_rules! sql_enum {
+    ($ty:ident, $err:literal, $($var:ident => $str:literal),+ $(,)?) => {
+        impl $ty {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$var => $str),+ }
+            }
+            fn parse(raw: &str) -> Result<Self> {
+                match raw { $($str => Ok(Self::$var),)+ _ => anyhow::bail!($err) }
+            }
+        }
+    };
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CostProvenance {
@@ -656,67 +663,23 @@ pub enum CostProvenance {
     Estimated,
     Unknown,
 }
-impl CostProvenance {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Reported => "reported",
-            Self::Estimated => "estimated",
-            Self::Unknown => "unknown",
-        }
-    }
-    fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "reported" => Ok(Self::Reported),
-            "estimated" => Ok(Self::Estimated),
-            "unknown" => Ok(Self::Unknown),
-            _ => anyhow::bail!("invalid cost provenance"),
-        }
-    }
-}
-
+sql_enum!(CostProvenance, "invalid cost provenance", Reported => "reported", Estimated => "estimated", Unknown => "unknown");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BillingMode {
     ApiUsd,
     Subscription,
 }
-impl BillingMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ApiUsd => "api_usd",
-            Self::Subscription => "subscription",
-        }
-    }
-    fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "api_usd" => Ok(Self::ApiUsd),
-            "subscription" => Ok(Self::Subscription),
-            _ => anyhow::bail!("invalid billing mode"),
-        }
-    }
-}
-
+sql_enum!(BillingMode, "invalid billing mode", ApiUsd => "api_usd", Subscription => "subscription");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChargeKind {
     Turn,
     Tool,
 }
-impl ChargeKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Turn => "turn",
-            Self::Tool => "tool",
-        }
-    }
-    fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "turn" => Ok(Self::Turn),
-            "tool" => Ok(Self::Tool),
-            _ => anyhow::bail!("invalid charge kind"),
-        }
-    }
-}
+sql_enum!(ToolGrantTask, "invalid specialized tool task", Apply => "apply", Embed => "embed");
+sql_enum!(HoldState, "invalid hold state", Held => "held", Uncertain => "uncertain", Settled => "settled", Released => "released");
+sql_enum!(ChargeKind, "invalid charge kind", Turn => "turn", Tool => "tool");
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -814,21 +777,18 @@ struct SpendRow {
     recorded_at_ms: i64,
 }
 
-fn valid_text(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+fn valid_text(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 256 && !v.chars().any(char::is_control)
 }
-
-fn protocol_str(protocol: crate::supply_descriptor::Protocol) -> Result<&'static str> {
-    match protocol {
-        crate::supply_descriptor::Protocol::OpenaiChat => Ok("openai_chat"),
-        crate::supply_descriptor::Protocol::OpenaiResponses => Ok("openai_responses"),
-        crate::supply_descriptor::Protocol::AnthropicMessages => Ok("anthropic_messages"),
-        crate::supply_descriptor::Protocol::EmbeddingsV1 => {
-            anyhow::bail!("embeddings_v1 is not a custom inference protocol")
-        }
+fn protocol_str(p: crate::supply_descriptor::Protocol) -> Result<&'static str> {
+    use crate::supply_descriptor::Protocol as P;
+    match p {
+        P::OpenaiChat => Ok("openai_chat"),
+        P::OpenaiResponses => Ok("openai_responses"),
+        P::AnthropicMessages => Ok("anthropic_messages"),
+        P::EmbeddingsV1 => anyhow::bail!("embeddings_v1 is not a custom inference protocol"),
     }
 }
-
 fn parse_protocol(raw: &str) -> Result<Protocol> {
     match raw {
         "openai_chat" => Ok(Protocol::OpenaiChat),
@@ -837,8 +797,120 @@ fn parse_protocol(raw: &str) -> Result<Protocol> {
         _ => anyhow::bail!("invalid custom endpoint protocol"),
     }
 }
+const GRANT_COLS: &str = "grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms";
+fn for_update(is_pg: bool, sql: &str) -> String {
+    if is_pg {
+        format!("{sql} FOR UPDATE")
+    } else {
+        sql.to_owned()
+    }
+}
 
 impl Store {
+    /// Idempotently ingest catalog models and offerings in one transaction.
+    /// Existing identical cards reuse their head pin; changed cards advance revision.
+    pub async fn ingest_catalog_offerings(
+        &self,
+        owner: &str,
+        provider: &Pin,
+        entries: &[(Card, Card)],
+    ) -> Result<Vec<Pin>> {
+        ensure!(
+            valid_text(owner) && !entries.is_empty() && entries.len() <= 2000,
+            "invalid catalog ingest batch"
+        );
+        let mut pins = Vec::with_capacity(entries.len());
+        write!(self, tx, {
+            let mut models_map: BTreeMap<String, (Pin, Card)> = BTreeMap::new();
+            let model_rows: Vec<(String, i64, String)> = sql::query_as(
+                "SELECT id,revision,payload FROM models c WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM models h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
+            ).bind(owner).fetch_all(&mut *tx).await?;
+            for (id, revision, payload) in model_rows {
+                let card: Card = serde_json::from_str(&payload)?;
+                if let Card::Model { canonical_id, .. } = &card {
+                    models_map.insert(canonical_id.clone(), (Pin { id, revision }, card));
+                }
+            }
+            let mut offers_map: BTreeMap<String, (Pin, Card)> = BTreeMap::new();
+            let offer_rows: Vec<(String, i64, String)> = sql::query_as(
+                "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND provider_id=$2 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
+            ).bind(owner).bind(&provider.id).fetch_all(&mut *tx).await?;
+            for (id, revision, payload) in offer_rows {
+                let card: Card = serde_json::from_str(&payload)?;
+                if let Card::Offering { remote_id, .. } = &card {
+                    offers_map.insert(remote_id.clone(), (Pin { id, revision }, card));
+                }
+            }
+            for (model_card, offer_template) in entries {
+                ensure!(
+                    model_card.validate()? as u8 == Facet::Model as u8,
+                    "expected model"
+                );
+                let Card::Model { canonical_id, .. } = model_card else {
+                    anyhow::bail!("expected model");
+                };
+                let model_pin = match models_map.get(canonical_id) {
+                    Some((pin, old)) if old == model_card => pin.clone(),
+                    old => {
+                        let (id, rev) = old.map_or_else(
+                            || (short_id::mint_m("mdl"), 1),
+                            |(p, _)| (p.id.clone(), p.revision + 1),
+                        );
+                        sql::query("INSERT INTO models VALUES($1,$2,$3,$4)")
+                            .bind(owner)
+                            .bind(&id)
+                            .bind(rev)
+                            .bind(serde_json::to_string(model_card)?)
+                            .execute(&mut *tx)
+                            .await?;
+                        let pin = Pin { id, revision: rev };
+                        models_map.insert(canonical_id.clone(), (pin.clone(), model_card.clone()));
+                        pin
+                    }
+                };
+                let mut offer_card = offer_template.clone();
+                let Card::Offering {
+                    provider: p_slot,
+                    model: m_slot,
+                    remote_id,
+                    ..
+                } = &mut offer_card
+                else {
+                    anyhow::bail!("expected offering");
+                };
+                *p_slot = provider.clone();
+                *m_slot = model_pin.clone();
+                let remote_key = remote_id.clone();
+                offer_card.validate()?;
+                let offer_pin = match offers_map.get(&remote_key) {
+                    Some((pin, old)) if old == &offer_card => pin.clone(),
+                    old => {
+                        let (id, rev) = old.map_or_else(
+                            || (short_id::mint_m("off"), 1),
+                            |(p, _)| (p.id.clone(), p.revision + 1),
+                        );
+                        sql::query("INSERT INTO offerings VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+                            .bind(owner)
+                            .bind(&id)
+                            .bind(rev)
+                            .bind(&provider.id)
+                            .bind(provider.revision)
+                            .bind(&model_pin.id)
+                            .bind(model_pin.revision)
+                            .bind(serde_json::to_string(&offer_card)?)
+                            .execute(&mut *tx)
+                            .await?;
+                        let pin = Pin { id, revision: rev };
+                        offers_map.insert(remote_key, (pin.clone(), offer_card));
+                        pin
+                    }
+                };
+                pins.push(offer_pin);
+            }
+        });
+        Ok(pins)
+    }
+
     /// Page latest offering revisions with optional Provider and Task filters.
     pub async fn page_offerings(
         &self,
@@ -852,36 +924,19 @@ impl Store {
         let mut cursor = after.to_owned();
         let mut out = Vec::new();
         let target = usize::from(limit);
-        let query = if provider_id.is_some() {
-            "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND provider_id=$2 AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) ORDER BY id LIMIT $4"
-        } else {
-            "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND id>$2 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) ORDER BY id LIMIT $3"
-        };
+        let q = "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND ($2 IS NULL OR provider_id=$2) AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) ORDER BY id LIMIT $4";
         while out.len() < target {
-            let batch: Vec<(String, i64, String)> = if let Some(pid) = provider_id {
-                read!(
-                    self,
-                    db,
-                    sql::query_as(query)
-                        .bind(owner)
-                        .bind(pid)
-                        .bind(&cursor)
-                        .bind(100_i64)
-                        .fetch_all(&db.pool)
-                        .await?
-                )
-            } else {
-                read!(
-                    self,
-                    db,
-                    sql::query_as(query)
-                        .bind(owner)
-                        .bind(&cursor)
-                        .bind(100_i64)
-                        .fetch_all(&db.pool)
-                        .await?
-                )
-            };
+            let batch: Vec<(String, i64, String)> = read!(
+                self,
+                db,
+                sql::query_as(q)
+                    .bind(owner)
+                    .bind(provider_id)
+                    .bind(&cursor)
+                    .bind(100_i64)
+                    .fetch_all(&db.pool)
+                    .await?
+            );
             if batch.is_empty() {
                 break;
             }
@@ -934,24 +989,13 @@ impl Store {
         );
         let grant_id = short_id::mint_m("stg");
         write!(self, tx, {
-            let active_agent: i64 = sql::query_scalar(
+            let active: i64 = sql::query_scalar(
                 "SELECT COUNT(*) FROM agent_revisions r JOIN agents a ON a.owner_user_id=r.owner_user_id AND a.id=r.agent_id AND a.current_revision=r.revision WHERE r.owner_user_id=$1 AND r.agent_id=$2 AND r.revision=$3 AND NOT a.archived AND a.alias_of IS NULL",
-            )
-            .bind(owner)
-            .bind(&req.agent.id)
-            .bind(req.agent.revision)
-            .fetch_one(&mut *tx)
-            .await?;
-            ensure!(active_agent == 1, "missing or archived agent revision");
+            ).bind(owner).bind(&req.agent.id).bind(req.agent.revision).fetch_one(&mut *tx).await?;
+            ensure!(active == 1, "missing or archived agent revision");
             let payload: String = sql::query_scalar(
                 "SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4",
-            )
-            .bind(owner)
-            .bind(&req.offering.id)
-            .bind(req.offering.revision)
-            .bind(&req.account_id)
-            .fetch_one(&mut *tx)
-            .await?;
+            ).bind(owner).bind(&req.offering.id).bind(req.offering.revision).bind(&req.account_id).fetch_one(&mut *tx).await?;
             let Card::Offering {
                 task,
                 protocol,
@@ -968,23 +1012,12 @@ impl Store {
                 "offering does not match verified specialized task"
             );
             sql::query("INSERT INTO specialized_tool_grants(owner_user_id,grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,0,FALSE,$15,NULL)")
-                .bind(owner)
-                .bind(&grant_id)
-                .bind(&req.agent.id)
-                .bind(req.agent.revision)
-                .bind(&req.tool_id)
-                .bind(req.tool_revision)
-                .bind(req.task.as_str())
-                .bind(&req.offering.id)
-                .bind(req.offering.revision)
-                .bind(&req.account_id)
-                .bind(req.credential_generation)
-                .bind(&req.entitlement_id)
-                .bind(req.expires_at_ms)
-                .bind(req.cap_usd_micros)
-                .bind(req.now_ms)
-                .execute(&mut *tx)
-                .await?;
+                .bind(owner).bind(&grant_id).bind(&req.agent.id).bind(req.agent.revision)
+                .bind(&req.tool_id).bind(req.tool_revision).bind(req.task.as_str())
+                .bind(&req.offering.id).bind(req.offering.revision).bind(&req.account_id)
+                .bind(req.credential_generation).bind(&req.entitlement_id)
+                .bind(req.expires_at_ms).bind(req.cap_usd_micros).bind(req.now_ms)
+                .execute(&mut *tx).await?;
         });
         self.load_tool_grant(owner, &grant_id).await
     }
@@ -1001,18 +1034,9 @@ impl Store {
             "invalid revocation request"
         );
         write!(self, tx, {
-            let result = sql::query(
-                "UPDATE specialized_tool_grants SET revoked=TRUE,revoked_at_ms=$3 WHERE owner_user_id=$1 AND grant_id=$2 AND NOT revoked",
-            )
-            .bind(owner)
-            .bind(grant_id)
-            .bind(now_ms)
-            .execute(&mut *tx)
-            .await?;
-            ensure!(
-                result.rows_affected() == 1,
-                "grant missing or already revoked"
-            );
+            let res = sql::query("UPDATE specialized_tool_grants SET revoked=TRUE,revoked_at_ms=$3 WHERE owner_user_id=$1 AND grant_id=$2 AND NOT revoked")
+                .bind(owner).bind(grant_id).bind(now_ms).execute(&mut *tx).await?;
+            ensure!(res.rows_affected() == 1, "grant missing or already revoked");
         });
         Ok(())
     }
@@ -1022,37 +1046,34 @@ impl Store {
         owner: &str,
         grant_id: &str,
     ) -> Result<SpecializedToolGrant> {
-        let row: GrantRow = read!(
+        let q = format!(
+            "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
+        );
+        grant_from_row(read!(
             self,
             db,
-            sql::query_as(
-                "SELECT grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2",
-            )
-            .bind(owner)
-            .bind(grant_id)
-            .fetch_one(&db.pool)
-            .await?
-        );
-        grant_from_row(row)
+            sql::query_as(&q)
+                .bind(owner)
+                .bind(grant_id)
+                .fetch_one(&db.pool)
+                .await?
+        ))
     }
 
     pub async fn list_tool_grants(&self, owner: &str) -> Result<Vec<SpecializedToolGrant>> {
+        let q = format!(
+            "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 ORDER BY created_at_ms DESC, grant_id ASC"
+        );
         let rows: Vec<GrantRow> = read!(
             self,
             db,
-            sql::query_as(
-                "SELECT grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms FROM specialized_tool_grants WHERE owner_user_id=$1 ORDER BY created_at_ms DESC, grant_id ASC",
-            )
-            .bind(owner)
-            .fetch_all(&db.pool)
-            .await?
+            sql::query_as(&q).bind(owner).fetch_all(&db.pool).await?
         );
         rows.into_iter().map(grant_from_row).collect()
     }
 
-    /// Atomically verify grant scope and reserve worst-case cost by operation ID
-    /// before dispatch. Rejects unknown bounds, revoked/expired grants, scope
-    /// mismatches, explicit blocks, narrower cap breaches, and duplicate ops.
+    /// Atomically lock Account registry, verify active current Agent revision
+    /// and grant scope, and reserve worst-case cost by operation ID before dispatch.
     pub async fn hold_tool_grant_cost(
         &self,
         owner: &str,
@@ -1070,17 +1091,44 @@ impl Store {
             valid_text(owner) && valid_text(&req.operation_id) && req.now_ms > 0,
             "invalid hold request"
         );
+        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
+        let reg_sql = for_update(
+            is_pg,
+            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+        );
+        let grant_sql = for_update(
+            is_pg,
+            &format!(
+                "SELECT {GRANT_COLS} FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
+            ),
+        );
         write!(self, tx, {
-            let select = if matches!(&self.backend, StorageBackend::Postgres(_)) {
+            if is_pg {
                 sql::query("SET LOCAL synchronous_commit = on")
                     .execute(&mut *tx)
                     .await?;
-                "SELECT grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2 FOR UPDATE"
-            } else {
-                "SELECT grant_id,agent_id,agent_revision,tool_id,tool_revision,task,offering_id,offering_revision,account_id,credential_generation,entitlement_id,expires_at_ms,cap_usd_micros,spent_usd_micros,held_usd_micros,revoked,created_at_ms,revoked_at_ms FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2"
-            };
+            }
+            let reg_raw: String = sql::query_scalar(&reg_sql)
+                .bind(owner)
+                .fetch_one(&mut *tx)
+                .await?;
+            let registry: super::provider_accounts::Registry = serde_json::from_str(&reg_raw)?;
+            ensure!(
+                registry
+                    .accounts
+                    .iter()
+                    .any(|a| a.id.as_str() == req.account_id
+                        && a.provider_id == "matrix-pi"
+                        && a.available()
+                        && a.portable_credentials),
+                "specialized tool account unavailable"
+            );
+            let active_agent: i64 = sql::query_scalar(
+                "SELECT COUNT(*) FROM agents WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL",
+            ).bind(owner).bind(&req.agent.id).bind(req.agent.revision).fetch_one(&mut *tx).await?;
+            ensure!(active_agent == 1, "grant agent archived or superseded");
             let grant = grant_from_row(
-                sql::query_as(select)
+                sql::query_as(&grant_sql)
                     .bind(owner)
                     .bind(&req.grant_id)
                     .fetch_one(&mut *tx)
@@ -1114,24 +1162,14 @@ impl Store {
                 "specialized tool grant cap exceeded"
             );
             let inserted = sql::query("INSERT INTO specialized_tool_holds(owner_user_id,operation_id,grant_id,task,reserved_usd_micros,settled_usd_micros,state,receipt_id,created_at_ms,updated_at_ms) VALUES($1,$2,$3,$4,$5,NULL,'held',NULL,$6,$6) ON CONFLICT(owner_user_id,operation_id) DO NOTHING")
-                .bind(owner)
-                .bind(&req.operation_id)
-                .bind(&req.grant_id)
-                .bind(req.task.as_str())
-                .bind(worst_case)
-                .bind(req.now_ms)
-                .execute(&mut *tx)
-                .await?;
+                .bind(owner).bind(&req.operation_id).bind(&req.grant_id).bind(req.task.as_str()).bind(worst_case).bind(req.now_ms)
+                .execute(&mut *tx).await?;
             ensure!(
                 inserted.rows_affected() == 1,
                 "specialized tool operation requires reconciliation"
             );
             sql::query("UPDATE specialized_tool_grants SET held_usd_micros=held_usd_micros+$3 WHERE owner_user_id=$1 AND grant_id=$2")
-                .bind(owner)
-                .bind(&req.grant_id)
-                .bind(worst_case)
-                .execute(&mut *tx)
-                .await?;
+                .bind(owner).bind(&req.grant_id).bind(worst_case).execute(&mut *tx).await?;
         });
         self.load_tool_grant_hold(owner, &req.operation_id).await
     }
@@ -1143,52 +1181,73 @@ impl Store {
         settlement: ToolGrantSettlement,
         now_ms: i64,
     ) -> Result<ToolGrantHold> {
+        type HoldStateRow = (String, i64, String, Option<String>, Option<i64>);
+        type GrantKeyRow = (String, String, i64, String, String);
         ensure!(
             valid_text(owner) && valid_text(operation_id) && now_ms > 0,
             "invalid settlement request"
         );
+        let is_pg = matches!(&self.backend, StorageBackend::Postgres(_));
+        let hold_sql = for_update(
+            is_pg,
+            "SELECT grant_id,reserved_usd_micros,state,receipt_id,settled_usd_micros FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2",
+        );
+        let grant_sql = for_update(
+            is_pg,
+            "SELECT agent_id,offering_id,offering_revision,account_id,entitlement_id FROM specialized_tool_grants WHERE owner_user_id=$1 AND grant_id=$2",
+        );
         write!(self, tx, {
-            let hold_sql = if matches!(&self.backend, StorageBackend::Postgres(_)) {
+            if is_pg {
                 sql::query("SET LOCAL synchronous_commit = on")
                     .execute(&mut *tx)
                     .await?;
-                "SELECT grant_id,reserved_usd_micros,state FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2 FOR UPDATE"
-            } else {
-                "SELECT grant_id,reserved_usd_micros,state FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2"
-            };
-            let (grant_id, reserved, raw_state): (String, i64, String) = sql::query_as(hold_sql)
-                .bind(owner)
-                .bind(operation_id)
-                .fetch_one(&mut *tx)
-                .await?;
+            }
+            let (grant_id, reserved, raw_state, prev_rcpt, prev_amt): HoldStateRow =
+                sql::query_as(&hold_sql)
+                    .bind(owner)
+                    .bind(operation_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
             let state = HoldState::parse(&raw_state)?;
             match settlement {
                 ToolGrantSettlement::Settled {
                     receipt_id,
                     actual_usd_micros,
+                    spend,
                 } => {
-                    ensure!(
-                        matches!(state, HoldState::Held | HoldState::Uncertain)
-                            && valid_text(&receipt_id)
-                            && actual_usd_micros >= 0
-                            && actual_usd_micros <= reserved,
-                        "invalid specialized tool settlement"
-                    );
-                    sql::query("UPDATE specialized_tool_holds SET state='settled',settled_usd_micros=$3,receipt_id=$4,updated_at_ms=$5 WHERE owner_user_id=$1 AND operation_id=$2")
-                        .bind(owner)
-                        .bind(operation_id)
-                        .bind(actual_usd_micros)
-                        .bind(&receipt_id)
-                        .bind(now_ms)
-                        .execute(&mut *tx)
-                        .await?;
-                    sql::query("UPDATE specialized_tool_grants SET held_usd_micros=held_usd_micros-$3,spent_usd_micros=spent_usd_micros+$4 WHERE owner_user_id=$1 AND grant_id=$2")
-                        .bind(owner)
-                        .bind(&grant_id)
-                        .bind(reserved)
-                        .bind(actual_usd_micros)
-                        .execute(&mut *tx)
-                        .await?;
+                    if state == HoldState::Settled {
+                        ensure!(
+                            prev_rcpt.as_deref() == Some(receipt_id.as_str())
+                                && prev_amt == Some(actual_usd_micros),
+                            "conflicting specialized tool settlement replay"
+                        );
+                    } else {
+                        ensure!(
+                            matches!(state, HoldState::Held | HoldState::Uncertain)
+                                && valid_text(&receipt_id)
+                                && (0..=reserved).contains(&actual_usd_micros),
+                            "invalid specialized tool settlement"
+                        );
+                        let (agent_id, offering_id, offering_rev, account_id, entitlement_id): GrantKeyRow =
+                            sql::query_as(&grant_sql).bind(owner).bind(&grant_id).fetch_one(&mut *tx).await?;
+                        sql::query("UPDATE specialized_tool_holds SET state='settled',settled_usd_micros=$3,receipt_id=$4,updated_at_ms=$5 WHERE owner_user_id=$1 AND operation_id=$2")
+                            .bind(owner).bind(operation_id).bind(actual_usd_micros).bind(&receipt_id).bind(now_ms).execute(&mut *tx).await?;
+                        sql::query("UPDATE specialized_tool_grants SET held_usd_micros=held_usd_micros-$3,spent_usd_micros=spent_usd_micros+$4 WHERE owner_user_id=$1 AND grant_id=$2")
+                            .bind(owner).bind(&grant_id).bind(reserved).bind(actual_usd_micros).execute(&mut *tx).await?;
+                        if let Some(meta) = spend {
+                            ensure!(meta.pricing_revision > 0, "invalid pricing revision");
+                            let (provider_key, model_id): (String, String) = sql::query_as(
+                                "SELECT p.provider_key,o.model_id FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3",
+                            ).bind(owner).bind(&offering_id).bind(offering_rev).fetch_one(&mut *tx).await?;
+                            sql::query("INSERT INTO passive_spend_ledger(owner_user_id,receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pi',$10,$11,NULL,'estimated',$12,'api_usd','tool',$13,$14,$15) ON CONFLICT(owner_user_id,receipt_id,contribution_key) DO NOTHING")
+                                .bind(owner).bind(&receipt_id).bind(format!("tool:{operation_id}"))
+                                .bind(&account_id).bind(&entitlement_id).bind(&provider_key)
+                                .bind(&offering_id).bind(offering_rev).bind(&model_id)
+                                .bind(&agent_id).bind(meta.pricing_revision).bind(actual_usd_micros)
+                                .bind(meta.input_tokens).bind(meta.output_tokens).bind(now_ms)
+                                .execute(&mut *tx).await?;
+                        }
+                    }
                 }
                 ToolGrantSettlement::Uncertain => {
                     ensure!(
@@ -1196,11 +1255,7 @@ impl Store {
                         "only held operation can become uncertain"
                     );
                     sql::query("UPDATE specialized_tool_holds SET state='uncertain',updated_at_ms=$3 WHERE owner_user_id=$1 AND operation_id=$2")
-                        .bind(owner)
-                        .bind(operation_id)
-                        .bind(now_ms)
-                        .execute(&mut *tx)
-                        .await?;
+                        .bind(owner).bind(operation_id).bind(now_ms).execute(&mut *tx).await?;
                 }
                 ToolGrantSettlement::ProvenNotDispatched => {
                     ensure!(
@@ -1208,60 +1263,46 @@ impl Store {
                         "cannot release uncertain or settled hold"
                     );
                     sql::query("UPDATE specialized_tool_holds SET state='released',updated_at_ms=$3 WHERE owner_user_id=$1 AND operation_id=$2")
-                        .bind(owner)
-                        .bind(operation_id)
-                        .bind(now_ms)
-                        .execute(&mut *tx)
-                        .await?;
+                        .bind(owner).bind(operation_id).bind(now_ms).execute(&mut *tx).await?;
                     sql::query("UPDATE specialized_tool_grants SET held_usd_micros=held_usd_micros-$3 WHERE owner_user_id=$1 AND grant_id=$2")
-                        .bind(owner)
-                        .bind(&grant_id)
-                        .bind(reserved)
-                        .execute(&mut *tx)
-                        .await?;
+                        .bind(owner).bind(&grant_id).bind(reserved).execute(&mut *tx).await?;
                 }
             }
         });
         self.load_tool_grant_hold(owner, operation_id).await
     }
 
-    pub async fn load_tool_grant_hold(
-        &self,
-        owner: &str,
-        operation_id: &str,
-    ) -> Result<ToolGrantHold> {
-        let row: (
-            String,
-            String,
-            String,
-            i64,
-            Option<i64>,
-            String,
-            Option<String>,
-            i64,
-            i64,
-        ) = read!(
+    pub async fn load_tool_grant_hold(&self, owner: &str, op_id: &str) -> Result<ToolGrantHold> {
+        let r: (String, String, String, i64, Option<i64>, String, Option<String>, i64, i64) = read!(
             self,
             db,
-            sql::query_as(
-                "SELECT operation_id,grant_id,task,reserved_usd_micros,settled_usd_micros,state,receipt_id,created_at_ms,updated_at_ms FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2",
-            )
-            .bind(owner)
-            .bind(operation_id)
-            .fetch_one(&db.pool)
-            .await?
+            sql::query_as("SELECT operation_id,grant_id,task,reserved_usd_micros,settled_usd_micros,state,receipt_id,created_at_ms,updated_at_ms FROM specialized_tool_holds WHERE owner_user_id=$1 AND operation_id=$2")
+                .bind(owner).bind(op_id).fetch_one(&db.pool).await?
         );
         Ok(ToolGrantHold {
-            operation_id: row.0,
-            grant_id: row.1,
-            task: ToolGrantTask::parse(&row.2)?,
-            reserved_usd_micros: row.3,
-            settled_usd_micros: row.4,
-            state: HoldState::parse(&row.5)?,
-            receipt_id: row.6,
-            created_at_ms: row.7,
-            updated_at_ms: row.8,
+            operation_id: r.0,
+            grant_id: r.1,
+            task: ToolGrantTask::parse(&r.2)?,
+            reserved_usd_micros: r.3,
+            settled_usd_micros: r.4,
+            state: HoldState::parse(&r.5)?,
+            receipt_id: r.6,
+            created_at_ms: r.7,
+            updated_at_ms: r.8,
         })
+    }
+
+    pub async fn custom_endpoint_head(
+        &self,
+        owner: &str,
+        key: &str,
+    ) -> Result<Option<(i64, String, i64)>> {
+        Ok(read!(
+            self,
+            db,
+            sql::query_as("SELECT revision,origin,credential_generation FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 ORDER BY revision DESC LIMIT 1")
+                .bind(owner).bind(key).fetch_optional(&db.pool).await?
+        ))
     }
 
     /// Persist a Tier 3 Custom Endpoint revision. Changing origin requires both
@@ -1296,21 +1337,12 @@ impl Store {
         write!(self, tx, {
             let current: i64 = sql::query_scalar(
                 "SELECT COALESCE(MAX(revision),0) FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2",
-            )
-            .bind(owner)
-            .bind(verified.key())
-            .fetch_one(&mut *tx)
-            .await?;
+            ).bind(owner).bind(verified.key()).fetch_one(&mut *tx).await?;
             ensure!(current == expected_revision, "custom endpoint CAS conflict");
             if expected_revision > 0 {
                 let (prior_origin, prior_gen): (String, i64) = sql::query_as(
                     "SELECT origin,credential_generation FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 AND revision=$3",
-                )
-                .bind(owner)
-                .bind(verified.key())
-                .bind(expected_revision)
-                .fetch_one(&mut *tx)
-                .await?;
+                ).bind(owner).bind(verified.key()).bind(expected_revision).fetch_one(&mut *tx).await?;
                 if prior_origin != verified.origin() {
                     ensure!(
                         owner_confirmed_origin_change,
@@ -1323,20 +1355,10 @@ impl Store {
                 }
             }
             sql::query("INSERT INTO custom_endpoints(owner_user_id,provider_key,revision,label,base_url,origin,path,protocol,credential_generation,models_json,descriptor_digest,created_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
-                .bind(owner)
-                .bind(verified.key())
-                .bind(next_revision)
-                .bind(verified.label())
-                .bind(&base_url)
-                .bind(verified.origin())
-                .bind(verified.path())
-                .bind(protocol)
-                .bind(credential_generation)
-                .bind(&models_json)
-                .bind(verified.digest())
-                .bind(now_ms)
-                .execute(&mut *tx)
-                .await?;
+                .bind(owner).bind(verified.key()).bind(next_revision).bind(verified.label())
+                .bind(&base_url).bind(verified.origin()).bind(verified.path()).bind(protocol)
+                .bind(credential_generation).bind(&models_json).bind(verified.digest()).bind(now_ms)
+                .execute(&mut *tx).await?;
         });
         self.load_custom_endpoint(owner, verified.key(), next_revision)
             .await
@@ -1348,100 +1370,61 @@ impl Store {
         provider_key: &str,
         revision: i64,
     ) -> Result<CustomEndpointRecord> {
-        let row: (
-            String,
-            i64,
-            String,
-            String,
-            String,
-            String,
-            String,
-            i64,
-            String,
-            String,
-            i64,
-        ) = read!(
+        let r: (String, i64, String, String, String, String, String, i64, String, String, i64) = read!(
             self,
             db,
-            sql::query_as(
-                "SELECT provider_key,revision,label,base_url,origin,path,protocol,credential_generation,models_json,descriptor_digest,created_at_ms FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 AND revision=$3",
-            )
-            .bind(owner)
-            .bind(provider_key)
-            .bind(revision)
-            .fetch_one(&db.pool)
-            .await?
+            sql::query_as("SELECT provider_key,revision,label,base_url,origin,path,protocol,credential_generation,models_json,descriptor_digest,created_at_ms FROM custom_endpoints WHERE owner_user_id=$1 AND provider_key=$2 AND revision=$3")
+                .bind(owner).bind(provider_key).bind(revision).fetch_one(&db.pool).await?
         );
         Ok(CustomEndpointRecord {
-            provider_key: row.0,
-            revision: row.1,
-            label: row.2,
-            base_url: row.3,
-            origin: row.4,
-            path: row.5,
-            protocol: parse_protocol(&row.6)?,
-            credential_generation: row.7,
-            models: serde_json::from_str(&row.8)?,
-            descriptor_digest: row.9,
-            created_at_ms: row.10,
+            provider_key: r.0,
+            revision: r.1,
+            label: r.2,
+            base_url: r.3,
+            origin: r.4,
+            path: r.5,
+            protocol: parse_protocol(&r.6)?,
+            credential_generation: r.7,
+            models: serde_json::from_str(&r.8)?,
+            descriptor_digest: r.9,
+            created_at_ms: r.10,
         })
     }
 
     /// Append a passive spend contribution keyed by (owner, receipt, contribution).
     /// Retries deduplicate cleanly; Unknown provenance never persists $0.
-    pub async fn append_passive_spend(
-        &self,
-        owner: &str,
-        record: &PassiveSpendRecord,
-    ) -> Result<bool> {
+    pub async fn append_passive_spend(&self, owner: &str, r: &PassiveSpendRecord) -> Result<bool> {
         ensure!(
             valid_text(owner)
-                && valid_text(&record.receipt_id)
-                && valid_text(&record.contribution_key)
-                && valid_text(&record.account_id)
-                && record.recorded_at_ms > 0,
+                && valid_text(&r.receipt_id)
+                && valid_text(&r.contribution_key)
+                && valid_text(&r.account_id)
+                && r.recorded_at_ms > 0,
             "invalid passive spend record"
         );
-        match record.cost_provenance {
-            CostProvenance::Unknown => {
-                ensure!(
-                    record.cost_usd_micros.is_none(),
-                    "unknown spend provenance must not carry a zero or numeric cost"
-                );
-            }
-            CostProvenance::Reported | CostProvenance::Estimated => {
-                ensure!(
-                    record.cost_usd_micros.is_some_and(|v| v >= 0),
-                    "reported or estimated spend requires nonnegative cost"
-                );
-            }
-        }
+        ensure!(
+            match r.cost_provenance {
+                CostProvenance::Unknown => r.cost_usd_micros.is_none(),
+                CostProvenance::Reported | CostProvenance::Estimated => {
+                    r.cost_usd_micros.is_some_and(|v| v >= 0)
+                }
+            },
+            "invalid passive spend cost provenance"
+        );
         let inserted;
         write!(self, tx, {
-            let result = sql::query("INSERT INTO passive_spend_ledger(owner_user_id,receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(owner_user_id,receipt_id,contribution_key) DO NOTHING")
-                .bind(owner)
-                .bind(&record.receipt_id)
-                .bind(&record.contribution_key)
-                .bind(&record.account_id)
-                .bind(record.entitlement_id.as_deref())
-                .bind(record.provider_key.as_deref())
-                .bind(record.offering_id.as_deref())
-                .bind(record.offering_revision)
-                .bind(record.model_id.as_deref())
-                .bind(record.runtime.as_deref())
-                .bind(record.agent_id.as_deref())
-                .bind(record.pricing_revision)
-                .bind(record.downstream_host.as_deref())
-                .bind(record.cost_provenance.as_str())
-                .bind(record.cost_usd_micros)
-                .bind(record.billing_mode.as_str())
-                .bind(record.charge_kind.as_str())
-                .bind(record.input_tokens)
-                .bind(record.output_tokens)
-                .bind(record.recorded_at_ms)
-                .execute(&mut *tx)
-                .await?;
-            inserted = result.rows_affected() == 1;
+            let res = sql::query("INSERT INTO passive_spend_ledger(owner_user_id,receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(owner_user_id,receipt_id,contribution_key) DO NOTHING")
+                .bind(owner).bind(&r.receipt_id).bind(&r.contribution_key).bind(&r.account_id)
+                .bind(r.entitlement_id.as_deref()).bind(r.provider_key.as_deref())
+                .bind(r.offering_id.as_deref()).bind(r.offering_revision)
+                .bind(r.model_id.as_deref()).bind(r.runtime.as_deref())
+                .bind(r.agent_id.as_deref()).bind(r.pricing_revision)
+                .bind(r.downstream_host.as_deref()).bind(r.cost_provenance.as_str())
+                .bind(r.cost_usd_micros).bind(r.billing_mode.as_str())
+                .bind(r.charge_kind.as_str()).bind(r.input_tokens)
+                .bind(r.output_tokens).bind(r.recorded_at_ms)
+                .execute(&mut *tx).await?;
+            inserted = res.rows_affected() == 1;
         });
         Ok(inserted)
     }
@@ -1456,10 +1439,7 @@ impl Store {
             self,
             db,
             sql::query_as("SELECT receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms FROM passive_spend_ledger WHERE owner_user_id=$1 ORDER BY recorded_at_ms DESC, receipt_id ASC, contribution_key ASC LIMIT $2")
-                .bind(owner)
-                .bind(i64::from(limit))
-                .fetch_all(&db.pool)
-                .await?
+                .bind(owner).bind(i64::from(limit)).fetch_all(&db.pool).await?
         );
         rows.into_iter()
             .map(|r| {
@@ -1539,6 +1519,7 @@ mod tests {
             context_window: 4096,
             pricing_revision: 1,
             capabilities: BTreeMap::new(),
+            serving_hosts: Vec::new(),
         };
         assert!(store.append_supply("x", None, &offering).await.is_err());
         let first_offer = store.append_supply("o", None, &offering).await?;

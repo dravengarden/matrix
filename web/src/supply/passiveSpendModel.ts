@@ -47,9 +47,12 @@ export interface PassiveSpendGroupSummary {
   readonly turns: number;
   readonly toolCalls: number;
   readonly apiReportedUsdMicros: number;
+  readonly apiReportedCount: number;
   readonly apiEstimatedUsdMicros: number;
+  readonly apiEstimatedCount: number;
   readonly apiUnknownCount: number;
   readonly toolUsdMicros: number;
+  readonly toolKnownCount: number;
   readonly toolUnknownCount: number;
   readonly subscriptionTurns: number;
   readonly subscriptionToolCalls: number;
@@ -83,24 +86,25 @@ export function formatUsdMicros(micros: number): string {
 
 /**
  * Format an API spend summary preferring Reported, then Estimated, else Unknown.
- * Never renders "$0" when cost is unknown.
+ * Renders reported "$0.00" when receipts have known $0 cost; never renders "$0"
+ * when cost is unknown.
  */
 export function formatGroupApiCost(group: PassiveSpendGroupSummary): string {
-  const totalKnown = group.apiReportedUsdMicros + group.apiEstimatedUsdMicros;
-  const hasKnown = group.apiReportedUsdMicros > 0 || group.apiEstimatedUsdMicros > 0;
-  if (!hasKnown && group.apiUnknownCount > 0) {
+  const knownCount = group.apiReportedCount + group.apiEstimatedCount;
+  if (knownCount === 0 && group.apiUnknownCount > 0) {
     return "Unknown";
   }
-  if (!hasKnown && group.turns === 0 && group.toolCalls === 0) {
+  if (knownCount === 0 && group.turns === 0 && group.toolCalls === 0) {
     return "No API spend";
   }
-  if (!hasKnown) {
+  if (knownCount === 0) {
     return "Unknown";
   }
+  const totalKnown = group.apiReportedUsdMicros + group.apiEstimatedUsdMicros;
   const tag =
-    group.apiReportedUsdMicros > 0 && group.apiEstimatedUsdMicros === 0
+    group.apiReportedCount > 0 && group.apiEstimatedCount === 0
       ? "reported"
-      : group.apiReportedUsdMicros > 0
+      : group.apiReportedCount > 0
         ? "reported + est."
         : "est.";
   const base = `${tag} ${formatUsdMicros(totalKnown)}`;
@@ -109,7 +113,7 @@ export function formatGroupApiCost(group: PassiveSpendGroupSummary): string {
 
 export function formatToolCharges(group: PassiveSpendGroupSummary): string {
   if (group.toolCalls === 0) return "No tool charges";
-  if (group.toolUsdMicros === 0 && group.toolUnknownCount > 0) {
+  if (group.toolKnownCount === 0 && group.toolUnknownCount > 0) {
     return `${group.toolCalls} tool ${group.toolCalls === 1 ? "call" : "calls"} · Unknown cost`;
   }
   const cost = formatUsdMicros(group.toolUsdMicros);
@@ -170,9 +174,12 @@ export function aggregatePassiveSpend(
       turns: number;
       toolCalls: number;
       apiReportedUsdMicros: number;
+      apiReportedCount: number;
       apiEstimatedUsdMicros: number;
+      apiEstimatedCount: number;
       apiUnknownCount: number;
       toolUsdMicros: number;
+      toolKnownCount: number;
       toolUnknownCount: number;
       subscriptionTurns: number;
       subscriptionToolCalls: number;
@@ -189,9 +196,12 @@ export function aggregatePassiveSpend(
         turns: 0,
         toolCalls: 0,
         apiReportedUsdMicros: 0,
+        apiReportedCount: 0,
         apiEstimatedUsdMicros: 0,
+        apiEstimatedCount: 0,
         apiUnknownCount: 0,
         toolUsdMicros: 0,
+        toolKnownCount: 0,
         toolUnknownCount: 0,
         subscriptionTurns: 0,
         subscriptionToolCalls: 0,
@@ -226,9 +236,17 @@ export function aggregatePassiveSpend(
       bucket.apiUnknownCount += 1;
       if (entry.chargeKind === "tool") bucket.toolUnknownCount += 1;
     } else {
-      if (entry.costProvenance === "reported") bucket.apiReportedUsdMicros += knownCost;
-      else bucket.apiEstimatedUsdMicros += knownCost;
-      if (entry.chargeKind === "tool") bucket.toolUsdMicros += knownCost;
+      if (entry.costProvenance === "reported") {
+        bucket.apiReportedUsdMicros += knownCost;
+        bucket.apiReportedCount += 1;
+      } else {
+        bucket.apiEstimatedUsdMicros += knownCost;
+        bucket.apiEstimatedCount += 1;
+      }
+      if (entry.chargeKind === "tool") {
+        bucket.toolUsdMicros += knownCost;
+        bucket.toolKnownCount += 1;
+      }
     }
   }
 
@@ -244,9 +262,12 @@ export function aggregatePassiveSpend(
       turns: bucket.turns,
       toolCalls: bucket.toolCalls,
       apiReportedUsdMicros: bucket.apiReportedUsdMicros,
+      apiReportedCount: bucket.apiReportedCount,
       apiEstimatedUsdMicros: bucket.apiEstimatedUsdMicros,
+      apiEstimatedCount: bucket.apiEstimatedCount,
       apiUnknownCount: bucket.apiUnknownCount,
       toolUsdMicros: bucket.toolUsdMicros,
+      toolKnownCount: bucket.toolKnownCount,
       toolUnknownCount: bucket.toolUnknownCount,
       subscriptionTurns: bucket.subscriptionTurns,
       subscriptionToolCalls: bucket.subscriptionToolCalls,

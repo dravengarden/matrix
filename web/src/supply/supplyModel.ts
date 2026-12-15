@@ -98,6 +98,12 @@ export interface ServingHostPinInput {
   readonly dataCollectionDeny: boolean;
 }
 
+export interface SupplyAgentRef {
+  readonly agentId: string;
+  readonly label: string;
+  readonly currentRevision: number;
+}
+
 export interface RelaceGrantSummary {
   readonly grantId: string;
   readonly agentId: string;

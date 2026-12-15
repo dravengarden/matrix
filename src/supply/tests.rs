@@ -343,6 +343,7 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
                 data_policy: "standard".into(),
                 capabilities: [("agentic".to_string(), Evidence::Verified)].into(),
                 task: Task::Agentic,
+                serving_hosts: Vec::new(),
             },
         )
         .await?;

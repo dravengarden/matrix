@@ -197,6 +197,111 @@ impl ProviderAuthService {
         })
     }
 
+    /// Return `(generation, audience_url)` bound in the encrypted Pi vault
+    /// without exposing the secret token, or `None` if unenrolled or wiped.
+    pub fn pi_bound_audience(&self) -> Result<Option<(u64, String)>> {
+        let _lock = self.providers.read();
+        let Some(head) = self.pi_head()? else {
+            return Ok(None);
+        };
+        let Some(bytes) = head.payload.as_deref() else {
+            return Ok(None);
+        };
+        let credential: Credential = serde_json::from_slice(bytes)?;
+        Ok(Some((head.generation, credential.audience)))
+    }
+
+    /// Return the current active Pi vault credential generation, or `None` if
+    /// unenrolled or wiped.
+    pub fn pi_current_generation(&self) -> Result<Option<u64>> {
+        let _lock = self.providers.read();
+        let Some(head) = self.pi_head()? else {
+            return Ok(None);
+        };
+        Ok(head.payload.is_some().then_some(head.generation))
+    }
+
+    /// Enroll or rotate a Tier 3 Custom Endpoint credential before any DB write.
+    /// Validates target and token first; computes `origin_changed` from the
+    /// vault-bound audience; permits `descriptor_digest` updates on the same
+    /// origin at `generation + 1`; requires explicit owner confirmation when
+    /// origin changes; supports idempotent retry of the exact committed state.
+    pub fn enroll_or_rotate_custom_pi(
+        &self,
+        target: &PiVaultTarget,
+        token: &str,
+        owner_confirmed_origin_change: bool,
+    ) -> Result<bool> {
+        let scope = &target.projection.binding;
+        let credential = Credential {
+            issuer: scope.supply_v1.clone(),
+            account: scope.account.clone(),
+            owner: scope.owner.clone(),
+            audience: target.audience.clone(),
+            token: token.into(),
+        };
+        target.validate(&self.account_id, &credential)?;
+        let generation = scope.generation;
+        let lineage = target.lineage()?;
+        let projection = serde_json::to_string(&target.projection)?;
+        let payload = serde_json::to_vec(&credential)?;
+        ensure!(
+            !payload.is_empty() && !lineage.is_empty() && projection.len() <= 4096,
+            "Pi custody conflict"
+        );
+        let new_origin = url::Url::parse(&target.audience)?
+            .origin()
+            .ascii_serialization();
+        let _lock = self.providers.write();
+        let Some(previous) = self.pi_head()? else {
+            ensure!(generation == 1, "Pi custody conflict");
+            self.write_pi_head(&PiRecord {
+                generation,
+                lineage,
+                projection,
+                payload: Some(payload),
+            })?;
+            return Ok(false);
+        };
+        if previous.generation == generation
+            && previous.projection == projection
+            && previous.payload.as_deref() == Some(payload.as_slice())
+        {
+            return Ok(false);
+        }
+        let old: Projection = serde_json::from_str(&previous.projection)?;
+        let old_bytes = previous
+            .payload
+            .as_deref()
+            .context("revoked Pi credential")?;
+        let old_cred: Credential = serde_json::from_slice(old_bytes)?;
+        let old_origin = url::Url::parse(&old_cred.audience)?
+            .origin()
+            .ascii_serialization();
+        let origin_changed = old_origin != new_origin;
+        ensure!(
+            old.binding.owner == scope.owner
+                && old.binding.account == scope.account
+                && old.binding.supply_v1 == scope.supply_v1
+                && scope.supply_v1.credential_schema == "ordinary-api-key-v1"
+                && previous.generation.checked_add(1) == Some(generation),
+            "Pi custody conflict"
+        );
+        if origin_changed {
+            ensure!(
+                owner_confirmed_origin_change,
+                "origin change requires explicit owner confirmation"
+            );
+        }
+        self.write_pi_head(&PiRecord {
+            generation,
+            lineage,
+            projection,
+            payload: Some(payload),
+        })?;
+        Ok(origin_changed)
+    }
+
     /// Rebind a Tier 3 Custom Endpoint after an origin change. Requires explicit
     /// owner confirmation, the same `owner/account/provider_key/ordinary` schema,
     /// a different lineage, and a strictly incremented credential generation.

@@ -2,15 +2,17 @@
 //! Preserves paid API agent_initiated = false default while authorizing one
 //! revocable, capped, owner-confirmed specialized invocation class only.
 use crate::{
+    provider_service::ProviderAuthService,
     store::{
         Store,
         supply::{
-            BillingMode, Card, ChargeKind, CostProvenance, Facet, PassiveSpendRecord, Pin,
-            ToolGrantHold, ToolGrantHoldRequest, ToolGrantSettlement, ToolGrantTask,
+            Card, Facet, Pin, ToolGrantHold, ToolGrantHoldRequest, ToolGrantSettlement,
+            ToolGrantSpendMeta, ToolGrantTask,
         },
     },
     supply::{
         SupplyV1,
+        custody::vault_current_generation,
         descriptor::{ToolTask, Verified},
         destination,
     },
@@ -45,10 +47,13 @@ pub struct SpecializedToolDispatch<'a> {
 }
 
 /// Authorize a specialized tool call and atomically reserve worst-case cost
-/// before dispatch. Never authorizes compact, child sessions, general model
-/// calls, or sibling tools; never mutates account `agent_initiated_use`.
+/// before dispatch. Verifies live account availability, current non-archived
+/// Agent revision, and current vault credential generation before holding cost.
+/// Never authorizes compact, child sessions, general model calls, or sibling
+/// tools; never mutates account `agent_initiated_use`.
 pub async fn authorize_and_hold_tool_call(
     db: &Store,
+    auth: &ProviderAuthService,
     req: &SpecializedToolDispatch<'_>,
     resolver: &impl destination::Resolver,
 ) -> Result<ToolGrantHold> {
@@ -66,6 +71,12 @@ pub async fn authorize_and_hold_tool_call(
             && row.credential_lifecycle == "ready",
         "invalid specialized tool account"
     );
+    let current_gen = vault_current_generation(auth, req.account_id)?
+        .context("missing or wiped Pi credential")?;
+    ensure!(
+        current_gen == u64::try_from(req.credential_generation)?,
+        "rotated_or_mismatched_credential_generation"
+    );
     let supply_v1 = SupplyV1 {
         runtime: "pi".into(),
         provider_key: req.descriptor.key().into(),
@@ -79,6 +90,7 @@ pub async fn authorize_and_hold_tool_call(
     let (url, tool_ep) = req.descriptor.tool_endpoint(tool_task, None)?;
     destination::pin(&url, resolver)?;
     let Card::Offering {
+        provider,
         remote_id,
         protocol,
         task: offering_task,
@@ -95,38 +107,50 @@ pub async fn authorize_and_hold_tool_call(
             && tool_ep.models.iter().any(|m| m == &remote_id),
         "specialized offering mismatch"
     );
-    db.hold_tool_grant_cost(
-        req.owner,
-        &ToolGrantHoldRequest {
-            operation_id: req.operation_id.into(),
-            grant_id: req.grant_id.into(),
-            agent: req.agent.clone(),
-            tool_id: req.tool_id.into(),
-            tool_revision: req.tool_revision,
-            task,
-            offering: req.offering.clone(),
-            account_id: req.account_id.into(),
-            credential_generation: req.credential_generation,
-            entitlement_id: req.entitlement_id.into(),
-            worst_case_usd_micros: req.worst_case_usd_micros,
-            narrower_cap_usd_micros: req.narrower_cap_usd_micros,
-            explicit_block: req.explicit_block,
-            now_ms: req.now_ms,
-        },
-    )
-    .await
+    ensure!(
+        matches!(
+            db.supply_revision(req.owner, Facet::Provider, &provider).await?,
+            Card::Provider { provider_key, descriptor_digest, .. }
+                if provider_key == req.descriptor.key()
+                    && descriptor_digest == req.descriptor.digest()
+        ),
+        "specialized provider mismatch"
+    );
+    let hold = db
+        .hold_tool_grant_cost(
+            req.owner,
+            &ToolGrantHoldRequest {
+                operation_id: req.operation_id.into(),
+                grant_id: req.grant_id.into(),
+                agent: req.agent.clone(),
+                tool_id: req.tool_id.into(),
+                tool_revision: req.tool_revision,
+                task,
+                offering: req.offering.clone(),
+                account_id: req.account_id.into(),
+                credential_generation: req.credential_generation,
+                entitlement_id: req.entitlement_id.into(),
+                worst_case_usd_micros: req.worst_case_usd_micros,
+                narrower_cap_usd_micros: req.narrower_cap_usd_micros,
+                explicit_block: req.explicit_block,
+                now_ms: req.now_ms,
+            },
+        )
+        .await?;
+    // Re-check current vault generation after the DB hold commits so a
+    // concurrent rotation fails closed before any key is released.
+    ensure!(
+        vault_current_generation(auth, req.account_id)?
+            == Some(u64::try_from(req.credential_generation)?),
+        "rotated_or_mismatched_credential_generation"
+    );
+    Ok(hold)
 }
 
 pub struct ToolReceiptAttribution<'a> {
     pub owner: &'a str,
     pub operation_id: &'a str,
     pub receipt_id: &'a str,
-    pub account_id: &'a str,
-    pub entitlement_id: &'a str,
-    pub provider_key: &'a str,
-    pub offering: &'a Pin,
-    pub model_id: &'a str,
-    pub agent_id: &'a str,
     pub pricing_revision: i64,
     pub actual_usd_micros: i64,
     pub input_tokens: Option<i64>,
@@ -134,47 +158,27 @@ pub struct ToolReceiptAttribution<'a> {
     pub now_ms: i64,
 }
 
-/// Settle a specialized tool hold once by receipt and attribute the charge
-/// separately from turn counts in `passive_spend_ledger`.
+/// Settle a specialized tool hold once by receipt and atomically attribute the
+/// charge in `passive_spend_ledger` inside the same database transaction,
+/// deriving account, entitlement, offering, model, and agent strictly from the
+/// stored grant row. Replaying the exact same receipt and amount is idempotent.
 pub async fn settle_tool_call(
     db: &Store,
     attr: &ToolReceiptAttribution<'_>,
 ) -> Result<ToolGrantHold> {
-    let settled = db
-        .finalize_tool_grant_cost(
-            attr.owner,
-            attr.operation_id,
-            ToolGrantSettlement::Settled {
-                receipt_id: attr.receipt_id.into(),
-                actual_usd_micros: attr.actual_usd_micros,
-            },
-            attr.now_ms,
-        )
-        .await?;
-    db.append_passive_spend(
+    db.finalize_tool_grant_cost(
         attr.owner,
-        &PassiveSpendRecord {
+        attr.operation_id,
+        ToolGrantSettlement::Settled {
             receipt_id: attr.receipt_id.into(),
-            contribution_key: format!("tool:{}", attr.operation_id),
-            account_id: attr.account_id.into(),
-            entitlement_id: Some(attr.entitlement_id.into()),
-            provider_key: Some(attr.provider_key.into()),
-            offering_id: Some(attr.offering.id.clone()),
-            offering_revision: Some(attr.offering.revision),
-            model_id: Some(attr.model_id.into()),
-            runtime: Some("pi".into()),
-            agent_id: Some(attr.agent_id.into()),
-            pricing_revision: Some(attr.pricing_revision),
-            downstream_host: None,
-            cost_provenance: CostProvenance::Estimated,
-            cost_usd_micros: Some(attr.actual_usd_micros),
-            billing_mode: BillingMode::ApiUsd,
-            charge_kind: ChargeKind::Tool,
-            input_tokens: attr.input_tokens,
-            output_tokens: attr.output_tokens,
-            recorded_at_ms: attr.now_ms,
+            actual_usd_micros: attr.actual_usd_micros,
+            spend: Some(ToolGrantSpendMeta {
+                pricing_revision: attr.pricing_revision,
+                input_tokens: attr.input_tokens,
+                output_tokens: attr.output_tokens,
+            }),
         },
+        attr.now_ms,
     )
-    .await?;
-    Ok(settled)
+    .await
 }

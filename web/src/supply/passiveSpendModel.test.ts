@@ -147,3 +147,45 @@ test("passive spend switches across Providers, Models, and Agents while preservi
   assert.equal(primary.toolCalls, 1);
   assert.equal(primary.subscriptionTurns, 1);
 });
+
+test("passive spend renders reported $0.00 cost as reported $0.00 rather than Unknown", () => {
+  const zeroEntries: PassiveSpendEntry[] = [
+    {
+      receiptId: "rcpt-zero-1",
+      contributionKey: "turn:free",
+      accountId: "acc-free",
+      accountLabel: "Free Tier API",
+      providerKey: "openrouter",
+      providerLabel: "OpenRouter",
+      modelId: "free-model",
+      modelLabel: "Free Model",
+      costProvenance: "reported",
+      costUsdMicros: 0,
+      billingMode: "api_usd",
+      chargeKind: "turn",
+      recordedAtMs: 5_000,
+    },
+    {
+      receiptId: "rcpt-zero-2",
+      contributionKey: "tool:free",
+      accountId: "acc-free-tool",
+      accountLabel: "Free Tool API",
+      providerKey: "relace",
+      providerLabel: "Relace",
+      costProvenance: "reported",
+      costUsdMicros: 0,
+      billingMode: "api_usd",
+      chargeKind: "tool",
+      recordedAtMs: 5_001,
+    },
+  ];
+  const rollup = aggregatePassiveSpend(zeroEntries);
+  const turnGroup = rollup.groups.find((g) => g.key === "acc-free")!;
+  assert.equal(turnGroup.apiReportedCount, 1);
+  assert.equal(formatGroupApiCost(turnGroup), "reported $0.00");
+
+  const toolGroup = rollup.groups.find((g) => g.key === "acc-free-tool")!;
+  assert.equal(toolGroup.toolKnownCount, 1);
+  assert.equal(formatGroupApiCost(toolGroup), "reported $0.00");
+  assert.equal(formatToolCharges(toolGroup), "1 tool call · $0.00");
+});

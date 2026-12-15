@@ -79,6 +79,31 @@ test("SupplySetupPanel renders 4-layer setup without retired Vendor product copy
   assert.doesNotMatch(html, /\bVendor\b/i);
   assert.doesNotMatch(html, /Enable all/i);
   assert.doesNotMatch(html, /Relace Embed v1/); // Non-agentic tool offering stays out of primary list
+  // Without live controller callbacks, no password inputs or mutation buttons are rendered
+  assert.doesNotMatch(html, /type="password"/);
+  assert.doesNotMatch(html, /Save Custom Endpoint/);
+  assert.doesNotMatch(html, /Issue specialized grant/);
+  assert.doesNotMatch(html, /Save Serving Host pin/);
+  assert.doesNotMatch(html, />Revoke</);
+});
+
+test("SupplySetupPanel mounts live controls and binds selected Agent currentRevision when handlers are provided", () => {
+  const html = renderToStaticMarkup(
+    createElement(SupplySetupPanel, {
+      offerings,
+      agents: [{ agentId: "agt-live", label: "Coder Agent", currentRevision: 7 }],
+      onSubmitAccount: () => {},
+      onSaveServingHostPin: () => {},
+      onIssueRelaceGrant: () => {},
+      onRevokeRelaceGrant: () => {},
+      onSaveCustomEndpoint: () => {},
+    }),
+  );
+  assert.match(html, /type="password"/);
+  assert.match(html, /Coder Agent \(rev 7\)/);
+  assert.match(html, /Save Serving Host pin/);
+  assert.match(html, /Issue specialized grant/);
+  assert.match(html, /Save Custom Endpoint/);
 });
 
 test("PassiveSpendPanel defaults to Accounts, renders all four switches, Serving Host chips, and Unknown instead of $0", () => {

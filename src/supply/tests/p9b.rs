@@ -4,14 +4,15 @@ use crate::{
     store::{
         Store,
         supply::{
-            BillingMode, Card, ChargeKind, CostProvenance, Evidence, HoldState, Lineage,
-            NewToolGrant, PassiveSpendRecord, Pin, Protocol, Task, ToolGrantSettlement,
+            BillingMode, Card, ChargeKind, Choice, CostProvenance, Evidence, HoldState, Lineage,
+            NewToolGrant, PassiveSpendRecord, Pin, Protocol, Selector, Task, ToolGrantSettlement,
             ToolGrantTask,
         },
     },
     supply::{
         Floor,
         catalog::{
+            Admission, Initiator,
             custom::{
                 CustomEndpointRegistration, register_custom_endpoint, register_custom_endpoint_json,
             },
@@ -20,7 +21,7 @@ use crate::{
                 authorize_and_hold_tool_call, settle_tool_call,
             },
             openrouter::{
-                BillingClass, DispatchPhase, EffortLevel, GateCheckRequest, LineageRecord,
+                BillingClass, CandidateAttemptState, EffortLevel, GateCheckRequest, LineageRecord,
                 LineageRegistry, ModelFamily, OpenRouterCatalogEntry, PaidFallbackAuthorization,
                 RiskTier, RouteCandidate, RouteEvaluationContext, SelectionContext, ServingHostPin,
                 build_openrouter_request_body, can_substitute_model, check_lineage_gates,
@@ -28,6 +29,7 @@ use crate::{
                 reject_byok_options,
             },
         },
+        custody::{Binding, Projection},
         descriptor::{self, Auth, CustomEndpointSpec, ToolTask},
         pi::embeddings::{EmbeddingsRequest, validate_embeddings_reply},
     },
@@ -328,7 +330,7 @@ async fn openrouter_descriptor_large_catalog_lineage_fence_and_host_pins() -> Re
     let req_body = build_openrouter_request_body(
         &d,
         "anthropic/claude-opus-4.6",
-        "hi",
+        "Check docs for sk-ant-example and gateway.ai.cloudflare.com safely",
         "zdr",
         &hosts,
         Some(&good_pin),
@@ -336,6 +338,7 @@ async fn openrouter_descriptor_large_catalog_lineage_fence_and_host_pins() -> Re
     assert_eq!(req_body["provider"]["only"], json!(["anthropic"]));
     assert_eq!(req_body["provider"]["allow_fallbacks"], json!(false));
     assert_eq!(req_body["provider"]["zdr"], json!(true));
+    assert_eq!(req_body["provider"]["data_collection"], json!("deny"));
     // Unenforceable ZDR pin or relaxation refuses.
     assert!(
         build_openrouter_request_body(
@@ -400,6 +403,19 @@ async fn openrouter_descriptor_large_catalog_lineage_fence_and_host_pins() -> Re
     let ingested =
         ingest_openrouter_catalog(&db, "owner", &provider, &d, &registry, &entries).await?;
     assert_eq!(ingested.len(), 210);
+    // Repeated ingest with identical entries is idempotent (same IDs, rev 1, zero duplicates).
+    let repeated =
+        ingest_openrouter_catalog(&db, "owner", &provider, &d, &registry, &entries).await?;
+    assert_eq!(repeated, ingested);
+    // Changing an entry bumps its revision to 2 without creating a duplicate ID.
+    let mut updated_entries = entries.clone();
+    updated_entries[0].context_window = 256_000;
+    updated_entries[0].serving_hosts = vec!["fireworks".into(), "anthropic".into()];
+    let bumped =
+        ingest_openrouter_catalog(&db, "owner", &provider, &d, &registry, &updated_entries).await?;
+    assert_eq!(bumped[0].id, ingested[0].id);
+    assert_eq!(bumped[0].revision, 2);
+    assert_eq!(bumped[1], ingested[1]);
     let mut cursor = String::new();
     let mut seen = 0usize;
     loop {
@@ -454,8 +470,15 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
                 data_policy: "zdr".into(),
                 capabilities: [("agentic".into(), Evidence::Verified)].into(),
                 task: Task::Agentic,
+                serving_hosts: vec!["openai".into()],
             },
         )
+        .await?;
+    let choice = Choice {
+        offering_id: offering.id.clone(),
+        offering_revision: offering.revision,
+    };
+    db.bind_shortlist("owner", &agent, &choice, std::slice::from_ref(&choice))
         .await?;
     let mut registry = LineageRegistry::new(1)?;
     registry.register(
@@ -468,7 +491,6 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
             precision: Lineage::Exact,
         },
     )?;
-    let hosts = vec!["openai".into()];
     let pin = ServingHostPin {
         pinned_hosts: vec!["openai".into()],
         allow_fallbacks: false,
@@ -479,6 +501,7 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
         agent: agent.clone(),
         offering: offering.clone(),
         descriptor: &d,
+        descriptor_account_id: None,
         supply_v1: supply("openrouter", "pi", "ordinary-api-key-v1"),
         host_proof: None,
         billing: BillingClass::Subscription,
@@ -487,14 +510,14 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
         quota_available: false, // exhausted -> triggers fallback
         spend_cap_usd_micros: Some(500_000),
         estimated_cost_usd_micros: 100_000,
-        supported_hosts: &hosts,
         serving_host_pin: Some(&pin),
-        prior_attempt_phase: DispatchPhase::NotDispatched,
+        prior_attempt: CandidateAttemptState::Untried,
     };
     let fallback_paid = RouteCandidate {
         agent: agent.clone(),
         offering: offering.clone(),
         descriptor: &d,
+        descriptor_account_id: None,
         supply_v1: supply("openrouter", "pi", "ordinary-api-key-v1"),
         host_proof: None,
         billing: BillingClass::PaidApi,
@@ -503,9 +526,8 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
         quota_available: true,
         spend_cap_usd_micros: Some(500_000),
         estimated_cost_usd_micros: 100_000,
-        supported_hosts: &hosts,
         serving_host_pin: Some(&pin),
-        prior_attempt_phase: DispatchPhase::NotDispatched,
+        prior_attempt: CandidateAttemptState::Untried,
     };
     let base_ctx = RouteEvaluationContext {
         owner: "owner",
@@ -551,22 +573,23 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
         agent: agent.clone(),
         offering: offering.clone(),
         descriptor: &d,
+        descriptor_account_id: None,
         supply_v1: supply("openrouter", "pi", "ordinary-api-key-v1"),
         host_proof: None,
         billing: BillingClass::Subscription,
         permitted: true,
         agent_initiated_allowed: true,
-        quota_available: false,
+        quota_available: true,
         spend_cap_usd_micros: Some(500_000),
         estimated_cost_usd_micros: 100_000,
-        supported_hosts: &hosts,
         serving_host_pin: Some(&pin),
-        prior_attempt_phase: DispatchPhase::NotDispatched,
+        prior_attempt: CandidateAttemptState::ProvenNotDispatched,
     };
     let fallback2 = RouteCandidate {
         agent: agent.clone(),
         offering: offering.clone(),
         descriptor: &d,
+        descriptor_account_id: None,
         supply_v1: supply("openrouter", "pi", "ordinary-api-key-v1"),
         host_proof: None,
         billing: BillingClass::PaidApi,
@@ -575,40 +598,45 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
         quota_available: true,
         spend_cap_usd_micros: Some(500_000),
         estimated_cost_usd_micros: 100_000,
-        supported_hosts: &hosts,
         serving_host_pin: Some(&pin),
-        prior_attempt_phase: DispatchPhase::NotDispatched,
+        prior_attempt: CandidateAttemptState::Untried,
     };
     let approved_ctx = RouteEvaluationContext {
         paid_fallback_auth: Some(&auth),
         ..base_ctx
     };
+    // ProvenNotDispatched primary is skipped (not re-selected) and falls back cleanly.
     let approved =
         evaluate_route_with_fallback(&db, &approved_ctx, &GOOD, &[primary2, fallback2]).await?;
     assert_eq!(approved.selected, Some((agent.clone(), offering.clone())));
     assert_eq!(approved.refusals.len(), 1);
+    assert_eq!(
+        approved.refusals[0].reason,
+        "prior_attempt_failed_before_dispatch"
+    );
 
-    // Uncertain dispatch phase blocks fallback even with valid paid approval.
-    let primary3 = RouteCandidate {
+    // Uncertain dispatch on candidates[0] halts immediately without re-selecting or advancing.
+    let uncertain_primary = RouteCandidate {
         agent: agent.clone(),
         offering: offering.clone(),
         descriptor: &d,
+        descriptor_account_id: None,
         supply_v1: supply("openrouter", "pi", "ordinary-api-key-v1"),
         host_proof: None,
         billing: BillingClass::Subscription,
         permitted: true,
         agent_initiated_allowed: true,
-        quota_available: false,
+        quota_available: true,
         spend_cap_usd_micros: Some(500_000),
         estimated_cost_usd_micros: 100_000,
-        supported_hosts: &hosts,
         serving_host_pin: Some(&pin),
-        prior_attempt_phase: DispatchPhase::NotDispatched,
+        prior_attempt: CandidateAttemptState::DispatchedOrUncertain,
     };
-    let uncertain_fallback = RouteCandidate {
+    let untried_fallback = RouteCandidate {
         agent,
         offering,
         descriptor: &d,
+        descriptor_account_id: None,
         supply_v1: supply("openrouter", "pi", "ordinary-api-key-v1"),
         host_proof: None,
         billing: BillingClass::PaidApi,
@@ -617,16 +645,20 @@ async fn route_fallback_reauthorizes_from_scratch_and_gates_paid_transition() ->
         quota_available: true,
         spend_cap_usd_micros: Some(500_000),
         estimated_cost_usd_micros: 100_000,
-        supported_hosts: &hosts,
         serving_host_pin: Some(&pin),
-        prior_attempt_phase: DispatchPhase::DispatchedOrUncertain,
+        prior_attempt: CandidateAttemptState::Untried,
     };
-    let stopped =
-        evaluate_route_with_fallback(&db, &approved_ctx, &GOOD, &[primary3, uncertain_fallback])
-            .await?;
+    let stopped = evaluate_route_with_fallback(
+        &db,
+        &approved_ctx,
+        &GOOD,
+        &[uncertain_primary, untried_fallback],
+    )
+    .await?;
     assert!(stopped.selected.is_none());
+    assert_eq!(stopped.refusals.len(), 1);
     assert!(
-        stopped.refusals[1]
+        stopped.refusals[0]
             .reason
             .contains("cannot_fallback_after_dispatched_or_uncertain")
     );
@@ -642,7 +674,21 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
     let embed_profile = embed_ep.embed_profile.expect("embed profile");
 
     let account = "12345678-1234-1234-1234-123456789abc";
-    let (_dir, db, agent) = setup_store_with_agent("relace", account).await?;
+    let (dir, db, agent) = setup_store_with_agent("relace", account).await?;
+    let auth = ProviderAuthService::open(dir.path())?;
+    let relace_proj = Projection {
+        binding: Binding {
+            supply_v1: supply("relace", "pi", "ordinary-api-key-v1"),
+            backend: "pi.openai_chat".into(),
+            owner: "owner".into(),
+            account: account.into(),
+            custody: "portable".into(),
+            generation: 1,
+        },
+        descriptor_digest: relace.digest().into(),
+        account_id: None,
+    };
+    relace_proj.enroll(&auth, &relace, "relace-opaque-1")?;
     let provider = relace.register(&db, "owner", None, &GOOD).await?;
     let embed_model = db
         .append_supply(
@@ -670,6 +716,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
                 data_policy: "standard".into(),
                 capabilities: BTreeMap::from([("embed".into(), Evidence::Verified)]),
                 task: Task::Embed,
+                serving_hosts: Vec::new(),
             },
         )
         .await?;
@@ -699,6 +746,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
                 data_policy: "standard".into(),
                 capabilities: BTreeMap::from([("apply".into(), Evidence::Verified)]),
                 task: Task::Apply,
+                serving_hosts: Vec::new(),
             },
         )
         .await?;
@@ -777,6 +825,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
         assert!(
             authorize_and_hold_tool_call(
                 &db,
+                &auth,
                 &SpecializedToolDispatch {
                     owner: "owner",
                     grant_id: &embed_grant.grant_id,
@@ -806,6 +855,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
     assert!(
         authorize_and_hold_tool_call(
             &db,
+            &auth,
             &SpecializedToolDispatch {
                 owner: "owner",
                 grant_id: &embed_grant.grant_id,
@@ -833,6 +883,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
     // Reserve worst-case cost (600 of 1000 cap). Second concurrent 600 fails cap!
     let hold1 = authorize_and_hold_tool_call(
         &db,
+        &auth,
         &SpecializedToolDispatch {
             owner: "owner",
             grant_id: &embed_grant.grant_id,
@@ -858,6 +909,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
     assert!(
         authorize_and_hold_tool_call(
             &db,
+            &auth,
             &SpecializedToolDispatch {
                 owner: "owner",
                 grant_id: &embed_grant.grant_id,
@@ -963,35 +1015,45 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
         );
     }
 
-    // Settle op-embed-1 once by receipt; duplicate settle fails closed.
-    let settled = settle_tool_call(
-        &db,
-        &ToolReceiptAttribution {
-            owner: "owner",
-            operation_id: "op-embed-1",
-            receipt_id: "rcpt-embed-1",
-            account_id: account,
-            entitlement_id: "ent-1",
-            provider_key: "relace",
-            offering: &embed_offering,
-            model_id: &embed_model.id,
-            agent_id: &agent.id,
-            pricing_revision: 1,
-            actual_usd_micros: validated.billed_usd_micros,
-            input_tokens: Some(i64::try_from(validated.prompt_tokens)?),
-            output_tokens: None,
-            now_ms: 2_500,
-        },
-    )
-    .await?;
+    // Settle op-embed-1 atomically in one transaction (hold + grant + passive_spend_ledger).
+    let attr = ToolReceiptAttribution {
+        owner: "owner",
+        operation_id: "op-embed-1",
+        receipt_id: "rcpt-embed-1",
+        pricing_revision: 1,
+        actual_usd_micros: validated.billed_usd_micros,
+        input_tokens: Some(i64::try_from(validated.prompt_tokens)?),
+        output_tokens: None,
+        now_ms: 2_500,
+    };
+    let settled = settle_tool_call(&db, &attr).await?;
     assert_eq!(settled.state, HoldState::Settled);
+    // Exact same (receipt_id, actual_usd_micros) replay is idempotent and returns existing hold.
+    let replayed = settle_tool_call(&db, &attr).await?;
+    assert_eq!(replayed, settled);
+    // Conflicting receipt or amount replay fails closed.
+    assert!(
+        db.finalize_tool_grant_cost(
+            "owner",
+            "op-embed-1",
+            ToolGrantSettlement::Settled {
+                receipt_id: "rcpt-embed-conflict".into(),
+                actual_usd_micros: 50,
+                spend: None,
+            },
+            2_600,
+        )
+        .await
+        .is_err()
+    );
     assert!(
         db.finalize_tool_grant_cost(
             "owner",
             "op-embed-1",
             ToolGrantSettlement::Settled {
                 receipt_id: "rcpt-embed-1".into(),
-                actual_usd_micros: 50,
+                actual_usd_micros: 51,
+                spend: None,
             },
             2_600,
         )
@@ -1005,6 +1067,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
     // Invalid reply retains uncertain hold and blocks releasing it as non-dispatched.
     authorize_and_hold_tool_call(
         &db,
+        &auth,
         &SpecializedToolDispatch {
             owner: "owner",
             grant_id: &embed_grant.grant_id,
@@ -1058,6 +1121,7 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
     assert!(
         authorize_and_hold_tool_call(
             &db,
+            &auth,
             &SpecializedToolDispatch {
                 owner: "owner",
                 grant_id: &embed_grant.grant_id,
@@ -1082,10 +1146,19 @@ async fn relace_grants_isolation_budget_race_and_embeddings_v1_strict_validation
         .is_err()
     );
 
-    // Passive spend ledger deduplicates retries and forbids Unknown = $0.
+    // Passive spend ledger derived account/entitlement/provider/offering/model/agent from grant.
     let spend = db.list_passive_spend("owner", 10).await?;
     assert_eq!(spend.len(), 1);
     assert_eq!(spend[0].charge_kind, ChargeKind::Tool);
+    assert_eq!(spend[0].account_id, account);
+    assert_eq!(spend[0].entitlement_id.as_deref(), Some("ent-1"));
+    assert_eq!(spend[0].provider_key.as_deref(), Some("relace"));
+    assert_eq!(
+        spend[0].offering_id.as_deref(),
+        Some(embed_offering.id.as_str())
+    );
+    assert_eq!(spend[0].model_id.as_deref(), Some(embed_model.id.as_str()));
+    assert_eq!(spend[0].agent_id.as_deref(), Some(agent.id.as_str()));
     assert!(!db.append_passive_spend("owner", &spend[0]).await?);
     assert!(
         db.append_passive_spend(
@@ -1256,5 +1329,769 @@ async fn custom_endpoint_enforces_destination_guards_and_origin_change_rotation(
     .await?;
     assert_eq!(second.record.origin, "https://two.example.org");
     assert_eq!(second.record.credential_generation, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn custom_endpoint_same_origin_rev2_and_vault_first_validation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
+    db.migrate().await?;
+    let auth = ProviderAuthService::open(dir.path())?;
+    let account = "22222222-2222-4222-8222-222222222222";
+
+    let spec_v1 = CustomEndpointSpec {
+        provider_key: "custom-same".into(),
+        revision: 1,
+        label: "Lab v1".into(),
+        base_url: "https://one.example.org/v1/chat/completions".into(),
+        protocol: descriptor::Protocol::OpenaiChat,
+        auth: Auth::Bearer,
+        models: vec!["lab-1".into()],
+    };
+    // Rejected tokens (sk-ant-, ya29.) must fail BEFORE any DB write.
+    for bad_token in ["sk-ant-forbidden", "ya29.forbidden"] {
+        assert!(
+            register_custom_endpoint(
+                &db,
+                &auth,
+                &spec_v1,
+                &CustomEndpointRegistration {
+                    owner: "owner",
+                    account_id: account,
+                    expected_revision: 0,
+                    provider_head: None,
+                    credential_generation: 1,
+                    owner_confirmed_origin_change: false,
+                    api_token: bad_token,
+                    now_ms: 1_000,
+                },
+                &GOOD,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            db.custom_endpoint_head("owner", "custom-same")
+                .await?
+                .is_none()
+        );
+    }
+
+    // Retry rev 1 with valid token succeeds cleanly at expected_revision = 0.
+    let v1 = register_custom_endpoint(
+        &db,
+        &auth,
+        &spec_v1,
+        &CustomEndpointRegistration {
+            owner: "owner",
+            account_id: account,
+            expected_revision: 0,
+            provider_head: None,
+            credential_generation: 1,
+            owner_confirmed_origin_change: false,
+            api_token: "opaque-v1",
+            now_ms: 1_100,
+        },
+        &GOOD,
+    )
+    .await?;
+    assert_eq!(v1.record.revision, 1);
+
+    // Same-origin rev 2 update (new label, path, models) succeeds with gen=2 and confirmed=false.
+    let spec_v2 = CustomEndpointSpec {
+        provider_key: "custom-same".into(),
+        revision: 2,
+        label: "Lab v2".into(),
+        base_url: "https://one.example.org/v2/chat/completions".into(),
+        protocol: descriptor::Protocol::OpenaiChat,
+        auth: Auth::Bearer,
+        models: vec!["lab-1".into(), "lab-2".into()],
+    };
+    let v2 = register_custom_endpoint(
+        &db,
+        &auth,
+        &spec_v2,
+        &CustomEndpointRegistration {
+            owner: "owner",
+            account_id: account,
+            expected_revision: 1,
+            provider_head: Some(&v1.provider_pin),
+            credential_generation: 2,
+            owner_confirmed_origin_change: false,
+            api_token: "opaque-v2",
+            now_ms: 2_000,
+        },
+        &GOOD,
+    )
+    .await?;
+    assert_eq!(v2.record.revision, 2);
+    assert_eq!(v2.record.origin, "https://one.example.org");
+    assert_eq!(v2.record.models.len(), 2);
+
+    // Failed origin-change attempt with rejected token preserves DB & vault origin on retry.
+    let spec_v3_new_origin = CustomEndpointSpec {
+        provider_key: "custom-same".into(),
+        revision: 3,
+        label: "Lab v3".into(),
+        base_url: "https://two.example.org/v1/chat/completions".into(),
+        protocol: descriptor::Protocol::OpenaiChat,
+        auth: Auth::Bearer,
+        models: vec!["lab-1".into()],
+    };
+    assert!(
+        register_custom_endpoint(
+            &db,
+            &auth,
+            &spec_v3_new_origin,
+            &CustomEndpointRegistration {
+                owner: "owner",
+                account_id: account,
+                expected_revision: 2,
+                provider_head: Some(&v2.provider_pin),
+                credential_generation: 3,
+                owner_confirmed_origin_change: true,
+                api_token: "sk-ant-rejected",
+                now_ms: 3_000,
+            },
+            &GOOD,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        db.custom_endpoint_head("owner", "custom-same").await?,
+        Some((2, "https://one.example.org".into(), 2))
+    );
+    // Retrying new origin without confirmation MUST still be refused.
+    assert!(
+        register_custom_endpoint(
+            &db,
+            &auth,
+            &spec_v3_new_origin,
+            &CustomEndpointRegistration {
+                owner: "owner",
+                account_id: account,
+                expected_revision: 2,
+                provider_head: Some(&v2.provider_pin),
+                credential_generation: 3,
+                owner_confirmed_origin_change: false,
+                api_token: "opaque-v3",
+                now_ms: 3_100,
+            },
+            &GOOD,
+        )
+        .await
+        .is_err()
+    );
+    // Retrying with confirmation and fresh key succeeds cleanly.
+    let v3 = register_custom_endpoint(
+        &db,
+        &auth,
+        &spec_v3_new_origin,
+        &CustomEndpointRegistration {
+            owner: "owner",
+            account_id: account,
+            expected_revision: 2,
+            provider_head: Some(&v2.provider_pin),
+            credential_generation: 3,
+            owner_confirmed_origin_change: true,
+            api_token: "opaque-v3",
+            now_ms: 3_200,
+        },
+        &GOOD,
+    )
+    .await?;
+    assert_eq!(v3.record.revision, 3);
+    assert_eq!(v3.record.origin, "https://two.example.org");
+    Ok(())
+}
+
+struct TestOpenRouterPiCatalog {
+    digest: String,
+    manifest: crate::store::provider_accounts::agent_use::PiManifest,
+}
+impl crate::supply::catalog::sealed::Installed for TestOpenRouterPiCatalog {}
+impl crate::supply::catalog::PiCatalog for TestOpenRouterPiCatalog {
+    fn signed_pi(
+        &self,
+    ) -> Option<(
+        String,
+        crate::store::provider_accounts::agent_use::PiManifest,
+    )> {
+        Some((self.digest.clone(), self.manifest.clone()))
+    }
+}
+
+fn test_pi_catalog_for(vendor: &str) -> Result<TestOpenRouterPiCatalog> {
+    use crate::provider_catalog::sdk::{
+        StandardProviderSource,
+        backend::{Backend, BackendMethod, CredentialKind, Custody},
+        build_package,
+    };
+    use sha2::{Digest, Sha256};
+    let source: StandardProviderSource = serde_json::from_str(include_str!(
+        "../../../plugins/matrix-pi-openai/provider.json"
+    ))?;
+    let mut package = build_package(source.compile()?)?;
+    let m = &mut package.manifest;
+    m.id = "matrix-pi".into();
+    m.authentication.schema_version = 2;
+    m.authentication.portable_schema = "ordinary-api-key-v1".into();
+    m.authentication.projection_schema = "matrix-pi-v1".into();
+    m.backends = Some(vec![Backend {
+        id: format!("matrix-pi.{vendor}"),
+        vendor: vendor.into(),
+        available: true,
+        methods: vec![BackendMethod {
+            id: m.authentication.methods[0].id.clone(),
+            kind: CredentialKind::ApiKey,
+            credential_schema: "ordinary-api-key-v1".into(),
+            custody: Custody::Portable,
+            requires_host_placement_pin: false,
+            service_admission_required: true,
+            network_constraints: vec![],
+            identity_extractor: "subject".into(),
+        }],
+        runtime: m.runtime.clone(),
+        projection: m.authentication.clone(),
+        model_catalog: Default::default(),
+        presets: m.configuration.presets.clone(),
+        usage_collector: "usage".into(),
+    }]);
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&m)?));
+    Ok(TestOpenRouterPiCatalog {
+        digest,
+        manifest: package.manifest,
+    })
+}
+
+#[tokio::test]
+async fn openrouter_discovered_model_signed_pinned_launch_emits_host_and_zdr_pins() -> Result<()> {
+    let d = descriptor::openrouter()?;
+    let account = "33333333-3333-4333-8333-333333333333";
+    let (dir, db, agent) = setup_store_with_agent("openrouter", account).await?;
+    let auth = ProviderAuthService::open(dir.path())?;
+    let catalog = test_pi_catalog_for(d.key())?;
+
+    let provider = d.register(&db, "owner", None, &GOOD).await?;
+    // Discovered model NOT present in openrouter.json static list.
+    let remote_id = "x-ai/grok-4-discovered";
+    assert!(!d.models().iter().any(|m| m == remote_id));
+    let mut registry = LineageRegistry::new(1)?;
+    registry.register(
+        "openrouter",
+        remote_id,
+        LineageRecord {
+            canonical_id: "grok-4".into(),
+            maker: "xai".into(),
+            family: ModelFamily::Grok,
+            precision: Lineage::Exact,
+        },
+    )?;
+    let ingested = ingest_openrouter_catalog(
+        &db,
+        "owner",
+        &provider,
+        &d,
+        &registry,
+        &[OpenRouterCatalogEntry {
+            remote_id: remote_id.into(),
+            context_window: 131_072,
+            pricing_revision: 2,
+            data_policy: "zdr".into(),
+            zdr_supported: true,
+            serving_hosts: vec!["fireworks".into(), "together".into()],
+        }],
+    )
+    .await?;
+    // Promote discovered offering to verified agentic capability on rev 2.
+    let mut card = db
+        .supply_revision("owner", crate::store::supply::Facet::Offering, &ingested[0])
+        .await?;
+    if let Card::Offering { capabilities, .. } = &mut card {
+        capabilities.insert("agentic".into(), Evidence::Verified);
+    }
+    let verified_offering = db.append_supply("owner", Some(&ingested[0]), &card).await?;
+    let choice = Choice {
+        offering_id: verified_offering.id.clone(),
+        offering_revision: verified_offering.revision,
+    };
+    db.bind_shortlist("owner", &agent, &choice, std::slice::from_ref(&choice))
+        .await?;
+
+    let projection = Projection {
+        binding: Binding {
+            supply_v1: supply(d.key(), "pi", "ordinary-api-key-v1"),
+            backend: "pi.openai_chat".into(),
+            owner: "owner".into(),
+            account: account.into(),
+            custody: "portable".into(),
+            generation: 1,
+        },
+        descriptor_digest: d.digest().into(),
+        account_id: None,
+    };
+    projection.enroll(&auth, &d, "or-opaque-token")?;
+
+    let pin = ServingHostPin {
+        pinned_hosts: vec!["fireworks".into()],
+        allow_fallbacks: false,
+        require_zdr: true,
+        data_collection_deny: true,
+    };
+    let signed = Admission {
+        catalog: &catalog,
+        initiator: Initiator::Person,
+        owner: "owner",
+        agent: &agent,
+        selection: Selector::Exact(&choice),
+        projection: &projection,
+        descriptor: &d,
+        operation_id: "op-or-pinned-1",
+        machine_key: "hawk-key",
+        input: "Explain why sk-ant-example should never appear in provider options",
+    }
+    .sign_pinned(&db, &auth, Some(pin.clone()))
+    .await?;
+
+    let body = signed
+        .launch
+        .inference(
+            &d,
+            "Explain why sk-ant-example should never appear in provider options",
+        )
+        .body()?;
+    assert_eq!(body["model"], json!(remote_id));
+    assert_eq!(body["provider"]["only"], json!(["fireworks"]));
+    assert_eq!(body["provider"]["order"], json!(["fireworks"]));
+    assert_eq!(body["provider"]["allow_fallbacks"], json!(false));
+    assert_eq!(body["provider"]["zdr"], json!(true));
+    assert_eq!(body["provider"]["data_collection"], json!("deny"));
+
+    // A Serving Host pin on a descriptor that cannot represent it fails closed.
+    let cf = descriptor::cloudflare()?;
+    assert!(
+        crate::supply::pi::Inference {
+            descriptor: &cf,
+            account_id: Some("0123456789abcdef0123456789abcdef"),
+            model: &cf.models()[0],
+            input: "hello",
+        }
+        .body_with_pin(
+            Some(("off-cf", 1)),
+            Some("zdr"),
+            &["fireworks".into()],
+            Some(&pin),
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn route_reauthorization_enforces_shortlist_provider_and_cloudflare_account_id() -> Result<()>
+{
+    let cf = descriptor::cloudflare()?;
+    let cf_acct_hex = "0123456789abcdef0123456789abcdef";
+    let account = "44444444-4444-4444-8444-444444444444";
+    let (_dir, db, agent) = setup_store_with_agent("cloudflare-workers-ai", account).await?;
+    let cf_provider = cf.register(&db, "owner", None, &GOOD).await?;
+    let model = db
+        .append_supply(
+            "owner",
+            None,
+            &Card::Model {
+                canonical_id: "deepseek-r1".into(),
+                maker: "deepseek".into(),
+                lineage: Lineage::Exact,
+            },
+        )
+        .await?;
+    let cf_offering = db
+        .append_supply(
+            "owner",
+            None,
+            &Card::Offering {
+                provider: cf_provider.clone(),
+                model: model.clone(),
+                remote_id: cf.models()[0].clone(),
+                endpoint: cf.endpoint(Some(cf_acct_hex))?.to_string(),
+                protocol: Protocol::OpenaiChat,
+                pricing_revision: 1,
+                context_window: 65_536,
+                data_policy: "standard".into(),
+                capabilities: [("agentic".into(), Evidence::Verified)].into(),
+                task: Task::Agentic,
+                serving_hosts: Vec::new(),
+            },
+        )
+        .await?;
+    let mut registry = LineageRegistry::new(1)?;
+    registry.register(
+        cf.key(),
+        &cf.models()[0],
+        LineageRecord {
+            canonical_id: "deepseek-r1".into(),
+            maker: "deepseek".into(),
+            family: ModelFamily::DeepSeek,
+            precision: Lineage::Exact,
+        },
+    )?;
+    let ctx = RouteEvaluationContext {
+        owner: "owner",
+        route_id: "rte-cf",
+        route_revision: 1,
+        primary_billing: BillingClass::PaidApi,
+        selection: SelectionContext::Route,
+        gates: GateCheckRequest {
+            risk: RiskTier::Routine,
+            effort: EffortLevel::Medium,
+            explicit_fable_request: false,
+            explicit_owner_effort_approval: false,
+            author_family: None,
+            is_review: false,
+        },
+        lineage: &registry,
+        paid_fallback_auth: None,
+        now_ms: 1_000,
+    };
+    let make_candidate = |ag: Pin, off: Pin, acct: Option<&'static str>| RouteCandidate {
+        agent: ag,
+        offering: off,
+        descriptor: &cf,
+        descriptor_account_id: acct,
+        supply_v1: supply(cf.key(), "pi", "ordinary-api-key-v1"),
+        host_proof: None,
+        billing: BillingClass::PaidApi,
+        permitted: true,
+        agent_initiated_allowed: true,
+        quota_available: true,
+        spend_cap_usd_micros: Some(500_000),
+        estimated_cost_usd_micros: 10_000,
+        serving_host_pin: None,
+        prior_attempt: CandidateAttemptState::Untried,
+    };
+
+    // Foreign Provider card is rejected at shortlist bind time.
+    let or = descriptor::openrouter()?;
+    let or_provider = or.register(&db, "owner", None, &GOOD).await?;
+    let foreign_offering = db
+        .append_supply(
+            "owner",
+            None,
+            &Card::Offering {
+                provider: or_provider,
+                model: model.clone(),
+                remote_id: cf.models()[0].clone(),
+                endpoint: cf.endpoint(Some(cf_acct_hex))?.to_string(),
+                protocol: Protocol::OpenaiChat,
+                pricing_revision: 1,
+                context_window: 65_536,
+                data_policy: "standard".into(),
+                capabilities: [("agentic".into(), Evidence::Verified)].into(),
+                task: Task::Agentic,
+                serving_hosts: Vec::new(),
+            },
+        )
+        .await?;
+    let foreign_choice = Choice {
+        offering_id: foreign_offering.id.clone(),
+        offering_revision: foreign_offering.revision,
+    };
+    assert!(
+        db.bind_shortlist(
+            "owner",
+            &agent,
+            &foreign_choice,
+            std::slice::from_ref(&foreign_choice),
+        )
+        .await
+        .is_err()
+    );
+
+    // Mismatched Provider descriptor digest on same provider_key is refused in reauthorization.
+    let stale_cf_provider = db
+        .append_supply(
+            "owner",
+            Some(&cf_provider),
+            &Card::Provider {
+                provider_key: cf.key().into(),
+                label: cf.label().into(),
+                descriptor_digest: "f".repeat(64),
+                endpoint: cf.origin().into(),
+            },
+        )
+        .await?;
+    let stale_offering = db
+        .append_supply(
+            "owner",
+            None,
+            &Card::Offering {
+                provider: stale_cf_provider,
+                model,
+                remote_id: cf.models()[0].clone(),
+                endpoint: cf.endpoint(Some(cf_acct_hex))?.to_string(),
+                protocol: Protocol::OpenaiChat,
+                pricing_revision: 1,
+                context_window: 65_536,
+                data_policy: "standard".into(),
+                capabilities: [("agentic".into(), Evidence::Verified)].into(),
+                task: Task::Agentic,
+                serving_hosts: Vec::new(),
+            },
+        )
+        .await?;
+
+    // Unshortlisted offering is refused.
+    let unshortlisted = evaluate_route_with_fallback(
+        &db,
+        &ctx,
+        &GOOD,
+        &[make_candidate(
+            agent.clone(),
+            cf_offering.clone(),
+            Some(cf_acct_hex),
+        )],
+    )
+    .await?;
+    assert!(unshortlisted.selected.is_none());
+
+    // Bind shortlist -> Cloudflare Workers AI candidate with 32-hex account_id succeeds!
+    let choice = Choice {
+        offering_id: cf_offering.id.clone(),
+        offering_revision: cf_offering.revision,
+    };
+    let stale_choice = Choice {
+        offering_id: stale_offering.id.clone(),
+        offering_revision: stale_offering.revision,
+    };
+    db.bind_shortlist("owner", &agent, &choice, &[choice.clone(), stale_choice])
+        .await?;
+    let ok = evaluate_route_with_fallback(
+        &db,
+        &ctx,
+        &GOOD,
+        &[make_candidate(
+            agent.clone(),
+            cf_offering.clone(),
+            Some(cf_acct_hex),
+        )],
+    )
+    .await?;
+    assert_eq!(ok.selected, Some((agent.clone(), cf_offering.clone())));
+
+    let bad_provider = evaluate_route_with_fallback(
+        &db,
+        &ctx,
+        &GOOD,
+        &[make_candidate(
+            agent.clone(),
+            stale_offering,
+            Some(cf_acct_hex),
+        )],
+    )
+    .await?;
+    assert!(bad_provider.selected.is_none());
+    assert!(
+        bad_provider.refusals[0]
+            .reason
+            .contains("provider_descriptor_mismatch")
+    );
+
+    // Superseded Agent revision fails.
+    db.execute_for_test(&format!(
+        "UPDATE agents SET current_revision = 2 WHERE owner_user_id = 'owner' AND id = '{}'",
+        agent.id
+    ))
+    .await?;
+    let superseded = evaluate_route_with_fallback(
+        &db,
+        &ctx,
+        &GOOD,
+        &[make_candidate(
+            agent.clone(),
+            cf_offering.clone(),
+            Some(cf_acct_hex),
+        )],
+    )
+    .await?;
+    assert!(superseded.selected.is_none());
+
+    // Archived Agent fails even when revision matches.
+    db.execute_for_test(&format!(
+        "UPDATE agents SET current_revision = 1, archived = 1 WHERE owner_user_id = 'owner' AND id = '{}'",
+        agent.id
+    ))
+    .await?;
+    let archived = evaluate_route_with_fallback(
+        &db,
+        &ctx,
+        &GOOD,
+        &[make_candidate(agent, cf_offering, Some(cf_acct_hex))],
+    )
+    .await?;
+    assert!(archived.selected.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn relace_grant_dispatch_refuses_disabled_account_rotated_credential_and_archived_or_revised_agent()
+-> Result<()> {
+    let relace = descriptor::relace()?;
+    let (embed_url, _) = relace.tool_endpoint(ToolTask::Embed, None)?;
+    let account = "55555555-5555-4555-8555-555555555555";
+    let (dir, db, agent) = setup_store_with_agent("relace", account).await?;
+    let auth = ProviderAuthService::open(dir.path())?;
+    let mut proj = Projection {
+        binding: Binding {
+            supply_v1: supply("relace", "pi", "ordinary-api-key-v1"),
+            backend: "pi.openai_chat".into(),
+            owner: "owner".into(),
+            account: account.into(),
+            custody: "portable".into(),
+            generation: 1,
+        },
+        descriptor_digest: relace.digest().into(),
+        account_id: None,
+    };
+    proj.enroll(&auth, &relace, "relace-gen-1")?;
+    let provider = relace.register(&db, "owner", None, &GOOD).await?;
+    let model = db
+        .append_supply(
+            "owner",
+            None,
+            &Card::Model {
+                canonical_id: "relace-embed-v1".into(),
+                maker: "relace".into(),
+                lineage: Lineage::Exact,
+            },
+        )
+        .await?;
+    let offering = db
+        .append_supply(
+            "owner",
+            None,
+            &Card::Offering {
+                provider,
+                model,
+                remote_id: "relace-embed-v1".into(),
+                endpoint: embed_url.to_string(),
+                protocol: Protocol::EmbeddingsV1,
+                pricing_revision: 1,
+                context_window: 8192,
+                data_policy: "standard".into(),
+                capabilities: BTreeMap::from([("embed".into(), Evidence::Verified)]),
+                task: Task::Embed,
+                serving_hosts: Vec::new(),
+            },
+        )
+        .await?;
+    let grant = db
+        .issue_tool_grant(
+            "owner",
+            &NewToolGrant {
+                owner_confirmed: true,
+                agent: agent.clone(),
+                tool_id: "relace.embed".into(),
+                tool_revision: 1,
+                task: ToolGrantTask::Embed,
+                offering: offering.clone(),
+                account_id: account.into(),
+                credential_generation: 1,
+                entitlement_id: "ent-1".into(),
+                expires_at_ms: 100_000,
+                cap_usd_micros: 10_000,
+                now_ms: 1_000,
+            },
+        )
+        .await?;
+
+    let try_hold = |op: &'static str| {
+        let db = &db;
+        let auth = &auth;
+        let grant_id = &grant.grant_id;
+        let agent = &agent;
+        let offering = &offering;
+        let relace = &relace;
+        async move {
+            authorize_and_hold_tool_call(
+                db,
+                auth,
+                &SpecializedToolDispatch {
+                    owner: "owner",
+                    grant_id,
+                    operation_id: op,
+                    invocation_class: InvocationClass::SpecializedTool(ToolGrantTask::Embed),
+                    agent,
+                    tool_id: "relace.embed",
+                    tool_revision: 1,
+                    offering,
+                    account_id: account,
+                    credential_generation: 1,
+                    entitlement_id: "ent-1",
+                    descriptor: relace,
+                    worst_case_usd_micros: Some(100),
+                    narrower_cap_usd_micros: None,
+                    explicit_block: false,
+                    now_ms: 2_000,
+                },
+                &GOOD,
+            )
+            .await
+        }
+    };
+
+    // 1. Disabled account is refused.
+    db.execute_for_test(&format!(
+        r#"UPDATE provider_account_registries SET revision=2, value='{{"revision":2,"accounts":[{{"id":"{account}","provider_id":"matrix-pi","label":"test","enabled":false,"portable_credentials":true}}],"defaults":{{}}}}' WHERE owner_user_id='owner'"#
+    ))
+    .await?;
+    assert!(try_hold("op-disabled").await.is_err());
+
+    // 2. Revoking account is refused.
+    db.execute_for_test(&format!(
+        r#"UPDATE provider_account_registries SET revision=3, value='{{"revision":3,"accounts":[{{"id":"{account}","provider_id":"matrix-pi","label":"test","enabled":true,"revoking":true,"portable_credentials":true}}],"defaults":{{}}}}' WHERE owner_user_id='owner'"#
+    ))
+    .await?;
+    assert!(try_hold("op-revoking").await.is_err());
+
+    // Restore healthy account.
+    db.execute_for_test(&format!(
+        r#"UPDATE provider_account_registries SET revision=4, value='{{"revision":4,"accounts":[{{"id":"{account}","provider_id":"matrix-pi","label":"test","enabled":true,"portable_credentials":true}}],"defaults":{{}}}}' WHERE owner_user_id='owner'"#
+    ))
+    .await?;
+
+    // 3. Superseded Agent revision is refused.
+    db.execute_for_test(&format!(
+        "UPDATE agents SET current_revision = 2 WHERE owner_user_id = 'owner' AND id = '{}'",
+        agent.id
+    ))
+    .await?;
+    assert!(try_hold("op-revised-agent").await.is_err());
+
+    // 4. Archived Agent is refused.
+    db.execute_for_test(&format!(
+        "UPDATE agents SET current_revision = 1, archived = 1 WHERE owner_user_id = 'owner' AND id = '{}'",
+        agent.id
+    ))
+    .await?;
+    assert!(try_hold("op-archived-agent").await.is_err());
+
+    // Restore healthy Agent.
+    db.execute_for_test(&format!(
+        "UPDATE agents SET current_revision = 1, archived = 0 WHERE owner_user_id = 'owner' AND id = '{}'",
+        agent.id
+    ))
+    .await?;
+
+    // 5. Rotated vault credential (gen 2 while grant binds gen 1) is refused.
+    proj.binding.generation = 2;
+    proj.enroll(&auth, &relace, "relace-gen-2")?;
+    let err = try_hold("op-rotated-cred").await.unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("rotated_or_mismatched_credential_generation")
+    );
     Ok(())
 }

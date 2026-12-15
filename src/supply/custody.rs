@@ -133,6 +133,22 @@ impl Projection {
             .rotate_pi_origin(&target, token, owner_confirmed)
     }
     #[cfg(feature = "full")]
+    pub fn sync_custom_vault(
+        &self,
+        service: &crate::provider_service::ProviderAuthService,
+        d: &super::descriptor::Verified,
+        token: &str,
+        owner_confirmed_origin_change: bool,
+    ) -> Result<bool> {
+        let target = self.vault_target(d)?;
+        let id = serde_json::from_value(serde_json::Value::String(self.binding.account.clone()))?;
+        service.account(&id)?.enroll_or_rotate_custom_pi(
+            &target,
+            token,
+            owner_confirmed_origin_change,
+        )
+    }
+    #[cfg(feature = "full")]
     pub fn seal(
         &self,
         service: &crate::provider_service::ProviderAuthService,
@@ -144,6 +160,28 @@ impl Projection {
         let id = serde_json::from_value(serde_json::Value::String(self.binding.account.clone()))?;
         service.account(&id)?.seal_pi_supply(machine, &target, wipe)
     }
+}
+
+#[cfg(feature = "full")]
+pub fn vault_bound_origin(
+    service: &crate::provider_service::ProviderAuthService,
+    account: &str,
+) -> Result<Option<(u64, String)>> {
+    let id = serde_json::from_value(serde_json::Value::String(account.into()))?;
+    let Some((generation, audience)) = service.account(&id)?.pi_bound_audience()? else {
+        return Ok(None);
+    };
+    let origin = url::Url::parse(&audience)?.origin().ascii_serialization();
+    Ok(Some((generation, origin)))
+}
+
+#[cfg(feature = "full")]
+pub fn vault_current_generation(
+    service: &crate::provider_service::ProviderAuthService,
+    account: &str,
+) -> Result<Option<u64>> {
+    let id = serde_json::from_value(serde_json::Value::String(account.into()))?;
+    service.account(&id)?.pi_current_generation()
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -161,7 +199,7 @@ pub struct Launch {
     pub input_digest: String,
 }
 impl Launch {
-    pub fn proof(&self) -> Result<Vec<u8>> {
+    fn validate_evidence(&self) -> Result<()> {
         ensure!(
             self.agent_revision > 0
                 && self.offering_revision > 0
@@ -172,6 +210,10 @@ impl Launch {
                 && !self.machine_key.is_empty(),
             "missing launch evidence"
         );
+        Ok(())
+    }
+    pub fn proof(&self) -> Result<Vec<u8>> {
+        self.validate_evidence()?;
         self.projection
             .binding
             .frame(Operation::Launch, &serde_json::to_vec(self)?)
@@ -181,6 +223,54 @@ impl Launch {
 #[serde(deny_unknown_fields)]
 pub struct SignedLaunch {
     pub launch: Launch,
+    pub signature: String,
+}
+
+/// Signed launch payload carrying immutable Offering serving-host metadata and
+/// optional Serving Host / ZDR pin into the outbound `PinnedInference` request.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinnedLaunch {
+    #[serde(flatten)]
+    pub launch: Launch,
+    pub offering_data_policy: String,
+    #[serde(default)]
+    pub supported_serving_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_host_pin: Option<super::pi::ServingHostPin>,
+}
+impl PinnedLaunch {
+    pub fn proof(&self) -> Result<Vec<u8>> {
+        self.launch.validate_evidence()?;
+        self.launch
+            .projection
+            .binding
+            .frame(Operation::Launch, &serde_json::to_vec(self)?)
+    }
+    pub fn inference<'a>(
+        &'a self,
+        descriptor: &'a super::descriptor::Verified,
+        input: &'a str,
+    ) -> super::pi::PinnedInference<'a> {
+        super::pi::PinnedInference {
+            inference: super::pi::Inference {
+                descriptor,
+                account_id: self.launch.projection.account_id.as_deref(),
+                model: &self.launch.remote_id,
+                input,
+            },
+            offering_id: &self.launch.offering_id,
+            offering_revision: self.launch.offering_revision,
+            offering_data_policy: &self.offering_data_policy,
+            supported_serving_hosts: &self.supported_serving_hosts,
+            serving_host_pin: self.serving_host_pin.as_ref(),
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedPinnedLaunch {
+    pub launch: PinnedLaunch,
     pub signature: String,
 }
 

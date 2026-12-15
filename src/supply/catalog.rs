@@ -3,9 +3,9 @@ pub mod custom;
 pub mod grants;
 pub mod openrouter;
 use super::{
-    custody::{Launch, Projection, SignedLaunch},
+    custody::{Launch, PinnedLaunch, Projection, SignedLaunch, SignedPinnedLaunch},
     descriptor::Verified,
-    pi::Inference,
+    pi::{Inference, ServingHostPin},
 };
 use crate::{
     provider_service::ProviderAuthService,
@@ -72,11 +72,16 @@ impl Admission<'_> {
         Ok(digest)
     }
 
-    /// Paid API inference requires already verified capability and an exact
-    /// lineage. Manual warnings and unknown-lineage exceptions aren't implied.
-    pub async fn sign(self, db: &Store, service: &ProviderAuthService) -> Result<SignedLaunch> {
+    async fn verify_agent_account(
+        &self,
+        db: &Store,
+    ) -> Result<(
+        crate::store::reader_floor::AgentRevision,
+        crate::store::reader_floor::AccountMetadata,
+        crate::store::provider_accounts::Registry,
+        String,
+    )> {
         let binding = &self.projection.binding;
-        let endpoint = self.projection.check(self.descriptor)?;
         ensure!(binding.owner == self.owner, "wrong owner");
         let agent = db
             .agent_revision(self.owner, &self.agent.id, self.agent.revision)
@@ -112,6 +117,22 @@ impl Admission<'_> {
                     && a.portable_credentials),
             "account unavailable"
         );
+        Ok((agent, row, registry, signed_release))
+    }
+
+    async fn prepare_launch(
+        &self,
+        db: &Store,
+        serving_host_pin: Option<ServingHostPin>,
+    ) -> Result<(
+        PinnedLaunch,
+        i64,
+        String,
+        crate::store::reader_floor::AccountMetadata,
+    )> {
+        let binding = &self.projection.binding;
+        let endpoint = self.projection.check(self.descriptor)?;
+        let (agent, row, registry, signed_release) = self.verify_agent_account(db).await?;
         let selected = db
             .select_offering(self.owner, self.agent, self.selection)
             .await?;
@@ -138,7 +159,9 @@ impl Admission<'_> {
             pricing_revision,
             remote_id,
             endpoint: target,
+            data_policy,
             capabilities,
+            serving_hosts,
             ..
         } = db
             .supply_revision(self.owner, Facet::Offering, &pin)
@@ -177,7 +200,12 @@ impl Admission<'_> {
             model: &remote_id,
             input: self.input,
         }
-        .body()?;
+        .body_with_pin(
+            Some((&pin.id, pin.revision)),
+            Some(&data_policy),
+            &serving_hosts,
+            serving_host_pin.as_ref(),
+        )?;
         let choice = crate::store::supply::Choice {
             offering_id: pin.id.clone(),
             offering_revision: pin.revision,
@@ -193,19 +221,35 @@ impl Admission<'_> {
                     == Some(&row),
             "account changed during admission"
         );
-        let launch = Launch {
-            projection: self.projection.clone(),
-            agent_id: self.agent.id.clone(),
-            agent_revision: self.agent.revision,
-            offering_id: pin.id,
-            offering_revision: pin.revision,
-            pricing_revision,
-            remote_id,
-            machine_key: self.machine_key.into(),
-            operation_id: self.operation_id.into(),
-            input_digest: format!("{:x}", Sha256::digest(self.input)),
+        let launch = PinnedLaunch {
+            launch: Launch {
+                projection: self.projection.clone(),
+                agent_id: self.agent.id.clone(),
+                agent_revision: self.agent.revision,
+                offering_id: pin.id,
+                offering_revision: pin.revision,
+                pricing_revision,
+                remote_id,
+                machine_key: self.machine_key.into(),
+                operation_id: self.operation_id.into(),
+                input_digest: format!("{:x}", Sha256::digest(self.input)),
+            },
+            offering_data_policy: data_policy,
+            supported_serving_hosts: serving_hosts,
+            serving_host_pin,
         };
-        let account = serde_json::from_value(serde_json::Value::String(binding.account.clone()))?;
+        Ok((launch, registry.revision, signed_release, row))
+    }
+
+    /// Paid API inference requires already verified capability and an exact
+    /// lineage. Manual warnings and unknown-lineage exceptions aren't implied.
+    pub async fn sign(self, db: &Store, service: &ProviderAuthService) -> Result<SignedLaunch> {
+        let (pinned, registry_revision, signed_release, row) =
+            self.prepare_launch(db, None).await?;
+        let launch = pinned.launch;
+        let account = serde_json::from_value(serde_json::Value::String(
+            self.projection.binding.account.clone(),
+        ))?;
         ensure!(
             self.verify_method(&row)? == signed_release,
             "signed method changed"
@@ -213,8 +257,33 @@ impl Admission<'_> {
         launch.proof()?;
         let signature = service
             .account(&account)?
-            .sign_pi_launch(db, registry.revision, &serde_json::to_vec(&launch)?)
+            .sign_pi_launch(db, registry_revision, &serde_json::to_vec(&launch)?)
             .await?;
         Ok(SignedLaunch { launch, signature })
+    }
+
+    /// Sign a launch carrying pinned Offering serving-host metadata and an
+    /// optional Serving Host / ZDR pin into the outbound `PinnedInference` body.
+    pub async fn sign_pinned(
+        self,
+        db: &Store,
+        service: &ProviderAuthService,
+        serving_host_pin: Option<ServingHostPin>,
+    ) -> Result<SignedPinnedLaunch> {
+        let (launch, registry_revision, signed_release, row) =
+            self.prepare_launch(db, serving_host_pin).await?;
+        let account = serde_json::from_value(serde_json::Value::String(
+            self.projection.binding.account.clone(),
+        ))?;
+        ensure!(
+            self.verify_method(&row)? == signed_release,
+            "signed method changed"
+        );
+        launch.proof()?;
+        let signature = service
+            .account(&account)?
+            .sign_pi_launch(db, registry_revision, &serde_json::to_vec(&launch)?)
+            .await?;
+        Ok(SignedPinnedLaunch { launch, signature })
     }
 }

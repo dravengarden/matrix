@@ -1,17 +1,23 @@
 //! OpenRouter large catalog ingestion & paging, trusted revisioned lineage
 //! resolution, auto/unmapped/untested fence, Serving Host & ZDR pins, and
 //! full-scratch Route fallback reauthorization (req-v2p902, req-v2p903, req-v2p905).
+pub use crate::supply::pi::{ServingHostPin, reject_byok_options};
 use crate::{
     store::{
         Store,
-        supply::{Card, Evidence, Facet, Lineage, Pin, Protocol, Task},
+        supply::{Card, Choice, Evidence, Facet, Lineage, Pin, Protocol, Selector, Task},
     },
-    supply::{Floor, HostProof, SupplyV1, descriptor::Verified, destination},
+    supply::{
+        Floor, HostProof, SupplyV1,
+        descriptor::Verified,
+        destination,
+        pi::{Inference, validate_serving_host_pin},
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -264,19 +270,6 @@ pub fn check_offering_fence(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ServingHostPin {
-    #[serde(default)]
-    pub pinned_hosts: Vec<String>,
-    #[serde(default)]
-    pub allow_fallbacks: bool,
-    #[serde(default)]
-    pub require_zdr: bool,
-    #[serde(default)]
-    pub data_collection_deny: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct OpenRouterCatalogEntry {
     pub remote_id: String,
     pub context_window: u32,
@@ -287,45 +280,9 @@ pub struct OpenRouterCatalogEntry {
     pub serving_hosts: Vec<String>,
 }
 
-/// Reject Anthropic BYOK forwarding options in any untrusted JSON configuration.
-pub fn reject_byok_options(raw: &Value) -> Result<()> {
-    if let Some(obj) = raw.as_object() {
-        for (key, value) in obj {
-            let lower = key.to_ascii_lowercase();
-            ensure!(
-                !lower.contains("byok")
-                    && !lower.contains("anthropic_api_key")
-                    && !lower.contains("forward_api_key")
-                    && !lower.contains("provider_key_forwarding")
-                    && !lower.contains("x-anthropic-api-key"),
-                "anthropic_byok_forwarding_forbidden"
-            );
-            reject_byok_options(value)?;
-        }
-    } else if let Some(arr) = raw.as_array() {
-        for item in arr {
-            reject_byok_options(item)?;
-        }
-    } else if let Some(text) = raw.as_str() {
-        ensure!(
-            !text.contains("sk-ant-") && !text.contains("gateway.ai.cloudflare.com"),
-            "anthropic_byok_forwarding_forbidden"
-        );
-    }
-    Ok(())
-}
-
-fn valid_serving_host(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
-        })
-}
-
 /// Validate Serving Host and data-policy (ZDR) pins before dispatch and build
 /// the closed OpenRouter request payload. Fails closed on unenforceable pins
-/// or any relaxation attempt.
+/// or any relaxation attempt. Never scans user prompt text for BYOK keywords.
 pub fn build_openrouter_request_body(
     descriptor: &Verified,
     remote_id: &str,
@@ -338,57 +295,25 @@ pub fn build_openrouter_request_body(
         descriptor.key() == "openrouter" && !remote_id.is_empty() && !input.is_empty(),
         "invalid openrouter request"
     );
-    let mut body = Map::new();
-    body.insert("model".into(), Value::String(remote_id.into()));
-    body.insert(
-        "messages".into(),
-        json!([{"role": "user", "content": input}]),
-    );
-    if let Some(pin) = pin {
-        let mut routing = Map::new();
-        if !pin.pinned_hosts.is_empty() {
-            ensure!(
-                descriptor.supports_serving_host_pin(),
-                "serving_host_pin_unsupported"
-            );
-            ensure!(!pin.allow_fallbacks, "serving_host_pin_relaxation_refused");
-            let mut dedup = BTreeSet::new();
-            for host in &pin.pinned_hosts {
-                ensure!(
-                    valid_serving_host(host)
-                        && dedup.insert(host.clone())
-                        && supported_hosts.iter().any(|h| h == host),
-                    "unenforceable_serving_host_pin"
-                );
-            }
-            routing.insert("order".into(), json!(pin.pinned_hosts));
-            routing.insert("only".into(), json!(pin.pinned_hosts));
-            routing.insert("allow_fallbacks".into(), Value::Bool(false));
-        }
-        if pin.require_zdr {
-            ensure!(
-                descriptor.supports_zdr_pin() && offering_data_policy == "zdr",
-                "unenforceable_zdr_pin"
-            );
-            ensure!(!pin.allow_fallbacks, "zdr_pin_relaxation_refused");
-            routing.insert("zdr".into(), Value::Bool(true));
-            routing.insert("allow_fallbacks".into(), Value::Bool(false));
-        }
-        if pin.data_collection_deny {
-            routing.insert("data_collection".into(), Value::String("deny".into()));
-        }
-        if !routing.is_empty() {
-            body.insert("provider".into(), Value::Object(routing));
-        }
+    Inference {
+        descriptor,
+        account_id: None,
+        model: remote_id,
+        input,
     }
-    let payload = Value::Object(body);
-    reject_byok_options(&payload)?;
-    Ok(payload)
+    .body_with_pin(
+        Some(("openrouter-request", 1)),
+        Some(offering_data_policy),
+        supported_hosts,
+        pin,
+    )
 }
 
-/// Ingest a large OpenRouter discovery catalog into immutable Model and Offering
-/// revisions without altering origin, credentials, lineage authority, grants,
-/// or Agent shortlists. Capabilities stay Discovered until independently verified.
+/// Idempotently ingest a large OpenRouter discovery catalog into immutable Model
+/// and Offering revisions in one transaction without altering origin, credentials,
+/// lineage authority, grants, or Agent shortlists. Capabilities stay Discovered
+/// until independently verified; supported `serving_hosts` are persisted with
+/// each Offering revision.
 pub async fn ingest_openrouter_catalog(
     db: &Store,
     owner: &str,
@@ -402,7 +327,11 @@ pub async fn ingest_openrouter_catalog(
         "invalid catalog batch"
     );
     let endpoint = descriptor.endpoint(None)?.to_string();
-    let mut pins = Vec::with_capacity(entries.len());
+    let placeholder = Pin {
+        id: "mdl_pending".into(),
+        revision: 1,
+    };
+    let mut pairs = Vec::with_capacity(entries.len());
     for entry in entries {
         ensure!(
             !entry.remote_id.is_empty()
@@ -420,17 +349,11 @@ pub async fn ingest_openrouter_catalog(
                 Lineage::Unknown,
             ),
         };
-        let model_pin = db
-            .append_supply(
-                owner,
-                None,
-                &Card::Model {
-                    canonical_id,
-                    maker,
-                    lineage: precision,
-                },
-            )
-            .await?;
+        let model_card = Card::Model {
+            canonical_id,
+            maker,
+            lineage: precision,
+        };
         let mut capabilities = BTreeMap::new();
         capabilities.insert("agentic".into(), Evidence::Discovered);
         if entry.zdr_supported {
@@ -441,27 +364,22 @@ pub async fn ingest_openrouter_catalog(
         } else {
             entry.data_policy.clone()
         };
-        let offering_pin = db
-            .append_supply(
-                owner,
-                None,
-                &Card::Offering {
-                    provider: provider.clone(),
-                    model: model_pin,
-                    remote_id: entry.remote_id.clone(),
-                    endpoint: endpoint.clone(),
-                    protocol: Protocol::OpenaiChat,
-                    pricing_revision: entry.pricing_revision,
-                    context_window: entry.context_window,
-                    data_policy,
-                    capabilities,
-                    task: Task::Agentic,
-                },
-            )
-            .await?;
-        pins.push(offering_pin);
+        let offer_card = Card::Offering {
+            provider: provider.clone(),
+            model: placeholder.clone(),
+            remote_id: entry.remote_id.clone(),
+            endpoint: endpoint.clone(),
+            protocol: Protocol::OpenaiChat,
+            pricing_revision: entry.pricing_revision,
+            context_window: entry.context_window,
+            data_policy,
+            capabilities,
+            task: Task::Agentic,
+            serving_hosts: entry.serving_hosts.clone(),
+        };
+        pairs.push((model_card, offer_card));
     }
-    Ok(pins)
+    db.ingest_catalog_offerings(owner, provider, &pairs).await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,8 +389,9 @@ pub enum BillingClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DispatchPhase {
-    NotDispatched,
+pub enum CandidateAttemptState {
+    Untried,
+    ProvenNotDispatched,
     DispatchedOrUncertain,
 }
 
@@ -492,6 +411,7 @@ pub struct RouteCandidate<'a> {
     pub agent: Pin,
     pub offering: Pin,
     pub descriptor: &'a Verified,
+    pub descriptor_account_id: Option<&'a str>,
     pub supply_v1: SupplyV1,
     pub host_proof: Option<&'a HostProof<'a>>,
     pub billing: BillingClass,
@@ -500,9 +420,8 @@ pub struct RouteCandidate<'a> {
     pub quota_available: bool,
     pub spend_cap_usd_micros: Option<i64>,
     pub estimated_cost_usd_micros: i64,
-    pub supported_hosts: &'a [String],
     pub serving_host_pin: Option<&'a ServingHostPin>,
-    pub prior_attempt_phase: DispatchPhase,
+    pub prior_attempt: CandidateAttemptState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -532,7 +451,8 @@ pub struct RouteEvaluationContext<'a> {
 }
 
 /// Evaluate Route candidates with full-scratch reauthorization before every fallback.
-/// Never advances after dispatch effects begin or on uncertain state; requires
+/// Checks ALL candidates (including index 0) for `DispatchedOrUncertain` before
+/// advancing or re-selecting; skips candidates with `ProvenNotDispatched`; requires
 /// scoped explicit owner approval for Subscription -> Paid API transitions.
 pub async fn evaluate_route_with_fallback(
     db: &Store,
@@ -541,8 +461,8 @@ pub async fn evaluate_route_with_fallback(
     candidates: &[RouteCandidate<'_>],
 ) -> Result<RouteDecision> {
     let mut refusals = Vec::new();
-    for (idx, candidate) in candidates.iter().enumerate() {
-        if idx > 0 && candidate.prior_attempt_phase == DispatchPhase::DispatchedOrUncertain {
+    for candidate in candidates {
+        if candidate.prior_attempt == CandidateAttemptState::DispatchedOrUncertain {
             refusals.push(CandidateRefusal {
                 agent_id: candidate.agent.id.clone(),
                 offering_id: candidate.offering.id.clone(),
@@ -553,6 +473,17 @@ pub async fn evaluate_route_with_fallback(
                 selected: None,
                 refusals,
             });
+        }
+    }
+    for (idx, candidate) in candidates.iter().enumerate() {
+        if candidate.prior_attempt == CandidateAttemptState::ProvenNotDispatched {
+            refusals.push(CandidateRefusal {
+                agent_id: candidate.agent.id.clone(),
+                offering_id: candidate.offering.id.clone(),
+                offering_revision: candidate.offering.revision,
+                reason: "prior_attempt_failed_before_dispatch".into(),
+            });
+            continue;
         }
         match reauthorize_candidate(db, ctx, resolver, candidate, idx > 0).await {
             Ok(()) => {
@@ -617,16 +548,50 @@ async fn reauthorize_candidate(
             "paid_api_fallback_authorization_mismatch"
         );
     }
+    let choice = Choice {
+        offering_id: candidate.offering.id.clone(),
+        offering_revision: candidate.offering.revision,
+    };
+    db.select_offering(ctx.owner, &candidate.agent, Selector::Exact(&choice))
+        .await?;
+    let agent_rev = db
+        .agent_revision(ctx.owner, &candidate.agent.id, candidate.agent.revision)
+        .await?
+        .context("missing_agent_revision")?;
+    let account_meta = db
+        .account_metadata(ctx.owner, &agent_rev.account_id)
+        .await?
+        .context("missing_account_metadata")?;
+    ensure!(
+        account_meta.vendor == candidate.descriptor.key()
+            && account_meta.credential_schema == candidate.supply_v1.credential_schema
+            && account_meta.credential_lifecycle == "ready",
+        "account_provider_mismatch"
+    );
+    let registry = db.provider_accounts(ctx.owner).await?;
+    ensure!(
+        registry
+            .accounts
+            .iter()
+            .any(|a| a.id.as_str() == agent_rev.account_id && a.available()),
+        "account_unavailable"
+    );
     let floor: Floor = candidate.supply_v1.floor(Some(candidate.descriptor))?;
     floor.admit(candidate.host_proof)?;
-    let endpoint = candidate.descriptor.endpoint(None)?;
+    let endpoint = candidate
+        .descriptor
+        .endpoint(candidate.descriptor_account_id)?;
     destination::pin(&endpoint, resolver)?;
     let Card::Offering {
+        provider,
         model,
         remote_id,
+        endpoint: offering_endpoint,
+        protocol,
         data_policy,
         capabilities,
         task,
+        serving_hosts,
         ..
     } = db
         .supply_revision(ctx.owner, Facet::Offering, &candidate.offering)
@@ -635,6 +600,22 @@ async fn reauthorize_candidate(
         bail!("missing_offering_revision");
     };
     ensure!(task == Task::Agentic, "non_agentic_route_offering");
+    ensure!(
+        offering_endpoint == endpoint.as_str()
+            && serde_json::to_value(protocol)?
+                == serde_json::to_value(candidate.descriptor.protocol())?
+            && agent_rev.backend_id == candidate.descriptor.backend()?,
+        "offering_endpoint_or_protocol_mismatch"
+    );
+    ensure!(
+        matches!(
+            db.supply_revision(ctx.owner, Facet::Provider, &provider).await?,
+            Card::Provider { provider_key, descriptor_digest, .. }
+                if provider_key == candidate.descriptor.key()
+                    && descriptor_digest == candidate.descriptor.digest()
+        ),
+        "provider_descriptor_mismatch"
+    );
     let Card::Model { lineage, .. } = db.supply_revision(ctx.owner, Facet::Model, &model).await?
     else {
         bail!("missing_model_revision");
@@ -646,17 +627,13 @@ async fn reauthorize_candidate(
     check_offering_fence(&remote_id, lineage, agentic_evidence, ctx.selection)?;
     let resolved = ctx.lineage.resolve(candidate.descriptor.key(), &remote_id);
     check_lineage_gates(resolved, &ctx.gates)?;
-    if candidate.descriptor.key() == "openrouter" {
-        build_openrouter_request_body(
+    if let Some(pin) = candidate.serving_host_pin {
+        validate_serving_host_pin(
             candidate.descriptor,
-            &remote_id,
-            "probe",
-            &data_policy,
-            candidate.supported_hosts,
-            candidate.serving_host_pin,
+            Some(&data_policy),
+            &serving_hosts,
+            pin,
         )?;
-    } else if candidate.serving_host_pin.is_some() {
-        bail!("serving_host_pin_unsupported");
     }
     Ok(())
 }

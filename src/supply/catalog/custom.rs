@@ -8,7 +8,7 @@ use crate::{
     },
     supply::{
         SupplyV1,
-        custody::{Binding, Projection},
+        custody::{Binding, Projection, vault_bound_origin},
         descriptor::{CustomEndpointSpec, Verified, custom, custom_from_json},
         destination,
     },
@@ -88,14 +88,46 @@ async fn persist_verified_custom(
         account_id: None,
     };
     projection.check(&verified)?;
-    let origin_changed = if reg.expected_revision > 0 {
-        let prior = db
-            .load_custom_endpoint(reg.owner, verified.key(), reg.expected_revision)
-            .await?;
-        prior.origin != verified.origin()
-    } else {
-        false
+    let db_head = db.custom_endpoint_head(reg.owner, verified.key()).await?;
+    let next_revision = i64::try_from(verified.revision())?;
+    let db_origin_changed = match &db_head {
+        None => {
+            ensure!(
+                reg.expected_revision == 0 && next_revision == 1,
+                "custom endpoint revision conflict"
+            );
+            false
+        }
+        Some((head_rev, prior_origin, prior_cred_gen)) => {
+            ensure!(
+                *head_rev == reg.expected_revision && next_revision == head_rev + 1,
+                "custom endpoint revision conflict"
+            );
+            let changed = prior_origin != verified.origin();
+            if changed {
+                ensure!(
+                    reg.owner_confirmed_origin_change
+                        && reg.credential_generation > *prior_cred_gen,
+                    "origin change requires fresh credential and explicit owner confirmation"
+                );
+            }
+            changed
+        }
     };
+    let vault_origin_changed = vault_bound_origin(auth, reg.account_id)?
+        .is_some_and(|(_, vault_origin)| vault_origin != verified.origin());
+    if db_origin_changed || vault_origin_changed {
+        ensure!(
+            reg.owner_confirmed_origin_change,
+            "origin change requires explicit owner confirmation"
+        );
+    }
+    projection.sync_custom_vault(
+        auth,
+        &verified,
+        reg.api_token,
+        reg.owner_confirmed_origin_change,
+    )?;
     let record = db
         .bind_custom_endpoint(
             reg.owner,
@@ -106,16 +138,6 @@ async fn persist_verified_custom(
             reg.now_ms,
         )
         .await?;
-    if origin_changed {
-        projection.rotate_origin(
-            auth,
-            &verified,
-            reg.api_token,
-            reg.owner_confirmed_origin_change,
-        )?;
-    } else {
-        projection.enroll(auth, &verified, reg.api_token)?;
-    }
     let provider_pin = db
         .append_supply(
             reg.owner,

@@ -27,26 +27,31 @@ import {
   type RelaceGrantSummary,
   type ServingHostPinInput,
   type SupplyAccount,
+  type SupplyAgentRef,
   type SupplyOffering,
   type SupplyProvider,
 } from "./supplyModel";
 import { formatUsdMicros } from "./passiveSpendModel";
 
 export interface SupplySetupPanelProps {
-  readonly providers?: readonly SupplyProvider[];
-  readonly accounts?: readonly SupplyAccount[];
-  readonly offerings?: readonly SupplyOffering[];
-  readonly grants?: readonly RelaceGrantSummary[];
-  readonly pageSize?: number;
-  readonly onSaveServingHostPin?: (
-    offeringId: string,
-    offeringRevision: number,
-    pin: ServingHostPinInput,
-  ) => void;
-  readonly onIssueRelaceGrant?: (draft: RelaceGrantDraft) => void;
-  readonly onRevokeRelaceGrant?: (grantId: string) => void;
-  readonly onSaveCustomEndpoint?: (draft: CustomEndpointDraft) => void;
-  readonly onCreateAgent?: (defaultOfferingKey: string, shortlistKeys: readonly string[]) => void;
+  readonly providers?: readonly SupplyProvider[] | undefined;
+  readonly accounts?: readonly SupplyAccount[] | undefined;
+  readonly agents?: readonly SupplyAgentRef[] | undefined;
+  readonly offerings?: readonly SupplyOffering[] | undefined;
+  readonly grants?: readonly RelaceGrantSummary[] | undefined;
+  readonly pageSize?: number | undefined;
+  readonly onSubmitAccount?:
+    | ((providerKey: string, fields: Readonly<Record<string, string>>) => void)
+    | undefined;
+  readonly onSaveServingHostPin?:
+    | ((offeringId: string, offeringRevision: number, pin: ServingHostPinInput) => void)
+    | undefined;
+  readonly onIssueRelaceGrant?: ((draft: RelaceGrantDraft) => void) | undefined;
+  readonly onRevokeRelaceGrant?: ((grantId: string) => void) | undefined;
+  readonly onSaveCustomEndpoint?: ((draft: CustomEndpointDraft) => void) | undefined;
+  readonly onCreateAgent?:
+    | ((defaultOfferingKey: string, shortlistKeys: readonly string[]) => void)
+    | undefined;
 }
 
 const CUSTOM_PROTOCOLS: readonly {
@@ -58,12 +63,24 @@ const CUSTOM_PROTOCOLS: readonly {
   { value: "anthropic_messages", label: "Anthropic Messages" },
 ];
 
-function AddAccountSearchSection({ providers }: { readonly providers: readonly SupplyProvider[] }) {
+function AddAccountSearchSection({
+  providers,
+  onSubmitAccount,
+}: {
+  readonly providers: readonly SupplyProvider[];
+  readonly onSubmitAccount?: SupplySetupPanelProps["onSubmitAccount"];
+}) {
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState<string>(providers[0]?.providerKey ?? "openrouter");
+  const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const matches = useMemo(() => searchAddAccountCatalog(query, providers), [query, providers]);
   const selected = matches.find((p) => p.providerKey === selectedKey) ?? matches[0];
+  const requiredComplete =
+    selected !== undefined &&
+    selected.schemaFields.every(
+      (field) => !field.required || (fieldValues[field.key] ?? "").trim().length > 0,
+    );
 
   return (
     <Stack spacing={1} data-supply-add-account>
@@ -86,7 +103,10 @@ function AddAccountSearchSection({ providers }: { readonly providers: readonly S
             clickable
             color={selected?.providerKey === entry.providerKey ? "primary" : "default"}
             label={`${entry.label} · ${entry.sourceKind}`}
-            onClick={() => setSelectedKey(entry.providerKey)}
+            onClick={() => {
+              setSelectedKey(entry.providerKey);
+              setFieldValues({});
+            }}
           />
         ))}
       </Stack>
@@ -99,17 +119,38 @@ function AddAccountSearchSection({ providers }: { readonly providers: readonly S
             <Typography variant="body2" fontWeight={600}>
               {selected.label}
             </Typography>
-            {selected.schemaFields.map((field) => (
-              <TextField
-                key={field.key}
-                size="small"
-                type={field.secret ? "password" : "text"}
-                label={field.label}
-                placeholder={field.placeholder}
-                helperText={field.helpText}
-                required={field.required}
-              />
-            ))}
+            {onSubmitAccount ? (
+              <>
+                {selected.schemaFields.map((field) => (
+                  <TextField
+                    key={field.key}
+                    size="small"
+                    type={field.secret ? "password" : "text"}
+                    label={field.label}
+                    placeholder={field.placeholder}
+                    helperText={field.helpText}
+                    required={field.required}
+                    value={fieldValues[field.key] ?? ""}
+                    onChange={(e) =>
+                      setFieldValues((prev) => ({ ...prev, [field.key]: e.target.value }))
+                    }
+                  />
+                ))}
+                <Button
+                  size="small"
+                  variant="outlined"
+                  disabled={!requiredComplete}
+                  onClick={() => onSubmitAccount(selected.providerKey, fieldValues)}
+                >
+                  Save account
+                </Button>
+              </>
+            ) : (
+              <Typography variant="caption" color="text.secondary" data-supply-readonly-notice>
+                Required fields: {selected.schemaFields.map((f) => f.label).join(", ")}. Connect
+                account enrollment controls to submit credentials.
+              </Typography>
+            )}
             <Button size="small" variant="text" onClick={() => setShowDiagnostics((v) => !v)}>
               {showDiagnostics ? "Hide setup & diagnostics" : "Show setup & diagnostics"}
             </Button>
@@ -157,48 +198,57 @@ function ServingHostPinBox({
         <Typography variant="body2" fontWeight={600}>
           OpenRouter Serving Host & ZDR pin ({offering.modelName})
         </Typography>
-        <TextField
-          size="small"
-          label="Pinned Serving Hosts (comma-separated)"
-          placeholder={offering.servingHosts.join(", ")}
-          value={pinnedHostsText}
-          onChange={(e) => setPinnedHostsText(e.target.value)}
-        />
-        <FormControlLabel
-          control={
-            <Checkbox
+        {onSaveServingHostPin ? (
+          <>
+            <TextField
               size="small"
-              checked={requireZdr}
-              onChange={(e) => setRequireZdr(e.target.checked)}
+              label="Pinned Serving Hosts (comma-separated)"
+              placeholder={offering.servingHosts.join(", ")}
+              value={pinnedHostsText}
+              onChange={(e) => setPinnedHostsText(e.target.value)}
             />
-          }
-          label="Require Zero Data Retention (ZDR)"
-        />
-        <FormControlLabel
-          control={
-            <Checkbox
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={requireZdr}
+                  onChange={(e) => setRequireZdr(e.target.checked)}
+                />
+              }
+              label="Require Zero Data Retention (ZDR)"
+            />
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={allowFallbacks}
+                  onChange={(e) => setAllowFallbacks(e.target.checked)}
+                />
+              }
+              label="Allow Serving Host fallback (refused when pinned)"
+            />
+            {pinValidation.errors.map((err) => (
+              <Typography key={err} variant="caption" color="error">
+                {err}
+              </Typography>
+            ))}
+            <Button
               size="small"
-              checked={allowFallbacks}
-              onChange={(e) => setAllowFallbacks(e.target.checked)}
-            />
-          }
-          label="Allow Serving Host fallback (refused when pinned)"
-        />
-        {pinValidation.errors.map((err) => (
-          <Typography key={err} variant="caption" color="error">
-            {err}
+              variant="outlined"
+              disabled={!pinValidation.ok}
+              onClick={() =>
+                onSaveServingHostPin(offering.offeringId, offering.offeringRevision, pinInput)
+              }
+            >
+              Save Serving Host pin
+            </Button>
+          </>
+        ) : (
+          <Typography variant="caption" color="text.secondary" data-supply-readonly-notice>
+            Available Serving Hosts: {offering.servingHosts.join(", ") || "None declared"} · ZDR:{" "}
+            {offering.zdrSupported ? "supported" : "unavailable"}
           </Typography>
-        ))}
-        <Button
-          size="small"
-          variant="outlined"
-          disabled={!pinValidation.ok}
-          onClick={() =>
-            onSaveServingHostPin?.(offering.offeringId, offering.offeringRevision, pinInput)
-          }
-        >
-          Save Serving Host pin
-        </Button>
+        )}
       </Stack>
     </Box>
   );
@@ -314,11 +364,11 @@ function ShortlistAndServingHostSection({
           </Button>
         </Stack>
       </Stack>
-      {quickCreateAllowed && defaultKey && (
+      {quickCreateAllowed && defaultKey && onCreateAgent && (
         <Button
           size="small"
           variant="contained"
-          onClick={() => onCreateAgent?.(defaultKey, shortlist)}
+          onClick={() => onCreateAgent(defaultKey, shortlist)}
         >
           Create Agent from default
         </Button>
@@ -334,27 +384,30 @@ function ShortlistAndServingHostSection({
 }
 
 function RelaceGrantsSection({
+  agents,
   grants,
   toolOfferings,
   onIssueRelaceGrant,
   onRevokeRelaceGrant,
 }: {
+  readonly agents: readonly SupplyAgentRef[];
   readonly grants: readonly RelaceGrantSummary[];
   readonly toolOfferings: readonly SupplyOffering[];
   readonly onIssueRelaceGrant?: SupplySetupPanelProps["onIssueRelaceGrant"];
   readonly onRevokeRelaceGrant?: SupplySetupPanelProps["onRevokeRelaceGrant"];
 }) {
   const [task, setTask] = useState<"apply" | "embed">("apply");
-  const [agentId, setAgentId] = useState("agt-primary");
+  const [selectedAgentId, setSelectedAgentId] = useState(agents[0]?.agentId ?? "");
   const [capUsd, setCapUsd] = useState("2.00");
   const [expiryHours, setExpiryHours] = useState(24);
   const [ownerConfirmed, setOwnerConfirmed] = useState(false);
 
+  const selectedAgent = agents.find((a) => a.agentId === selectedAgentId) ?? agents[0];
   const matchingOffering = toolOfferings.find((o) => o.task === task);
   const draft: RelaceGrantDraft = {
     task,
-    agentId,
-    agentRevision: 1,
+    agentId: selectedAgent?.agentId ?? "",
+    agentRevision: selectedAgent?.currentRevision ?? 0,
     offeringId: matchingOffering?.offeringId ?? "",
     offeringRevision: matchingOffering?.offeringRevision ?? 0,
     capUsd,
@@ -389,69 +442,85 @@ function RelaceGrantsSection({
               {grant.revoked ? " · Revoked" : ""}
             </Typography>
           </Box>
-          {!grant.revoked && (
-            <Button
-              size="small"
-              color="warning"
-              onClick={() => onRevokeRelaceGrant?.(grant.grantId)}
-            >
+          {!grant.revoked && onRevokeRelaceGrant && (
+            <Button size="small" color="warning" onClick={() => onRevokeRelaceGrant(grant.grantId)}>
               Revoke
             </Button>
           )}
         </Stack>
       ))}
-      <Stack direction="row" spacing={1}>
-        <Select
-          size="small"
-          value={task}
-          onChange={(e) => setTask(e.target.value as "apply" | "embed")}
-        >
-          <MenuItem value="apply">Relace Fast Apply</MenuItem>
-          <MenuItem value="embed">Relace Embed</MenuItem>
-        </Select>
-        <TextField
-          size="small"
-          label="Agent ID"
-          value={agentId}
-          onChange={(e) => setAgentId(e.target.value)}
-        />
-        <TextField
-          size="small"
-          label="Cap (USD)"
-          value={capUsd}
-          onChange={(e) => setCapUsd(e.target.value)}
-        />
-        <TextField
-          size="small"
-          type="number"
-          label="Expiry (hours)"
-          value={expiryHours}
-          onChange={(e) => setExpiryHours(Number(e.target.value))}
-        />
-      </Stack>
-      <FormControlLabel
-        control={
-          <Checkbox
-            size="small"
-            checked={ownerConfirmed}
-            onChange={(e) => setOwnerConfirmed(e.target.checked)}
+      {onIssueRelaceGrant ? (
+        <>
+          <Stack direction="row" spacing={1}>
+            <Select
+              size="small"
+              value={task}
+              onChange={(e) => setTask(e.target.value as "apply" | "embed")}
+            >
+              <MenuItem value="apply">Relace Fast Apply</MenuItem>
+              <MenuItem value="embed">Relace Embed</MenuItem>
+            </Select>
+            <Select
+              size="small"
+              displayEmpty
+              value={selectedAgent?.agentId ?? ""}
+              onChange={(e) => setSelectedAgentId(e.target.value)}
+            >
+              {agents.length === 0 ? (
+                <MenuItem value="" disabled>
+                  No pinned Agent available
+                </MenuItem>
+              ) : (
+                agents.map((agent) => (
+                  <MenuItem key={agent.agentId} value={agent.agentId}>
+                    {agent.label} (rev {agent.currentRevision})
+                  </MenuItem>
+                ))
+              )}
+            </Select>
+            <TextField
+              size="small"
+              label="Cap (USD)"
+              value={capUsd}
+              onChange={(e) => setCapUsd(e.target.value)}
+            />
+            <TextField
+              size="small"
+              type="number"
+              label="Expiry (hours)"
+              value={expiryHours}
+              onChange={(e) => setExpiryHours(Number(e.target.value))}
+            />
+          </Stack>
+          <FormControlLabel
+            control={
+              <Checkbox
+                size="small"
+                checked={ownerConfirmed}
+                onChange={(e) => setOwnerConfirmed(e.target.checked)}
+              />
+            }
+            label="Confirm person-only revocable grant for this specialized task only"
           />
-        }
-        label="Confirm person-only revocable grant for this specialized task only"
-      />
-      {validation.errors.map((err) => (
-        <Typography key={err} variant="caption" color="error">
-          {err}
+          {validation.errors.map((err) => (
+            <Typography key={err} variant="caption" color="error">
+              {err}
+            </Typography>
+          ))}
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={!validation.ok || !selectedAgent || selectedAgent.currentRevision <= 0}
+            onClick={() => onIssueRelaceGrant(draft)}
+          >
+            Issue specialized grant
+          </Button>
+        </>
+      ) : (
+        <Typography variant="caption" color="text.secondary" data-supply-readonly-notice>
+          Grant issuance controls are read-only until connected to a live controller.
         </Typography>
-      ))}
-      <Button
-        size="small"
-        variant="outlined"
-        disabled={!validation.ok}
-        onClick={() => onIssueRelaceGrant?.(draft)}
-      >
-        Issue specialized grant
-      </Button>
+      )}
     </Stack>
   );
 }
@@ -490,82 +559,90 @@ function CustomEndpointSection({
         Owner-only HTTPS endpoint with static models. Floor overrides and reserved destinations are
         rejected.
       </Typography>
-      <Stack direction="row" spacing={1}>
-        <TextField
-          size="small"
-          label="Provider key"
-          value={providerKey}
-          onChange={(e) => setProviderKey(e.target.value)}
-        />
-        <TextField
-          size="small"
-          label="Label"
-          value={label}
-          onChange={(e) => setLabel(e.target.value)}
-        />
-        <Select
-          size="small"
-          value={protocol}
-          onChange={(e) => setProtocol(e.target.value as CustomEndpointProtocol)}
-        >
-          {CUSTOM_PROTOCOLS.map((p) => (
-            <MenuItem key={p.value} value={p.value}>
-              {p.label}
-            </MenuItem>
-          ))}
-        </Select>
-      </Stack>
-      <TextField
-        size="small"
-        label="Base URL"
-        placeholder="https://llm.example.org/v1/chat/completions"
-        value={baseUrl}
-        onChange={(e) => setBaseUrl(e.target.value)}
-      />
-      <TextField
-        size="small"
-        type="password"
-        label="Vault API key"
-        value={apiKey}
-        onChange={(e) => setApiKey(e.target.value)}
-      />
-      <TextField
-        size="small"
-        label="Static model IDs (comma-separated)"
-        placeholder="model-a, model-b"
-        value={modelsText}
-        onChange={(e) => setModelsText(e.target.value)}
-      />
-      {validation.warnings.map((w) => (
-        <Typography key={w} variant="caption" color="warning.main">
-          {w}
-        </Typography>
-      ))}
-      {previousOrigin && (
-        <FormControlLabel
-          control={
-            <Checkbox
+      {onSaveCustomEndpoint ? (
+        <>
+          <Stack direction="row" spacing={1}>
+            <TextField
               size="small"
-              checked={ownerConfirmedOriginChange}
-              onChange={(e) => setOwnerConfirmedOriginChange(e.target.checked)}
+              label="Provider key"
+              value={providerKey}
+              onChange={(e) => setProviderKey(e.target.value)}
             />
-          }
-          label="Confirm endpoint origin change with fresh credential binding"
-        />
-      )}
-      {validation.errors.map((err) => (
-        <Typography key={err} variant="caption" color="error">
-          {err}
+            <TextField
+              size="small"
+              label="Label"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+            <Select
+              size="small"
+              value={protocol}
+              onChange={(e) => setProtocol(e.target.value as CustomEndpointProtocol)}
+            >
+              {CUSTOM_PROTOCOLS.map((p) => (
+                <MenuItem key={p.value} value={p.value}>
+                  {p.label}
+                </MenuItem>
+              ))}
+            </Select>
+          </Stack>
+          <TextField
+            size="small"
+            label="Base URL"
+            placeholder="https://llm.example.org/v1/chat/completions"
+            value={baseUrl}
+            onChange={(e) => setBaseUrl(e.target.value)}
+          />
+          <TextField
+            size="small"
+            type="password"
+            label="Vault API key"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+          />
+          <TextField
+            size="small"
+            label="Static model IDs (comma-separated)"
+            placeholder="model-a, model-b"
+            value={modelsText}
+            onChange={(e) => setModelsText(e.target.value)}
+          />
+          {validation.warnings.map((w) => (
+            <Typography key={w} variant="caption" color="warning.main">
+              {w}
+            </Typography>
+          ))}
+          {previousOrigin && (
+            <FormControlLabel
+              control={
+                <Checkbox
+                  size="small"
+                  checked={ownerConfirmedOriginChange}
+                  onChange={(e) => setOwnerConfirmedOriginChange(e.target.checked)}
+                />
+              }
+              label="Confirm endpoint origin change with fresh credential binding"
+            />
+          )}
+          {validation.errors.map((err) => (
+            <Typography key={err} variant="caption" color="error">
+              {err}
+            </Typography>
+          ))}
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={!validation.ok}
+            onClick={() => onSaveCustomEndpoint(draft)}
+          >
+            Save Custom Endpoint
+          </Button>
+        </>
+      ) : (
+        <Typography variant="caption" color="text.secondary" data-supply-readonly-notice>
+          Custom Endpoint registration is read-only until connected to a live controller.
         </Typography>
-      ))}
-      <Button
-        size="small"
-        variant="outlined"
-        disabled={!validation.ok}
-        onClick={() => onSaveCustomEndpoint?.(draft)}
-      >
-        Save Custom Endpoint
-      </Button>
+      )}
     </Stack>
   );
 }
@@ -578,9 +655,11 @@ function CustomEndpointSection({
 export function SupplySetupPanel({
   providers = BUILTIN_ADD_ACCOUNT_CATALOG,
   accounts = [],
+  agents = [],
   offerings = [],
   grants = [],
   pageSize = 20,
+  onSubmitAccount,
   onSaveServingHostPin,
   onIssueRelaceGrant,
   onRevokeRelaceGrant,
@@ -604,7 +683,7 @@ export function SupplySetupPanel({
           ))}
         </Stack>
       )}
-      <AddAccountSearchSection providers={providers} />
+      <AddAccountSearchSection providers={providers} onSubmitAccount={onSubmitAccount} />
       {offerings.length > 0 && (
         <ShortlistAndServingHostSection
           offerings={offerings}
@@ -614,6 +693,7 @@ export function SupplySetupPanel({
         />
       )}
       <RelaceGrantsSection
+        agents={agents}
         grants={grants}
         toolOfferings={toolOfferings}
         onIssueRelaceGrant={onIssueRelaceGrant}
