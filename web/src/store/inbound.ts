@@ -28,6 +28,7 @@ import { applyEnvelope, containsSeq, mergeEvents } from "../storeTimeline";
 import { listedOrJustCreatedSessions } from "../transcriptSessionCache";
 import { recordTurnEndSeq } from "../turnEndWatermark";
 import { fireAlert, vibrateAlertOn } from "../turnNotify";
+import { type UsageSnapshot } from "../usageLimits";
 import { isTurnActivityUpdate } from "../turnWaiting.ts";
 import { type ErrorNotice, INACTIVE_HISTORY_HIGH_WATER, INACTIVE_HISTORY_TAIL, type QueuedMessage } from "./types";
 import { acknowledgeActionProbe, clearBoundaries, completeQuestionPages, configOptionsRevisions, dropTranscriptSession, echoedOptimisticCmids, ensurePeeked, markSessionTurnActivity, peekedSessions, qClients, qFailure, qStatus, replica, replicaTails, retainTranscriptSessions, rt, sessionHydrationRetryTimers, sessionHydrations, setState, suppressedInFlight, syncClients, telemetryOperations, touchTranscriptSession, transcriptEpoch, transcriptIsCached, unlistedCreatedSessions } from "./state";
@@ -518,6 +519,28 @@ function applyMachineSnapshot(msg: Extract<Outbound, { type: "machines" }>): voi
   reconcileProviderCatalog(msg.machines.map((machine) => machine.plugins));
 }
 
+type UsageSnapshotWithPassive = UsageSnapshot & { readonly passive?: unknown };
+
+/**
+ * Global WS `usage` broadcasts intentionally omit owner-scoped `passive` spend
+ * attribution. Preserve previously loaded owner `passive` state when applying a
+ * broadcast frame that omits `passive`.
+ */
+export function mergeUsageSnapshot(
+  previous: UsageSnapshot | null,
+  incoming: UsageSnapshot,
+): UsageSnapshot {
+  const nextWithPassive = incoming as UsageSnapshotWithPassive;
+  if (nextWithPassive.passive !== undefined) {
+    return incoming;
+  }
+  const prevPassive = (previous as UsageSnapshotWithPassive | null)?.passive;
+  if (prevPassive !== undefined) {
+    return { ...incoming, passive: prevPassive } as UsageSnapshot;
+  }
+  return incoming;
+}
+
 export function handle(msg: Outbound): void {
   switch (msg.type) {
     case "btw_event":
@@ -549,7 +572,7 @@ export function handle(msg: Outbound): void {
       window.dispatchEvent(new CustomEvent("cowboy:account-usage-changed", { detail: productSyncPrincipal() }));
       break;
     case "usage":
-      setState({ ...rt.state, usage: msg.snapshot });
+      setState({ ...rt.state, usage: mergeUsageSnapshot(rt.state.usage, msg.snapshot) });
       break;
     case "account_usage_changed":
       window.dispatchEvent(new CustomEvent("cowboy:account-usage-changed", { detail: msg.owner_user_id }));

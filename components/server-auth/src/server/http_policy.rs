@@ -345,7 +345,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
             RouteAuth::ProductOperator
         };
     }
-    if let Some(auth) = classify_automation_route(path, method) {
+    if let Some(auth) = classify_scoped_product_route(path, method) {
         return auth;
     }
     if is_simple_product_path(path) {
@@ -540,6 +540,27 @@ fn classify_automation_route(path: &str, method: &Method) -> Option<RouteAuth> {
             ]
             | [_, "runs", _, "seen" | "continue"],
         ) => Some(RouteAuth::ProductOperator),
+        _ => None,
+    }
+}
+
+fn classify_scoped_product_route(path: &str, method: &Method) -> Option<RouteAuth> {
+    classify_automation_route(path, method).or_else(|| classify_supply_route(path, method))
+}
+
+/// Closed owner-only route classification for Model Supply endpoints (`/api/supply/...`).
+/// Matches ONLY mounted Supply routes; unknown subpaths fall through to default-deny
+/// `AdminOperator`. Handlers additionally require `AdminRole::Owner` and `is_person()`.
+fn classify_supply_route(path: &str, method: &Method) -> Option<RouteAuth> {
+    let rest = path.strip_prefix("/api/supply/")?;
+    let segs: Vec<&str> = rest.split('/').collect();
+    if segs.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    match (method.as_str(), segs.as_slice()) {
+        ("GET" | "HEAD", ["overview" | "passive-spend"]) => Some(RouteAuth::ProductOperator),
+        ("POST", ["custom-endpoints" | "tool-grants" | "serving-host-pins"])
+        | ("POST", ["tool-grants", _, "revoke"]) => Some(RouteAuth::ProductOperator),
         _ => None,
     }
 }

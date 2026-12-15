@@ -29,7 +29,12 @@ import {
 } from "../DesktopSettingsPrimitives";
 import { Action, Keycap, Notice, Stack, StatusGlyph, Text, useUiTokens } from "../../ui/primitives";
 import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
-import { passiveReading, passiveSpendEntriesFromCards } from "./passiveUsage";
+import {
+  passiveReading,
+  passiveSpendEntriesFromCards,
+  passiveSpendMetaFromSnapshot,
+} from "./passiveUsage";
+import { useOwnerPassiveSpend } from "./usePassiveSpend";
 import { PassiveSpendPanel } from "../../supply/PassiveSpendPanel";
 import { UsageQuotaAccountActions } from "./UsageQuotaAccountActions";
 import { matchingSettingsRows, usageSettingsAccountRows } from "./settingsSearch";
@@ -580,6 +585,7 @@ function RefreshUsageRow({ usage }: { usage: UsageController }) {
 
 export function UsageQuotasSection() {
   const { accounts, usage, issues, retryReads } = useInfoContentController();
+  const ownerPassive = useOwnerPassiveSpend(usage.snapshot?.refreshed_at_ms);
   const scope = useContext(SettingsSearchScope);
   const registry = accounts.data?.registry.accounts ?? [];
   const visible = new Set(
@@ -654,11 +660,22 @@ export function UsageQuotasSection() {
         </Text>
       )}
       <RefreshUsageRow usage={usage} />
-      {passiveSpendEntriesFromCards([...cards.values()]).length > 0 && (
-        <Box sx={{ px: uiSize(10), pt: uiSize(8) }}>
-          <PassiveSpendPanel entries={passiveSpendEntriesFromCards([...cards.values()])} />
-        </Box>
-      )}
+      {(() => {
+        const effectiveSnapshot = ownerPassive.passive
+          ? { ...(usage.snapshot ?? {}), passive: ownerPassive.passive }
+          : usage.snapshot;
+        const spendEntries = passiveSpendEntriesFromCards([...cards.values()], effectiveSnapshot);
+        const spendMeta = passiveSpendMetaFromSnapshot(effectiveSnapshot);
+        return spendEntries.length > 0 ? (
+          <Box sx={{ px: uiSize(10), pt: uiSize(8) }}>
+            <PassiveSpendPanel
+              entries={spendEntries}
+              truncated={spendMeta.truncated}
+              totalRows={spendMeta.totalRows}
+            />
+          </Box>
+        ) : null;
+      })()}
     </Box>
   );
 }

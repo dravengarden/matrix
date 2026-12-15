@@ -2584,6 +2584,12 @@
   "components/store/src/store/standalone_browsers.rs": {
     "call:mutate_row": 2
   },
+  "components/store/src/store/supply/extensions.rs": {
+    "sql:insert_into:provider_account_registries": 1,
+    "sql:insert_into:provider_accounts": 1,
+    "sql:update:provider_account_registries": 1,
+    "sql:update:provider_accounts": 1
+  },
   "components/store/src/store/automations/agent_edit.rs": {
     "call:stage_revision_tx": 1
   },

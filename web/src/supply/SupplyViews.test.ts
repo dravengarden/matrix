@@ -150,3 +150,60 @@ test("PassiveSpendPanel defaults to Accounts, renders all four switches, Serving
   assert.match(html, /Unknown/);
   assert.doesNotMatch(html, /\bVendor\b/i);
 });
+
+test("ServingHostPinBox renders Deny data collection + Clear pin and clearing a ZDR-derived pin resets all fields cleanly", async () => {
+  const { buildServingHostPinInput, CLEAR_SERVING_HOST_PIN, ServingHostPinBox } = await import(
+    "./SupplySetupSections"
+  );
+  const pinnedOffering: SupplyOffering = {
+    ...offerings[0]!,
+    servingHostPin: {
+      pinnedHosts: ["anthropic"],
+      allowFallbacks: false,
+      requireZdr: true,
+      dataCollectionDeny: true,
+    },
+  };
+  const html = renderToStaticMarkup(
+    createElement(ServingHostPinBox, {
+      offering: pinnedOffering,
+      onSaveServingHostPin: () => {},
+    }),
+  );
+  assert.match(html, /Deny data collection/);
+  assert.match(html, /data-deny-data-collection/);
+  assert.match(html, /Clear pin/);
+  assert.match(html, /data-clear-serving-host-pin/);
+
+  // While ZDR is checked, dataCollectionDeny is forced on.
+  assert.deepEqual(
+    buildServingHostPinInput({
+      pinnedHostsText: "anthropic",
+      allowFallbacks: false,
+      requireZdr: true,
+      dataCollectionDeny: false,
+    }),
+    {
+      pinnedHosts: ["anthropic"],
+      allowFallbacks: false,
+      requireZdr: true,
+      dataCollectionDeny: true,
+    },
+  );
+  // Unticking ZDR and Deny data collection + clearing hosts yields an empty pin (never latched by savedPin).
+  assert.deepEqual(
+    buildServingHostPinInput({
+      pinnedHostsText: "",
+      allowFallbacks: false,
+      requireZdr: false,
+      dataCollectionDeny: false,
+    }),
+    CLEAR_SERVING_HOST_PIN,
+  );
+  assert.deepEqual(CLEAR_SERVING_HOST_PIN, {
+    pinnedHosts: [],
+    allowFallbacks: false,
+    requireZdr: false,
+    dataCollectionDeny: false,
+  });
+});

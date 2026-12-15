@@ -315,4 +315,20 @@ test("Custom Endpoint validation blocks SSRF, reserved hosts, protected keys, an
     }).ok,
     true,
   );
+  // Keyless same-origin edit is rejected explicitly rather than failing silently server-side (Finding 12).
+  const keylessSameOrigin = validateCustomEndpointDraft({
+    providerKey: "custom-lab",
+    label: "Lab Updated",
+    baseUrl: "https://one.example.org/v2/chat/completions",
+    protocol: "openai_chat",
+    apiKey: "",
+    modelsText: "lab-1",
+    previousOrigin: "https://one.example.org",
+    ownerConfirmedOriginChange: false,
+    freshKeyProvided: false,
+  });
+  assert.equal(keylessSameOrigin.ok, false);
+  assert.ok(
+    keylessSameOrigin.errors.some((err) => err.includes("Vault API key is required")),
+  );
 });

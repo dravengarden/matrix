@@ -38,6 +38,8 @@ export interface PassiveSpendEntry {
   readonly chargeKind: ChargeKind;
   readonly inputTokens?: number | undefined;
   readonly outputTokens?: number | undefined;
+  /** Number of ledger rows represented by this entry (defaults to 1; >1 for SQL-aggregated buckets). */
+  readonly entryCount?: number | undefined;
   readonly recordedAtMs: number;
 }
 
@@ -210,19 +212,24 @@ export function aggregatePassiveSpend(
       buckets.set(key, bucket);
     }
 
+    const count =
+      entry.entryCount !== undefined && Number.isFinite(entry.entryCount) && entry.entryCount > 0
+        ? Math.floor(entry.entryCount)
+        : 1;
+
     if (entry.downstreamHost) {
-      bucket.hosts.set(entry.downstreamHost, (bucket.hosts.get(entry.downstreamHost) ?? 0) + 1);
+      bucket.hosts.set(entry.downstreamHost, (bucket.hosts.get(entry.downstreamHost) ?? 0) + count);
     }
 
     if (entry.billingMode === "subscription") {
-      if (entry.chargeKind === "turn") bucket.subscriptionTurns += 1;
-      else bucket.subscriptionToolCalls += 1;
+      if (entry.chargeKind === "turn") bucket.subscriptionTurns += count;
+      else bucket.subscriptionToolCalls += count;
       continue;
     }
 
     // API USD billing mode
-    if (entry.chargeKind === "turn") bucket.turns += 1;
-    else bucket.toolCalls += 1;
+    if (entry.chargeKind === "turn") bucket.turns += count;
+    else bucket.toolCalls += count;
 
     const knownCost =
       entry.costProvenance !== "unknown" &&
@@ -233,19 +240,19 @@ export function aggregatePassiveSpend(
         : null;
 
     if (knownCost === null) {
-      bucket.apiUnknownCount += 1;
-      if (entry.chargeKind === "tool") bucket.toolUnknownCount += 1;
+      bucket.apiUnknownCount += count;
+      if (entry.chargeKind === "tool") bucket.toolUnknownCount += count;
     } else {
       if (entry.costProvenance === "reported") {
         bucket.apiReportedUsdMicros += knownCost;
-        bucket.apiReportedCount += 1;
+        bucket.apiReportedCount += count;
       } else {
         bucket.apiEstimatedUsdMicros += knownCost;
-        bucket.apiEstimatedCount += 1;
+        bucket.apiEstimatedCount += count;
       }
       if (entry.chargeKind === "tool") {
         bucket.toolUsdMicros += knownCost;
-        bucket.toolKnownCount += 1;
+        bucket.toolKnownCount += count;
       }
     }
   }

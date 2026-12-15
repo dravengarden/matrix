@@ -87,6 +87,7 @@ export interface SupplyOffering {
   readonly dataPolicy: string;
   readonly zdrSupported: boolean;
   readonly servingHosts: readonly string[];
+  readonly servingHostPin?: ServingHostPinInput | undefined;
   readonly capabilities: Readonly<Record<string, CapabilityEvidence>>;
   readonly protocol: RuntimeProtocol;
 }
@@ -128,6 +129,7 @@ export interface RelaceGrantDraft {
   readonly agentRevision: number;
   readonly offeringId: string;
   readonly offeringRevision: number;
+  readonly accountId?: string | undefined;
   readonly capUsd: string;
   readonly expiryHours: number;
   readonly ownerConfirmed: boolean;
@@ -143,6 +145,39 @@ export interface CustomEndpointDraft {
   readonly previousOrigin?: string | undefined;
   readonly ownerConfirmedOriginChange: boolean;
   readonly freshKeyProvided: boolean;
+}
+
+export interface CustomEndpointSummary {
+  readonly providerId: string;
+  readonly providerRevision: number;
+  readonly providerKey: string;
+  readonly revision: number;
+  readonly label: string;
+  readonly origin: string;
+  readonly path: string;
+  readonly baseUrl: string;
+  readonly protocol: RuntimeProtocol;
+  readonly models: readonly string[];
+  readonly credentialGeneration: number;
+  readonly descriptorDigest: string;
+  readonly accountId?: string | undefined;
+}
+
+export interface SavedServingHostPinSummary {
+  readonly scopeKey: string;
+  readonly offeringId: string;
+  readonly offeringRevision: number;
+  readonly agentId?: string | undefined;
+  readonly agentRevision?: number | undefined;
+  readonly pinnedHosts: readonly string[];
+  readonly allowFallbacks: boolean;
+  readonly requireZdr: boolean;
+  readonly dataCollectionDeny: boolean;
+}
+
+export interface SupplyFeedback {
+  readonly tone: "success" | "error";
+  readonly message: string;
 }
 
 export interface ValidationResult {
@@ -600,10 +635,10 @@ export function validateCustomEndpointDraft(draft: CustomEndpointDraft): Validat
   if (keyTrimmed.startsWith("sk-ant-") || keyTrimmed.startsWith("ya29.")) {
     errors.push("Protected Anthropic or Google credentials cannot be bound to a Custom Endpoint.");
   }
-  if (!draft.previousOrigin && !keyTrimmed) {
-    errors.push("Vault API key is required.");
-  }
-  if (draft.previousOrigin && parsedOrigin && parsedOrigin !== draft.previousOrigin) {
+  const originChanged = Boolean(
+    draft.previousOrigin && parsedOrigin && parsedOrigin !== draft.previousOrigin,
+  );
+  if (originChanged) {
     warnings.push(
       "Origin changed: a fresh credential binding and explicit owner confirmation are required.",
     );
@@ -613,6 +648,8 @@ export function validateCustomEndpointDraft(draft: CustomEndpointDraft): Validat
     if (!draft.freshKeyProvided || !keyTrimmed) {
       errors.push("Provide a fresh API key when changing the endpoint origin.");
     }
+  } else if (!keyTrimmed) {
+    errors.push("Vault API key is required to save or update a Custom Endpoint.");
   }
   return { ok: errors.length === 0, errors, warnings };
 }

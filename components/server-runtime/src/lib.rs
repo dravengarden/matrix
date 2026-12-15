@@ -23,7 +23,7 @@ pub use cowboy::{
     provider_behavior, provider_catalog, provider_service, remote_runtime, review_directory,
     runtime, runtime_router, runtime_trace, runtime_wire, scheduler, send_delivery, serve_args,
     service_identity, session_context, session_folders, store, subagent_transcripts, superagent,
-    supervisor, task_notifications, telemetry_binding, telemetry_file, telemetry_plugin,
+    supervisor, supply, task_notifications, telemetry_binding, telemetry_file, telemetry_plugin,
     transcript_anchors, ui_logs, usage, web_push, workspace, workspace_extensions, wrap_up,
 };
 

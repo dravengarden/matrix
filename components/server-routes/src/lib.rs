@@ -241,6 +241,7 @@ pub fn provider_routes(state: &AppState) -> Router<Arc<AppState>> {
             put(api_provider_reset_schedule).delete(api_provider_reset_cancel),
         )
         .route("/api/providers", get(api_providers))
+        .merge(supply_api::routes())
         .route("/api/plugins", get(api_plugins))
         .route(
             "/api/plugins/catalog/refresh",

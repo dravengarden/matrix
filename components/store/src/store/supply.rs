@@ -6,6 +6,11 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod extensions;
+pub use extensions::{
+    EnsuredCustomAccount, PassiveSpendAggregate, PassiveSpendAggregateBucket, ServingHostPin,
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pin {
@@ -56,8 +61,8 @@ pub enum Protocol {
     AnthropicMessages,
     EmbeddingsV1,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Card {
     Provider {
         provider_key: String,
@@ -84,6 +89,14 @@ pub enum Card {
         #[serde(default)]
         serving_hosts: Vec<String>,
     },
+}
+
+impl<'de> Deserialize<'de> for Card {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        extensions::CardWire::deserialize(deserializer).map(|wire| wire.into_parts().0)
+    }
 }
 #[derive(Debug, Clone, Copy)]
 pub enum Facet {
@@ -410,7 +423,7 @@ impl Store {
             definition.validate()?;
             ensure!(definition.runtime == "pi", "incompatible runtime");
             for c in choices {
-                let payload:String=sql::query_scalar("SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4").bind(owner).bind(&c.offering_id).bind(c.offering_revision).bind(&definition.account_id).fetch_one(&mut *tx).await?;
+                let payload:String=sql::query_scalar("SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4 AND NOT EXISTS (SELECT 1 FROM custom_endpoints ce WHERE ce.owner_user_id=o.owner_user_id AND ce.provider_key=p.provider_key AND o.provider_revision < (SELECT MAX(p2.revision) FROM providers p2 WHERE p2.owner_user_id=o.owner_user_id AND p2.id=o.provider_id))").bind(owner).bind(&c.offering_id).bind(c.offering_revision).bind(&definition.account_id).fetch_one(&mut *tx).await?;
                 let card: Card = serde_json::from_str(&payload)?;
                 let Card::Offering {
                     task: Task::Agentic,
@@ -628,6 +641,7 @@ pub struct CustomEndpointBind<'a> {
     pub verified: &'a crate::supply_descriptor::Verified,
     pub credential_generation: i64,
     pub owner_confirmed_origin_change: bool,
+    pub fresh_account_vault: bool,
     pub now_ms: i64,
 }
 
@@ -781,6 +795,51 @@ fn index_cards(rows: Vec<(String, i64, String)>) -> Result<BTreeMap<String, (Pin
     Ok(map)
 }
 
+type IndexedOffering = (Pin, Card, Option<ServingHostPin>);
+
+fn index_offerings_with_pins(
+    rows: Vec<(String, i64, String)>,
+) -> Result<BTreeMap<String, IndexedOffering>> {
+    let mut map = BTreeMap::new();
+    for (id, revision, payload) in rows {
+        let (card, pin) = extensions::parse_offering_payload(&payload)?;
+        if let Card::Offering { remote_id, .. } = &card {
+            map.insert(remote_id.clone(), (Pin { id, revision }, card, pin));
+        }
+    }
+    Ok(map)
+}
+
+fn prepare_ingested_offering(
+    provider: &Pin,
+    model_pin: &Pin,
+    offer_template: &Card,
+    offers_map: &BTreeMap<String, IndexedOffering>,
+) -> Result<(String, Card, Option<ServingHostPin>)> {
+    let mut offer_card = offer_template.clone();
+    let Card::Offering {
+        provider: p_slot,
+        model: m_slot,
+        remote_id,
+        ..
+    } = &mut offer_card
+    else {
+        anyhow::bail!("expected offering");
+    };
+    *p_slot = provider.clone();
+    *m_slot = model_pin.clone();
+    let remote_key = remote_id.clone();
+    let preserved_pin = offers_map.get(&remote_key).and_then(|old| {
+        reconcile_offering_evidence(&old.1, &mut offer_card);
+        old.2
+            .as_ref()
+            .filter(|pin| extensions::validate_pin_against_offering(&offer_card, pin).is_ok())
+            .cloned()
+    });
+    offer_card.validate()?;
+    Ok((remote_key, offer_card, preserved_pin))
+}
+
 impl Store {
     /// Idempotently ingest catalog models and offerings in one transaction.
     /// Serializes per-owner ingests on PostgreSQL, preserves `Verified`/`Unsupported`
@@ -808,9 +867,15 @@ impl Store {
             let mut models_map = index_cards(sql::query_as(
                 "SELECT id,revision,payload FROM models c WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM models h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
             ).bind(owner).fetch_all(&mut *tx).await?)?;
-            let mut offers_map = index_cards(sql::query_as(
-                "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND provider_id=$2 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
-            ).bind(owner).bind(&provider.id).fetch_all(&mut *tx).await?)?;
+            let mut offers_map = index_offerings_with_pins(
+                sql::query_as(
+                    "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND provider_id=$2 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id)",
+                )
+                .bind(owner)
+                .bind(&provider.id)
+                .fetch_all(&mut *tx)
+                .await?,
+            )?;
             for (model_card, offer_template) in entries {
                 ensure!(
                     model_card.validate()? as u8 == Facet::Model as u8,
@@ -838,30 +903,23 @@ impl Store {
                         pin
                     }
                 };
-                let mut offer_card = offer_template.clone();
-                let Card::Offering {
-                    provider: p_slot,
-                    model: m_slot,
-                    remote_id,
-                    ..
-                } = &mut offer_card
-                else {
-                    anyhow::bail!("expected offering");
-                };
-                *p_slot = provider.clone();
-                *m_slot = model_pin.clone();
-                let remote_key = remote_id.clone();
-                if let Some((_, old)) = offers_map.get(&remote_key) {
-                    reconcile_offering_evidence(old, &mut offer_card);
-                }
-                offer_card.validate()?;
+                let (remote_key, offer_card, preserved_pin) =
+                    prepare_ingested_offering(provider, &model_pin, offer_template, &offers_map)?;
                 let offer_pin = match offers_map.get(&remote_key) {
-                    Some((pin, old)) if old == &offer_card => pin.clone(),
+                    Some((pin, old, old_pin))
+                        if old == &offer_card && old_pin == &preserved_pin =>
+                    {
+                        pin.clone()
+                    }
                     old => {
                         let (id, rev) = old.map_or_else(
                             || (short_id::mint_m("off"), 1),
-                            |(p, _)| (p.id.clone(), p.revision + 1),
+                            |(p, _, _)| (p.id.clone(), p.revision + 1),
                         );
+                        let wire = extensions::CardWire::from_offering(
+                            &offer_card,
+                            preserved_pin.clone(),
+                        )?;
                         sql::query("INSERT INTO offerings VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
                             .bind(owner)
                             .bind(&id)
@@ -870,11 +928,11 @@ impl Store {
                             .bind(provider.revision)
                             .bind(&model_pin.id)
                             .bind(model_pin.revision)
-                            .bind(serde_json::to_string(&offer_card)?)
+                            .bind(serde_json::to_string(&wire)?)
                             .execute(&mut *tx)
                             .await?;
                         let pin = Pin { id, revision: rev };
-                        offers_map.insert(remote_key, (pin.clone(), offer_card));
+                        offers_map.insert(remote_key, (pin.clone(), offer_card, preserved_pin));
                         pin
                     }
                 };
@@ -897,7 +955,7 @@ impl Store {
         let mut cursor = after.to_owned();
         let mut out = Vec::new();
         let target = usize::from(limit);
-        let q = "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND ($2 IS NULL OR provider_id=$2) AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) ORDER BY id LIMIT $4";
+        let q = "SELECT id,revision,payload FROM offerings c WHERE owner_user_id=$1 AND ($2 IS NULL OR provider_id=$2) AND id>$3 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=c.owner_user_id AND h.id=c.id) AND NOT EXISTS (SELECT 1 FROM custom_endpoints ce JOIN providers p ON p.owner_user_id=c.owner_user_id AND p.id=c.provider_id AND p.revision=c.provider_revision WHERE ce.owner_user_id=c.owner_user_id AND ce.provider_key=p.provider_key AND c.provider_revision < (SELECT MAX(p2.revision) FROM providers p2 WHERE p2.owner_user_id=c.owner_user_id AND p2.id=c.provider_id)) ORDER BY id LIMIT $4";
         while out.len() < target {
             let batch: Vec<(String, i64, String)> = read!(
                 self,
@@ -1383,55 +1441,6 @@ impl Store {
             created_at_ms: r.10,
         })
     }
-
-    /// Append a passive spend contribution keyed by (owner, receipt, contribution).
-    /// Retries deduplicate cleanly; Unknown provenance never persists $0.
-    pub async fn append_passive_spend(&self, owner: &str, r: &PassiveSpendRecord) -> Result<bool> {
-        let cost_ok = match r.cost_provenance {
-            CostProvenance::Unknown => r.cost_usd_micros.is_none(),
-            CostProvenance::Reported | CostProvenance::Estimated => {
-                r.cost_usd_micros.is_some_and(|v| v >= 0)
-            }
-        };
-        ensure!(
-            valid_text(owner)
-                && valid_text(&r.receipt_id)
-                && valid_text(&r.contribution_key)
-                && valid_text(&r.account_id)
-                && r.recorded_at_ms > 0
-                && cost_ok,
-            "invalid passive spend record"
-        );
-        let inserted;
-        write!(self, tx, {
-            let res = sql::query("INSERT INTO passive_spend_ledger(owner_user_id,receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT(owner_user_id,receipt_id,contribution_key) DO NOTHING")
-                .bind(owner).bind(&r.receipt_id).bind(&r.contribution_key).bind(&r.account_id)
-                .bind(r.entitlement_id.as_deref()).bind(r.provider_key.as_deref())
-                .bind(r.offering_id.as_deref()).bind(r.offering_revision)
-                .bind(r.model_id.as_deref()).bind(r.runtime.as_deref())
-                .bind(r.agent_id.as_deref()).bind(r.pricing_revision)
-                .bind(r.downstream_host.as_deref()).bind(r.cost_provenance.as_str())
-                .bind(r.cost_usd_micros).bind(r.billing_mode.as_str())
-                .bind(r.charge_kind.as_str()).bind(r.input_tokens)
-                .bind(r.output_tokens).bind(r.recorded_at_ms)
-                .execute(&mut *tx).await?;
-            inserted = res.rows_affected() == 1;
-        });
-        Ok(inserted)
-    }
-    pub async fn list_passive_spend(
-        &self,
-        owner: &str,
-        limit: u16,
-    ) -> Result<Vec<PassiveSpendRecord>> {
-        ensure!((1..=500).contains(&limit), "invalid passive spend limit");
-        Ok(read!(
-            self,
-            db,
-            sql::query_as("SELECT receipt_id,contribution_key,account_id,entitlement_id,provider_key,offering_id,offering_revision,model_id,runtime,agent_id,pricing_revision,downstream_host,cost_provenance,cost_usd_micros,billing_mode,charge_kind,input_tokens,output_tokens,recorded_at_ms FROM passive_spend_ledger WHERE owner_user_id=$1 ORDER BY recorded_at_ms DESC, receipt_id ASC, contribution_key ASC LIMIT $2")
-                .bind(owner).bind(i64::from(limit)).fetch_all(&db.pool).await?
-        ))
-    }
 }
 
 fn resolve_custom_cas(
@@ -1459,9 +1468,10 @@ fn resolve_custom_cas(
         None => ensure!(req.expected_revision == 0, "custom endpoint CAS conflict"),
         Some((r, orig, pg, _)) => {
             ensure!(*r == req.expected_revision, "custom endpoint CAS conflict");
+            let cred_fresh = req.credential_generation > *pg
+                || (req.fresh_account_vault && req.credential_generation == 1);
             ensure!(
-                orig == v.origin()
-                    || (req.owner_confirmed_origin_change && req.credential_generation > *pg),
+                orig == v.origin() || (req.owner_confirmed_origin_change && cred_fresh),
                 "origin change requires fresh credential and explicit owner confirmation"
             );
         }

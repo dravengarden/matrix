@@ -1410,6 +1410,8 @@ pub use machine_api::*;
 pub mod provider_api;
 pub use provider_api::*;
 
+pub mod supply_api;
+
 pub mod session_api;
 pub use session_api::*;
 
