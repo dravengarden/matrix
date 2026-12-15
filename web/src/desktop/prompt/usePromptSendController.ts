@@ -1,3 +1,4 @@
+import { interceptBtw } from "../../btw/btwActions";
 import { deliveryDiagnostic, sendBlocked, settlementReporter } from "../../deliveryUiTelemetry";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import type { ComposerDraftController } from "../../composer/useComposerDraftController";
@@ -414,6 +415,7 @@ export function usePromptSendController(
     const repositoryRevision = getDraft(sessionId);
     const text = editor.getValue();
     const atts = live.readAttachments();
+    if (request.mode !== "save_draft" && interceptBtw(sessionId, text, atts.length > 0, live.clear)) return true;
     // Restored image tokens are not sendable until all their bytes arrive.
     if (
       text.includes("cowboy-att:") &&

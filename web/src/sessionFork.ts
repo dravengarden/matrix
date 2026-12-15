@@ -271,3 +271,32 @@ export async function executeForkAttempt(
     return duplicateSession(originSessionId, linked.body, linked.operation);
   }
 }
+
+export async function promoteBtwSession(
+  sessionId: string,
+  body: { title?: string; exchanges: import("./protocol").BtwExchange[] },
+  fetcher: SessionForkFetch = apiFetch,
+): Promise<{ session_id: string; draft_id: string }> {
+  const response = await fetcher(
+    `/api/sessions/${encodeURIComponent(sessionId)}/btw/promote`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  const text = await apiFetchText(response, true);
+  let record: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = apiParseJson(response, text);
+    if (parsed && typeof parsed === "object") record = parsed as Record<string, unknown>;
+  } catch {
+    // A proxy can return a plain-text failure.
+  }
+  if (response.status === 201 && typeof record.session_id === "string" && record.session_id &&
+    typeof record.draft_id === "string" && record.draft_id) {
+    return { session_id: record.session_id, draft_id: record.draft_id };
+  }
+  throw new Error(typeof record.error === "string" ? record.error :
+    `Promotion failed (HTTP ${String(response.status)})`);
+}

@@ -1,3 +1,6 @@
+import { isBtwCommand } from "./btw/btwActions";
+import { btwCommands } from "./composerCompletions";
+import { useBtwCaps } from "./btw/useBtwSession";
 import { mergeCowboySkillCommands } from "./integration/cowboySkillExpansion";
 import { useComposerStoreSlices } from "./composer/useComposerStoreSlices";
 import { Box } from "@mui/material";
@@ -131,8 +134,15 @@ export function ComposerWorkspace({
     attachments: Attachment[];
     selection: ComposerEditorSelection | undefined;
   } | null>(null);
+  const submitSideQuestion = (): boolean => {
+    if (!isBtwCommand(sessionId, readText())) return false;
+    if (!desktop) dismissMobileSoftwareKeyboard();
+    surfaces.setFullscreen(false);
+    return submit();
+  };
   const openDeliveryPicker = useCallback((): boolean => {
     if (!sendable) return false;
+    if (submitSideQuestion()) return true;
     const anchor = queueBtnRef.current ?? document.activeElement;
     if (!(anchor instanceof HTMLElement)) return false;
     deliverySource.current = {
@@ -144,7 +154,7 @@ export function ComposerWorkspace({
     surfaces.open({ kind: "delivery", anchor });
     if (!desktop) dismissMobileSoftwareKeyboard();
     return true;
-  }, [attachments, desktop, sendable, sessionId, surfaces.open, text]);
+  }, [attachments, desktop, sendable, sessionId, surfaces.open, text, submitSideQuestion]);
   const closeDeliveryPicker = (): void => {
     const source = deliverySource.current;
     flushSync(() => {
@@ -174,12 +184,9 @@ export function ComposerWorkspace({
     surfaces.close("delivery");
     deliverySource.current = null;
   }, [sessionId]);
-  // Sending during startup is QUEUEING, not an error: the session is not
-  // dispatchable while it boots, so store.submitPrompt routes the prompt to the
-  // daemon queue and the daemon's own status-change drain fires it the instant
-  // the agent reports Running. Blocking it here made the "you can start typing
-  // while this session prepares…" placeholder a lie — ⌘↵ silently did nothing.
+  // Side questions bypass busy-turn delivery choices and main send feedback.
   const submitAndNotify = useCallback((): boolean => {
+    if (submitSideQuestion()) return true;
     if (status === "busy" || queue.length > 0) return openDeliveryPicker();
     const submitted = submit();
     if (submitted) {
@@ -187,7 +194,7 @@ export function ComposerWorkspace({
       onSubmitted?.();
     }
     return submitted;
-  }, [desktop, onSubmitted, openDeliveryPicker, queue.length, status, submit]);
+  }, [desktop, onSubmitted, openDeliveryPicker, queue.length, status, submit, submitSideQuestion]);
   const submitFeedback = useNetworkActionState();
   // Mobile-only fullscreen compose: the ↗ opens a near-full-screen sheet (the
   // first-class long-form / future-markdown editor). Desktop keeps the Zed-style
@@ -316,14 +323,6 @@ export function ComposerWorkspace({
   // Send owns the picker anchor for pointer and keyboard activation alike.
   const queueBtnRef = useRef<HTMLButtonElement | null>(null);
   const mobileActionsRef = useRef<HTMLDivElement | null>(null);
-  // When the navbar sits at the bottom it owns the home-indicator safe area and
-  // renders BELOW the composer, so the composer must drop its own bottom inset
-  // (otherwise a double gap opens above the bar).
-  // The composer's horizontal gutter follows the reading `padding` so it lines
-  // up with the transcript content above it (which uses the same value). Floored
-  // at the safe-area inset so a small padding can't tuck the action-row buttons
-  // under the landscape notch / rounded corner.
-
   const busy = status === "busy";
   // The agent's predicted next prompt. Offered only while nothing runs and the
   // composer is empty; taking it fills the composer and never sends.
@@ -333,6 +332,7 @@ export function ComposerWorkspace({
       : null;
   const mobilePromptSuggestion = !desktop && !composeFs && text === "" ? offeredPrompt : null;
   function requestDelivery(onSucceeded?: () => void): void {
+    if (submitSideQuestion()) return;
     if (status === "busy" || queue.length > 0) openDeliveryPicker();
     else submitWithFeedback(onSucceeded);
   }
@@ -394,7 +394,8 @@ export function ComposerWorkspace({
   // Popper pickers or caret/regex bookkeeping here. The editor reads the
   // agent-advertised `/` commands through a thunk; `@` files come from the
   // daemon's `/api/sessions/{id}/files` search.
-  const availableCommands = mergeCowboySkillCommands(timelineState.availableCommands);
+  const btwSupported = useBtwCaps(sessionId)?.supported;
+  const availableCommands = btwCommands(mergeCowboySkillCommands(timelineState.availableCommands), btwSupported);
 
   // Session-lifecycle one-tap actions (Compact / Clear). Resolved per agent from
   // the agent's advertised command list + a provider default (see

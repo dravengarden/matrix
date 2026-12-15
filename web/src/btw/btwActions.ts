@@ -1,0 +1,115 @@
+import { requestPickSession } from "../sessionPickRequest";
+import { forkAvailability, promoteBtwSession } from "../sessionFork";
+import { send } from "../store";
+import { rt } from "../store/state";
+import { forgetBtw, getBtw, patchBtw, showBtw } from "./btwStore";
+
+export const BTW_OPEN = "cowboy:open-btw";
+
+export function openBtw(id: string, focusInput = false) {
+  if (rt.state.sessionsById.get(id)?.btw?.supported !== true) return;
+  globalThis.dispatchEvent?.(new CustomEvent(BTW_OPEN, { detail: id }));
+  showBtw(id, focusInput);
+}
+
+export function askBtw(id: string, text: string) {
+  const state = getBtw(id);
+  const caps = rt.state.sessionsById.get(id)?.btw;
+  const question = text.trim();
+  if (!state || caps?.supported !== true || !question || state.activeRequest || state.promoting)
+    return false;
+  if (state.exchanges.length && !caps.multi_turn) {
+    patchBtw(id, { error: "This provider only supports one question. Discard to start again." });
+    return false;
+  }
+  const requestId = crypto.randomUUID();
+  const sent = send({
+    type: "btw_ask",
+    session_id: id,
+    request_id: requestId,
+    conversation_id: state.conversationId,
+    question,
+    history: state.exchanges,
+  });
+  if (sent) {
+    patchBtw(id, {
+      draft: "",
+      error: null,
+      activeRequest: { requestId, question, status: "Thinking…", streamingText: "" },
+    });
+  } else patchBtw(id, { draft: question, error: "Reconnect to send this question." });
+  return true;
+}
+
+export function cancelBtw(id: string) {
+  const state = getBtw(id);
+  const caps = rt.state.sessionsById.get(id)?.btw;
+  if (!state?.activeRequest || caps?.supported !== true || !caps.cancel) return;
+  if (
+    !send({
+      type: "btw_cancel",
+      session_id: id,
+      conversation_id: state.conversationId,
+      request_id: state.activeRequest.requestId,
+    })
+  )
+    patchBtw(id, { error: "Reconnect to stop this question." });
+}
+
+export function discardBtw(id: string) {
+  const state = getBtw(id);
+  if (!state || state.promoting) return;
+  send({ type: "btw_discard", session_id: id, conversation_id: state.conversationId });
+  forgetBtw(id);
+}
+
+export async function promoteBtw(
+  id: string,
+  promote = promoteBtwSession,
+  pick = requestPickSession,
+) {
+  const state = getBtw(id);
+  const session = rt.state.sessionsById.get(id);
+  if (
+    !state?.exchanges.length ||
+    state.activeRequest ||
+    state.promoting ||
+    session?.btw?.supported !== true ||
+    !forkAvailability(session, rt.state.machines)
+  )
+    return;
+  patchBtw(id, { promoting: true, error: null });
+  try {
+    const receipt = await promote(id, { exchanges: state.exchanges });
+    if (getBtw(id)?.conversationId !== state.conversationId) return;
+    forgetBtw(id);
+    pick(receipt.session_id);
+  } catch (error) {
+    if (getBtw(id)?.conversationId === state.conversationId)
+      patchBtw(id, {
+        promoting: false,
+        error: error instanceof Error ? error.message : "Promotion failed.",
+      });
+  }
+}
+
+export function isBtwCommand(id: string, text: string) {
+  return (
+    /^\/btw(?:\s|$)/u.test(text.trimStart()) &&
+    rt.state.sessionsById.get(id)?.btw?.supported === true
+  );
+}
+
+// Both submission boundaries consume the command synchronously, before any
+// queue confirmation, slash escaping, delivery records or main-turn effects.
+export function interceptBtw(id: string, text: string, attached: boolean, clear: () => void) {
+  if (!isBtwCommand(id, text)) return false;
+  const question = text.trimStart().slice("/btw".length).trim();
+  openBtw(id, !question);
+  if (attached)
+    patchBtw(id, { error: "BTW accepts text only. Remove attachments from Prompt first." });
+  else if (!question || askBtw(id, question)) clear();
+  else if (getBtw(id)?.activeRequest)
+    patchBtw(id, { error: "Wait for the current answer before sending another question." });
+  return true;
+}

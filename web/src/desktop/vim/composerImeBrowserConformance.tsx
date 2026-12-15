@@ -32,6 +32,13 @@ function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(`Composer IME: ${message}`);
 }
 
+// A physical keystroke after the Normal → Insert handoff arrives in a
+// separate task. Let CM6 finish synchronizing the editable DOM and selection
+// before mutating that DOM as the native input driver.
+function settleInsert(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+}
+
 async function until(predicate: () => boolean, message: string): Promise<void> {
   for (let i = 0; i < 200 && !predicate(); i++) await pause(10);
   check(predicate(), message);
@@ -200,6 +207,7 @@ async function checkEscapeAndTrueExit(
     sink.dataset.vimMode === "insert" && document.activeElement === content,
     "explicit Insert handoff",
   );
+  await settleInsert();
   const retained = view.state.doc.toString();
   const jjFrom = view.state.selection.main.head;
   composition(view, "compositionstart");
@@ -218,6 +226,7 @@ async function checkEscapeAndTrueExit(
     "Normal owns the sink after jj",
   );
   check(!key(sink, "KeyI"), "Normal i can immediately re-enter Insert");
+  await settleInsert();
   const literalAt = view.state.selection.main.head;
   check(key(content, "KeyI", false), "ordinary literal i remains text-owned");
   check(
@@ -320,6 +329,7 @@ export async function runComposerImeBrowserConformance(): Promise<string[]> {
       document.activeElement === view.contentDOM && sink.dataset.vimMode === "insert",
       "Insert owns content",
     );
+    await settleInsert();
     await composePinyinJi(view, "机");
     check(
       view.state.doc.toString() === PREFIX + "机" + SUFFIX,
