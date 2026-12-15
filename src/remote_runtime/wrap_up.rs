@@ -159,9 +159,11 @@ impl WrapUpState {
                 && super::snapshot::admits_worker(shared, worker)
                 && shared.hub.matches_runtime_snapshot_binding(worker)
             {
-                shared
-                    .hub
-                    .set_current_turn_support(&worker.session_id, worker.supports_current_turn);
+                shared.hub.set_current_turn_support(
+                    &worker.session_id,
+                    worker.supports_current_turn,
+                    super::btw::available(shared, worker),
+                );
                 shared
                     .hub
                     .set_wrap_up_steering(&worker.session_id, worker.wrap_up_steering);
@@ -244,9 +246,11 @@ impl WrapUpState {
             && super::snapshot::admits_worker(shared, &worker)
             && shared.hub.matches_runtime_snapshot_binding(&worker)
         {
-            shared
-                .hub
-                .set_current_turn_support(session_id, worker.supports_current_turn);
+            shared.hub.set_current_turn_support(
+                session_id,
+                worker.supports_current_turn,
+                super::btw::available(shared, &worker),
+            );
             shared
                 .hub
                 .set_wrap_up_steering(session_id, worker.wrap_up_steering);
@@ -442,8 +446,11 @@ impl super::Shared {
                 worker.agent_session_id.as_deref(),
             ) == crate::core::RuntimeEpoch::Current
         {
-            self.hub
-                .set_current_turn_support(session_id, worker.supports_current_turn);
+            self.hub.set_current_turn_support(
+                session_id,
+                worker.supports_current_turn,
+                super::btw::available(self, worker),
+            );
             self.hub.set_wrap_up_steering(session_id, effective);
         }
     }
@@ -487,6 +494,7 @@ mod tests {
             current_turn_id: Some("turn-1".into()),
             supports_current_turn: false,
             delivery_controls: DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: wrap_up,
             supports_subagent_cancel: false,
             last_runtime_seq: 1,

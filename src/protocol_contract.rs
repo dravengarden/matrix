@@ -335,6 +335,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         passive_background_tasks: 0,
         worker_pinned: false,
         supports_current_turn: false,
+        btw: None,
         wrap_up_steering: false,
         recoverable_live_worker: false,
         provider_update: None,
@@ -558,6 +559,18 @@ fn outbound_session_fixtures() -> Vec<(&'static str, crate::core::Outbound)> {
 fn outbound_control_fixtures() -> Vec<(&'static str, crate::core::Outbound)> {
     use crate::core::{CommandOutcome, Outbound};
     vec![
+        (
+            "btw_event",
+            Outbound::BtwEvent {
+                session_id: "s".into(),
+                request_id: "r".into(),
+                conversation_id: "c".into(),
+                event: crate::runtime_wire::BtwEventPayload::Completed {
+                    answer: "Because.".into(),
+                    synthetic: false,
+                },
+            },
+        ),
         ("ping", Outbound::Ping),
         ("connection_probe", Outbound::ConnectionProbe { nonce: 42 }),
         (

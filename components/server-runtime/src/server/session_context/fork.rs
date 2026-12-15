@@ -2,6 +2,8 @@
 //! Machines whose first thread is ACP `session/fork` of the source thread.
 //! See `docs/session-fork.md`.
 mod admission;
+mod btw;
+pub use btw::promote_btw;
 
 use self::admission::{admit_point, source_worktree_has_writers};
 use super::*;

@@ -1,3 +1,4 @@
+import { MobileBtwButton } from "../btw/MobileBtwSheet";
 import {
   AlternateEmail,
   AttachFile,
@@ -326,8 +327,16 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
     submitFeedback,
     deliveryAnchor,
   } = props;
+  const beforeOpen = (): void => {
+    if (!keyboardOpen) return;
+    noteMobileKeyboardDismissed();
+    setMobileKeyboardDismissed(true);
+    dismissMobileSoftwareKeyboard();
+    releaseMobileComposerFocus();
+  };
   return (
     <>
+      {!desktop && <MobileBtwButton id={sessionId} beforeOpen={beforeOpen} />}
       {busy || starting ? (
         <MobileBusySendButton {...props} />
       ) : (
@@ -369,13 +378,7 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
         <MobileSessionActivityButton
           sessionId={sessionId}
           showTasks
-          onBeforeOpen={(): void => {
-            if (!keyboardOpen) return;
-            noteMobileKeyboardDismissed();
-            setMobileKeyboardDismissed(true);
-            dismissMobileSoftwareKeyboard();
-            releaseMobileComposerFocus();
-          }}
+          onBeforeOpen={beforeOpen}
         />
       )}
     </>

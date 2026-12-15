@@ -79,6 +79,7 @@ pub(super) struct PendingTurnSettlement {
 }
 
 pub struct Shared {
+    btw: tokio::sync::broadcast::Sender<Frame>,
     session_id: String,
     worker_epoch: String,
     generation: String,
@@ -653,6 +654,7 @@ async fn run_with_shutdown(
     let collector =
         request_observation::Collector::start(&mut spec, &args, &prepared, &epoch).await;
     let shared = Arc::new(Shared {
+        btw: tokio::sync::broadcast::channel(256).0,
         session_id: args.session_id.clone(),
         worker_epoch: epoch.clone(),
         generation: args.generation.clone(),
@@ -958,6 +960,7 @@ async fn connected(
         peer_protocol,
     );
     let mut reader = FrameReader::new(reader);
+    let mut btw = shared.btw.subscribe();
     let mut last_sent = 0;
     // `done_rx.recv()` becomes immediately ready forever after its sender is
     // dropped. Settlement is recorded on `shared.crashed_drain` so reconnects
@@ -1075,6 +1078,9 @@ async fn connected(
                 execution_launch::finalize_sigterm_cutoff(&shared);
                 let _ = send_outbox(&shared, &mut writer, &mut last_sent).await;
                 return Ok(ConnectedExit::WorkerDrained);
+            }
+            result = btw.recv(), if peer_protocol >= crate::runtime_wire::BTW_PROTOCOL_VERSION => {
+                if let Ok(frame) = result { write_frame(&mut writer, &frame).await?; }
             }
             maybe_diag = post_edit.recv(), if post_edit.is_active() => match maybe_diag {
                 Some(item) => post_edit.send_or_refuse(item, &mut writer).await?,
@@ -1311,6 +1317,11 @@ pub fn handle_command(
                 }
                 (command_id, Some(AgentCommand::Cancel), None)
             }
+            command @ (WorkerCommand::BtwAsk { .. }
+            | WorkerCommand::BtwCancel { .. }
+            | WorkerCommand::BtwDiscard { .. }) => {
+                return task_controls::btw(shared, cmd_tx.as_ref(), command);
+            }
             command @ (WorkerCommand::CancelSubagent { .. }
             | WorkerCommand::CancelAcpTerminal { .. }) => {
                 return task_controls::stop(shared, cmd_tx.as_ref(), command);
@@ -1405,20 +1416,7 @@ fn decoded_prompt(
         .collect()
 }
 
-fn command_ack(
-    shared: &Shared,
-    command_id: String,
-    accepted: bool,
-    reason: Option<String>,
-) -> Frame {
-    Frame::CommandAck {
-        busy: None,
-        session_id: shared.session_id.clone(),
-        command_id,
-        accepted,
-        reason,
-    }
-}
+use task_controls::command_ack;
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
@@ -1427,6 +1425,7 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
     let expected_workspace_identity = workspace_identity(&workspace_path);
     (
         Arc::new(Shared {
+            btw: tokio::sync::broadcast::channel(256).0,
             session_id: "sess-1".to_owned(),
             worker_epoch: "epoch-1".to_owned(),
             generation: "gen-1".to_owned(),
@@ -1447,6 +1446,7 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
                 current_turn_id: None,
                 supports_current_turn: false,
                 delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+                btw: None,
                 wrap_up_steering: false,
                 supports_subagent_cancel: false,
                 last_runtime_seq: 0,

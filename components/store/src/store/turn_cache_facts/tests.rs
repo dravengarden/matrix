@@ -77,6 +77,7 @@ fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionM
         passive_background_tasks: 0,
         worker_pinned: false,
         supports_current_turn: false,
+        btw: None,
         wrap_up_steering: false,
         recoverable_live_worker: false,
         provider_update: None,

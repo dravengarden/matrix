@@ -30,6 +30,7 @@ mod experiments;
 mod mcp_launch;
 mod review_defaults;
 pub use review_defaults::LanguageServerTrust;
+mod btw;
 mod session_continuation;
 mod session_fork;
 mod session_ids;
@@ -140,39 +141,7 @@ pub fn hot_tail_budget_bytes(status: Status) -> usize {
     }
 }
 
-/// Whether `request_id`'s latest request already has its answer in `log`.
-/// Walks back to the nearest row about that id: a resolution means answered,
-/// the request itself (or no row at all) means this answer is the first.
-fn permission_already_resolved<'a>(
-    log: impl DoubleEndedIterator<Item = &'a Event>,
-    request_id: &str,
-) -> bool {
-    log.rev()
-        .find_map(|event| match event {
-            Event::PermissionResolved {
-                request_id: seen, ..
-            } if seen == request_id => Some(true),
-            Event::PermissionRequest {
-                request_id: seen, ..
-            } if seen == request_id => Some(false),
-            _ => None,
-        })
-        .unwrap_or(false)
-}
-
-fn is_user_message_chunk(envelope: &Envelope) -> bool {
-    matches!(
-        &envelope.event,
-        Event::Update { update }
-            if update.get("sessionUpdate").and_then(serde_json::Value::as_str)
-                == Some("user_message_chunk")
-    )
-}
-
-fn is_turn_end(envelope: &Envelope) -> bool {
-    matches!(envelope.event, Event::TurnEnd { .. })
-}
-
+use hub_events::{is_turn_end, is_user_message_chunk};
 /// A typed refusal ends a turn, but leaves the native worker available. This
 /// controller-owned detail holds queued work through idle snapshots without
 /// inferring a refusal from ordinary assistant prose.
@@ -747,6 +716,23 @@ fn latest_crash_detail_for_session(session: &Session) -> Option<&str> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Inbound {
+    BtwAsk {
+        session_id: String,
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        #[serde(default)]
+        history: Vec<crate::runtime_wire::BtwExchange>,
+    },
+    BtwCancel {
+        session_id: String,
+        request_id: String,
+        conversation_id: String,
+    },
+    BtwDiscard {
+        session_id: String,
+        conversation_id: String,
+    },
     /// Coarse, user-gesture-only browser activity used to slide the idle
     /// deadline. Heartbeats, agent output, and background refreshes never send it.
     AuthActivity,
@@ -1120,6 +1106,13 @@ pub enum Inbound {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Outbound {
+    /// Live delivery only. Never part of sequenced worker or transcript history.
+    BtwEvent {
+        session_id: String,
+        request_id: String,
+        conversation_id: String,
+        event: crate::runtime_wire::BtwEventPayload,
+    },
     /// Per-cookie session deadlines. The server emits this only to the socket
     /// authenticated by that cookie; it never enters Hub broadcast history.
     AuthSession {
@@ -3026,6 +3019,7 @@ impl Hub {
             passive_background_tasks: 0,
             worker_pinned: false,
             supports_current_turn: false,
+            btw: None,
             wrap_up_steering: false,
             recoverable_live_worker: false,
             provider_update: None,
@@ -3445,12 +3439,18 @@ impl Hub {
     }
 
     /// Record support from the exact live worker, without adding transcript rows.
-    pub fn set_current_turn_support(&self, session_id: &str, supported: bool) {
+    pub fn set_current_turn_support(
+        &self,
+        session_id: &str,
+        supported: bool,
+        btw: Option<crate::runtime_wire::BtwCapabilities>,
+    ) {
         let changed = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {
-                Some(s) if s.meta.supports_current_turn != supported => {
+                Some(s) if s.meta.supports_current_turn != supported || s.meta.btw != btw => {
                     s.meta.supports_current_turn = supported;
+                    s.meta.btw = btw;
                     true
                 }
                 _ => false,
@@ -3460,7 +3460,6 @@ impl Hub {
             self.broadcast_session(session_id);
         }
     }
-
     // --- Generic optimistic-sync channel (Cowboy state-sync arbiter) --------
     // The daemon is the arbiter for each synced `state`. A mutation is applied to
     // the TYPED source of truth (SessionMeta / order list); the patch carries the

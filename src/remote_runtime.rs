@@ -7,6 +7,7 @@
     clippy::must_use_candidate
 )]
 
+mod btw;
 mod custody;
 mod inventory;
 mod snapshot;
@@ -138,6 +139,7 @@ impl RemoteBootstrap {
 }
 
 pub struct Shared {
+    btw: btw::Channel,
     socket: PathBuf,
     /// The authenticated Machine behind this connection. Sessions route to a
     /// runtime only through `meta.machine_id`, so no frame from it may speak
@@ -417,6 +419,7 @@ impl RemoteRuntime {
                 recovery_fence_counter: AtomicU64::new(0),
                 projection_fence: Mutex::new(false),
                 teardown_notice_wake: Mutex::new(None),
+                btw: btw::Channel::default(),
                 wrap_up: wrap_up::WrapUpState::default(),
             }),
             notify_rx: Mutex::new(Some(notify_rx)),
@@ -524,6 +527,7 @@ impl RemoteRuntime {
                 recovery_fence_counter: AtomicU64::new(0),
                 projection_fence: Mutex::new(false),
                 teardown_notice_wake: Mutex::new(None),
+                btw: btw::Channel::default(),
                 wrap_up: wrap_up::WrapUpState::default(),
             }),
             notify_rx: Mutex::new(Some(notify_rx)),
@@ -2007,6 +2011,7 @@ async fn connected(
     }
     pump_observation::observe_phase!(pump, "send_pending", send_pending(shared, &mut writer))?;
     let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
+    let mut btw = shared.btw.attach();
     let mut last_broker_frame = tokio::time::Instant::now();
     loop {
         tokio::select! {
@@ -2020,6 +2025,11 @@ async fn connected(
                 last_broker_frame = tokio::time::Instant::now();
                 pump_observation::observe_phase!(pump, "drain_ready_ingress", inventory::drain_ready_ingress(shared, &mut writer))?;
                 pump_observation::observe_phase!(pump, pump_observation::frame_phase(&frame), handle_frame(shared, frame, &mut writer))?;
+            }
+            Some(command) = btw.recv() => {
+                if !shared.shutdown.load(Ordering::Acquire) {
+                    write_broker_frame(&mut writer, &Frame::CoreCommand { command }).await?;
+                }
             }
             notified = notify_rx.recv() => {
                 if shared.shutdown.load(Ordering::Acquire) {
@@ -2444,6 +2454,20 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
         return Ok(());
     };
     match frame {
+        Frame::BtwEvent {
+            session_id,
+            worker_epoch,
+            request_id,
+            conversation_id,
+            event,
+        } => btw::deliver(
+            shared,
+            &session_id,
+            &worker_epoch,
+            request_id,
+            conversation_id,
+            event,
+        ),
         Frame::WorkerEvent {
             agent_no,
             session_id,
@@ -2471,6 +2495,12 @@ async fn handle_frame<W: tokio::io::AsyncWrite + Unpin + Send>(
             reason,
             busy,
         } => {
+            if shared
+                .btw
+                .ack(&shared.hub, &session_id, &command_id, accepted)
+            {
+                return Ok(());
+            }
             let reason = if !accepted
                 && busy.is_some()
                 && shared.machine_protocol
@@ -4233,6 +4263,7 @@ pub(crate) mod tests {
             current_turn_id: Some("turn-1".to_owned()),
             supports_current_turn: false,
             delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 4,
@@ -8726,6 +8757,7 @@ pub(crate) mod tests {
             current_turn_id: None,
             supports_current_turn: false,
             delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 0,
@@ -8926,6 +8958,7 @@ pub(crate) mod tests {
             current_turn_id: None,
             supports_current_turn: false,
             delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 0,
@@ -9238,6 +9271,7 @@ pub(crate) mod tests {
             current_turn_id: None,
             supports_current_turn: false,
             delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 5,

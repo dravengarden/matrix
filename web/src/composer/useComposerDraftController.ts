@@ -1,3 +1,4 @@
+import { interceptBtw } from "../btw/btwActions";
 import { createDraftText, draftTextState } from "./draftText";
 import { deliveryDiagnostic, sendBlocked, settlementReporter } from "../deliveryUiTelemetry";
 import { type QueuedMessage, useStoreSelector } from "../store";
@@ -368,9 +369,7 @@ export function useComposerDraftController(
     setContent("empty");
     attachmentsRef.current = [];
     setAttachmentsState([]);
-    // Page View can intentionally unmount the composer immediately after send.
-    // Persist the cleared value synchronously so a later remount cannot restore
-    // the pre-send draft before React's effects get a chance to run.
+    // Persist before Page View can unmount and restore the pre-send draft.
     clearLoadedRecoveredDraft(sessionId);
     setDraft(sessionId, { text: "", attachments: [] });
   };
@@ -382,6 +381,7 @@ export function useComposerDraftController(
     feedback = true, mode = "send",
   ): Promise<void> | null => {
     deliveryDiagnostic("delivery", sessionId, "send.attempt", { mode }, "breadcrumb"); if (!sendable || committingRef.current) { sendBlocked(sessionId, committingRef.current ? "committing" : attachments.some(attachment => attachment.pending) ? "pending_attachments" : "empty"); return null; }
+    if (interceptBtw(sessionId, draftText.read(), attachments.length > 0, clear)) return Promise.resolve();
     committingRef.current = true;
     const submittedRevision = draftRevisionRef.current;
     const submittedText = draftText.read(); const cmid = newSubmissionCmid(); const settle = settlementReporter(sessionId, { text: submittedText, attachments: attachmentsRef.current, ...(cmid ? { cmid } : {}), draftRevision: submittedRevision }, mode);

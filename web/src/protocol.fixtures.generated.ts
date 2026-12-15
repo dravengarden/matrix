@@ -32,6 +32,7 @@ export const outboundFixtures = {
   "snapshot": {"type":"snapshot","session_id":"sess-1","events":[{"session_id":"sess-1","seq":1,"kind":"lifecycle","status":"running","detail":null}],"reached_start":true},
   "event_with_cmid": {"type":"event","envelope":{"session_id":"sess-1","seq":2,"kind":"update","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}},"cmid":"cmid-1"}},
   "event_without_cmid": {"type":"event","envelope":{"session_id":"sess-1","seq":3,"kind":"turn_end","stop_reason":"end_turn"}},
+  "btw_event": {"type":"btw_event","session_id":"s","request_id":"r","conversation_id":"c","event":{"kind":"completed","answer":"Because.","synthetic":false}},
   "ping": {"type":"ping"},
   "connection_probe": {"type":"connection_probe","nonce":42},
   "config_options": {"type":"config_options","session_id":"sess-1","options":[]},
