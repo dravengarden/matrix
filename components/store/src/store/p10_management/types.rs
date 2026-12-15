@@ -301,6 +301,15 @@ pub struct P10BudgetPoolSummary {
     pub is_current_window: bool,
 }
 
+/// A binding attached to a target's exact current revision, paired with its
+/// resolved management profile record (or `None` if missing/unavailable).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct P10CurrentTargetBinding {
+    pub binding: P10ProfileBindingRecord,
+    pub profile: Option<P10ManagementProfileRecord>,
+    pub head_archived: bool,
+}
+
 /// Owner-only budget and admission summary metrics (`req-v2a107`, `req-v2a108`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct P10OwnerAdmissionMetrics {
@@ -309,8 +318,8 @@ pub struct P10OwnerAdmissionMetrics {
     pub total_settled_usd_micros: i64,
     pub total_reserved_usd_micros: i64,
     pub total_unknown_usd_micros: i64,
-    pub total_remaining_usd_micros: i64,
-    pub tightest_remaining_usd_micros: i64,
+    pub total_remaining_usd_micros: Option<i64>,
+    pub tightest_remaining_usd_micros: Option<i64>,
     pub admitted_count: i64,
     pub denied_count: i64,
     pub deferred_count: i64,

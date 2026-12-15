@@ -2,10 +2,10 @@
 //! bindings (`p10_management_profiles`, `p10_profile_bindings`, `req-v2a108`).
 
 use super::types::{
-    NewP10ProfileBinding, P10BindingTargetKind, P10ManagementProfileRecord,
-    P10ProfileBindingRecord, P10ProfileDependency, P10ProfileKind, P10ProfileWriteOutcome,
-    PutP10ManagementProfile, compute_profile_payload_digest, is_lower_hex64,
-    normalize_dependencies, portolan_profile_projection, valid_id, valid_slug,
+    NewP10ProfileBinding, P10BindingTargetKind, P10CurrentTargetBinding,
+    P10ManagementProfileRecord, P10ProfileBindingRecord, P10ProfileDependency, P10ProfileKind,
+    P10ProfileWriteOutcome, PutP10ManagementProfile, compute_profile_payload_digest,
+    is_lower_hex64, normalize_dependencies, portolan_profile_projection, valid_id, valid_slug,
 };
 use crate::digest::hex_sha256;
 use crate::store::{
@@ -375,7 +375,19 @@ macro_rules! bind_profile_tx {
             !profile.archived && profile.payload_digest == $req.payload_digest,
             "profile_binding_mismatch"
         );
-        if !$req.privileged && $req.agent_session.is_some() {
+        let head_archived: bool = sql::query_scalar(
+            "SELECT archived FROM p10_management_profiles \
+             WHERE owner_user_id=$1 AND kind=$2 AND slug=$3 \
+             ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(&$req.owner_user_id)
+        .bind($req.profile_kind.as_str())
+        .bind(&$req.profile_slug)
+        .fetch_optional(&mut *$tx)
+        .await?
+        .unwrap_or(true);
+        ensure!(!head_archived, "profile_archived");
+        if !$req.privileged {
             let prior_digest: Option<String> = sql::query_scalar(
                 "SELECT payload_digest FROM p10_profile_bindings \
                  WHERE owner_user_id=$1 AND target_kind=$2 AND target_id=$3 \
@@ -466,6 +478,120 @@ macro_rules! bind_profile_tx {
         out
     }};
 }
+
+#[derive(sqlx::FromRow)]
+struct JoinedBindingRow {
+    #[sqlx(flatten)]
+    binding: BindingRow,
+    p_payload_json: Option<String>,
+    p_dependencies_json: Option<String>,
+    p_payload_digest: Option<String>,
+    p_archived: Option<bool>,
+    p_actor_id: Option<String>,
+    p_created_at_ms: Option<i64>,
+    p_operation_id: Option<String>,
+    head_archived: bool,
+}
+
+impl JoinedBindingRow {
+    fn into_current_binding(self) -> Result<P10CurrentTargetBinding> {
+        let binding = self.binding.into_record()?;
+        let profile = match (
+            self.p_payload_json,
+            self.p_dependencies_json,
+            self.p_payload_digest,
+            self.p_archived,
+            self.p_actor_id,
+            self.p_created_at_ms,
+            self.p_operation_id,
+        ) {
+            (
+                Some(payload_json),
+                Some(dependencies_json),
+                Some(payload_digest),
+                Some(archived),
+                Some(actor_id),
+                Some(created_at_ms),
+                Some(operation_id),
+            ) => match serde_json::from_str::<Vec<P10ProfileDependency>>(&dependencies_json) {
+                Ok(dependencies) => Some(P10ManagementProfileRecord {
+                    owner_user_id: binding.owner_user_id.clone(),
+                    kind: binding.profile_kind,
+                    slug: binding.profile_slug.clone(),
+                    revision: binding.profile_revision,
+                    payload_json,
+                    dependencies,
+                    payload_digest,
+                    archived,
+                    actor_id,
+                    created_at_ms,
+                    operation_id,
+                }),
+                Err(error) => {
+                    tracing::warn!(%error, slug = %binding.profile_slug, "corrupt bound profile dependencies");
+                    None
+                }
+            },
+            _ => None,
+        };
+        Ok(P10CurrentTargetBinding {
+            binding,
+            profile,
+            head_archived: self.head_archived,
+        })
+    }
+}
+
+const CURRENT_TARGET_BINDINGS_SQL: &str = "\
+SELECT b.owner_user_id, b.target_kind, b.target_id, b.target_revision, \
+       b.profile_kind, b.profile_slug, b.profile_revision, \
+       b.payload_digest, b.created_at_ms, \
+       p.payload_json AS p_payload_json, \
+       p.dependencies_json AS p_dependencies_json, \
+       p.payload_digest AS p_payload_digest, \
+       p.archived AS p_archived, \
+       p.actor_id AS p_actor_id, \
+       p.created_at_ms AS p_created_at_ms, \
+       p.operation_id AS p_operation_id, \
+       COALESCE((SELECT h.archived FROM p10_management_profiles h \
+                 WHERE h.owner_user_id = b.owner_user_id \
+                   AND h.kind = b.profile_kind \
+                   AND h.slug = b.profile_slug \
+                 ORDER BY h.revision DESC LIMIT 1), FALSE) AS head_archived \
+FROM p10_profile_bindings b \
+LEFT JOIN p10_management_profiles p \
+  ON p.owner_user_id = b.owner_user_id \
+ AND p.kind = b.profile_kind \
+ AND p.slug = b.profile_slug \
+ AND p.revision = b.profile_revision \
+WHERE b.owner_user_id = $1 \
+  AND ( \
+    (b.target_kind = 'agent' AND EXISTS ( \
+      SELECT 1 FROM agents a \
+      WHERE a.owner_user_id = b.owner_user_id \
+        AND a.id = b.target_id \
+        AND a.current_revision = b.target_revision \
+        AND NOT a.archived \
+    )) \
+    OR (b.target_kind = 'route' AND EXISTS ( \
+      SELECT 1 FROM routes r \
+      WHERE r.owner_user_id = b.owner_user_id \
+        AND r.id = b.target_id \
+        AND r.revision = b.target_revision \
+    )) \
+    OR (b.target_kind = 'policy_profile' AND EXISTS ( \
+      SELECT 1 FROM policy_profiles pp \
+      WHERE pp.owner_user_id = b.owner_user_id \
+        AND pp.id = b.target_id \
+        AND pp.revision = b.target_revision \
+        AND NOT pp.archived \
+        AND pp.revision = ( \
+          SELECT MAX(pp2.revision) FROM policy_profiles pp2 \
+          WHERE pp2.owner_user_id = pp.owner_user_id AND pp2.id = pp.id \
+        ) \
+    )) \
+  ) \
+ORDER BY b.target_kind ASC, b.target_id ASC, b.profile_kind ASC";
 
 impl Store {
     /// Append a new immutable revision of a Portolan B P10 management profile
@@ -838,6 +964,27 @@ impl Store {
             )
         };
         rows.into_iter().map(BindingRow::into_record).collect()
+    }
+
+    /// List all immutable profile bindings pinned to active targets' exact
+    /// current revisions, joined with their management profile record and head
+    /// archive state — with NO history-wide cap (`req-v2a106`, `req-v2a108`).
+    pub async fn p10_list_current_target_bindings_with_profiles(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<Vec<P10CurrentTargetBinding>> {
+        ensure!(valid_id(owner_user_id), "invalid_owner");
+        let rows: Vec<JoinedBindingRow> = read_backend!(
+            self,
+            db,
+            sql::query_as(CURRENT_TARGET_BINDINGS_SQL)
+                .bind(owner_user_id)
+                .fetch_all(&db.pool)
+                .await?
+        );
+        rows.into_iter()
+            .map(JoinedBindingRow::into_current_binding)
+            .collect()
     }
 
     /// Read the current accepted Portolan watermark (0 when empty).

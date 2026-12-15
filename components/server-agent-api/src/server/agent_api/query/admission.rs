@@ -20,11 +20,8 @@ pub(super) struct Inputs {
     pub p10_is_owner: bool,
     pub p10_grantee_grants: Vec<crate::store::p10_management::P10GranteeGrantView>,
     pub p10_profiles: Vec<crate::store::p10_management::P10ManagementProfileRecord>,
-    pub p10_bindings: Vec<crate::store::p10_management::P10ProfileBindingRecord>,
-    pub p10_bound_profiles: BTreeMap<
-        (crate::store::p10_management::P10ProfileKind, String, i64),
-        crate::store::p10_management::P10ManagementProfileRecord,
-    >,
+    pub p10_current_bindings: Vec<crate::store::p10_management::P10CurrentTargetBinding>,
+    pub p10_active_freezes: Vec<(String, String)>,
     pub p10_metrics: Option<crate::store::p10_management::P10OwnerAdmissionMetrics>,
     pub p10_connected_hosts: Vec<String>,
 }

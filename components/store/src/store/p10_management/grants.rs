@@ -33,6 +33,13 @@ struct GrantRow {
     updated_at_ms: i64,
 }
 
+#[derive(sqlx::FromRow)]
+struct GrantWithVendorRow {
+    #[sqlx(flatten)]
+    grant: GrantRow,
+    account_vendor: String,
+}
+
 impl GrantRow {
     fn into_record(self) -> Result<P10AccountGrantRecord> {
         Ok(P10AccountGrantRecord {
@@ -207,6 +214,27 @@ macro_rules! resolve_stored_grant_tx {
             registry_provider_id.as_str()
         };
         let stored_realm = derive_stored_realm(&meta.vendor, &meta.credential_schema);
+        for offering_id in &$req.allowed_offerings {
+            let provider_key: String = sql::query_scalar(
+                "SELECT p.provider_key \
+                 FROM offerings o \
+                 JOIN providers p \
+                   ON p.owner_user_id = o.owner_user_id \
+                  AND p.id = o.provider_id \
+                  AND p.revision = o.provider_revision \
+                 WHERE o.owner_user_id=$1 AND o.id=$2 \
+                 ORDER BY o.revision DESC LIMIT 1",
+            )
+            .bind(&$req.owner_user_id)
+            .bind(offering_id)
+            .fetch_optional(&mut *$tx)
+            .await?
+            .context("grant_offering_not_found")?;
+            ensure!(
+                provider_key.eq_ignore_ascii_case(&meta.vendor),
+                "grant_offering_provider_mismatch"
+            );
+        }
         validate_stored_grant_authority(
             $req,
             &meta.credential_schema,
@@ -339,29 +367,41 @@ impl Store {
         let bindings = self
             .p10_list_grantee_active_grant_bindings(grantee_principal, now_ms)
             .await?;
-        Ok(bindings.into_iter().map(|(_, view)| view).collect())
+        Ok(bindings.into_iter().map(|(_, _, view)| view).collect())
     }
 
-    /// Server-internal helper returning `(owner_user_id, P10GranteeGrantView)` for
-    /// resolving granted Offering cards without exposing `owner_user_id` to grantees.
+    /// Server-internal helper returning `(owner_user_id, stored_vendor, P10GranteeGrantView)`
+    /// for resolving granted Offering cards and re-verifying provider ownership
+    /// without exposing `owner_user_id` to grantees.
     pub async fn p10_list_grantee_active_grant_bindings(
         &self,
         grantee_principal: &str,
         now_ms: i64,
-    ) -> Result<Vec<(String, P10GranteeGrantView)>> {
+    ) -> Result<Vec<(String, String, P10GranteeGrantView)>> {
         ensure!(
             valid_id(grantee_principal) && now_ms > 0,
             "invalid_grantee_lookup"
         );
-        let q = format!(
-            "SELECT {GRANT_COLS} FROM p10_account_grants \
-             WHERE grantee_principal=$1 AND revoked_at_ms IS NULL AND expires_at_ms > $2 \
-             ORDER BY created_at_ms ASC, grant_id ASC"
-        );
-        let rows: Vec<GrantRow> = read_backend!(
+        let q = "SELECT g.owner_user_id,g.grant_id,g.grantee_principal,g.account_id,\
+                 g.credential_id,g.entitlement_id,g.credential_schema,g.allowed_tasks_json,\
+                 g.allowed_agents_json,g.allowed_offerings_json,g.scope_json,g.limits_json,\
+                 g.expires_at_ms,g.revoked_at_ms,g.revision,g.created_at_ms,g.updated_at_ms,\
+                 am.vendor AS account_vendor \
+                 FROM p10_account_grants g \
+                 JOIN account_metadata am \
+                   ON am.owner_user_id = g.owner_user_id \
+                  AND am.account_id = g.account_id \
+                 WHERE g.grantee_principal=$1 \
+                   AND g.revoked_at_ms IS NULL \
+                   AND g.expires_at_ms > $2 \
+                   AND am.credential_lifecycle = 'ready' \
+                   AND am.kind = 'api_key' \
+                   AND am.custody = 'portable' \
+                 ORDER BY g.created_at_ms ASC, g.grant_id ASC";
+        let rows: Vec<GrantWithVendorRow> = read_backend!(
             self,
             db,
-            sql::query_as(&q)
+            sql::query_as(q)
                 .bind(grantee_principal)
                 .bind(now_ms)
                 .fetch_all(&db.pool)
@@ -369,11 +409,34 @@ impl Store {
         );
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let rec = row.into_record()?;
+            let rec = row.grant.into_record()?;
             let view = P10GranteeGrantView::from(&rec);
-            out.push((rec.owner_user_id, view));
+            out.push((rec.owner_user_id, row.account_vendor, view));
         }
         Ok(out)
+    }
+
+    /// Server-internal lookup of `(provider_id, provider_revision) -> provider_key`
+    /// for verifying granted Offering cards belong to the granted Account's provider.
+    pub async fn p10_list_owner_provider_keys(
+        &self,
+        owner_user_id: &str,
+    ) -> Result<std::collections::BTreeMap<(String, i64), String>> {
+        ensure!(valid_id(owner_user_id), "invalid_owner");
+        let rows: Vec<(String, i64, String)> = read_backend!(
+            self,
+            db,
+            sql::query_as(
+                "SELECT id, revision, provider_key FROM providers WHERE owner_user_id=$1"
+            )
+            .bind(owner_user_id)
+            .fetch_all(&db.pool)
+            .await?
+        );
+        Ok(rows
+            .into_iter()
+            .map(|(id, rev, key)| ((id, rev), key))
+            .collect())
     }
 
     /// Revoke an owner-issued Account Grant with optional revision CAS check.

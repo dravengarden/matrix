@@ -1249,37 +1249,34 @@ mod tests {
     #[allow(clippy::too_many_lines)]
     async fn seed_p10c_copy(source: &Store) {
         use crate::store::p10_management::{
-            NewP10AccountGrant, NewP10ProfileBinding, P10AccountGrantLimits, P10AccountGrantScope,
-            P10BindingTargetKind, P10ProfileDependency, P10ProfileKind, PutP10ManagementProfile,
-            compute_profile_payload_digest,
+            NewP10AccountGrant, P10AccountGrantLimits, P10AccountGrantScope, P10ProfileDependency,
+            P10ProfileKind, PutP10ManagementProfile, compute_profile_payload_digest,
         };
         let p10_acct = "22222222-2222-4222-8222-222222222222";
         for stmt in [
             format!(
-                r#"INSERT INTO provider_account_registries VALUES ('o-p10c',1,'{{"revision":1,"accounts":[{{"id":"{p10_acct}","provider_id":"matrix-pi","label":"OpenRouter","enabled":true}}],"defaults":{{}}}}')"#
+                r#"UPDATE provider_account_registries SET value='{{"revision":1,"accounts":[{{"id":"12345678-1234-1234-1234-123456789abc","provider_id":"codex","label":"test","enabled":true}},{{"id":"{p10_acct}","provider_id":"matrix-pi","label":"OpenAI","enabled":true}}],"defaults":{{}}}}' WHERE owner_user_id='o'"#
             ),
             format!(
-                "INSERT INTO account_metadata VALUES ('o-p10c','{p10_acct}','openrouter','api_key','ordinary-api-key-v1','portable','ready',1,'matrix-pi',NULL,'allow')"
+                "INSERT INTO account_metadata VALUES ('o','{p10_acct}','openai','api_key','ordinary-api-key-v1','portable','ready',1,'matrix-pi',NULL,'allow')"
             ),
             format!(
-                "INSERT INTO identities VALUES ('o-p10c','idn-p10c-001','openrouter',NULL,'OpenRouter','{p10_acct}',1)"
+                "INSERT INTO identities VALUES ('o','idn-p10c-001','openai',NULL,'OpenAI','{p10_acct}',1)"
             ),
             format!(
-                "INSERT INTO entitlements VALUES ('o-p10c','ent-p10c-001','idn-p10c-001','openrouter','api_key','{p10_acct}',1)"
+                "INSERT INTO entitlements VALUES ('o','ent-p10c-001','idn-p10c-001','openai','api_key','{p10_acct}',1)"
             ),
+            format!("INSERT INTO provider_accounts VALUES ('o','{p10_acct}','ent-p10c-001')"),
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('o','ag-p10c','P10 Agent',FALSE,1,NULL)".into(),
             format!(
-                "INSERT INTO provider_accounts VALUES ('o-p10c','{p10_acct}','ent-p10c-001')"
-            ),
-            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('o-p10c','ag-p10c','P10 Agent',FALSE,1,NULL)".into(),
-            format!(
-                r#"INSERT INTO agent_revisions VALUES ('o-p10c','ag-p10c',1,1,'{{"runtime":"codex","backend_id":"codex.openai","account_id":"{p10_acct}","model":null,"effort":null,"override_policy":{{}},"placement":{{}},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{{}},"concurrency":1,"roles":["review"],"unattended_eligible":true}}')"#
+                r#"INSERT INTO agent_revisions VALUES ('o','ag-p10c',1,1,'{{"runtime":"codex","backend_id":"codex.openai","account_id":"{p10_acct}","model":null,"effort":null,"override_policy":{{}},"placement":{{}},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{{}},"concurrency":1,"roles":["review"],"unattended_eligible":true}}')"#
             ),
         ] {
             source.execute_for_test(&stmt).await.unwrap();
         }
         source
             .p10_issue_account_grant(&NewP10AccountGrant {
-                owner_user_id: "o-p10c".into(),
+                owner_user_id: "o".into(),
                 grant_id: Some("grt-p10c-001".into()),
                 grantee_principal: "member-bob".into(),
                 account_id: p10_acct.into(),
@@ -1291,7 +1288,7 @@ mod tests {
                 allowed_offerings: vec!["off-00000001".into()],
                 scope: P10AccountGrantScope {
                     runtime: Some("pi".into()),
-                    provider: Some("openrouter".into()),
+                    provider: Some("openai".into()),
                     credential_realm: Some("ordinary".into()),
                     workspace_ids: vec!["ws-1".into()],
                     allow_agent_initiated: false,
@@ -1313,7 +1310,7 @@ mod tests {
         source
             .p10_put_management_profile(
                 &PutP10ManagementProfile {
-                    owner_user_id: "o-p10c".into(),
+                    owner_user_id: "o".into(),
                     kind: P10ProfileKind::EnvironmentProfile,
                     slug: "base-env".into(),
                     expected_revision: 0,
@@ -1321,7 +1318,7 @@ mod tests {
                     dependencies: vec![],
                     payload_digest: env_digest,
                     archived: false,
-                    actor_id: "person:o-p10c".into(),
+                    actor_id: "person:o".into(),
                     operation_id: "op-p10c-env-1".into(),
                     agent_session: None,
                     portolan_base: None,
@@ -1343,7 +1340,7 @@ mod tests {
         source
             .p10_put_management_profile(
                 &PutP10ManagementProfile {
-                    owner_user_id: "o-p10c".into(),
+                    owner_user_id: "o".into(),
                     kind: P10ProfileKind::PlacementProfile,
                     slug: "default-hawk".into(),
                     expected_revision: 0,
@@ -1351,7 +1348,7 @@ mod tests {
                     dependencies: vec![dep],
                     payload_digest: digest.clone(),
                     archived: false,
-                    actor_id: "person:o-p10c".into(),
+                    actor_id: "person:o".into(),
                     operation_id: "op-p10c-profile-1".into(),
                     agent_session: None,
                     portolan_base: None,
@@ -1364,26 +1361,12 @@ mod tests {
             .await
             .unwrap();
         source
-            .p10_bind_profile_revision(
-                &NewP10ProfileBinding {
-                    owner_user_id: "o-p10c".into(),
-                    target_kind: P10BindingTargetKind::Agent,
-                    target_id: "ag-p10c".into(),
-                    target_revision: 1,
-                    profile_kind: P10ProfileKind::PlacementProfile,
-                    profile_slug: "default-hawk".into(),
-                    profile_revision: 1,
-                    payload_digest: digest,
-                    operation_id: "op-p10c-bind-1".into(),
-                    agent_session: None,
-                    privileged: false,
-                    portolan_base: None,
-                    portolan_digest: None,
-                    expected_prior_digest: None,
-                    now_ms: 1001,
-                },
-                None,
-            )
+            .execute_for_test(&format!(
+                "INSERT INTO p10_profile_bindings \
+                 (owner_user_id,target_kind,target_id,target_revision,\
+                  profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
+                 VALUES ('o','agent','ag-p10c',1,'placement_profile','default-hawk',1,'{digest}',1001)"
+            ))
             .await
             .unwrap();
     }
@@ -1393,7 +1376,7 @@ mod tests {
             P10BindingTargetKind, P10ProfileDependency, P10ProfileKind,
         };
         let grant = target
-            .p10_get_account_grant("o-p10c", "grt-p10c-001")
+            .p10_get_account_grant("o", "grt-p10c-001")
             .await
             .unwrap()
             .unwrap();
@@ -1406,17 +1389,12 @@ mod tests {
         assert_eq!(grantee_views.len(), 1);
         assert_eq!(grantee_views[0].grant_id, "grt-p10c-001");
         let prof = target
-            .p10_get_management_profile(
-                "o-p10c",
-                P10ProfileKind::PlacementProfile,
-                "default-hawk",
-                None,
-            )
+            .p10_get_management_profile("o", P10ProfileKind::PlacementProfile, "default-hawk", None)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(prof.revision, 1);
-        assert_eq!(prof.actor_id, "person:o-p10c");
+        assert_eq!(prof.actor_id, "person:o");
         assert_eq!(
             prof.dependencies,
             vec![P10ProfileDependency {
@@ -1426,7 +1404,7 @@ mod tests {
             }]
         );
         let bindings = target
-            .p10_list_profile_bindings("o-p10c", P10BindingTargetKind::Agent, "ag-p10c", Some(1))
+            .p10_list_profile_bindings("o", P10BindingTargetKind::Agent, "ag-p10c", Some(1))
             .await
             .unwrap();
         assert_eq!(bindings.len(), 1);

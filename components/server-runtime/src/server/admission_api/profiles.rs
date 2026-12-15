@@ -511,6 +511,7 @@ fn map_store_write_error(error: anyhow::Error) -> Response {
         || msg.contains("stale_base")
         || msg.contains("dependency_drift")
         || msg.contains("profile_in_use")
+        || msg.contains("profile_archived")
         || msg.contains("binding_prior_drift")
     {
         (StatusCode::CONFLICT, "operation_conflict")
@@ -1113,6 +1114,34 @@ async fn load_bind_comparison(
             StatusCode::CONFLICT,
             "profile_binding_mismatch",
             "Profile revision is archived or digest does not match",
+        )));
+    }
+    let head = match store
+        .p10_get_management_profile(owner, kind, slug, None)
+        .await
+    {
+        Ok(Some(head)) => head,
+        Ok(None) => {
+            return Err(Box::new(error_response(
+                StatusCode::NOT_FOUND,
+                "profile_revision_not_found",
+                "Profile head revision not found",
+            )));
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to load profile head revision for bind");
+            return Err(Box::new(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "profile_read_failed",
+                "Could not verify profile head revision",
+            )));
+        }
+    };
+    if head.archived {
+        return Err(Box::new(error_response(
+            StatusCode::CONFLICT,
+            "profile_archived",
+            "Cannot bind an older revision of an archived profile",
         )));
     }
     let Ok(ceilings) = store.p10_authoritative_ceilings(owner).await else {

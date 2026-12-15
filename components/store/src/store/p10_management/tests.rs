@@ -149,6 +149,27 @@ async fn seed_authoritative_accounts(store: &Store, owner: &str) {
             .await
             .unwrap();
     }
+
+    // Seed providers, models, and offerings for provider-matched grant validation (#6).
+    let digest_or = "a".repeat(64);
+    let digest_an = "b".repeat(64);
+    for stmt in [
+        format!(
+            "INSERT INTO providers VALUES ('{owner}','prv-or',1,'openrouter','{digest_or}','{{}}')"
+        ),
+        format!(
+            "INSERT INTO providers VALUES ('{owner}','prv-an',1,'anthropic','{digest_an}','{{}}')"
+        ),
+        format!("INSERT INTO models VALUES ('{owner}','mdl-1',1,'{{}}')"),
+        format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-openrouter-1',1,'prv-or',1,'mdl-1',1,'{{}}')"
+        ),
+        format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-anthropic-1',1,'prv-an',1,'mdl-1',1,'{{}}')"
+        ),
+    ] {
+        store.execute_for_test(&stmt).await.unwrap();
+    }
 }
 
 fn sample_grant(
@@ -222,6 +243,40 @@ async fn verify_grants_contract(store: &Store) {
         "ordinary-api-key-v1",
     );
     assert!(store.p10_issue_account_grant(&foreign_owner).await.is_err());
+
+    // R2 #6: Refuse unknown offering or cross-provider offering (Anthropic offering on OpenRouter grant).
+    let mut cross_provider = sample_grant(
+        "owner-a",
+        "member-bob",
+        SHAREABLE_ACCT,
+        "ent-shareable-1",
+        "ordinary-api-key-v1",
+    );
+    cross_provider.allowed_offerings = vec!["off-anthropic-1".into()];
+    assert!(
+        store
+            .p10_issue_account_grant(&cross_provider)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("grant_offering_provider_mismatch")
+    );
+    let mut unknown_offering = sample_grant(
+        "owner-a",
+        "member-bob",
+        SHAREABLE_ACCT,
+        "ent-shareable-1",
+        "ordinary-api-key-v1",
+    );
+    unknown_offering.allowed_offerings = vec!["off-does-not-exist".into()];
+    assert!(
+        store
+            .p10_issue_account_grant(&unknown_offering)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("grant_offering_not_found")
+    );
 
     // Refuse self-grant and invalid expiry.
     let self_grant = sample_grant(
@@ -481,30 +536,173 @@ async fn verify_profiles_and_bindings_contract(store: &Store) {
             .to_string()
             .contains("target_revision_not_found")
     );
+    // R2 #8: Non-privileged bind with NO prior binding fails closed even when `agent_session` is None!
+    assert!(
+        store
+            .p10_bind_profile_revision(
+                &NewP10ProfileBinding {
+                    owner_user_id: "owner-a".into(),
+                    target_kind: P10BindingTargetKind::Agent,
+                    target_id: "agent-1".into(),
+                    target_revision: 1,
+                    profile_kind: P10ProfileKind::PlacementProfile,
+                    profile_slug: "hawk-site".into(),
+                    profile_revision: 1,
+                    payload_digest: place_digest_1.clone(),
+                    operation_id: "op-bind-no-prior".into(),
+                    agent_session: None,
+                    privileged: false,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    expected_prior_digest: None,
+                    now_ms: 1_006,
+                },
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("binding_prior_drift")
+    );
+    // Seed initial rev-1 binding, then verify non-privileged rev-2 bind with drifted prior fails
+    // while matching `expected_prior_digest` succeeds!
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO p10_profile_bindings \
+             (owner_user_id,target_kind,target_id,target_revision,\
+              profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
+             VALUES ('owner-a','agent','agent-1',1,'placement_profile','hawk-site',1,'{place_digest_1}',1006)"
+        ))
+        .await
+        .unwrap();
+    assert!(
+        store
+            .p10_bind_profile_revision(
+                &NewP10ProfileBinding {
+                    owner_user_id: "owner-a".into(),
+                    target_kind: P10BindingTargetKind::Agent,
+                    target_id: "agent-1".into(),
+                    target_revision: 2,
+                    profile_kind: P10ProfileKind::PlacementProfile,
+                    profile_slug: "hawk-site".into(),
+                    profile_revision: 1,
+                    payload_digest: place_digest_1.clone(),
+                    operation_id: "op-bind-drifted-prior".into(),
+                    agent_session: None,
+                    privileged: false,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    expected_prior_digest: Some("f".repeat(64)),
+                    now_ms: 1_006,
+                },
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("binding_prior_drift")
+    );
     let binding = store
         .p10_bind_profile_revision(
             &NewP10ProfileBinding {
                 owner_user_id: "owner-a".into(),
                 target_kind: P10BindingTargetKind::Agent,
                 target_id: "agent-1".into(),
-                target_revision: 1,
+                target_revision: 2,
                 profile_kind: P10ProfileKind::PlacementProfile,
                 profile_slug: "hawk-site".into(),
                 profile_revision: 1,
                 payload_digest: place_digest_1.clone(),
-                operation_id: "op-bind-real-1".into(),
+                operation_id: "op-bind-real-2".into(),
                 agent_session: None,
                 privileged: false,
                 portolan_base: None,
                 portolan_digest: None,
-                expected_prior_digest: None,
+                expected_prior_digest: Some(place_digest_1.clone()),
                 now_ms: 1_006,
             },
             None,
         )
         .await
         .unwrap();
-    assert_eq!(binding.target_revision, 1);
+    assert_eq!(binding.target_revision, 2);
+
+    // R2 #2: Archiving an unreferenced profile's head revision prevents binding its older unarchived rev 1!
+    let unref_payload = r#"{"runtime":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"execution":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"descendants":{"runtime":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}},"execution":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}}}}"#;
+    let unref_digest = compute_profile_payload_digest(unref_payload, &[]).unwrap();
+    store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: "owner-a".into(),
+                kind: P10ProfileKind::PlacementProfile,
+                slug: "soon-archived".into(),
+                expected_revision: 0,
+                payload_json: unref_payload.into(),
+                dependencies: vec![],
+                payload_digest: unref_digest.clone(),
+                archived: false,
+                actor_id: "person:owner-a".into(),
+                operation_id: "op-soon-arch-1".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 1_006,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: "owner-a".into(),
+                kind: P10ProfileKind::PlacementProfile,
+                slug: "soon-archived".into(),
+                expected_revision: 1,
+                payload_json: unref_payload.into(),
+                dependencies: vec![],
+                payload_digest: unref_digest.clone(),
+                archived: true,
+                actor_id: "person:owner-a".into(),
+                operation_id: "op-soon-arch-2".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 1_006,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .p10_bind_profile_revision(
+                &NewP10ProfileBinding {
+                    owner_user_id: "owner-a".into(),
+                    target_kind: P10BindingTargetKind::Agent,
+                    target_id: "agent-1".into(),
+                    target_revision: 2,
+                    profile_kind: P10ProfileKind::PlacementProfile,
+                    profile_slug: "soon-archived".into(),
+                    profile_revision: 1,
+                    payload_digest: unref_digest,
+                    operation_id: "op-bind-archived-old".into(),
+                    agent_session: None,
+                    privileged: false,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    expected_prior_digest: Some(place_digest_1.clone()),
+                    now_ms: 1_006,
+                },
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("profile_archived")
+    );
 
     // Archiving `hawk-site` while bound to `agent-1` fails with `profile_in_use`.
     assert!(
@@ -538,13 +736,18 @@ async fn verify_profiles_and_bindings_contract(store: &Store) {
 
 #[allow(clippy::too_many_lines)]
 async fn verify_multi_pool_multi_window_metrics(store: &Store) {
+    // 2026-12-15T12:00:00Z in epoch ms.
+    let day2_ms = chrono::DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+
     // Seed a historical past window on `pool-daily` (limit 50_000, spent 5_000 -> remaining 45_000).
     let past_key = P10ReservationKey {
         owner_user_id: "owner-a".into(),
         operation_id: "op-past".into(),
         effect_id: "eff-past".into(),
         pool: "pool-daily".into(),
-        window_id: "w-2026-12-14".into(),
+        window_id: "2026-12-14".into(),
         kind: P10HardKind::UsdMicros,
     };
     store
@@ -556,7 +759,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
                 operation_id: "op-past".into(),
                 effect_id: "eff-past".into(),
                 pool: "pool-daily".into(),
-                window_id: "w-2026-12-14".into(),
+                window_id: "2026-12-14".into(),
                 kind: P10HardKind::UsdMicros,
                 intent_digest: "0".repeat(64),
                 policy_revision: 1,
@@ -587,7 +790,8 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
         .unwrap();
 
     // Seed ONE logical effect `(op-s1, eff-s1)` spanning TWO overlapping constraint pools
-    // in the current window: `pool-daily` (limit 100_000) and `pool-monthly` (limit 300_000).
+    // in the current UTC windows: `pool-daily` (`2026-12-15`, limit 100_000) and
+    // `pool-monthly` (`2026-12`, limit 300_000).
     store
         .p10_hold_bounds(
             "owner-a",
@@ -599,7 +803,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
                     operation_id: "op-s1".into(),
                     effect_id: "eff-s1".into(),
                     pool: "pool-daily".into(),
-                    window_id: "w-2026-12-15".into(),
+                    window_id: "2026-12-15".into(),
                     kind: P10HardKind::UsdMicros,
                     intent_digest: "1".repeat(64),
                     policy_revision: 1,
@@ -615,7 +819,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
                     operation_id: "op-s1".into(),
                     effect_id: "eff-s1".into(),
                     pool: "pool-monthly".into(),
-                    window_id: "w-2026-12".into(),
+                    window_id: "2026-12".into(),
                     kind: P10HardKind::UsdMicros,
                     intent_digest: "1".repeat(64),
                     policy_revision: 1,
@@ -630,10 +834,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
         )
         .await
         .unwrap();
-    for (pool, win) in [
-        ("pool-daily", "w-2026-12-15"),
-        ("pool-monthly", "w-2026-12"),
-    ] {
+    for (pool, win) in [("pool-daily", "2026-12-15"), ("pool-monthly", "2026-12")] {
         let key = P10ReservationKey {
             owner_user_id: "owner-a".into(),
             operation_id: "op-s1".into(),
@@ -671,7 +872,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
                     operation_id: "op-r1".into(),
                     effect_id: "eff-r1".into(),
                     pool: "pool-daily".into(),
-                    window_id: "w-2026-12-15".into(),
+                    window_id: "2026-12-15".into(),
                     kind: P10HardKind::UsdMicros,
                     intent_digest: "2".repeat(64),
                     policy_revision: 1,
@@ -687,7 +888,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
                     operation_id: "op-r1".into(),
                     effect_id: "eff-r1".into(),
                     pool: "pool-monthly".into(),
-                    window_id: "w-2026-12".into(),
+                    window_id: "2026-12".into(),
                     kind: P10HardKind::UsdMicros,
                     intent_digest: "2".repeat(64),
                     policy_revision: 1,
@@ -707,7 +908,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
         operation_id: "op-u1".into(),
         effect_id: "eff-u1".into(),
         pool: "pool-daily".into(),
-        window_id: "w-2026-12-15".into(),
+        window_id: "2026-12-15".into(),
         kind: P10HardKind::UsdMicros,
     };
     store
@@ -719,7 +920,7 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
                 operation_id: "op-u1".into(),
                 effect_id: "eff-u1".into(),
                 pool: "pool-daily".into(),
-                window_id: "w-2026-12-15".into(),
+                window_id: "2026-12-15".into(),
                 kind: P10HardKind::UsdMicros,
                 intent_digest: "3".repeat(64),
                 policy_revision: 1,
@@ -784,24 +985,27 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
         .await
         .unwrap();
 
-    let metrics = store.p10_owner_admission_metrics("owner-a").await.unwrap();
+    let metrics = store
+        .p10_owner_admission_metrics_at("owner-a", day2_ms)
+        .await
+        .unwrap();
     // Distinct settled = 5_000 (past) + 12_000 (s1, counted ONCE across 2 pools) = 17_000!
     assert_eq!(metrics.total_settled_usd_micros, 17_000);
     // Distinct reserved = 15_000 (r1, counted ONCE across 2 pools)!
     assert_eq!(metrics.total_reserved_usd_micros, 15_000);
     // Distinct unknown = 25_000!
     assert_eq!(metrics.total_unknown_usd_micros, 25_000);
-    // Current pools:
-    //   pool-daily w-2026-12-15: 100_000 - (12_000 + 15_000 + 25_000) = 48_000
-    //   pool-monthly w-2026-12: 300_000 - (12_000 + 15_000) = 273_000
-    //   past pool-daily w-2026-12-14 (remaining 45_000) is NOT current -> excluded!
-    // Tightest current remaining = min(48_000, 273_000) = 48_000 (NOT 48_000 + 273_000 + 45_000)!
-    assert_eq!(metrics.tightest_remaining_usd_micros, 48_000);
-    assert_eq!(metrics.total_remaining_usd_micros, 48_000);
+    // Current UTC windows at 2026-12-15:
+    //   pool-daily 2026-12-15: 100_000 - (12_000 + 15_000 + 25_000) = 48_000
+    //   pool-monthly 2026-12: 300_000 - (12_000 + 15_000) = 273_000
+    //   past pool-daily 2026-12-14 (remaining 45_000) is NOT current -> excluded!
+    // Tightest current remaining = Some(min(48_000, 273_000)) = Some(48_000)!
+    assert_eq!(metrics.tightest_remaining_usd_micros, Some(48_000));
+    assert_eq!(metrics.total_remaining_usd_micros, Some(48_000));
     let past_pool = metrics
         .pools
         .iter()
-        .find(|p| p.window_id == "w-2026-12-14")
+        .find(|p| p.window_id == "2026-12-14")
         .unwrap();
     assert!(!past_pool.is_current_window);
     assert_eq!(metrics.denied_count, 1);
@@ -812,14 +1016,229 @@ async fn verify_multi_pool_multi_window_metrics(store: &Store) {
     );
     assert!(!metrics.live_cutover_enabled);
 
-    // Other owner sees zero of owner-a's spend/admissions!
+    // Other owner sees zero of owner-a's spend/admissions and unknown headroom (`None`).
     let other_metrics = store
-        .p10_owner_admission_metrics("owner-other")
+        .p10_owner_admission_metrics_at("owner-other", day2_ms)
         .await
         .unwrap();
     assert!(other_metrics.pools.is_empty());
     assert_eq!(other_metrics.total_settled_usd_micros, 0);
-    assert_eq!(other_metrics.tightest_remaining_usd_micros, 0);
+    assert_eq!(other_metrics.tightest_remaining_usd_micros, None);
+}
+
+#[allow(clippy::too_many_lines)]
+async fn verify_r2_ceilings_and_window_rollover(store: &Store) {
+    // R2 #1: `host_revision` MUST stay invariant across volatile `updated_at` / `last_seen` / `inventory` heartbeats!
+    store
+        .execute_for_test(
+            "INSERT INTO machines(id, display_name, connection_mode, platform, architecture, status, public_key, connection_epoch) \
+             VALUES ('hawk-r2', 'Hawk R2', 'outbound_wss', 'linux', 'x86_64', 'online', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey', 'ep-1')",
+        )
+        .await
+        .unwrap();
+    let before = store.p10_authoritative_ceilings("owner-a").await.unwrap();
+    // Invoke real `machine_seen` heartbeat mutating `updated_at` / `last_seen` / `inventory`.
+    assert!(
+        store
+            .machine_seen(
+                "hawk-r2",
+                "ep-1",
+                Some(&serde_json::json!({"heartbeat": 1}))
+            )
+            .await
+            .unwrap()
+    );
+    let after_hb = store.p10_authoritative_ceilings("owner-a").await.unwrap();
+    assert_eq!(
+        before.host_revision, after_hb.host_revision,
+        "host_revision must NOT drift on machine_seen heartbeats"
+    );
+    // Enrolling a second machine DOES advance host_revision deterministically.
+    store
+        .execute_for_test(
+            "INSERT INTO machines(id, display_name, connection_mode, platform, architecture, status, public_key, connection_epoch) \
+             VALUES ('ovh-r2', 'OVH R2', 'outbound_wss', 'linux', 'x86_64', 'online', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOvhKey', 'ep-2')",
+        )
+        .await
+        .unwrap();
+    let after_enroll = store.p10_authoritative_ceilings("owner-a").await.unwrap();
+    assert_ne!(before.host_revision, after_enroll.host_revision);
+
+    // R2 #7a: Malformed `p10_ceilings` preference fails closed (`ceiling_unavailable`),
+    // never silently falling back to platform max!
+    store
+        .execute_for_test(
+            "INSERT INTO user_preferences(owner_user_id, scope, value) \
+             VALUES ('owner-bad-pref', 'p10_ceilings', '{not valid json')",
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .p10_authoritative_ceilings("owner-bad-pref")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("ceiling_unavailable")
+    );
+    store
+        .execute_for_test(
+            r#"UPDATE user_preferences SET value='{"revision":1,"values":{"max_depth":"not-a-number"}}' WHERE owner_user_id='owner-bad-pref' AND scope='p10_ceilings'"#,
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .p10_authoritative_ceilings("owner-bad-pref")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("ceiling_unavailable")
+    );
+
+    // R2 #7b: Owners with >512 Offerings (600 Offerings) are NOT truncated at 512!
+    let digest = "c".repeat(64);
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO providers VALUES ('owner-many','prv-many',1,'openrouter','{digest}','{{}}')"
+        ))
+        .await
+        .unwrap();
+    store
+        .execute_for_test("INSERT INTO models VALUES ('owner-many','mdl-many',1,'{}')")
+        .await
+        .unwrap();
+    for idx in 1..=600 {
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO offerings VALUES ('owner-many','off-{idx:04}',1,'prv-many',1,'mdl-many',1,'{{}}')"
+            ))
+            .await
+            .unwrap();
+    }
+    let many_ceilings = store
+        .p10_authoritative_ceilings("owner-many")
+        .await
+        .unwrap();
+    assert_eq!(many_ceilings.owner_offerings.len(), 600);
+    assert!(many_ceilings.owner_offerings.contains("off-0600"));
+
+    // R2 #5: Day 1 exhausted (`2026-12-14`), clock advances to Day 2 (`2026-12-15`) with ZERO Day-2 rows:
+    // Day 1 MUST NOT be marked current or exhausted after rollover, and headroom without configured
+    // Day-2 limit MUST be `None` (unknown), NOT `0`!
+    let day1_ms = chrono::DateTime::parse_from_rfc3339("2026-12-14T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let day2_ms = chrono::DateTime::parse_from_rfc3339("2026-12-15T00:05:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let d1_key = P10ReservationKey {
+        owner_user_id: "owner-rollover".into(),
+        operation_id: "op-d1".into(),
+        effect_id: "eff-d1".into(),
+        pool: "global".into(),
+        window_id: "2026-12-14".into(),
+        kind: P10HardKind::UsdMicros,
+    };
+    store
+        .p10_hold_bound(
+            &["global"],
+            &["launch"],
+            &NewP10Reservation {
+                owner_user_id: "owner-rollover".into(),
+                operation_id: "op-d1".into(),
+                effect_id: "eff-d1".into(),
+                pool: "global".into(),
+                window_id: "2026-12-14".into(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: "9".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 10_000,
+                bound_amount: Some(10_000),
+                admission_id: None,
+                now_ms: day1_ms,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .p10_transition_reservation(
+            &d1_key,
+            &P10ReservationTransition::MarkDispatched,
+            day1_ms + 1,
+        )
+        .await
+        .unwrap();
+    store
+        .p10_transition_reservation(
+            &d1_key,
+            &P10ReservationTransition::SettleFinal {
+                charged_amount: 10_000,
+                receipt_ref: "rcpt-d1".into(),
+            },
+            day1_ms + 2,
+        )
+        .await
+        .unwrap();
+
+    // At Day 1, window is current and exhausted (`Some(0)`).
+    let at_day1 = store
+        .p10_owner_admission_metrics_at("owner-rollover", day1_ms + 10)
+        .await
+        .unwrap();
+    assert_eq!(at_day1.tightest_remaining_usd_micros, Some(0));
+    assert!(
+        at_day1
+            .pools
+            .iter()
+            .any(|p| p.window_id == "2026-12-14" && p.is_current_window)
+    );
+
+    // At Day 2 with ZERO Day-2 rows and no configured window -> Day 1 is NOT current, headroom is `None`!
+    let at_day2_unconfigured = store
+        .p10_owner_admission_metrics_at("owner-rollover", day2_ms)
+        .await
+        .unwrap();
+    assert_eq!(at_day2_unconfigured.tightest_remaining_usd_micros, None);
+    assert!(
+        at_day2_unconfigured
+            .pools
+            .iter()
+            .all(|p| !p.is_current_window),
+        "expired Day 1 ledger window must never be marked current after rollover"
+    );
+
+    // With authoritative `p10_budgets` `utc_day` configured, Day 2 appears with full headroom (`Some(10_000)`)!
+    store
+        .execute_for_test(
+            r#"INSERT INTO user_preferences(owner_user_id, scope, value) VALUES ('owner-rollover', 'p10_budgets', '{"windows":[{"pool":"global","kind":"usd_micros","cadence":"utc_day","limit_amount":10000}]}')"#,
+        )
+        .await
+        .unwrap();
+    let at_day2_configured = store
+        .p10_owner_admission_metrics_at("owner-rollover", day2_ms)
+        .await
+        .unwrap();
+    assert_eq!(
+        at_day2_configured.tightest_remaining_usd_micros,
+        Some(10_000)
+    );
+    assert!(
+        at_day2_configured
+            .pools
+            .iter()
+            .any(|p| p.window_id == "2026-12-15"
+                && p.is_current_window
+                && p.remaining_amount == 10_000)
+    );
+    assert!(
+        at_day2_configured
+            .pools
+            .iter()
+            .any(|p| p.window_id == "2026-12-14" && !p.is_current_window)
+    );
 }
 
 async fn run_p10_management_contract(url: Option<String>) {
@@ -837,6 +1256,7 @@ async fn run_p10_management_contract(url: Option<String>) {
     seed_authoritative_accounts(&store, "owner-a").await;
     verify_grants_contract(&store).await;
     verify_profiles_and_bindings_contract(&store).await;
+    verify_r2_ceilings_and_window_rollover(&store).await;
     verify_multi_pool_multi_window_metrics(&store).await;
 }
 

@@ -61,8 +61,9 @@ pub(super) async fn pin(h: &Reader<'_>, name: &str, inputs: &mut Inputs) -> Resu
 
 /// For a non-owner grantee holding active non-revoked, non-expired Account
 /// Grants, load ONLY the Offerings explicitly named in `allowed_offerings`
-/// from each grant's owner, without exposing owner secrets, credentials,
-/// provider internals, or unauthorized offerings (`req-v2a106`).
+/// from each grant's owner whose Provider matches the granted Account's stored
+/// vendor, without exposing owner secrets, credentials, provider internals, or
+/// unauthorized offerings (`req-v2a106`).
 async fn pin_grantee_offerings(
     db: &crate::store::Store,
     grantee: &str,
@@ -73,13 +74,20 @@ async fn pin_grantee_offerings(
         .p10_list_grantee_active_grant_bindings(grantee, now_ms)
         .await
         .map_err(refusal("source_unavailable"))?;
-    let mut by_owner: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Map owner -> offering_id -> set of allowed provider keys from active grants.
+    let mut by_owner: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     let mut views = Vec::with_capacity(bindings.len());
-    for (grant_owner, view) in bindings {
-        by_owner
-            .entry(grant_owner)
-            .or_default()
-            .extend(view.allowed_offerings.iter().cloned());
+    for (grant_owner, account_vendor, view) in bindings {
+        let vendor_norm = account_vendor.trim().to_ascii_lowercase();
+        let owner_map = by_owner.entry(grant_owner).or_default();
+        for offering_id in &view.allowed_offerings {
+            if !vendor_norm.is_empty() {
+                owner_map
+                    .entry(offering_id.clone())
+                    .or_default()
+                    .insert(vendor_norm.clone());
+            }
+        }
         views.push(view);
     }
     inputs.p10_is_owner = false;
@@ -87,10 +95,14 @@ async fn pin_grantee_offerings(
 
     let mut count = 0;
     let mut seen_ids: BTreeSet<String> = BTreeSet::new();
-    for (grant_owner, allowed_ids) in by_owner {
-        if allowed_ids.is_empty() {
+    for (grant_owner, allowed_by_offering) in by_owner {
+        if allowed_by_offering.is_empty() {
             continue;
         }
+        let provider_keys = db
+            .p10_list_owner_provider_keys(&grant_owner)
+            .await
+            .map_err(refusal("source_unavailable"))?;
         let mut after = String::new();
         loop {
             let rows = db
@@ -102,7 +114,18 @@ async fn pin_grantee_offerings(
                 after.clone_from(&pin.id);
             }
             for (pin, card) in rows {
-                if allowed_ids.contains(&pin.id) && seen_ids.insert(pin.id.clone()) {
+                let Some(allowed_vendors) = allowed_by_offering.get(&pin.id) else {
+                    continue;
+                };
+                let provider_matches = match &card {
+                    Card::Offering { provider, .. } => provider_keys
+                        .get(&(provider.id.clone(), provider.revision))
+                        .is_some_and(|pk| {
+                            allowed_vendors.contains(&pk.trim().to_ascii_lowercase())
+                        }),
+                    Card::Provider { .. } | Card::Model { .. } => false,
+                };
+                if provider_matches && seen_ids.insert(pin.id.clone()) {
                     count += 1;
                     if count > 4096 {
                         return Err(EXPENSIVE);

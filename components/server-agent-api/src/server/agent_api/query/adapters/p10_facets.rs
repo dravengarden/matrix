@@ -12,12 +12,12 @@ use crate::server::agent_api::query::{
     Plan, Reader, Result, admission::Inputs, eval::Snapshot, refusal,
 };
 use crate::store::p10_management::{
-    P10BindingTargetKind, P10GranteeGrantView, P10ManagementProfileRecord,
-    P10OwnerAdmissionMetrics, P10ProfileBindingRecord, P10ProfileKind,
+    P10BindingTargetKind, P10CurrentTargetBinding, P10GranteeGrantView, P10ManagementProfileRecord,
+    P10OwnerAdmissionMetrics, P10ProfileKind,
 };
 use crate::store::supply::{Card, Pin, Task};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 const UNAVAILABLE: &str = "source_unavailable";
@@ -104,7 +104,8 @@ pub(crate) async fn pin_p10_inputs(p: &Plan, h: &Reader<'_>, inputs: &mut Inputs
             inputs.p10_grantee_grants = grants;
         }
         // Supply strictly redacted host freshness (count tokens only, zero host
-        // names/IPs/internals) so granted Offerings can evaluate as eligible.
+        // names/IPs/internals) and active admission freeze scopes (zero owner
+        // budget/metrics) so granted Offerings evaluate accurately.
         if !inputs.p10_grantee_grants.is_empty()
             && matches!(facet, Some("placement" | "eligibility"))
         {
@@ -116,6 +117,13 @@ pub(crate) async fn pin_p10_inputs(p: &Plan, h: &Reader<'_>, inputs: &mut Inputs
                 .map_err(refusal(UNAVAILABLE))?;
             let connected = machines.into_iter().filter(|m| m.connected).count().min(32);
             inputs.p10_connected_hosts = (1..=connected).map(|i| format!("host-{i}")).collect();
+            if facet == Some("eligibility") {
+                inputs.p10_active_freezes = db
+                    .p10_list_active_freeze_scopes()
+                    .await
+                    .map_err(refusal(UNAVAILABLE))?;
+                reads += 1;
+            }
         }
         return Ok(reads);
     }
@@ -131,32 +139,18 @@ pub(crate) async fn pin_p10_inputs(p: &Plan, h: &Reader<'_>, inputs: &mut Inputs
             .p10_list_management_profile_heads(h.owner, None, false)
             .await
             .map_err(refusal(UNAVAILABLE))?;
-        inputs.p10_bindings = db
-            .p10_list_owner_profile_bindings(h.owner)
+        inputs.p10_current_bindings = db
+            .p10_list_current_target_bindings_with_profiles(h.owner)
             .await
             .map_err(refusal(UNAVAILABLE))?;
-        for b in inputs.p10_bindings.iter().take(64) {
-            let key = (b.profile_kind, b.profile_slug.clone(), b.profile_revision);
-            if !inputs.p10_bound_profiles.contains_key(&key)
-                && let Ok(Some(rec)) = db
-                    .p10_get_management_profile(
-                        h.owner,
-                        b.profile_kind,
-                        &b.profile_slug,
-                        Some(b.profile_revision),
-                    )
-                    .await
-            {
-                inputs.p10_bound_profiles.insert(key, rec);
-            }
-        }
     }
     if matches!(facet, Some("budget" | "eligibility")) {
-        inputs.p10_metrics = Some(
-            db.p10_owner_admission_metrics(h.owner)
-                .await
-                .map_err(refusal(UNAVAILABLE))?,
-        );
+        let metrics = db
+            .p10_owner_admission_metrics(h.owner)
+            .await
+            .map_err(refusal(UNAVAILABLE))?;
+        inputs.p10_active_freezes = metrics.active_freeze_scopes.clone();
+        inputs.p10_metrics = Some(metrics);
     }
     if matches!(facet, Some("placement" | "eligibility")) {
         let machines = h
@@ -175,56 +169,215 @@ pub(crate) async fn pin_p10_inputs(p: &Plan, h: &Reader<'_>, inputs: &mut Inputs
     Ok(reads)
 }
 
-/// Resolve the exact bound profile for a Card using `p10_profile_bindings`
-/// (matching the target's exact revision for `agent`/`route`/`policy_profile`,
-/// or a linked bound `agent`/`route` for `offering`). Never guesses an
-/// arbitrary profile alphabetically by slug.
+/// Outcome of resolving a bound P10 management profile for a Card.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum BoundProfileLookup<'a> {
+    None,
+    Resolved(&'a P10ManagementProfileRecord),
+    Unresolved,
+}
+
+/// Evaluated Call Policy gate for a Card (`agent`, `route`, `policy_profile`, or
+/// `offering` linked to one or more current-revision Agents/Routes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallPolicyGate {
+    Unbound,
+    Allowed { revision: i64 },
+    Denied { revision: i64 },
+    Unresolved,
+}
+
+fn find_current_target_binding<'a>(
+    profile_kind: P10ProfileKind,
+    t_kind: P10BindingTargetKind,
+    t_id: &str,
+    t_rev: Option<i64>,
+    current_bindings: &'a [P10CurrentTargetBinding],
+) -> BoundProfileLookup<'a> {
+    let Some(entry) = current_bindings.iter().find(|entry| {
+        entry.binding.target_kind == t_kind
+            && entry.binding.target_id == t_id
+            && entry.binding.profile_kind == profile_kind
+            && t_rev.is_none_or(|rev| entry.binding.target_revision == rev)
+    }) else {
+        return BoundProfileLookup::None;
+    };
+    match entry.profile.as_ref() {
+        Some(rec) if !rec.archived && !entry.head_archived => BoundProfileLookup::Resolved(rec),
+        _ => BoundProfileLookup::Unresolved,
+    }
+}
+
+/// Resolve the exact bound profile for a Card using current-revision
+/// `p10_profile_bindings` (never guessing alphabetically by slug, and reporting
+/// `Unresolved` if a binding exists whose profile failed to load or is ambiguous).
 pub(crate) fn resolve_bound_profile<'a>(
     profile_kind: P10ProfileKind,
     card_kind: &str,
     card_id: &str,
     card_revision: Option<i64>,
     card_links: &[String],
-    bindings: &'a [P10ProfileBindingRecord],
-    bound_profiles: &'a BTreeMap<(P10ProfileKind, String, i64), P10ManagementProfileRecord>,
-) -> Option<&'a P10ManagementProfileRecord> {
-    let find_for_target = |t_kind: P10BindingTargetKind, t_id: &str, t_rev: Option<i64>| {
-        bindings
-            .iter()
-            .find(|b| {
-                b.target_kind == t_kind
-                    && b.target_id == t_id
-                    && b.profile_kind == profile_kind
-                    && t_rev.is_none_or(|rev| b.target_revision == rev)
-            })
-            .and_then(|b| {
-                bound_profiles.get(&(b.profile_kind, b.profile_slug.clone(), b.profile_revision))
-            })
-            .filter(|rec| !rec.archived)
-    };
+    current_bindings: &'a [P10CurrentTargetBinding],
+) -> BoundProfileLookup<'a> {
     match card_kind {
-        "agent" => find_for_target(P10BindingTargetKind::Agent, card_id, card_revision),
-        "route" => find_for_target(P10BindingTargetKind::Route, card_id, card_revision),
-        "policy_profile" => {
-            find_for_target(P10BindingTargetKind::PolicyProfile, card_id, card_revision)
-        }
+        "agent" => find_current_target_binding(
+            profile_kind,
+            P10BindingTargetKind::Agent,
+            card_id,
+            card_revision,
+            current_bindings,
+        ),
+        "route" => find_current_target_binding(
+            profile_kind,
+            P10BindingTargetKind::Route,
+            card_id,
+            card_revision,
+            current_bindings,
+        ),
+        "policy_profile" => find_current_target_binding(
+            profile_kind,
+            P10BindingTargetKind::PolicyProfile,
+            card_id,
+            card_revision,
+            current_bindings,
+        ),
         "offering" => {
+            let mut matched: Option<&'a P10ManagementProfileRecord> = None;
             for link in card_links {
-                if let Some(aid) = link.strip_prefix("agent:")
-                    && let Some(rec) = find_for_target(P10BindingTargetKind::Agent, aid, None)
-                {
-                    return Some(rec);
-                }
-                if let Some(rid) = link.strip_prefix("route:")
-                    && let Some(rec) = find_for_target(P10BindingTargetKind::Route, rid, None)
-                {
-                    return Some(rec);
+                let target = if let Some(aid) = link.strip_prefix("agent:") {
+                    Some((P10BindingTargetKind::Agent, aid))
+                } else {
+                    link.strip_prefix("route:")
+                        .map(|rid| (P10BindingTargetKind::Route, rid))
+                };
+                let Some((t_kind, t_id)) = target else {
+                    continue;
+                };
+                match find_current_target_binding(
+                    profile_kind,
+                    t_kind,
+                    t_id,
+                    None,
+                    current_bindings,
+                ) {
+                    BoundProfileLookup::None => {}
+                    BoundProfileLookup::Unresolved => return BoundProfileLookup::Unresolved,
+                    BoundProfileLookup::Resolved(rec) => {
+                        if let Some(prev) = matched
+                            && (prev.slug != rec.slug || prev.revision != rec.revision)
+                        {
+                            return BoundProfileLookup::Unresolved;
+                        }
+                        matched = Some(rec);
+                    }
                 }
             }
-            None
+            match matched {
+                Some(rec) => BoundProfileLookup::Resolved(rec),
+                None => BoundProfileLookup::None,
+            }
         }
-        _ => None,
+        _ => BoundProfileLookup::None,
     }
+}
+
+/// Evaluate the effective Call Policy gate for a Card against exact
+/// current-revision bindings.
+///
+/// - If a binding exists but its profile is missing/archived/corrupt JSON,
+///   returns `CallPolicyGate::Unresolved` (never silently skipping the gate).
+/// - For an `offering` linked to multiple Agents/Routes, evaluates every linked
+///   target's exact current-revision binding; if outcomes disagree or mix bound
+///   and unbound targets without an explicit Agent context, returns `Unresolved`.
+pub(crate) fn resolve_call_policy_gate(
+    card_kind: &str,
+    card_id: &str,
+    card_revision: Option<i64>,
+    card_links: &[String],
+    current_bindings: &[P10CurrentTargetBinding],
+) -> CallPolicyGate {
+    let eval_lookup = |lookup: BoundProfileLookup<'_>| match lookup {
+        BoundProfileLookup::None => CallPolicyGate::Unbound,
+        BoundProfileLookup::Unresolved => CallPolicyGate::Unresolved,
+        BoundProfileLookup::Resolved(rec) => match parse_call_policy(rec) {
+            None => CallPolicyGate::Unresolved,
+            Some((r, policy)) => {
+                if card_kind == "offering" && !policy.offerings.contains(card_id) {
+                    CallPolicyGate::Denied {
+                        revision: r.revision,
+                    }
+                } else {
+                    CallPolicyGate::Allowed {
+                        revision: r.revision,
+                    }
+                }
+            }
+        },
+    };
+
+    if card_kind != "offering" {
+        return eval_lookup(resolve_bound_profile(
+            P10ProfileKind::CallPolicy,
+            card_kind,
+            card_id,
+            card_revision,
+            card_links,
+            current_bindings,
+        ));
+    }
+
+    let linked_targets: Vec<(P10BindingTargetKind, &str)> = card_links
+        .iter()
+        .filter_map(|link| {
+            if let Some(aid) = link.strip_prefix("agent:") {
+                Some((P10BindingTargetKind::Agent, aid))
+            } else {
+                link.strip_prefix("route:")
+                    .map(|rid| (P10BindingTargetKind::Route, rid))
+            }
+        })
+        .collect();
+    if linked_targets.is_empty() {
+        return CallPolicyGate::Unbound;
+    }
+
+    let mut outcomes = Vec::with_capacity(linked_targets.len());
+    for (t_kind, t_id) in linked_targets {
+        let gate = eval_lookup(find_current_target_binding(
+            P10ProfileKind::CallPolicy,
+            t_kind,
+            t_id,
+            None,
+            current_bindings,
+        ));
+        if gate == CallPolicyGate::Unresolved {
+            return CallPolicyGate::Unresolved;
+        }
+        outcomes.push(gate);
+    }
+
+    if outcomes.len() == 1 {
+        return outcomes[0];
+    }
+    if outcomes
+        .iter()
+        .all(|g| matches!(g, CallPolicyGate::Unbound))
+    {
+        return CallPolicyGate::Unbound;
+    }
+    if outcomes
+        .iter()
+        .all(|g| matches!(g, CallPolicyGate::Denied { .. }))
+    {
+        return outcomes[0];
+    }
+    if outcomes
+        .iter()
+        .all(|g| matches!(g, CallPolicyGate::Allowed { .. }))
+    {
+        return outcomes[0];
+    }
+    CallPolicyGate::Unresolved
 }
 
 fn parse_placement_profile(
@@ -372,10 +525,13 @@ fn pool_applies(pool: &str, card_id: &str, applicable_pools: &[String]) -> bool 
 /// Mirrors `AdmissionEvaluator` gating:
 /// - `eligible`: `selectable = true`, zero unmet gates.
 /// - `blocked`: `selectable = false`, authorized entry with bounded refusal reasons.
-/// - `unresolved`: `selectable = false`, incomplete live context (never promoted to default).
+/// - `unresolved`: `selectable = false`, incomplete or ambiguous live context
+///   (never promoted to default or selectable).
 /// - Empty `call_policy.offerings` is DENY (never wildcard allow).
-/// - Budget exhaustion and freeze checks are scoped to applicable current
-///   windows/pools and applicable freeze scopes only.
+/// - Active admission freezes apply to both owners and non-owner grantees
+///   without leaking owner budget/metrics.
+/// - Budget exhaustion checks are scoped strictly to authoritative current
+///   windows and applicable pools.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_eligibility_facet(
     card_kind: &str,
@@ -384,7 +540,8 @@ pub(crate) fn evaluate_eligibility_facet(
     task_hint: Option<Task>,
     is_owner: bool,
     active_grants: &[P10GranteeGrantView],
-    bound_call_policy: Option<&P10ManagementProfileRecord>,
+    call_policy_gate: CallPolicyGate,
+    active_freezes: &[(String, String)],
     metrics: Option<&P10OwnerAdmissionMetrics>,
     connected_hosts: &[String],
     applicable_scopes: &[String],
@@ -392,6 +549,7 @@ pub(crate) fn evaluate_eligibility_facet(
 ) -> Value {
     let mut reasons: BTreeSet<&'static str> = BTreeSet::new();
     let mut unmet_gates: BTreeSet<&'static str> = BTreeSet::new();
+    let mut hard_blocked = false;
     let mut incomplete_context = false;
 
     let tool_only = matches!(task_hint, Some(Task::Embed | Task::Image));
@@ -405,18 +563,18 @@ pub(crate) fn evaluate_eligibility_facet(
                 || g.account_id == card_id
         });
         if !authorized {
+            hard_blocked = true;
             reasons.insert("policy");
             unmet_gates.insert("principal_grant");
         }
     }
 
-    // 2. Scoped admission freeze gate (matching applicable freeze scopes only).
-    let frozen = metrics.is_some_and(|m| {
-        m.active_freeze_scopes.iter().any(|(scope, cap)| {
-            freeze_applies(scope, cap, card_kind, card_id, applicable_scopes, task_hint)
-        })
+    // 2. Scoped admission freeze gate (applies to BOTH owners and non-owner grantees).
+    let frozen = active_freezes.iter().any(|(scope, cap)| {
+        freeze_applies(scope, cap, card_kind, card_id, applicable_scopes, task_hint)
     });
     if frozen {
+        hard_blocked = true;
         reasons.insert("frozen");
         unmet_gates.insert("admission_freeze");
     }
@@ -430,23 +588,31 @@ pub(crate) fn evaluate_eligibility_facet(
 
     // 4. Card live readiness state.
     if card_state != "ok" {
+        hard_blocked = true;
         reasons.insert("supply");
         unmet_gates.insert("account_ready");
     }
 
-    // 5. Bound Call Policy offering gate (empty `offerings` = DENY, matching AdmissionEvaluator).
-    let call_policy_rev = if let Some((rec, policy)) = bound_call_policy.and_then(parse_call_policy)
-    {
-        if card_kind == "offering" && !policy.offerings.contains(card_id) {
+    // 5. Bound Call Policy offering gate (empty `offerings` = DENY; missing/corrupt
+    //    or multi-agent ambiguous bindings = UNRESOLVED, never skipped to eligible).
+    let call_policy_rev = match call_policy_gate {
+        CallPolicyGate::Unbound => None,
+        CallPolicyGate::Allowed { revision } => Some(revision),
+        CallPolicyGate::Denied { revision } => {
+            hard_blocked = true;
             reasons.insert(refusal_code(Refusal::Policy));
             unmet_gates.insert("call_policy");
+            Some(revision)
         }
-        Some(rec.revision)
-    } else {
-        None
+        CallPolicyGate::Unresolved => {
+            incomplete_context = true;
+            reasons.insert("context");
+            unmet_gates.insert("call_policy_context");
+            None
+        }
     };
 
-    // 6. Scoped current-window hard budget exhaustion check (owner-scoped metrics only).
+    // 6. Scoped authoritative current-window hard budget exhaustion check (owner-only).
     if let Some(m) = metrics
         && m.pools.iter().any(|p| {
             p.is_current_window
@@ -455,17 +621,17 @@ pub(crate) fn evaluate_eligibility_facet(
                 && pool_applies(&p.pool, card_id, applicable_pools)
         })
     {
+        hard_blocked = true;
         reasons.insert(refusal_code(Refusal::Budget));
         unmet_gates.insert("budget_headroom");
     }
 
-    let state = if reasons.is_empty() && !incomplete_context {
-        "eligible"
-    } else if incomplete_context && unmet_gates.len() == 1 && unmet_gates.contains("live_evidence")
-    {
+    let state = if hard_blocked {
+        "blocked"
+    } else if incomplete_context {
         "unresolved"
     } else {
-        "blocked"
+        "eligible"
     };
     let selectable = state == "eligible";
 
@@ -608,15 +774,17 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
                 } else {
                     links.iter().find_map(|l| l.strip_prefix("machine:"))
                 };
-                let bound_placement = resolve_bound_profile(
+                let bound_placement = match resolve_bound_profile(
                     P10ProfileKind::PlacementProfile,
                     kind,
                     id,
                     card_revision,
                     &links,
-                    &p.inputs.p10_bindings,
-                    &p.inputs.p10_bound_profiles,
-                );
+                    &p.inputs.p10_current_bindings,
+                ) {
+                    BoundProfileLookup::Resolved(rec) => Some(rec),
+                    BoundProfileLookup::None | BoundProfileLookup::Unresolved => None,
+                };
                 let data = build_placement_facet(
                     existing.as_ref(),
                     bound_placement,
@@ -630,14 +798,12 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
                 let task_hint = row["facts"]["task"]
                     .as_str()
                     .and_then(|t| serde_json::from_value::<Task>(json!(t)).ok());
-                let bound_policy = resolve_bound_profile(
-                    P10ProfileKind::CallPolicy,
+                let call_policy_gate = resolve_call_policy_gate(
                     kind,
                     id,
                     card_revision,
                     &links,
-                    &p.inputs.p10_bindings,
-                    &p.inputs.p10_bound_profiles,
+                    &p.inputs.p10_current_bindings,
                 );
                 let (scopes, pools) = applicable_identifiers(&links);
                 let data = evaluate_eligibility_facet(
@@ -647,7 +813,8 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
                     task_hint,
                     p.inputs.p10_is_owner,
                     &p.inputs.p10_grantee_grants,
-                    bound_policy,
+                    call_policy_gate,
+                    &p.inputs.p10_active_freezes,
                     p.inputs.p10_metrics.as_ref(),
                     &p.inputs.p10_connected_hosts,
                     &scopes,
@@ -663,15 +830,17 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
                     .as_ref()
                     .filter(|_| p.inputs.p10_is_owner)
                 {
-                    let bound_policy = resolve_bound_profile(
+                    let bound_policy = match resolve_bound_profile(
                         P10ProfileKind::CallPolicy,
                         kind,
                         id,
                         card_revision,
                         &links,
-                        &p.inputs.p10_bindings,
-                        &p.inputs.p10_bound_profiles,
-                    );
+                        &p.inputs.p10_current_bindings,
+                    ) {
+                        BoundProfileLookup::Resolved(rec) => Some(rec),
+                        BoundProfileLookup::None | BoundProfileLookup::Unresolved => None,
+                    };
                     let data = build_budget_facet(metrics, bound_policy);
                     attach(s, &mut row, "budget", data, None);
                 }

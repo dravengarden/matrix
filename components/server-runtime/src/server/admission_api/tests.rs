@@ -185,6 +185,21 @@ async fn seed_accounts_and_agent(store: &Store, owner: &str) {
             .await
             .unwrap();
     }
+    let d_or = "a".repeat(64);
+    let d_an = "b".repeat(64);
+    for stmt in [
+        format!("INSERT INTO providers VALUES ('{owner}','prv-or',1,'openrouter','{d_or}','{{}}')"),
+        format!("INSERT INTO providers VALUES ('{owner}','prv-an',1,'anthropic','{d_an}','{{}}')"),
+        format!("INSERT INTO models VALUES ('{owner}','mdl-1',1,'{{}}')"),
+        format!("INSERT INTO offerings VALUES ('{owner}','off-1',1,'prv-or',1,'mdl-1',1,'{{}}')"),
+        format!("INSERT INTO offerings VALUES ('{owner}','off-2',1,'prv-or',1,'mdl-1',1,'{{}}')"),
+        format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-anthropic',1,'prv-an',1,'mdl-1',1,'{{}}')"
+        ),
+        "UPDATE machines SET connection_epoch='ep-ovh' WHERE id='ovh'".into(),
+    ] {
+        store.execute_for_test(&stmt).await.unwrap();
+    }
 }
 
 #[test]
@@ -406,6 +421,33 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
     )
     .await;
     assert_eq!(st, StatusCode::OK);
+
+    // R2 #6: Cross-provider offering (Anthropic offering on OpenRouter grant) -> 403!
+    let (st, cross_err) = send(
+        &app,
+        Method::POST,
+        "/api/admission/grants",
+        Some(owner_person.clone()),
+        Some(json!({
+            "grantee_principal": "member-bob",
+            "account_id": SHAREABLE_ACCT,
+            "credential_id": "cred-1",
+            "entitlement_id": "ent-1",
+            "credential_schema": "ordinary-api-key-v1",
+            "allowed_tasks": ["agentic"],
+            "allowed_agents": ["agent-1"],
+            "allowed_offerings": ["off-anthropic"],
+            "scope": {"runtime": "pi", "provider": "openrouter", "credential_realm": "ordinary"},
+            "expires_at_ms": now_ms + 3_600_000,
+            "owner_confirmed": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{cross_err}");
+    assert_eq!(
+        cross_err["error"]["code"],
+        "grant_offering_provider_mismatch"
+    );
 
     // 2. Portolan B profiles (#1, #5, #6): reject caller-supplied step_up_proof_id/ceiling,
     //    reject forged assertion, require real WebAuthn step-up to create/widen, allow agent narrowing.
@@ -710,8 +752,9 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
     assert_eq!(st, StatusCode::CONFLICT, "{in_use_err}");
     assert_eq!(in_use_err["error"]["code"], "profile_in_use");
 
-    // Create a second unreferenced profile to exercise archive step-up & HTTP retry.
-    let (st, _) = send_with_real_step_up(
+    // Create a second unreferenced profile to exercise archive step-up, R2 #1 heartbeat invariance,
+    // R2 #2 archive-then-bind-old refusal, and HTTP retry.
+    let (st, temp_created) = send_with_real_step_up(
         &app,
         Method::PUT,
         "/api/admission/profiles/call_policy/temp-calls",
@@ -723,7 +766,11 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
         }),
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{temp_created}");
+    let temp_rev1_digest = temp_created["profile"]["payload_digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // Archiving without step_up -> 428 cardea_step_up_required!
     let (st, arch_err) = send(
@@ -740,23 +787,68 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
     assert_eq!(st, StatusCode::PRECONDITION_REQUIRED, "{arch_err}");
     assert_eq!(arch_err["error"]["code"], "cardea_step_up_required");
 
-    // Archiving with real WebAuthn Begin -> Confirm -> 200 archived!
+    // R2 #1: Real WebAuthn Begin -> invoke `machine_seen` heartbeat mutating `machines.updated_at_ms`
+    // -> Confirm MUST still succeed with 200 OK (no 428 / plan_digest drift)!
     let archive_body = json!({
         "expected_revision": 1,
         "operation_id": "op-temp-archive",
     });
-    let (st, archived) = send_with_real_step_up(
+    let mut begin_body = archive_body.clone();
+    begin_body["step_up"] = json!({"action": "begin"});
+    let (begin_st, challenge_doc) = send(
         &app,
         Method::POST,
         "/api/admission/profiles/call_policy/temp-calls/archive",
-        &owner_person,
-        archive_body.clone(),
+        Some(owner_person.clone()),
+        Some(begin_body),
+    )
+    .await;
+    assert_eq!(begin_st, StatusCode::OK, "{challenge_doc}");
+    assert!(
+        store
+            .machine_seen("ovh", "ep-ovh", Some(&json!({"heartbeat": 42})))
+            .await
+            .unwrap()
+    );
+    let pk_challenge = challenge_doc["publicKey"]["challenge"].as_str().unwrap();
+    let handle = challenge_doc["challenge"].as_str().unwrap();
+    let mut confirm_body = archive_body.clone();
+    confirm_body["step_up"] = json!({
+        "action": "confirm",
+        "challenge": handle,
+        "assertion": passkey_fixture::assertion(pk_challenge),
+    });
+    let (st, archived) = send(
+        &app,
+        Method::POST,
+        "/api/admission/profiles/call_policy/temp-calls/archive",
+        Some(owner_person.clone()),
+        Some(confirm_body),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{archived}");
     assert_eq!(archived["status"], "archived");
     assert_eq!(archived["replayed"], false);
     assert_eq!(archived["profile"]["archived"], true);
+
+    // R2 #2: Attempting to bind older unarchived rev 1 of now-archived `temp-calls` -> 409 `profile_archived`!
+    let (st, bind_arch_err) = send(
+        &app,
+        Method::POST,
+        "/api/admission/profiles/call_policy/temp-calls/bind",
+        Some(owner_person.clone()),
+        Some(json!({
+            "target_kind": "agent",
+            "target_id": "agent-1",
+            "target_revision": 3,
+            "profile_revision": 1,
+            "payload_digest": temp_rev1_digest,
+            "operation_id": "op-bind-archived-old-rev",
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{bind_arch_err}");
+    assert_eq!(bind_arch_err["error"]["code"], "profile_archived");
 
     // Sequential HTTP retry of Archive with original expected_revision=1 -> 200 replayed:true!
     let (st, arch_replay) = send(
@@ -771,7 +863,8 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
     assert_eq!(arch_replay["replayed"], true);
     assert_eq!(arch_replay["profile"]["archived"], true);
 
-    // 5. Owner metrics (#8): settled, reserved, unknown, tightest remaining without double counting.
+    // 5. Owner metrics (#8, R2 #5): settled, reserved, unknown, tightest remaining over current UTC day.
+    let today_win = chrono::Utc::now().format("%Y-%m-%d").to_string();
     store
         .p10_hold_bound(
             &["global"],
@@ -781,7 +874,7 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
                 operation_id: "op-http-m1".into(),
                 effect_id: "eff-http-m1".into(),
                 pool: "pool-api".into(),
-                window_id: "w-1".into(),
+                window_id: today_win.clone(),
                 kind: P10HardKind::UsdMicros,
                 intent_digest: "e".repeat(64),
                 policy_revision: 1,
@@ -800,7 +893,7 @@ async fn admission_http_api_enforces_real_webauthn_step_up_grants_bindings_archi
         operation_id: "op-http-m1".into(),
         effect_id: "eff-http-m1".into(),
         pool: "pool-api".into(),
-        window_id: "w-1".into(),
+        window_id: today_win,
         kind: P10HardKind::UsdMicros,
     };
     store

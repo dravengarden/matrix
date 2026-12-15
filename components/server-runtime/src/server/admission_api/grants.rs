@@ -169,8 +169,11 @@ pub async fn api_issue_grant(
             let (status, code) = if msg.contains("account_owner_only_schema")
                 || msg.contains("forbidden_pi_anthropic_oauth")
                 || msg.contains("unshareable_credential_schema")
+                || msg.contains("grant_offering_provider_mismatch")
             {
                 (StatusCode::FORBIDDEN, msg.as_str())
+            } else if msg.contains("grant_offering_not_found") {
+                (StatusCode::BAD_REQUEST, "grant_offering_not_found")
             } else {
                 (StatusCode::BAD_REQUEST, "invalid_grant")
             };

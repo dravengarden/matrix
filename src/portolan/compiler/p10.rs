@@ -223,18 +223,10 @@ fn call_policy_bounds(ceilings: &P10AuthoritativeCeilings, next: &CallPolicy) ->
     let mut host_bound = base.clone();
     let mut owner_bound = base.clone();
     let mut user_bound = base;
-    if ceilings.owner_offerings.is_empty() {
-        for o in &next.offerings {
-            host_bound.choices.insert(format!("offering:{o}"));
-            owner_bound.choices.insert(format!("offering:{o}"));
-            user_bound.choices.insert(format!("offering:{o}"));
-        }
-    } else {
-        for o in &ceilings.owner_offerings {
-            host_bound.choices.insert(format!("offering:{o}"));
-            owner_bound.choices.insert(format!("offering:{o}"));
-            user_bound.choices.insert(format!("offering:{o}"));
-        }
+    for o in &ceilings.owner_offerings {
+        host_bound.choices.insert(format!("offering:{o}"));
+        owner_bound.choices.insert(format!("offering:{o}"));
+        user_bound.choices.insert(format!("offering:{o}"));
     }
     [host_bound, owner_bound, user_bound]
 }
@@ -497,7 +489,12 @@ pub(crate) fn test_ceilings() -> P10AuthoritativeCeilings {
         owner_revision: 1,
         user_revision: 1,
         enrolled_machines: std::collections::BTreeSet::from(["hawk".into(), "ovh".into()]),
-        owner_offerings: std::collections::BTreeSet::new(),
+        owner_offerings: std::collections::BTreeSet::from([
+            "off-a".into(),
+            "off-b".into(),
+            "off-1".into(),
+            "off-2".into(),
+        ]),
         max_depth: 8,
         design_rounds: 6,
         implementation_rounds: 6,

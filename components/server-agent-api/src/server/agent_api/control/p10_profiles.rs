@@ -414,6 +414,22 @@ mod tests {
         );
 
         let store = state.store.as_ref().unwrap();
+        let d_or = "a".repeat(64);
+        for stmt in [
+            format!(
+                "INSERT INTO providers VALUES ('{OWNER_ID}','prv-1',1,'openrouter','{d_or}','{{}}')"
+            ),
+            format!("INSERT INTO models VALUES ('{OWNER_ID}','mdl-1',1,'{{}}')"),
+            format!(
+                "INSERT INTO offerings VALUES ('{OWNER_ID}','off-1',1,'prv-1',1,'mdl-1',1,'{{}}')"
+            ),
+            format!(
+                "INSERT INTO offerings VALUES ('{OWNER_ID}','off-2',1,'prv-1',1,'mdl-1',1,'{{}}')"
+            ),
+            "UPDATE machines SET connection_epoch='ep-mcp' WHERE id='ovh'".into(),
+        ] {
+            store.execute_for_test(&stmt).await.unwrap();
+        }
         store
             .start_capture(
                 crate::portolan::mirror::validate_projection,
@@ -531,6 +547,15 @@ mod tests {
                 .unwrap()
                 .revision,
             1
+        );
+
+        // R2 #1: Simulate a `machine_seen` heartbeat between MCP `profile_plan` and `profile_apply`!
+        // `host_revision` / `plan_digest` MUST NOT drift on volatile `machines.updated_at_ms` updates.
+        assert!(
+            store
+                .machine_seen("ovh", "ep-mcp", Some(&json!({"heartbeat": 99})))
+                .await
+                .unwrap()
         );
 
         // 3. Apply valid narrowing plan -> commits revision 2 + Portolan audit/outbox + receipt replay.

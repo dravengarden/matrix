@@ -478,6 +478,50 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
     );
     assert_eq!(validate(&mixed).unwrap_err(), Error(1));
 
+    // R2 #7: Empty owner_offerings denies all non-empty CallPolicy offerings (fail-closed,
+    // never copying candidate offerings into bounds).
+    let mut empty_owner_ceilings = p10::test_ceilings();
+    empty_owner_ceilings.owner_offerings.clear();
+    let files_empty_owner = p10::build_p10_files(
+        P10ProfileKind::CallPolicy,
+        "empty-owner-denied",
+        &call_narrow,
+        &[],
+    )
+    .unwrap();
+    let cand_empty = validate(&files_empty_owner).unwrap();
+    let (be, ae, bde, ince) =
+        p10::resolve_p10_effects("call-policies", None, &call_narrow, &empty_owner_ceilings)
+            .unwrap();
+    let mut ctx_empty = Context {
+        owner: "owner-1".into(),
+        base: 1,
+        human: true,
+        ..Default::default()
+    };
+    p10::record_ceiling_policy(&mut ctx_empty.policy, &empty_owner_ceilings);
+    ctx_empty
+        .writable
+        .insert("call-policies/empty-owner-denied".into());
+    if ince {
+        ctx_empty
+            .incomparable
+            .insert("call-policies/empty-owner-denied".into());
+    }
+    ctx_empty.resolved.insert(
+        "call-policies/empty-owner-denied".into(),
+        Resolution {
+            revision: cand_empty
+                .revision("call-policies/empty-owner-denied")
+                .unwrap(),
+            before: be,
+            after: ae,
+            bounds: Some(bde),
+            admissions: BTreeSet::new(),
+        },
+    );
+    assert_eq!(plan(&files_empty_owner, &ctx_empty).unwrap_err(), Error(9));
+
     // Empty enrolled machines fails closed (host ceiling unavailable -> Deny).
     let mut empty_host_ceilings = p10::test_ceilings();
     empty_host_ceilings.enrolled_machines.clear();
