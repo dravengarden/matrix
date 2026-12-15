@@ -1,3 +1,4 @@
+import { browserIdOf } from "../standaloneBrowser/route";
 import { requestFolderRename } from "../rename/renameTargets";
 import { pinnedDocId } from "../pinnedDocs/model";
 import { executePinnedDocRow } from "./pinnedDocRowCommands";
@@ -150,6 +151,24 @@ function executeSessionOpenOrLeft(
   }
 }
 
+function executeTrashRowCommand(
+  ctx: SessionListCommandContext,
+  command: SessionRowCommand,
+  rowKey: string,
+  detail: { toggle?: boolean },
+): void {
+  const row = ctx.trashTree.rows.find((candidate) => candidate.key === rowKey);
+  if (rowKey === TRASH_ROOT_KEY) {
+    if (command === "open") ctx.toggleTrash(TRASH_ROOT_KEY, detail.toggle ? undefined : true);
+    else if (command === "left") ctx.toggleTrash(TRASH_ROOT_KEY, false);
+    else if (command === "settings") ctx.setTrashMenu(true);
+  } else if (row?.kind === "trash-folder" && (command === "open" || command === "left")) {
+    if (command === "left" && !row.expanded) ctx.focusRow(TRASH_ROOT_KEY);
+    else ctx.toggleTrash(rowKey, command === "left" ? false : detail.toggle ? undefined : true);
+  } else if (row && (command === "open" || command === "settings")) ctx.setTrashRow(row);
+  else if (row && command === "left") ctx.focusRow(TRASH_ROOT_KEY);
+}
+
 export function executeSessionRowCommand(
   ctx: SessionListCommandContext,
   command: SessionRowCommand,
@@ -164,16 +183,11 @@ export function executeSessionRowCommand(
     return;
   }
   if (rowKey.startsWith("trash:")) {
-    const row = ctx.trashTree.rows.find((candidate) => candidate.key === rowKey);
-    if (rowKey === TRASH_ROOT_KEY) {
-      if (command === "open") ctx.toggleTrash(TRASH_ROOT_KEY, detail.toggle ? undefined : true);
-      else if (command === "left") ctx.toggleTrash(TRASH_ROOT_KEY, false);
-      else if (command === "settings") ctx.setTrashMenu(true);
-    } else if (row?.kind === "trash-folder" && (command === "open" || command === "left")) {
-      if (command === "left" && !row.expanded) ctx.focusRow(TRASH_ROOT_KEY);
-      else ctx.toggleTrash(rowKey, command === "left" ? false : detail.toggle ? undefined : true);
-    } else if (row && (command === "open" || command === "settings")) ctx.setTrashRow(row);
-    else if (row && command === "left") ctx.focusRow(TRASH_ROOT_KEY);
+    executeTrashRowCommand(ctx, command, rowKey, detail);
+    return;
+  }
+  if (browserIdOf(rowKey)) {
+    if (command === "open") ctx.onPick(rowKey);
     return;
   }
   const pinId = pinnedDocId(rowKey);

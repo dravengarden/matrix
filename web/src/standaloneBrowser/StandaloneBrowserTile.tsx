@@ -1,3 +1,4 @@
+import { useMachineNames } from "./useMachineNames";
 /** A standalone Machine browser (chg-9c8gx3) in a workspace or mobile sheet.
  * The compact Desktop header and touch toolbar both name the browser and
  * Machine and use the browser's own stream route.
@@ -21,7 +22,7 @@ import { releaseLabel } from "../machineBrowser/DesktopBrowserModal";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { devicePortrait, useTouchInput } from "../machineBrowser/inputProfile";
 import { AccountBrowserTile } from "./AccountBrowserTile";
-import { indexDestination } from "./destination";
+import { indexDestination, machineName } from "./destination";
 import { leaveBrowserWorkspace } from "./route";
 import { DesktopBrowserActions } from "../machineBrowser/DesktopBrowserActions";
 import { StandaloneBrowserTouch, useStandaloneChrome } from "./StandaloneBrowserTouch";
@@ -200,6 +201,7 @@ export function StandaloneBrowserTile({ id }: { id: string }): React.JSX.Element
 }
 
 function GeneralBrowserTile({ id }: { id: string }) {
+  const names = useMachineNames();
   const mobile = useSurfaceProfile().kind !== "desktop";
   const touch = useTouchInput(mobile);
   const compact = !mobile && !touch;
@@ -253,7 +255,9 @@ function GeneralBrowserTile({ id }: { id: string }) {
     browsers.status === "ready"
       ? browsers.index?.find((item) => item.origin === "general" && item.id === id)
       : undefined;
-  const machine = indexed ? indexDestination(indexed) : (row?.machine_id ?? "");
+  const machine = indexed
+    ? indexDestination(indexed, names)
+    : machineName(row?.machine_id ?? "", names);
   return (
     <Box
       data-standalone-browser={id}
