@@ -1415,6 +1415,8 @@ test-graph-bin NAME:
 # rlib keeps its producer's debug paths; debug a gate build only after rebuilding.
 check-compact: (compact "check-gate")
 
+verify: check-compact
+
 # Prepare a fresh worktree while reading the task: install the dependencies and
 # compile every Rust lane of the gate (the shared test graph, Clippy, the
 # feature slices with the execution host, the release-source slices, the Zed

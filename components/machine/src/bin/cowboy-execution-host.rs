@@ -24,6 +24,9 @@ fn main() -> anyhow::Result<()> {
     // A wrapped native start: join its process tree and become the command,
     // before any argument parsing or runtime setup.
     let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(code) = cowboy_machine::execution_host::build_slice::dispatch(&raw)? {
+        std::process::exit(code);
+    }
     if raw
         .get(1)
         .is_some_and(|arg| arg == cowboy_machine::execution_host::process_tree::ENTER_CGROUP)

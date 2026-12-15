@@ -249,3 +249,42 @@ async fn authoritative_busy_snapshot_closes_a_prior_active_incident() {
     assert_eq!(incident.state, "recovered");
     assert_eq!(incident.recovery_outcome.as_deref(), Some("session_busy"));
 }
+
+#[tokio::test]
+async fn hibernation_exit_opens_no_transport_failure_but_unplanned_pipe_loss_does() {
+    let root = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", root.path().join("cowboy.sqlite3").display());
+    let store = Store::connect(&url, root.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let lifecycle = |seq, status, detail| Envelope {
+        session_id: "idle-worker".into(),
+        seq,
+        event: Event::Lifecycle { status, detail },
+        cmid: None,
+    };
+    record_lifecycle_incidents(
+        &store,
+        &[
+            lifecycle(1, Status::Exited, None),
+            lifecycle(2, Status::Exited, Some("hibernated".into())),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(store.runtime_incidents(10).await.unwrap().is_empty());
+    record_lifecycle_incidents(
+        &store,
+        &[lifecycle(
+            3,
+            Status::Crashed,
+            Some(r#"acp connection: Internal error: "Broken pipe (os error 32)""#.into()),
+        )],
+    )
+    .await
+    .unwrap();
+    let incidents = store.runtime_incidents(10).await.unwrap();
+    assert_eq!(incidents.len(), 1);
+    assert_eq!(incidents[0].classification, "transport_failure");
+}

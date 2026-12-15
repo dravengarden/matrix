@@ -1,0 +1,130 @@
+{
+  "schema_version": 1,
+  "id": "fleet",
+  "version": "0.1.0",
+  "display_name": "Fleet CI/CD Ops",
+  "description": "Inspect Fleet resources, execute authorized actions and look up receipts.",
+  "supported_platforms": [
+    {
+      "os": "linux",
+      "architecture": "x86_64"
+    },
+    {
+      "os": "macos",
+      "architecture": "aarch64"
+    }
+  ],
+  "protocol": "stdio_session_v1",
+  "command": "fleet-mcp",
+  "arguments": [],
+  "tools": [
+    "fleet_status",
+    "fleet_query",
+    "fleet_execute",
+    "fleet_receipt"
+  ],
+  "discovery": [
+    {
+      "description": "Bounded Fleet L0 summary (hosts, queues, degraded services, active incidents).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "if_rev": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "fleet_status"
+    },
+    {
+      "description": "P4-compatible read-only pull query over Fleet Resource Cards (from/ref/describe, explain, if_rev, encoding).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor_page": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "describe": {
+            "type": "string"
+          },
+          "encoding": {
+            "enum": [
+              "objects",
+              "rows"
+            ],
+            "type": "string"
+          },
+          "explain": {
+            "type": "boolean"
+          },
+          "from": {
+            "enum": [
+              "machine",
+              "job",
+              "service"
+            ],
+            "type": "string"
+          },
+          "if_rev": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "take": {
+            "maximum": 32,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "fleet_query"
+    },
+    {
+      "description": "Idempotent Fleet control-plane action (requires safe operation_id and backend authorization).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "object"
+          },
+          "operation_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "operation_id"
+        ],
+        "type": "object"
+      },
+      "name": "fleet_execute"
+    },
+    {
+      "description": "Look up a prior Fleet action receipt by operation_id.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "type": "object"
+      },
+      "name": "fleet_receipt"
+    }
+  ]
+}

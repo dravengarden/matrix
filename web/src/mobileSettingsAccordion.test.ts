@@ -39,7 +39,9 @@ test("mobile Settings uses an index and one lightweight detail route", () => {
   assert(appSource.includes("<NotificationSettingsContent embedded"));
   assert(/<ProvidersContent\s+embedded/u.test(appSource));
   assert(appSource.includes("<MachinesContent embedded"));
-  assert(appSource.includes("<FleetOpsDashboard compact />"));
+  assert(
+    appSource.includes('surface === "fleet-ops" ? <FleetHandoff /> : <UpgradesDashboard compact />'),
+  );
   assert(
     /<MobileSettingsRoute\s+id="observability"\s+title="Observability & Performance"[\s\S]*?<ObservabilityDashboard compact \/>/u.test(
       appSource,
