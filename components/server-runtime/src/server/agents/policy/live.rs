@@ -3,6 +3,25 @@
 use super::*;
 use crate::store::policy_profiles::snapshot::Snapshot;
 
+// Only the missing connection of an enrolled, non-revoked Machine is transient.
+// Never classify text propagated by another policy source as retryable.
+#[derive(Debug)]
+struct MachineDisconnected;
+impl std::fmt::Display for MachineDisconnected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("machine_disconnected")
+    }
+}
+
+pub(in crate::server) const RESUME_RETRY: &str = "retry";
+fn resume_error(error: anyhow::Error) -> &'static str {
+    if error.is::<MachineDisconnected>() {
+        RESUME_RETRY
+    } else {
+        "policy_refused"
+    }
+}
+
 pub(super) async fn machine_floors(
     state: &AppState,
     runtime: &str,
@@ -46,23 +65,32 @@ pub(super) async fn machine_floors(
         .collect());
     }
     let machines = store(state)?.list_machines().await?;
+    // Validate both enrollments before classifying either connection as transient.
+    let enrolled = |id: &str| {
+        machines
+            .iter()
+            .find(|m| m.id == id && !m.revoked)
+            .context("machine_unavailable")
+    };
     let mut rows = Vec::new();
-    for (id, kind, capabilities) in [
-        (runtime, Input::RuntimeMachine, Input::RuntimeCapabilities),
+    for (id, record, kind, capabilities) in [
+        (
+            runtime,
+            enrolled(runtime)?,
+            Input::RuntimeMachine,
+            Input::RuntimeCapabilities,
+        ),
         (
             execution,
+            enrolled(execution)?,
             Input::WorkspaceMachine,
             Input::WorkspaceCapabilities,
         ),
     ] {
-        let record = machines
-            .iter()
-            .find(|m| m.id == id && !m.revoked)
-            .context("machine_unavailable")?;
         let protocol = state
             .machine_control
             .connection_protocol(id)
-            .context("machine_disconnected")?
+            .context(MachineDisconnected)?
             .1;
         let mut policy = placement(runtime);
         if protocol < MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION {
@@ -184,17 +212,17 @@ pub(in crate::server) async fn check(state: &AppState, id: &str) -> Result<(), S
 pub(in crate::server) async fn resume_child(
     state: &AppState,
     record: &crate::managed_calls::lifecycle::Record,
-) -> bool {
+) -> Result<(), &'static str> {
     let parent = &record.placement.parent_session_id;
-    let Ok(parent_policy) = Box::pin(super::current(state, parent)).await else {
-        return false;
-    };
+    let parent_policy = Box::pin(super::current(state, parent))
+        .await
+        .map_err(resume_error)?;
     if let Some(policy) = parent_policy {
         let (Some(info), Some(db)) = (state.hub.session_info(parent), &state.store) else {
-            return false;
+            return Err("policy_refused");
         };
         let Ok(Some(request)) = db.managed_call_input(parent, &record.call_id).await else {
-            return false;
+            return Err("policy_refused");
         };
         if request.purpose != record.purpose
             || request.digest() != record.request_digest
@@ -206,12 +234,52 @@ pub(in crate::server) async fn resume_child(
                 &agent_tools::effective(state, &info.meta).calls,
             )
         {
-            return false;
+            return Err("policy_refused");
         }
     }
-    match Box::pin(super::current(state, &record.child_session_id)).await {
-        Ok(Some(policy)) => !policy.denials.contains("managed_resume"),
-        Ok(None) => true,
-        Err(_) => false,
+    let child = Box::pin(super::current(state, &record.child_session_id))
+        .await
+        .map_err(resume_error)?;
+    if child.is_some_and(|policy| policy.denials.contains("managed_resume")) {
+        return Err("policy_refused");
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn resume_retries_only_disconnected_enrolled_machine() -> Result<()> {
+    use base64::Engine as _;
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let key = base64::engine::general_purpose::STANDARD.encode([9_u8; 32]);
+    let token = db.create_machine_enrollment("hawk", "Hawk", 60).await?;
+    db.consume_machine_enrollment(&token, &format!("ssh-ed25519 {key}"), &key)
+        .await?;
+    let check = || async {
+        machine_floors(state, "hawk", "hawk")
+            .await
+            .map(drop)
+            .map_err(resume_error)
+    };
+    assert_eq!(check().await, Err(RESUME_RETRY));
+    assert_eq!(
+        machine_floors(state, "hawk", "missing")
+            .await
+            .map(drop)
+            .map_err(resume_error),
+        Err("policy_refused")
+    );
+    db.revoke_machine("hawk").await?;
+    assert_eq!(check().await, Err("policy_refused"));
+    for reason in [
+        "machine_disconnected",
+        "missing_floor",
+        "session_policy_mismatch",
+        "placement_denied",
+    ] {
+        assert_eq!(resume_error(anyhow::Error::msg(reason)), "policy_refused");
+    }
+    Ok(())
 }

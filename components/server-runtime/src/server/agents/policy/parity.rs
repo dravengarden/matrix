@@ -276,13 +276,13 @@ async fn queued_revocation(state: &AppState, parent: &crate::core::SessionMeta) 
         "child_session_id":"queued-child","state":"queued","revision":1,"created_at_ms":1,"updated_at_ms":1
     }))?;
     let record = store(state)?.admit_managed_call(&record, &request).await?;
-    assert!(resume_child(state, &record).await);
+    assert_eq!(resume_child(state, &record).await, Ok(()));
     agent_tools::store_session(
         &state.hub,
         &parent.id,
         Some(json!({"schema":1,"calls":{"enabled":false},"memory":{}})),
     );
-    assert!(!resume_child(state, &record).await);
+    assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
     Ok(())
 }
 

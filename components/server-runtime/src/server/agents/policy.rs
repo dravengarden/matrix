@@ -16,7 +16,7 @@ tokio::task_local! {
 #[cfg(test)]
 mod parity;
 use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
-pub(in crate::server) use live::{check, resume_child};
+pub(in crate::server) use live::{RESUME_RETRY, check, resume_child};
 
 fn floor(kind: Input, id: &str, revision: u64, policy: EffectivePolicy) -> Floor {
     Floor {
