@@ -660,6 +660,15 @@ mod tests {
 
     #[tokio::test]
     async fn policy_profiles_authorized_standalone_additions_pin_both_heads() -> Result<()> {
+        standalone_additions(true).await
+    }
+
+    #[tokio::test]
+    async fn policy_profiles_required_skill_on_implicit_tools_is_readable() -> Result<()> {
+        standalone_additions(false).await
+    }
+
+    async fn standalone_additions(server: bool) -> Result<()> {
         use crate::store::{
             policy_profiles::registry::{Resource, Selection as Pin, adoption_digest},
             portolan::authorization::authorized,
@@ -674,10 +683,11 @@ mod tests {
             .into_iter()
             .map(|b| b.selection)
             .collect();
-        for definition in [
-            json!({"skill":{"catalog_id":"review","summary":"Review","triggers":[],"runtimes":["codex"],"requires":[]}}),
+        let resources = [
+            json!({"skill":{"catalog_id":"review","summary":"Review","triggers":[],"runtimes":["codex"],"requires":["skills.list"]}}),
             json!({"mcp":{"name":"reports","placement":"workspace","transport":"stdio","tools":["read"],"sources":[]}}),
-        ] {
+        ];
+        for definition in resources.into_iter().take(if server { 2 } else { 1 }) {
             let resource: Resource = serde_json::from_value(definition)?;
             let (id, revision) = db
                 .append_resource_revision(OWNER_ID, &resource, None, false)
@@ -709,9 +719,59 @@ mod tests {
         );
         let next = db.agent_revision(OWNER_ID, &id, 2).await?.unwrap();
         assert_eq!(next.skills, ["review"]);
-        assert_eq!(next.mcp_bindings, ["reports"]);
+        assert_eq!(
+            next.mcp_bindings,
+            if server { vec!["reports"] } else { vec![] }
+        );
         assert_eq!(db.agent_resources(OWNER_ID, &id, 2).await?.len(), set.len());
         assert!(db.adopt_resources(OWNER_ID, &id, 1, &set).await.is_err());
+        if !server {
+            tests_support::identity(state).await?;
+            let auth = AuthenticatedProductRequest {
+                principal: crate::product_auth::ProductPrincipal {
+                    user_id: OWNER_ID.into(),
+                    username: "owner".into(),
+                    role: crate::admin::AdminRole::Owner,
+                },
+                caller: crate::prompt_origin::RequestCaller::Person,
+                cookie_session: None,
+                device_identity: None,
+                permissions: None,
+            };
+            let mut req: NewSessionRequest =
+                serde_json::from_value(json!({"provider":"codex","machine_id":"local"}))?;
+            req.binding = Some(
+                resolve(state, OWNER_ID, &id, &Value::Null, false)
+                    .await
+                    .map_err(anyhow::Error::msg)?,
+            );
+            assert!(state.machine_control.connection_protocol("local").is_none());
+            assert!(state.runtime_router.runtime("local").is_none());
+            let response = Box::pin(crate::server::session_api::create_local_session(
+                state,
+                &auth,
+                req,
+                "skill-reader".into(),
+                Some("/tmp".into()),
+                account.parse().unwrap(),
+                None,
+            ))
+            .await;
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+            assert_eq!(
+                status,
+                StatusCode::CREATED,
+                "{}",
+                String::from_utf8_lossy(&body)
+            );
+            let meta = state.hub.session_info("skill-reader").unwrap().meta;
+            let pins = resources::skills(state, OWNER_ID, &meta)
+                .await
+                .map_err(anyhow::Error::msg)?
+                .unwrap();
+            assert_eq!(pins["review"]["id"], set[1].id);
+        }
         Ok(())
     }
 

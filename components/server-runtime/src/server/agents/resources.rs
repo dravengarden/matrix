@@ -100,9 +100,7 @@ pub async fn skills(
     {
         if let Resource::Skill(skill) = row.definition {
             if !snapshot.has_pin(&row.selection.id, row.selection.revision)
-                || !skill
-                    .requires
-                    .is_subset(&current.tools.clone().unwrap_or_default())
+                || !skill.permitted(&current)
             {
                 return Err("invalid_skill".into());
             }

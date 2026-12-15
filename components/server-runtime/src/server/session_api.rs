@@ -1264,7 +1264,7 @@ pub(super) async fn create_machine_session(
 
 /// Starts a session on the Controller host runtime.
 mod local;
-use local::create_local_session;
+pub(super) use local::create_local_session;
 mod bootstrap;
 pub use bootstrap::api_session_bootstrap;
 

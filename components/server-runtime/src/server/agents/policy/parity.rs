@@ -173,21 +173,59 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
     let config = json!({"agent":{"preset":name}});
     assert_eq!(automation_preset(&config)?, Some(name.as_str()));
     assert!(automation_preset(&json!({"agent":{"preset":false}})).is_err());
-    let parent = registration("local-intent");
-    reserve(
+    let auth = AuthenticatedProductRequest {
+        principal,
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let req =
+        serde_json::from_value(json!({"provider":"codex","machine_id":"local","preset":name}))?;
+    assert!(state.machine_control.connection_protocol("local").is_none());
+    assert!(state.runtime_router.runtime("local").is_none());
+    let response = Box::pin(crate::server::session_api::create_local_session(
         state,
-        &parent,
+        &auth,
+        req,
+        "local-intent".into(),
+        Some("/tmp".into()),
+        account.parse().unwrap(),
         None,
-        Some(&name),
+    ))
+    .await;
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 4096).await?;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)?["launch_blocked"],
+        "named_account_requires_enrolled_runtime"
+    );
+    let prompt = serde_json::from_value(
+        json!({"provider":"codex","machine_id":"local","initial_prompt":"test"}),
+    )?;
+    let refused = Box::pin(crate::server::session_api::create_local_session(
+        state,
+        &auth,
+        prompt,
+        "local-prompt".into(),
         None,
-        CallerKind::PersonInteractive,
-        Some((&principal, None)),
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
-    let meta = crate::core::Hub::prepare_session(parent);
-    db.insert_session(&meta).await?;
-    assert!(state.hub.project_persisted_session(meta.clone()));
+        account.parse().unwrap(),
+        None,
+    ))
+    .await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(state.hub.session_info("local-prompt").is_none());
+    assert!(db.frozen_policy("local-prompt").await?.is_none());
+    let meta = state.hub.session_info("local-intent").unwrap().meta;
+    assert!(meta.require_runtime_launch().is_err());
+    assert_eq!(meta.status, crate::agent_model::Status::Exited);
+    assert!(db.registration_intent(&meta.id, OWNER_ID).await.is_err());
     let policy = db.frozen_policy(&meta.id).await?.unwrap();
     assert_eq!(policy.scope().agent, expected);
     assert_eq!(policy.input_id(Input::RuntimeMachine), Some("local"));
@@ -205,6 +243,23 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
     assert_eq!(pinned.input_id(Input::Parent), Some(meta.id.as_str()));
     assert_eq!(pinned.scope().agent, expected);
     assert_eq!(pinned.maximum.mcp, Some(Vec::new()));
+    assert!(state.hub.project_persisted_session(child.clone()));
+    agent_tools::store_session(
+        &state.hub,
+        &child.id,
+        Some(json!({"schema":1,"calls":{"enabled":false},"memory":{}})),
+    );
+    let spawner = crate::server::swarms::spawn::policy_parent(state, &meta, &child.id).unwrap();
+    let helper = registration("depth-two");
+    reserve_orchestrated(state, &helper, &spawner)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    db.insert_session(&crate::core::Hub::prepare_session(helper))
+        .await?;
+    let frozen = db.frozen_policy("depth-two").await?.unwrap();
+    assert_eq!(frozen.input_id(Input::Parent), Some(child.id.as_str()));
+    assert!(frozen.maximum.denials.contains("calls"));
+    assert!(!policy.maximum.denials.contains("calls"));
     queued_revocation(state, &meta).await?;
     Ok(())
 }

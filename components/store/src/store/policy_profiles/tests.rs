@@ -300,9 +300,21 @@ fn skill_requirements_and_mcp_selections_do_not_grant_access() {
         agents: Some(["agent".into()].into()),
         requires: ["review".into()].into(),
     };
-    let capabilities = skill.requires.clone();
+    let mut capabilities = EffectivePolicy::default();
     assert!(skill.compatible("codex", "agent", &capabilities));
-    assert!(!skill.compatible("codex", "agent", &Names::new()));
+    capabilities.denials = skill.requires.clone();
+    assert!(!skill.compatible("codex", "agent", &capabilities));
+    capabilities.denials.clear();
+    capabilities.tools = Some(skill.requires.clone());
+    assert!(skill.compatible("codex", "agent", &capabilities));
+    assert!(!skill.compatible(
+        "codex",
+        "agent",
+        &EffectivePolicy {
+            tools: Some(Names::new()),
+            ..Default::default()
+        }
+    ));
     assert!(!skill.compatible("codex", "other", &capabilities));
     assert!(!skill.compatible("other", "agent", &capabilities));
     let mut selected = Server {

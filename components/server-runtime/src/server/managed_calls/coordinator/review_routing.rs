@@ -657,6 +657,7 @@ mod compact_tests {
 type Generation = (String, String);
 
 struct ReadyTarget {
+    account: ProviderAccountId,
     target: agent_tools::CallTarget,
     generation: Option<Generation>,
     runnable: Value,
@@ -727,6 +728,7 @@ async fn ready_target(
         None
     };
     Ok(ReadyTarget {
+        account,
         target,
         generation,
         runnable,
@@ -874,6 +876,27 @@ pub(super) async fn prepare_target(
         quota,
     )
     .await?;
+    if continued.is_none()
+        && crate::server::agents::calls::active().is_none()
+        && let Some(owner) = meta.owner_user_id.as_deref()
+        && let Some(preset) = ready.target.recorded_preset()
+    {
+        let (version, digest) = ready
+            .generation
+            .as_ref()
+            .ok_or_else(|| error("provider_unavailable", "not_submitted"))?;
+        Box::pin(super::super::implicit::binding(
+            state,
+            owner,
+            &ready.target.agent,
+            ready.account.as_str(),
+            &preset,
+            (version, digest),
+            request.purpose.is_review(),
+        ))
+        .await
+        .map_err(|code| error(code, "not_submitted"))?;
+    }
     Ok((ready.target, ready.generation))
 }
 

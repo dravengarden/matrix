@@ -53,7 +53,7 @@ fn store(state: &AppState) -> Result<&Store> {
     state.store.as_ref().context("unavailable")
 }
 
-fn refusal<E: std::fmt::Display>(code: &'static str) -> impl FnOnce(E) -> &'static str {
+pub(super) fn refusal<E: std::fmt::Display>(code: &'static str) -> impl FnOnce(E) -> &'static str {
     move |error| {
         tracing::debug!(%error,code,"Agent resolution refused");
         code

@@ -4,6 +4,7 @@ mod approval;
 mod cleared_workers;
 mod coordinator;
 mod history;
+mod implicit;
 mod notice_delivery;
 mod runner;
 mod selection;

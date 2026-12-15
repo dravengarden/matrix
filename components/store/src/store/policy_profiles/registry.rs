@@ -135,6 +135,7 @@ macro_rules! registry {
                 let mut remaining = projection(d);
                 let Resource::Profile(legacy)=remaining.remove(0) else {anyhow::bail!("missing_profile")};
                 let mut combined=EffectivePolicy::default();
+                let mut skills=Vec::new();
                 for pin in set {
                     let table = match pin.id.split_once('-').map(|p| p.0) {
                         Some("pol") => "policy_profiles",
@@ -155,7 +156,7 @@ macro_rules! registry {
                         combined.restrict(&policy);
                     }else{
                         if let Resource::Skill(skill)=&resource{
-                            ensure!(skill.compatible(&d.runtime,agent,&d.tools.iter().cloned().collect()),"incompatible_skill");
+                            skills.push(skill.clone());
                         }
                         let old=previous.iter().find(|b|b.definition.identity()==resource.identity());
                         if !old.is_some_and(|b|b.allows(&resource,pin)){
@@ -168,6 +169,9 @@ macro_rules! registry {
                     }
                     sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
                 }
+                let mut admitted=combined.clone();
+                admitted.restrict(&legacy);
+                ensure!(skills.iter().all(|skill|skill.compatible(&d.runtime,agent,&admitted)),"incompatible_skill");
                 ensure!(remaining.is_empty() && combined.rollback_parity(&legacy).is_ok(),"rollback_mismatch");
                 Ok(())
             }
@@ -209,7 +213,7 @@ macro_rules! registry {
                       && let Some(old)=previous_pins.iter().find(|b|b.definition.identity()==Some(identity)){
                         let pin=&old.selection;
                         if let Resource::Skill(skill)=&old.definition{
-                            ensure!(skill.compatible(&d.runtime,agent,&d.tools.iter().cloned().collect()),"incompatible_skill");
+                            ensure!(skill.compatible(&d.runtime,agent,&EffectivePolicy{tools:d.tool_ceiling(),..Default::default()}),"incompatible_skill");
                         }
                         sql::query(&format!("INSERT INTO agent_{table}(owner_user_id,agent_id,agent_revision,resource_id,resource_revision,constraints) VALUES($1,$2,$3,$4,$5,$6)")).bind(owner).bind(agent).bind(number).bind(&pin.id).bind(pin.revision).bind(pin.constraints.as_ref().map(canonical).transpose()?).execute(&mut **tx).await?;
                         continue;

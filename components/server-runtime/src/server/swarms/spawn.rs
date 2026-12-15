@@ -1158,7 +1158,7 @@ async fn prepare_worker_session(
     Box::pin(crate::server::agents::policy::register_child(
         state,
         registration,
-        coord_meta,
+        &policy_parent(state, coord_meta, &ctx.spawner_session_id)?,
     ))
     .await
     .map_err(|e| SwarmError::new("worker_registration_failed", e))?;
@@ -1192,6 +1192,9 @@ async fn prepare_worker_session(
     super::super::execution::sessions::schedule(state, &member.session_id);
     await_worker_binding(state, &member.session_id).await
 }
+
+mod lineage;
+pub(in crate::server) use lineage::policy_parent;
 
 async fn await_worker_binding(state: &AppState, session_id: &str) -> Result<BindingV1, SwarmError> {
     let deadline = Instant::now() + PREPARE_OBSERVE_TIMEOUT;
@@ -1494,17 +1497,4 @@ pub async fn swarm_kill(
 }
 
 #[cfg(test)]
-mod owner_policy_tests {
-    use super::*;
-    use crate::server::agents::tests_support::deny_parent;
-
-    #[tokio::test]
-    async fn a_swarm_worker_of_a_denied_account_is_refused_with_the_typed_code() {
-        let fixture = crate::server::peer_notices::tests::fixture().await;
-        let state = &fixture.state;
-        let (_, parent) = deny_parent(state, "swarm-parent").await;
-        let meta = state.hub.session_info(&parent).unwrap().meta;
-        let refused = SwarmError::check_account(state, &meta).await.unwrap_err();
-        assert_eq!(refused.code, "agent_initiated_use_denied");
-    }
-}
+mod owner_policy_tests;

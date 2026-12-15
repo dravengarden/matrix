@@ -173,7 +173,7 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
     Ok(rows)
 }
 
-async fn implicit_selector(
+pub(in crate::server) async fn implicit_selector(
     state: &AppState,
     owner: &str,
     provider: &str,

@@ -84,7 +84,7 @@ pub async fn deny_parent(state: &AppState, id: &str) -> (String, String) {
     (OWNER_ID.into(), id.into())
 }
 
-pub(super) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
+pub(in crate::server) async fn seed(state: &AppState, provider: &str) -> Result<(String, String)> {
     let report = crate::config::check_text(
         crate::config::Scope::Service,
         "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
@@ -159,9 +159,7 @@ pub(super) async fn seed(state: &AppState, provider: &str) -> Result<(String, St
     Ok((id, account.as_str().to_owned()))
 }
 
-/// A generated, nondefault model head from before slug migration.
-pub async fn legacy_variant(state: &AppState) -> Result<(String, String, ConfigurationPreset)> {
-    let (_, account) = seed(state, "codex").await?;
+pub(super) async fn identity(state: &AppState) -> Result<()> {
     let db = store(state)?;
     let method = catalog::method(&catalog::manifest(state, "codex")?)?;
     db.backfill_account_groups(OWNER_ID, |_| {
@@ -173,6 +171,14 @@ pub async fn legacy_variant(state: &AppState) -> Result<(String, String, Configu
     .await?;
     db.execute_for_test("UPDATE identities SET handle='pika'")
         .await?;
+    Ok(())
+}
+
+/// A generated, nondefault model head from before slug migration.
+pub async fn legacy_variant(state: &AppState) -> Result<(String, String, ConfigurationPreset)> {
+    let (_, account) = seed(state, "codex").await?;
+    let db = store(state)?;
+    identity(state).await?;
     let preset = catalog::manifest(state, "codex")?
         .configuration
         .presets

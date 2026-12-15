@@ -852,45 +852,14 @@ fn resolve_preset(
     let Some(preset) = &record.preset else {
         return Ok(None);
     };
-    // Reviews run only signed presets: a custom value map never passed the
-    // reviewer selection, even when each key appears in some signed preset.
-    if record.purpose.is_review() && super::super::agent_tools::custom_values(preset).is_some() {
-        return Err("review_model_not_allowed");
-    }
-    let presets = state
-        .provider_catalog
-        .package(&record.provider, version, digest)
-        .map(|package| package.manifest.configuration.presets)
-        .ok_or("preset_unavailable")?;
-    let values: std::collections::BTreeMap<String, serde_json::Value> =
-        if let Some(custom) = super::super::agent_tools::custom_values(preset) {
-            // A custom choice may set only the options this generation's
-            // presets set; the managed worker refuses any other.
-            if !custom.keys().all(|id| {
-                presets
-                    .iter()
-                    .any(|candidate| candidate.values.contains_key(id))
-            }) {
-                return Err("preset_unavailable");
-            }
-            custom
-                .into_iter()
-                .map(|(id, value)| (id, json!(value)))
-                .collect()
-        } else {
-            presets
-                .into_iter()
-                .find(|candidate| candidate.id == *preset)
-                .ok_or("preset_unavailable")?
-                .values
-                .into_iter()
-                .map(|(id, value)| (id, json!(value)))
-                .collect()
-        };
+    let values = super::implicit::values(
+        state,
+        &record.provider,
+        preset,
+        (version, digest),
+        record.purpose.is_review(),
+    )?;
     let model = values.get("model").and_then(Value::as_str);
-    if !super::selection::managed_call_model_allowed(&record.provider, model) {
-        return Err("preset_unavailable");
-    }
     if record.purpose.is_review() {
         if state
             .hub
@@ -1043,6 +1012,47 @@ async fn child_round(
     })
 }
 
+async fn reserve_child(
+    state: &AppState,
+    record: &Record,
+    registration: &crate::core::SessionRegistration,
+) -> Result<(), &'static str> {
+    let mut selected = crate::server::agents::calls::active();
+    if selected.is_none()
+        && let Some(preset) = record.preset.as_deref()
+    {
+        selected = Some(
+            Box::pin(super::implicit::binding(
+                state,
+                registration
+                    .owner_user_id
+                    .as_deref()
+                    .ok_or("account_owner_required")?,
+                &record.provider,
+                registration.provider_account_id.as_str(),
+                preset,
+                (
+                    &registration.provider_version,
+                    &registration.provider_generation_digest,
+                ),
+                record.purpose.is_review(),
+            ))
+            .await?,
+        );
+    }
+    crate::server::agents::policy::reserve(
+        state,
+        registration,
+        selected.as_ref(),
+        record.preset.as_deref(),
+        Some((&record.placement.parent_session_id, false)),
+        crate::server::agents::CallerKind::AgentInitiated,
+        None,
+    )
+    .await
+    .map_err(|reason| crate::server::agents::policy::child_refusal(&reason))
+}
+
 async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<(), &'static str> {
     let parent = state
         .hub
@@ -1135,17 +1145,7 @@ async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<
             owner,
         )
         .map_err(|_| "provider_unavailable")?;
-    crate::server::agents::policy::reserve(
-        state,
-        &registration,
-        crate::server::agents::calls::active().as_ref(),
-        record.preset.as_deref(),
-        Some((&record.placement.parent_session_id, false)),
-        crate::server::agents::CallerKind::AgentInitiated,
-        None,
-    )
-    .await
-    .map_err(|reason| crate::server::agents::policy::child_refusal(&reason))?;
+    Box::pin(reserve_child(state, record, &registration)).await?;
     super::super::provider_accounts::registration::register(
         &state.accounts,
         registration,

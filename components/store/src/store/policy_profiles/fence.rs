@@ -275,7 +275,6 @@ impl Store {
             .context("agent_not_found")?;
         let maximum = EffectivePolicy::resolve(inputs)
             .map_err(|reason| anyhow::anyhow!("policy denied {reason:?}"))?;
-        let capabilities = maximum.tools.clone().unwrap_or_default();
         let colocated = inputs
             .iter()
             .find(|f| f.kind == super::Input::RuntimeMachine)
@@ -315,7 +314,7 @@ impl Store {
                                 ensure!(inputs.iter().any(|f|f.kind==super::Input::Profile && f.id==id && f.revision==n.cast_unsigned() && f.policy==policy),"missing policy input");
                             }
                             super::registry::Resource::Skill(skill) => {
-                                ensure!(constraints.is_none() && skill.compatible(&definition.runtime,agent,&capabilities)
+                                ensure!(constraints.is_none() && skill.compatible(&definition.runtime,agent,&maximum)
                                     && definition.skills.iter().any(|name|crate::store::preferences::skills::catalog::get(name).is_some_and(|entry|entry.id==skill.catalog_id)),
                                     "incompatible skill");
                             }

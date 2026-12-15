@@ -99,7 +99,13 @@ fn upgraded(old: &str, new: &str) -> Result<bool> {
         return Ok(false);
     }
     let names = |v: &Value| serde_json::from_value::<std::collections::BTreeSet<String>>(v.clone());
-    let mut skills = names(&next["fields"]["skills"])?;
+    let mut skills = names(&next["fields"]["skills"])?
+        .into_iter()
+        .map(|name| {
+            crate::store::preferences::skills::catalog::get(&name)
+                .map_or(name, |entry| entry.id.to_owned())
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let mut servers = names(&mcp)?;
     let tools = names(&next["fields"]["tools"])?;
     let mut profile = false;
@@ -276,7 +282,7 @@ mod tests {
         db.execute_for_test("INSERT INTO users(id,username,password_algo,password_hash) VALUES ('root','policy-fixture','fixture','fixture')").await?;
         let d: AgentRevision = serde_json::from_value(serde_json::json!({
             "runtime":"codex","backend_id":"codex.openai","account_id":"a","model":null,"effort":null,
-            "override_policy":{},"placement":{},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{},"concurrency":2,"roles":[],"unattended_eligible":false
+            "override_policy":{},"placement":{},"tools":[],"mcp_bindings":[],"skills":["skill://review/SKILL.md"],"budgets":{},"concurrency":2,"roles":[],"unattended_eligible":false
         }))?;
         let id = db.create_agent("root", "Existing", &d, None).await?;
         let (free, _) = db
@@ -287,8 +293,14 @@ mod tests {
                 false,
             )
             .await?;
-        let old =
-            super::super::agent_index_projection(&id, "Existing", &[], &[], &d.model, &d.effort)?;
+        let old = super::super::agent_index_projection(
+            &id,
+            "Existing",
+            &[],
+            &d.skills,
+            &d.model,
+            &d.effort,
+        )?;
         db.execute_for_test("INSERT INTO portolan_watermark(singleton,accepted) VALUES(1,1)")
             .await?;
         db.execute_for_test(&format!("INSERT INTO portolan_audit(revision,owner_id,operation_id,digest,actor,privileged,accepted_ms,projection) VALUES(1,'root','old','digest','actor',FALSE,1,'{old}')")).await?;

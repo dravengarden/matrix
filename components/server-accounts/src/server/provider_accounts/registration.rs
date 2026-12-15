@@ -315,6 +315,24 @@ pub async fn register(
     registration: crate::core::SessionRegistration,
     scheduling: Option<u64>,
 ) -> Result<(), String> {
+    register_with_policy(state, registration, scheduling, false).await
+}
+
+/// Only the Controller's direct local executor has no Machine login or
+/// generation. Verify the exact owner/account pair again before publication.
+pub async fn register_local(
+    state: &AppState,
+    registration: crate::core::SessionRegistration,
+) -> Result<(), String> {
+    register_with_policy(state, registration, None, true).await
+}
+
+async fn register_with_policy(
+    state: &AppState,
+    registration: crate::core::SessionRegistration,
+    scheduling: Option<u64>,
+    local: bool,
+) -> Result<(), String> {
     let intent = match (&state.store, &registration.owner_user_id) {
         (Some(db), Some(owner)) => Some((
             db,
@@ -324,7 +342,44 @@ pub async fn register(
         )),
         _ => None,
     };
-    let registration = register_reserved(state, registration, scheduling);
+    let registration = async {
+        if !local {
+            return register_reserved(state, registration, scheduling).await;
+        }
+        if registration.machine_id != "local"
+            || registration.workspace_id.is_some()
+            || registration.execution_binding.is_some()
+            || registration.provider_auth_generation.is_some()
+            || !registration.provider_version.is_empty()
+            || !registration.provider_generation_digest.is_empty()
+            || !state
+                .supervisor
+                .runtime_allowed(&registration.provider, "local")
+            || state
+                .provider_catalog
+                .latest_package(&registration.provider)
+                .is_some_and(|(_, _, p)| p.manifest.runtime.execution_required)
+        {
+            return Err("invalid_local_registration".into());
+        }
+        if !registration.provider_account_id.is_default() {
+            let owner = registration
+                .owner_user_id
+                .as_deref()
+                .ok_or("account_owner_required")?;
+            let selected = resolve_for_create(
+                state,
+                owner,
+                &registration.provider,
+                Some(&registration.provider_account_id),
+            )
+            .await?;
+            if selected != registration.provider_account_id {
+                return Err("account_mismatch".into());
+            }
+        }
+        register_in_scope(state, &state.provider_auth, registration, None).await
+    };
     let result = if let Some((_, r)) = &intent {
         r.bind(registration).await
     } else {
@@ -448,7 +503,10 @@ async fn register_in_scope(
         && registration.owner_user_id.is_some()
     {
         // Atomic durable session creation + experiment enrollment BEFORE Hub publication (H10).
-        let meta = crate::core::Hub::prepare_session(registration);
+        let mut meta = crate::core::Hub::prepare_session(registration);
+        if meta.machine_id == "local" && !meta.provider_account_id.is_default() {
+            meta.status = crate::agent_model::Status::Exited;
+        }
         let enrollment = build_session_enrollment_input(state, &meta);
         let assignments = store
             .insert_session_with_enrollment(&meta, Some(&enrollment))
