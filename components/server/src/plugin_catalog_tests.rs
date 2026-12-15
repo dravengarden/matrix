@@ -848,12 +848,14 @@ fn publish_auth_fixture(
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("examples/authentication")
-        .join(id);
+        .join(if id == "cardea" { "google" } else { id });
     let mut manifest: PluginManifest =
         serde_json::from_slice(&fs::read(source.join("plugin.json")).unwrap()).unwrap();
+    manifest.id = id.to_owned();
     manifest.version = version.to_owned();
     let mut contract: AuthenticationProviderContract =
         serde_json::from_slice(&fs::read(source.join(&manifest.entrypoint)).unwrap()).unwrap();
+    contract.id = id.to_owned();
     contract.version = version.to_owned();
     let package = PluginPackage::new(
         manifest.clone(),
@@ -2404,5 +2406,71 @@ fn better_auth_example_matches_registry_pins_and_coexists_with_cardea_in_catalog
     );
 
     unlock_tree(&root);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cardea_v4_catalog_only_core_security_requires_exact_signed_host() {
+    // Isolate the startup origin from concurrently running tests.
+    const ORIGIN: &str = "https://matrix.stormbird.xyz";
+    if std::env::var("MATRIX_PUBLIC_ORIGIN").as_deref() != Ok(ORIGIN) {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("cardea_v4_catalog_only_core_security_requires_exact_signed_host")
+            .env("MATRIX_PUBLIC_ORIGIN", ORIGIN)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let root = auth_test_root("cardea-v4-host");
+    let signed = publish_auth_fixture(&root, "cardea", "1.0.0", |_| {});
+    crate::oidc::cardea_v4::cardea_v4_provider(&root);
+    let core = root.join("core.json");
+    fs::write(
+        &core,
+        serde_json::json!({
+            "schema":"dravengarden.cowboy.core-security/v1",
+            "passkeys":{"namespace_id":"passkey","source":"fresh"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&core, fs::Permissions::from_mode(0o600)).unwrap();
+    let mut args = crate::serve_args::ServeArgs::test_plugin_check(&root.join("controller"));
+    args.plugin_catalog_dir = Some(root.join("external"));
+    args.product_auth_enabled = true;
+    args.cardea_oidc_config = Some(root.join("config"));
+    args.core_security_config = Some(core);
+    args.database_url = Some("sqlite::memory:".to_owned());
+    let prepare = crate::plugin_activation::prepare_controller_hosts;
+    assert!(prepare(&args).is_err());
+    let mut missing = signed.clone();
+    missing.artifact_digest = format!("sha256:{}", "0".repeat(64));
+    args.plugin_host_config = Some(write_host_policy(&root, &[&missing]));
+    assert!(prepare(&args).is_err());
+    args.plugin_host_config = Some(write_host_policy(&root, &[&signed]));
+    let (catalog, authentication, core) = prepare(&args).unwrap();
+    assert!(core.is_some());
+    assert!(authentication.provider("cardea").unwrap().v4().is_some());
+    let report = serde_json::to_value(catalog.host_preflight_report().unwrap()).unwrap();
+    assert_eq!(report["source_policy"], "catalog_only");
+    assert_eq!(report["login_methods"]["cardea"], "login-oidc-v1");
+    assert_eq!(
+        report["exact_selections"][0]["artifact_digest"],
+        signed.artifact_digest
+    );
+    let auth = root.join("authentication.json");
+    fs::write(&auth, serde_json::json!({
+        "schema":"dravengarden.cowboy.authentication/v2",
+        "providers":[{"plugin_id":"cardea","plugin_version":signed.plugin_version,
+            "artifact_digest":signed.artifact_digest,"oidc":{
+                "client_id":"legacy","redirect_uri":"https://matrix.stormbird.xyz/api/auth/providers/cardea/callback",
+                "subject":"owner","account":"operator",
+                "client_authentication":{"method":"client_secret_post","client_secret_file":root.join("key")}
+            }}]
+    }).to_string()).unwrap();
+    fs::set_permissions(&auth, fs::Permissions::from_mode(0o600)).unwrap();
+    args.auth_config = Some(auth);
+    assert!(format!("{:#}", prepare(&args).err().unwrap()).contains("mixed Cardea profiles"));
     fs::remove_dir_all(root).unwrap();
 }

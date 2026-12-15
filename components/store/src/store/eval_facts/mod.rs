@@ -276,6 +276,7 @@ impl Store {
             backend,
             ci: Arc::default(),
             passkey_storage: Arc::default(),
+            cardea_v4_subject: None,
             advance_policy: std::sync::Arc::default(),
             portolan: std::sync::Arc::default(),
             observed_storage_metrics: Arc::new(StoreObservation {

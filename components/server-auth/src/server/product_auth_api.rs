@@ -21,6 +21,20 @@ use read_credentials::{
     bearer_with_reads, me_with_reads, resolve_request_with_reserved_reads, session_for_token,
 };
 
+/// Bind both cookie validators to the same immutable Service selection before
+/// cloning the Store or accepting requests.
+pub fn select_cardea_profile(
+    hub: &Hub,
+    store: Option<&mut Store>,
+    authentication: &crate::auth_plugins::ProductAuthentication,
+) {
+    let provider = authentication.provider("cardea");
+    hub.select_admin_cardea_issuer(provider.map(|p| p.issuer()));
+    if let Some(store) = store {
+        store.select_cardea_profile(provider.and_then(|p| p.v4()).map(|p| p.subject()));
+    }
+}
+
 pub fn product_auth_router(state: ProductAuthState) -> Router {
     Router::new()
         .route("/api/auth/status", get(api_auth_status))

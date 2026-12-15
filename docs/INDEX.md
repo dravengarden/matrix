@@ -568,6 +568,8 @@ part of the primary phone/desktop product path.
 
 ### Integrations
 
+- [Cardea Wave 2 inventory](cardea-wave-2.md) — Matrix caller ownership,
+  protocol boundaries and evidence required before cutover.
 - [`cardea-operations.md`](cardea-operations.md) — Human-reviewed exact Plugin
   installation through the shared Cardea CLI/SDK and Cowboy-owned authority
 - [`cardea-device-login.md`](cardea-device-login.md) — Native Cardea broker login,

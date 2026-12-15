@@ -85,7 +85,7 @@ async fn installation_wire_deadline_keeps_time_spent_before_binding() {
     assert!(authority.intent().expires_at_ms <= auth_now_ms() + 60_000);
 }
 
-fn desired() -> crate::machine_protocol::DesiredPlugin {
+pub(super) fn desired() -> crate::machine_protocol::DesiredPlugin {
     // This fixture tests confirmation binding, not package/signature admission.
     // It deliberately needs no Machine-host module in the Controller test slice.
     serde_json::from_value(serde_json::json!({
@@ -324,4 +324,89 @@ async fn installation_binds_complete_release_target_original_credential_and_budg
             "repair cannot revive {change}"
         );
     }
+}
+
+#[tokio::test]
+async fn cardea_v4_install_requires_consumption_current_membership_and_exact_target() -> Result<()>
+{
+    use crate::machine_protocol::plugin_install::InstallTarget;
+    use crate::server::cardea_grant::{Input, v4::Review};
+    let mut h = Harness::new().await;
+    let provider = crate::server::cardea_grant::v4::cardea_v4_provider(h._root.path());
+    h.authentication = crate::auth_plugins::ProductAuthentication::test_default(Some(provider));
+    let (headers, verified) = h.cookie_for(Some(crate::oidc::cardea_v4::ISSUER)).await;
+    let hash = &verified.cookie_session.as_ref().unwrap().token_hash;
+    assert!(h.store.user_session_by_token_hash(hash).await?.is_none());
+    h.store.select_cardea_profile(Some("owner"));
+    assert!(h.store.user_session_by_token_hash(hash).await?.is_some());
+    let desired = desired();
+    let id = "AAAAAAAAAAAAAAAAAAAAAA";
+    let machine = "machine-test";
+    let service = "service-test";
+    let target = InstallTarget::Vacant {};
+    let input = Input {
+        machine: machine.into(),
+        plugin: desired.release.plugin_id.clone(),
+        version: desired.release.plugin_version.clone(),
+        digest: desired.release.artifact_digest.clone(),
+        target: Some(target.clone()),
+        envelope_digest: Some(format!(
+            "sha256:{}",
+            hex_sha256(&serde_json::to_vec(&desired)?)
+        )),
+    };
+    let login = OperatorApproval::capture(h.context(), service, Some(&verified), &headers).unwrap();
+    assert!(
+        login
+            .bind_installation(machine, &desired, id.into(), target.clone())
+            .is_err()
+    );
+    let freeze = Arc::new(crate::machine_convergence::ConvergenceFreeze::new(
+        h._root.path(),
+    ));
+    let review = || {
+        Review::capture(
+            h.context(),
+            service,
+            id,
+            &h.user,
+            &verified,
+            &headers,
+            freeze.clone(),
+        )
+        .unwrap()
+    };
+    let mut changed = input.clone();
+    changed.envelope_digest = Some("changed".into());
+    assert!(
+        review()
+            .admitted_fixture(&input)
+            .await?
+            .start(changed)
+            .await
+            .is_err()
+    );
+    let grant = review()
+        .admitted_fixture(&input)
+        .await?
+        .start(input.clone())
+        .await?;
+    assert!(
+        review()
+            .admitted_fixture(&input)
+            .await?
+            .start(input)
+            .await
+            .is_err()
+    );
+    assert!(!grant.matches("other", &desired, id, &target));
+    let approval = OperatorApproval::capture_cardea(service, grant);
+    let bound = approval.bind_installation(machine, &desired, id.into(), target)?;
+    assert!(bound.check(h.context(), service, machine, &desired).await);
+    assert!(bound.matches_live_step(&bound.intent().machine_step()?));
+    h.role(AdminRole::Viewer);
+    assert!(!bound.check(h.context(), service, machine, &desired).await);
+    h.role(AdminRole::Operator);
+    assert!(!bound.matches_live_step(&bound.intent().machine_step()?));
+    Ok(())
 }

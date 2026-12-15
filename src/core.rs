@@ -1699,6 +1699,7 @@ struct HubInner {
     /// Internal auth/admin state restored from the durable settings table.
     settings: Mutex<HashMap<String, serde_json::Value>>,
     rollover_policy_epoch: std::sync::atomic::AtomicU64,
+    admin_cardea_issuer: std::sync::OnceLock<Option<String>>,
     product_permissions: Mutex<product_permissions::Observations>,
     /// Persisted Busy sessions awaiting an authoritative, connected worker
     /// snapshot after the control plane restarts. Broker registry placeholders
@@ -1898,6 +1899,7 @@ impl Hub {
                 clear_epochs: Mutex::new(HashMap::new()),
                 auth_parents: Mutex::new(HashMap::new()),
                 purged_sidebar_continuations: Mutex::new(HashMap::new()),
+                admin_cardea_issuer: Default::default(),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
                 runtime_reconciliation: Mutex::new(HashSet::new()),
                 restart_interrupted: Mutex::new(HashMap::new()),
@@ -3239,6 +3241,23 @@ impl Hub {
             });
         }
         self.broadcast_session(session_id);
+    }
+
+    /// Bind admin validation to this Service's immutable startup selection.
+    pub fn select_admin_cardea_issuer(&self, issuer: Option<&str>) {
+        let active = self
+            .inner
+            .admin_cardea_issuer
+            .get_or_init(|| issuer.map(str::to_owned));
+        assert_eq!(
+            active.as_deref(),
+            issuer,
+            "Cardea selection changed during startup"
+        );
+    }
+
+    pub fn admin_cardea_issuer(&self) -> Option<&str> {
+        self.inner.admin_cardea_issuer.get()?.as_deref()
     }
 
     /// Run `f` while holding the internal settings mutex. Callers must not await
