@@ -49,14 +49,15 @@ pub struct MachineLink<'a> {
     pub machine_write_tx: &'a mpsc::UnboundedSender<Message>,
     pub execution_calls: &'a Arc<tokio::sync::Semaphore>,
     pub lanes: &'a Arc<crate::machine_lanes::LaneSet<Message>>,
-    pub runtime_write_tx: &'a mpsc::UnboundedSender<crate::runtime_wire::Frame>,
+    pub(super) runtime_write_tx: &'a DeliverySender<RuntimePacket>,
+    pub(super) pending: VecDeque<PendingDelivery<'a>>,
 }
 
 impl MachineLink<'_> {
     /// Handles one decoded frame without blocking on database I/O. `Break`
     /// ends the connection.
     pub fn handle_frame(
-        &self,
+        &mut self,
         inventory: &mut MachineInventory,
         heartbeat_watchdog: &mut MachineHeartbeatWatchdog,
         frame: MachineFrame,
@@ -68,7 +69,7 @@ impl MachineLink<'_> {
             usage_tx,
             connection,
             ..
-        } = self;
+        } = &*self;
         let result = match frame {
             MachineFrame::Heartbeat { .. } => {
                 heartbeat_watchdog.observe_at(std::time::Instant::now());
@@ -668,7 +669,7 @@ impl MachineLink<'_> {
         }
     }
 
-    fn route_runtime_frame(&self, frame: crate::runtime_wire::Frame) -> ControlFlow<()> {
+    fn route_runtime_frame(&mut self, frame: crate::runtime_wire::Frame) -> ControlFlow<()> {
         if matches!(
             frame,
             crate::runtime_wire::Frame::PostEditInspectRequest { .. }
@@ -694,10 +695,8 @@ impl MachineLink<'_> {
             );
             return ControlFlow::Continue(());
         }
-        if let Err(error) = self.runtime_write_tx.send(frame) {
-            tracing::warn!(%error, machine = %self.hello.machine_id, "Machine runtime writer closed");
-            return ControlFlow::Break(());
-        }
+        self.pending
+            .push_back(Box::pin(queue_runtime_packet(self.runtime_write_tx, frame)));
         ControlFlow::Continue(())
     }
 }

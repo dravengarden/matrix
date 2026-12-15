@@ -4,7 +4,78 @@ use crate::machine_protocol::{
     execution::{Action, Request, Response},
 };
 
+use std::sync::Arc;
+use tokio::sync::{Notify, Semaphore, SemaphorePermit};
+
+/// One lane per authenticated connection. Parent reservations outlive registry
+/// replacement but never span a reconnect, even on the same Machine.
+pub(super) struct GatewayInstalls {
+    slots: Semaphore,
+    parents: parking_lot::Mutex<std::collections::HashMap<String, Option<Arc<Notify>>>>,
+}
+
+impl Default for GatewayInstalls {
+    fn default() -> Self {
+        Self {
+            slots: Semaphore::new(16),
+            parents: parking_lot::Mutex::default(),
+        }
+    }
+}
+
+pub struct GatewayInstall {
+    lane: Arc<GatewayInstalls>,
+    parent: String,
+}
+
+impl GatewayInstall {
+    pub async fn acquire(&self) -> SemaphorePermit<'_> {
+        self.lane
+            .slots
+            .acquire()
+            .await
+            .expect("gateway lane stays open")
+    }
+}
+
+impl Drop for GatewayInstall {
+    fn drop(&mut self) {
+        if let Some(Some(wake)) = self.lane.parents.lock().remove(&self.parent) {
+            wake.notify_one();
+        }
+    }
+}
+
 impl MachineControl {
+    /// If a previous grant still owns this parent, wake reconciliation on
+    /// release. Register the wake and check occupancy under the same lock.
+    pub fn reserve_gateway_install(
+        &self,
+        token: &super::ConnectionToken,
+        parent: &str,
+        wake: &Arc<Notify>,
+    ) -> Option<GatewayInstall> {
+        let lane = self
+            .live
+            .read()
+            .connections
+            .get(token.machine_id())
+            .filter(|c| c.token.same(token))?
+            .gateway_installs
+            .clone();
+        let mut parents = lane.parents.lock();
+        if let Some(waiter) = parents.get_mut(parent) {
+            *waiter = Some(wake.clone());
+            return None;
+        }
+        parents.insert(parent.to_owned(), None);
+        drop(parents);
+        Some(GatewayInstall {
+            lane,
+            parent: parent.to_owned(),
+        })
+    }
+
     pub async fn execution_request(
         &self,
         machine_id: &str,

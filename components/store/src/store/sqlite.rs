@@ -4629,6 +4629,113 @@ impl SqliteStorage {
         Ok(())
     }
 
+    async fn prepare_event_images(
+        &self,
+        rows: &mut [(&Envelope, i64, serde_json::Value)],
+        children: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    ) -> Result<crate::artifacts::EventPins> {
+        use super::native_conversation_purges::writers::guard_session_child_uuids_sqlite;
+        use crate::artifacts::ArtifactStore;
+
+        // Installation is serialized by the artifact locks. Bound queued
+        // blocking work too, even if the submitting future is cancelled.
+        static STAGING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        if !rows
+            .iter()
+            .any(|(_, _, value)| ArtifactStore::contains_image(value))
+        {
+            return Ok(crate::artifacts::EventPins::default());
+        }
+        let permit = STAGING.acquire().await?;
+        let mut read = sql::begin(&self.pool).await?;
+        guard_session_child_uuids_sqlite(&mut read, children).await?;
+        let mut checked = std::collections::HashSet::new();
+        let mut missing = None;
+        for (env, seq, payload) in rows.iter() {
+            if checked.insert(&env.session_id)
+                && sql::query("SELECT id FROM sessions WHERE id = ?1")
+                    .bind(&env.session_id)
+                    .fetch_optional(&mut *read)
+                    .await?
+                    .is_none()
+            {
+                missing = Some((*env, *seq, payload));
+                break;
+            }
+        }
+        sql::rollback(read).await?;
+        if let Some((env, seq, payload)) = missing {
+            // Probe under BEGIN IMMEDIATE after releasing the read snapshot so
+            // writer contention waits on busy_timeout and surfaces the real FK
+            // error instead of upgrading a deferred read into SQLITE_BUSY/517.
+            let mut probe = sql::immediate(&self.pool, "sessions::upsert_event_batch").await?;
+            let result =
+                super::turn_cache_facts::upsert_event_row_sqlite(&mut probe, env, seq, payload)
+                    .await;
+            sql::rollback(probe).await?;
+            result?;
+            anyhow::bail!("missing SQLite event session {}", env.session_id);
+        }
+
+        let store = self.artifacts.clone();
+        let mut values = rows
+            .iter_mut()
+            .map(|(_, _, value)| value.take())
+            .collect::<Vec<_>>();
+        let (values, pins) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let pins = store.prepare_event_images(&mut values)?;
+            Ok::<_, anyhow::Error>((values, pins))
+        })
+        .await
+        .context("stage SQLite event images")??;
+        for ((_, _, payload), value) in rows.iter_mut().zip(values) {
+            *payload = value;
+        }
+        Ok(pins)
+    }
+
+    async fn write_event_rows(
+        transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        mut rows: &[(&Envelope, i64, serde_json::Value)],
+    ) -> Result<std::collections::HashSet<(String, u64)>> {
+        let mut inserted = std::collections::HashSet::new();
+        // Preserve conflict order even across repeated keys and TurnEnds.
+        // At most 384 parameters, below even SQLite's legacy limit of 999.
+        while let Some((env, seq, payload)) = rows.first() {
+            if matches!(env.event, Event::TurnEnd { .. }) {
+                if super::turn_cache_facts::upsert_event_row_sqlite(transaction, env, *seq, payload)
+                    .await?
+                {
+                    inserted.insert((env.session_id.clone(), env.seq));
+                }
+                rows = &rows[1..];
+                continue;
+            }
+            let count = rows
+                .iter()
+                .take(128)
+                .take_while(|(event, _, _)| !matches!(event.event, Event::TurnEnd { .. }))
+                .count();
+            let (batch, rest) = rows.split_at(count);
+            let statement = format!(
+                "INSERT INTO events(session_id, seq, payload) VALUES {}(?, ?, ?) \
+                 ON CONFLICT(session_id, seq) DO UPDATE SET payload = excluded.payload",
+                "(?, ?, ?), ".repeat(count - 1)
+            );
+            let mut query = sql::query(&statement);
+            for (event, sequence, value) in batch {
+                query = query.bind(&event.session_id).bind(*sequence).bind(value);
+            }
+            query
+                .execute(&mut **transaction)
+                .await
+                .context("UPSERT SQLite event rows")?;
+            rows = rest;
+        }
+        Ok(inserted)
+    }
+
     pub(super) async fn upsert_event_batch(
         &self,
         events: &[Envelope],
@@ -4648,6 +4755,11 @@ impl SqliteStorage {
             super::native_conversation_purges::writers::extract_persisted_batch_child_uuids(
                 &prepared, anchors,
             );
+        // Repeat the purge fence under the writer after the read snapshot
+        // used for staging. Keep pins across commit and all rollback paths.
+        let _pins = self
+            .prepare_event_images(&mut prepared, &batch_children)
+            .await?;
         let mut transaction = sql::immediate(&self.pool, "sessions::upsert_event_batch")
             .await
             .context("begin SQLite event batch")?;
@@ -4656,23 +4768,8 @@ impl SqliteStorage {
             &batch_children,
         )
         .await?;
-        let mut newly_inserted_turn_ends = std::collections::HashSet::new();
-        for (envelope, sequence, mut payload) in prepared {
-            self.artifacts.externalize_images_for(
-                &mut payload,
-                crate::artifacts::ArtifactCaller::EventBatch,
-            )?;
-            if super::turn_cache_facts::upsert_event_row_sqlite(
-                &mut transaction,
-                envelope,
-                sequence,
-                &payload,
-            )
-            .await?
-            {
-                newly_inserted_turn_ends.insert((envelope.session_id.clone(), envelope.seq));
-            }
-        }
+        let newly_inserted_turn_ends = Self::write_event_rows(&mut transaction, &prepared).await?;
+        drop(prepared);
         let timestamp = now_ms();
         for (session_id, next_seq) in highwaters {
             let next_seq = i64::try_from(*next_seq).context("next_seq i64 overflow")?;
@@ -5777,5 +5874,268 @@ mod baseline_compatibility_tests {
             .unwrap();
         assert_eq!(machines_after, machines_before);
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod event_batch_tests {
+    use super::*;
+    use crate::store::fixtures::{SqliteWriteLatch, session};
+    use crate::task_notifications::Occurrence;
+    use crate::transcript_anchors::AnchorWrite;
+    use serde_json::json;
+
+    const ACCOUNT: &str = "975f85ed-fc49-4315-8932-2561d60ab956";
+    const CHILD: &str = "cab9694d-99bf-457d-8e16-a3b9ad5a9ce7";
+
+    async fn database() -> Result<(tempfile::TempDir, SqliteStorage)> {
+        let dir = tempfile::tempdir()?;
+        let db = SqliteStorage::connect("sqlite::memory:", dir.path().join("images")).await?;
+        db.migrate().await?;
+        sql::query("INSERT INTO users(id,username,password_algo,password_hash) VALUES ('u','u','test','test')")
+            .execute(&db.pool).await?;
+        let mut meta = session("s");
+        meta.provider = "antigravity".into();
+        meta.provider_account_id = ACCOUNT.parse().unwrap();
+        meta.owner_user_id = Some("u".into());
+        db.insert_session(&meta).await?;
+        Ok((dir, db))
+    }
+
+    fn update(seq: u64, update: serde_json::Value) -> Envelope {
+        Envelope {
+            session_id: "s".into(),
+            seq,
+            cmid: Some("message".into()),
+            event: Event::Update { update },
+        }
+    }
+
+    fn image() -> Envelope {
+        update(
+            2,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"A".repeat(65_536)}}),
+        )
+    }
+
+    fn anchor(seq: u64, rebase: bool) -> AnchorWrite {
+        AnchorWrite {
+            session_id: "s".into(),
+            key: "key".into(),
+            seq,
+            rebase,
+        }
+    }
+
+    #[tokio::test]
+    async fn upsert_event_rows_preserve_order_and_projections() -> Result<()> {
+        let (dir, db) = database().await?;
+        let mut events: Vec<_> = (1..=130)
+            .map(|seq| {
+                update(
+                    seq,
+                    json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": format!("row\0{seq}")}
+                    }),
+                )
+            })
+            .collect();
+        events.push(image());
+        events.push(update(
+            3,
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "t",
+                "rawInput": {"body": "x".repeat(65_536)}
+            }),
+        ));
+        for seq in [130, 131, 131] {
+            events.push(Envelope {
+                session_id: "s".into(),
+                seq,
+                cmid: None,
+                event: Event::TurnEnd {
+                    stop_reason: "EndTurn".into(),
+                    usage: None,
+                },
+            });
+        }
+        events.push(update(
+            1,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"last"}}),
+        ));
+        let mut expected = std::collections::BTreeMap::new();
+        let reference = crate::artifacts::ArtifactStore::new(dir.path().join("reference"))?;
+        for event in &events {
+            let mut payload = crate::persistence::persisted_event_payload(event)?;
+            strip_nul(&mut payload);
+            reference.externalize_images(&mut payload)?;
+            expected.insert(i64::try_from(event.seq)?, serde_json::to_string(&payload)?);
+        }
+        let anchors = [
+            anchor(5, false),
+            anchor(9, false),
+            anchor(7, true),
+            anchor(4, true),
+        ];
+        let intent = Occurrence::permission("s", 8);
+        for next in [132, 12] {
+            db.upsert_event_batch(
+                &events,
+                &HashMap::from([("s".into(), next)]),
+                &anchors,
+                std::slice::from_ref(&intent),
+            )
+            .await?;
+        }
+        let actual: Vec<(i64, String)> =
+            sql::query_as("SELECT seq,payload FROM events ORDER BY seq")
+                .fetch_all(&db.pool)
+                .await?;
+        assert_eq!(actual, expected.into_iter().collect::<Vec<_>>());
+        let state: (i64, i64, i64) = sql::query_as(
+            "SELECT next_seq,seq,agent_no FROM sessions JOIN transcript_anchors ON session_id=id",
+        )
+        .fetch_one(&db.pool)
+        .await?;
+        assert_eq!(state, (132, 7, 1));
+        let intents: Vec<(String, String, String, i64, i64)> = sql::query_as(
+            "SELECT dedupe_key,owner_user_id,category,due_at_ms-created_at_ms, \
+             expires_at_ms-created_at_ms FROM notification_intents",
+        )
+        .fetch_all(&db.pool)
+        .await?;
+        assert_eq!(
+            intents,
+            vec![(
+                intent.dedupe_key,
+                "u".into(),
+                intent.category.code().into(),
+                intent.category.delay_ms(),
+                intent.category.ttl_ms()
+            )]
+        );
+        let facts: Vec<(i64, String)> = sql::query_as(
+            "SELECT turn_end_seq,stop_reason FROM turn_cache_facts ORDER BY turn_end_seq",
+        )
+        .fetch_all(&db.pool)
+        .await?;
+        assert_eq!(
+            facts,
+            vec![(130, "end_turn".into()), (131, "end_turn".into())]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upsert_event_artifact_pinned_before_writer_and_collectible_after_rollback()
+    -> Result<()> {
+        let (dir, db) = database().await?;
+        let latch = SqliteWriteLatch::new("sessions::upsert_event_batch");
+        let events = [image()];
+        let highwaters = HashMap::from([("s".into(), 66)]);
+        let anchors = [anchor(u64::MAX, false)];
+        let write = latch.scope(db.upsert_event_batch(&events, &highwaters, &anchors, &[]));
+        tokio::pin!(write);
+        tokio::select! {
+            () = latch.reached() => (),
+            result = &mut write => panic!("writer did not reach latch: {result:?}"),
+        }
+        let path = std::fs::read_dir(dir.path().join("images"))?
+            .next()
+            .unwrap()?
+            .path();
+        assert_eq!(std::fs::read(&path)?, vec![0; 49_152]);
+        assert_eq!(
+            db.artifacts
+                .prune_unreferenced(&std::collections::HashSet::new(), Duration::ZERO)?,
+            0
+        );
+        assert!(path.exists());
+        latch.release();
+        assert!(write.await.unwrap_err().to_string().contains("anchor seq"));
+        let state: (i64, i64) =
+            sql::query_as("SELECT next_seq,(SELECT count(*) FROM events) FROM sessions")
+                .fetch_one(&db.pool)
+                .await?;
+        assert_eq!(state, (0, 0));
+        assert_eq!(
+            db.artifacts
+                .prune_unreferenced(&std::collections::HashSet::new(), Duration::ZERO)?,
+            1
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upsert_event_artifact_rejects_purge_before_publication_and_handles_stage_failure()
+    -> Result<()> {
+        let (dir, db) = database().await?;
+        let mut missing = image();
+        missing.session_id = "missing".into();
+        let error = db
+            .upsert_event_batch(&[missing], &HashMap::new(), &[], &[])
+            .await
+            .unwrap_err();
+        assert!(is_foreign_key_violation_error(&error), "{error:#}");
+        sql::query(
+            "INSERT INTO native_conversation_purges(operation_id,machine_id,provider_id,account_id, \
+             source_session_id,native_conversation_id,state,created_at_ms,updated_at_ms) \
+             VALUES ('op','hawk','antigravity',?1,'old',?2,'purging',1,1)",
+        )
+        .bind(ACCOUNT)
+        .bind(CHILD)
+        .execute(&db.pool)
+        .await?;
+        let child = update(
+            1,
+            json!({"sessionUpdate":"cowboy_subagent","sessionId":CHILD}),
+        );
+        let highwaters = HashMap::from([("s".into(), 66)]);
+        let error = db
+            .upsert_event_batch(&[image(), child], &highwaters, &[], &[])
+            .await
+            .unwrap_err();
+        assert_eq!(
+            crate::store::native_conversation_purges::native_conversation_purge_conflict_id(&error),
+            Some(CHILD)
+        );
+        let root = dir.path().join("images");
+        std::fs::remove_dir(root)?;
+        let error = db
+            .upsert_event_batch(&[image()], &highwaters, &[], &[])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("creating artifact"), "{error:#}");
+        let count: i64 = sql::query_scalar("SELECT count(*) FROM events")
+            .fetch_one(&db.pool)
+            .await?;
+        assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn upsert_event_missing_session_image_probe_surfaces_fk_under_writer_contention()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let url = format!("sqlite://{}?mode=rwc", dir.path().join("wal.db").display());
+        let db = SqliteStorage::connect(&url, dir.path().join("images")).await?;
+        db.migrate().await?;
+        let holder = sql::immediate(&db.pool, "test::writer_contention").await?;
+        let mut missing = image();
+        missing.session_id = "missing".into();
+        let events = [missing];
+        let highwaters = HashMap::new();
+        let probe = db.upsert_event_batch(&events, &highwaters, &[], &[]);
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            sql::rollback(holder).await
+        };
+        let (result, released) = tokio::join!(probe, release);
+        released?;
+        let error = result.unwrap_err();
+        assert!(is_foreign_key_violation_error(&error), "{error:#}");
+        Ok(())
     }
 }

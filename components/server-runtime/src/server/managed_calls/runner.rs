@@ -21,6 +21,8 @@ use crate::store::Store;
 
 mod configuration;
 pub mod outcome;
+mod registration;
+use registration::{classify_registration_error, reserve_child};
 
 const POLL: Duration = Duration::from_millis(500);
 /// A launch whose target never answers fails instead of waiting forever.
@@ -1012,47 +1014,6 @@ async fn child_round(
     })
 }
 
-async fn reserve_child(
-    state: &AppState,
-    record: &Record,
-    registration: &crate::core::SessionRegistration,
-) -> Result<(), &'static str> {
-    let mut selected = crate::server::agents::calls::active();
-    if selected.is_none()
-        && let Some(preset) = record.preset.as_deref()
-    {
-        selected = Some(
-            Box::pin(super::implicit::binding(
-                state,
-                registration
-                    .owner_user_id
-                    .as_deref()
-                    .ok_or("account_owner_required")?,
-                &record.provider,
-                registration.provider_account_id.as_str(),
-                preset,
-                (
-                    &registration.provider_version,
-                    &registration.provider_generation_digest,
-                ),
-                record.purpose.is_review(),
-            ))
-            .await?,
-        );
-    }
-    crate::server::agents::policy::reserve(
-        state,
-        registration,
-        selected.as_ref(),
-        record.preset.as_deref(),
-        Some((&record.placement.parent_session_id, false)),
-        crate::server::agents::CallerKind::AgentInitiated,
-        None,
-    )
-    .await
-    .map_err(|reason| crate::server::agents::policy::child_refusal(&reason))
-}
-
 async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<(), &'static str> {
     let parent = state
         .hub
@@ -1152,12 +1113,16 @@ async fn register_child(state: &AppState, record: &Record, cwd: &str) -> Result<
         generation.auth_generation,
     )
     .await
-    .map_err(|_| {
-        if account.is_default() {
-            "provider_unavailable"
-        } else {
-            "authentication_required"
-        }
+    .map_err(|error| {
+        tracing::warn!(
+            call_id = %record.call_id,
+            child_session_id = %record.child_session_id,
+            provider = %record.provider,
+            runtime = %runtime,
+            %error,
+            "managed child registration failed"
+        );
+        classify_registration_error(&error, account.is_default())
     })?;
     if let Some(b) = crate::server::agents::calls::active() {
         crate::server::agents::persist(
