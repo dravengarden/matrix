@@ -20,7 +20,7 @@ import {
   type CreateVariant,
   CreateVariantPicker,
 } from "../CreateVariantPicker";
-import { CreateBrowserFields, useCreateBrowser } from "../standaloneBrowser/CreateBrowserFields";
+import { useBrowserRequest, CreateBrowserFields, useCreateBrowser } from "../standaloneBrowser/CreateBrowserFields";
 import { desktopKeyIntent, installNativeCompositionTracker } from "../desktop/commands/keyIntent";
 import { isModalTextField } from "../desktop/commands/modalNavigation";
 import { CockpitTextField } from "../desktop/modalCockpitViews";
@@ -151,6 +151,7 @@ export function CreateDialog({
     const [contextSources, setContextSources] = useState<string[]>([]);
     const [creating, setCreating] = useState(false);
     const browser = useCreateBrowser(open && desktop && !folderOnly);
+    const browserRequested = useBrowserRequest(desktop && !folderOnly, open);
     const [createError, setCreateError] = useState("");
     const selectedWorkspace: WorkspaceChoice | undefined = placement.project ? {
         value: placement.project.projectId,
@@ -183,7 +184,8 @@ export function CreateDialog({
         if (!open) return undefined;
         installNativeCompositionTracker();
         setFocusZone("text");
-        setVariant(folderOnly ? "folder" : initialVariant);
+        setVariant(folderOnly ? "folder" : browserRequested.current && browser.available ? "browser" : initialVariant);
+        browserRequested.current = false;
         const initialTitle = `New session ${sessionCountRef.current + 1}`;
         openedDefaults.current = { title: initialTitle };
         setConfirmDiscard(false);

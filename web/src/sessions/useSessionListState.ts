@@ -1,5 +1,5 @@
 import { sidebarBrowsers } from "../standaloneBrowser/sidebar";
-import { useStandaloneBrowsers } from "../standaloneBrowser/store";
+import { browsersCreatable, useStandaloneBrowsers } from "../standaloneBrowser/store";
 import { requestFolderRename } from "../rename/renameTargets";
 import { knownPinnedDoc, updatePinnedDoc, usePinnedDocLibrary } from "../pinnedDocs/library";
 import { liveSidebarDocs, pinnedDocId } from "../pinnedDocs/model";
@@ -34,6 +34,7 @@ import { useHistorySession, useHistorySessionIds } from "../sessionHistory";
 import { sessionProjectLabel } from "../sessionProject";
 import { useMinuteClock, useTrashExpanded, useTrashRetention, useTrashTree } from "../SessionTrash";
 import {
+  BROWSER_SECTION_KEY,
   activeTreeChildId,
   buildSessionTree,
   displayedSessionOrder,
@@ -372,6 +373,7 @@ function useSessionListTreeAndJump({
   );
   const activeFoldedChildId = activeTreeChildId(preliminaryParentOf, activeId);
   const standaloneBrowsers = useStandaloneBrowsers();
+  const creatable = desktop && browsersCreatable(standaloneBrowsers);
   const treeBrowsers = useMemo(() => sidebarBrowsers(standaloneBrowsers), [standaloneBrowsers]);
   const tree = useMemo(
     () =>
@@ -389,6 +391,7 @@ function useSessionListTreeAndJump({
         },
         treeDocs,
         treeBrowsers,
+        creatable,
       ),
     [
       collapsed,
@@ -397,6 +400,7 @@ function useSessionListTreeAndJump({
       treeDrafts,
       treeDocs,
       treeBrowsers,
+      creatable,
       workspaceOrder,
       movePicking,
       childFold.expandedParentIds,
@@ -722,7 +726,11 @@ export function useSessionListState({
     byId,
     sessionFolders,
     collapsed,
-    setCollapsed,
+    // Folder-wide commands replace the set. Preserve the independent browser fold.
+    setCollapsed: (update: Parameters<typeof setCollapsed>[0]) =>
+      setCollapsed((previous) => withFoldersCollapsed(
+        update(previous), [BROWSER_SECTION_KEY], previous.has(BROWSER_SECTION_KEY),
+      )),
     ...trash,
     displayedSessions,
     jumpLabels,

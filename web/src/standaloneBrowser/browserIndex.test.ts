@@ -4,7 +4,7 @@ import type { BrowserIndexRow, StandaloneBrowserList } from "./api";
 import { browserKey, browserHashId, cardRoute, cardMatches, parseBrowserRoute } from "./route";
 import { browserReads } from "./store";
 import { browserTabExists } from "./tabs";
-import { sidebarBrowsers } from "./sidebar";
+import { browserGroups, sidebarBrowsers } from "./sidebar";
 import { indexDestination, panelDestination } from "./destination";
 
 const share = "11111111-1111-4111-8111-111111111111";
@@ -89,8 +89,8 @@ test("failed index refresh keeps shared rows but takes general membership, state
   );
   assertEquals(rows[1]?.label, "New");
   assert(rows[1]?.deleting);
-  assert(rows[1]?.machine_id.includes("blocked"));
-  assertEquals(rows[2]?.machine_id, "alpha");
+  assert(rows[1]?.machines[0]?.guarded);
+  assertEquals(rows[2]?.machines[0]?.machine_id, "alpha");
   assertEquals(sidebarBrowsers(browserReads(list(), [], next)), []);
 });
 
@@ -126,11 +126,55 @@ test("pin and destination guard compose before placement and across multiple all
   ];
   assertEquals(indexDestination({ ...pin, pinned_guarded: false, machines }), guarded);
   const both = indexDestination({ ...pin, pinned_machine: null, machines });
-  assert(both.includes("alpha") && both.includes("beta") && both.includes("blocked"));
+  assert(both.includes("ALPHA") && both.includes("BETA") && both.includes("blocked"));
   const multiple = { ...read, pinned_machine: null, capable_machines: machines };
-  assert(panelDestination(multiple, []).includes("beta"));
+  assert(panelDestination(multiple, []).includes("BETA"));
   const running = panelDestination({ ...multiple, machine_id: "alpha" }, [
     { id: "alpha", display_name: "First" },
   ]);
   assert(running.includes("First") && running.includes("blocked"));
+});
+
+test("sidebar placement keeps running, placed and shared browsers visible ahead of unopened accounts", () => {
+  const account = { ...shared, origin: "account" as const, accounts: [member(fox)] };
+  const machines = [{ machine_id: "ovh", guarded: true }];
+  const rows = sidebarBrowsers({
+    status: "ready",
+    list: list(),
+    index: [
+      { ...account, id: fox, label: "Unopened", pinned: true, pinned_machine: "ovh" },
+      shared,
+      { ...account, id: lynx, label: "Placed", machines },
+      {
+        ...account,
+        id: "disabled",
+        label: "API",
+        accounts: [{ ...member(fox), browser_enabled: false }],
+      },
+      { ...account, id: "active", label: "Active", state: "starting" },
+      { ...shared, origin: "general", id: "brw-abc123", label: "Docs", accounts: [], machines },
+    ],
+  });
+  const { primary, other, running } = browserGroups(rows);
+  assertEquals(
+    primary.map((r) => r.label),
+    ["Active", "Team", "Placed", "Docs"],
+  );
+  assertEquals(
+    other.map((r) => r.label),
+    ["Unopened", "API"],
+  );
+  assertEquals(running, 1);
+  assertEquals(panelDestination(undefined, []), "Not started");
+  assertEquals(indexDestination(shared), "Not started");
+  assertEquals(
+    indexDestination({ ...account, machines: [{ machine_id: "ovh", guarded: false }] }),
+    "OVH",
+  );
+  assertEquals(
+    indexDestination({ ...account, pinned: true, pinned_machine: "ovh" }, [
+      { id: "ovh", display_name: "Paris" },
+    ]),
+    "Paris only",
+  );
 });

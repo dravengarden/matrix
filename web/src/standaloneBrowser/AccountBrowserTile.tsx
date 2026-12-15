@@ -1,4 +1,6 @@
-import { Button, Stack, Typography } from "@mui/material";
+import { BrowserProvider } from "./BrowserIdentity";
+import { useMachineNames } from "./useMachineNames";
+import { Button, Stack, Typography, Box, ButtonBase } from "@mui/material";
 import { useState } from "react";
 import { MachineBrowserSheet } from "../machineBrowser/MachineBrowserSheet";
 import { type SubscriptionSnapshot, useSubscriptionAccounts } from "../subscriptionAccounts";
@@ -14,22 +16,65 @@ export function BrowserMemberPicker({
   row: BrowserIndexRow;
   select: (id: string) => void;
 }) {
+  const machines = useMachineNames();
   return (
-    <Stack spacing={1} alignItems="center" justifyContent="center" sx={{ flex: 1 }}>
-      <Typography variant="h6">{row.label}</Typography>
-      <Typography>{indexDestination(row)}</Typography>
-      <Typography>
-        {row.accounts.length
-          ? "Choose an account to open this shared browser."
-          : "Link an account in Settings to open this browser."}
-      </Typography>
-      {row.accounts.map((member) => (
-        <Button key={member.id} onClick={() => select(member.id)}>
-          {member.provider} · {member.label}
-        </Button>
-      ))}
-      <Button onClick={leaveBrowserWorkspace}>Close</Button>
-    </Stack>
+    <Box sx={{ flex: 1, minHeight: 0, overflow: "auto", display: "flex", p: 2 }}>
+      <Stack spacing={1.5} sx={{ width: "100%", maxWidth: 420, m: "auto", minWidth: 0 }}>
+        <Box>
+          <Typography variant="overline" color="text.secondary">
+            Shared browser
+          </Typography>
+          <Typography variant="h6" sx={{ overflowWrap: "anywhere" }}>
+            {row.label}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {indexDestination(row, machines)}
+          </Typography>
+        </Box>
+        <Typography variant="body2">
+          {row.accounts.length
+            ? "Choose an account to open this shared browser."
+            : "Link an account in Settings to open this browser."}
+        </Typography>
+        {row.accounts.map((member) => (
+          <ButtonBase
+            key={member.id}
+            disabled={!member.browser_enabled}
+            onClick={() => select(member.id)}
+            sx={{
+              textAlign: "left",
+              gap: 1.5,
+              p: 1.5,
+              border: 1,
+              borderColor: "divider",
+              borderRadius: 2,
+              "&:hover, &.Mui-focusVisible": {
+                bgcolor: "action.hover",
+                borderColor: "primary.main",
+              },
+              "&.Mui-disabled": { color: "text.secondary" },
+            }}
+          >
+            <BrowserProvider provider={member.provider} />
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Typography variant="body2" fontWeight={600} sx={{ overflowWrap: "anywhere" }}>
+                {member.label}
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                {member.provider}
+              </Typography>
+            </Box>
+            <Typography
+              variant="caption"
+              color={member.browser_enabled ? "success.main" : "text.secondary"}
+            >
+              {member.browser_enabled ? "Browser enabled" : "Browser disabled"}
+            </Typography>
+          </ButtonBase>
+        ))}
+        <Button onClick={leaveBrowserWorkspace}>Close</Button>
+      </Stack>
+    </Box>
   );
 }
 
