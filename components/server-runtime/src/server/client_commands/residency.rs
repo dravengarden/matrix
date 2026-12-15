@@ -5,6 +5,9 @@ pub fn command_session_id(cmd: &Inbound) -> Option<String> {
     match cmd {
         Inbound::Prompt { session_id, .. }
         | Inbound::Cancel { session_id }
+        | Inbound::BtwAsk { session_id, .. }
+        | Inbound::BtwCancel { session_id, .. }
+        | Inbound::BtwDiscard { session_id, .. }
         | Inbound::CancelSubagent { session_id, .. }
         | Inbound::WatchSessionTaskOutput { session_id, .. }
         | Inbound::CancelSubmitted { session_id, .. }

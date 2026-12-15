@@ -968,3 +968,36 @@ mod tests {
         assert_eq!(update.get("terminalSeq"), None);
     }
 }
+
+/// Whether `request_id`'s latest request already has its answer in `log`.
+/// Walks back to the nearest row about that id: a resolution means answered,
+/// the request itself (or no row at all) means this answer is the first.
+fn permission_already_resolved<'a>(
+    log: impl DoubleEndedIterator<Item = &'a Event>,
+    request_id: &str,
+) -> bool {
+    log.rev()
+        .find_map(|event| match event {
+            Event::PermissionResolved {
+                request_id: seen, ..
+            } if seen == request_id => Some(true),
+            Event::PermissionRequest {
+                request_id: seen, ..
+            } if seen == request_id => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+pub(super) fn is_user_message_chunk(envelope: &Envelope) -> bool {
+    matches!(
+        &envelope.event,
+        Event::Update { update }
+            if update.get("sessionUpdate").and_then(serde_json::Value::as_str)
+                == Some("user_message_chunk")
+    )
+}
+
+pub(super) fn is_turn_end(envelope: &Envelope) -> bool {
+    matches!(envelope.event, Event::TurnEnd { .. })
+}

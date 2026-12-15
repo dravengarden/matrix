@@ -5,6 +5,7 @@ pub use super::authorize_ws_upgrade;
 use super::*;
 use std::ops::ControlFlow;
 
+mod btw;
 mod fanout;
 pub(in crate::server) mod legacy_bootstrap;
 use legacy_bootstrap::send_legacy_snapshots;
@@ -237,6 +238,7 @@ pub fn project_outbound(
         // non-owners; live fan-out uses `resolve_fanout_delivery` with owner info.
         Outbound::SessionRemoved { .. } => principal.sees_every_session().then_some(message),
         Outbound::Snapshot { ref session_id, .. }
+        | Outbound::BtwEvent { ref session_id, .. }
         | Outbound::ConfigOptions { ref session_id, .. }
         | Outbound::CallApproval { ref session_id, .. }
         | Outbound::SwarmUpdated { ref session_id, .. }
@@ -933,6 +935,7 @@ fn handle_synchronous_command(
             ControlFlow::Break(done) => return done,
             ControlFlow::Continue(result) => result,
         },
+        Inbound::BtwAsk { .. } | Inbound::BtwCancel { .. } | Inbound::BtwDiscard { .. } => btw::handle(state, cmd),
         Inbound::Cancel { session_id } => cancel_session_command(state, &session_id),
         Inbound::CancelSubagent { .. } | Inbound::WatchSessionTaskOutput { .. } | Inbound::TrashItems { .. } => {
             unreachable!("asynchronous commands settle before synchronous dispatch")
@@ -1177,6 +1180,18 @@ pub fn queue_command(
     ControlFlow::Continue(result)
 }
 
+/// Shared draft writer for the composer and explicit side promotion.
+pub(crate) fn save_session_draft(
+    hub: &Hub,
+    session_id: &str,
+    text: String,
+    content: Vec<serde_json::Value>,
+    cmid: Option<String>,
+    caller: &crate::prompt_origin::RequestCaller,
+) {
+    hub.add_draft(session_id, text, content, cmid, caller);
+}
+
 fn draft_command(
     state: &Arc<AppState>,
     caller: &crate::prompt_origin::RequestCaller,
@@ -1189,9 +1204,7 @@ fn draft_command(
             content,
             cmid,
         } => {
-            state
-                .hub
-                .add_draft(&session_id, text, content, cmid, caller);
+            save_session_draft(&state.hub, &session_id, text, content, cmid, caller);
         }
         Inbound::EditDraft {
             session_id,

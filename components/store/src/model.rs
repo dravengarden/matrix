@@ -459,6 +459,9 @@ pub struct SessionMeta {
     /// Live verified P2 Antigravity wrap-up steering capability. Transient.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrap_up_steering: bool,
+    /// Negotiated for this live worker only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btw: Option<crate::runtime_wire::BtwCapabilities>,
     /// True only while this session sits in a Controller-projected `Crashed`
     /// hold for a recoverable turn failure whose native worker is still alive
     /// and reusable for the next prompt. Transient; never persisted.
@@ -708,6 +711,13 @@ impl SessionMeta {
     /// contract, while shipping it on every session inflates wire payloads.
     #[must_use]
     pub fn for_client(mut self) -> Self {
+        if !matches!(self.status, Status::Running | Status::Busy)
+            || self.system
+            || self.closing
+            || self.is_orchestrated_child()
+        {
+            self.btw = None;
+        }
         self.provider_behavior = None;
         self.subagent_policy = None;
         self.swarm_policy = None;

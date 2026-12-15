@@ -82,6 +82,7 @@ pub(super) fn offer_for(
 }
 
 #[allow(clippy::too_many_arguments)] // A complete, protocol-specific connection attempt.
+#[allow(clippy::too_many_lines)] // Keep the typed ACP notification and request registrations together.
 pub(super) async fn connect(
     transport: impl ConnectTo<Client>,
     state: &Arc<ClientState>,
@@ -97,9 +98,17 @@ pub(super) async fn connect(
     let permission_state = Arc::clone(state);
     let elicitation_state = Arc::clone(state);
     let completion_state = Arc::clone(state);
+    let btw_state = Arc::clone(state);
     Client
         .v2()
         .name("cowboy")
+        .on_receive_notification(
+            async move |update: super::btw::Update, _: v2::ConnectionTo<Agent>| {
+                super::btw::update(&btw_state, update);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
         .on_receive_notification(
             async move |update: schema::UpdateSessionNotification, _: v2::ConnectionTo<Agent>| {
                 updates.notification(&notification_state, update);

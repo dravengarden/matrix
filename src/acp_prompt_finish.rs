@@ -489,6 +489,7 @@ mod tests {
     fn test_state(sink: Arc<RecordingSink>) -> ClientState {
         let (prompt_cancellation, _) = watch::channel(0_u64);
         ClientState {
+            btw: Mutex::default(),
             memory: None,
             sink,
             session_id: "sess-test".to_owned(),

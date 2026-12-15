@@ -1571,6 +1571,7 @@ mod tests {
                 version: 1,
                 next_checkpoint: true,
             },
+            btw: None,
             wrap_up_steering: true,
             supports_subagent_cancel: false,
             last_runtime_seq: 1,

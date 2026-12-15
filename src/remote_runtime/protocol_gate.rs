@@ -25,6 +25,9 @@ pub(super) fn command_start_session(
         | CoreCommand::Steer { .. }
         | CoreCommand::Prompt { .. }
         | CoreCommand::Cancel { .. }
+        | CoreCommand::BtwAsk { .. }
+        | CoreCommand::BtwCancel { .. }
+        | CoreCommand::BtwDiscard { .. }
         | CoreCommand::CancelSubagent { .. }
         | CoreCommand::CancelAcpTerminal { .. }
         | CoreCommand::WrapUpHint { .. }
@@ -52,6 +55,9 @@ pub(super) fn command_start_session_mut(
         | CoreCommand::Steer { .. }
         | CoreCommand::Prompt { .. }
         | CoreCommand::Cancel { .. }
+        | CoreCommand::BtwAsk { .. }
+        | CoreCommand::BtwCancel { .. }
+        | CoreCommand::BtwDiscard { .. }
         | CoreCommand::CancelSubagent { .. }
         | CoreCommand::CancelAcpTerminal { .. }
         | CoreCommand::WrapUpHint { .. }

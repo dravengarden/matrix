@@ -42,6 +42,21 @@ pub(super) fn overflow_refusal(command: &CoreCommand) -> Option<(String, String)
             session_id,
             command_id,
         }
+        | CoreCommand::BtwAsk {
+            session_id,
+            command_id,
+            ..
+        }
+        | CoreCommand::BtwCancel {
+            session_id,
+            command_id,
+            ..
+        }
+        | CoreCommand::BtwDiscard {
+            session_id,
+            command_id,
+            ..
+        }
         | CoreCommand::CancelSubagent {
             session_id,
             command_id,

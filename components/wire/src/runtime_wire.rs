@@ -48,7 +48,37 @@ pub const ACP_TERMINAL_CANCEL_PROTOCOL_VERSION: u16 = 11;
 /// Launch declarations carrying a signed delegation profile must not reach
 /// retained Machines that would silently ignore the new field.
 pub const DELEGATION_LAUNCH_PROTOCOL_VERSION: u16 = 12;
-pub const PROTOCOL_VERSION: u16 = DELEGATION_LAUNCH_PROTOCOL_VERSION;
+/// Live-only side questions. Both links must negotiate this version.
+pub const BTW_PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = BTW_PROTOCOL_VERSION;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent negotiated capability bits.
+pub struct BtwCapabilities {
+    pub supported: bool,
+    pub streaming: bool,
+    pub multi_turn: bool,
+    pub cancel: bool,
+    pub promote_native: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BtwExchange {
+    pub question: String,
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BtwEventPayload {
+    Started,
+    Status { status: String },
+    Delta { text: String },
+    Completed { answer: String, synthetic: bool },
+    Cancelled,
+    Error { message: String },
+}
+
 pub use crate::post_edit_inspect::{
     POST_EDIT_INSPECT_RUNTIME_PROTOCOL_VERSION, PostEditInspectOutcome, PostEditInspectReply,
     PostEditInspectRequest,
@@ -131,6 +161,9 @@ pub struct WorkerSnapshot {
     /// Live verified P2 Antigravity wrap-up steering capability.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wrap_up_steering: bool,
+    /// Negotiated for this live worker only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub btw: Option<crate::runtime_wire::BtwCapabilities>,
     /// The worker accepts [`WorkerCommand::CancelSubagent`]. Absent from older
     /// workers, which must never receive it: their frame decoder would reject
     /// the whole connection.
@@ -780,6 +813,29 @@ pub struct SessionExtensions {
 #[serde(tag = "command", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum CoreCommand {
+    BtwAsk {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        #[serde(default)]
+        history: Vec<crate::runtime_wire::BtwExchange>,
+    },
+    BtwCancel {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        request_id: String,
+        conversation_id: String,
+    },
+    BtwDiscard {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        conversation_id: String,
+    },
     CancelTurn {
         session_id: String,
         command_id: String,
@@ -952,7 +1008,10 @@ impl CoreCommand {
             Self::EnsureSession { session } => Some(&session.session_id),
             Self::RecoverExecutionSession { session, .. }
             | Self::ReadmitAccountSession { session, .. } => Some(&session.session_id),
-            Self::CancelTurn { session_id, .. }
+            Self::BtwAsk { session_id, .. }
+            | Self::BtwCancel { session_id, .. }
+            | Self::BtwDiscard { session_id, .. }
+            | Self::CancelTurn { session_id, .. }
             | Self::Steer { session_id, .. }
             | Self::Prompt { session_id, .. }
             | Self::Cancel { session_id, .. }
@@ -974,6 +1033,23 @@ impl CoreCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum WorkerCommand {
+    BtwAsk {
+        command_id: String,
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        #[serde(default)]
+        history: Vec<crate::runtime_wire::BtwExchange>,
+    },
+    BtwCancel {
+        command_id: String,
+        request_id: String,
+        conversation_id: String,
+    },
+    BtwDiscard {
+        command_id: String,
+        conversation_id: String,
+    },
     CancelTurn {
         command_id: String,
         target: DeliveryTarget,
@@ -1147,6 +1223,14 @@ pub enum RuntimeEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Frame {
+    /// Live delivery only. Never part of sequenced worker or transcript history.
+    BtwEvent {
+        session_id: String,
+        worker_epoch: String,
+        request_id: String,
+        conversation_id: String,
+        event: crate::runtime_wire::BtwEventPayload,
+    },
     /// Broker-only terminal evidence for a retired account home. Never a
     /// relaunch declaration. Requires outer Machine custody support.
     ProviderCustodyRemoved {
@@ -1312,6 +1396,7 @@ mod tests {
             current_turn_id: None,
             supports_current_turn: false,
             delivery_controls: DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 0,

@@ -254,6 +254,28 @@ pub(super) async fn process_broker_command(
 }
 
 impl AgentSink for RemoteSink {
+    fn btw_capabilities(&self, _session: &str, caps: Option<crate::runtime_wire::BtwCapabilities>) {
+        self.shared.snapshot.lock().btw = caps;
+        self.shared
+            .pending_snapshot_dirty
+            .store(true, std::sync::atomic::Ordering::Release);
+        let _ = self.shared.notify.send(());
+    }
+    fn btw_event(
+        &self,
+        session: &str,
+        request: &str,
+        conversation: &str,
+        event: crate::runtime_wire::BtwEventPayload,
+    ) {
+        let _ = self.shared.btw.send(crate::runtime_wire::Frame::BtwEvent {
+            session_id: session.into(),
+            worker_epoch: self.shared.worker_epoch.clone(),
+            request_id: request.into(),
+            conversation_id: conversation.into(),
+            event,
+        });
+    }
     fn check_turn_admission(
         &self,
         session_id: &str,

@@ -29,6 +29,8 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 #[path = "acp_background_pins.rs"]
 mod background_pins;
+#[path = "acp_btw.rs"]
+mod btw;
 use background_pins::{SessionActivity, report_background_tasks};
 #[path = "acp_direct_native.rs"]
 mod direct_native;
@@ -2683,6 +2685,22 @@ async fn set_startup_config_option(
 /// A command from a client, routed by the supervisor to an agent thread.
 #[derive(Debug)]
 pub enum AgentCommand {
+    BtwAsk {
+        command_id: String,
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        history: Vec<crate::runtime_wire::BtwExchange>,
+    },
+    BtwCancel {
+        command_id: String,
+        request_id: String,
+        conversation_id: String,
+    },
+    BtwDiscard {
+        command_id: String,
+        conversation_id: String,
+    },
     /// Native steering never creates a detached turn or cancels current work.
     /// Completion is reported separately from transport admission.
     Steer {
@@ -2779,6 +2797,7 @@ struct SteeringResponse {
 /// command loop. All inhabit the crate's single executor, but the crate
 /// requires `Send`, so this is `Arc` + `Mutex`/atomics (not `Rc`/`RefCell`).
 struct ClientState {
+    btw: Mutex<btw::Live>,
     sink: Arc<dyn AgentSink>,
     session_id: String,
     provider_id: String,
@@ -3281,6 +3300,7 @@ async fn agent_main(
     let (prompt_cancellation, _) = watch::channel(0_u64);
     let memory = crate::acp_memory::AcpMemory::open(&spec.id);
     let state = Arc::new(ClientState {
+        btw: Mutex::default(),
         memory,
         sink,
         session_id: session_id.to_owned(),
@@ -4078,6 +4098,7 @@ async fn run_session(
             .await?
         }
     };
+    let btw_caps = btw::initialize(state, &protocol, &acp_id);
     let v2_session = match protocol {
         SessionProtocol::V2(_, runtime) => Some(runtime),
         SessionProtocol::V1(_) => None,
@@ -4237,6 +4258,7 @@ async fn run_session(
     } else {
         state.set_status(Status::Running, None);
     }
+    state.sink.btw_capabilities(&session_id, btw_caps);
     startup_phase.send_replace(StartupPhase::Ready);
 
     let grok_usage_tx = if crate::provider::uses_xai_session_extensions(provider_id) {
@@ -4363,6 +4385,9 @@ async fn run_session(
                 (None, None)
             };
         match cmd {
+            AgentCommand::BtwAsk { .. }
+            | AgentCommand::BtwCancel { .. }
+            | AgentCommand::BtwDiscard { .. } => btw::dispatch(state, &cx, &acp_id, cmd)?,
             AgentCommand::Steer {
                 blocks,
                 cmid,

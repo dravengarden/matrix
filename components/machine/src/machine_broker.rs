@@ -628,6 +628,7 @@ impl Broker {
                 current_turn_id: None,
                 supports_current_turn: false,
                 delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+                btw: None,
                 wrap_up_steering: false,
                 supports_subagent_cancel: false,
                 last_runtime_seq: 0,
@@ -1453,6 +1454,11 @@ impl Broker {
         outer: Option<u16>,
         mut frame: Frame,
     ) {
+        if matches!(frame, Frame::BtwEvent { .. })
+            && protocol < crate::runtime_wire::BTW_PROTOCOL_VERSION
+        {
+            return;
+        }
         if matches!(frame, Frame::ProviderCustodyRemoved { .. })
             && !Self::supports_custody_notices(outer)
         {
@@ -3323,6 +3329,9 @@ fn worker_command_id(command: &WorkerCommand) -> Option<&str> {
         | WorkerCommand::Steer { command_id, .. }
         | WorkerCommand::Prompt { command_id, .. }
         | WorkerCommand::Cancel { command_id }
+        | WorkerCommand::BtwAsk { command_id, .. }
+        | WorkerCommand::BtwCancel { command_id, .. }
+        | WorkerCommand::BtwDiscard { command_id, .. }
         | WorkerCommand::CancelSubagent { command_id, .. }
         | WorkerCommand::CancelAcpTerminal { command_id, .. }
         | WorkerCommand::Permission { command_id, .. }
@@ -4168,6 +4177,9 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             session_id,
             command_id,
         } => broker.route_worker(&session_id, WorkerCommand::Cancel { command_id }),
+        cmd @ (CoreCommand::BtwAsk { .. }
+        | CoreCommand::BtwCancel { .. }
+        | CoreCommand::BtwDiscard { .. }) => task_controls::btw(broker, cmd),
         CoreCommand::CancelSubagent {
             session_id,
             command_id,
@@ -4372,6 +4384,11 @@ async fn handle_worker(
                     }
                 }
             }
+            Frame::BtwEvent {
+                session_id: ref id,
+                worker_epoch: ref source,
+                ..
+            } if id == session_id && source == epoch => broker.send_controller(frame),
             Frame::WorkerEvent {
                 agent_no: _,
                 session_id: event_session,
@@ -5695,6 +5712,7 @@ mod tests {
                 current_turn_id: Some("turn-1".to_owned()),
                 supports_current_turn: false,
                 delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+                btw: None,
                 wrap_up_steering: false,
                 supports_subagent_cancel: false,
                 last_runtime_seq: 10,
@@ -7389,6 +7407,65 @@ mod tests {
                 command_id: "new".into(),
                 subagent_session_id: "child".into(),
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn btw_routes_only_to_the_negotiated_live_worker() {
+        use crate::runtime_wire::{BTW_PROTOCOL_VERSION, BtwCapabilities};
+        let (broker, _, mut worker_rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        let (tx, mut controller) = mpsc::unbounded_channel();
+        broker.install_controller(tx);
+        while worker_rx.try_recv().is_ok() {}
+        let ask = |epoch: &str| CoreCommand::BtwAsk {
+            session_id: "sess-1".into(),
+            worker_epoch: epoch.into(),
+            command_id: "cmd".into(),
+            request_id: "r".into(),
+            conversation_id: "c".into(),
+            question: "private".into(),
+            history: vec![],
+        };
+        {
+            let mut workers = broker.workers.lock();
+            let worker = workers.get_mut("sess-1").unwrap();
+            worker.welcomed = true;
+            worker.snapshot.btw = Some(BtwCapabilities {
+                supported: true,
+                streaming: true,
+                multi_turn: true,
+                cancel: true,
+                promote_native: false,
+            });
+            worker.negotiated_protocol = BTW_PROTOCOL_VERSION - 1;
+        }
+        handle_core_command(&broker, ask("epoch-1")).await;
+        assert!(matches!(
+            controller.try_recv(),
+            Ok(Frame::CommandAck {
+                accepted: false,
+                ..
+            })
+        ));
+        broker
+            .workers
+            .lock()
+            .get_mut("sess-1")
+            .unwrap()
+            .negotiated_protocol = BTW_PROTOCOL_VERSION;
+        handle_core_command(&broker, ask("stale")).await;
+        assert!(matches!(
+            controller.try_recv(),
+            Ok(Frame::CommandAck {
+                accepted: false,
+                ..
+            })
+        ));
+        assert!(worker_rx.try_recv().is_err());
+        handle_core_command(&broker, ask("epoch-1")).await;
+        assert!(
+            matches!(worker_rx.try_recv(),Ok(Frame::WorkerCommand{command:WorkerCommand::BtwAsk{question,..},..}) if question=="private")
         );
     }
 
@@ -11108,6 +11185,7 @@ mod tests {
                     current_turn_id: Some("turn-1".to_owned()),
                     supports_current_turn: false,
                     delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+                    btw: None,
                     wrap_up_steering: false,
                     supports_subagent_cancel: false,
                     last_runtime_seq: 1,

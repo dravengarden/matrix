@@ -458,6 +458,7 @@ pub(super) use observe_phase;
 pub fn frame_phase(frame: &crate::runtime_wire::Frame) -> &'static str {
     match frame {
         Frame::WorkerEvent { .. } => "worker_event",
+        Frame::BtwEvent { .. } => "btw_event",
         Frame::CommandAck { .. } => "command_ack",
         Frame::Snapshot { .. } => "snapshot",
         Frame::Welcome { .. } => "welcome",

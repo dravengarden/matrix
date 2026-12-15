@@ -30,6 +30,19 @@ struct HubSink {
 }
 
 impl AgentSink for HubSink {
+    fn btw_capabilities(&self, id: &str, caps: Option<crate::runtime_wire::BtwCapabilities>) {
+        self.hub.set_current_turn_support(id, false, caps);
+    }
+    fn btw_event(
+        &self,
+        id: &str,
+        request: &str,
+        conversation: &str,
+        event: crate::runtime_wire::BtwEventPayload,
+    ) {
+        self.hub
+            .btw_event(id, request.into(), conversation.into(), event);
+    }
     fn delivery_target_is_current(
         &self,
         session: &str,
@@ -154,6 +167,7 @@ fn fixture_state(resume: bool) -> (Arc<ClientState>, Arc<HubSink>) {
     });
     let (prompt_cancellation, _) = watch::channel(0);
     let state = Arc::new(ClientState {
+        btw: Mutex::default(),
         memory: None,
         sink: sink.clone(),
         session_id: SESSION.to_owned(),
@@ -3695,4 +3709,321 @@ async fn drive_v2_delegation_goal(cancelled: bool) {
             .expect("ACP v2 goal lifecycle completed");
     result.unwrap();
     assert!(!downgrade.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One peer keeps the main prompt open across all four side RPCs.
+async fn btw_during_prompt_streams_completes_cancels_and_discards_independently() {
+    use crate::runtime_wire::BtwEventPayload as Side;
+    let (state, sink) = activity_fixture("fixture-provider");
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client_io);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let client = v1_connection::connect(
+        ByteStreams::new(writer.compat_write(), reader.compat()),
+        &state,
+        None.into(),
+        PathBuf::from(CWD),
+        &mut rx,
+        "fixture-provider",
+        &startup,
+    );
+    let peer = async move {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let init = read_goal_request(&mut lines).await;
+        reply_goal_request(&mut writer,&init,json!({"protocolVersion":1,"agentCapabilities":{"_meta":{"cowboy/sideQuestion":{"version":1,"streaming":true,"multiTurn":true,"cancel":true,"promote":false}}}})).await;
+        let new = read_goal_request(&mut lines).await;
+        reply_goal_request(&mut writer, &new, json!({"sessionId":NATIVE})).await;
+        phase.wait_for(|v| *v == StartupPhase::Ready).await.unwrap();
+        assert!(
+            sink.hub
+                .session_info(SESSION)
+                .unwrap()
+                .meta
+                .btw
+                .unwrap()
+                .streaming
+        );
+        tx.send(AgentCommand::Prompt(
+            vec![ContentBlock::Text(
+                agent_client_protocol::v1::schema::TextContent::new("main"),
+            )],
+            None,
+            None,
+        ))
+        .unwrap();
+        let main = read_goal_request(&mut lines).await;
+        assert_eq!(main["method"], "session/prompt");
+        let before = sink.hub.snapshot(SESSION).unwrap().0.len();
+        let mut stream = sink.hub.subscribe();
+        let ask = |id: &str| AgentCommand::BtwAsk {
+            command_id: id.into(),
+            request_id: id.into(),
+            conversation_id: "c".into(),
+            question: "private".into(),
+            history: vec![],
+        };
+        tx.send(ask("r")).unwrap();
+        let first = read_goal_request(&mut lines).await;
+        assert_eq!(first["method"], "_session/side_question");
+        assert_eq!(first["params"]["sessionId"], NATIVE);
+        send_json(&mut writer,json!({"jsonrpc":"2.0","method":"_session/side_question/update","params":{"sessionId":NATIVE,"requestId":"r","conversationId":"c","kind":"delta","text":"part"}})).await;
+        loop {
+            if let crate::core::Outbound::BtwEvent {
+                event: Side::Delta { text },
+                ..
+            } = stream.recv().await.unwrap().outbound()
+            {
+                assert_eq!(text, "part");
+                break;
+            }
+        }
+        reply_goal_request(
+            &mut writer,
+            &first,
+            json!({"requestId":"r","conversationId":"c","answer":"private reply"}),
+        )
+        .await;
+        loop {
+            if let crate::core::Outbound::BtwEvent {
+                event: Side::Completed { answer, .. },
+                ..
+            } = stream.recv().await.unwrap().outbound()
+            {
+                assert_eq!(answer, "private reply");
+                break;
+            }
+        }
+        tx.send(ask("s")).unwrap();
+        let second = read_goal_request(&mut lines).await;
+        assert_eq!(second["method"], "_session/side_question");
+        tx.send(AgentCommand::BtwCancel {
+            command_id: "cancel".into(),
+            request_id: "s".into(),
+            conversation_id: "c".into(),
+        })
+        .unwrap();
+        let cancel = read_goal_request(&mut lines).await;
+        assert_eq!(cancel["method"], "_session/side_question/cancel");
+        reply_goal_request(&mut writer, &cancel, json!({"cancelled":true})).await;
+        loop {
+            if matches!(
+                stream.recv().await.unwrap().outbound(),
+                crate::core::Outbound::BtwEvent {
+                    event: Side::Cancelled,
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+        reply_goal_request(
+            &mut writer,
+            &second,
+            json!({"requestId":"s","conversationId":"c","answer":"late"}),
+        )
+        .await;
+        tx.send(AgentCommand::BtwDiscard {
+            command_id: "discard".into(),
+            conversation_id: "c".into(),
+        })
+        .unwrap();
+        let discard = read_goal_request(&mut lines).await;
+        assert_eq!(discard["method"], "_session/side_question/discard");
+        reply_goal_request(&mut writer, &discard, json!({"discarded":true})).await;
+        assert_eq!(sink.prompt_starts.lock().len(), 1);
+        assert!(sink.prompt_completions.lock().is_empty());
+        assert_eq!(observed_status(&sink), Status::Busy);
+        assert_eq!(sink.hub.snapshot(SESSION).unwrap().0.len(), before);
+        reply_goal_request(&mut writer, &main, json!({"stopReason":"end_turn"})).await;
+        while sink.prompt_completions.lock().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        while let Ok(frame) = stream.try_recv() {
+            assert!(!matches!(
+                frame.outbound(),
+                crate::core::Outbound::BtwEvent { .. }
+            ));
+        }
+        drop(tx);
+        tokio::task::yield_now().await;
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (result, ()) = tokio::join!(client, peer);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn btw_v2_during_turn_prompt_uses_the_same_extension() {
+    let (state, sink) = activity_fixture("codex");
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client_io);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let downgrade = AtomicBool::new(false);
+    let client = v2_protocol::connect(
+        ByteStreams::new(writer.compat_write(), reader.compat()),
+        &state,
+        NativeStart::New,
+        PathBuf::from(CWD),
+        &mut rx,
+        &startup,
+        Arc::default(),
+        &downgrade,
+    );
+    let peer = async move {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let init = read_goal_request(&mut lines).await;
+        reply_goal_request(&mut writer,&init,json!({"protocolVersion":2,"info":{"name":"fixture","version":"1"},"capabilities":{"session":{},"_meta":{"cowboy/sideQuestion":{"version":1,"streaming":true,"multiTurn":true,"cancel":true,"promote":false}}}})).await;
+        let new = read_goal_request(&mut lines).await;
+        reply_goal_request(&mut writer, &new, json!({"sessionId":NATIVE})).await;
+        phase.wait_for(|v| *v == StartupPhase::Ready).await.unwrap();
+        tx.send(AgentCommand::TurnPrompt {
+            command_id: "turn".into(),
+            turn_id: "turn".into(),
+            acknowledged_uncertain_sequence: None,
+            blocks: vec![ContentBlock::Text(
+                agent_client_protocol::v1::schema::TextContent::new("main"),
+            )],
+            cmid: None,
+        })
+        .unwrap();
+        let main = read_goal_request(&mut lines).await;
+        assert_eq!(main["method"], "session/prompt");
+        send_json(&mut writer, v2_goal_running()).await;
+        let mut stream = sink.hub.subscribe();
+        tx.send(AgentCommand::BtwAsk {
+            command_id: "cmd".into(),
+            request_id: "r".into(),
+            conversation_id: "c".into(),
+            question: "why".into(),
+            history: vec![],
+        })
+        .unwrap();
+        let ask = read_goal_request(&mut lines).await;
+        assert_eq!(ask["method"], "_session/side_question");
+        reply_goal_request(
+            &mut writer,
+            &ask,
+            json!({"requestId":"r","conversationId":"c","answer":"reply","synthetic":true}),
+        )
+        .await;
+        loop {
+            if matches!(
+                stream.recv().await.unwrap().outbound(),
+                crate::core::Outbound::BtwEvent {
+                    event: crate::runtime_wire::BtwEventPayload::Completed {
+                        synthetic: true,
+                        ..
+                    },
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+        assert!(sink.ended_turns.lock().is_empty());
+        reply_goal_request(&mut writer, &main, json!({"messageId":"main"})).await;
+        send_json(&mut writer, v2_goal_idle("end_turn", 1)).await;
+        while sink.ended_turns.lock().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        drop(tx);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(client, peer)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn btw_grok_followup_and_method_not_found_are_isolated() {
+    let (state, sink) = activity_fixture("fixture-provider");
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client_io);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let client = v1_connection::connect(
+        ByteStreams::new(writer.compat_write(), reader.compat()),
+        &state,
+        NativeStart::New,
+        PathBuf::from(CWD),
+        &mut rx,
+        "fixture-provider",
+        &startup,
+    );
+    let peer = async move {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let init = read_goal_request(&mut lines).await;
+        reply_goal_request(
+            &mut writer,
+            &init,
+            json!({"protocolVersion":1,"_meta":{"grokShell":true},"agentCapabilities":{}}),
+        )
+        .await;
+        let new = read_goal_request(&mut lines).await;
+        reply_goal_request(&mut writer, &new, json!({"sessionId":NATIVE})).await;
+        phase.wait_for(|v| *v == StartupPhase::Ready).await.unwrap();
+        let mut stream = sink.hub.subscribe();
+        for id in ["a", "b"] {
+            tx.send(AgentCommand::BtwAsk {
+                command_id: id.into(),
+                request_id: id.into(),
+                conversation_id: "c".into(),
+                question: "more".into(),
+                history: vec![crate::runtime_wire::BtwExchange {
+                    question: "why".into(),
+                    answer: "because".into(),
+                }],
+            })
+            .unwrap();
+            let req = read_goal_request(&mut lines).await;
+            assert_eq!(req["method"], "_x.ai/btw");
+            assert_eq!(
+                req["params"],
+                json!({"sessionId":NATIVE,"question":"Q: why\nA: because\nQ: more"})
+            );
+            if id == "a" {
+                reply_goal_request(&mut writer, &req, json!({"response":"more detail"})).await;
+            } else {
+                send_json(&mut writer,json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32601,"message":"Method not found"}})).await;
+            }
+            loop {
+                if let crate::core::Outbound::BtwEvent { event, .. } =
+                    stream.recv().await.unwrap().outbound()
+                {
+                    use crate::runtime_wire::BtwEventPayload as Side;
+                    match event {
+                        Side::Started => continue,
+                        Side::Completed { answer, .. } if id == "a" => {
+                            assert_eq!(answer, "more detail");
+                        }
+                        Side::Error { message } if id == "b" => {
+                            assert!(message.contains("unsupported"));
+                        }
+                        other => panic!("{other:?}"),
+                    }
+                    break;
+                }
+            }
+        }
+        assert!(sink.hub.session_info(SESSION).unwrap().meta.btw.is_none());
+        assert!(sink.prompt_starts.lock().is_empty());
+        drop(tx);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(client, peer)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
 }

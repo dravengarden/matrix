@@ -202,6 +202,7 @@ pub(super) fn initial_snapshot(
             version: DRAINING_CURRENT_TURN_DELIVERY_CONTROLS_VERSION,
             next_checkpoint: false,
         },
+        btw: None,
         wrap_up_steering: false,
         supports_subagent_cancel: true,
         last_runtime_seq: 0,
