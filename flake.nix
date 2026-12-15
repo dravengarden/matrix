@@ -328,6 +328,7 @@
           ./plugins/zed/adapter/fixtures/content.json
           ./plugins/zed/adapter/fixtures/text.json
           ./components/store/src/first_party_sources.rs
+          ./components/store/src/supply_descriptor
           ./components/store/src/plugin_auth_probe.rs
           ./components/store/src/plugin_host.rs
           ./components/store/src/plugin_host_bundle.rs

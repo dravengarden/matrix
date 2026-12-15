@@ -1,7 +1,7 @@
 //! A separate reader and on-disk domain for P9. Legacy envelopes retain
 //! their exact signature, generation and projection paths.
 use super::*;
-use cowboy::supply::{
+use crate::supply::{
     custody::{Enrolled, Lookup, Operation, Projection},
     descriptor::{Verified, builtin},
 };
@@ -291,10 +291,10 @@ impl MachinePluginStore {
     pub async fn run_pi_inference(
         &self,
         d: &Verified,
-        frame: &cowboy::supply::custody::SignedLaunch,
+        frame: &crate::supply::custody::SignedLaunch,
         input: &str,
     ) -> Result<serde_json::Value> {
-        use cowboy::supply::{destination::HostResolver, pi::Inference};
+        use crate::supply::{destination::HostResolver, pi::Inference};
         let launch = &frame.launch;
         let projection = &launch.projection;
         self.verify_pi_frame(b"matrix-pi-launch-v1\n", &launch.proof()?, &frame.signature)?;
@@ -322,16 +322,16 @@ impl MachinePluginStore {
 async fn pi_fixture() -> Result<(
     tempfile::TempDir,
     MachinePluginStore,
-    cowboy::provider_service::ProviderAuthService,
+    crate::provider_service::ProviderAuthService,
     Verified,
     Projection,
     SealedProviderAuth,
 )> {
-    use cowboy::supply::{SupplyV1, custody::Binding};
+    use crate::supply::{SupplyV1, custody::Binding};
     let root = tempfile::tempdir()?;
     let machine = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into())?;
     let service =
-        cowboy::provider_service::ProviderAuthService::open(&root.path().join("controller"))?;
+        crate::provider_service::ProviderAuthService::open(&root.path().join("controller"))?;
     let d = builtin("cloudflare-workers-ai")?;
     let projection = Projection {
         binding: Binding {
@@ -440,10 +440,10 @@ async fn supply_delayed_launch_after_rotation_and_restart() -> Result<()> {
     let (root, machine, service, d, projection, apply) = pi_fixture().await?;
     let mut rotated = projection.clone();
     rotated.binding.generation += 1;
-    let db =
-        cowboy::store::Store::connect("sqlite::memory:", root.path().join("artifacts")).await?;
+    let db = crate::store::Store::connect("sqlite::memory:", root.path().join("artifacts")).await?;
     db.migrate().await?;
-    let delayed = cowboy::supply::custody::Launch {
+    db.execute_for_test(r#"INSERT INTO provider_account_registries VALUES ('owner',1,'{"revision":1,"accounts":[{"id":"11111111-1111-4111-8111-111111111111","provider_id":"matrix-pi","label":"test","enabled":true,"portable_credentials":true}],"defaults":{}}')"#).await?;
+    let delayed = crate::supply::custody::Launch {
         projection: projection.clone(),
         agent_id: "agent".into(),
         agent_revision: 1,
@@ -457,7 +457,7 @@ async fn supply_delayed_launch_after_rotation_and_restart() -> Result<()> {
     };
     let signature = service
         .account(&apply.account_id)?
-        .sign_pi_launch(&db, &serde_json::to_vec(&delayed)?)
+        .sign_pi_launch(&db, 1, &serde_json::to_vec(&delayed)?)
         .await?;
     let recovery = Lookup::sign(
         &projection,

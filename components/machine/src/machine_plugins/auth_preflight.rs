@@ -50,7 +50,7 @@ impl MachinePluginStore {
         }
         // Install and reactivation read retained replicas without live preflight.
         ensure!(
-            !cowboy::supply::requires_supply_evidence(&envelope.provider_id),
+            !crate::supply::requires_supply_evidence(&envelope.provider_id),
             "missing runtime confinement evidence"
         );
         self.check_custody(envelope)?;
@@ -66,7 +66,7 @@ impl MachinePluginStore {
             );
             return Ok(PreparedProviderAuth::NotInstalled);
         };
-        cowboy::supply::signed_package(
+        crate::supply::signed_package(
             &package.manifest.id,
             &package.manifest.authentication.portable_schema,
         )?;

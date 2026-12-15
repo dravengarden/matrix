@@ -1089,13 +1089,38 @@ mod tests {
         sql::query("INSERT INTO agents(owner_user_id,id,name,archived,current_revision,slug,alias_of,model_override) VALUES('o','z','Old',TRUE,1,$1,$2,$3)").bind(alias.0).bind(alias.1).bind(alias.2).execute(&mut *restore).await.unwrap();
         sql::rollback(restore).await.unwrap();
     }
+    async fn check_dispatch_replay(source: &Store) {
+        assert!(
+            source
+                .reserve_pi_dispatch(
+                    "owner",
+                    1,
+                    ACCOUNT,
+                    "paid",
+                    &"c".repeat(64),
+                    &"d".repeat(64)
+                )
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("requires reconciliation")
+        );
+    }
+
     #[tokio::test]
     #[ignore = "run nix develop -c just test-postgres"]
     async fn postgres_reader_floor_copy() {
         let url = std::env::var("COWBOY_TEST_POSTGRES_URL").unwrap();
         let dir = tempfile::tempdir().unwrap();
         let artifacts = dir.path().join("artifacts");
-        let source = Store::connect(&url, artifacts.clone()).await.unwrap();
+        // Exercise dispatch on a connection that defaults to asynchronous commits.
+        let mut async_url = url::Url::parse(&url).unwrap();
+        async_url
+            .query_pairs_mut()
+            .append_pair("options", "-c synchronous_commit=off");
+        let source = Store::connect(async_url.as_str(), artifacts.clone())
+            .await
+            .unwrap();
         seed_readers(&source).await;
         for statement in [
             "UPDATE agents SET slug='codex-pika' WHERE id='a'",
@@ -1128,6 +1153,8 @@ mod tests {
             .unwrap();
         check_replacement_fences(&source).await;
         for statement in [
+            "ALTER TABLE pi_dispatch_reservations ADD CONSTRAINT durable_dispatch CHECK(current_setting('synchronous_commit')='on')",
+            r#"INSERT INTO provider_account_registries VALUES ('owner',1,'{"revision":1,"accounts":[{"id":"12345678-1234-1234-1234-123456789abc","provider_id":"matrix-pi","label":"test","enabled":true,"portable_credentials":true}],"defaults":{}}')"#,
             "INSERT INTO providers VALUES ('o','prv-00000001',1,'openai',repeat('a',64),'{}')",
             "INSERT INTO models VALUES ('o','mdl-00000001',1,'{}')",
             "INSERT INTO offerings VALUES ('o','off-00000001',1,'prv-00000001',1,'mdl-00000001',1,'{}')",
@@ -1136,15 +1163,17 @@ mod tests {
             source.execute_for_test(statement).await.unwrap();
         }
         source
-            .reserve_pi_dispatch("o", "paid", &"a".repeat(64), &"b".repeat(64))
+            .reserve_pi_dispatch(
+                "owner",
+                1,
+                ACCOUNT,
+                "paid",
+                &"a".repeat(64),
+                &"b".repeat(64),
+            )
             .await
             .unwrap();
-        assert!(
-            source
-                .reserve_pi_dispatch("o", "paid", &"c".repeat(64), &"d".repeat(64))
-                .await
-                .is_err()
-        );
+        check_dispatch_replay(&source).await;
         let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
         let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
             .await
@@ -1155,12 +1184,7 @@ mod tests {
         }
         assert_eq!(report.integrity_check, "ok");
         let target = Store::connect(&target_url, artifacts).await.unwrap();
-        assert!(
-            target
-                .reserve_pi_dispatch("o", "paid", &"c".repeat(64), &"d".repeat(64))
-                .await
-                .is_err()
-        );
+        check_dispatch_replay(&target).await;
         target.migrate().await.unwrap();
         check_readers(&target).await;
         check_replacement_fences(&target).await;

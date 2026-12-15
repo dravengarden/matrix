@@ -1,15 +1,17 @@
 #[cfg(feature = "full")]
+pub(crate) use cowboy_provider_sdk as sdk;
+#[cfg(feature = "full")]
 mod service_catalog {
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
-    use anyhow::{Context as _, Result, bail, ensure};
-    use cowboy_plugin_sdk::PluginCompatibilityRequirements;
-    use cowboy_provider_sdk::{
+    use super::sdk::{
         PlatformTarget, ProviderPackage, ProviderUiManifest, StandardProviderSource, build_package,
     };
+    use anyhow::{Context as _, Result, bail, ensure};
+    use cowboy_plugin_sdk::PluginCompatibilityRequirements;
     use parking_lot::RwLock;
     use serde::Serialize;
 
@@ -610,7 +612,7 @@ mod service_catalog {
     /// a person enters directly: no native login, no Machine-owned refresh.
     /// Its named accounts keep credentials in the account's Service vault.
     #[must_use]
-    pub fn portable_account_contract(auth: &cowboy_provider_sdk::AuthenticationContract) -> bool {
+    pub fn portable_account_contract(auth: &super::sdk::AuthenticationContract) -> bool {
         auth.required
             && auth.refresh == cowboy_provider_sdk::RefreshOwnership::Service
             && !auth.native_accounts()
@@ -627,9 +629,7 @@ mod service_catalog {
     /// verified with the signed recipe) and stores the credential, refreshed
     /// by Service compare-and-swap, in the account's own Service vault.
     #[must_use]
-    pub fn subscription_account_contract(
-        auth: &cowboy_provider_sdk::AuthenticationContract,
-    ) -> bool {
+    pub fn subscription_account_contract(auth: &super::sdk::AuthenticationContract) -> bool {
         auth.required
             && auth.refresh == cowboy_provider_sdk::RefreshOwnership::CompareAndSwap
             && crate::provider_account::portable_contract::subscription_accounts(auth)
@@ -639,7 +639,7 @@ mod service_catalog {
     /// Service vault, delivered to every Machine: an entered key or a
     /// subscription sign-in.
     #[must_use]
-    pub fn account_vault_contract(auth: &cowboy_provider_sdk::AuthenticationContract) -> bool {
+    pub fn account_vault_contract(auth: &super::sdk::AuthenticationContract) -> bool {
         portable_account_contract(auth) || subscription_account_contract(auth)
     }
 

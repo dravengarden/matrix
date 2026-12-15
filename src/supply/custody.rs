@@ -80,15 +80,9 @@ pub struct Projection {
 }
 impl Projection {
     pub fn check(&self, d: &super::descriptor::Verified) -> Result<url::Url> {
-        use super::descriptor::Protocol;
         self.binding.partition()?;
         self.binding.supply_v1.floor(Some(d))?.admit(None)?;
-        let backend = match d.protocol() {
-            Protocol::OpenaiChat => "pi.openai_chat",
-            Protocol::OpenaiResponses => "pi.openai_responses",
-            Protocol::AnthropicMessages => "pi.anthropic_messages",
-            Protocol::EmbeddingsV1 => anyhow::bail!("tool-only protocol"),
-        };
+        let backend = d.backend()?;
         ensure!(
             self.binding.custody == "portable"
                 && self.binding.backend == backend
@@ -108,14 +102,8 @@ impl Projection {
         &self,
         d: &super::descriptor::Verified,
     ) -> Result<crate::provider_service::supply::PiVaultTarget> {
-        let endpoint = self.check(d)?;
-        crate::provider_service::supply::PiVaultTarget::checked(
-            &serde_json::to_string(self)?,
-            d.digest(),
-            d.key(),
-            d.schema(),
-            endpoint.as_str(),
-        )
+        self.check(d)?;
+        crate::provider_service::supply::PiVaultTarget::checked(&serde_json::to_string(self)?, d)
     }
     /// Enrollment is the sole raw-secret boundary. Bind the authenticated
     /// descriptor, owner, account and endpoint before the first projection.

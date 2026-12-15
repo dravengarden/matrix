@@ -45,10 +45,7 @@ pub struct PiVaultTarget {
 impl PiVaultTarget {
     pub fn checked(
         projection: &str,
-        descriptor_digest: &str,
-        provider_key: &str,
-        schema: &str,
-        audience: &str,
+        descriptor: &crate::supply_descriptor::Verified,
     ) -> Result<Self> {
         ensure!(projection.len() <= 4096, "oversized Pi projection");
         let projection: Projection = serde_json::from_str(projection)?;
@@ -56,21 +53,21 @@ impl PiVaultTarget {
         let issuer = &scope.supply_v1;
         ensure!(
             issuer.runtime == "pi"
-                && issuer.provider_key == provider_key
-                && !provider_key.is_empty()
-                && issuer.credential_schema == schema
-                && !schema.is_empty()
+                && issuer.provider_key == descriptor.key()
+                && issuer.credential_schema == descriptor.schema()
+                && scope.backend == descriptor.backend()?
                 && scope.custody == "portable"
                 && scope.generation > 0
                 && !scope.owner.is_empty()
-                && projection.descriptor_digest == descriptor_digest
-                && descriptor_digest.len() == 64
-                && audience.starts_with("https://"),
+                && projection.descriptor_digest == descriptor.digest(),
             "invalid Pi vault target"
         );
+        let audience = descriptor
+            .endpoint(projection.account_id.as_deref())?
+            .to_string();
         Ok(Self {
             projection,
-            audience: audience.into(),
+            audience,
         })
     }
 
@@ -139,11 +136,7 @@ impl ProviderAuthService {
                 },
             )
             .map_err(|error| {
-                record_failure(
-                    SignalCode::CowboyProviderVaultFailed,
-                    "authenticate",
-                    "AeadError",
-                );
+                vault_failure("authenticate");
                 anyhow::anyhow!("invalid Pi vault: {error}")
             })?;
         Ok(Some(serde_json::from_slice(&bytes)?))
@@ -160,11 +153,7 @@ impl ProviderAuthService {
                 },
             )
             .map_err(|error| {
-                record_failure(
-                    SignalCode::CowboyProviderVaultFailed,
-                    "encrypt",
-                    "AeadError",
-                );
+                vault_failure("encrypt");
                 anyhow::anyhow!("encrypting Pi vault failed: {error}")
             })?;
         let mut bytes = nonce.to_vec();
@@ -219,7 +208,12 @@ impl ProviderAuthService {
 
     /// Derive the ledger key, recipient and proof from the same launch bytes.
     /// The signed frame cannot leave the vault without a committed reservation.
-    pub async fn sign_pi_launch(&self, db: &crate::store::Store, launch: &[u8]) -> Result<String> {
+    pub async fn sign_pi_launch(
+        &self,
+        db: &crate::store::Store,
+        registry_revision: i64,
+        launch: &[u8],
+    ) -> Result<String> {
         #[derive(Deserialize)]
         struct Dispatch {
             projection: Projection,
@@ -253,6 +247,8 @@ impl ProviderAuthService {
         let proof = serde_json::to_vec(&("matrix.supply_v1", partition, "launch", &digest))?;
         db.reserve_pi_dispatch(
             &scope.owner,
+            registry_revision,
+            &scope.account,
             &request.operation_id,
             &format!("{:x}", Sha256::digest(&request.machine_key)),
             &digest,
@@ -381,7 +377,7 @@ impl ProviderAuthService {
                 },
             )
             .map_err(|error| {
-                record_failure(SignalCode::CowboyProviderVaultFailed, "seal", "AeadError");
+                vault_failure("seal");
                 anyhow::anyhow!("sealing Provider credentials failed: {error}")
             })?;
         envelope.ciphertext = base64::engine::general_purpose::STANDARD.encode(ciphertext);
@@ -399,15 +395,18 @@ fn pi_vault_refuses_foreign_payload_before_sealing() -> Result<()> {
     let service = ProviderAuthService::open(root.path())?;
     let account = "11111111-1111-4111-8111-111111111111";
     let vault = service.account(&serde_json::from_value(serde_json::json!(account))?)?;
-    let digest = "a".repeat(64);
-    let projection = serde_json::json!({"binding":{"supply_v1":{"runtime":"pi","provider_key":"first","credential_schema":"ordinary-api-key-v1"},"backend":"pi.openai_chat","owner":"owner","account":account,"custody":"portable","generation":1},"descriptor_digest":digest,"account_id":null});
-    let target = PiVaultTarget::checked(
-        &projection.to_string(),
-        &digest,
-        "first",
-        "ordinary-api-key-v1",
-        "https://first.example/api",
-    )?;
+    let descriptor = crate::supply_descriptor::cloudflare()?;
+    let mut projection = serde_json::json!({"binding":{"supply_v1":{"runtime":"pi","provider_key":"cloudflare-workers-ai","credential_schema":"ordinary-api-key-v1"},"backend":"pi.openai_chat","owner":"owner","account":account,"custody":"portable","generation":1},"descriptor_digest":"a".repeat(64),"account_id":"0123456789abcdef0123456789abcdef"});
+    assert!(PiVaultTarget::checked(&projection.to_string(), &descriptor).is_err());
+    projection["descriptor_digest"] = serde_json::json!(descriptor.digest());
+    assert!(
+        PiVaultTarget::checked(
+            &projection.to_string(),
+            &crate::supply_descriptor::builtin("deepseek")?
+        )
+        .is_err()
+    );
+    let target = PiVaultTarget::checked(&projection.to_string(), &descriptor)?;
     assert!(vault.enroll_pi(&target, "sk-ant-fixture").is_err());
     vault.enroll_pi(&target, "opaque")?;
     let recipient = "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";

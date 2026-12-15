@@ -232,7 +232,7 @@ fn signed_fifth_and_protocols() -> Result<()> {
             &GOOD,
         )
     };
-    let data = include_str!("cloudflare.json")
+    let data = include_str!("../../components/store/src/supply_descriptor/cloudflare.json")
         .replace("cloudflare-workers-ai", "fifth")
         .replace("api.cloudflare.com", "api.example.org")
         .replace("true", "false");
@@ -440,6 +440,7 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
     let frame = request(Initiator::Person).sign(&db, &auth).await?;
     assert_eq!(frame.launch.offering_id, choice.offering_id);
     assert_eq!(frame.launch.projection, projection);
+    check_dispatch_registry_fence(&db, &auth, frame.launch).await?;
     let mut rotated = projection.clone();
     rotated.binding.generation = 2;
     rotated.enroll(&auth, &d, "opaque-second")?;
@@ -552,7 +553,7 @@ fn compiled_origins_are_exclusive_to_their_issuer() -> Result<()> {
 
 #[cfg(all(feature = "full", feature = "test-support"))]
 fn install_signed_pi(root: &std::path::Path, vendor: &str) -> Result<()> {
-    use cowboy_provider_sdk::{
+    use crate::provider_catalog::sdk::{
         StandardProviderSource,
         backend::{Backend, BackendMethod, CredentialKind, Custody},
         build_package,
@@ -596,7 +597,7 @@ fn install_signed_pi(root: &std::path::Path, vendor: &str) -> Result<()> {
         "anthropic-oauth-v2".into();
     assert!(crate::project_placement::validate_signed_floor(&invalid).is_err());
     package.package_schema = 3;
-    package.contract_fingerprint = cowboy_provider_sdk::contract_fingerprint(m)?;
+    package.contract_fingerprint = crate::provider_catalog::sdk::contract_fingerprint(m)?;
     // The retained SDK reads schema three but its writer emits legacy packages only.
     let mut value = serde_json::to_value(&package)?;
     value["manifest"]["backends"] = serde_json::to_value(&package.manifest.backends)?;
@@ -610,7 +611,7 @@ fn supply_vault_rejects_foreign_opaque_credentials() -> Result<()> {
     use custody::Projection;
     let signer = signer();
     let provider = |name: &str| {
-        let data = include_str!("cloudflare.json")
+        let data = include_str!("../../components/store/src/supply_descriptor/cloudflare.json")
             .replace("cloudflare-workers-ai", name)
             .replace("api.cloudflare.com", &format!("{name}.example.org"))
             .replace("true", "false");
@@ -656,5 +657,39 @@ fn supply_vault_rejects_foreign_opaque_credentials() -> Result<()> {
     swapped.binding.account = "22222222-2222-4222-8222-222222222222".into();
     assert!(swapped.seal(&service, &first, recipient, false).is_err());
     original.seal(&service, &first, recipient, false)?;
+    Ok(())
+}
+
+#[cfg(all(feature = "full", feature = "test-support"))]
+async fn check_dispatch_registry_fence(
+    db: &crate::store::Store,
+    auth: &crate::provider_service::ProviderAuthService,
+    mut launch: custody::Launch,
+) -> Result<()> {
+    launch.operation_id = "race".into();
+    let vault = auth.account(&serde_json::from_value(serde_json::json!(
+        launch.projection.binding.account
+    ))?)?;
+    let bytes = serde_json::to_vec(&launch)?;
+    let mut registry = db.provider_accounts("owner").await?;
+    registry.revision += 1;
+    for (enabled, revoking, expected) in [(false, false, 2), (true, true, 2), (true, false, 1)] {
+        registry.accounts[0].enabled = enabled;
+        registry.accounts[0].revoking = revoking;
+        db.execute_for_test(&format!("UPDATE provider_account_registries SET revision=2,value='{}' WHERE owner_user_id='owner'",serde_json::to_string(&registry)?)).await?;
+        let error = vault
+            .sign_pi_launch(db, expected, &bytes)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "stale or unavailable Pi account");
+    }
+    // Only the current admission can consume this operation ID.
+    vault.sign_pi_launch(db, registry.revision, &bytes).await?;
+    assert!(
+        vault
+            .sign_pi_launch(db, registry.revision, &bytes)
+            .await
+            .is_err()
+    );
     Ok(())
 }

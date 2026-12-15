@@ -1,6 +1,6 @@
 //! Closed Tier-2 format. Verify original bytes, including duplicate fields,
 //! before parsing. A signer owns exactly one configured namespace.
-use super::destination;
+pub mod destination;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Deserialize;
@@ -77,7 +77,15 @@ pub fn builtin(key: &str) -> Result<Verified> {
 }
 
 impl Verified {
-    pub(super) fn schema(&self) -> &'static str {
+    pub fn backend(&self) -> Result<&'static str> {
+        Ok(match self.protocol() {
+            Protocol::OpenaiChat => "pi.openai_chat",
+            Protocol::OpenaiResponses => "pi.openai_responses",
+            Protocol::AnthropicMessages => "pi.anthropic_messages",
+            Protocol::EmbeddingsV1 => anyhow::bail!("tool-only protocol"),
+        })
+    }
+    pub fn schema(&self) -> &'static str {
         match self.key() {
             "openai" => "openai-api-key-v1",
             "deepseek" => "deepseek-api-key-v1",
@@ -85,7 +93,7 @@ impl Verified {
         }
     }
     #[cfg(any(feature = "full", test))]
-    pub(super) fn origin_url(&self) -> Result<Url> {
+    pub fn origin_url(&self) -> Result<Url> {
         match self.key() {
             "openai" | "deepseek" => Ok(Url::parse(self.origin())?),
             _ => destination::parse(self.origin()),
@@ -173,8 +181,13 @@ fn verify(
         bytes.len() <= 65536 && format!("{:x}", Sha256::digest(bytes)) == digest,
         "invalid descriptor digest"
     );
+    #[cfg(not(feature = "full"))]
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, trust.signer)
         .verify(bytes, signature)
+        .map_err(|error| anyhow::anyhow!("untrusted descriptor: {error}"))?;
+    #[cfg(feature = "full")]
+    ed25519_dalek::VerifyingKey::from_bytes(trust.signer)?
+        .verify_strict(bytes, &ed25519_dalek::Signature::from_slice(signature)?)
         .map_err(|error| anyhow::anyhow!("untrusted descriptor: {error}"))?;
     let data: Data = serde_json::from_slice(bytes)?;
     let key = data.provider_key.as_str();
@@ -223,7 +236,7 @@ fn verify(
     })
 }
 
-pub(crate) fn ordinary_namespace(key: &str) -> bool {
+pub fn ordinary_namespace(key: &str) -> bool {
     !crate::first_party_sources::PROVIDER_SOURCES
         .iter()
         .any(|(id, _)| *id == key)

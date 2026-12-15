@@ -174,12 +174,45 @@ StorageBackend::Postgres(db)=>{let mut $tx=sql::begin(&db.pool).await?;$body sql
 StorageBackend::Sqlite(db)=>{let mut $tx=sql::immediate(&db.pool,"supply::append").await?;$body sql::commit($tx).await?;}
 }}
 }
+impl crate::supply_descriptor::Verified {
+    /// Advance the provider head in lockstep with the signed revision.
+    /// A raced import loses the insert CAS, including first registration.
+    pub async fn register(
+        &self,
+        db: &Store,
+        owner: &str,
+        head: Option<&Pin>,
+        resolver: &impl crate::supply_descriptor::destination::Resolver,
+    ) -> Result<Pin> {
+        let revision = i64::try_from(self.revision())?;
+        ensure!(
+            head.map_or(0, |p| p.revision).checked_add(1) == Some(revision),
+            "descriptor revision conflict"
+        );
+        let origin = self.origin_url()?;
+        crate::supply_descriptor::destination::pin(&origin, resolver)?;
+        db.append_supply(
+            owner,
+            head,
+            &Card::Provider {
+                provider_key: self.key().into(),
+                descriptor_digest: self.digest().into(),
+                label: self.label().into(),
+                endpoint: origin.to_string(),
+            },
+        )
+        .await
+    }
+}
+
 impl Store {
     /// Commit before exposing a signature. Identical retries and conflicting
     /// recipients both fail closed, including after an uncertain commit.
     pub async fn reserve_pi_dispatch(
         &self,
         owner: &str,
+        registry_revision: i64,
+        account: &str,
         operation: &str,
         recipient: &str,
         proof: &str,
@@ -189,6 +222,30 @@ impl Store {
             "invalid dispatch identity"
         );
         write!(self, tx, {
+            // Serialize with mutate_provider_accounts on this owner's registry.
+            // SQLite holds the writer lock from BEGIN IMMEDIATE.
+            let select = if matches!(&self.backend, StorageBackend::Postgres(_)) {
+                sql::query("SET LOCAL synchronous_commit = on")
+                    .execute(&mut *tx)
+                    .await?;
+                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1 FOR UPDATE"
+            } else {
+                "SELECT revision,value FROM provider_account_registries WHERE owner_user_id=$1"
+            };
+            let (revision, value): (i64, String) = sql::query_as(select)
+                .bind(owner)
+                .fetch_one(&mut *tx)
+                .await?;
+            let registry: super::provider_accounts::Registry = serde_json::from_str(&value)?;
+            ensure!(
+                revision == registry_revision
+                    && registry.revision == revision
+                    && registry.accounts.iter().any(|a| a.id.as_str() == account
+                        && a.provider_id == "matrix-pi"
+                        && a.available()
+                        && a.portable_credentials),
+                "stale or unavailable Pi account"
+            );
             let result=sql::query("INSERT INTO pi_dispatch_reservations(owner_user_id,operation_id,recipient_digest,dispatch_digest) VALUES($1,$2,$3,$4) ON CONFLICT(owner_user_id,operation_id) DO NOTHING")
                 .bind(owner).bind(operation).bind(recipient).bind(proof).execute(&mut *tx).await?;
             ensure!(

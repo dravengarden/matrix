@@ -2,6 +2,7 @@
 mod egress;
 use super::{immutable::immutable_target, observation::valid_address};
 use anyhow::{Result, ensure};
+use cowboy_provider_sdk as sdk;
 pub use egress::EgressConnection;
 use serde::Deserialize;
 use std::{
@@ -305,9 +306,9 @@ const FORBIDDEN_SCHEMA_RUNTIME: (&str, &str) = ("matrix-pi", "anthropic");
 
 /// A catalog entry proves only a declaration. Launch still requires an
 /// independently verified supply, account, descriptor and placement.
-fn unified_declaration(manifest: &cowboy_provider_sdk::ProviderManifest) -> bool {
+fn unified_declaration(manifest: &sdk::ProviderManifest) -> bool {
     use crate::provider_service::ProviderAuthService;
-    use cowboy_provider_sdk::backend::{CredentialKind, Custody, backend_parts};
+    use sdk::backend::{CredentialKind, Custody, backend_parts};
     let Some(backends) = manifest.backends.as_deref() else {
         return false;
     };
@@ -355,8 +356,8 @@ fn unified_declaration(manifest: &cowboy_provider_sdk::ProviderManifest) -> bool
             || method.kind != CredentialKind::ApiKey
             || method.custody != Custody::Portable
             || !auth.required
-            || auth.refresh != cowboy_provider_sdk::RefreshOwnership::Service
-            || !matches!(auth.methods.as_slice(), [executor] if executor.id == method.id && executor.flow == cowboy_provider_sdk::AuthFlow::SecretInput)
+            || auth.refresh != sdk::RefreshOwnership::Service
+            || !matches!(auth.methods.as_slice(), [executor] if executor.id == method.id && executor.flow == sdk::AuthFlow::SecretInput)
         {
             return false;
         }
@@ -364,11 +365,9 @@ fn unified_declaration(manifest: &cowboy_provider_sdk::ProviderManifest) -> bool
     true
 }
 
-pub(crate) fn validate_signed_floor(
-    manifest: &cowboy_provider_sdk::ProviderManifest,
-) -> Result<()> {
+pub(crate) fn validate_signed_floor(manifest: &sdk::ProviderManifest) -> Result<()> {
     use crate::provider_service::ProviderAuthService;
-    use cowboy_provider_sdk::backend::{CredentialKind, Custody, backend_parts, legacy_backend};
+    use sdk::backend::{CredentialKind, Custody, backend_parts, legacy_backend};
     let provider = manifest.id.as_str();
     let legacy = legacy_backend(provider);
     let auth_ok = |auth| ProviderAuthService::supported_authentication(provider, auth);

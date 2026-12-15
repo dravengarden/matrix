@@ -37,6 +37,10 @@ use crate::machine_protocol::{PortableCredentialBundle, ProviderAuthAction, Seal
 use crate::provider_account::ProviderAccountId;
 use crate::provider_account::portable_contract;
 
+fn vault_failure(phase: &'static str) {
+    record_failure(SignalCode::CowboyProviderVaultFailed, phase, "AeadError");
+}
+
 const VAULT_SCHEMA: u16 = 1;
 const AUTH_ENVELOPE_SCHEMA: u16 = 1;
 const MAX_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
@@ -1117,11 +1121,7 @@ impl ProviderAuthService {
                 },
             )
             .map_err(|error| {
-                record_failure(
-                    SignalCode::CowboyProviderVaultFailed,
-                    "encrypt",
-                    "AeadError",
-                );
+                vault_failure("encrypt");
                 anyhow::anyhow!("encrypting Provider auth vault failed: {error}")
             })?;
         Ok((
@@ -1176,11 +1176,7 @@ impl ProviderAuthService {
                 },
             )
             .map_err(|error| {
-                record_failure(
-                    SignalCode::CowboyProviderVaultFailed,
-                    "authenticate",
-                    "AeadError",
-                );
+                vault_failure("authenticate");
                 anyhow::anyhow!("Provider auth vault authentication failed: {error}")
             })
     }

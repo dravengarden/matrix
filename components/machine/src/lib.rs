@@ -19,7 +19,7 @@ pub use cowboy::test_fifo;
 #[cfg(feature = "full")]
 pub use cowboy::{
     acp, agent_model, agent_sink, artifacts, core, machine_control, observability, provider,
-    remote_runtime, telemetry_file, worker, worker_execution,
+    provider_service, remote_runtime, store, telemetry_file, worker, worker_execution,
 };
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub use cowboy::{
@@ -29,8 +29,8 @@ pub use cowboy::{
     machine_lanes, machine_protocol, machine_transport, managed_calls, mcp_binding,
     operation_budget, otlp, owned_json, plugin_auth_probe, plugin_host, plugin_host_bundle,
     plugin_process, plugin_runtime_args, post_edit_inspect, provider_account, provider_behavior,
-    runtime_trace, runtime_wire, service_identity, session_deletion_admission, telemetry_plugin,
-    workspace_extensions, workspace_roots, wrap_up,
+    runtime_trace, runtime_wire, service_identity, session_deletion_admission, supply,
+    telemetry_plugin, workspace_extensions, workspace_roots, wrap_up,
 };
 #[cfg(feature = "machine-host")]
 pub use cowboy_cli::machine_components;

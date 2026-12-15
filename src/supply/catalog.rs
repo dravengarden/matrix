@@ -24,7 +24,12 @@ pub(crate) mod sealed {
 }
 /// Only the Controller's signed release catalog can supply launch evidence.
 pub trait PiCatalog: sealed::Installed {
-    fn signed_pi(&self) -> Option<(String, cowboy_provider_sdk::ProviderManifest)>;
+    fn signed_pi(
+        &self,
+    ) -> Option<(
+        String,
+        crate::store::provider_accounts::agent_use::PiManifest,
+    )>;
 }
 
 pub struct Admission<'a> {
@@ -205,39 +210,8 @@ impl Admission<'_> {
         launch.proof()?;
         let signature = service
             .account(&account)?
-            .sign_pi_launch(db, &serde_json::to_vec(&launch)?)
+            .sign_pi_launch(db, registry.revision, &serde_json::to_vec(&launch)?)
             .await?;
         Ok(SignedLaunch { launch, signature })
-    }
-}
-
-impl Verified {
-    /// Advance the provider head in lockstep with the signed revision.
-    /// A raced import loses the insert CAS, including first registration.
-    pub async fn register(
-        &self,
-        db: &Store,
-        owner: &str,
-        head: Option<&Pin>,
-        resolver: &impl super::destination::Resolver,
-    ) -> Result<Pin> {
-        let revision = i64::try_from(self.revision())?;
-        ensure!(
-            head.map_or(0, |p| p.revision).checked_add(1) == Some(revision),
-            "descriptor revision conflict"
-        );
-        let origin = self.origin_url()?;
-        super::destination::pin(&origin, resolver)?;
-        db.append_supply(
-            owner,
-            head,
-            &Card::Provider {
-                provider_key: self.key().into(),
-                descriptor_digest: self.digest().into(),
-                label: self.label().into(),
-                endpoint: origin.to_string(),
-            },
-        )
-        .await
     }
 }

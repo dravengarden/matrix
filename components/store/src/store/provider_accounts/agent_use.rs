@@ -2,8 +2,13 @@
 //!
 //! The Controller evaluates this at admission, never in prompts. The rule is
 //! pure so every entry point resolves it identically.
-use cowboy_provider_sdk::backend::{BackendMethod, CredentialKind};
+use cowboy_provider_sdk::{
+    ProviderManifest,
+    backend::{BackendMethod, CredentialKind, Custody},
+};
 use serde::{Deserialize, Serialize};
+
+pub type PiManifest = ProviderManifest;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,10 +43,7 @@ pub fn interactive_only(provider: &str) -> bool {
 }
 
 /// Restrict method evidence to the authenticated package and Account issuer.
-pub fn pi_methods(
-    manifest: &cowboy_provider_sdk::ProviderManifest,
-    vendor: &str,
-) -> Vec<BackendMethod> {
+pub fn pi_methods(manifest: &ProviderManifest, vendor: &str) -> Vec<BackendMethod> {
     if manifest.id != "matrix-pi" || vendor.is_empty() {
         return vec![];
     }
@@ -80,7 +82,7 @@ pub fn verified_default(
     methods: &[BackendMethod],
 ) -> Option<AgentInitiatedUse> {
     use AgentInitiatedUse::{Allow, Deny};
-    use cowboy_provider_sdk::backend::Custody;
+
     let mut candidates = methods
         .iter()
         .filter(|m| !schema.is_empty() && m.credential_schema == schema);
@@ -111,7 +113,7 @@ fn owner_policy(default: AgentInitiatedUse, explicit: Option<&str>) -> AgentInit
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cowboy_provider_sdk::backend::Custody;
+
     fn classify(
         kind: &str,
         schema: &str,

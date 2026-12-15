@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "full")]
 pub mod catalog;
 pub mod custody;
-pub mod descriptor;
+pub use crate::supply_descriptor as descriptor;
 pub mod destination;
 pub mod pi;
 
