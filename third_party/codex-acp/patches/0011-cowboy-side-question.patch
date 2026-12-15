@@ -1,0 +1,417 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: draven <dravengarden@gmail.com>
+Date: Tue, 15 Dec 2026 06:07:06 +0000
+Subject: [PATCH] Stream ACP side conversations on isolated ephemeral Codex
+ forks
+
+Cowboy-Delta: cowboy-side-question
+Upstream: cowboy-specific
+Drop-When: Matrix adopts native ACP side questions with isolated cancellation and history
+Tests: src/__tests__/CodexACPAgent/session-close.test.ts src/__tests__/CodexACPAgent/initialize.test.ts src/__tests__/scenarios/client-profiles.test.ts
+
+diff --git a/src/AcpAgentRouter.ts b/src/AcpAgentRouter.ts
+index 3ac0a25a6688783be517045ad62972dc6c8e7153..d3484bbb1086d73288ac510a3e30b97753d03d69 100644
+--- a/src/AcpAgentRouter.ts
++++ b/src/AcpAgentRouter.ts
+@@ -1,3 +1,4 @@
++import * as side from "./SideQuestions";
+ import * as acp from "@agentclientprotocol/sdk/unstable";
+ import * as acpV2 from "@agentclientprotocol/sdk/experimental/v2/unstable";
+ import {McpOverAcpHttpBridge} from "@agentclientprotocol/sdk/experimental/mcp-http";
+@@ -233,6 +234,9 @@ function connectAgent(
+         .onRequest("authentication/status", emptyExtensionParamsParser, (ctx) => getAgent().extMethod("authentication/status", ctx.params))
+         .onRequest("authentication/logout", emptyExtensionParamsParser, (ctx) => getAgent().extMethod("authentication/logout", ctx.params))
+         .onRequest(LEGACY_SET_SESSION_MODEL_METHOD, legacySetSessionModelParamsParser, (ctx) => getAgent(ctx.params).extMethod(LEGACY_SET_SESSION_MODEL_METHOD, ctx.params))
++        .onRequest(side.method, side.askParams, ctx => getAgent(ctx.params).sideQuestions.ask(ctx.params))
++        .onRequest(side.method + "/cancel", side.request, ctx => getAgent(ctx.params).sideQuestions.cancel(ctx.params))
++        .onRequest(side.method + "/discard", side.conversation, ctx => getAgent(ctx.params).sideQuestions.discard(ctx.params))
+         .onRequest(SESSION_STEERING_METHOD, sessionSteerParamsParser, (ctx) => getAgent(ctx.params).extMethod(SESSION_STEERING_METHOD, ctx.params))
+         .onRequest(SESSION_READ_METHOD, sessionReadParamsParser, (ctx) => getAgentForPaths({sessionId: ctx.params.sessionId, cwd: ctx.params.cwd ?? null}).readSession(ctx.params, ctx.signal))
+         .onRequest(ASYNC_TASK_STOP_METHOD, asyncTaskStopParamsParser, (ctx) => getAgent(ctx.params).extMethod(ASYNC_TASK_STOP_METHOD, ctx.params))
+@@ -292,6 +296,9 @@ function connectAgent(
+         .onRequest(acpV2.methods.agent.providers.set, (ctx) => getAgent().setProvider(ctx.params))
+         .onRequest(acpV2.methods.agent.providers.disable, (ctx) => getAgent().disableProvider(ctx.params))
+         .onRequest(PROVIDERS_MODELS_METHOD, providersModelsParamsParser, (ctx) => getAgent().listKnownModels(ctx.params))
++        .onRequest(side.method, side.askParams, ctx => getAgent(ctx.params).sideQuestions.ask(ctx.params))
++        .onRequest(side.method + "/cancel", side.request, ctx => getAgent(ctx.params).sideQuestions.cancel(ctx.params))
++        .onRequest(side.method + "/discard", side.conversation, ctx => getAgent(ctx.params).sideQuestions.discard(ctx.params))
+         .onRequest(SESSION_STEERING_METHOD, sessionSteerParamsParser, (ctx) => getAgent(ctx.params).extMethod(SESSION_STEERING_METHOD, ctx.params))
+         .onRequest(SESSION_READ_METHOD, sessionReadParamsParser, (ctx) => getAgentForPaths({sessionId: ctx.params.sessionId, cwd: ctx.params.cwd ?? null}).readSession(ctx.params, ctx.signal))
+         .onRequest(GOAL_CONTROL_METHOD, goalControlParamsParser, (ctx) => getAgent(ctx.params).extMethod(GOAL_CONTROL_METHOD, ctx.params))
+diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
+index ad33fbc7c1252a79fed6a20d1a2416f8cb6f2959..123edd06568dc0249902904835a6dcf990c57983 100644
+--- a/src/CodexAcpServer.ts
++++ b/src/CodexAcpServer.ts
+@@ -1,3 +1,4 @@
++import {SideQuestions} from "./SideQuestions";
+ import * as acp from "@agentclientprotocol/sdk/unstable";
+ import {cowboyGoalInput, cowboyGoalModeEnabled, validGoalTokenBudget, type CowboyGoalInput} from "./CowboyGoal";
+ import {RequestError, type SessionId, type SessionModeState} from "@agentclientprotocol/sdk/unstable";
+@@ -1039,6 +1040,7 @@ export class CodexAcpServer {
+                     // Presence means "this agent pushes `_auth/status_update`". It
+                     // never carries a payload, and the client never asks for one.
+                     [AUTH_STATUS_META_KEY]: authStatusCapability(),
++                    "cowboy/sideQuestion": {version: 1, streaming: true, multiTurn: true, cancel: true, promote: false},
+                 },
+             },
+             authMethods: getCodexAuthMethods(params.clientCapabilities),
+@@ -1061,6 +1063,7 @@ export class CodexAcpServer {
+                 version: packageJson.version,
+             },
+             capabilities: {
++                _meta: {"cowboy/sideQuestion": {version: 1, streaming: true, multiTurn: true, cancel: true, promote: false}},
+                 auth: {
+                     status: {},
+                     _meta: {
+@@ -1173,6 +1176,11 @@ export class CodexAcpServer {
+         return {trusted: await this.runWithProcessCheck(() => trustCodexHooks(this.codexAcpClient.appServerClient, cwd, hooks))};
+     }
+ 
++    readonly sideQuestions = new SideQuestions(
++        id => this.sessions.has(id) && !this.sessionIsClosing(id) ? this.codexAcpClient.appServerClient : undefined,
++        (method, params) => this.clientDelivery.notify(method, params),
++    );
++
+     async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+         const methodRequest = { method: method, params: params };
+         if (!isExtMethodRequest(methodRequest)) {
+@@ -2845,6 +2853,7 @@ export class CodexAcpServer {
+         this.beginSessionCloseFence(params.sessionId);
+ 
+         try {
++            await this.sideQuestions.close(params.sessionId);
+             this.clientDelivery.cancelSessionRequests(params.sessionId);
+             for (const child of this.subagentAssociations.forRoot(params.sessionId)) {
+                 this.clientDelivery.cancelSessionRequests(child.sessionId);
+diff --git a/src/SideQuestions.ts b/src/SideQuestions.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8f2c96bdcf07f81cafddeef127c9b326cbd8e1de
+--- /dev/null
++++ b/src/SideQuestions.ts
+@@ -0,0 +1,158 @@
++import {z} from "zod";
++import type {CodexAppServerClient} from "./CodexAppServerClient";
++import type {ServerNotification} from "./app-server";
++
++export const method = "_session/side_question";
++export const conversation = z.object({sessionId: z.string().min(1), conversationId: z.string().min(1)});
++export const request = conversation.extend({requestId: z.string().min(1)});
++export const askParams = request.extend({
++    question: z.string().min(1),
++    history: z.array(z.object({question: z.string(), answer: z.string()})).optional(),
++});
++type Conversation = z.infer<typeof conversation>;
++type Request = z.infer<typeof request>;
++type Client = Pick<CodexAppServerClient, "threadFork" | "runTurn" | "turnInterrupt" |
++    "threadUnsubscribe" | "resolveTurnInterrupted" | "onServerNotification" | "clearThreadHandlers">;
++
++interface Active {
++    requestId: string;
++    started: Promise<string | null>;
++    interrupt?: Promise<void>;
++}
++
++interface Fork {
++    client: Client;
++    thread: Promise<string>;
++    active?: Active;
++    closing?: Promise<void>;
++}
++
++export class SideQuestions {
++    private readonly sessions = new Map<string, Map<string, Fork>>();
++
++    constructor(private readonly lookup: (sessionId: string) => Client | undefined,
++                private readonly notify: (method: string, params: Record<string, unknown>) => Promise<void>) {}
++
++    private async create(client: Client, sessionId: string): Promise<string> {
++        const {thread} = await client.threadFork({
++            threadId: sessionId, ephemeral: true, excludeTurns: true,
++            approvalPolicy: "never", sandbox: "read-only",
++            developerInstructions: "Answer side questions concisely from existing context. Never run tools or modify files.",
++        });
++        if (!thread.id || thread.id === sessionId) throw new Error("Expected a separate side thread");
++        return thread.id;
++    }
++
++    async ask({sessionId, conversationId, requestId, question}: z.infer<typeof askParams>) {
++        const client = this.lookup(sessionId);
++        if (!client) throw new Error("Side question requires an open session");
++        const conversations = this.sessions.get(sessionId) ?? new Map<string, Fork>();
++        this.sessions.set(sessionId, conversations);
++        const fork: Fork = conversations.get(conversationId) ?? {client, thread: this.create(client, sessionId)};
++        if (fork.client !== client) {
++            await this.discard({sessionId, conversationId});
++            throw new Error("Side thread disconnected. Retry the question.");
++        }
++        if (fork.active || fork.closing) throw new Error("Side conversation busy");
++        conversations.set(conversationId, fork);
++        let started!: (id: string | null) => void;
++        const active: Active = {requestId, started: new Promise(resolve => { started = resolve; })};
++        fork.active = active;
++        let threadId: string | undefined;
++        try {
++            threadId = await fork.thread;
++            if (active.interrupt) throw new Error("Side question cancelled");
++            return await this.run(client, threadId, active, started, {sessionId, conversationId, requestId}, question);
++        } finally {
++            started(null);
++            if (threadId) client.clearThreadHandlers(threadId);
++            else conversations.delete(conversationId);
++            delete fork.active;
++        }
++    }
++
++    private async run(client: Client, threadId: string, active: Active, started: (id: string) => void,
++                      ids: Request, text: string) {
++        let turnId: string | undefined;
++        const early: ServerNotification[] = [];
++        const messages = new Map<string, string>();
++        let delivery = Promise.resolve();
++        const receive = (event: ServerNotification) => {
++            if (active.interrupt || (event.method !== "item/agentMessage/delta" && event.method !== "item/completed")) return;
++            if (event.params.threadId !== threadId) return;
++            if (!turnId) { early.push(event); return; }
++            if (event.params.turnId !== turnId) return;
++            if (event.method === "item/agentMessage/delta") {
++                const {itemId, delta} = event.params;
++                messages.set(itemId, (messages.get(itemId) ?? "") + delta);
++                delivery = delivery.then(() => this.notify(method + "/update", {...ids, kind: "delta", text: delta}))
++                    .catch(() => {}); // The full answer remains available in the response.
++            } else if (event.params.item.type === "agentMessage") {
++                messages.set(event.params.item.id, event.params.item.text);
++            }
++        };
++        client.onServerNotification(threadId, receive);
++        const {turn} = await client.runTurn({threadId, input: [{type: "text", text, text_elements: []}]}, id => {
++            turnId = id;
++            started(id);
++            early.forEach(receive);
++            early.length = 0;
++        });
++        await delivery;
++        if (active.interrupt || turn.status !== "completed") throw new Error(turn.error?.message ?? "Side question interrupted");
++        for (const item of turn.items) if (item.type === "agentMessage") messages.set(item.id, item.text);
++        return {requestId: ids.requestId, conversationId: ids.conversationId, answer: [...messages.values()].join("\n")};
++    }
++
++    private interrupt(fork: Fork, active: Active) {
++        return active.interrupt ??= active.started.then(async turnId => {
++            if (!turnId || active !== fork.active) return;
++            const threadId = await fork.thread;
++            try {
++                await fork.client.turnInterrupt({threadId, turnId});
++            } catch (error) {
++                delete active.interrupt;
++                throw error;
++            }
++        });
++    }
++
++    async cancel({sessionId, conversationId, requestId}: Request) {
++        const fork = this.sessions.get(sessionId)?.get(conversationId);
++        if (!fork?.active || fork.active.requestId !== requestId) return {cancelled: false};
++        await this.interrupt(fork, fork.active);
++        return {cancelled: true};
++    }
++
++    async discard({sessionId, conversationId}: Conversation) {
++        const conversations = this.sessions.get(sessionId);
++        const fork = conversations?.get(conversationId);
++        if (fork && conversations) {
++            await (fork.closing ??= this.release(fork).finally(() => {
++                conversations.delete(conversationId);
++                if (!conversations.size) this.sessions.delete(sessionId);
++            }));
++        }
++        return {discarded: true};
++    }
++
++    private async release(fork: Fork) {
++        try {
++            if (fork.active) await this.interrupt(fork, fork.active);
++        } finally {
++            const threadId = await fork.thread;
++            // Unsubscribe may prevent the final turn/completed from reaching runTurn.
++            const turnId = await fork.active?.started;
++            if (turnId) fork.client.resolveTurnInterrupted(threadId, turnId);
++            fork.client.clearThreadHandlers(threadId);
++            await fork.client.threadUnsubscribe({threadId});
++        }
++    }
++
++    async close(sessionId: string) {
++        const conversations = this.sessions.get(sessionId);
++        if (conversations) await Promise.allSettled([...conversations.keys()].map(conversationId =>
++            this.discard({sessionId, conversationId})));
++        this.sessions.delete(sessionId);
++    }
++}
+diff --git a/src/__tests__/CodexACPAgent/data/initialize-v1-routed-response.json b/src/__tests__/CodexACPAgent/data/initialize-v1-routed-response.json
+index 9c0f1226383f7c3137831418956d3924fdbd87e4..3bd014bffc36bb19403ba9d329dfa3fbbfec6e81 100644
+--- a/src/__tests__/CodexACPAgent/data/initialize-v1-routed-response.json
++++ b/src/__tests__/CodexACPAgent/data/initialize-v1-routed-response.json
+@@ -34,7 +34,14 @@
+       "sse": false
+     },
+     "_meta": {
+-      "authStatus": {}
++      "authStatus": {},
++      "cowboy/sideQuestion": {
++        "version": 1,
++        "streaming": true,
++        "multiTurn": true,
++        "cancel": true,
++        "promote": false
++      }
+     }
+   },
+   "authMethods": [
+diff --git a/src/__tests__/CodexACPAgent/data/initialize-v2-response.json b/src/__tests__/CodexACPAgent/data/initialize-v2-response.json
+index 486390be54543777cfa00b8115e849ab73c663b3..e08f345050116a8a686a4c8cc0d43d94dddf9385 100644
+--- a/src/__tests__/CodexACPAgent/data/initialize-v2-response.json
++++ b/src/__tests__/CodexACPAgent/data/initialize-v2-response.json
+@@ -30,7 +30,16 @@
+       }
+     },
+     "providers": {},
+-    "quota": {}
++    "quota": {},
++    "_meta": {
++      "cowboy/sideQuestion": {
++        "version": 1,
++        "streaming": true,
++        "multiTurn": true,
++        "cancel": true,
++        "promote": false
++      }
++    }
+   },
+   "authMethods": [
+     {
+diff --git a/src/__tests__/CodexACPAgent/initialize.test.ts b/src/__tests__/CodexACPAgent/initialize.test.ts
+index 630594ece7b1cb38a4d5675948931a3478c5ef04..85cffb66fbd0e06b3804ca5d93a9e8766fcf4a8d 100644
+--- a/src/__tests__/CodexACPAgent/initialize.test.ts
++++ b/src/__tests__/CodexACPAgent/initialize.test.ts
+@@ -80,6 +80,7 @@ describe('CodexACPAgent - initialize', () => {
+                 },
+                 _meta: {
+                     authStatus: {},
++                    "cowboy/sideQuestion": {version: 1, streaming: true, multiTurn: true, cancel: true, promote: false},
+                 },
+             },
+             authMethods: getCodexAuthMethods(),
+diff --git a/src/__tests__/CodexACPAgent/session-close.test.ts b/src/__tests__/CodexACPAgent/session-close.test.ts
+index 991bc366c29bd102dd955e98c95bd654fee9c43e..a454949f89ee6c9af6ef5b5cab13c039e8ddb1b6 100644
+--- a/src/__tests__/CodexACPAgent/session-close.test.ts
++++ b/src/__tests__/CodexACPAgent/session-close.test.ts
+@@ -605,3 +605,86 @@ function createSessionMetadata(): SessionMetadata {
+ async function waitForMicrotasks(): Promise<void> {
+     await new Promise(resolve => setTimeout(resolve, 10));
+ }
++
++describe("ephemeral side conversations", () => {
++    const ids = {sessionId, conversationId: "aside", requestId: "r1"};
++    const threadId = "fork";
++    const turnId = "side-turn";
++
++    async function setup() {
++        const {fixture, codexAcpAgent: agent} = await createSession();
++        const client = fixture.getCodexAppServerClient();
++        const fork = vi.spyOn(client, "threadFork").mockResolvedValue({
++            thread: {id: threadId},
++        } as Awaited<ReturnType<typeof client.threadFork>>);
++        const start = vi.spyOn(client, "turnStart").mockResolvedValue(createTurnStartResponse(turnId));
++        const interrupt = vi.spyOn(client, "turnInterrupt").mockResolvedValue({});
++        const unsubscribe = vi.spyOn(client, "threadUnsubscribe");
++        const complete = () => fixture.sendServerNotification({method: "turn/completed", params: {
++            threadId, turn: {...createTurnStartResponse(turnId).turn, status: "completed"},
++        }});
++        return {agent, fixture, fork, start, interrupt, unsubscribe, complete, side: agent.sideQuestions};
++    }
++
++    it("reuses a read-only fork and streams only its matching turn outside session/update", async () => {
++        const {side, fixture, fork, start, complete, agent} = await setup();
++        agent.getSessionState(sessionId).currentTurnId = "main-turn";
++        for (const requestId of ["r1", "r2"]) {
++            const result = side.ask({...ids, requestId, question: "Why?"});
++            await waitForMicrotasks();
++            expect(start).toHaveBeenCalledWith({threadId, input: [{type: "text", text: "Why?", text_elements: []}]});
++            for (const [id, delta] of [["old", "stale"], [turnId, "A"], [turnId, "B"]] as const) {
++                fixture.sendServerNotification({method: "item/agentMessage/delta", params: {
++                    threadId, turnId: id, itemId: "message", delta,
++                }});
++            }
++            complete();
++            expect(await result).toEqual({conversationId: ids.conversationId, requestId, answer: "AB"});
++            expect(fixture.getAcpConnectionEvents([])).toEqual(["A", "B"].map(text => ({
++                method: "notify", args: ["_session/side_question/update", {...ids, requestId, kind: "delta", text}],
++            })));
++            fixture.clearAcpConnectionDump();
++        }
++        expect(fork).toHaveBeenCalledTimes(1);
++        expect(fork).toHaveBeenCalledWith({
++            threadId: sessionId, ephemeral: true, excludeTurns: true, approvalPolicy: "never",
++            sandbox: "read-only", developerInstructions: expect.stringContaining("Never run tools"),
++        });
++        expect(agent.getSessionState(sessionId).currentTurnId).toBe("main-turn");
++    });
++
++    it("interrupts only the matching request and unsubscribes once on discard", async () => {
++        const {side, interrupt, unsubscribe, complete} = await setup();
++        const result = side.ask({...ids, question: "why"});
++        await waitForMicrotasks();
++        expect(await side.cancel({...ids, requestId: "wrong"})).toEqual({cancelled: false});
++        expect(await side.cancel(ids)).toEqual({cancelled: true});
++        expect(interrupt).toHaveBeenCalledExactlyOnceWith({threadId, turnId});
++        complete();
++        await expect(result).rejects.toThrow("interrupted");
++        expect(await side.discard(ids)).toEqual({discarded: true});
++        await side.discard(ids);
++        expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({threadId});
++    });
++
++    it("discards before fork creation finishes without starting a turn", async () => {
++        const {side, start, interrupt, unsubscribe} = await setup();
++        const result = side.ask({...ids, question: "why"});
++        await Promise.all([side.discard(ids), expect(result).rejects.toThrow("cancelled")]);
++        expect(start).not.toHaveBeenCalled();
++        expect(interrupt).not.toHaveBeenCalled();
++        expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({threadId});
++    });
++
++    it("releases an active fork with the parent", async () => {
++        const {side, interrupt, unsubscribe, agent} = await setup();
++        const result = side.ask({...ids, question: "why"});
++        await waitForMicrotasks();
++        const rejected = expect(result).rejects.toThrow();
++        await agent.closeSession({sessionId});
++        expect(interrupt).toHaveBeenCalledExactlyOnceWith({threadId, turnId});
++        expect(unsubscribe).toHaveBeenCalledWith({threadId});
++        await rejected;
++        await expect(side.ask({...ids, question: "why"})).rejects.toThrow("open session");
++    });
++});
+diff --git a/src/__tests__/scenarios/client-profiles.test.ts b/src/__tests__/scenarios/client-profiles.test.ts
+index c6312d92fa704b3f6dd3cc4f19b5d8dc5d23321a..13e3ad8760dd702112d90cefa3b55eef50d90c8f 100644
+--- a/src/__tests__/scenarios/client-profiles.test.ts
++++ b/src/__tests__/scenarios/client-profiles.test.ts
+@@ -59,7 +59,17 @@ function response(profile: ProfileName, name: string, method: string): Update {
+ beforeAll(async () => {
+     for (const profile of PROFILE_NAMES) {
+         for (const each of SCENARIOS) {
+-            recordings.set(`${profile}/${each.name}`, normalize(await runScenario(each, profile)));
++            const messages = normalize(await runScenario(each, profile));
++            // Check the extension separately so upstream transcript fixtures stay portable.
++            for (const message of messages) {
++                if (message.direction !== "response" || message.method !== "initialize") continue;
++                const meta = (message.params as acp.InitializeResponse).agentCapabilities?._meta;
++                expect(meta?.["cowboy/sideQuestion"]).toEqual({
++                    version: 1, streaming: true, multiTurn: true, cancel: true, promote: false,
++                });
++                delete meta?.["cowboy/sideQuestion"];
++            }
++            recordings.set(`${profile}/${each.name}`, messages);
+         }
+     }
+ }, 120_000);

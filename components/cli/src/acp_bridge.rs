@@ -1984,6 +1984,7 @@ impl Bridge {
             Outbound::BootstrapComplete
             | Outbound::SessionUpdated { .. }
             | Outbound::SessionTasksUpdated { .. }
+            | Outbound::BtwEvent { .. }
             | Outbound::SessionTaskOutputAvailable { .. }
             | Outbound::SessionRemoved { .. }
             | Outbound::AuthSession { .. }
@@ -2419,6 +2420,7 @@ fn apply_bootstrap_outbound(state: &Arc<Mutex<BridgeState>>, outbound: Outbound)
         Outbound::Event { .. }
         | Outbound::SessionUpdated { .. }
         | Outbound::SessionTasksUpdated { .. }
+        | Outbound::BtwEvent { .. }
         | Outbound::SessionTaskOutputAvailable { .. }
         | Outbound::SessionRemoved { .. }
         | Outbound::BootstrapComplete
@@ -2960,6 +2962,7 @@ mod tests {
             passive_background_tasks: 0,
             worker_pinned: false,
             supports_current_turn: false,
+            btw: None,
             wrap_up_steering: false,
             recoverable_live_worker: false,
             provider_update: None,

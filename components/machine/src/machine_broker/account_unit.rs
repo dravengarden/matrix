@@ -1027,6 +1027,7 @@ pub(super) fn new_registered_peer(
             current_turn_id: None,
             supports_current_turn: false,
             delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 0,

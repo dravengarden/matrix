@@ -106,6 +106,7 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     shared.hub.set_current_turn_support(
         &worker.session_id,
         worker.supports_current_turn && draining_delivery,
+        super::btw::available(shared, worker),
     );
     shared.hub.set_wrap_up_steering(
         &worker.session_id,
@@ -1533,6 +1534,7 @@ mod crashed_drain_tests {
             current_turn_id: None,
             supports_current_turn: false,
             delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 10,

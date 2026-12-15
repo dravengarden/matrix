@@ -1,3 +1,4 @@
+import { forgetBtw, receiveBtw, reconcileBtw } from "../btw/btwStore";
 import { isContextClear } from "../contextBoundaries";
 import { networkDiagnostic } from "../networkUiTelemetry";
 import { deliveryDiagnostic, deliveryEcho, mutationRejected } from "../deliveryUiTelemetry";
@@ -519,6 +520,9 @@ function applyMachineSnapshot(msg: Extract<Outbound, { type: "machines" }>): voi
 
 export function handle(msg: Outbound): void {
   switch (msg.type) {
+    case "btw_event":
+      receiveBtw(msg);
+      break;
     case "connection_probe":
       if (acknowledgeActionProbe(msg.nonce)) {
         const durationMs = performance.now() - rt.foregroundProbeStartedAt;
@@ -558,6 +562,7 @@ export function handle(msg: Outbound): void {
       // the liveness watchdog). Nothing to render.
       break;
     case "sessions": {
+      reconcileBtw(msg.sessions);
       handleSessionsMessage(msg);
       break;
     }
@@ -568,6 +573,7 @@ export function handle(msg: Outbound): void {
       applySessionUpdated(msg.session);
       break;
     case "session_removed":
+      forgetBtw(msg.session_id);
       applySessionRemoved(msg.session_id);
       break;
     case "snapshot":

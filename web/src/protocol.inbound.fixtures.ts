@@ -8,6 +8,9 @@ import type { ContentBlock, Inbound } from "./protocol";
 const content: ContentBlock[] = [{ type: "text", text: "hello" }];
 
 export const inboundFixtures = {
+  btw_ask: { type: "btw_ask", session_id: "s", request_id: "r", conversation_id: "c", question: "More?", history: [{ question: "Why?", answer: "Because." }] },
+  btw_cancel: { type: "btw_cancel", session_id: "s", request_id: "r", conversation_id: "c" },
+  btw_discard: { type: "btw_discard", session_id: "s", conversation_id: "c" },
   auth_activity: { type: "auth_activity" },
   connection_probe: { type: "connection_probe", nonce: 7 },
   new_session: { type: "new_session", provider: "codex", cwd: "/work" },

@@ -9,6 +9,7 @@ use super::{
 };
 use agent_client_protocol::ConnectTo;
 
+#[allow(clippy::too_many_lines)] // Keep the typed ACP notification and request registrations together.
 pub(super) async fn connect(
     transport: impl ConnectTo<Client>,
     state: &Arc<ClientState>,
@@ -25,9 +26,17 @@ pub(super) async fn connect(
     let elicit_state = state.clone();
     let complete_state = state.clone();
     let main_state = state.clone();
+    let btw_state = Arc::clone(state);
     Client
         .v1()
         .name("cowboy")
+        .on_receive_notification(
+            async move |update: super::btw::Update, _: ConnectionTo<Agent>| {
+                super::btw::update(&btw_state, update);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
         .on_receive_notification(
             async move |notif: SessionNotification,
                         _cx: ConnectionTo<Agent>|

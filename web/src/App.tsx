@@ -1,3 +1,4 @@
+import { MobileBtwSheet } from "./btw/MobileBtwSheet";
 import { Box, Stack } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
@@ -409,7 +410,7 @@ export function App({
                     </Box>
                 </Stack>
             </Box>
-
+            {nav.active?.btw?.supported === true && <MobileBtwSheet key={nav.active.id} id={nav.active.id} />}
             <MobilePinnedDocSheetHost />
             {dialogs}
             </>

@@ -1,3 +1,4 @@
+import { BTW_OPEN, openBtw } from "../../btw/btwActions";
 import { pinnedDocId } from "../../pinnedDocs/model";
 import { movePinnedDocInStage } from "./usePinnedStageRoutes";
 import { openBackgroundLineAgents, revealBackgroundWork } from "../../backgroundWorkNavigation";
@@ -23,7 +24,7 @@ import { useDesktopStage } from "./stageContext";
 import { useOptionalAgentsGroup } from "./agentsContext";
 import { useStageLegacyRoutes } from "./useStageLegacyRoutes";
 import { detachableSession, useStageDetach } from "./useAgentsGroupController";
-import { activeTab, childKeyOf, mainTab, agentPinned } from "./stageModel";
+import { activeTab, childKeyOf, mainTab, agentPinned, showWorkTab, stageSessionTab } from "./stageModel";
 import { focusStageSplitter } from "./useStageSplitter";
 import { runShellAction, useShellActions } from "./useStageResilience";
 import { resolveShellAction } from "../shell/shellActionBindings";
@@ -110,6 +111,24 @@ export function useCockpitCommands(options: CockpitCommandOptions) {
   hostRef.current = host;
   const live = useRef({ stage, workspace, attention, agents, shell, routes, detach, focusPrompt });
   live.current = { stage, workspace, attention, agents, shell, routes, detach, focusPrompt };
+  useEffect(() => {
+    // A pinned Prompt can ask from a different tab. Reveal its Conversation
+    // without scheduling the usual slot focus over the popup input.
+    const reveal = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      const { stage, attention } = live.current;
+      const session = stage.sessions.get(id);
+      if (!stage.root || !session) return;
+      attention?.cancelAutoReturn();
+      if (stage.visibleAttentionPanes.some((pane) => pane.sessionId === id)) return;
+      const root = stage.root.id;
+      stage.nav.manualUpdate((state) =>
+        showWorkTab(state, state.focusedPaneId, stageSessionTab(state, session, root, stage.parents)),
+      );
+    };
+    window.addEventListener(BTW_OPEN, reveal);
+    return () => window.removeEventListener(BTW_OPEN, reveal);
+  }, []);
   const commands = useMemo(
     () => [
       ...buildWorkspaceCommands(hostRef).filter((command) => !REPLACED.has(command.id)),
@@ -232,6 +251,19 @@ function revealStageBackgroundWork(stage: Live["current"]["stage"]): void {
   if (id && !revealBackgroundWork(id, pane ?? document)) openBackgroundLineAgents(id);
 }
 
+function btwCommand(live: Live): DesktopCommand {
+  const target = () => {
+    const { stage, workspace } = live.current;
+    const prompt = workspace.focusedPane === "prompt" && stage.prompt.bound?.sessionId;
+    const id = prompt || stage.focusedTab?.surface.sessionId || stage.root?.id;
+    return id ? stage.sessions.get(id) : undefined;
+  };
+  return leaderCommand("workspace.btw", "Ask BTW", DESKTOP_WORKSPACE_KEYS.btw, () => {
+    const session = target();
+    if (session) openBtw(session.id);
+  }, () => target()?.btw?.supported === true);
+}
+
 function buildCockpitCommands(
   live: Live,
   host: React.MutableRefObject<CommandHostState>,
@@ -245,6 +277,7 @@ function buildCockpitCommands(
   };
   return [
     ...tilingCommands(live),
+    btwCommand(live),
     leaderCommand("session.new", "New Session", DESKTOP_WORKSPACE_KEYS.newSession, () =>
       host.current.onNewSession(),
     ),

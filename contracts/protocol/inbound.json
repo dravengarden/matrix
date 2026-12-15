@@ -1,5 +1,38 @@
 [
   {
+    "name": "btw_ask",
+    "value": {
+      "type": "btw_ask",
+      "session_id": "s",
+      "request_id": "r",
+      "conversation_id": "c",
+      "question": "More?",
+      "history": [
+        {
+          "question": "Why?",
+          "answer": "Because."
+        }
+      ]
+    }
+  },
+  {
+    "name": "btw_cancel",
+    "value": {
+      "type": "btw_cancel",
+      "session_id": "s",
+      "request_id": "r",
+      "conversation_id": "c"
+    }
+  },
+  {
+    "name": "btw_discard",
+    "value": {
+      "type": "btw_discard",
+      "session_id": "s",
+      "conversation_id": "c"
+    }
+  },
+  {
     "name": "auth_activity",
     "value": {
       "type": "auth_activity"

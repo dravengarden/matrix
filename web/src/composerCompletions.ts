@@ -105,3 +105,9 @@ export function slashCompletionSource(
     };
   };
 }
+
+export function btwCommands(commands: AvailableCommand[], supported: boolean | undefined) {
+  const available = commands.filter((command) => command.name !== "btw");
+  if (supported === true) available.push({ name: "btw", description: "Ask a temporary side question" });
+  return available;
+}

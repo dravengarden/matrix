@@ -208,7 +208,29 @@ export interface ChildPendingInput {
   input: PeerWatchInput;
 }
 
+export interface BtwCapabilities {
+  supported: boolean;
+  streaming: boolean;
+  multi_turn: boolean;
+  cancel: boolean;
+  promote_native: boolean;
+}
+
+export interface BtwExchange {
+  question: string;
+  answer: string;
+}
+
+export type BtwEventPayload =
+  | { kind: "started" }
+  | { kind: "status"; status: string }
+  | { kind: "delta"; text: string }
+  | { kind: "completed"; answer: string; synthetic: boolean }
+  | { kind: "cancelled" }
+  | { kind: "error"; message: string };
+
 export interface SessionMeta extends AgentBinding {
+  btw?: BtwCapabilities;
   created_at_ms?: number;
   parent_session_id?: string;
   /** Presentation-only override when the original parent was Replaced. */
@@ -498,6 +520,7 @@ export interface ClientCapacity {
 }
 
 export type Outbound =
+  | { type: "btw_event"; session_id: string; request_id: string; conversation_id: string; event: BtwEventPayload }
   | { type: "auth_session"; session: unknown }
   | { type: "client_capacity"; capacity: ClientCapacity }
   | { type: "sessions"; sessions: SessionMeta[] }
@@ -588,6 +611,9 @@ export interface SessionBootstrapResponse {
 }
 
 export type Inbound =
+  | { type: "btw_ask"; session_id: string; request_id: string; conversation_id: string; question: string; history?: BtwExchange[] }
+  | { type: "btw_cancel"; session_id: string; request_id: string; conversation_id: string }
+  | { type: "btw_discard"; session_id: string; conversation_id: string }
   | { type: "auth_activity" }
   | { type: "connection_probe"; nonce: number }
   | { type: "new_session"; provider: string; cwd?: string }
