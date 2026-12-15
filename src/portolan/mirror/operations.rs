@@ -516,7 +516,8 @@ impl Mirror {
                     kind,
                     id,
                     expected_revision,
-                    fields,
+                    &candidate.0[key].document,
+                    &c,
                     operation,
                     &plan,
                     commit,
@@ -572,14 +573,38 @@ impl Mirror {
         kind: &str,
         slug: &str,
         expected_revision: i64,
-        fields: &serde_json::Value,
+        document: &serde_json::Value,
+        context: &compiler::Context,
         operation: &str,
         plan: &compiler::Plan,
         commit: crate::store::portolan::BlueprintCommit<'_>,
     ) -> Result<()> {
         let p10_kind = crate::store::p10_management::P10ProfileKind::parse(kind)?;
+        let fields = &document["fields"];
+        let mut deps = Vec::new();
+        for dep in document["dependencies"].as_array().into_iter().flatten() {
+            let dep_ref = dep.as_str().context("invalid dependency ref")?;
+            let (dep_kind_str, dep_slug) = dep_ref.split_once('/').context("invalid dependency")?;
+            let dep_kind = crate::store::p10_management::P10ProfileKind::parse(dep_kind_str)?;
+            let dep_rev = i64::try_from(
+                *context
+                    .policy
+                    .get(dep_ref)
+                    .context("missing dependency revision")?,
+            )?;
+            deps.push(crate::store::p10_management::P10ProfileDependency {
+                kind: dep_kind,
+                slug: dep_slug.to_owned(),
+                revision: dep_rev,
+            });
+        }
         let payload_json = compiler::canonical(fields);
-        let payload_digest = crate::digest::hex_sha256(payload_json.as_bytes());
+        let payload_digest =
+            crate::store::p10_management::compute_profile_payload_digest(&payload_json, &deps)?;
+        let actor_id = caller.agent_session.map_or_else(
+            || format!("person:{}", caller.owner),
+            |s| format!("agent:{s}"),
+        );
         let outcome = self
             .store
             .p10_put_management_profile(
@@ -589,8 +614,10 @@ impl Mirror {
                     slug: slug.into(),
                     expected_revision,
                     payload_json,
+                    dependencies: deps,
                     payload_digest,
                     archived: false,
+                    actor_id,
                     operation_id: operation.into(),
                     agent_session: caller.agent_session.map(String::from),
                     portolan_base: Some(commit.base),
@@ -621,6 +648,8 @@ impl Mirror {
         c: &mut compiler::Context,
     ) -> Result<()> {
         let p10_kind = crate::store::p10_management::P10ProfileKind::parse(kind)?;
+        let ceilings = self.store.p10_authoritative_ceilings(caller.owner).await?;
+        compiler::p10::record_ceiling_policy(&mut c.policy, &ceilings);
         let current = self
             .store
             .p10_get_management_profile(caller.owner, p10_kind, slug, None)
@@ -631,9 +660,27 @@ impl Mirror {
             .filter(|r| !r.archived)
             .map(|r| serde_json::from_str(&r.payload_json))
             .transpose()?;
+        for dep in candidate.0[key].document["dependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let dep_ref = dep.as_str().context("invalid dependency ref")?;
+            let (dep_kind_str, dep_slug) = dep_ref.split_once('/').context("invalid dependency")?;
+            let dep_kind = crate::store::p10_management::P10ProfileKind::parse(dep_kind_str)?;
+            let dep_rec = self
+                .store
+                .p10_get_management_profile(caller.owner, dep_kind, dep_slug, None)
+                .await?
+                .filter(|r| !r.archived)
+                .context("missing dependency")?;
+            c.current.insert(dep_ref.to_owned(), dep_rec.payload_digest);
+            c.policy
+                .insert(dep_ref.to_owned(), dep_rec.revision.try_into()?);
+        }
         let after_val = &candidate.0[key].document["fields"];
         let (before, after, bounds, incomparable) =
-            compiler::p10::resolve_p10_effects(kind, prev_val.as_ref(), after_val, None)?;
+            compiler::p10::resolve_p10_effects(kind, prev_val.as_ref(), after_val, &ceilings)?;
         if incomparable {
             c.incomparable.insert(key.to_owned());
         }

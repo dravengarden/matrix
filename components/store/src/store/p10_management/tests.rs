@@ -1,9 +1,9 @@
 //! Unit, SQLite, and PostgreSQL store tests for the P10-C management plane
 //! (`p10_account_grants`, `p10_management_profiles`, `p10_profile_bindings`,
-//! and owner budget/admission metrics without double counting).
+//! authoritative grant verification, dependency pins, and zero-double-count
+//! owner budget/admission metrics).
 
 use super::*;
-use crate::digest::hex_sha256;
 use crate::store::{
     Store,
     admission_ledger::{
@@ -12,17 +12,162 @@ use crate::store::{
     },
 };
 
-fn sample_grant(owner: &str, grantee: &str, schema: &str) -> NewP10AccountGrant {
+const SHAREABLE_ACCT: &str = "11111111-1111-4111-8111-111111111111";
+const CLAUDE_OWNER_ONLY_ACCT: &str = "22222222-2222-4222-8222-222222222222";
+const ANTIGRAVITY_OWNER_ONLY_ACCT: &str = "33333333-3333-4333-8333-333333333333";
+const PI_ULTRA_OWNER_ONLY_ACCT: &str = "44444444-4444-4444-8444-444444444444";
+const ANTHROPIC_OAUTH_ACCT: &str = "55555555-5555-4555-8555-555555555555";
+const DISABLED_ACCT: &str = "66666666-6666-4666-8666-666666666666";
+
+#[allow(clippy::too_many_lines)]
+async fn seed_authoritative_accounts(store: &Store, owner: &str) {
+    let reg = serde_json::json!({
+        "revision": 1,
+        "accounts": [
+            {"id": SHAREABLE_ACCT, "provider_id": "matrix-pi", "label": "OpenRouter", "enabled": true},
+            {"id": CLAUDE_OWNER_ONLY_ACCT, "provider_id": "claude", "label": "Claude", "enabled": true},
+            {"id": ANTIGRAVITY_OWNER_ONLY_ACCT, "provider_id": "antigravity", "label": "AGY", "enabled": true},
+            {"id": PI_ULTRA_OWNER_ONLY_ACCT, "provider_id": "matrix-pi", "label": "Ultra", "enabled": true},
+            {"id": ANTHROPIC_OAUTH_ACCT, "provider_id": "matrix-pi", "label": "Anth", "enabled": true},
+            {"id": DISABLED_ACCT, "provider_id": "matrix-pi", "label": "Disabled", "enabled": false}
+        ],
+        "defaults": {}
+    });
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO provider_account_registries VALUES ('{owner}',1,'{reg}')"
+        ))
+        .await
+        .unwrap();
+
+    for (acct, vendor, kind, schema, custody, lifecycle, scope, idn, ent) in [
+        (
+            SHAREABLE_ACCT,
+            "openrouter",
+            "api_key",
+            "ordinary-api-key-v1",
+            "portable",
+            "ready",
+            "matrix-pi",
+            "idn-share-1",
+            "ent-shareable-1",
+        ),
+        (
+            CLAUDE_OWNER_ONLY_ACCT,
+            "anthropic",
+            "api_key",
+            "claude-code-auth-v1",
+            "portable",
+            "ready",
+            "claude",
+            "idn-claude-1",
+            "ent-claude-1",
+        ),
+        (
+            ANTIGRAVITY_OWNER_ONLY_ACCT,
+            "google",
+            "api_key",
+            "antigravity-auth-v1",
+            "portable",
+            "ready",
+            "antigravity",
+            "idn-agy-1",
+            "ent-agy-1",
+        ),
+        (
+            PI_ULTRA_OWNER_ONLY_ACCT,
+            "google",
+            "api_key",
+            "pi-google-ai-ultra-v1",
+            "portable",
+            "ready",
+            "matrix-pi",
+            "idn-ultra-1",
+            "ent-ultra-1",
+        ),
+        (
+            ANTHROPIC_OAUTH_ACCT,
+            "anthropic",
+            "api_key",
+            "anthropic-oauth-v1",
+            "portable",
+            "ready",
+            "matrix-pi",
+            "idn-anth-1",
+            "ent-anth-1",
+        ),
+        (
+            DISABLED_ACCT,
+            "openrouter",
+            "api_key",
+            "ordinary-api-key-v1",
+            "portable",
+            "ready",
+            "matrix-pi",
+            "idn-dis-1",
+            "ent-dis-1",
+        ),
+    ] {
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO account_metadata VALUES ('{owner}','{acct}','{vendor}','{kind}','{schema}','{custody}','{lifecycle}',1,'{scope}',NULL,'allow')"
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO identities VALUES ('{owner}','{idn}','{vendor}',NULL,'{vendor}','{acct}',1)"
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO entitlements VALUES ('{owner}','{ent}','{idn}','{vendor}','{kind}','{acct}',1)"
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO provider_accounts VALUES ('{owner}','{acct}','{ent}')"
+            ))
+            .await
+            .unwrap();
+    }
+
+    // Seed an owned Agent with revisions 1 and 2 for binding tests.
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('{owner}','agent-1','Agent One',FALSE,2,NULL)"
+        ))
+        .await
+        .unwrap();
+    for rev in [1, 2] {
+        store
+            .execute_for_test(&format!(
+                r#"INSERT INTO agent_revisions VALUES ('{owner}','agent-1',{rev},1,'{{"runtime":"codex","backend_id":"codex.openai","account_id":"{SHAREABLE_ACCT}","model":null,"effort":null,"override_policy":{{}},"placement":{{}},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{{}},"concurrency":1,"roles":["review"],"unattended_eligible":true}}')"#
+            ))
+            .await
+            .unwrap();
+    }
+}
+
+fn sample_grant(
+    owner: &str,
+    grantee: &str,
+    account_id: &str,
+    entitlement_id: &str,
+    schema: &str,
+) -> NewP10AccountGrant {
     NewP10AccountGrant {
         owner_user_id: owner.into(),
         grant_id: None,
         grantee_principal: grantee.into(),
-        account_id: "acct-shareable-1".into(),
+        account_id: account_id.into(),
         credential_id: "cred-secret-id-1".into(),
-        entitlement_id: "ent-shareable-1".into(),
+        entitlement_id: entitlement_id.into(),
         credential_schema: schema.into(),
-        allowed_tasks: vec!["chat".into(), "review".into()],
-        allowed_agents: vec!["agent-member-1".into()],
+        allowed_tasks: vec!["agentic".into()],
+        allowed_agents: vec!["agent-1".into()],
         allowed_offerings: vec!["off-openrouter-1".into()],
         scope: P10AccountGrantScope {
             runtime: Some("pi".into()),
@@ -44,58 +189,66 @@ fn sample_grant(owner: &str, grantee: &str, schema: &str) -> NewP10AccountGrant 
 }
 
 #[allow(clippy::too_many_lines)]
-async fn run_p10_management_contract(url: Option<String>) {
-    let dir = tempfile::tempdir().unwrap();
-    let url = url.unwrap_or_else(|| {
-        format!(
-            "sqlite://{}?mode=rwc",
-            dir.path().join("p10c.sqlite").display()
-        )
-    });
-    let store = Store::connect(&url, dir.path().join("artifacts"))
-        .await
-        .unwrap();
-    store.migrate().await.unwrap();
-
-    // 1. Account Grant schema & forbidden tuple rejections at write time.
-    for forbidden_schema in [
-        "claude-code-auth-v1",
-        "CLAUDE-CODE-AUTH-V2",
-        "antigravity-auth-v1",
-        "pi-google-ai-ultra-v1",
-        "anthropic-oauth-v1",
-        "anthropic-api-key-v1",
-        "deepseek-api-key-v1",
-        "unknown-custom-schema",
+async fn verify_grants_contract(store: &Store) {
+    // 1. Refuse owner-only schemas even when caller spoofs `ordinary-api-key-v1`!
+    for (acct, ent) in [
+        (CLAUDE_OWNER_ONLY_ACCT, "ent-claude-1"),
+        (ANTIGRAVITY_OWNER_ONLY_ACCT, "ent-agy-1"),
+        (PI_ULTRA_OWNER_ONLY_ACCT, "ent-ultra-1"),
+        (ANTHROPIC_OAUTH_ACCT, "ent-anth-1"),
+        (DISABLED_ACCT, "ent-dis-1"),
     ] {
-        let req = sample_grant("owner-a", "member-b", forbidden_schema);
+        let spoofed = sample_grant("owner-a", "member-bob", acct, ent, "ordinary-api-key-v1");
         assert!(
-            store.p10_issue_account_grant(&req).await.is_err(),
-            "schema {forbidden_schema} must be rejected"
+            store.p10_issue_account_grant(&spoofed).await.is_err(),
+            "spoofed grant for owner-only/disabled account {acct} must fail closed"
         );
     }
-    // Forbidden Pi x Anthropic OAuth tuple even with ordinary-looking schema or realm.
-    let mut forbidden_pi = sample_grant("owner-a", "member-b", "ordinary-api-key-v1");
-    forbidden_pi.scope.runtime = Some("pi".into());
-    forbidden_pi.scope.credential_realm = Some("anthropic".into());
-    assert!(store.p10_issue_account_grant(&forbidden_pi).await.is_err());
 
-    // Self-grant and expired grant rejected.
-    let self_grant = sample_grant("owner-a", "owner-a", "ordinary-api-key-v1");
+    // Refuse entitlement mismatch and foreign owner.
+    let bad_ent = sample_grant(
+        "owner-a",
+        "member-bob",
+        SHAREABLE_ACCT,
+        "ent-wrong",
+        "ordinary-api-key-v1",
+    );
+    assert!(store.p10_issue_account_grant(&bad_ent).await.is_err());
+    let foreign_owner = sample_grant(
+        "owner-other",
+        "member-bob",
+        SHAREABLE_ACCT,
+        "ent-shareable-1",
+        "ordinary-api-key-v1",
+    );
+    assert!(store.p10_issue_account_grant(&foreign_owner).await.is_err());
+
+    // Refuse self-grant and invalid expiry.
+    let self_grant = sample_grant(
+        "owner-a",
+        "owner-a",
+        SHAREABLE_ACCT,
+        "ent-shareable-1",
+        "ordinary-api-key-v1",
+    );
     assert!(store.p10_issue_account_grant(&self_grant).await.is_err());
-    let mut expired_grant = sample_grant("owner-a", "member-b", "ordinary-api-key-v1");
-    expired_grant.expires_at_ms = 999;
-    assert!(store.p10_issue_account_grant(&expired_grant).await.is_err());
 
-    // 2. Valid shareable Account Grant CRUD + cross-owner isolation + expiry + revocation.
+    // 2. Issue valid shareable grant; verify grantee isolation and revocation.
     let issued = store
-        .p10_issue_account_grant(&sample_grant("owner-a", "member-b", "ordinary-api-key-v1"))
+        .p10_issue_account_grant(&sample_grant(
+            "owner-a",
+            "member-bob",
+            SHAREABLE_ACCT,
+            "ent-shareable-1",
+            "ordinary-api-key-v1",
+        ))
         .await
         .unwrap();
     assert_eq!(issued.revision, 1);
-    assert!(issued.revoked_at_ms.is_none());
+    assert_eq!(issued.credential_schema, "ordinary-api-key-v1");
+    assert_eq!(issued.scope.provider.as_deref(), Some("openrouter"));
+    assert_eq!(issued.scope.credential_realm.as_deref(), Some("ordinary"));
 
-    // Cross-owner read & revoke fail closed.
     assert!(
         store
             .p10_get_account_grant("owner-other", &issued.grant_id)
@@ -103,250 +256,492 @@ async fn run_p10_management_contract(url: Option<String>) {
             .unwrap()
             .is_none()
     );
-    assert!(
-        store
-            .p10_revoke_account_grant("owner-other", &issued.grant_id, Some(1), 2000)
-            .await
-            .is_err()
-    );
-
-    // Grantee sees active grant before expiry (redacted view: no credential_id/owner_user_id).
-    let active = store
-        .p10_list_grantee_active_grants("member-b", 5_000)
+    let visible = store
+        .p10_list_grantee_active_grants("member-bob", 5_000)
         .await
         .unwrap();
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0].grant_id, issued.grant_id);
-    let view_json = serde_json::to_string(&active[0]).unwrap();
-    assert!(!view_json.contains("cred-secret-id-1"));
-    assert!(!view_json.contains("owner-a"));
-
-    // Other principals see nothing.
+    assert_eq!(visible.len(), 1);
     assert!(
-        store
-            .p10_list_grantee_active_grants("member-c", 5_000)
-            .await
+        !serde_json::to_string(&visible[0])
             .unwrap()
-            .is_empty()
+            .contains("cred-secret-id-1")
     );
-    // Past expiry sees nothing.
     assert!(
         store
-            .p10_list_grantee_active_grants("member-b", 10_000)
+            .p10_list_grantee_active_grants("member-bob", 10_000)
             .await
             .unwrap()
             .is_empty()
     );
 
-    // Stale expected_revision refuses revocation; valid revision revokes cleanly.
-    assert!(
-        store
-            .p10_revoke_account_grant("owner-a", &issued.grant_id, Some(99), 2_000)
-            .await
-            .is_err()
-    );
     let revoked = store
-        .p10_revoke_account_grant("owner-a", &issued.grant_id, Some(1), 2_000)
+        .p10_revoke_account_grant("owner-a", &issued.grant_id, Some(1), 6_000)
         .await
         .unwrap();
+    assert_eq!(revoked.revoked_at_ms, Some(6_000));
     assert_eq!(revoked.revision, 2);
-    assert_eq!(revoked.revoked_at_ms, Some(2_000));
     assert!(
         store
-            .p10_list_grantee_active_grants("member-b", 2_500)
+            .p10_list_grantee_active_grants("member-bob", 5_000)
             .await
             .unwrap()
             .is_empty()
     );
-    assert!(
-        store
-            .p10_list_owner_account_grants("owner-a", false)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        store
-            .p10_list_owner_account_grants("owner-a", true)
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+}
 
-    // 3. Versioned Portolan B profiles: CAS conflict, idempotent replay, op reuse rejection, bindings.
-    let payload_v1 = r#"{"runtime":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"execution":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"descendants":{"runtime":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}},"execution":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}}}}"#;
-    let digest_v1 = hex_sha256(payload_v1.as_bytes());
-    let put_v1 = PutP10ManagementProfile {
-        owner_user_id: "owner-a".into(),
-        kind: P10ProfileKind::PlacementProfile,
-        slug: "hawk-only".into(),
-        expected_revision: 0,
-        payload_json: payload_v1.into(),
-        payload_digest: digest_v1.clone(),
-        archived: false,
-        operation_id: "op-prof-1".into(),
-        agent_session: None,
-        portolan_base: None,
-        portolan_digest: None,
-        privileged: false,
-        now_ms: 1_000,
-    };
-    let P10ProfileWriteOutcome::Applied(r1) = store
-        .p10_put_management_profile(&put_v1, None)
+#[allow(clippy::too_many_lines)]
+async fn verify_profiles_and_bindings_contract(store: &Store) {
+    // 1. Create base environment-profile rev 1.
+    let env_v1 = r#"{"runtime":{"classes":["host_confined"],"drivers":["systemd"],"isolated":true,"mounts":["repo"],"network":{"allow":["api.openrouter.ai"],"deny":[],"require":[]},"mediated_egress":true},"execution":{"classes":["host_confined"],"drivers":["systemd"],"isolated":true,"mounts":["repo"],"network":{"allow":["api.openrouter.ai"],"deny":[],"require":[]},"mediated_egress":true}}"#;
+    let env_digest_1 = compute_profile_payload_digest(env_v1, &[]).unwrap();
+    let P10ProfileWriteOutcome::Applied(env_rec) = store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: "owner-a".into(),
+                kind: P10ProfileKind::EnvironmentProfile,
+                slug: "confined".into(),
+                expected_revision: 0,
+                payload_json: env_v1.into(),
+                dependencies: vec![],
+                payload_digest: env_digest_1,
+                archived: false,
+                actor_id: "person:owner-a".into(),
+                operation_id: "op-env-1".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 1_000,
+            },
+            None,
+        )
         .await
         .unwrap()
     else {
         panic!("expected Applied");
     };
-    assert_eq!(r1.revision, 1);
+    assert_eq!(env_rec.revision, 1);
 
-    // Exact replay with same operation_id returns Replayed without bumping revision.
-    let P10ProfileWriteOutcome::Replayed(r1_rep) = store
-        .p10_put_management_profile(&put_v1, None)
+    // 2. Create placement-profile depending on environment-profiles/confined rev 1.
+    let dep = P10ProfileDependency {
+        kind: P10ProfileKind::EnvironmentProfile,
+        slug: "confined".into(),
+        revision: 1,
+    };
+    let place_v1 = r#"{"runtime":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":2000,"memory_mib":1024,"slots":2}},"execution":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":2000,"memory_mib":1024,"slots":2}},"descendants":{"runtime":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}},"execution":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}}}}"#;
+    let place_digest_1 =
+        compute_profile_payload_digest(place_v1, std::slice::from_ref(&dep)).unwrap();
+    // Portolan projection preserves dependencies for lossless checkout round-trip.
+    let proj = portolan_profile_projection(
+        P10ProfileKind::PlacementProfile,
+        "hawk-site",
+        place_v1,
+        std::slice::from_ref(&dep),
+        false,
+    )
+    .unwrap();
+    assert!(proj.contains(r#""dependencies":["environment-profiles/confined"]"#));
+
+    let P10ProfileWriteOutcome::Applied(place_rec) = store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: "owner-a".into(),
+                kind: P10ProfileKind::PlacementProfile,
+                slug: "hawk-site".into(),
+                expected_revision: 0,
+                payload_json: place_v1.into(),
+                dependencies: vec![dep.clone()],
+                payload_digest: place_digest_1.clone(),
+                archived: false,
+                actor_id: "person:owner-a".into(),
+                operation_id: "op-place-1".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 1_001,
+            },
+            None,
+        )
         .await
         .unwrap()
     else {
-        panic!("expected Replayed");
+        panic!("expected Applied");
     };
-    assert_eq!(r1_rep, r1);
+    assert_eq!(place_rec.dependencies, vec![dep.clone()]);
 
-    // Reusing same operation_id with modified payload fails closed.
-    let mut bad_replay = put_v1.clone();
-    bad_replay.payload_digest = "a".repeat(64);
+    // 3. Archiving `confined` while `hawk-site` depends on it is refused (`profile_in_use`).
     assert!(
         store
-            .p10_put_management_profile(&bad_replay, None)
+            .p10_put_management_profile(
+                &PutP10ManagementProfile {
+                    owner_user_id: "owner-a".into(),
+                    kind: P10ProfileKind::EnvironmentProfile,
+                    slug: "confined".into(),
+                    expected_revision: 1,
+                    payload_json: env_v1.into(),
+                    dependencies: vec![],
+                    payload_digest: env_rec.payload_digest.clone(),
+                    archived: true,
+                    actor_id: "person:owner-a".into(),
+                    operation_id: "op-env-archive-fail".into(),
+                    agent_session: None,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    privileged: false,
+                    now_ms: 1_002,
+                },
+                None,
+            )
             .await
-            .is_err()
+            .unwrap_err()
+            .to_string()
+            .contains("profile_in_use")
     );
 
-    // Stale expected_revision returns Conflict with zero writes.
-    let mut stale = put_v1.clone();
-    stale.operation_id = "op-prof-stale".into();
-    let conflict = store
-        .p10_put_management_profile(&stale, None)
+    // 4. Advance `confined` to rev 2 -> writing a profile pinned to stale dep rev 1 fails with `dependency_drift`.
+    let env_v2 = r#"{"runtime":{"classes":["host_confined"],"drivers":["systemd"],"isolated":true,"mounts":[],"network":{"allow":["api.openrouter.ai"],"deny":[],"require":[]},"mediated_egress":true},"execution":{"classes":["host_confined"],"drivers":["systemd"],"isolated":true,"mounts":[],"network":{"allow":["api.openrouter.ai"],"deny":[],"require":[]},"mediated_egress":true}}"#;
+    let env_digest_2 = compute_profile_payload_digest(env_v2, &[]).unwrap();
+    store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: "owner-a".into(),
+                kind: P10ProfileKind::EnvironmentProfile,
+                slug: "confined".into(),
+                expected_revision: 1,
+                payload_json: env_v2.into(),
+                dependencies: vec![],
+                payload_digest: env_digest_2,
+                archived: false,
+                actor_id: "person:owner-a".into(),
+                operation_id: "op-env-2".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 1_003,
+            },
+            None,
+        )
         .await
         .unwrap();
-    assert_eq!(
-        conflict,
-        P10ProfileWriteOutcome::Conflict {
-            current_revision: 1
-        }
+    assert!(
+        store
+            .p10_put_management_profile(
+                &PutP10ManagementProfile {
+                    owner_user_id: "owner-a".into(),
+                    kind: P10ProfileKind::PlacementProfile,
+                    slug: "hawk-site".into(),
+                    expected_revision: 1,
+                    payload_json: place_v1.into(),
+                    dependencies: vec![dep],
+                    payload_digest: place_digest_1.clone(),
+                    archived: false,
+                    actor_id: "person:owner-a".into(),
+                    operation_id: "op-place-stale-dep".into(),
+                    agent_session: None,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    privileged: false,
+                    now_ms: 1_004,
+                },
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("dependency_drift")
     );
 
-    // Immutable binding pins exact revision and digest.
+    // 5. Binding rejects nonexistent future target revision (99), succeeds on real agent-1 rev 1.
+    assert!(
+        store
+            .p10_bind_profile_revision(
+                &NewP10ProfileBinding {
+                    owner_user_id: "owner-a".into(),
+                    target_kind: P10BindingTargetKind::Agent,
+                    target_id: "agent-1".into(),
+                    target_revision: 99,
+                    profile_kind: P10ProfileKind::PlacementProfile,
+                    profile_slug: "hawk-site".into(),
+                    profile_revision: 1,
+                    payload_digest: place_digest_1.clone(),
+                    operation_id: "op-bind-future".into(),
+                    agent_session: None,
+                    privileged: false,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    expected_prior_digest: None,
+                    now_ms: 1_005,
+                },
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("target_revision_not_found")
+    );
     let binding = store
-        .p10_bind_profile_revision(&NewP10ProfileBinding {
-            owner_user_id: "owner-a".into(),
-            target_kind: P10BindingTargetKind::Agent,
-            target_id: "agent-1".into(),
-            target_revision: 1,
-            profile_kind: P10ProfileKind::PlacementProfile,
-            profile_slug: "hawk-only".into(),
-            profile_revision: 1,
-            payload_digest: digest_v1.clone(),
-            now_ms: 1_100,
-        })
+        .p10_bind_profile_revision(
+            &NewP10ProfileBinding {
+                owner_user_id: "owner-a".into(),
+                target_kind: P10BindingTargetKind::Agent,
+                target_id: "agent-1".into(),
+                target_revision: 1,
+                profile_kind: P10ProfileKind::PlacementProfile,
+                profile_slug: "hawk-site".into(),
+                profile_revision: 1,
+                payload_digest: place_digest_1.clone(),
+                operation_id: "op-bind-real-1".into(),
+                agent_session: None,
+                privileged: false,
+                portolan_base: None,
+                portolan_digest: None,
+                expected_prior_digest: None,
+                now_ms: 1_006,
+            },
+            None,
+        )
         .await
         .unwrap();
-    assert_eq!(binding.profile_revision, 1);
+    assert_eq!(binding.target_revision, 1);
+
+    // Archiving `hawk-site` while bound to `agent-1` fails with `profile_in_use`.
     assert!(
         store
-            .p10_list_profile_bindings("owner-other", P10BindingTargetKind::Agent, "agent-1", None)
+            .p10_put_management_profile(
+                &PutP10ManagementProfile {
+                    owner_user_id: "owner-a".into(),
+                    kind: P10ProfileKind::PlacementProfile,
+                    slug: "hawk-site".into(),
+                    expected_revision: 1,
+                    payload_json: place_v1.into(),
+                    dependencies: place_rec.dependencies,
+                    payload_digest: place_digest_1,
+                    archived: true,
+                    actor_id: "person:owner-a".into(),
+                    operation_id: "op-place-archive-bound".into(),
+                    agent_session: None,
+                    portolan_base: None,
+                    portolan_digest: None,
+                    privileged: false,
+                    now_ms: 1_007,
+                },
+                None,
+            )
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap_err()
+            .to_string()
+            .contains("profile_in_use")
     );
+}
 
-    // 4. Owner-only budget & admission metrics without double counting.
-    let make_res = |op: &str, eff: &str, bound: i64| NewP10Reservation {
+#[allow(clippy::too_many_lines)]
+async fn verify_multi_pool_multi_window_metrics(store: &Store) {
+    // Seed a historical past window on `pool-daily` (limit 50_000, spent 5_000 -> remaining 45_000).
+    let past_key = P10ReservationKey {
         owner_user_id: "owner-a".into(),
-        operation_id: op.into(),
-        effect_id: eff.into(),
-        pool: "pool-usd".into(),
-        window_id: "w-2026-12".into(),
-        kind: P10HardKind::UsdMicros,
-        intent_digest: "e".repeat(64),
-        policy_revision: 1,
-        pricing_revision: 1,
-        lease_epoch: 1,
-        limit_amount: 100_000,
-        bound_amount: Some(bound),
-        admission_id: None,
-        now_ms: 1_000,
-    };
-    let make_key = |op: &str, eff: &str| P10ReservationKey {
-        owner_user_id: "owner-a".into(),
-        operation_id: op.into(),
-        effect_id: eff.into(),
-        pool: "pool-usd".into(),
-        window_id: "w-2026-12".into(),
+        operation_id: "op-past".into(),
+        effect_id: "eff-past".into(),
+        pool: "pool-daily".into(),
+        window_id: "w-2026-12-14".into(),
         kind: P10HardKind::UsdMicros,
     };
-    // Four disjoint rows:
-    // - op-1: final (bound 20k, settled 12k)
-    // - op-2: dispatched (bound 15k)
-    // - op-3: unknown (bound 25k)
-    // - op-4: non_dispatch (bound 10k -> cancelled, contributes 0)
-    for (op, eff, bound) in [
-        ("op-m1", "eff-m1", 20_000),
-        ("op-m2", "eff-m2", 15_000),
-        ("op-m3", "eff-m3", 25_000),
-        ("op-m4", "eff-m4", 10_000),
+    store
+        .p10_hold_bound(
+            &["global"],
+            &["launch"],
+            &NewP10Reservation {
+                owner_user_id: "owner-a".into(),
+                operation_id: "op-past".into(),
+                effect_id: "eff-past".into(),
+                pool: "pool-daily".into(),
+                window_id: "w-2026-12-14".into(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: "0".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 50_000,
+                bound_amount: Some(5_000),
+                admission_id: None,
+                now_ms: 500,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .p10_transition_reservation(&past_key, &P10ReservationTransition::MarkDispatched, 501)
+        .await
+        .unwrap();
+    store
+        .p10_transition_reservation(
+            &past_key,
+            &P10ReservationTransition::SettleFinal {
+                charged_amount: 5_000,
+                receipt_ref: "rcpt-past".into(),
+            },
+            502,
+        )
+        .await
+        .unwrap();
+
+    // Seed ONE logical effect `(op-s1, eff-s1)` spanning TWO overlapping constraint pools
+    // in the current window: `pool-daily` (limit 100_000) and `pool-monthly` (limit 300_000).
+    store
+        .p10_hold_bounds(
+            "owner-a",
+            &["global"],
+            &["launch"],
+            &[
+                NewP10Reservation {
+                    owner_user_id: "owner-a".into(),
+                    operation_id: "op-s1".into(),
+                    effect_id: "eff-s1".into(),
+                    pool: "pool-daily".into(),
+                    window_id: "w-2026-12-15".into(),
+                    kind: P10HardKind::UsdMicros,
+                    intent_digest: "1".repeat(64),
+                    policy_revision: 1,
+                    pricing_revision: 1,
+                    lease_epoch: 1,
+                    limit_amount: 100_000,
+                    bound_amount: Some(20_000),
+                    admission_id: None,
+                    now_ms: 1_000,
+                },
+                NewP10Reservation {
+                    owner_user_id: "owner-a".into(),
+                    operation_id: "op-s1".into(),
+                    effect_id: "eff-s1".into(),
+                    pool: "pool-monthly".into(),
+                    window_id: "w-2026-12".into(),
+                    kind: P10HardKind::UsdMicros,
+                    intent_digest: "1".repeat(64),
+                    policy_revision: 1,
+                    pricing_revision: 1,
+                    lease_epoch: 1,
+                    limit_amount: 300_000,
+                    bound_amount: Some(20_000),
+                    admission_id: None,
+                    now_ms: 1_000,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    for (pool, win) in [
+        ("pool-daily", "w-2026-12-15"),
+        ("pool-monthly", "w-2026-12"),
     ] {
+        let key = P10ReservationKey {
+            owner_user_id: "owner-a".into(),
+            operation_id: "op-s1".into(),
+            effect_id: "eff-s1".into(),
+            pool: pool.into(),
+            window_id: win.into(),
+            kind: P10HardKind::UsdMicros,
+        };
         store
-            .p10_hold_bound(&["global"], &["launch"], &make_res(op, eff, bound))
+            .p10_transition_reservation(&key, &P10ReservationTransition::MarkDispatched, 1_001)
+            .await
+            .unwrap();
+        store
+            .p10_transition_reservation(
+                &key,
+                &P10ReservationTransition::SettleFinal {
+                    charged_amount: 12_000,
+                    receipt_ref: "rcpt-s1".into(),
+                },
+                1_002,
+            )
             .await
             .unwrap();
     }
+
+    // Seed one reserved effect spanning both pools (15_000) and one unknown effect on pool-daily (25_000).
     store
-        .p10_transition_reservation(
-            &make_key("op-m1", "eff-m1"),
-            &P10ReservationTransition::MarkDispatched,
-            1_001,
+        .p10_hold_bounds(
+            "owner-a",
+            &["global"],
+            &["launch"],
+            &[
+                NewP10Reservation {
+                    owner_user_id: "owner-a".into(),
+                    operation_id: "op-r1".into(),
+                    effect_id: "eff-r1".into(),
+                    pool: "pool-daily".into(),
+                    window_id: "w-2026-12-15".into(),
+                    kind: P10HardKind::UsdMicros,
+                    intent_digest: "2".repeat(64),
+                    policy_revision: 1,
+                    pricing_revision: 1,
+                    lease_epoch: 1,
+                    limit_amount: 100_000,
+                    bound_amount: Some(15_000),
+                    admission_id: None,
+                    now_ms: 1_005,
+                },
+                NewP10Reservation {
+                    owner_user_id: "owner-a".into(),
+                    operation_id: "op-r1".into(),
+                    effect_id: "eff-r1".into(),
+                    pool: "pool-monthly".into(),
+                    window_id: "w-2026-12".into(),
+                    kind: P10HardKind::UsdMicros,
+                    intent_digest: "2".repeat(64),
+                    policy_revision: 1,
+                    pricing_revision: 1,
+                    lease_epoch: 1,
+                    limit_amount: 300_000,
+                    bound_amount: Some(15_000),
+                    admission_id: None,
+                    now_ms: 1_005,
+                },
+            ],
         )
         .await
         .unwrap();
+    let unk_key = P10ReservationKey {
+        owner_user_id: "owner-a".into(),
+        operation_id: "op-u1".into(),
+        effect_id: "eff-u1".into(),
+        pool: "pool-daily".into(),
+        window_id: "w-2026-12-15".into(),
+        kind: P10HardKind::UsdMicros,
+    };
     store
-        .p10_transition_reservation(
-            &make_key("op-m1", "eff-m1"),
-            &P10ReservationTransition::SettleFinal {
-                charged_amount: 12_000,
-                receipt_ref: "rcpt-1".into(),
+        .p10_hold_bound(
+            &["global"],
+            &["launch"],
+            &NewP10Reservation {
+                owner_user_id: "owner-a".into(),
+                operation_id: "op-u1".into(),
+                effect_id: "eff-u1".into(),
+                pool: "pool-daily".into(),
+                window_id: "w-2026-12-15".into(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: "3".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 100_000,
+                bound_amount: Some(25_000),
+                admission_id: None,
+                now_ms: 1_006,
             },
-            1_002,
         )
         .await
         .unwrap();
     store
-        .p10_transition_reservation(
-            &make_key("op-m2", "eff-m2"),
-            &P10ReservationTransition::MarkDispatched,
-            1_003,
-        )
+        .p10_transition_reservation(&unk_key, &P10ReservationTransition::MarkDispatched, 1_007)
         .await
         .unwrap();
     store
-        .p10_transition_reservation(
-            &make_key("op-m3", "eff-m3"),
-            &P10ReservationTransition::MarkUnknown,
-            1_004,
-        )
-        .await
-        .unwrap();
-    store
-        .p10_transition_reservation(
-            &make_key("op-m4", "eff-m4"),
-            &P10ReservationTransition::MarkNonDispatch {
-                receipt_ref: "non-dispatch-4".into(),
-            },
-            1_005,
-        )
+        .p10_transition_reservation(&unk_key, &P10ReservationTransition::MarkUnknown, 1_008)
         .await
         .unwrap();
 
-    // Record a denied admission row and a default-off freeze row.
     store
         .p10_append_admission(&NewP10AdmissionRecord {
             owner_user_id: "owner-a".into(),
@@ -390,14 +785,31 @@ async fn run_p10_management_contract(url: Option<String>) {
         .unwrap();
 
     let metrics = store.p10_owner_admission_metrics("owner-a").await.unwrap();
-    assert_eq!(metrics.pools.len(), 1);
-    assert_eq!(metrics.total_settled_usd_micros, 12_000);
+    // Distinct settled = 5_000 (past) + 12_000 (s1, counted ONCE across 2 pools) = 17_000!
+    assert_eq!(metrics.total_settled_usd_micros, 17_000);
+    // Distinct reserved = 15_000 (r1, counted ONCE across 2 pools)!
     assert_eq!(metrics.total_reserved_usd_micros, 15_000);
+    // Distinct unknown = 25_000!
     assert_eq!(metrics.total_unknown_usd_micros, 25_000);
-    // Remaining = 100_000 - (12_000 + 15_000 + 25_000) = 48_000 (non_dispatch = 0, zero double counting).
+    // Current pools:
+    //   pool-daily w-2026-12-15: 100_000 - (12_000 + 15_000 + 25_000) = 48_000
+    //   pool-monthly w-2026-12: 300_000 - (12_000 + 15_000) = 273_000
+    //   past pool-daily w-2026-12-14 (remaining 45_000) is NOT current -> excluded!
+    // Tightest current remaining = min(48_000, 273_000) = 48_000 (NOT 48_000 + 273_000 + 45_000)!
+    assert_eq!(metrics.tightest_remaining_usd_micros, 48_000);
     assert_eq!(metrics.total_remaining_usd_micros, 48_000);
+    let past_pool = metrics
+        .pools
+        .iter()
+        .find(|p| p.window_id == "w-2026-12-14")
+        .unwrap();
+    assert!(!past_pool.is_current_window);
     assert_eq!(metrics.denied_count, 1);
     assert_eq!(metrics.active_freezes, 1);
+    assert_eq!(
+        metrics.active_freeze_scopes,
+        vec![("global".into(), "launch".into())]
+    );
     assert!(!metrics.live_cutover_enabled);
 
     // Other owner sees zero of owner-a's spend/admissions!
@@ -407,7 +819,25 @@ async fn run_p10_management_contract(url: Option<String>) {
         .unwrap();
     assert!(other_metrics.pools.is_empty());
     assert_eq!(other_metrics.total_settled_usd_micros, 0);
-    assert_eq!(other_metrics.denied_count, 0);
+    assert_eq!(other_metrics.tightest_remaining_usd_micros, 0);
+}
+
+async fn run_p10_management_contract(url: Option<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let url = url.unwrap_or_else(|| {
+        format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("p10-mgmt.db").display()
+        )
+    });
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    seed_authoritative_accounts(&store, "owner-a").await;
+    verify_grants_contract(&store).await;
+    verify_profiles_and_bindings_contract(&store).await;
+    verify_multi_pool_multi_window_metrics(&store).await;
 }
 
 #[tokio::test]

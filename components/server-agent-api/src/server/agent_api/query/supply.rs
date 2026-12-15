@@ -7,10 +7,15 @@ pub(super) async fn pin(h: &Reader<'_>, name: &str, inputs: &mut Inputs) -> Resu
     } else {
         0
     };
-    if !h.profile().await.is_some_and(|p| p.allows("provider")) {
+    let profile = h.profile().await;
+    let is_owner = profile.is_some_and(|p| p.allows("provider"));
+    let db = h.state.store.as_ref().ok_or("source_unavailable")?;
+    if !is_owner {
+        if name == "offering" && profile.is_some_and(|p| p.allows("offering")) {
+            return pin_grantee_offerings(db, h.owner, inputs).await;
+        }
         return Ok(legacy);
     }
-    let db = h.state.store.as_ref().ok_or("source_unavailable")?;
     let owner = h.owner;
     let facet = match name {
         "model" => Facet::Model,
@@ -52,6 +57,65 @@ pub(super) async fn pin(h: &Reader<'_>, name: &str, inputs: &mut Inputs) -> Resu
         }
     }
     Ok(count + legacy)
+}
+
+/// For a non-owner grantee holding active non-revoked, non-expired Account
+/// Grants, load ONLY the Offerings explicitly named in `allowed_offerings`
+/// from each grant's owner, without exposing owner secrets, credentials,
+/// provider internals, or unauthorized offerings (`req-v2a106`).
+async fn pin_grantee_offerings(
+    db: &crate::store::Store,
+    grantee: &str,
+    inputs: &mut Inputs,
+) -> Result<usize> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let bindings = db
+        .p10_list_grantee_active_grant_bindings(grantee, now_ms)
+        .await
+        .map_err(refusal("source_unavailable"))?;
+    let mut by_owner: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut views = Vec::with_capacity(bindings.len());
+    for (grant_owner, view) in bindings {
+        by_owner
+            .entry(grant_owner)
+            .or_default()
+            .extend(view.allowed_offerings.iter().cloned());
+        views.push(view);
+    }
+    inputs.p10_is_owner = false;
+    inputs.p10_grantee_grants = views;
+
+    let mut count = 0;
+    let mut seen_ids: BTreeSet<String> = BTreeSet::new();
+    for (grant_owner, allowed_ids) in by_owner {
+        if allowed_ids.is_empty() {
+            continue;
+        }
+        let mut after = String::new();
+        loop {
+            let rows = db
+                .supply_cards(&grant_owner, Facet::Offering, &after, 100)
+                .await
+                .map_err(refusal("source_unavailable"))?;
+            let done = rows.len() < 100;
+            if let Some((pin, _)) = rows.last() {
+                after.clone_from(&pin.id);
+            }
+            for (pin, card) in rows {
+                if allowed_ids.contains(&pin.id) && seen_ids.insert(pin.id.clone()) {
+                    count += 1;
+                    if count > 4096 {
+                        return Err(EXPENSIVE);
+                    }
+                    inputs.supply.push((pin, card));
+                }
+            }
+            if done {
+                break;
+            }
+        }
+    }
+    Ok(count)
 }
 fn bound_links(links: &mut Vec<String>) {
     let mut counts = std::collections::BTreeMap::new();
@@ -122,21 +186,30 @@ pub(super) fn project(p: &Plan, s: &mut Snapshot) {
                 context_window,
                 ..
             } => {
-                links.extend([
-                    format!("provider:{}", provider.id),
-                    format!("model:{}", model.id),
-                ]);
+                if p.inputs.p10_is_owner {
+                    links.extend([
+                        format!("provider:{}", provider.id),
+                        format!("model:{}", model.id),
+                    ]);
+                } else {
+                    links.clear();
+                }
                 if matches!(
                     protocol,
                     Protocol::OpenaiChat | Protocol::OpenaiResponses | Protocol::AnthropicMessages
                 ) {
                     links.push("runtime:pi".into());
                 }
+                let supply_facet = if p.inputs.p10_is_owner {
+                    json!({"pricing_revision":pricing_revision,"provider_revision":provider.revision,"model_revision":model.revision})
+                } else {
+                    json!({"pricing_revision":pricing_revision})
+                };
                 (
                     "offering",
                     offering_label(remote_id),
                     json!({"revision":revision,"task":task,"context_window":context_window}),
-                    json!({"pricing_revision":pricing_revision,"provider_revision":provider.revision,"model_revision":model.revision}),
+                    supply_facet,
                 )
             }
         };

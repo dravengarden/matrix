@@ -322,11 +322,12 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
             &env_narrow,
         ),
     ] {
+        let ceilings = p10::test_ceilings();
         let files_narrow = p10::build_p10_files(kind, slug, narrow, &[]).unwrap();
         let cand = validate(&files_narrow).unwrap();
         let key = format!("{}/{slug}", kind.portolan_kind());
         let (before, after, bounds, incomparable) =
-            p10::resolve_p10_effects(kind.portolan_kind(), Some(wide), narrow, None).unwrap();
+            p10::resolve_p10_effects(kind.portolan_kind(), Some(wide), narrow, &ceilings).unwrap();
         assert!(!incomparable);
         let mut ctx = Context {
             owner: "owner-1".into(),
@@ -334,6 +335,7 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
             human: false,
             ..Default::default()
         };
+        p10::record_ceiling_policy(&mut ctx.policy, &ceilings);
         ctx.writable.insert(key.clone());
         ctx.resolved.insert(
             key.clone(),
@@ -355,7 +357,7 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
         let files_wide = p10::build_p10_files(kind, slug, wide, &[]).unwrap();
         let cand_w = validate(&files_wide).unwrap();
         let (bw, aw, bdw, inc_w) =
-            p10::resolve_p10_effects(kind.portolan_kind(), Some(narrow), wide, None).unwrap();
+            p10::resolve_p10_effects(kind.portolan_kind(), Some(narrow), wide, &ceilings).unwrap();
         assert!(inc_w);
         ctx.incomparable.insert(key.clone());
         ctx.resolved.insert(
@@ -375,6 +377,55 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
         );
     }
 
+    // 2b. Authoritative ceilings deny out-of-bounds edits (real Effects::within, no synthetic tags)
+    //     and archiving active restrictions always requires human step-up.
+    let mut tight_ceilings = p10::test_ceilings();
+    tight_ceilings.max_depth = 1;
+    tight_ceilings.owner_offerings = BTreeSet::from(["off-1".into()]);
+    let files_over =
+        p10::build_p10_files(P10ProfileKind::CallPolicy, "review-bounds", &call_wide, &[]).unwrap();
+    let cand_over = validate(&files_over).unwrap();
+    let (bo, ao, bdo, inco) = p10::resolve_p10_effects(
+        "call-policies",
+        Some(&call_narrow),
+        &call_wide,
+        &tight_ceilings,
+    )
+    .unwrap();
+    let mut ctx_over = Context {
+        owner: "owner-1".into(),
+        base: 1,
+        human: true,
+        ..Default::default()
+    };
+    p10::record_ceiling_policy(&mut ctx_over.policy, &tight_ceilings);
+    ctx_over
+        .writable
+        .insert("call-policies/review-bounds".into());
+    if inco {
+        ctx_over
+            .incomparable
+            .insert("call-policies/review-bounds".into());
+    }
+    ctx_over.resolved.insert(
+        "call-policies/review-bounds".into(),
+        Resolution {
+            revision: cand_over.revision("call-policies/review-bounds").unwrap(),
+            before: bo,
+            after: ao,
+            bounds: Some(bdo),
+            admissions: BTreeSet::new(),
+        },
+    );
+    assert_eq!(plan(&files_over, &ctx_over).unwrap_err(), Error(9));
+
+    let ceilings = p10::test_ceilings();
+    let (ba, aa, bda, inca) =
+        p10::resolve_p10_archive_effects("call-policies", &call_narrow, &ceilings).unwrap();
+    assert!(inca);
+    assert!(!aa.choices.is_subset(&ba.choices));
+    assert!(bda.iter().all(|b| aa.choices.is_subset(&b.choices)));
+
     // 3. Indirect widening (removing required filter or EnvironmentEntry or network.allow) requires step-up!
     let mut indirect_env = env_narrow.clone();
     indirect_env["execution"] = Value::Null;
@@ -382,7 +433,7 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
         "environment-profiles",
         Some(&env_narrow),
         &indirect_env,
-        None,
+        &ceilings,
     )
     .unwrap();
     assert!(
@@ -396,7 +447,7 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
         "placement-profiles",
         Some(&placement_narrow),
         &indirect_place,
-        None,
+        &ceilings,
     )
     .unwrap();
     assert!(inc_place, "dropping required filter is indirect widening");
@@ -427,13 +478,15 @@ fn p10_portolan_b_profiles_round_trip_and_reject_mixed_buckets_and_indirect_wide
     );
     assert_eq!(validate(&mixed).unwrap_err(), Error(1));
 
-    // Out-of-bounds call policy exceeding ceiling rejected (Deny).
+    // Empty enrolled machines fails closed (host ceiling unavailable -> Deny).
+    let mut empty_host_ceilings = p10::test_ceilings();
+    empty_host_ceilings.enrolled_machines.clear();
     assert_eq!(
         p10::resolve_p10_effects(
             "call-policies",
             Some(&call_narrow),
             &call_wide,
-            Some(&call_narrow),
+            &empty_host_ceilings,
         )
         .unwrap_err(),
         Error(9)

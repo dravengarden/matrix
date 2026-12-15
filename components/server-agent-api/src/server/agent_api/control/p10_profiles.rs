@@ -4,10 +4,9 @@
 
 use super::*;
 use crate::admin::AdminRole;
-use crate::digest::hex_sha256;
 use crate::portolan::compiler::{self, canonical};
 use crate::store::p10_management::{
-    P10ProfileKind, P10ProfileWriteOutcome, PutP10ManagementProfile,
+    P10ProfileKind, P10ProfileWriteOutcome, PutP10ManagementProfile, compute_profile_payload_digest,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,8 +20,6 @@ struct ProfilePlanInput {
     fields: Value,
     #[serde(default)]
     dependencies: Vec<String>,
-    #[serde(default)]
-    ceiling: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,8 +33,6 @@ struct ProfileApplyInput {
     fields: Value,
     #[serde(default)]
     dependencies: Vec<String>,
-    #[serde(default)]
-    ceiling: Option<Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -164,7 +159,6 @@ async fn dispatch_plan(
         &req.slug,
         &req.fields,
         &req.dependencies,
-        req.ceiling.as_ref(),
     )
     .await
     .map_err(str::to_owned)?;
@@ -190,6 +184,7 @@ async fn dispatch_plan(
         "base": staged.base,
         "expected_revision": staged.head_revision,
         "dependency_revisions": staged.dependency_revisions,
+        "ceiling_revisions": staged.ceiling_revisions,
         "impact": staged.plan.impact,
     });
     if staged.plan.requires_step_up {
@@ -222,7 +217,6 @@ async fn dispatch_apply(
         &req.slug,
         &req.fields,
         &req.dependencies,
-        req.ceiling.as_ref(),
     )
     .await
     .map_err(str::to_owned)?;
@@ -263,7 +257,9 @@ async fn dispatch_apply(
     }
 
     let payload_json = canonical(&req.fields);
-    let payload_digest = hex_sha256(payload_json.as_bytes());
+    let payload_digest =
+        compute_profile_payload_digest(&payload_json, &staged.resolved_dependencies)
+            .map_err(control_err("invalid_argument"))?;
     let now_ms = chrono::Utc::now().timestamp_millis();
     let put = PutP10ManagementProfile {
         owner_user_id: owner.to_owned(),
@@ -271,8 +267,10 @@ async fn dispatch_apply(
         slug: req.slug,
         expected_revision: req.expected_revision,
         payload_json,
+        dependencies: staged.resolved_dependencies,
         payload_digest,
         archived: false,
+        actor_id: format!("agent:{}", parent.id),
         operation_id: operation.to_owned(),
         agent_session: Some(parent.id.clone()),
         portolan_base: Some(req.base),
@@ -457,6 +455,7 @@ mod tests {
             "max_age_seconds": 300
         });
         let wide_json = canonical(&wide_policy);
+        let wide_digest = compute_profile_payload_digest(&wide_json, &[]).unwrap();
         store
             .p10_put_management_profile(
                 &PutP10ManagementProfile {
@@ -464,9 +463,11 @@ mod tests {
                     kind: P10ProfileKind::CallPolicy,
                     slug: "team-calls".into(),
                     expected_revision: 0,
-                    payload_json: wide_json.clone(),
-                    payload_digest: hex_sha256(wide_json.as_bytes()),
+                    payload_json: wide_json,
+                    dependencies: vec![],
+                    payload_digest: wide_digest,
                     archived: false,
+                    actor_id: format!("person:{OWNER_ID}"),
                     operation_id: "seed-team-calls-1".into(),
                     agent_session: None,
                     portolan_base: None,

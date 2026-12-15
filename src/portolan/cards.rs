@@ -103,6 +103,11 @@ impl Profile {
             )
         }
     }
+    /// Expose the `offering` kind for a non-owner grantee holding active
+    /// non-revoked, non-expired Account Grants (`req-v2a106`).
+    pub fn with_granted_offerings(self) -> Self {
+        Self(self.0 | Self::verified(&["offering"]).0)
+    }
     pub fn independent(self) -> Self {
         Self(self.0 & !Self::verified(&["session", "call"]).0)
     }

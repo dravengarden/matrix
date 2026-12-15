@@ -47,6 +47,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(profiles::api_bind_profile),
         )
         .route("/api/admission/metrics", get(api_admission_metrics))
+        .layer(Extension(Arc::new(preferences::Challenges::default())))
 }
 
 pub(super) fn error_response(

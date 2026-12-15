@@ -20,6 +20,11 @@ pub(super) struct Inputs {
     pub p10_is_owner: bool,
     pub p10_grantee_grants: Vec<crate::store::p10_management::P10GranteeGrantView>,
     pub p10_profiles: Vec<crate::store::p10_management::P10ManagementProfileRecord>,
+    pub p10_bindings: Vec<crate::store::p10_management::P10ProfileBindingRecord>,
+    pub p10_bound_profiles: BTreeMap<
+        (crate::store::p10_management::P10ProfileKind, String, i64),
+        crate::store::p10_management::P10ManagementProfileRecord,
+    >,
     pub p10_metrics: Option<crate::store::p10_management::P10OwnerAdmissionMetrics>,
     pub p10_connected_hosts: Vec<String>,
 }
@@ -195,7 +200,7 @@ impl Plan {
         if matches!(self.kind.name, "agent" | "account") {
             reads += self.refs.len();
         }
-        reads += adapters::p10_facets::pin(h, self, &mut inputs).await?;
+        reads += adapters::p10_facets::pin_p10_inputs(self, h, &mut inputs).await?;
         self.cost.nodes = self.cost.nodes.max(
             reads
                 + self.cost.expanded

@@ -177,6 +177,21 @@ pub struct NewP10AccountGrant {
     pub now_ms: i64,
 }
 
+/// Exact pinned dependency revision for a P10 Portolan B profile (`req-v2a108`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct P10ProfileDependency {
+    pub kind: P10ProfileKind,
+    pub slug: String,
+    pub revision: i64,
+}
+
+impl P10ProfileDependency {
+    pub fn portolan_ref(&self) -> String {
+        format!("{}/{}", self.kind.portolan_kind(), self.slug)
+    }
+}
+
 /// Versioned Portolan B management profile record (`p10_management_profiles`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct P10ManagementProfileRecord {
@@ -185,8 +200,10 @@ pub struct P10ManagementProfileRecord {
     pub slug: String,
     pub revision: i64,
     pub payload_json: String,
+    pub dependencies: Vec<P10ProfileDependency>,
     pub payload_digest: String,
     pub archived: bool,
+    pub actor_id: String,
     pub created_at_ms: i64,
     pub operation_id: String,
 }
@@ -199,8 +216,10 @@ pub struct PutP10ManagementProfile {
     pub slug: String,
     pub expected_revision: i64,
     pub payload_json: String,
+    pub dependencies: Vec<P10ProfileDependency>,
     pub payload_digest: String,
     pub archived: bool,
+    pub actor_id: String,
     pub operation_id: String,
     pub agent_session: Option<String>,
     pub portolan_base: Option<i64>,
@@ -242,7 +261,30 @@ pub struct NewP10ProfileBinding {
     pub profile_slug: String,
     pub profile_revision: i64,
     pub payload_digest: String,
+    pub operation_id: String,
+    pub agent_session: Option<String>,
+    pub privileged: bool,
+    pub portolan_base: Option<i64>,
+    pub portolan_digest: Option<String>,
+    pub expected_prior_digest: Option<String>,
     pub now_ms: i64,
+}
+
+/// Durable authoritative ceiling snapshots resolved from host, owner, and user state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct P10AuthoritativeCeilings {
+    pub host_revision: u64,
+    pub owner_revision: u64,
+    pub user_revision: u64,
+    pub enrolled_machines: BTreeSet<String>,
+    pub owner_offerings: BTreeSet<String>,
+    pub max_depth: u64,
+    pub design_rounds: u64,
+    pub implementation_rounds: u64,
+    pub max_age_seconds: u64,
+    pub max_cpu_millis: u64,
+    pub max_memory_mib: u64,
+    pub max_slots: u64,
 }
 
 /// Per-`(pool, window_id, kind)` budget accounting summary without double counting.
@@ -256,6 +298,7 @@ pub struct P10BudgetPoolSummary {
     pub reserved_amount: i64,
     pub unknown_amount: i64,
     pub remaining_amount: i64,
+    pub is_current_window: bool,
 }
 
 /// Owner-only budget and admission summary metrics (`req-v2a107`, `req-v2a108`).
@@ -267,10 +310,12 @@ pub struct P10OwnerAdmissionMetrics {
     pub total_reserved_usd_micros: i64,
     pub total_unknown_usd_micros: i64,
     pub total_remaining_usd_micros: i64,
+    pub tightest_remaining_usd_micros: i64,
     pub admitted_count: i64,
     pub denied_count: i64,
     pub deferred_count: i64,
     pub active_freezes: i64,
+    pub active_freeze_scopes: Vec<(String, String)>,
     pub live_cutover_enabled: bool,
 }
 
@@ -405,11 +450,145 @@ pub fn validate_grant_input(req: &NewP10AccountGrant) -> Result<()> {
     Ok(())
 }
 
-/// Build the canonical Portolan B document JSON for a P10 management profile.
+/// Validate authoritative stored account/credential/entitlement state before
+/// issuing a non-owner Account Grant (`req-v2a102`, `req-v2a106`).
+/// Never trusts caller-supplied schema, provider, runtime, or realm.
+pub fn validate_stored_grant_authority(
+    req: &NewP10AccountGrant,
+    stored_schema: &str,
+    stored_vendor: &str,
+    stored_runtime: &str,
+    stored_realm: &str,
+) -> Result<(String, P10AccountGrantScope)> {
+    let schema_lower = stored_schema.trim().to_ascii_lowercase();
+    let vendor_lower = stored_vendor.trim().to_ascii_lowercase();
+    let runtime_lower = stored_runtime.trim().to_ascii_lowercase();
+    let realm_lower = stored_realm.trim().to_ascii_lowercase();
+
+    ensure!(
+        !is_account_owner_only_schema(&schema_lower),
+        "account_owner_only_schema"
+    );
+    ensure!(
+        SHAREABLE_GRANT_SCHEMAS.contains(&schema_lower.as_str()),
+        "unshareable_credential_schema"
+    );
+    let runtime_is_pi =
+        matches!(runtime_lower.as_str(), "pi" | "matrix-pi") || vendor_lower.contains("matrix-pi");
+    let anthropic_or_oauth = realm_lower == "anthropic"
+        || vendor_lower == "anthropic"
+        || schema_lower.contains("anthropic")
+        || schema_lower.contains("oauth")
+        || schema_lower.contains("claude");
+    ensure!(
+        !(runtime_is_pi && anthropic_or_oauth),
+        "forbidden_pi_anthropic_oauth"
+    );
+    ensure!(
+        vendor_lower != "anthropic" && realm_lower == "ordinary",
+        "account_owner_only_schema"
+    );
+
+    // Reject any mismatch between caller-declared fields and authoritative stored state.
+    ensure!(
+        req.credential_schema
+            .trim()
+            .eq_ignore_ascii_case(&schema_lower),
+        "credential_schema_mismatch"
+    );
+    if let Some(ref caller_provider) = req.scope.provider {
+        ensure!(
+            caller_provider.trim().eq_ignore_ascii_case(&vendor_lower),
+            "provider_scope_mismatch"
+        );
+    }
+    if let Some(ref caller_runtime) = req.scope.runtime {
+        let cr = caller_runtime.trim().to_ascii_lowercase();
+        let runtime_matches = cr == runtime_lower
+            || (cr == "pi" && runtime_lower == "matrix-pi")
+            || (cr == "matrix-pi" && runtime_lower == "pi");
+        ensure!(runtime_matches, "runtime_scope_mismatch");
+    }
+    if let Some(ref caller_realm) = req.scope.credential_realm {
+        ensure!(
+            caller_realm.trim().eq_ignore_ascii_case(&realm_lower),
+            "realm_scope_mismatch"
+        );
+    }
+
+    let mut derived_scope = req.scope.clone();
+    derived_scope.runtime = Some(runtime_lower);
+    derived_scope.provider = Some(vendor_lower);
+    derived_scope.credential_realm = Some(realm_lower);
+    Ok((schema_lower, derived_scope))
+}
+
+fn canonical_json_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys
+                .into_iter()
+                .map(|k| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(k).unwrap_or_default(),
+                        canonical_json_value(&map[k])
+                    )
+                })
+                .collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        serde_json::Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().map(canonical_json_value).collect();
+            format!("[{}]", parts.join(","))
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// Normalize and validate profile dependency pins (sorted, unique, valid slugs/revisions).
+pub fn normalize_dependencies(deps: &[P10ProfileDependency]) -> Result<Vec<P10ProfileDependency>> {
+    ensure!(deps.len() <= 32, "too_many_dependencies");
+    let mut out = deps.to_vec();
+    out.sort();
+    for dep in &out {
+        ensure!(
+            valid_slug(&dep.slug) && dep.revision > 0,
+            "invalid_dependency"
+        );
+    }
+    let before = out.len();
+    out.dedup_by(|a, b| a.kind == b.kind && a.slug == b.slug);
+    ensure!(out.len() == before, "duplicate_dependency");
+    Ok(out)
+}
+
+/// Compute the canonical SHA-256 payload digest committing to BOTH `fields`
+/// and exact pinned `dependencies` (`req-v2a108`).
+pub fn compute_profile_payload_digest(
+    payload_json: &str,
+    dependencies: &[P10ProfileDependency],
+) -> Result<String> {
+    let fields: serde_json::Value = serde_json::from_str(payload_json)?;
+    ensure!(fields.is_object(), "profile payload must be a JSON object");
+    let deps = normalize_dependencies(dependencies)?;
+    let envelope = serde_json::json!({
+        "dependencies": deps,
+        "fields": fields,
+    });
+    let canonical = canonical_json_value(&envelope);
+    Ok(crate::digest::hex_sha256(canonical.as_bytes()))
+}
+
+/// Build the canonical Portolan B document JSON for a P10 management profile,
+/// preserving exact dependency references for lossless checkout round-trips.
 pub fn portolan_profile_projection(
     kind: P10ProfileKind,
     slug: &str,
     payload_json: &str,
+    dependencies: &[P10ProfileDependency],
     archived: bool,
 ) -> Result<String> {
     if archived {
@@ -420,10 +599,18 @@ pub fn portolan_profile_projection(
     }
     let fields: serde_json::Value = serde_json::from_str(payload_json)?;
     ensure!(fields.is_object(), "profile payload must be a JSON object");
-    Ok(serde_json::to_string(&serde_json::json!({
-        "version": 1,
-        "kind": kind.portolan_kind(),
-        "id": slug,
-        "fields": fields,
-    }))?)
+    let deps = normalize_dependencies(dependencies)?;
+    let mut doc = serde_json::Map::new();
+    doc.insert("version".into(), serde_json::json!(1));
+    doc.insert("kind".into(), serde_json::json!(kind.portolan_kind()));
+    doc.insert("id".into(), serde_json::json!(slug));
+    doc.insert("fields".into(), fields);
+    if !deps.is_empty() {
+        let dep_refs: Vec<String> = deps
+            .iter()
+            .map(P10ProfileDependency::portolan_ref)
+            .collect();
+        doc.insert("dependencies".into(), serde_json::json!(dep_refs));
+    }
+    Ok(canonical_json_value(&serde_json::Value::Object(doc)))
 }

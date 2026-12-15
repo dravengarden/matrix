@@ -2,7 +2,7 @@
 
 use super::types::{
     NewP10AccountGrant, P10AccountGrantLimits, P10AccountGrantRecord, P10AccountGrantScope,
-    P10GranteeGrantView, valid_id, validate_grant_input,
+    P10GranteeGrantView, valid_id, validate_grant_input, validate_stored_grant_authority,
 };
 use crate::store::{StorageBackend, Store, observed_sql as sql};
 use anyhow::{Context as _, Result, ensure};
@@ -91,9 +91,139 @@ macro_rules! write_backend {
     };
 }
 
+#[derive(sqlx::FromRow)]
+struct AuthoritativeAccountMeta {
+    vendor: String,
+    kind: String,
+    credential_schema: String,
+    custody: String,
+    credential_lifecycle: String,
+    identity_scope: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct AuthoritativeEntitlement {
+    entitlement_id: String,
+    vendor: String,
+    kind: String,
+    source_account_id: String,
+}
+
+fn verify_registry_account(registry_json: &str, account_id: &str) -> Result<String> {
+    let reg: serde_json::Value =
+        serde_json::from_str(registry_json).context("invalid_provider_account_registry")?;
+    let accounts = reg
+        .get("accounts")
+        .and_then(serde_json::Value::as_array)
+        .context("missing_registry_accounts")?;
+    let entry = accounts
+        .iter()
+        .find(|a| a.get("id").and_then(serde_json::Value::as_str) == Some(account_id))
+        .context("account_not_found_in_registry")?;
+    let enabled = entry
+        .get("enabled")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let revoking = entry
+        .get("revoking")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    ensure!(enabled && !revoking, "account_disabled_or_revoking");
+    let provider_id = entry
+        .get("provider_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .context("account_missing_provider_id")?;
+    Ok(provider_id.to_owned())
+}
+
+fn derive_stored_realm(vendor: &str, schema: &str) -> &'static str {
+    let v = vendor.trim().to_ascii_lowercase();
+    let s = schema.trim().to_ascii_lowercase();
+    if v == "anthropic" || s.contains("anthropic") || s.contains("claude") {
+        "anthropic"
+    } else if s.contains("oauth")
+        || s.contains("antigravity")
+        || s.contains("ultra")
+        || s.contains("subscription")
+    {
+        "restricted"
+    } else {
+        "ordinary"
+    }
+}
+
+macro_rules! resolve_stored_grant_tx {
+    ($tx:expr, $req:expr) => {{
+        let registry_json: String = sql::query_scalar(
+            "SELECT value FROM provider_account_registries \
+             WHERE owner_user_id=$1 ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(&$req.owner_user_id)
+        .fetch_optional(&mut *$tx)
+        .await?
+        .context("owner_account_registry_not_found")?;
+        let registry_provider_id = verify_registry_account(&registry_json, &$req.account_id)?;
+
+        let meta: AuthoritativeAccountMeta = sql::query_as(
+            "SELECT vendor, kind, credential_schema, custody, credential_lifecycle, identity_scope \
+             FROM account_metadata WHERE owner_user_id=$1 AND account_id=$2",
+        )
+        .bind(&$req.owner_user_id)
+        .bind(&$req.account_id)
+        .fetch_optional(&mut *$tx)
+        .await?
+        .context("account_metadata_not_found")?;
+        ensure!(meta.credential_lifecycle == "ready", "account_not_ready");
+        ensure!(
+            meta.kind == "api_key" && meta.custody == "portable",
+            "account_not_shareable"
+        );
+
+        let ent: AuthoritativeEntitlement = sql::query_as(
+            "SELECT e.entitlement_id, e.vendor, e.kind, e.source_account_id \
+             FROM provider_accounts pa \
+             JOIN entitlements e \
+               ON e.owner_user_id = pa.owner_user_id \
+              AND e.entitlement_id = pa.entitlement_id \
+             WHERE pa.owner_user_id=$1 AND pa.account_id=$2",
+        )
+        .bind(&$req.owner_user_id)
+        .bind(&$req.account_id)
+        .fetch_optional(&mut *$tx)
+        .await?
+        .context("account_entitlement_not_found")?;
+        ensure!(
+            ent.entitlement_id == $req.entitlement_id
+                && ent.source_account_id == $req.account_id
+                && ent.kind == "api_key"
+                && ent.vendor.eq_ignore_ascii_case(&meta.vendor),
+            "entitlement_mismatch"
+        );
+
+        let stored_runtime = if !meta.identity_scope.trim().is_empty() {
+            meta.identity_scope.as_str()
+        } else {
+            registry_provider_id.as_str()
+        };
+        let stored_realm = derive_stored_realm(&meta.vendor, &meta.credential_schema);
+        validate_stored_grant_authority(
+            $req,
+            &meta.credential_schema,
+            &meta.vendor,
+            stored_runtime,
+            stored_realm,
+        )?
+    }};
+}
+
 impl Store {
     /// Issue a person-authorized, revocable non-owner Account Grant for an
     /// explicitly shareable credential schema (`req-v2a106`).
+    ///
+    /// Authoritative schema, vendor, runtime, and realm are derived strictly
+    /// from the owner's stored `provider_account_registries`, `account_metadata`,
+    /// `provider_accounts`, and `entitlements` inside the write transaction.
     pub async fn p10_issue_account_grant(
         &self,
         req: &NewP10AccountGrant,
@@ -106,10 +236,10 @@ impl Store {
         let tasks_json = serde_json::to_string(&req.allowed_tasks)?;
         let agents_json = serde_json::to_string(&req.allowed_agents)?;
         let offerings_json = serde_json::to_string(&req.allowed_offerings)?;
-        let scope_json = serde_json::to_string(&req.scope)?;
         let limits_json = serde_json::to_string(&req.limits)?;
-        let schema_norm = req.credential_schema.to_ascii_lowercase();
         let row: GrantRow = write_backend!(self, "p10_management::issue_grant", tx, _is_pg, {
+            let (derived_schema, derived_scope) = resolve_stored_grant_tx!(tx, req);
+            let scope_json = serde_json::to_string(&derived_scope)?;
             sql::query(
                 "INSERT INTO p10_account_grants \
                  (owner_user_id,grant_id,grantee_principal,account_id,credential_id,\
@@ -124,7 +254,7 @@ impl Store {
             .bind(&req.account_id)
             .bind(&req.credential_id)
             .bind(&req.entitlement_id)
-            .bind(&schema_norm)
+            .bind(&derived_schema)
             .bind(&tasks_json)
             .bind(&agents_json)
             .bind(&offerings_json)
@@ -206,6 +336,19 @@ impl Store {
         grantee_principal: &str,
         now_ms: i64,
     ) -> Result<Vec<P10GranteeGrantView>> {
+        let bindings = self
+            .p10_list_grantee_active_grant_bindings(grantee_principal, now_ms)
+            .await?;
+        Ok(bindings.into_iter().map(|(_, view)| view).collect())
+    }
+
+    /// Server-internal helper returning `(owner_user_id, P10GranteeGrantView)` for
+    /// resolving granted Offering cards without exposing `owner_user_id` to grantees.
+    pub async fn p10_list_grantee_active_grant_bindings(
+        &self,
+        grantee_principal: &str,
+        now_ms: i64,
+    ) -> Result<Vec<(String, P10GranteeGrantView)>> {
         ensure!(
             valid_id(grantee_principal) && now_ms > 0,
             "invalid_grantee_lookup"
@@ -227,7 +370,8 @@ impl Store {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let rec = row.into_record()?;
-            out.push(P10GranteeGrantView::from(&rec));
+            let view = P10GranteeGrantView::from(&rec);
+            out.push((rec.owner_user_id, view));
         }
         Ok(out)
     }

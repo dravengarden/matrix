@@ -5,6 +5,7 @@
 //! - Owner-only budget & admission summary metrics over `p10_reservation_ledger`
 //!   and `p10_admission_records`.
 
+mod ceilings;
 mod grants;
 mod metrics;
 mod profiles;
