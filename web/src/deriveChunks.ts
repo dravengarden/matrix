@@ -117,20 +117,44 @@ export type RenderItem = { key: string } & (
 // Store timelines are immutable arrays. Transcript and Composer often derive
 // the same array in one render, so share the fold by identity.
 export const DERIVE_CACHE = new WeakMap<Envelope[], RenderItem[]>();
-const TIMELINE_PARENT = new WeakMap<Envelope[], Envelope[]>();
+const TIMELINE_PARENT = new WeakMap<Envelope[], { ancestor: Envelope[]; streaming: boolean }>();
+// A coalesced envelope keeps its first seq. Preserve the newest raw seq
+// across history merges too, so late deliveries cannot qualify as appends.
+const HIGH_WATER = new WeakMap<Envelope[], number>();
 
 /** Record immutable timeline ancestry so a new derivation can preserve the
  * identity of unchanged render rows. The store calls this whenever it creates
  * a successor array; WeakMap keys keep released history collectible. */
-export function linkTimeline(next: Envelope[], previous: Envelope[]): Envelope[] {
-  if (next !== previous) {
-    // Point straight at the latest derivable ancestor instead of chaining every
-    // per-token array. Subscriber notifications are frame-batched, so several
-    // intermediate arrays may never render; a chain would retain all of them.
-    const ancestor = DERIVE_CACHE.has(previous) ? previous : TIMELINE_PARENT.get(previous);
-    if (ancestor) TIMELINE_PARENT.set(next, ancestor);
+export function linkTimeline(next: Envelope[], previous: Envelope[], live?: Envelope): Envelope[] {
+  if (next === previous) return next;
+  const priorSeq = HIGH_WATER.get(previous) ?? previous.at(-1)?.seq ?? -1;
+  HIGH_WATER.set(next, Math.max(priorSeq, live?.seq ?? -1, next.at(-1)?.seq ?? -1));
+
+  // Skip unpainted arrays without retaining a per-token chain. Only the
+  // live reducer certifies a tail edit. A batch may skip more replacements
+  // of the same envelope, never an unrelated edit or a second append.
+  const pending = TIMELINE_PARENT.get(previous);
+  const ancestor = DERIVE_CACHE.has(previous) ? previous : pending?.ancestor;
+  if (ancestor) {
+    const streaming =
+      live?.kind === "update" &&
+      live.seq > priorSeq &&
+      (live.update.sessionUpdate === "agent_message_chunk" ||
+        live.update.sessionUpdate === "agent_thought_chunk") &&
+      live.update.content?.type === "text" &&
+      (ancestor === previous || (pending?.streaming === true && next.length === previous.length));
+    TIMELINE_PARENT.set(next, { ancestor, streaming });
   }
   return next;
+}
+
+export function streamingParent(timeline: Envelope[]): Envelope[] | undefined {
+  const parent = TIMELINE_PARENT.get(timeline);
+  return parent?.streaming ? parent.ancestor : undefined;
+}
+
+export function forgetTimelineParent(timeline: Envelope[]): void {
+  TIMELINE_PARENT.delete(timeline);
 }
 
 function sameChunks(a: ContentChunk[], b: ContentChunk[]): boolean {
@@ -157,7 +181,7 @@ function sameStrings(a: string[], b: string[]): boolean {
 /** Cheap semantic equality for structural sharing. Large tool payloads stay
  * reference-compared: unchanged envelopes retain their nested object identity,
  * while an actual tool update supplies a new object and must re-render. */
-function sameRenderItem(a: RenderItem, b: RenderItem): boolean {
+export function sameRenderItem(a: RenderItem, b: RenderItem): boolean {
   if (a.kind !== b.kind || a.key !== b.key) return false;
   switch (a.kind) {
     case "message":
@@ -254,7 +278,7 @@ function sameRenderItem(a: RenderItem, b: RenderItem): boolean {
 export function shareUnchangedRows(timeline: Envelope[], items: RenderItem[]): RenderItem[] {
   const parent = TIMELINE_PARENT.get(timeline);
   TIMELINE_PARENT.delete(timeline);
-  const previous = parent ? DERIVE_CACHE.get(parent) : undefined;
+  const previous = parent ? DERIVE_CACHE.get(parent.ancestor) : undefined;
   if (!previous?.length || !items.length) return items;
   const byKey = new Map(previous.map((item) => [item.key, item]));
   let changed = false;
