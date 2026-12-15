@@ -135,3 +135,75 @@ Source: `components/server-runtime/src/server/capability_exposure.rs`,
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::default_matrix_matches_exact_provider_and_run_mode`
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::commands_cannot_widen_beyond_antigravity_remote`
 - Verified-by: `test:components/server-runtime/src/server/capability_exposure/tests.rs::hard_invariants_override_all_four_creation_switches_only`
+
+### req-v2p701: Bind independent revisioned resources to Agents
+
+Add skills, mcp_servers and policy_profiles with immutable rows keyed by
+(owner_user_id, id, revision), versioned payload, digest and archival state
+on the latest revision. Allocate IDs through model::short_id. Append through
+expected-head comparison. Add agent_skills, agent_mcp_servers and
+agent_policy_profiles with owner, agent_id, agent_revision, resource ID,
+resource revision and optional narrowing constraints. Use same-owner foreign
+keys to agent_revisions and the respective registry. Allow each resource ID
+once per Agent revision and reuse across Agents. Adopt a complete binding
+set in the transaction appending the Agent revision. Forbid destructive
+deletion of referenced history. Archive blocks new selection. Ship additive
+PostgreSQL and SQLite migrations and `components/store/src/store/copy.rs`
+parity, including old snapshots with absent fields.
+
+Skills declare compatible Runtimes, optional Agent allowlist and required
+capabilities. Require all constraints. Expose metadata, summary/triggers and
+explicit content loads separately under req-g10009. A Skill never grants
+its requirements. MCP Servers declare supported transport, placement and
+tool allowlist. Bind stdio only on an explicitly supported Runtime or
+Workspace Machine and remote HTTP only at an authorized endpoint. Reject
+unsupported pairs, missing grants and unreachable required bindings before
+launch. Keep secret references and material out of Cards, logs and digests
+visible to callers. Preserve explicit binding epoch and delivery validation
+under req-g1000a. A registry row alone cannot start a server.
+
+- Verified-by: manual:Copy PostgreSQL to SQLite with shared rows and pinned old revisions. Reject cross-owner links, incompatible Skills, placement mismatches and revoked grants.
+
+### req-v2p702: Resolve authority by monotonic intersection
+
+Define `EffectivePolicy::resolve` as a deterministic, side-effect-free operation
+over typed, revisioned inputs returning a decision and bounded reason codes.
+Intersect global gates, Vendor and Identity floors, Credential restrictions,
+applicable grant, both Machine floors and capabilities, Runtime capabilities,
+User ceiling, all Policy Profiles, Agent bindings, Route, Workspace, parent
+lineage, trigger or caller grant and session or call overrides. Today's owner
+has an unrestricted User ceiling only. Require all mandatory inputs and
+reject unknown or contradictory policy. An absent optional overlay contributes
+no restriction. An explicit empty allowlist denies all.
+
+Intersect allowed actions, tools, MCP methods, MCP signed `Binding.sources`
+allowlists, targets and placements, preserving empty-source-list denial. Union
+denials and required approvals. Take the lowest compatible spend, concurrency
+and delegation limits. Require a sandbox satisfying every restriction or deny.
+A caller may narrow only. Reject attempted escalation under req-g10008.
+Use the same resolver for preview and admission. Enforce again at dispatch,
+relay delivery (including Machine MCP source forwarding), continuation and
+resume against the frozen maximum and current mandatory restrictions. A later
+relaxation cannot expand a session.
+
+- Verified-by: manual:Run generated property tests replacing each input (including MCP source allowlists) by a subset and assert no added action, source, larger limit, weaker sandbox or lost approval. Check permutation, idempotence, empty sets, missing floors, conflicting constraints and rollback parity.
+
+### req-v2p703: Pin the admitted policy in the session binding
+
+Persist the required policy schema version with the authoritative session
+creation intent before creating `session_agents`, and mark post-cutover rows
+pending until binding, nullable `policy_digest` and `policy_snapshot` commit
+together before dispatch. Hash versioned RFC 8785 canonical JSON
+with SHA-256 over the resolved maximum (including MCP `sources`), sorted
+resource IDs and revisions, binding epochs, placement, input revisions and
+permitted secret-free constraints. Bind to owner, session incarnation,
+agent_no and Agent revision. Use identical encoding on both stores. Keep
+recovery independent of mutable heads. Refuse startup reconciliation,
+reactivation or recovery of any post-cutover session whose required snapshot
+is pending, missing, corrupt or mismatched without falling back to legacy
+admission. Leave every pre-cutover row untouched on its existing enforcement
+path. Preserve live configuration within the maximum and honor revocations
+immediately. Never restart workers, regenerate MCP plans or replace queued
+work on adoption.
+
+- Verified-by: manual:Compare deterministic hashes across stores and orderings, crash between session creation intent and binding, run startup reconciliation after row loss, corrupt one snapshot, revoke and restore a binding, and resume old and new sessions after Controller restart.

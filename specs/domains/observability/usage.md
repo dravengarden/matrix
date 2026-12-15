@@ -124,3 +124,50 @@ A failed read must remain distinguishable from an empty window. Opening or
 refreshing these views only reads local observations.
 
 - Verified-by: manual:Render priced API, Gemini, empty, failed read and throttled account fixtures in rows and details without network collection.
+
+### req-v2p602: Attribute usage once per observed turn and pool
+
+Target ``specs/domains/observability/usage.md``. In Usage & Quotas offer all Agents
+for the Account and a filter by immutable Agent ID across revisions, including
+archived IDs. Aggregate the current group's authorized Credential set at read
+time. Explain that changing membership regroups history. Match owner, provider
+and provider_account_id on turn_cache_facts. Deduplicate by session_id,
+session_created_at_ms and turn_end_seq before counting turns. Preserve each
+model contribution exactly once. Persist nullable Agent ID and revision on
+new facts in both stores and copier from the exact session_agents binding.
+Backfill only on proven session incarnation, agent_no and Credential match.
+Keep unknowns in account totals as unattributed and outside Agent filters.
+Never join against the current Agent head or lose attribution on purge.
+
+Reuse req-p8v4km, req-d4t7wk and req-z9n3ka for UTC today, trailing 7/30 days,
+tokens, cache share from summed counts and estimated USD. Withhold incomplete
+estimates. Display independent anthropic-ratelimit-* and x-ratelimit-* evidence
+and last 429 at Credential scope. Never allocate that headroom to an Agent.
+Deduplicate windows through an authoritative observation-to-pool mapping
+(preserving P1 provenance on `entitlements` and `quota_pools` while allowing
+multiple linked Credential observations to reference one verified upstream
+pool key) by owner, verified pool key, meter and window using newest valid
+observations. Only explicit verified common pool identity permits coalescing;
+keep unverified or unknown-meter pools separate even when labels and reset
+times match. Never sum percentages or infer a subscription window from passive
+spend. Filtering turns leaves shared pool labels and values intact.
+
+- Verified-by: manual:Reconcile two Agents sharing one Credential plus an API sibling, unknown turns, purged sessions, shared and independent windows with identical labels/resets, missing prices and a historical 429 before and after unlink.
+
+### req-v2p603: Show preferred quota windows in the compact Status Bar
+
+Target ``specs/domains/observability/usage.md``. Extend `web/src/desktop/DesktopTopBarUsage.tsx`
+and `web/src/aboutPreferences.ts` with owner-scoped visibility, meter and window
+order per Identity in owner preferences. Register the display settings as
+neutral under req-v2c010 with scoped discovery and preference writes. Migrate existing choices without enabling hidden rows.
+Show current session's visible Identity first, then saved order. Render Vendor
+badge and handle once. Default Husky to Gemini 5h then W without a group label,
+Lark and Pika to W then 5h. W means weekly. Match by window semantics.
+Show remaining percentage and emphasize the lowest fresh remaining value.
+When space permits only one window show that tightest value with its label,
+breaking ties by saved order. Reserve widths and expose overflow by keyboard
+and touch with full meter, reset time, freshness and Credential detail.
+Mark stale values, distinguish unknown from zero and omit unsupported windows.
+Use cached reads only. Preserve explicit refresh admission under req-y20002.
+
+- Verified-by: manual:Render Husky, Lark and Pika at wide and narrow widths, reorder and reload, then replay missing, stale and zero windows without starting collectors.

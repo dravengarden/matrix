@@ -217,3 +217,36 @@ Source: `components/server-auth/src/server/operator_approval.rs`.
 
 - Verified-by: `test:components/server-auth/src/server/operator_approval/tests.rs::cookie_revocation_role_changes_and_user_disable_are_rechecked_and_sticky`
 - Verified-by: `test:components/server-auth/src/server/operator_approval/tests.rs::authority_binds_the_complete_intent_and_never_falls_back_to_auth_off`
+
+### req-v2p601: Let a person group same-Vendor Identities reversibly
+
+Target `specs/domains/accounts/preferences-and-controls.md`. Add an owner-only
+link/unlink preview in Settings → Accounts. Show both handles, Vendor, affected
+Credentials and post-change grouping. Require explicit confirmation of one
+upstream identity and selected primary. Recheck person, owner, current signed
+Vendor, registry membership, lifecycle, source lineage and expected revisions
+inside the write. Refuse stale, incomplete, revoked, mixed-owner or cross-Vendor
+inputs atomically. Expose at most ask_owner through MCP. Never infer consent
+from matching labels, emails, fingerprints, models or quota observations.
+
+Classify grouping as C under req-v2c010 and keep raw facts analytical.
+Add identity_links as a presentation overlay in PostgreSQL and SQLite and
+`components/store/src/store/copy.rs`. Key by owner_user_id and member Identity ID,
+with same-owner and Vendor composite references to identities for member and
+primary. Lock involved roots in ID order, compare group revisions, forbid
+self-links, chains and cycles. Attach only independent leaves to a root.
+Unlink a leaf by deleting its edge. Detach all leaves before changing root.
+Advance affected Identity revisions and audit actor, operation ID, before/after
+IDs and result in the transaction. Deduplicate retries by owner and operation.
+Ignore invalid enrichment and render independent Credentials. Preserve
+provider_accounts.entitlement_id, source IDs, Entitlements, quota_pools,
+secret material, custody, generation, browser links and Agent slugs.
+
+Group the Account Card by effective primary with distinct Entitlements and
+Credential rows, including subscription and API key for one upstream account.
+Keep each action keyed to its original Credential. Use confirmed Vendor
+badges G for Google, O for OpenAI and A for Anthropic with accessible full
+names. Fall back to Vendor text for unmapped values. Keep P4 account refs
+stable and expose authorized grouping via Identity links.
+
+- Verified-by: manual:Race link against unlink and revocation on both stores, copy and restart, verify independent sign-in and exact restoration, and deny agent and foreign-owner writes.
