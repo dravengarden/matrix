@@ -552,6 +552,53 @@ fn valid_floor_toml(kind: HostKind, ipv4: Ipv4Addr, enrollment_key_sha256: &str)
     }
 }
 
+fn valid_controller_placement_toml(
+    kind: HostKind,
+    ipv4: Ipv4Addr,
+    enrollment_key_sha256: &str,
+    machine_floor_digest: &str,
+) -> String {
+    if kind == HostKind::Ovh {
+        format!(
+            "version = 1\n\n\
+             [machines.\"{enrollment_key_sha256}\"]\n\
+             trusted_tags = [\"egress-ovh\", \"ipv4-static\", \"antigravity-runtime\"]\n\
+             ipv4_egress = \"{ipv4}\"\n\
+             floor_file_digest = \"{machine_floor_digest}\"\n\n\
+             [vendor.anthropic]\n\
+             require_all = [\"egress-ovh\", \"ipv4-static\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = true\n\n\
+             [vendor.google.runtime.antigravity]\n\
+             require_all = [\"antigravity-runtime\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = false\n"
+        )
+    } else {
+        let ovh_key = sha256_hex(b"enroll:Ovh");
+        let ovh_digest = sha256_hex(b"ovh-machine-floor");
+        format!(
+            "version = 1\n\n\
+             [machines.\"{ovh_key}\"]\n\
+             trusted_tags = [\"egress-ovh\", \"ipv4-static\", \"antigravity-runtime\"]\n\
+             ipv4_egress = \"198.51.100.10\"\n\
+             floor_file_digest = \"{ovh_digest}\"\n\n\
+             [machines.\"{enrollment_key_sha256}\"]\n\
+             trusted_tags = [\"antigravity-runtime\"]\n\
+             ipv4_egress = \"{ipv4}\"\n\
+             floor_file_digest = \"{machine_floor_digest}\"\n\n\
+             [vendor.anthropic]\n\
+             require_all = [\"egress-ovh\", \"ipv4-static\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = true\n\n\
+             [vendor.google.runtime.antigravity]\n\
+             require_all = [\"antigravity-runtime\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = false\n"
+        )
+    }
+}
+
 pub(crate) fn write_local_root_fixture(
     dir: &std::path::Path,
     provider: Provider,
@@ -561,18 +608,42 @@ pub(crate) fn write_local_root_fixture(
     let (v, mut e) = fixture(provider, kind, boundary);
     let canonical_dir = std::fs::canonicalize(dir).unwrap();
     set_mode(&canonical_dir, 0o700);
-    let floor_path = canonical_dir.join("machine-floor.toml");
     let key_path = canonical_dir.join("verifying.key");
     let manifest_path = canonical_dir.join("local-root.json");
 
     let key_bytes = signer().public_key().as_ref().to_vec();
     let key_sha256 = sha256_hex(&key_bytes);
     let enrollment_key_sha256 = sha256_hex(format!("enroll:{kind:?}").as_bytes());
-    let floor_text = valid_floor_toml(kind, v.roots.ipv4, &enrollment_key_sha256);
-    let floor_bytes = floor_text.as_bytes();
-    let floor_digest = sha256_hex(floor_bytes);
+    let machine_floor_text = valid_floor_toml(kind, v.roots.ipv4, &enrollment_key_sha256);
+    let machine_floor_digest = sha256_hex(machine_floor_text.as_bytes());
 
-    std::fs::write(&floor_path, floor_bytes).unwrap();
+    let (floor_path, floor_bytes, placement_file_digest, manifest_floor_digest) = match boundary {
+        Boundary::Machine => (
+            canonical_dir.join("machine-floor.toml"),
+            machine_floor_text.into_bytes(),
+            None,
+            Some(machine_floor_digest.clone()),
+        ),
+        Boundary::Controller => {
+            let placement_text = valid_controller_placement_toml(
+                kind,
+                v.roots.ipv4,
+                &enrollment_key_sha256,
+                &machine_floor_digest,
+            );
+            let placement_bytes = placement_text.into_bytes();
+            let placement_digest = sha256_hex(&placement_bytes);
+            assert_ne!(placement_digest, machine_floor_digest);
+            (
+                canonical_dir.join("placement.toml"),
+                placement_bytes,
+                Some(placement_digest),
+                None,
+            )
+        }
+    };
+
+    std::fs::write(&floor_path, &floor_bytes).unwrap();
     std::fs::write(&key_path, &key_bytes).unwrap();
     set_mode(&floor_path, 0o600);
     set_mode(&key_path, 0o600);
@@ -582,7 +653,7 @@ pub(crate) fn write_local_root_fixture(
         HostKind::Ovh => BTreeSet::from([Provider::Antigravity]),
         _ => r.google.clone(),
     };
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "version": 1,
         "boundary": r.boundary,
         "ovh": r.ovh,
@@ -590,7 +661,6 @@ pub(crate) fn write_local_root_fixture(
         "enrollment": r.enrollment,
         "enrollment_key_sha256": enrollment_key_sha256,
         "kind": r.kind,
-        "floor_digest": floor_digest,
         "verifying_key_sha256": key_sha256,
         "challenge": r.challenge,
         "route": r.route,
@@ -603,10 +673,16 @@ pub(crate) fn write_local_root_fixture(
         "registered": r.registered,
         "account": r.account,
     });
+    if let Some(d) = manifest_floor_digest {
+        manifest["floor_digest"] = serde_json::json!(d);
+    }
+    if let Some(d) = placement_file_digest {
+        manifest["placement_file_digest"] = serde_json::json!(d);
+    }
     std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     set_mode(&manifest_path, 0o600);
 
-    e.floor_digest = floor_digest;
+    e.floor_digest = machine_floor_digest;
     (
         LocalRootPaths {
             manifest: manifest_path,
@@ -622,6 +698,7 @@ fn local_root_loader_bootstraps_verifier_and_dry_sink_permits() {
     for (provider, kind, boundary) in [
         (Provider::ClaudeCode, HostKind::Ovh, Boundary::Controller),
         (Provider::ClaudeCode, HostKind::Ovh, Boundary::Machine),
+        (Provider::Antigravity, HostKind::Hawk, Boundary::Controller),
         (Provider::Antigravity, HostKind::Hawk, Boundary::Machine),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -639,6 +716,33 @@ fn local_root_loader_bootstraps_verifier_and_dry_sink_permits() {
             .launch(permit, Signed::new(&evidence).raw(), 11)
             .unwrap();
     }
+
+    // Paired Controller (placement.toml) + Machine (machine-floor.toml) have different file
+    // hashes but derive the exact same machine floor digest in Roots.digest.
+    let ctrl_dir = tempfile::tempdir().unwrap();
+    let mach_dir = tempfile::tempdir().unwrap();
+    let (ctrl_paths, ctrl_ev) = write_local_root_fixture(
+        ctrl_dir.path(),
+        Provider::ClaudeCode,
+        HostKind::Ovh,
+        Boundary::Controller,
+    );
+    let (mach_paths, mach_ev) = write_local_root_fixture(
+        mach_dir.path(),
+        Provider::ClaudeCode,
+        HostKind::Ovh,
+        Boundary::Machine,
+    );
+    let ctrl_file_sha = sha256_hex(&std::fs::read(&ctrl_paths.floor_file).unwrap());
+    let mach_file_sha = sha256_hex(&std::fs::read(&mach_paths.floor_file).unwrap());
+    assert_ne!(ctrl_file_sha, mach_file_sha);
+    let uid = path_owner_uid(&ctrl_paths.manifest);
+    let ctrl_v = Verifier::from_local_root_for_test(&ctrl_paths, uid).unwrap();
+    let mach_v = Verifier::from_local_root_for_test(&mach_paths, uid).unwrap();
+    let ctrl_proof = ctrl_v.verify(Signed::new(&ctrl_ev).raw(), 0).unwrap();
+    let mach_proof = mach_v.verify(Signed::new(&mach_ev).raw(), 0).unwrap();
+    assert_eq!(ctrl_proof.digest(), mach_file_sha);
+    assert_eq!(ctrl_proof.digest(), mach_proof.digest());
 
     let dir = tempfile::tempdir().unwrap();
     let (paths, evidence) = write_local_root_fixture(
@@ -981,6 +1085,164 @@ fn local_root_loader_refuses_malformed_and_contradictory_floor_policies() {
         "version = 1\nenrollment_key_sha256 = \"{hawk_key}\"\ndeny_vendors = []\n\n[vendor.anthropic]\nipv4_egress = \"192.0.2.3\"\nrequire_network = \"ipv4_only_v1\"\n\n[vendor.google]\nipv4_egress = \"192.0.2.3\"\nrequire_network = \"ipv4_only_v1\"\n"
     );
     update_floor(&hawk_paths, &bad_hawk_floor);
+    assert_eq!(
+        Verifier::from_local_root_for_test(&hawk_paths, uid).err(),
+        Some(LocalRootError::InvalidFloor)
+    );
+}
+
+#[test]
+fn local_root_loader_refuses_malformed_and_contradictory_controller_placement() {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, ev) = write_local_root_fixture(
+        dir.path(),
+        Provider::ClaudeCode,
+        HostKind::Ovh,
+        Boundary::Controller,
+    );
+    let uid = path_owner_uid(&paths.manifest);
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&paths.manifest).unwrap()).unwrap();
+    let enroll_key = doc["enrollment_key_sha256"].as_str().unwrap().to_owned();
+    let orig_placement = std::fs::read(&paths.floor_file).unwrap();
+
+    let write_placement = |content: &str| {
+        let digest = sha256_hex(content.as_bytes());
+        std::fs::write(&paths.floor_file, content.as_bytes()).unwrap();
+        set_mode(&paths.floor_file, 0o600);
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.manifest).unwrap()).unwrap();
+        m["placement_file_digest"] = serde_json::json!(digest);
+        m.as_object_mut().unwrap().remove("floor_digest");
+        std::fs::write(&paths.manifest, serde_json::to_vec(&m).unwrap()).unwrap();
+        set_mode(&paths.manifest, 0o600);
+    };
+
+    // 1. Tampered placement file bytes vs placement_file_digest -> DigestMismatch.
+    std::fs::write(&paths.floor_file, b"version = 1\n").unwrap();
+    assert_eq!(
+        Verifier::from_local_root_for_test(&paths, uid).err(),
+        Some(LocalRootError::DigestMismatch)
+    );
+    std::fs::write(&paths.floor_file, &orig_placement).unwrap();
+
+    // 2. Missing placement_file_digest on Controller manifest -> InvalidManifest.
+    let mut missing_digest = doc.clone();
+    missing_digest
+        .as_object_mut()
+        .unwrap()
+        .remove("placement_file_digest");
+    std::fs::write(
+        &paths.manifest,
+        serde_json::to_vec(&missing_digest).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        Verifier::from_local_root_for_test(&paths, uid).err(),
+        Some(LocalRootError::InvalidManifest)
+    );
+
+    // 3. Mismatched optional floor_digest vs machine entry floor_file_digest -> DigestMismatch.
+    let mut wrong_floor_digest = doc.clone();
+    wrong_floor_digest["floor_digest"] = serde_json::json!("0".repeat(64));
+    std::fs::write(
+        &paths.manifest,
+        serde_json::to_vec(&wrong_floor_digest).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        Verifier::from_local_root_for_test(&paths, uid).err(),
+        Some(LocalRootError::DigestMismatch)
+    );
+    std::fs::write(&paths.manifest, serde_json::to_vec(&doc).unwrap()).unwrap();
+
+    // 4. Malformed / contradictory placement.toml files -> InvalidFloor.
+    let other_key = "1".repeat(64);
+    let fd = &ev.floor_digest;
+    for bad_placement in [
+        // Machine floor syntax fed to Controller boundary.
+        valid_floor_toml(HostKind::Ovh, Ipv4Addr::new(192, 0, 2, 3), &enroll_key),
+        // Missing machine entry for enrollment_key_sha256.
+        valid_controller_placement_toml(HostKind::Ovh, Ipv4Addr::new(192, 0, 2, 3), &other_key, fd),
+        // Two egress-ovh machines.
+        format!(
+            "version = 1\n\n\
+             [machines.\"{enroll_key}\"]\n\
+             trusted_tags = [\"egress-ovh\", \"ipv4-static\", \"antigravity-runtime\"]\n\
+             ipv4_egress = \"192.0.2.3\"\n\
+             floor_file_digest = \"{fd}\"\n\n\
+             [machines.\"{other_key}\"]\n\
+             trusted_tags = [\"egress-ovh\", \"ipv4-static\"]\n\
+             ipv4_egress = \"198.51.100.4\"\n\
+             floor_file_digest = \"{fd}\"\n\n\
+             [vendor.anthropic]\n\
+             require_all = [\"egress-ovh\", \"ipv4-static\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = true\n\n\
+             [vendor.google.runtime.antigravity]\n\
+             require_all = [\"antigravity-runtime\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = false\n"
+        ),
+        // Weak anthropic rule (exactly_one_machine = false).
+        format!(
+            "version = 1\n\n\
+             [machines.\"{enroll_key}\"]\n\
+             trusted_tags = [\"egress-ovh\", \"ipv4-static\", \"antigravity-runtime\"]\n\
+             ipv4_egress = \"192.0.2.3\"\n\
+             floor_file_digest = \"{fd}\"\n\n\
+             [vendor.anthropic]\n\
+             require_all = [\"egress-ovh\", \"ipv4-static\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = false\n\n\
+             [vendor.google.runtime.antigravity]\n\
+             require_all = [\"antigravity-runtime\"]\n\
+             require_network = \"ipv4_only_v1\"\n\
+             exactly_one_machine = false\n"
+        ),
+        // Contradictory ipv4_egress pin vs manifest ipv4 (192.0.2.3).
+        valid_controller_placement_toml(
+            HostKind::Ovh,
+            Ipv4Addr::new(198, 51, 100, 99),
+            &enroll_key,
+            fd,
+        ),
+    ] {
+        write_placement(&bad_placement);
+        assert_eq!(
+            Verifier::from_local_root_for_test(&paths, uid).err(),
+            Some(LocalRootError::InvalidFloor)
+        );
+    }
+
+    // 5. Non-OVH host carrying egress-ovh tag in placement.toml -> InvalidFloor.
+    let hawk_dir = tempfile::tempdir().unwrap();
+    let (hawk_paths, hawk_ev) = write_local_root_fixture(
+        hawk_dir.path(),
+        Provider::Antigravity,
+        HostKind::Hawk,
+        Boundary::Controller,
+    );
+    let hawk_doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&hawk_paths.manifest).unwrap()).unwrap();
+    let hawk_key = hawk_doc["enrollment_key_sha256"].as_str().unwrap();
+    let bad_hawk = valid_controller_placement_toml(
+        HostKind::Ovh,
+        Ipv4Addr::new(192, 0, 2, 3),
+        hawk_key,
+        &hawk_ev.floor_digest,
+    );
+    let bad_hawk_digest = sha256_hex(bad_hawk.as_bytes());
+    std::fs::write(&hawk_paths.floor_file, bad_hawk.as_bytes()).unwrap();
+    set_mode(&hawk_paths.floor_file, 0o600);
+    let mut updated_hawk = hawk_doc;
+    updated_hawk["placement_file_digest"] = serde_json::json!(bad_hawk_digest);
+    std::fs::write(
+        &hawk_paths.manifest,
+        serde_json::to_vec(&updated_hawk).unwrap(),
+    )
+    .unwrap();
+    set_mode(&hawk_paths.manifest, 0o600);
     assert_eq!(
         Verifier::from_local_root_for_test(&hawk_paths, uid).err(),
         Some(LocalRootError::InvalidFloor)

@@ -404,6 +404,7 @@ fn merge_hold_into_budgets(
 fn fold_pi_dispatch_hold(
     owner: &str,
     intent_operation_id: &str,
+    requested_operation_id: Option<&str>,
     record: Option<&PiDispatchReservationShadowRecord>,
     expected: Option<&ExpectedPiDispatchHold>,
     budgets: &mut Vec<(Budget, BTreeSet<String>)>,
@@ -414,7 +415,14 @@ fn fold_pi_dispatch_hold(
         return Err(QuarantineReason::MismatchedOperationIdentity);
     }
     match (record, expected) {
-        (None, None) => Ok((None, None, Condition::Verified)),
+        (None, None) => {
+            let cond = if requested_operation_id.is_some() {
+                Condition::Failed
+            } else {
+                Condition::Verified
+            };
+            Ok((None, None, cond))
+        }
         (None, Some(_)) => Ok((None, None, Condition::Failed)),
         (Some(_), None) => Err(QuarantineReason::MismatchedOperationIdentity),
         (Some(row), Some(exp)) => {
@@ -482,10 +490,28 @@ fn profile_record_to_floor(
 
 fn collect_profile_floors(
     snapshot: &ShadowStoreSnapshot,
+    intent: &InvocationIntent,
     allow_archived_head: bool,
 ) -> Result<Vec<Floor>, Refusal> {
     if !snapshot.missing_policy_profiles.is_empty() {
         return Err(Refusal::Policy);
+    }
+    if let Some((req_agent, req_rev)) = &snapshot.requested_agent_policy_pin {
+        if *req_rev <= 0 || req_agent != &intent.agent {
+            return Err(Refusal::Policy);
+        }
+        if let Some(active) = snapshot
+            .session
+            .as_ref()
+            .and_then(|s| s.active_agent.as_ref())
+            && (active.agent_id.as_deref() != Some(req_agent.as_str())
+                || active.agent_revision != Some(*req_rev))
+        {
+            return Err(Refusal::Policy);
+        }
+        if snapshot.agent_policy_profiles.is_empty() {
+            return Err(Refusal::Policy);
+        }
     }
     let mut floors = Vec::new();
     for profile in &snapshot.policy_profiles {
@@ -645,8 +671,9 @@ fn bind_supply_revisions(
     };
 
     let allow_archived_head = capture.intent.kind == InvocationKind::Recovery;
-    let profile_floors = collect_profile_floors(&capture.snapshot, allow_archived_head)
-        .map_err(SupplyBindError::Deny)?;
+    let profile_floors =
+        collect_profile_floors(&capture.snapshot, &capture.intent, allow_archived_head)
+            .map_err(SupplyBindError::Deny)?;
     for candidate in &mut capture.candidates {
         if !offering_ok {
             candidate.compatibility = Condition::Failed;
@@ -912,6 +939,10 @@ pub fn evaluate_shadow(mut capture: ShadowCapture) -> ShadowEvaluation {
     let (exposure_value, exposure_refusal, reservation_cond) = match fold_pi_dispatch_hold(
         &owner,
         &capture.intent.scope.operation_id,
+        capture
+            .snapshot
+            .requested_pi_dispatch_operation_id
+            .as_deref(),
         capture.snapshot.pi_dispatch_reservation.as_ref(),
         capture.expected_pi_hold.as_ref(),
         &mut tagged_budgets,

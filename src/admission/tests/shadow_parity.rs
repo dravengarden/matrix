@@ -93,10 +93,11 @@ fn sign_evidence(e: &Evidence) -> (Vec<u8>, Vec<u8>) {
     (bytes, sig)
 }
 
-fn local_root_candidate(
+fn local_root_candidate_for_op(
     provider: Provider,
     kind: HostKind,
     account_id: &str,
+    operation_id: &str,
 ) -> (Candidate, String) {
     let ctrl_dir = tempfile::tempdir().unwrap();
     let mach_dir = tempfile::tempdir().unwrap();
@@ -104,6 +105,13 @@ fn local_root_candidate(
         write_local_root_fixture(ctrl_dir.path(), provider, kind, Boundary::Controller);
     let (mach_paths, mut mach_ev) =
         write_local_root_fixture(mach_dir.path(), provider, kind, Boundary::Machine);
+
+    // Controller loads placement.toml while Machine loads machine-floor.toml (distinct
+    // file bytes/hashes) yet both resolve to the same machine floor digest in Roots.digest.
+    assert_ne!(
+        std::fs::read(&ctrl_paths.floor_file).unwrap(),
+        std::fs::read(&mach_paths.floor_file).unwrap(),
+    );
 
     for (paths, ev) in [(&ctrl_paths, &mut ctrl_ev), (&mach_paths, &mut mach_ev)] {
         let mut doc: serde_json::Value =
@@ -114,7 +122,7 @@ fn local_root_candidate(
         ev.scope.identity.owner = ALICE.to_owned();
         ev.scope.identity.account = account_id.to_owned();
         ev.scope.principal = ALICE.to_owned();
-        ev.scope.operation_id = "op-parity-01".to_owned();
+        ev.scope.operation_id = operation_id.to_owned();
         ev.custody = ev.scope.identity.clone();
     }
 
@@ -142,8 +150,9 @@ fn local_root_candidate(
             0,
         )
         .unwrap();
+    assert_eq!(ctrl_proof.digest(), mach_proof.digest());
 
-    let digest = ctrl_ev.floor_digest.clone();
+    let digest = ctrl_proof.digest().to_owned();
     let mut runtime = host(&format!("{kind:?}"));
     runtime.facts.expected.digest = digest.clone();
     runtime.status.observed.digest = digest.clone();
@@ -159,6 +168,14 @@ fn local_root_candidate(
         compatibility: Pass,
     };
     (candidate, digest)
+}
+
+fn local_root_candidate(
+    provider: Provider,
+    kind: HostKind,
+    account_id: &str,
+) -> (Candidate, String) {
+    local_root_candidate_for_op(provider, kind, account_id, "op-parity-01")
 }
 
 async fn seed_user(store: &Store, user_id: &str) {
@@ -272,27 +289,34 @@ async fn seed_profiles_and_agents(store: &Store) {
             .unwrap();
     }
 
-    store
-        .execute_for_test(&format!(
-            "INSERT INTO agents(owner_user_id, id, name, archived, current_revision) \
-             VALUES('{ALICE}', 'agent', 'Primary Agent', FALSE, 1)"
-        ))
-        .await
-        .unwrap();
-    store
-        .execute_for_test(&format!(
-            "INSERT INTO agent_revisions(owner_user_id, agent_id, revision, schema_version, payload) \
-             VALUES('{ALICE}', 'agent', 1, 1, '{{}}')"
-        ))
-        .await
-        .unwrap();
-    store
-        .execute_for_test(&format!(
-            "INSERT INTO agent_policy_profiles(owner_user_id, agent_id, agent_revision, resource_id, resource_revision, constraints) \
-             VALUES('{ALICE}', 'agent', 1, 'pol-agent', 1, NULL)"
-        ))
-        .await
-        .unwrap();
+    for (agent_id, name, current_rev) in [
+        ("agent", "Primary Agent", 2),
+        ("other-agent", "Other Agent", 1),
+    ] {
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO agents(owner_user_id, id, name, archived, current_revision) \
+                 VALUES('{ALICE}', '{agent_id}', '{name}', FALSE, {current_rev})"
+            ))
+            .await
+            .unwrap();
+    }
+    for (agent_id, rev) in [("agent", 1), ("agent", 2), ("other-agent", 1)] {
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO agent_revisions(owner_user_id, agent_id, revision, schema_version, payload) \
+                 VALUES('{ALICE}', '{agent_id}', {rev}, 1, '{{}}')"
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO agent_policy_profiles(owner_user_id, agent_id, agent_revision, resource_id, resource_revision, constraints) \
+                 VALUES('{ALICE}', '{agent_id}', {rev}, 'pol-agent', 1, NULL)"
+            ))
+            .await
+            .unwrap();
+    }
 }
 
 async fn seed_p7_and_p9_sessions(store: &Store) -> (Scope, Scope) {
@@ -789,7 +813,11 @@ fn expected_hold(dispatch_digest: String) -> ExpectedPiDispatchHold {
 async fn evaluate_positive_fixtures(
     store: &Store,
     ids: &SeededIds,
-) -> (Vec<(&'static str, ShadowEvaluation)>, ExecutionBinding) {
+) -> (
+    Vec<(&'static str, ShadowEvaluation)>,
+    ExecutionBinding,
+    ExecutionBinding,
+) {
     let mut results = Vec::new();
 
     // 1. Pre-P7 legacy session.
@@ -894,7 +922,7 @@ async fn evaluate_positive_fixtures(
         .await
         .unwrap();
     let mut p9_cap = base_capture(
-        p9_snap,
+        p9_snap.clone(),
         Provider::MatrixPiAnthropic,
         &ids.offering_pin.id,
         Some(Decision::Eligible),
@@ -914,21 +942,34 @@ async fn evaluate_positive_fixtures(
             uncertain: true,
         })
     );
-    let pi_demand = p9_eval
-        .decision
-        .as_ref()
-        .unwrap()
-        .plan
-        .as_ref()
-        .unwrap()
-        .demand
-        .iter()
-        .find(|d| d.pool == "pi-pool")
-        .unwrap();
+    let p9_plan = p9_eval.decision.as_ref().unwrap().plan.as_ref().unwrap();
+    let pi_demand = p9_plan.demand.iter().find(|d| d.pool == "pi-pool").unwrap();
     assert_eq!(pi_demand.checked_total, 1_000);
+    let p9_binding = p9_plan.binding.clone();
     results.push(("valid_p9_placement_with_hold", p9_eval));
 
-    (results, pinned_binding)
+    // 5. Stage::Effect succeeds when the requested P9 reservation is present and verified.
+    let mut effect_ok = base_capture(
+        p9_snap,
+        Provider::MatrixPiAnthropic,
+        &ids.offering_pin.id,
+        Some(Decision::Eligible),
+    );
+    effect_ok.stage = Stage::Effect;
+    effect_ok.binding = Some(p9_binding.clone());
+    effect_ok.require_account = true;
+    effect_ok.require_offering = true;
+    effect_ok.legacy_limits.push(concurrency_limit());
+    effect_ok.expected_pi_hold = Some(expected_hold("2".repeat(64)));
+    let effect_ok_eval = evaluate_shadow(effect_ok);
+    assert_eq!(effect_ok_eval.comparison, Comparison::Agreement);
+    assert_eq!(
+        effect_ok_eval.decision.as_ref().unwrap().explain.decision,
+        Decision::Eligible
+    );
+    results.push(("stage_effect_verified_reservation", effect_ok_eval));
+
+    (results, pinned_binding, p9_binding)
 }
 
 async fn evaluate_identity_and_policy_negatives(
@@ -1090,6 +1131,68 @@ async fn evaluate_identity_and_policy_negatives(
         results.push((label, eval));
     }
 
+    // Missing requested agent_policy_pin revision & mismatched intent/session agent pin (R2 Finding 2).
+    for (label, session_id, agent_pin, expect_rows) in [
+        (
+            "missing_agent_policy_revision",
+            None,
+            ("agent", 99_i64),
+            false,
+        ),
+        (
+            "mismatched_agent_policy_pin_intent",
+            None,
+            ("other-agent", 1_i64),
+            true,
+        ),
+        (
+            "mismatched_agent_policy_pin_session",
+            Some("sess-parity-p7"),
+            ("agent", 2_i64),
+            true,
+        ),
+    ] {
+        let snap = store
+            .read_shadow_snapshot(&ShadowReadQuery {
+                owner_user_id: ALICE.to_owned(),
+                session_id: session_id.map(str::to_owned),
+                policy_profiles: vec![],
+                agent_policy_pin: Some((agent_pin.0.to_owned(), agent_pin.1)),
+                account: session_id.map(|_| (ACCOUNT_LEGACY_PI.into(), 4)),
+                offering: None,
+                pi_dispatch_operation_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            !snap.agent_policy_profiles.is_empty(),
+            expect_rows,
+            "{label}"
+        );
+        let eval = evaluate_shadow(if session_id.is_some() {
+            let mut cap = base_capture_for_account(
+                snap,
+                Provider::MatrixPiAnthropic,
+                ACCOUNT_LEGACY_PI,
+                "offer",
+                Some(Decision::Deny),
+            );
+            cap.legacy_limits.push(concurrency_limit());
+            cap
+        } else {
+            let mut cap = base_capture(snap, Provider::ClaudeCode, "offer", Some(Decision::Deny));
+            cap.legacy_limits.push(concurrency_limit());
+            cap
+        });
+        assert_eq!(eval.comparison, Comparison::Agreement, "{label}");
+        assert_eq!(
+            eval.decision.as_ref().unwrap().explain.refusal_code,
+            Some(Refusal::Policy),
+            "{label}"
+        );
+        results.push((label, eval));
+    }
+
     results
 }
 
@@ -1097,6 +1200,7 @@ async fn evaluate_recovery_and_binding_negatives(
     store: &Store,
     ids: &SeededIds,
     pinned_binding: ExecutionBinding,
+    p9_binding: ExecutionBinding,
 ) -> Vec<(&'static str, ShadowEvaluation)> {
     let mut results = Vec::new();
 
@@ -1157,6 +1261,56 @@ async fn evaluate_recovery_and_binding_negatives(
     assert_eq!(hold_eval.exposure_refusal, Some(Refusal::Binding));
     results.push(("mismatched_pi_hold", hold_eval));
 
+    // Stage::Effect with requested operation_id having no matching reservation row -> Refusal::Binding (R2 Finding 3).
+    let absent_hold_snap = store
+        .read_shadow_snapshot(&ShadowReadQuery {
+            owner_user_id: ALICE.to_owned(),
+            session_id: Some("sess-parity-p9".into()),
+            policy_profiles: vec![("pol-direct".into(), 1)],
+            agent_policy_pin: Some(("agent".into(), 1)),
+            account: Some((ACCOUNT_PI.into(), 4)),
+            offering: Some(ids.offering_pin.clone()),
+            pi_dispatch_operation_id: Some("op-missing-hold".into()),
+        })
+        .await
+        .unwrap();
+    assert!(absent_hold_snap.pi_dispatch_reservation.is_none());
+    let (effect_cand, _) = local_root_candidate_for_op(
+        Provider::MatrixPiAnthropic,
+        HostKind::Ovh,
+        ACCOUNT_PI,
+        "op-missing-hold",
+    );
+    let mut absent_effect = base_capture(
+        absent_hold_snap,
+        Provider::MatrixPiAnthropic,
+        &ids.offering_pin.id,
+        Some(Decision::Deny),
+    );
+    absent_effect.stage = Stage::Effect;
+    absent_effect.binding = Some(p9_binding);
+    absent_effect.intent.scope = effect_cand.controller.scope().clone();
+    absent_effect.candidates = vec![effect_cand];
+    absent_effect.require_account = true;
+    absent_effect.require_offering = true;
+    absent_effect.legacy_limits.push(concurrency_limit());
+    absent_effect.expected_pi_hold = None;
+    let absent_effect_eval = evaluate_shadow(absent_effect);
+    assert_eq!(absent_effect_eval.comparison, Comparison::Agreement);
+    assert_eq!(
+        absent_effect_eval
+            .decision
+            .as_ref()
+            .unwrap()
+            .explain
+            .refusal_code,
+        Some(Refusal::Binding)
+    );
+    results.push((
+        "stage_effect_absent_requested_reservation",
+        absent_effect_eval,
+    ));
+
     // Typed wire ExecutionBinding negative fixtures (Finding 6).
     for (label, session_id) in [
         ("binding_runtime_mismatch", "sess-parity-bind-mismatch"),
@@ -1201,9 +1355,11 @@ async fn evaluate_all_fixtures(
     store: &Store,
     ids: &SeededIds,
 ) -> Vec<(&'static str, ShadowEvaluation)> {
-    let (mut results, pinned_binding) = evaluate_positive_fixtures(store, ids).await;
+    let (mut results, pinned_binding, p9_binding) = evaluate_positive_fixtures(store, ids).await;
     results.extend(evaluate_identity_and_policy_negatives(store, ids).await);
-    results.extend(evaluate_recovery_and_binding_negatives(store, ids, pinned_binding).await);
+    results.extend(
+        evaluate_recovery_and_binding_negatives(store, ids, pinned_binding, p9_binding).await,
+    );
     results
 }
 

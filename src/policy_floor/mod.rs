@@ -663,7 +663,10 @@ mod root {
         enrollment: String,
         enrollment_key_sha256: String,
         kind: HostKind,
-        floor_digest: String,
+        #[serde(default)]
+        floor_digest: Option<String>,
+        #[serde(default)]
+        placement_file_digest: Option<String>,
         verifying_key_sha256: String,
         challenge: String,
         route: String,
@@ -677,24 +680,50 @@ mod root {
         account: Identity,
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum FloorVendor {
         Anthropic,
         Google,
     }
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
     struct FloorRule {
         ipv4_egress: Option<Ipv4Addr>,
-        require_network: String,
     }
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
     struct FloorPolicy {
-        version: u32,
         enrollment_key_sha256: String,
         deny_vendors: BTreeSet<FloorVendor>,
         vendor: BTreeMap<FloorVendor, FloorRule>,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum PlacementTag {
+        EgressOvh,
+        Ipv4Static,
+        AntigravityRuntime,
+    }
+
+    struct PlacementMachine {
+        trusted_tags: BTreeSet<PlacementTag>,
+        ipv4_egress: Option<Ipv4Addr>,
+        floor_file_digest: String,
+    }
+
+    struct PlacementRule {
+        require_all: BTreeSet<PlacementTag>,
+        exactly_one_machine: bool,
+    }
+
+    impl PlacementRule {
+        fn matches(&self, m: &PlacementMachine) -> bool {
+            self.require_all.iter().all(|t| m.trusted_tags.contains(t))
+        }
+    }
+
+    struct PlacementFloor {
+        machines: BTreeMap<String, PlacementMachine>,
+        anthropic: PlacementRule,
+        antigravity: PlacementRule,
     }
 
     fn hex_sha256(bytes: &[u8]) -> String {
@@ -716,27 +745,21 @@ mod root {
     }
 
     fn decode_hex_key(text: &str) -> Option<[u8; 32]> {
-        let trimmed = text.strip_suffix('\n').unwrap_or(text);
-        let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
+        let trimmed = text.trim_end_matches(['\r', '\n']);
         if !is_lower_hex64(trimmed) {
             return None;
         }
-        let bytes = trimmed.as_bytes();
-        let mut key = [0u8; 32];
-        for (idx, slot) in key.iter_mut().enumerate() {
-            let hi = hex_nibble(bytes[idx * 2])?;
-            let lo = hex_nibble(bytes[idx * 2 + 1])?;
-            *slot = (hi << 4) | lo;
-        }
-        Some(key)
-    }
-
-    fn hex_nibble(b: u8) -> Option<u8> {
-        match b {
+        let nib = |b: u8| match b {
             b'0'..=b'9' => Some(b - b'0'),
             b'a'..=b'f' => Some(b - b'a' + 10),
             _ => None,
+        };
+        let bytes = trimmed.as_bytes();
+        let mut key = [0u8; 32];
+        for (i, slot) in key.iter_mut().enumerate() {
+            *slot = (nib(bytes[i * 2])? << 4) | nib(bytes[i * 2 + 1])?;
         }
+        Some(key)
     }
 
     fn parse_verifying_key(raw: &[u8]) -> Result<[u8; 32], LocalRootError> {
@@ -756,31 +779,22 @@ mod root {
     }
 
     fn parse_u32_strict(raw: &str) -> Option<u32> {
-        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let mut acc: u32 = 0;
-        for b in raw.bytes() {
-            acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
-        }
-        Some(acc)
+        (!raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| raw.parse().ok())
+            .flatten()
     }
 
     fn parse_ipv4_strict(raw: &str) -> Option<Ipv4Addr> {
-        let mut parts = raw.split('.');
         let mut octets = [0u8; 4];
+        let mut parts = raw.split('.');
         for slot in &mut octets {
             let seg = parts.next()?;
-            if seg.is_empty() || (seg.len() > 1 && seg.starts_with('0')) {
+            if seg.len() > 1 && seg.starts_with('0') {
                 return None;
             }
-            let val = parse_u32_strict(seg)?;
-            *slot = u8::try_from(val).ok()?;
+            *slot = u8::try_from(parse_u32_strict(seg)?).ok()?;
         }
-        if parts.next().is_some() {
-            return None;
-        }
-        Some(Ipv4Addr::from(octets))
+        parts.next().is_none().then(|| Ipv4Addr::from(octets))
     }
 
     fn parse_toml_string(raw: &str) -> Result<String, LocalRootError> {
@@ -794,15 +808,10 @@ mod root {
         Ok(inner.to_owned())
     }
 
-    fn parse_floor_vendor(name: &str) -> Result<FloorVendor, LocalRootError> {
-        match name {
-            "anthropic" => Ok(FloorVendor::Anthropic),
-            "google" => Ok(FloorVendor::Google),
-            _ => Err(LocalRootError::InvalidFloor),
-        }
-    }
-
-    fn parse_deny_vendors(raw: &str) -> Result<BTreeSet<FloorVendor>, LocalRootError> {
+    fn parse_toml_enum_set<T: Ord>(
+        raw: &str,
+        parse_item: fn(&str) -> Result<T, LocalRootError>,
+    ) -> Result<BTreeSet<T>, LocalRootError> {
         let inner = raw
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
@@ -813,13 +822,19 @@ mod root {
             return Ok(out);
         }
         for item in inner.split(',') {
-            let name = parse_toml_string(item.trim())?;
-            let vendor = parse_floor_vendor(&name)?;
-            if !out.insert(vendor) {
+            if !out.insert(parse_item(&parse_toml_string(item.trim())?)?) {
                 return Err(LocalRootError::InvalidFloor);
             }
         }
         Ok(out)
+    }
+
+    fn parse_floor_vendor(name: &str) -> Result<FloorVendor, LocalRootError> {
+        match name {
+            "anthropic" => Ok(FloorVendor::Anthropic),
+            "google" => Ok(FloorVendor::Google),
+            _ => Err(LocalRootError::InvalidFloor),
+        }
     }
 
     fn strip_comment(line: &str) -> &str {
@@ -851,21 +866,19 @@ mod root {
                 continue;
             }
             if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-                let vendor_name = header
+                let name = header
                     .trim()
                     .strip_prefix("vendor.")
                     .ok_or(LocalRootError::InvalidFloor)?;
-                let vendor = parse_floor_vendor(vendor_name)?;
-                if vendors.contains_key(&vendor) {
+                let vendor = parse_floor_vendor(name)?;
+                if vendors.insert(vendor, (None, None)).is_some() {
                     return Err(LocalRootError::InvalidFloor);
                 }
-                vendors.insert(vendor, (None, None));
                 section = Some(vendor);
                 continue;
             }
             let (k, v) = line.split_once('=').ok_or(LocalRootError::InvalidFloor)?;
-            let key = k.trim();
-            let val = v.trim();
+            let (key, val) = (k.trim(), v.trim());
             match (section, key) {
                 (None, "version") if version.is_none() => {
                     version = Some(parse_u32_strict(val).ok_or(LocalRootError::InvalidFloor)?);
@@ -874,59 +887,49 @@ mod root {
                     enrollment_key = Some(parse_toml_string(val)?);
                 }
                 (None, "deny_vendors") if deny_vendors.is_none() => {
-                    deny_vendors = Some(parse_deny_vendors(val)?);
+                    deny_vendors = Some(parse_toml_enum_set(val, parse_floor_vendor)?);
                 }
                 (Some(vendor), "ipv4_egress") => {
-                    let entry = vendors
+                    let e = vendors
                         .get_mut(&vendor)
                         .ok_or(LocalRootError::InvalidFloor)?;
-                    if entry.0.is_some() {
+                    if e.0.is_some() {
                         return Err(LocalRootError::InvalidFloor);
                     }
-                    let ip_str = parse_toml_string(val)?;
-                    entry.0 = Some(parse_ipv4_strict(&ip_str).ok_or(LocalRootError::InvalidFloor)?);
+                    let ip = parse_toml_string(val)?;
+                    e.0 = Some(parse_ipv4_strict(&ip).ok_or(LocalRootError::InvalidFloor)?);
                 }
                 (Some(vendor), "require_network") => {
-                    let entry = vendors
+                    let e = vendors
                         .get_mut(&vendor)
                         .ok_or(LocalRootError::InvalidFloor)?;
-                    if entry.1.is_some() {
+                    if e.1.is_some() {
                         return Err(LocalRootError::InvalidFloor);
                     }
-                    entry.1 = Some(parse_toml_string(val)?);
+                    e.1 = Some(parse_toml_string(val)?);
                 }
                 _ => return Err(LocalRootError::InvalidFloor),
             }
         }
-
-        let version = version.ok_or(LocalRootError::InvalidFloor)?;
         let enrollment_key_sha256 = enrollment_key.ok_or(LocalRootError::InvalidFloor)?;
         let deny_vendors = deny_vendors.ok_or(LocalRootError::InvalidFloor)?;
-        if version != 1 || !is_lower_hex64(&enrollment_key_sha256) {
+        if version != Some(1) || !is_lower_hex64(&enrollment_key_sha256) {
             return Err(LocalRootError::InvalidFloor);
         }
-        let has_anthropic_rule = vendors.contains_key(&FloorVendor::Anthropic);
+        let has_anthropic = vendors.contains_key(&FloorVendor::Anthropic);
         let mut parsed_vendor = BTreeMap::new();
-        for (vendor, (ipv4_egress, require_network)) in vendors {
-            let require_network = require_network.ok_or(LocalRootError::InvalidFloor)?;
-            let optional_ip = vendor == FloorVendor::Google
+        for (vendor, (ipv4_egress, net)) in vendors {
+            let opt_ip = vendor == FloorVendor::Google
                 && deny_vendors.contains(&FloorVendor::Anthropic)
-                && !has_anthropic_rule;
-            if require_network != "ipv4_only_v1"
-                || !ipv4_egress.map_or(optional_ip, valid_static_ipv4)
+                && !has_anthropic;
+            if net.as_deref() != Some("ipv4_only_v1")
+                || !ipv4_egress.map_or(opt_ip, valid_static_ipv4)
             {
                 return Err(LocalRootError::InvalidFloor);
             }
-            parsed_vendor.insert(
-                vendor,
-                FloorRule {
-                    ipv4_egress,
-                    require_network,
-                },
-            );
+            parsed_vendor.insert(vendor, FloorRule { ipv4_egress });
         }
         Ok(FloorPolicy {
-            version,
             enrollment_key_sha256,
             deny_vendors,
             vendor: parsed_vendor,
@@ -937,41 +940,273 @@ mod root {
         floor: &FloorPolicy,
         manifest: &LocalRootManifest,
     ) -> Result<(), LocalRootError> {
-        if floor.version != 1 || floor.enrollment_key_sha256 != manifest.enrollment_key_sha256 {
+        if floor.enrollment_key_sha256 != manifest.enrollment_key_sha256 {
             return Err(LocalRootError::InvalidFloor);
         }
-        let anthropic_denied = floor.deny_vendors.contains(&FloorVendor::Anthropic);
-        let anthropic_rule = floor.vendor.get(&FloorVendor::Anthropic);
-        if manifest.kind == HostKind::Ovh {
-            if anthropic_denied
-                || anthropic_rule.is_none_or(|r| r.ipv4_egress != Some(manifest.ipv4))
-            {
-                return Err(LocalRootError::InvalidFloor);
-            }
-        } else if !anthropic_denied || anthropic_rule.is_some() {
-            return Err(LocalRootError::InvalidFloor);
-        }
-        if manifest.registered.credential_realm == Realm::Anthropic
-            && (anthropic_denied
-                || anthropic_rule.is_none_or(|r| r.ipv4_egress != Some(manifest.ipv4)))
+        let a_denied = floor.deny_vendors.contains(&FloorVendor::Anthropic);
+        let a_ok = !a_denied
+            && floor
+                .vendor
+                .get(&FloorVendor::Anthropic)
+                .is_some_and(|r| r.ipv4_egress == Some(manifest.ipv4));
+        if (manifest.kind == HostKind::Ovh && !a_ok)
+            || (manifest.kind != HostKind::Ovh
+                && (!a_denied || floor.vendor.contains_key(&FloorVendor::Anthropic)))
+            || (manifest.registered.credential_realm == Realm::Anthropic && !a_ok)
         {
             return Err(LocalRootError::InvalidFloor);
         }
-
-        let google_denied = floor.deny_vendors.contains(&FloorVendor::Google);
-        let google_rule = floor.vendor.get(&FloorVendor::Google);
+        let g_denied = floor.deny_vendors.contains(&FloorVendor::Google);
+        let g_rule = floor.vendor.get(&FloorVendor::Google);
         let needs_google =
             !manifest.google.is_empty() || manifest.registered.credential_realm == Realm::Google;
-        if needs_google {
-            if google_denied
-                || google_rule.is_none_or(|r| r.ipv4_egress.is_some_and(|pin| pin != manifest.ipv4))
-            {
-                return Err(LocalRootError::InvalidFloor);
-            }
-        } else if google_denied && google_rule.is_some() {
+        if needs_google
+            && (g_denied
+                || g_rule.is_none_or(|r| r.ipv4_egress.is_some_and(|p| p != manifest.ipv4)))
+            || !needs_google && g_denied && g_rule.is_some()
+        {
             return Err(LocalRootError::InvalidFloor);
         }
         Ok(())
+    }
+
+    fn parse_placement_tag(name: &str) -> Result<PlacementTag, LocalRootError> {
+        match name {
+            "egress-ovh" => Ok(PlacementTag::EgressOvh),
+            "ipv4-static" => Ok(PlacementTag::Ipv4Static),
+            "antigravity-runtime" => Ok(PlacementTag::AntigravityRuntime),
+            _ => Err(LocalRootError::InvalidFloor),
+        }
+    }
+
+    #[derive(Default)]
+    struct RawPlacementMachine {
+        trusted_tags: Option<BTreeSet<PlacementTag>>,
+        ipv4_egress: Option<Ipv4Addr>,
+        floor_file_digest: Option<String>,
+    }
+
+    #[derive(Default)]
+    struct RawPlacementRule {
+        require_all: Option<BTreeSet<PlacementTag>>,
+        require_network: Option<String>,
+        exactly_one_machine: Option<bool>,
+    }
+
+    enum PlacementSection {
+        Machine(String),
+        Anthropic,
+        Antigravity,
+    }
+
+    fn parse_placement_rule_field(
+        rule: &mut RawPlacementRule,
+        key: &str,
+        val: &str,
+    ) -> Result<(), LocalRootError> {
+        match key {
+            "require_all" if rule.require_all.is_none() => {
+                rule.require_all = Some(parse_toml_enum_set(val, parse_placement_tag)?);
+            }
+            "require_network" if rule.require_network.is_none() => {
+                rule.require_network = Some(parse_toml_string(val)?);
+            }
+            "exactly_one_machine" if rule.exactly_one_machine.is_none() => {
+                rule.exactly_one_machine = Some(match val {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(LocalRootError::InvalidFloor),
+                });
+            }
+            _ => return Err(LocalRootError::InvalidFloor),
+        }
+        Ok(())
+    }
+
+    fn finalize_placement_rule(raw: RawPlacementRule) -> Result<PlacementRule, LocalRootError> {
+        if raw.require_network.as_deref() != Some("ipv4_only_v1") {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        Ok(PlacementRule {
+            require_all: raw.require_all.ok_or(LocalRootError::InvalidFloor)?,
+            exactly_one_machine: raw
+                .exactly_one_machine
+                .ok_or(LocalRootError::InvalidFloor)?,
+        })
+    }
+
+    fn parse_controller_placement_floor(bytes: &[u8]) -> Result<PlacementFloor, LocalRootError> {
+        let Ok(text) = std::str::from_utf8(bytes) else {
+            return Err(LocalRootError::InvalidFloor);
+        };
+        let mut version: Option<u32> = None;
+        let mut raw_machines: BTreeMap<String, RawPlacementMachine> = BTreeMap::new();
+        let mut raw_anthropic: Option<RawPlacementRule> = None;
+        let mut raw_antigravity: Option<RawPlacementRule> = None;
+        let mut section: Option<PlacementSection> = None;
+
+        for raw_line in text.lines() {
+            let line = strip_comment(raw_line).trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                let header = header.trim();
+                if let Some(rest) = header.strip_prefix("machines.") {
+                    let key = parse_toml_string(rest.trim())?;
+                    if !is_lower_hex64(&key) || raw_machines.contains_key(&key) {
+                        return Err(LocalRootError::InvalidFloor);
+                    }
+                    raw_machines.insert(key.clone(), RawPlacementMachine::default());
+                    section = Some(PlacementSection::Machine(key));
+                } else if header == "vendor.anthropic" && raw_anthropic.is_none() {
+                    raw_anthropic = Some(RawPlacementRule::default());
+                    section = Some(PlacementSection::Anthropic);
+                } else if header == "vendor.google.runtime.antigravity" && raw_antigravity.is_none()
+                {
+                    raw_antigravity = Some(RawPlacementRule::default());
+                    section = Some(PlacementSection::Antigravity);
+                } else {
+                    return Err(LocalRootError::InvalidFloor);
+                }
+                continue;
+            }
+            let (k, v) = line.split_once('=').ok_or(LocalRootError::InvalidFloor)?;
+            let (key, val) = (k.trim(), v.trim());
+            match &section {
+                None if key == "version" && version.is_none() => {
+                    version = Some(parse_u32_strict(val).ok_or(LocalRootError::InvalidFloor)?);
+                }
+                Some(PlacementSection::Machine(id)) => {
+                    let entry = raw_machines
+                        .get_mut(id)
+                        .ok_or(LocalRootError::InvalidFloor)?;
+                    match key {
+                        "trusted_tags" if entry.trusted_tags.is_none() => {
+                            entry.trusted_tags =
+                                Some(parse_toml_enum_set(val, parse_placement_tag)?);
+                        }
+                        "ipv4_egress" if entry.ipv4_egress.is_none() => {
+                            let ip = parse_toml_string(val)?;
+                            entry.ipv4_egress =
+                                Some(parse_ipv4_strict(&ip).ok_or(LocalRootError::InvalidFloor)?);
+                        }
+                        "floor_file_digest" if entry.floor_file_digest.is_none() => {
+                            entry.floor_file_digest = Some(parse_toml_string(val)?);
+                        }
+                        _ => return Err(LocalRootError::InvalidFloor),
+                    }
+                }
+                Some(PlacementSection::Anthropic) => {
+                    let rule = raw_anthropic.as_mut().ok_or(LocalRootError::InvalidFloor)?;
+                    parse_placement_rule_field(rule, key, val)?;
+                }
+                Some(PlacementSection::Antigravity) => {
+                    let rule = raw_antigravity
+                        .as_mut()
+                        .ok_or(LocalRootError::InvalidFloor)?;
+                    parse_placement_rule_field(rule, key, val)?;
+                }
+                _ => return Err(LocalRootError::InvalidFloor),
+            }
+        }
+        validate_placement_floor(version, raw_machines, raw_anthropic, raw_antigravity)
+    }
+
+    fn validate_placement_floor(
+        version: Option<u32>,
+        raw_machines: BTreeMap<String, RawPlacementMachine>,
+        raw_anthropic: Option<RawPlacementRule>,
+        raw_antigravity: Option<RawPlacementRule>,
+    ) -> Result<PlacementFloor, LocalRootError> {
+        if version != Some(1) {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        let mut machines = BTreeMap::new();
+        for (key, m) in raw_machines {
+            let trusted_tags = m.trusted_tags.ok_or(LocalRootError::InvalidFloor)?;
+            let floor_file_digest = m.floor_file_digest.ok_or(LocalRootError::InvalidFloor)?;
+            let optional_ip = !trusted_tags.contains(&PlacementTag::Ipv4Static);
+            if !is_lower_hex64(&floor_file_digest)
+                || !m.ipv4_egress.map_or(optional_ip, valid_static_ipv4)
+            {
+                return Err(LocalRootError::InvalidFloor);
+            }
+            machines.insert(
+                key,
+                PlacementMachine {
+                    trusted_tags,
+                    ipv4_egress: m.ipv4_egress,
+                    floor_file_digest,
+                },
+            );
+        }
+        let ovh_count = machines
+            .values()
+            .filter(|m| m.trusted_tags.contains(&PlacementTag::EgressOvh))
+            .count();
+        if ovh_count != 1 {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        let anthropic =
+            finalize_placement_rule(raw_anthropic.ok_or(LocalRootError::InvalidFloor)?)?;
+        let antigravity =
+            finalize_placement_rule(raw_antigravity.ok_or(LocalRootError::InvalidFloor)?)?;
+        let anthropic_ok = anthropic.exactly_one_machine
+            && anthropic.require_all.contains(&PlacementTag::EgressOvh)
+            && anthropic.require_all.contains(&PlacementTag::Ipv4Static)
+            && machines.values().filter(|m| anthropic.matches(m)).count() == 1;
+        let ag_ok = (antigravity.exactly_one_machine
+            && antigravity.require_all.contains(&PlacementTag::EgressOvh))
+            || antigravity
+                .require_all
+                .contains(&PlacementTag::AntigravityRuntime);
+        let ag_n = machines.values().filter(|m| antigravity.matches(m)).count();
+        if !anthropic_ok || !ag_ok || ag_n == 0 || (antigravity.exactly_one_machine && ag_n != 1) {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        Ok(PlacementFloor {
+            machines,
+            anthropic,
+            antigravity,
+        })
+    }
+
+    fn verify_controller_placement_matches_manifest(
+        placement: &PlacementFloor,
+        manifest: &LocalRootManifest,
+    ) -> Result<String, LocalRootError> {
+        let entry = placement
+            .machines
+            .get(&manifest.enrollment_key_sha256)
+            .ok_or(LocalRootError::InvalidFloor)?;
+        if let Some(expected_digest) = &manifest.floor_digest {
+            if !is_lower_hex64(expected_digest) {
+                return Err(LocalRootError::InvalidManifest);
+            }
+            if expected_digest != &entry.floor_file_digest {
+                return Err(LocalRootError::DigestMismatch);
+            }
+        }
+        if entry.ipv4_egress.is_some_and(|pin| pin != manifest.ipv4) {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        if manifest.kind != HostKind::Ovh && entry.trusted_tags.contains(&PlacementTag::EgressOvh) {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        if (manifest.kind == HostKind::Ovh
+            || manifest.registered.credential_realm == Realm::Anthropic)
+            && (!placement.anthropic.matches(entry) || entry.ipv4_egress != Some(manifest.ipv4))
+        {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        let needs_google = !manifest.google.is_empty()
+            || manifest.registered.credential_realm == Realm::Google
+            || manifest.antigravity_runtime;
+        if needs_google && !placement.antigravity.matches(entry) {
+            return Err(LocalRootError::InvalidFloor);
+        }
+        Ok(entry.floor_file_digest.clone())
     }
 
     #[cfg(unix)]
@@ -1174,24 +1409,12 @@ mod root {
             expected_uid: u32,
             allow_root_nix_store_links: bool,
         ) -> Result<Self, LocalRootError> {
-            let manifest_bytes = read_sealed_regular_file(
-                &paths.manifest,
-                MAX_MANIFEST_BYTES,
-                expected_uid,
-                allow_root_nix_store_links,
-            )?;
-            let key_bytes = read_sealed_regular_file(
-                &paths.verifying_key,
-                MAX_KEY_BYTES,
-                expected_uid,
-                allow_root_nix_store_links,
-            )?;
-            let floor_bytes = read_sealed_regular_file(
-                &paths.floor_file,
-                MAX_FLOOR_BYTES,
-                expected_uid,
-                allow_root_nix_store_links,
-            )?;
+            let read = |p: &Path, max: u64| {
+                read_sealed_regular_file(p, max, expected_uid, allow_root_nix_store_links)
+            };
+            let manifest_bytes = read(&paths.manifest, MAX_MANIFEST_BYTES)?;
+            let key_bytes = read(&paths.verifying_key, MAX_KEY_BYTES)?;
+            let floor_bytes = read(&paths.floor_file, MAX_FLOOR_BYTES)?;
             if floor_bytes.is_empty() {
                 return Err(LocalRootError::InvalidFloor);
             }
@@ -1209,7 +1432,6 @@ mod root {
                 || manifest.boot.is_empty()
                 || !valid_static_ipv4(manifest.ipv4)
                 || !is_lower_hex64(&manifest.enrollment_key_sha256)
-                || !is_lower_hex64(&manifest.floor_digest)
                 || !is_lower_hex64(&manifest.verifying_key_sha256)
                 || !valid_supply(&manifest.registered)
             {
@@ -1220,11 +1442,34 @@ mod root {
             if hex_sha256(&key) != manifest.verifying_key_sha256 {
                 return Err(LocalRootError::DigestMismatch);
             }
-            if hex_sha256(&floor_bytes) != manifest.floor_digest {
-                return Err(LocalRootError::DigestMismatch);
-            }
-            let floor_policy = parse_floor_policy(&floor_bytes)?;
-            verify_floor_matches_manifest(&floor_policy, &manifest)?;
+
+            let resolved_floor_digest = match manifest.boundary {
+                Boundary::Machine => {
+                    let floor_digest = manifest
+                        .floor_digest
+                        .as_deref()
+                        .filter(|d| manifest.placement_file_digest.is_none() && is_lower_hex64(d))
+                        .ok_or(LocalRootError::InvalidManifest)?;
+                    if hex_sha256(&floor_bytes) != floor_digest {
+                        return Err(LocalRootError::DigestMismatch);
+                    }
+                    let floor_policy = parse_floor_policy(&floor_bytes)?;
+                    verify_floor_matches_manifest(&floor_policy, &manifest)?;
+                    floor_digest.to_owned()
+                }
+                Boundary::Controller => {
+                    let placement_digest = manifest
+                        .placement_file_digest
+                        .as_deref()
+                        .filter(|d| is_lower_hex64(d))
+                        .ok_or(LocalRootError::InvalidManifest)?;
+                    if hex_sha256(&floor_bytes) != placement_digest {
+                        return Err(LocalRootError::DigestMismatch);
+                    }
+                    let placement = parse_controller_placement_floor(&floor_bytes)?;
+                    verify_controller_placement_matches_manifest(&placement, &manifest)?
+                }
+            };
 
             let roots = Roots {
                 boundary: manifest.boundary,
@@ -1233,7 +1478,7 @@ mod root {
                 ipv4: manifest.ipv4,
                 enrollment: manifest.enrollment,
                 kind: manifest.kind,
-                digest: manifest.floor_digest,
+                digest: resolved_floor_digest,
                 challenge: manifest.challenge,
                 route: manifest.route,
                 policy: manifest.policy,
