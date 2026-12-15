@@ -86,11 +86,12 @@ pub(super) async fn machine_floors(
         ]))?;
         rows.push(floor(kind, id, revision, placement(runtime)));
         let mut policy = placement(runtime);
-        let revision = if let Some((_, protocol)) = state.machine_control.connection_protocol(id) {
+        let capabilities_now = state.machine_control.connection_protocol_and_resume(id);
+        let revision = if let Some((protocol, managed_resume)) = capabilities_now {
             if protocol < MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION {
                 policy.mcp = Some(Vec::new());
             }
-            if !state.machine_control.supports_managed_resume(id) {
+            if !managed_resume {
                 policy.denials.insert("managed_resume".into());
             }
             u64::from(protocol)

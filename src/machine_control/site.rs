@@ -211,6 +211,17 @@ impl MachineControl {
         token
     }
 
+    /// Read both capabilities from the same authenticated connection. Absence
+    /// defers a managed resume, while an explicit lack of support denies it.
+    #[must_use]
+    pub fn connection_protocol_and_resume(&self, machine: &str) -> Option<(u16, bool)> {
+        self.live
+            .read()
+            .connections
+            .get(machine)
+            .map(|connection| (connection.protocol, connection.managed_resume))
+    }
+
     /// Admission evidence is scoped to the exact authenticated connection.
     pub fn account_admission_capabilities(
         &self,

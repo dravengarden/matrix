@@ -132,6 +132,24 @@ async fn resume_child_disconnected_floor_waits_unless_parent_or_child_revoked() 
     assert_eq!(resume_child(state, &record).await, Ok(()));
     state.machine_control.disconnect("hawk");
     assert_eq!(resume_child(state, &record).await, Err(RESUME_RETRY));
+    // Disconnect after taking a supported child snapshot. Losing the
+    // connection must never turn that observation into a capability denial.
+    let control = &state.machine_control;
+    let supported = control.connection_protocol_and_resume("ovh");
+    control.disconnect("ovh");
+    assert_eq!(supported, Some((u16::MAX, true)));
+    assert_eq!(control.connection_protocol_and_resume("ovh"), None);
+    assert_eq!(resume_child(state, &record).await, Err(RESUME_RETRY));
+
+    // An explicitly unsupported child still takes precedence over the
+    // disconnected parent, even at the same protocol version.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    control.install("ovh".into(), "unsupported".into(), false, u16::MAX, tx);
+    assert_eq!(
+        control.connection_protocol_and_resume("ovh"),
+        Some((u16::MAX, false))
+    );
+    assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
     let ovh_digest = format!("{:x}", sha2::Sha256::digest(ovh_blob));
     let text = format!(
         r#"version = 1
