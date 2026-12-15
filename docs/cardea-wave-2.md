@@ -79,3 +79,87 @@ unknowns. Test claimed exclusions with route refusal and absence of egress.
    hours of zero legacy traffic per switched caller and route. Restart the
    window on any hit or gap. Preserve aggregate evidence and owner sign-off
    before advancing or retiring anything.
+
+## Offline v4 setup and verification
+
+Keep activation separate from testing. No flag is required for legacy mode.
+The protected file passed to `--cardea-oidc-config` selects one protocol.
+An existing v1 document may omit `protocol` or specify `legacy`. For v4 use
+the following closed shape instead. All placeholders require host registration.
+Never add either file to a repository or put its contents in CLI arguments.
+
+```json
+{
+  "protocol": "v4",
+  "origin": "https://cardea.stormbird.xyz",
+  "issuer": "https://cardea.stormbird.xyz/oauth2/v4",
+  "client_id": "<canonical 16-byte base64url X>",
+  "kid": "<app key ID>",
+  "client_private_key_file": "<absolute protected private JWK path>",
+  "account_epoch": 1,
+  "key_generation": 1,
+  "capability_generation": 1,
+  "redirect_uri": "https://matrix.stormbird.xyz/api/auth/providers/cardea/callback",
+  "subject": "<approved subject>",
+  "account": "<local username>",
+  "environment": "production",
+  "identity_audience": "<registered identity audience>",
+  "action_audience": "<registered action audience>",
+  "id_jwks": {
+    "uri": "https://cardea.stormbird.xyz/oauth2/v4/jwks",
+    "kid": "<ID signing key ID>",
+    "x": "<ID public key>"
+  },
+  "access_jwks": {
+    "uri": "https://cardea.stormbird.xyz/oauth2/v4/jwks/at",
+    "kid": "<access signing key ID>",
+    "x": "<access public key>"
+  },
+  "receipt_jwks": {
+    "uri": "https://cardea.stormbird.xyz/oauth2/v4/jwks/receipt",
+    "kid": "<receipt signing key ID>",
+    "x": "<receipt public key>"
+  }
+}
+```
+
+The app `kid` is the unpadded base64url SHA-256 of the raw public key.
+The optional `admin_account` maps an existing administrator. The private
+file contains only Ed25519 OKP JWK members `kty`, `crv`, `x` and `d`.
+Both files must be private regular files. Run
+`matrix cardea check --config /absolute/path` locally to check the profile
+and key consistency offline. The Service also checks its public origins and
+provider selections. The trusted HTTPS proxy must preserve the registered
+host and scoped callback path. A paired origin cannot substitute for this
+registration. Rotation requires updating the host pins. An unavailable,
+overlapping or mismatched published key set prevents admission.
+
+The same X needs token introspection and action consumption for its bound
+audience. At Worker revision `b86a1501` the same bound audience can be
+required for both grants. Matrix never accepts an incoming Cardea bearer
+as a product credential. Only a locally initiated code exchange uses the
+paired access token. Legacy broker login, consumer passkeys, provider
+logout, human step-up and legacy operations are unavailable in v4.
+
+### Installation API
+
+An authenticated Matrix operator with a current Cardea v4 browser session
+submits JSON to `POST /api/cardea/v4/install` under the normal Matrix
+origin and device checks. Send exactly `intent_id` (fresh, unpadded
+base64url of 16 random bytes), `machine`, `plugin`, `version` and `digest`.
+Keep the same intent and fields on every retry. The reply identifies the
+intent and Cardea request. Review the action at Cardea. The resource
+identifies the Service and Plugin, target identifies the Plugin and version,
+recipient identifies the Machine and scope commits to the artifact, envelope,
+Machine target and current local policy. No custom UI is attached.
+
+For execution, submit those fields with an `approval` object containing
+`request_id`, `revision` and `receipt` from the approved review. Transfer
+the signed receipt privately in the request body. Never put it in URLs,
+logs, saved intents or browser displays. Submission alone cannot execute.
+A lost consume reply requires the same submission and matching signed
+status. An inconclusive response, changed intent, expired deadline or a
+started effect without matching installer evidence leaves execution fenced.
+After a start, reconcile with the installer journal under the same intent ID.
+No retry issues another start. A confirmed install retains Machine CAS and
+the installer's release, role, session and convergence checks.

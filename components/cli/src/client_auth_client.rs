@@ -415,7 +415,8 @@ impl DeviceCredentialManager {
         let response = self.http.get(endpoint.clone()).send().await?;
         let config = bounded_auth_json(response).await?;
         ensure!(
-            config["schema"] == "dravengarden.cowboy.cardea-device-configuration/v1",
+            config["schema"] == "dravengarden.cowboy.cardea-device-configuration/v1"
+                && config.as_object().is_some_and(|fields| fields.len() == 3),
             "unsupported Cardea device configuration"
         );
         let issuer = config["issuer"].as_str().context("missing Cardea issuer")?;

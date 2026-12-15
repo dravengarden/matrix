@@ -472,6 +472,10 @@ impl Harness {
     }
 
     async fn cookie(&self) -> (HeaderMap, AuthenticatedProductRequest) {
+        self.cookie_for(None).await
+    }
+
+    async fn cookie_for(&self, issuer: Option<&str>) -> (HeaderMap, AuthenticatedProductRequest) {
         let now = auth_now_ms();
         let session = ProductUserSession {
             token_hash: hex_sha256(b"hermetic-cookie-secret"),
@@ -485,12 +489,19 @@ impl Harness {
             user_agent: None,
             passkey_verified_at_ms: None,
             primary_authenticated_at_ms: now,
-            primary_auth_method: Some("password".into()),
+            primary_auth_method: Some(
+                if issuer.is_some() {
+                    "cardea"
+                } else {
+                    "password"
+                }
+                .into(),
+            ),
             revoked_at_ms: None,
             revoke_reason: None,
-            auth_provider_id: None,
-            auth_issuer: None,
-            auth_subject: None,
+            auth_provider_id: issuer.map(|_| "cardea".into()),
+            auth_issuer: issuer.map(Into::into),
+            auth_subject: issuer.map(|_| "owner".into()),
             auth_sid: None,
             id_token_ciphertext: None,
         };

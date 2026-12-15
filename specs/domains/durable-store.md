@@ -272,3 +272,21 @@ by the predecessor.
 
 - Verified-by: test:components/store/src/store/copy.rs::copy_contract_covers_the_complete_migrated_schema
 - Verified-by: test:components/store/src/store/copy.rs::reader_floor_preserves_binding_rows
+
+### req-kymd04: Durable Cardea replay and effect admission
+
+In durable store, isolate v4 records from legacy operations on both backends.
+Atomically reject repeated login request IDs or receipt jtis and repeated
+holder proof tuples (audience, X, jti) across restarts. Retain proof records
+through max(exp, iat + 60) + 10 seconds. Journal request ID, unique receipt
+jti, expected revision, intent ID and plan binding before signed
+`/v4/review/{id}/consume`. Persist confirmed admission and deadline before
+claiming a single effect start with current authorization and resource
+version. Reuse the downstream idempotency key. Recover lost consumption
+responses only through signed matching journal status. Reconcile ambiguous
+starts against the effect ledger. Withhold execution on inconclusive status,
+expired authority or unavailable storage.
+
+- Verified-by: manual: Race concurrent consumers on SQLite and PostgreSQL and restart after prepare, consume and effect start to verify at most one dispatch.
+- Verified-by: `test:components/store/src/store/cardea_v4.rs::sqlite_cardea_v4_restart_and_single_effect`
+- Verified-by: `test:src/migration_policy.rs::cardea_v4_migrations_have_backend_parity`

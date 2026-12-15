@@ -570,7 +570,20 @@ impl ProductAuthentication {
                 "duplicate Authentication Provider"
             );
         }
+        if let Some(profile) = legacy.as_ref().and_then(|provider| provider.v4()) {
+            ensure!(
+                crate::product_auth::load_public_origins()
+                    .iter()
+                    .any(|origin| profile.callback()
+                        == format!("{origin}/api/auth/providers/cardea/callback")),
+                "Cardea callback must match a configured public HTTPS origin"
+            );
+        }
         if let Some(provider) = legacy {
+            ensure!(
+                provider.v4().is_none() || !providers.contains_key("cardea"),
+                "mixed Cardea profiles"
+            );
             providers
                 .entry(provider.id().to_owned())
                 .or_insert(provider);

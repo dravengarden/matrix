@@ -108,6 +108,7 @@ impl OidcTransactions {
             entries.insert(
                 hex_sha256(cookie_token.as_bytes()),
                 StoredTransaction {
+                    v4_request: None,
                     provider_id: provider.id.clone(),
                     redirect_uri: provider.redirect_uri.clone(),
                     state_hash: hex_sha256(state.as_bytes()),
@@ -131,6 +132,14 @@ impl OidcTransactions {
                 return Err(error);
             }
         };
+        if provider.v4().is_some() {
+            let id = cardea_v4::par_id(&location)?;
+            let mut entries = self.entries.lock();
+            entries
+                .get_mut(&hex_sha256(cookie_token.as_bytes()))
+                .context("expired transaction")?
+                .v4_request = Some(id);
+        }
         Ok(StartedAuthorization {
             location,
             cookie_token,
@@ -165,6 +174,7 @@ impl OidcTransactions {
             "OIDC state mismatch"
         );
         Ok(OidcTransaction {
+            v4_request: stored.v4_request,
             provider_id: stored.provider_id,
             redirect_uri: stored.redirect_uri,
             nonce: stored.nonce,
