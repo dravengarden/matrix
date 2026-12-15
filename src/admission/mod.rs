@@ -56,7 +56,7 @@ pub enum Decision {
     Deny,
     Defer,
 }
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
 pub struct PlacementExplain {
     pub decision: Decision,
     pub topology: Option<Topology>,
@@ -65,12 +65,12 @@ pub struct PlacementExplain {
     pub excluded: Vec<Refusal>,
     pub refusal_code: Option<Refusal>,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct AdmissionDecision {
     pub explain: PlacementExplain,
     pub plan: Option<Plan>,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     pub binding: ExecutionBinding,
     pub network: Roles<EffectiveNetwork>,

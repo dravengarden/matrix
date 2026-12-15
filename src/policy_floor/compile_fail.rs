@@ -106,6 +106,28 @@ fn downstream_cannot_forge_or_reuse_capabilities() {
                     ("drop(p); drop(p);", "E0382"),
                     ("let _=v.launch(s,0);", "E0061"),
                     ("let _=v.connect(p,s,0);", "E0308"),
+                    (
+                        "let _=serde_json::from_str::<Verifier>(\"{}\");",
+                        "Deserialize",
+                    ),
+                    ("let _=v.sequence;", "private"),
+                    ("let _=v.issued;", "private"),
+                    (
+                        "let _=Verifier{roots:todo!(),sequence:0,issued:Default::default(),issuer:Default::default()};",
+                        "private",
+                    ),
+                    (
+                        "let _=LocalRootPaths{manifest:todo!(),verifying_key:todo!(),floor_file:todo!()};",
+                        "E0422",
+                    ),
+                    (
+                        "let _=Verifier::from_local_root(std::path::Path::new(\"/tmp/a\"));",
+                        "E0308",
+                    ),
+                    (
+                        "let _=Verifier::from_local_root_for_test(todo!(),0);",
+                        "E0599",
+                    ),
                 ] {
                     let result = compile(&json, body);
                     let err = String::from_utf8_lossy(&result.stderr);

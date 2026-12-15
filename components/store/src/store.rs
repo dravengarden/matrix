@@ -42,6 +42,7 @@ pub use observed_sql::SqliteExecutionScope;
 pub mod account_controls;
 pub mod account_reset_schedules;
 pub use account_reset_schedules::AccountResetSchedule;
+pub mod admission_shadow;
 pub mod agent_api_operations;
 pub mod agents;
 mod auth_generation_retention;
