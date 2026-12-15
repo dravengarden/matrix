@@ -19,7 +19,7 @@ use tokio::io::AsyncWrite;
 use super::pump_observation::WorkerStage;
 use super::{
     Frame, RuntimeEvent, Shared, WorkerState, fail_config_startup, foreign_session,
-    idle_snapshot_guard, native_admission, notice_recovery, reject_foreign_frame, snapshot,
+    native_admission, notice_recovery, pending_prompt_for, reject_foreign_frame, snapshot,
     sync_config_for_worker, turn_end, write_broker_frame,
 };
 use crate::runtime_trace::SpanRecord;
@@ -234,13 +234,98 @@ pub(super) fn update_snapshot_from_event(
     }
 }
 
+// Pure event work must precede account admission, including the first
+// SQLite attempt (which may retry under BEGIN IMMEDIATE). Nothing here
+// authorizes projection or captures a mutable worker/session decision.
+struct PreparedProjection {
+    outcome: RuntimeEvent,
+    suppressed: Option<notice_recovery::PendingUndelivered>,
+    cache_attempt: Option<Box<crate::store::cache_events::Attempt>>,
+}
+
+impl PreparedProjection {
+    fn new(key: &(String, String), seq: u64, event: &RuntimeEvent) -> Self {
+        let cache_attempt = match event {
+            RuntimeEvent::Update { update, .. } if super::cache_events::is_observation(update) => {
+                use serde::Deserialize;
+                crate::store::cache_events::Attempt::deserialize(&update["evidence"])
+                    .ok()
+                    .filter(|attempt| attempt.epoch == key.1)
+                    .map(Box::new)
+            }
+            _ => None,
+        };
+        let prepared = Self {
+            outcome: event.clone(),
+            suppressed: notice_recovery::suppressed_undelivered(key, seq, event, true)
+                .map(notice_recovery::PendingUndelivered::Notice),
+            cache_attempt,
+        };
+        #[cfg(test)]
+        let _ = PROJECTION_PREPARED.try_with(|ready| ready.notify_one());
+        prepared
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static PROJECTION_PREPARED: std::sync::Arc<tokio::sync::Notify>;
+}
+
+fn commit_cache_observation(
+    shared: &Shared,
+    key: &(String, String),
+    event: &RuntimeEvent,
+    attempt: Option<Box<crate::store::cache_events::Attempt>>,
+) {
+    use crate::store::cache_events::{Binding, Capture, enqueue};
+    if matches!(event, RuntimeEvent::Update { update, .. } if super::cache_events::is_observation(update))
+    {
+        // The attempt is immutable, but its target can change during admission.
+        if let Some(attempt) = attempt
+            && let Some(info) = shared.hub.session_info(&key.0)
+            && info.meta.provider == "claude-code"
+            && attempt.generation == info.meta.provider_generation_digest
+            && attempt.account == info.meta.provider_account_id.as_str()
+            && let Some(binding) = Binding::from_meta(info.meta)
+        {
+            enqueue(Capture::Request { binding, attempt });
+        }
+    } else {
+        super::cache_events::observe(&shared.hub, &key.0, &key.1, event);
+    }
+}
+
+// Release the worker mutex before consulting pending prompts or the Hub.
+// Only configuration synchronization needs the complete updated snapshot.
+fn reconcile_event_snapshot(shared: &Shared, session_id: &str, config: bool) -> Option<u64> {
+    let (idle, snapshot) = {
+        let workers = shared.workers.lock();
+        let worker = workers.get(session_id)?;
+        let idle = worker.current_turn_id.is_none()
+            && worker.pending_prompt_count == 0
+            && matches!(worker.state, WorkerState::Running | WorkerState::Draining);
+        (idle, config.then(|| worker.clone()))
+    };
+    let guard = if idle && !pending_prompt_for(shared, session_id) {
+        shared.hub.in_flight_prompt_epoch(session_id)
+    } else {
+        None
+    };
+    if let Some(worker) = snapshot {
+        sync_config_for_worker(shared, &worker);
+    }
+    guard
+}
+
 fn project_admitted_worker_event(
     shared: &Shared,
     key: &(String, String),
     runtime_seq: u64,
     event: &RuntimeEvent,
-    diagnostics: &[SpanRecord],
+    prepared: PreparedProjection,
     agent_no: Option<u32>,
+    record_diagnostics: &mut bool,
 ) -> Option<notice_recovery::PendingUndelivered> {
     let (session_id, worker_epoch) = (&key.0, &key.1);
     let _projection = shared.hub.runtime_projection_guard();
@@ -248,9 +333,7 @@ fn project_admitted_worker_event(
     if !shared.hub.matches_runtime_agent(session_id, agent_no) {
         return None;
     }
-    let mut undelivered_ack =
-        notice_recovery::suppressed_undelivered(key, runtime_seq, event, true)
-            .map(notice_recovery::PendingUndelivered::Notice);
+    let mut undelivered_ack = prepared.suppressed;
     // Account signals and uncertain effects of an admitted epoch are observed
     // even while its transcript is not projected (a reset). A turn ending
     // retires its own pending prompt by turn id, also when Clear fences the
@@ -277,10 +360,8 @@ fn project_admitted_worker_event(
             "ignoring stale idle status while a newer turn is active"
         );
     } else if !resetting && snapshot::admits_event(shared, session_id, worker_epoch, event) {
-        if let Some((machine, telemetry)) = shared.telemetry.lock().as_ref() {
-            telemetry.record_runtime_spans(machine, session_id, diagnostics);
-        }
-        super::cache_events::observe(&shared.hub, session_id, worker_epoch, event);
+        *record_diagnostics = true;
+        commit_cache_observation(shared, key, event, prepared.cache_attempt);
         let auto_permission = snapshot::codex_full_access_permission(shared, session_id, event);
         let is_config_options = matches!(event, RuntimeEvent::ConfigOptions { .. });
         notice_recovery::resolve_steering_update(shared, session_id, event);
@@ -298,19 +379,13 @@ fn project_admitted_worker_event(
                     .unwrap_or("worker exited before configuration completed"),
             );
         }
-        let worker = shared.workers.lock().get(session_id).cloned();
-        let idle_guard = worker
-            .as_ref()
-            .and_then(|worker| idle_snapshot_guard(shared, worker));
-        if is_config_options && let Some(worker) = worker.as_ref() {
-            sync_config_for_worker(shared, worker);
-        }
+        let idle_guard = reconcile_event_snapshot(shared, session_id, is_config_options);
         undelivered_ack = notice_recovery::project_worker_outcome(
             shared,
             key,
             session_id,
             runtime_seq,
-            event.clone(),
+            prepared.outcome,
             idle_guard,
             auto_permission,
         );
@@ -411,15 +486,13 @@ fn advance_fenced_highwater(
     true
 }
 
-async fn try_handle_new_worker_event(
+async fn record_before_projection(
     shared: &Shared,
     highwaters: &RuntimeHighwaters,
     key: &(String, String),
     runtime_seq: u64,
-    event: &mut RuntimeEvent,
-    diagnostics: &[SpanRecord],
-    agent_no: Option<u32>,
-) -> Result<EventAttempt> {
+    event: &RuntimeEvent,
+) -> Result<bool> {
     let observes_task = super::worker_tasks::records_observation(event);
     let records_delivery = super::subagent_delivery::records_delivery(shared, &key.0, event);
     // A task report has no transcript or delivery effect. Project its
@@ -456,6 +529,19 @@ async fn try_handle_new_worker_event(
             }
         }
     }
+    Ok(task_report)
+}
+
+async fn try_handle_new_worker_event(
+    shared: &Shared,
+    highwaters: &RuntimeHighwaters,
+    key: &(String, String),
+    runtime_seq: u64,
+    event: &mut RuntimeEvent,
+    diagnostics: &[SpanRecord],
+    agent_no: Option<u32>,
+) -> Result<EventAttempt> {
+    let task_report = record_before_projection(shared, highwaters, key, runtime_seq, event).await?;
     if let Some(early) = prepare_admitted_worker_images(shared, key, event).await? {
         return Ok(early);
     }
@@ -466,6 +552,9 @@ async fn try_handle_new_worker_event(
     let mut already_seen = false;
     let mut advanced_in_fence = false;
     snapshot::observe_crashed_event(shared, key, runtime_seq, event);
+    let prepared = PreparedProjection::new(key, runtime_seq, event);
+    let advance_key = key.clone();
+    let mut record_diagnostics = false;
     let admission = native_admission::event(
         shared,
         &key.0,
@@ -484,19 +573,28 @@ async fn try_handle_new_worker_event(
                 key,
                 runtime_seq,
                 event,
-                diagnostics,
+                prepared,
                 agent_no,
+                &mut record_diagnostics,
             );
             if !task_report && undelivered_ack.is_none() {
                 // Record atomically while still holding `projection_fence` so
                 // `disconnect()` cannot unblock a replacement runtime before the
                 // shared highwater reflects this projection.
-                highwaters.advance(key.clone(), runtime_seq);
+                highwaters.advance(advance_key, runtime_seq);
                 advanced_in_fence = true;
             }
         },
     )
     .await;
+    // Export only spans selected by the live projection. Encoding and
+    // telemetry queueing need neither the account writer nor the Hub guard.
+    if record_diagnostics
+        && !diagnostics.is_empty()
+        && let Some((machine, telemetry)) = shared.telemetry.lock().clone()
+    {
+        telemetry.record_runtime_spans(&machine, &key.0, diagnostics);
+    }
     match admission {
         native_admission::EventAdmission::Disconnected => Ok(EventAttempt::Disconnected),
         native_admission::EventAdmission::Retryable { transient_store } => {
@@ -749,6 +847,29 @@ mod tests {
     use super::*;
     use crate::core::{Event, Hub, Status};
     use crate::remote_runtime::{RemoteRuntime, handle_frame};
+
+    #[test]
+    fn prepared_cache_evidence_requires_the_event_epoch() {
+        let key = ("fixture".into(), "current".into());
+        for epoch in ["current", "replaced"] {
+            let event = RuntimeEvent::Update {
+                cmid: None,
+                update: serde_json::json!({
+                    "sessionUpdate": crate::store::cache_events::UPDATE,
+                    "evidence": {
+                        "id": "id", "native": "native", "account": "default",
+                        "start_ms": 1, "end_ms": 2, "start_source": "fixture",
+                        "usage_source": "fixture", "success": true, "role": "main",
+                        "epoch": epoch, "generation": "generation", "route": "route",
+                        "prefix": "prefix"
+                    }
+                }),
+            };
+            let prepared = PreparedProjection::new(&key, 1, &event);
+            assert_eq!(prepared.outcome, event);
+            assert_eq!(prepared.cache_attempt.is_some(), epoch == "current");
+        }
+    }
 
     #[tokio::test]
     async fn runtime_worker_stage_reports_actual_pending_advance_gate() {

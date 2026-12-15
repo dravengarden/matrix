@@ -2649,15 +2649,23 @@ impl Hub {
         self.inner.tx.sender.subscribe()
     }
 
+    /// Read only the binding fields needed by runtime admission. The reader
+    /// runs under the sessions mutex and must not acquire other locks.
+    pub(crate) fn read_runtime_binding<T>(
+        &self,
+        session_id: &str,
+        read: impl FnOnce(&SessionMeta) -> T,
+    ) -> Option<T> {
+        let sessions = self.inner.sessions.lock();
+        sessions.get(session_id).map(|session| read(&session.meta))
+    }
+
     /// Product user id stamped on this session. `None` if the session is
     /// unknown or still in the unowned shared pool.
     #[must_use]
     pub fn session_owner_user_id(&self, session_id: &str) -> Option<String> {
-        self.inner
-            .sessions
-            .lock()
-            .get(session_id)
-            .and_then(|session| session.meta.owner_user_id.clone())
+        self.read_runtime_binding(session_id, |meta| meta.owner_user_id.clone())
+            .flatten()
     }
 
     /// Whether a live session exists and is stamped for `user_id`.

@@ -118,6 +118,34 @@ pub(super) fn credential_scope(
         .and_then(|key| provider_auth.existing_machine_grant(account, key))
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct EventBinding {
+    named: bool,
+    execution_bound: bool,
+}
+
+fn event_binding(hub: &crate::core::Hub, session_id: &str) -> EventBinding {
+    hub.read_runtime_binding(session_id, |meta| EventBinding {
+        named: !meta.provider_account_id.is_default(),
+        execution_bound: meta.execution_binding.is_some(),
+    })
+    .unwrap_or_default()
+}
+
+fn current_launch(
+    shared: &Shared,
+    meta: &crate::model::SessionMeta,
+    machine: &str,
+    launch: &StartSession,
+) -> bool {
+    shared.hub.read_runtime_binding(&meta.id, |current| {
+        !current.closing
+            && current.owner_user_id == meta.owner_user_id
+            && current.machine_id == machine
+            && matches(current, launch)
+    }) == Some(true)
+}
+
 /// Events carry no launch identity. Only the currently admitted worker's
 /// snapshot can supply it; an epoch from a replaced worker cannot borrow it.
 pub(super) async fn event(
@@ -128,24 +156,18 @@ pub(super) async fn event(
     project: impl FnOnce() + Send,
 ) -> EventAdmission {
     let worker = shared.workers.lock().get(session_id).cloned();
-    let named = shared
-        .hub
-        .session_info(session_id)
-        .is_some_and(|info| !info.meta.provider_account_id.is_default())
+    let binding = event_binding(&shared.hub, session_id);
+    let named = binding.named
         || worker
             .as_ref()
             .and_then(|worker| worker.launch.as_ref())
             .is_some_and(|launch| !launch.provider_account_id.is_default());
-    let execution_bound = shared
-        .hub
-        .session_info(session_id)
-        .is_some_and(|info| info.meta.execution_binding.is_some());
     if !named {
         let fenced = shared.projection_fence.lock();
         if *fenced || shared.shutdown.load(Ordering::Acquire) {
             return EventAdmission::Disconnected;
         }
-        if execution_bound {
+        if binding.execution_bound {
             // Finding 5: an execution-bound default-account session must only
             // project events from the exact binding-matched cached worker epoch
             // so a rejected mismatched worker cannot persist native IDs or turn
@@ -196,31 +218,17 @@ pub(super) async fn event(
         // Recheck after the asynchronous DB admission. Drop the cache mutex
         // before invoking `project()` because projection itself updates that
         // cache (`update_snapshot_from_event`).
-        enum CachedWorkerState {
-            Matches,
-            Missing,
-            Changed,
-        }
-        let cached = {
-            match shared.workers.lock().get(session_id) {
-                Some(current)
-                    if current.worker_epoch == worker_epoch && current.launch == worker.launch =>
-                {
-                    CachedWorkerState::Matches
-                }
-                None => CachedWorkerState::Missing,
-                Some(_) => CachedWorkerState::Changed,
-            }
-        };
-        match cached {
-            CachedWorkerState::Matches => {
+        let still_current =
+            shared.workers.lock().get(session_id).map(|current| {
+                current.worker_epoch == worker_epoch && current.launch == worker.launch
+            });
+        match still_current {
+            Some(true) => {
                 project();
                 projected.store(true, Ordering::Release);
             }
-            CachedWorkerState::Missing => {
-                missing_worker.store(true, Ordering::Release);
-            }
-            CachedWorkerState::Changed => {}
+            None => missing_worker.store(true, Ordering::Release),
+            Some(false) => {}
         }
     })
     .await;
@@ -609,16 +617,8 @@ async fn admit_native_snapshot(
             if let Some(worker) = survivor {
                 survivor::reconcile(shared, meta, worker, launch, Some(profile))?;
             }
-            let current = shared
-                .hub
-                .session_info(&meta.id)
-                .context("session_unavailable")?
-                .meta;
             anyhow::ensure!(
-                !current.closing
-                    && current.owner_user_id == meta.owner_user_id
-                    && current.machine_id == machine
-                    && matches(&current, launch),
+                current_launch(shared, meta, machine, launch),
                 "native_session_binding_changed"
             );
             project();
@@ -1790,11 +1790,45 @@ mod tests {
         assert!(denied_wire.is_empty());
     }
 
-    #[tokio::test]
-    async fn admitted_named_worker_event_projects_without_deadlocking_workers_mutex() {
+    #[test]
+    fn event_binding_agrees_with_session_info() {
+        use crate::provider_account::ProviderAccountId;
+        let named =
+            ProviderAccountId::try_from("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_owned()).unwrap();
+        for account in [ProviderAccountId::default(), named] {
+            for bound in [false, true] {
+                let hub = crate::core::Hub::new();
+                let mut session = meta("codex", &account, 1);
+                let id = session.id.clone();
+                assert_eq!(event_binding(&hub, &id), EventBinding::default());
+                if bound {
+                    session.execution_binding =
+                        Some(crate::execution_environment::ExecutionBinding::from_record(
+                            serde_json::Value::Null,
+                        ));
+                }
+                hub.project_persisted_session(session);
+                let full = hub.session_info(&id).unwrap().meta;
+                assert_eq!(
+                    event_binding(&hub, &id),
+                    EventBinding {
+                        named: !full.provider_account_id.is_default(),
+                        execution_bound: full.execution_binding.is_some(),
+                    }
+                );
+            }
+        }
+    }
+
+    async fn named_event_fixture(
+        root: &std::path::Path,
+    ) -> (
+        Arc<RemoteRuntime>,
+        crate::store::Store,
+        crate::model::SessionMeta,
+    ) {
         use crate::store::provider_accounts::{Change, Mutation, MutationResult};
-        let root = tempfile::tempdir().unwrap();
-        let store = fixture_store(root.path()).await;
+        let store = fixture_store(root).await;
         let MutationResult::Applied(created) = store
             .mutate_provider_accounts(
                 OWNER,
@@ -1814,7 +1848,7 @@ mod tests {
         };
         let account = created.account_id;
         let auth = Arc::new(
-            crate::provider_service::ProviderAuthService::open(&root.path().join("auth")).unwrap(),
+            crate::provider_service::ProviderAuthService::open(&root.join("auth")).unwrap(),
         );
         let packages = deepseek_packages();
         let bundle = crate::machine_protocol::PortableCredentialBundle {
@@ -1841,33 +1875,96 @@ mod tests {
         launch.provider_auth_generation = session.provider_auth_generation;
         launch.provider_behavior = session.provider_behavior.clone();
         launch.cwd = session.cwd.clone();
-        let mut runtime = RemoteRuntime::for_test(hub.clone(), vec![worker]);
+        let mut runtime = RemoteRuntime::for_test(hub, vec![worker]);
         Arc::get_mut(&mut Arc::get_mut(&mut runtime).unwrap().shared)
             .unwrap()
             .provider_auth = Some(auth);
-        *runtime.shared.native_store.lock() = Some(("hawk".into(), store));
+        *runtime.shared.native_store.lock() = Some(("hawk".into(), store.clone()));
 
-        let frame = super::super::Frame::WorkerEvent {
+        (runtime, store, session)
+    }
+
+    #[tokio::test]
+    async fn admitted_named_worker_event_projects_without_deadlocking_workers_mutex() {
+        use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+        use sqlx::Connection as _;
+        let root = tempfile::tempdir().unwrap();
+        let (runtime, store, session) = named_event_fixture(root.path()).await;
+        let account = session.provider_account_id.clone();
+        let hub = &runtime.shared.hub;
+        let frame = |epoch: &str, runtime_seq| super::super::Frame::WorkerEvent {
             agent_no: None,
             session_id: session.id.clone(),
-            worker_epoch: "epoch-1".into(),
-            runtime_seq: 1,
+            worker_epoch: epoch.into(),
+            runtime_seq,
             event: super::super::RuntimeEvent::TurnEnded {
-                turn_id: "turn-1".into(),
+                turn_id: format!("turn-{epoch}-{runtime_seq}"),
                 stop_reason: "end_turn".into(),
                 usage: None,
             },
             diagnostics: Vec::new(),
         };
+        // Hold a separate SQLite writer until preparation finishes. Moving
+        // the work into the admitted callback would deadlock this handshake.
+        let url = format!("sqlite://{}", root.path().join("db.sqlite3").display());
+        let mut writer = sqlx::SqliteConnection::connect(&url).await.unwrap();
+        sqlx::query("BEGIN IMMEDIATE")
+            .execute(&mut writer)
+            .await
+            .unwrap();
+        let ready = Arc::new(tokio::sync::Notify::new());
         let mut written = Vec::new();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            super::super::handle_frame(&runtime.shared, frame, &mut written),
-        )
+        let handle = Box::pin(super::super::highwaters::PROJECTION_PREPARED.scope(
+            Arc::clone(&ready),
+            super::super::handle_frame(&runtime.shared, frame("epoch-1", 1), &mut written),
+        ));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(handle, async {
+                ready.notified().await;
+                assert!(runtime.shared.highwaters.lock().is_empty());
+                sqlx::query("ROLLBACK").execute(&mut writer).await.unwrap();
+            });
+            result.unwrap();
+        })
         .await
-        .expect("admitted named-worker event must not deadlock shared.workers")
-        .expect("handle_frame succeeded");
+        .expect("preparation must precede writer acquisition and projection must not deadlock");
         assert!(!written.is_empty(), "admitted named-worker event must ACK");
+        // Neither replay nor a stale worker can reuse the successful projection.
+        for replay in [frame("epoch-1", 1), frame("retired", 1)] {
+            super::super::handle_frame(&runtime.shared, replay, &mut written)
+                .await
+                .unwrap();
+        }
+        let revoked = store
+            .mutate_provider_accounts(
+                OWNER,
+                "revoke-event",
+                &Mutation {
+                    expected_revision: 1,
+                    change: Change::BeginRevocation { id: account },
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(revoked, MutationResult::Applied(_)));
+        super::super::handle_frame(&runtime.shared, frame("epoch-1", 2), &mut written)
+            .await
+            .unwrap();
+        assert_eq!(
+            runtime
+                .worker_snapshot(&session.id)
+                .unwrap()
+                .last_runtime_seq,
+            1
+        );
+        assert_eq!(
+            runtime
+                .shared
+                .highwaters
+                .lock()
+                .get(&(session.id.clone(), "epoch-1".into())),
+            Some(2)
+        );
         let turn_ends = hub
             .history_page(&session.id, u64::MAX)
             .unwrap()
