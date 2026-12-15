@@ -16,11 +16,22 @@ Source: `src/core/hub_provider_pins.rs`,
 - Verified-by: `test:src/core/managed_call_tests.rs::a_crashed_managed_child_is_never_reloaded_onto_another_provider_release`
 - Verified-by: `test:src/acp_session_conformance_tests.rs::managed_read_only_never_sends_startup_or_replayed_permission_overrides`
 
-### req-e1000d: Bounded review selection
+### req-e1000d: Review defaults and temporary call limits
 
-Managed review selection enforces risk and effort tiers, not just requested
-preset names. Continued reviews remain within the declared tier; review
-policy and allowed call targets are separate from model evidence. A stored
+Use risk and effort tiers for automatic selection. Keep existing tier and
+round enforcement for other Providers. While the temporary switch is on,
+only exact Provider IDs `claude-code`, `codex` and `antigravity` receive
+the following exceptions for fresh and continued calls, including Skill
+Config routing and both design and implementation reviews.
+
+- Remaining quota percentages never exclude a candidate or lower its preset.
+- Accept explicit signed presets across tiers and model families, including
+  Fable, without a Fable request check. Same-model avoidance is an automatic
+  preference only. Ignore review round caps.
+- Retain signed preset validation, retirement rules, child pins, account
+  permission, availability and all placement restrictions.
+
+Review policy and allowed call targets are separate from model evidence. A stored
 reviewer family the current generation no longer signs (Codex `sol`) is
 ignored rather than invalidating stored preferences.
 
@@ -28,6 +39,8 @@ Source: `components/server-runtime/src/server/managed_calls/selection.rs`.
 
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::routing_tiers_choose_and_bound_reviewers_within_the_family_lists`
 - Verified-by: `test:components/server-runtime/src/server/managed_calls/selection.rs::a_continued_review_round_stays_inside_its_declared_tier`
+
+- Verified-by: manual:Exercise all three Providers offline with 1% remaining, explicit above-tier and same-model presets, Fable and exhausted fresh and continuation budgets. Compare default routing and a non-exempt Provider.
 
 ### req-e1000e: Durable completion notice delivery
 
@@ -178,7 +191,12 @@ substituted for being on 6.2.
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection.rs::fresh_codex_calls_refuse_retired_6_2_models
 - Verified-by: test:components/server-runtime/src/server/managed_calls/selection.rs::a_6_2_review_child_continues_without_substitution
 
-### req-cx63rb: Astra efforts above high need explicit human approval
+### req-cx63rb: Astra effort admission during the temporary exception
+
+Apply the following rule outside the req-e1000d exception. Within that
+exception, admit explicitly selected signed Astra efforts above high in
+managed calls and agent-created sessions without an approval prompt or
+refusal. Keep automatic defaults unchanged under req-cx63ra and req-cx63rc.
 
 Any Astra effort other than `low`, `medium`, `high` or unset is restricted:
 it is never chosen automatically, and a review, analysis or agent-created
@@ -189,6 +207,8 @@ preferences never bypass the gate.
 
 - Verified-by: test:components/server-runtime/src/server/managed_calls/coordinator/astra_gate.rs::restricted_efforts_cover_everything_above_high
 - Verified-by: test:components/server-runtime/src/server/managed_calls/coordinator/astra_gate.rs::classifies_positive_negated_conditional_and_non_max_astra_mentions
+
+- Verified-by: manual:Compare offline admission of explicit Astra above high in calls and session creation with automatic Medium selection on routine work.
 
 ### req-cx63rc: Path-derived risk never selects Codex's critical row
 
@@ -266,6 +286,8 @@ overlay and revision checked by every writer. Map @reviewer, @triage and
 contracts in chg-tn61bc as Role Cards. A Preset supplies model and effort
 only. An explicit Agent never falls through to another Agent.
 
+Apply req-e1000d and req-cx63rb to the quota, tier and model checks below.
+Exclude agent-ineligible targets under req-4q5fn1 before automatic selection.
 Use the single chg-tn61bc resolver. Intersect candidates with role requirements,
 risk and family rules, Skill Config priorities, account initiation permission,
 availability, quota and placement. Preserve resolver Provider order and use
@@ -280,3 +302,16 @@ matrix_agent_revision and rechecks authority without rerouting.
 Keep existing Automation model semantics and legacy non-Route selection.
 
 - Verified-by: manual:Compare single and multi-candidate dispatch, pinned recovery, denied overrides, missing Role Cards and exhausted candidates against resolver receipts.
+
+### req-4q5fn1: Reserve Matrix Pi for interactive use
+
+For `matrix-pi` and every Provider beginning with `matrix-pi-`, deny
+`AgentInitiated` with `agent_initiated_use_denied` before creating a session
+or dispatching work. This overrides both explicit account allow and the
+subscription default in chg-2jrrag. Cover creation, delegation, managed
+calls, children and automations. Skip these targets in automatic selection
+and report `agent_initiated: false`, `usable: false` and the denial reason
+to agents through `agents.list`. Preserve account metadata and interactive
+Web and CLI admission. Other Providers retain their account policy.
+
+- Verified-by: manual:Check both caller kinds for bare Matrix Pi and its Anthropic, Gemini, OpenAI and DeepSeek variants, including explicit allow and subscription defaults. Confirm discovery and automatic selection agree and all three first-party subscriptions remain eligible.

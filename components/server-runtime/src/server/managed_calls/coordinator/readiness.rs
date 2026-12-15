@@ -416,6 +416,9 @@ async fn call_account(
     owner: Option<&str>,
     provider: &str,
 ) -> Result<crate::provider_account::ProviderAccountId, &'static str> {
+    if crate::server::agents::initiated::interactive_only(provider) {
+        return Err(crate::server::agents::initiated::DENIED);
+    }
     // A child runs on its owner's default subscription of the Provider, as a
     // session created without an explicit account would. A named default
     // needs its native login on this Machine; it never falls back.
