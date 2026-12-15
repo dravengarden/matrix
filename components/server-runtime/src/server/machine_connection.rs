@@ -4,7 +4,11 @@
 pub mod serialized_admission;
 use super::*;
 use crate::config::schema::PROJECTS_PICKER_HIDDEN;
+use crate::machine_control::ConnectionToken;
+use crate::machine_protocol::execution;
+use crate::managed_calls::protocol::Grant;
 use tokio::net::UnixStream;
+use tokio::time::{Duration, Instant};
 
 mod frames;
 mod liveness;
@@ -1187,6 +1191,8 @@ fn install_machine_runtime(
     let handle = Arc::clone(&runtime);
     let wake_hub = state.hub.clone();
     let wake_store = state.store.clone();
+    let grants = state.managed_calls.clone();
+    let token = connection.clone();
     tokio::spawn(async move {
         match RemoteBootstrap::from_stream(label, runtime_core).await {
             Ok(bootstrap) => {
@@ -1197,6 +1203,13 @@ fn install_machine_runtime(
                     return;
                 }
                 runtime.start(bootstrap);
+                // start() merges the initial worker inventory in a task and
+                // publishes connected only once the merge has completed.
+                tokio::spawn(wake_gateway_reconciliation(
+                    token,
+                    runtime.clone(),
+                    grants.reconcile_grants.clone(),
+                ));
                 machine_snapshots.publish().await;
                 if router
                     .runtime(&machine_id)
@@ -1217,4 +1230,142 @@ fn install_machine_runtime(
         }
     });
     Some(handle)
+}
+
+pub(super) async fn wake_gateway_reconciliation(
+    token: ConnectionToken,
+    runtime: Arc<RemoteRuntime>,
+    wake: Arc<tokio::sync::Notify>,
+) {
+    // The runtime publishes readiness as an atomic flag. Observe it only
+    // during bootstrap, independently of snapshot publication and notice I/O.
+    let mut delay = Duration::from_millis(5);
+    while !token.is_retired() {
+        if runtime.connected() {
+            wake.notify_one();
+            return;
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_millis(100));
+    }
+}
+
+/// A grant entry owns one retry barrier. It expires on connection replacement,
+/// on acknowledgement, or at the failure deadline. Arc identity distinguishes
+/// successive attempts even for an identical grant on the same connection.
+pub(super) struct GatewayRetry {
+    attempt: Arc<GatewayAttempt>,
+    deadline: Option<Instant>,
+}
+
+pub(super) struct GatewayAttempt {
+    pub connection: ConnectionToken,
+    pub grant: Grant,
+    delay: Duration,
+}
+
+impl GatewayRetry {
+    pub fn begin(
+        slot: &mut Option<Self>,
+        grant: &Grant,
+        connection: ConnectionToken,
+    ) -> Option<Arc<GatewayAttempt>> {
+        let mut delay = Duration::from_millis(250);
+        if let Some(previous) = slot
+            && previous.attempt.connection.same(&connection)
+            && previous.attempt.grant == *grant
+        {
+            if Instant::now() < previous.deadline? {
+                return None;
+            }
+            delay = (previous.attempt.delay * 2).min(Duration::from_secs(30));
+        }
+        let attempt = Arc::new(GatewayAttempt {
+            connection,
+            grant: grant.clone(),
+            delay,
+        });
+        *slot = Some(Self {
+            attempt: attempt.clone(),
+            deadline: None,
+        });
+        Some(attempt)
+    }
+
+    pub fn finish(
+        slot: &mut Option<Self>,
+        attempt: &Arc<GatewayAttempt>,
+        installed_on: &mut Option<ConnectionToken>,
+        acknowledged: bool,
+    ) -> Option<Instant> {
+        let retry = slot.as_mut()?;
+        if !Arc::ptr_eq(&retry.attempt, attempt) || retry.deadline.is_some() {
+            return None;
+        }
+        if attempt.connection.is_retired() {
+            *slot = None;
+        } else if acknowledged {
+            *installed_on = Some(attempt.connection.clone());
+            *slot = None;
+        } else {
+            let deadline = Instant::now() + attempt.delay;
+            retry.deadline = Some(deadline);
+            return Some(deadline);
+        }
+        None
+    }
+}
+
+impl GatewayAttempt {
+    pub async fn install(&self, control: &MachineControl, service: &str) -> bool {
+        use crate::machine_protocol::execution::{Action, Request, Response};
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+        let _permit = SLOTS.acquire().await.expect("static semaphore");
+        let request = Request {
+            service_id: service.to_owned(),
+            machine_id: self.connection.machine_id().to_owned(),
+            action: Action::InstallCallGateway {
+                grant: self.grant.clone(),
+            },
+        };
+        matches!(
+            control
+                .execution_request_bound(&self.connection, None, request)
+                .await,
+            Ok(Response::CallGateway)
+        )
+    }
+}
+
+pub(super) async fn execution_action(
+    state: &AppState,
+    machine: &str,
+    action: execution::Action,
+) -> Result<execution::Response, String> {
+    state
+        .machine_control
+        .execution_request(
+            machine,
+            execution::Request {
+                service_id: state.service_id.clone(),
+                machine_id: machine.to_owned(),
+                action,
+            },
+        )
+        .await
+}
+
+pub(super) fn revoke_gateway(state: &Arc<AppState>, machine: String, grant: Grant) {
+    // The grant is already gone from the registry, so every action that
+    // still reaches its gateway is refused. Removing the context file
+    // is cleanup, not the security boundary.
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let _ = execution_action(
+            &state,
+            &machine,
+            execution::Action::RevokeCallGateway { grant },
+        )
+        .await;
+    });
 }

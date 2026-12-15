@@ -7,6 +7,8 @@
 //! authority captured at issue. Worker replacement, owner or Provider
 //! generation changes and closing the parent therefore revoke the grant.
 
+use super::super::GatewayRetry;
+pub(super) use super::super::execution_action;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,7 +28,6 @@ use crate::managed_calls::service::Ledger;
 use crate::managed_calls::{Conversation, Request};
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
-const INSTALL_RETRY: Duration = Duration::from_secs(30);
 /// A finished child conversation stays continuable this long; afterwards its
 /// session and snapshot are removed. The parent's call ledger remains.
 const CHILD_RETENTION: Duration = Duration::from_secs(3 * 24 * 60 * 60);
@@ -40,7 +41,7 @@ struct GrantEntry {
     authority: Authority,
     mcp_epoch: Option<String>,
     installed_on: Option<ConnectionToken>,
-    retry_after: Option<Instant>,
+    retry_after: Option<GatewayRetry>,
 }
 
 mod agent_actions;
@@ -91,7 +92,7 @@ pub struct Coordinator {
     admission: tokio::sync::Mutex<()>,
     observations: observation::Observations,
     grants: Mutex<HashMap<String, GrantEntry>>,
-    installing: Mutex<HashSet<String>>,
+    pub(in crate::server) reconcile_grants: Arc<tokio::sync::Notify>,
     pub runners: Mutex<HashSet<String>>,
     pub changed: tokio::sync::Notify,
     pub approvals: super::approval::Approvals,
@@ -168,10 +169,11 @@ impl Coordinator {
     /// Reconcile installed grants with live parent workers until shutdown.
     pub fn start(state: &Arc<AppState>) {
         observation::spawn(state);
+        let wake = state.managed_calls.reconcile_grants.clone();
         let weak = Arc::downgrade(state);
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(RECONCILE_INTERVAL).await;
+                let _ = tokio::time::timeout(RECONCILE_INTERVAL, wake.notified()).await;
                 let Some(state) = weak.upgrade() else { return };
                 if *state.shutdown.borrow() {
                     return;
@@ -268,134 +270,142 @@ fn reconcile(state: &Arc<AppState>) {
                 .installed_on
                 .as_ref()
                 .is_some_and(|token| token.same(&connection));
-            let waiting = entry
-                .retry_after
-                .is_some_and(|retry| Instant::now() < retry);
-            if !installed && !waiting {
-                install.push((entry.grant.clone(), machine, connection));
+            if !installed
+                && let Some(attempt) =
+                    GatewayRetry::begin(&mut entry.retry_after, &entry.grant, connection)
+            {
+                install.push(attempt);
             }
         }
     }
     for (grant, machine) in revoked {
-        // The grant is already gone from the registry, so every action that
-        // still reaches its gateway is refused. Removing the context file
-        // is cleanup, not the security boundary.
-        let state = Arc::clone(state);
-        tokio::spawn(async move {
-            let _ = execution_action(
-                &state,
-                &machine,
-                execution::Action::RevokeCallGateway { grant },
-            )
-            .await;
-        });
+        super::super::revoke_gateway(state, machine, grant);
     }
-    for (grant, machine, connection) in install {
-        if !coordinator
-            .installing
-            .lock()
-            .insert(grant.parent_session_id.clone())
-        {
-            continue;
-        }
+    for attempt in install {
         let state = Arc::clone(state);
         tokio::spawn(async move {
-            let parent = grant.parent_session_id.clone();
-            let result = execution_action(
-                &state,
-                &machine,
-                execution::Action::InstallCallGateway {
-                    grant: grant.clone(),
-                },
-            )
-            .await;
-            let current = current_authority(&state, &parent).map(|(meta, authority)| {
-                let epoch = state
-                    .extensions
-                    .launches
-                    .grant_epoch(&state, &meta, &authority);
-                (authority, epoch)
-            });
-            let mut grants = state.managed_calls.grants.lock();
-            if let Some(entry) = grants.get_mut(&parent)
-                && entry.grant == grant
-            {
-                if entry.accepts_installation(
+            let parent = &attempt.grant.parent_session_id;
+            let acknowledged = attempt
+                .install(&state.machine_control, &state.service_id)
+                .await;
+            let current = current_authority(&state, parent)
+                .filter(|(_, authority)| {
+                    super::cleared_workers::admitted(&state, parent, authority)
+                })
+                .map(|(meta, authority)| {
+                    let epoch = state
+                        .extensions
+                        .launches
+                        .grant_epoch(&state, &meta, &authority);
+                    (authority, epoch)
+                });
+            let retry = {
+                let mut grants = state.managed_calls.grants.lock();
+                let Some(entry) = grants.get_mut(parent).filter(|e| e.grant == attempt.grant)
+                else {
+                    return;
+                };
+                let accepted = entry.accepts_installation(
                     current.as_ref(),
-                    matches!(result, Ok(execution::Response::CallGateway)),
-                    state.machine_control.is_current(&connection),
-                ) {
-                    entry.installed_on = Some(connection);
-                    entry.retry_after = None;
-                } else {
-                    entry.retry_after = Some(Instant::now() + INSTALL_RETRY);
-                    tracing::debug!(parent = %parent, "managed call gateway installation deferred");
-                }
+                    acknowledged,
+                    state.machine_control.is_current(&attempt.connection),
+                );
+                GatewayRetry::finish(
+                    &mut entry.retry_after,
+                    &attempt,
+                    &mut entry.installed_on,
+                    accepted,
+                )
+            };
+            if let Some(deadline) = retry {
+                let wake = state.managed_calls.reconcile_grants.clone();
+                drop(state);
+                tokio::time::sleep_until(deadline).await;
+                wake.notify_one();
             }
-            drop(grants);
-            state.managed_calls.installing.lock().remove(&parent);
         });
     }
 }
 
-pub async fn execution_action(
-    state: &AppState,
-    machine: &str,
-    action: execution::Action,
-) -> Result<execution::Response, String> {
-    state
-        .machine_control
-        .execution_request(
-            machine,
-            execution::Request {
-                service_id: state.service_id.clone(),
-                machine_id: machine.to_owned(),
-                action,
-            },
-        )
-        .await
+fn rejected(category: &'static str) -> &'static str {
+    tracing::debug!(category, "managed gateway authorization rejected");
+    match category {
+        "installation_pending" | "installation_connection_mismatch" => "gateway_unavailable",
+        _ => "permission_denied",
+    }
 }
 
-/// Authenticate one forwarded action. Returns the parent's current metadata
-/// and ledger only when the grant is the one installed for this exact
-/// connection and the live authority still equals the issued authority.
+fn registered<'a>(
+    entry: Option<&'a GrantEntry>,
+    connection: &ConnectionToken,
+    grant: &Grant,
+) -> Result<&'a GrantEntry, &'static str> {
+    let entry = entry.ok_or_else(|| rejected("registry_missing"))?;
+    if connection.is_retired() {
+        return Err(rejected("connection_retired"));
+    }
+    if entry.grant != *grant
+        || entry.authority.placement().machine_id != connection.machine_id()
+        || !grant.validate()
+    {
+        return Err(rejected("grant_mismatch"));
+    }
+    Ok(entry)
+}
+
+fn check_grant(
+    entry: Option<&GrantEntry>,
+    connection: &ConnectionToken,
+    grant: &Grant,
+    current: &Authority,
+    admitted: bool,
+    epoch: Option<String>,
+) -> Result<(), &'static str> {
+    let entry = registered(entry, connection, grant)?;
+    if !entry.authority.accepts(current) {
+        return Err(rejected("authority_changed"));
+    }
+    if !admitted {
+        return Err(rejected("worker_cleared"));
+    }
+    if grant.mcp && epoch != entry.mcp_epoch {
+        return Err(rejected("mcp_epoch_changed"));
+    }
+    match &entry.installed_on {
+        Some(token) if token.same(connection) => Ok(()),
+        Some(_) => Err(rejected("installation_connection_mismatch")),
+        None => Err(rejected("installation_pending")),
+    }
+}
+
+/// Check the registry before live lookups and again before returning authority.
 pub fn authorize(
     state: &AppState,
     connection: &ConnectionToken,
     grant: &Grant,
 ) -> Result<(crate::core::SessionMeta, Ledger), &'static str> {
-    if !grant.validate() || !state.machine_control.is_current(connection) {
-        return Err("permission_denied");
+    if !state.machine_control.is_current(connection) {
+        return Err(rejected("connection_retired"));
     }
-    let issued = {
-        let grants = state.managed_calls.grants.lock();
-        let entry = grants
-            .get(&grant.parent_session_id)
-            .ok_or("permission_denied")?;
-        if entry.grant != *grant
-            || !entry
-                .installed_on
-                .as_ref()
-                .is_some_and(|token| token.same(connection))
-            || entry.authority.placement().machine_id != connection.machine_id()
-        {
-            return Err("permission_denied");
-        }
-        (entry.authority.clone(), entry.mcp_epoch.clone())
-    };
+    let parent = &grant.parent_session_id;
+    let grants = &state.managed_calls.grants;
+    registered(grants.lock().get(parent), connection, grant)?;
     let (meta, current) =
-        current_authority(state, &grant.parent_session_id).ok_or("permission_denied")?;
-    if !issued.0.accepts(&current)
-        || !super::cleared_workers::admitted(state, &grant.parent_session_id, &current)
-        || (grant.mcp
-            && state
-                .extensions
-                .launches
-                .grant_epoch(state, &meta, &current)
-                != issued.1)
-    {
-        return Err("permission_denied");
-    }
+        current_authority(state, parent).ok_or_else(|| rejected("authority_unavailable"))?;
+    let admitted = super::cleared_workers::admitted(state, parent, &current);
+    let launches = &state.extensions.launches;
+    let epoch = grant
+        .mcp
+        .then(|| launches.grant_epoch(state, &meta, &current))
+        .flatten();
+    check_grant(
+        grants.lock().get(parent),
+        connection,
+        grant,
+        &current,
+        admitted,
+        epoch,
+    )?;
     let store = state.store.clone().ok_or("capacity")?;
     let ledger =
         Ledger::for_parent(store, &state.service_id, &meta).map_err(|_| "permission_denied")?;
