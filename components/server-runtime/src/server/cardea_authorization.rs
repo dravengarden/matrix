@@ -1,5 +1,6 @@
 //! SDK admission reuses the exact native installer, its checkpoints and journals.
 use super::*;
+mod v4;
 use crate::machine_protocol::plugin_install::{InstallTargetObservation, InstallTargetQuery};
 use crate::plugin_operation::{Actor, installation::InstallPhase};
 use ::cardea_authorization::{
@@ -224,6 +225,64 @@ impl Application for Io {
             .ok_or(Error::OutcomeUnknown)
     }
 }
+async fn observe(state: &AppState, mut selected: Input) -> AuthResult<Input> {
+    if selected.target.is_some()
+        || selected.envelope_digest.is_some()
+        || super::service_managed_refusal(&state.plugins, &selected.machine).is_some()
+    {
+        return Err(Error::InvalidContract);
+    }
+    let release = state
+        .plugin_catalog
+        .resolve_verified_exact(&selected.plugin, &selected.version, &selected.digest)
+        .map_err(|_| Error::InvalidContract)?;
+    if plugin_install_compatibility(&state.plugins, &selected.machine, release.desired())
+        .await
+        .map_err(unavailable)?
+        .is_some()
+    {
+        return Err(Error::InvalidContract);
+    }
+    if release.desired().release.plugin_kind == cowboy_plugin_sdk::PluginKind::AgentProvider
+        && agent_plugin_install_compatibility(&state.plugins, &selected.machine, release.desired())
+            .await
+            .map_err(unavailable)?
+            .is_some()
+    {
+        return Err(Error::InvalidContract);
+    }
+    let connection = state
+        .machine_control
+        .operation_connection(&selected.machine)
+        .map_err(unavailable)?;
+    let query = InstallTargetQuery {
+        schema: 1,
+        service_id: state.service_id.clone(),
+        machine_id: selected.machine.clone(),
+        plugin_id: selected.plugin.clone(),
+    };
+    let observation = state
+        .machine_control
+        .plugin_installation_target(&connection, &query)
+        .await
+        .map_err(unavailable)?;
+    let InstallTargetObservation::Observed {
+        admission_enabled: true,
+        target,
+        ..
+    } = observation
+    else {
+        return Err(Error::PermissionDenied);
+    };
+    selected.target = Some(target);
+    selected.envelope_digest = Some(format!(
+        "sha256:{}",
+        crate::admin::hex_sha256(
+            &serde_json::to_vec(release.desired()).map_err(|_| Error::InvalidContract)?
+        )
+    ));
+    Ok(selected)
+}
 struct Plans(Io);
 impl adapter::Plans for Plans {
     fn load(&self, id: &str) -> AuthResult<Plan> {
@@ -266,78 +325,8 @@ impl adapter::Plans for Plans {
             }
             return old.plan().map_err(unavailable);
         }
-        let mut selected: Input =
-            serde_json::from_value(input).map_err(|_| Error::InvalidContract)?;
-        if selected.target.is_some()
-            || selected.envelope_digest.is_some()
-            || super::service_managed_refusal(&io.state.plugins, &selected.machine).is_some()
-        {
-            return Err(Error::InvalidContract);
-        }
-        let release = io
-            .state
-            .plugin_catalog
-            .resolve_verified_exact(&selected.plugin, &selected.version, &selected.digest)
-            .map_err(|_| Error::InvalidContract)?;
-        if io
-            .runtime
-            .block_on(plugin_install_compatibility(
-                &io.state.plugins,
-                &selected.machine,
-                release.desired(),
-            ))
-            .map_err(unavailable)?
-            .is_some()
-        {
-            return Err(Error::InvalidContract);
-        }
-        if release.desired().release.plugin_kind == cowboy_plugin_sdk::PluginKind::AgentProvider
-            && io
-                .runtime
-                .block_on(agent_plugin_install_compatibility(
-                    &io.state.plugins,
-                    &selected.machine,
-                    release.desired(),
-                ))
-                .map_err(unavailable)?
-                .is_some()
-        {
-            return Err(Error::InvalidContract);
-        }
-        let connection = io
-            .state
-            .machine_control
-            .operation_connection(&selected.machine)
-            .map_err(unavailable)?;
-        let query = InstallTargetQuery {
-            schema: 1,
-            service_id: io.state.service_id.clone(),
-            machine_id: selected.machine.clone(),
-            plugin_id: selected.plugin.clone(),
-        };
-        let observation = io
-            .runtime
-            .block_on(
-                io.state
-                    .machine_control
-                    .plugin_installation_target(&connection, &query),
-            )
-            .map_err(unavailable)?;
-        let InstallTargetObservation::Observed {
-            admission_enabled: true,
-            target,
-            ..
-        } = observation
-        else {
-            return Err(Error::PermissionDenied);
-        };
-        selected.target = Some(target);
-        selected.envelope_digest = Some(format!(
-            "sha256:{}",
-            crate::admin::hex_sha256(
-                &serde_json::to_vec(release.desired()).map_err(|_| Error::InvalidContract)?
-            )
-        ));
+        let selected: Input = serde_json::from_value(input).map_err(|_| Error::InvalidContract)?;
+        let selected = io.runtime.block_on(observe(&io.state, selected))?;
         use rand::RngCore as _;
         let mut random = [0_u8; 32];
         rand::rngs::OsRng
@@ -455,6 +444,10 @@ impl JournalContract for Journal {
 }
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route(
+            "/api/cardea/v4/install",
+            post(v4::handle).layer(DefaultBodyLimit::max(16384)),
+        )
         .route("/cardea/v1/capabilities", get(capabilities))
         .route(
             "/cardea/v1/{operation}",
@@ -493,7 +486,13 @@ impl Window {
     }
 }
 async fn capabilities(State(state): State<Arc<AppState>>) -> Response {
-    if !enabled() || !state.product_auth_enabled {
+    if !enabled()
+        || !state.product_auth_enabled
+        || state
+            .product_authentication
+            .provider("cardea")
+            .is_some_and(|p| p.v4().is_some())
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(provider) = state.product_authentication.provider("cardea") else {
@@ -507,7 +506,13 @@ async fn handle(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    if !enabled() || !state.product_auth_enabled {
+    if !enabled()
+        || !state.product_auth_enabled
+        || state
+            .product_authentication
+            .provider("cardea")
+            .is_some_and(|p| p.v4().is_some())
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     if !matches!(

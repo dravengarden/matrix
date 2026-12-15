@@ -202,3 +202,19 @@ Return bounded location, code and repair hint on refusal. Never echo secrets.
     authorization, consume required step-up and commit atomically or refuse.
 
 - Verified-by: manual:Run one negative fixture per gate plus prose-only replay, swapped siblings and concurrent policy change between plan and apply
+
+### req-kymd01: Cardea protocol selection
+
+In platform configuration, default to legacy. Only explicit Service startup
+wiring selects v4. Validate the app X ID, kid, private Ed25519 key reference,
+expected generations and epoch, exact registered HTTPS callback, subject,
+account, identity and action audiences, origin `https://cardea.stormbird.xyz`,
+issuer under `/oauth2/v4` and disjoint ID, access and receipt JWKS pins.
+Reject partial, ambiguous or mixed profiles and endpoint substitutions.
+Keep key material and registration binding under host control. Expose no
+remote writer for this trust configuration. Never contact v4 in legacy mode
+or accept either profile's identities, assertions, tokens, grants, sessions
+or approvals on the other profile's audiences.
+
+- Verified-by: manual: Start with absent, legacy, valid v4, partial v4 and mixed settings and inspect route admission and captured destinations.
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_closed_startup_and_legacy_isolation`

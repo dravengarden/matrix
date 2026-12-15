@@ -190,9 +190,6 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
             RouteAuth::ProductOperator
         };
     }
-    if path == "/ws" {
-        return RouteAuth::Product;
-    }
     if path == "/api/auth/tokens" {
         return if method == Method::POST {
             RouteAuth::ProductOperator
@@ -200,10 +197,13 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
             RouteAuth::Product
         };
     }
-    if path == "/api/auth/automation/credentials" {
+    if matches!(
+        path,
+        "/api/auth/automation/credentials" | "/api/cardea/v4/install"
+    ) {
         return RouteAuth::ProductOperator;
     }
-    if path.starts_with("/api/auth/tokens/") {
+    if path == "/ws" || path.starts_with("/api/auth/tokens/") {
         return RouteAuth::Product;
     }
     if path == "/api/auth/sessions"
@@ -1257,6 +1257,7 @@ mod observability_policy_tests {
                 last_step_up_at_ms: None,
             }],
             sessions: vec![AdminSessionRecord {
+                auth: None,
                 token_hash: crate::admin::hex_sha256(b"fixture-admin"),
                 account: "admin".into(),
                 expires_at_ms: now + 60_000,

@@ -95,8 +95,8 @@ pub struct ServeArgs {
     )]
     pub product_auth_enabled: bool,
 
-    /// Protected Cardea OIDC consumer profile. When present, the product login
-    /// page offers Cardea alongside the local Matrix password.
+    /// Protected Cardea profile. Defaults to legacy. Only an explicit protocol
+    /// of "v4" in this host file selects Principal X and disables legacy flows.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_CARDEA_OIDC_CONFIG", "COWBOY_CARDEA_OIDC_CONFIG"))]
     pub cardea_oidc_config: Option<PathBuf>,
 

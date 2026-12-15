@@ -419,7 +419,17 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminSessionAuth {
+    Password,
+    Federated { provider_id: String, issuer: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminSessionRecord {
+    /// Absent on pre-provenance sessions, including legacy federated logins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<AdminSessionAuth>,
     pub token_hash: String,
     pub account: String,
     pub expires_at_ms: i64,
@@ -614,12 +624,18 @@ impl AdminIdentities {
             self.accounts[index].password_salt.clear();
             self.accounts[index].password_hash = hash;
         }
-        self.issue_session(&account, now_ms)
+        self.issue_session(&account, AdminSessionAuth::Password, now_ms)
     }
 
     /// Issue an admin session only after an external identity has already been
     /// verified and mapped to this exact, pre-existing Cowboy admin account.
-    pub fn login_federated(&mut self, account: &str, now_ms: i64) -> Result<String> {
+    pub fn login_federated(
+        &mut self,
+        account: &str,
+        provider_id: &str,
+        issuer: &str,
+        now_ms: i64,
+    ) -> Result<String> {
         let account = normalize_admin_account(account)?;
         anyhow::ensure!(
             self.accounts
@@ -627,10 +643,22 @@ impl AdminIdentities {
                 .any(|existing| existing.account == account),
             "federated admin account not found"
         );
-        self.issue_session(&account, now_ms)
+        self.issue_session(
+            &account,
+            AdminSessionAuth::Federated {
+                provider_id: provider_id.into(),
+                issuer: issuer.into(),
+            },
+            now_ms,
+        )
     }
 
-    fn issue_session(&mut self, account: &str, now_ms: i64) -> Result<String> {
+    fn issue_session(
+        &mut self,
+        account: &str,
+        auth: AdminSessionAuth,
+        now_ms: i64,
+    ) -> Result<String> {
         let mut token_bytes = [0_u8; 32];
         std::fs::File::open("/dev/urandom")
             .context("opening OS randomness")?
@@ -640,6 +668,7 @@ impl AdminIdentities {
         self.sessions
             .retain(|session| session.expires_at_ms > now_ms && session.account != account);
         self.sessions.push(AdminSessionRecord {
+            auth: Some(auth),
             token_hash: hex_sha256(token.as_bytes()),
             account: account.to_owned(),
             expires_at_ms: now_ms.saturating_add(ADMIN_SESSION_TTL_MS),
@@ -1313,6 +1342,7 @@ mod tests {
                 last_step_up_at_ms: None,
             }],
             sessions: vec![AdminSessionRecord {
+                auth: None,
                 token_hash: hex_sha256(b"old-session"),
                 account: "owner".to_owned(),
                 expires_at_ms: 1_900_000_100_000,

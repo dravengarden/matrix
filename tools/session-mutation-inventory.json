@@ -2379,6 +2379,15 @@
   "src/observability.rs": {
     "call:upsert_runtime_incident": 1
   },
+  "src/oidc/cardea_v4.rs": {
+    "call:admit_v4_proof": 1
+  },
+  "src/oidc/cardea_v4/login.rs": {
+    "call:admit_v4_login": 1
+  },
+  "src/oidc/cardea_v4/review.rs": {
+    "call:reserve_v4_intent": 1
+  },
   "src/remote_runtime.rs": {
     "call:clear_recoverable_live_workers_for_machine": 1,
     "call:note_turn_started": 1,
