@@ -112,8 +112,7 @@ impl MachinePluginStore {
             let mut same_gen = stored.clone();
             same_gen.binding.generation = generation;
             let exact_lineage = same_gen == *projection;
-            let descriptor_rotation = !wipe
-                && generation > current
+            let descriptor_rotation = generation > current
                 && stored.binding.owner == projection.binding.owner
                 && stored.binding.account == projection.binding.account
                 && stored.binding.custody == projection.binding.custody
@@ -961,5 +960,68 @@ async fn supply_custom_endpoint_apply_and_rotation_same_origin_and_origin_change
             .advance_pi_marker(&test_custom_proj(&df, acct, 4), false)
             .is_err()
     );
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full"))]
+#[tokio::test]
+async fn supply_custom_endpoint_higher_gen_wipe_revokes_offline_machine() -> Result<()> {
+    use crate::supply::descriptor::custom;
+    let root = tempfile::tempdir()?;
+    let machine = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into())?;
+    let service =
+        crate::provider_service::ProviderAuthService::open(&root.path().join("controller"))?;
+    let acct = "55555555-5555-4555-8555-555555555555";
+
+    // Apply gen 1 / d1 on Machine; confirm gen 1 launch release works.
+    let spec_v1 = test_custom_spec(
+        "custom-offline",
+        1,
+        "Offline v1",
+        "https://one.example.org/v1/chat/completions",
+        &["m-1"],
+    );
+    let (d1, p1) = apply_custom_rev(
+        &machine,
+        &service,
+        &spec_v1,
+        acct,
+        (1, "tok-1", false),
+        &TestPublicDns,
+    )?;
+    machine
+        .release_pi_launch(&p1, &d1, "op-before-wipe", b"p1")?
+        .validate(&p1, &d1)?;
+
+    // Rotate vault to gen 2 / d2 WITHOUT delivering gen 2 Apply to the offline Machine.
+    let spec_v2 = test_custom_spec(
+        "custom-offline",
+        2,
+        "Offline v2",
+        "https://two.example.org/v1/chat/completions",
+        &["m-2"],
+    );
+    let d2 = custom(&spec_v2, &TestPublicDns)?;
+    let p2 = test_custom_proj(&d2, acct, 2);
+    p2.sync_custom_vault(&service, &d2, "tok-2", true)?;
+
+    // Deliver gen 2 Wipe directly to the Machine that missed gen 2 Apply.
+    let wipe2 = p2.seal(&service, &d2, machine.encryption_public_key(), true)?;
+    machine.apply_custom_auth(&wipe2, &spec_v2, &TestPublicDns)?;
+
+    // Gen 1 and gen 2 releases are both refused now; same-gen mismatched Wipe is also refused.
+    assert!(
+        machine
+            .release_pi_launch(&p1, &d1, "op-after-wipe-1", b"p1")
+            .is_err()
+    );
+    assert!(
+        machine
+            .release_pi_launch(&p2, &d2, "op-after-wipe-2", b"p2")
+            .is_err()
+    );
+    let mut wrong_same_gen = p1;
+    wrong_same_gen.binding.generation = 2;
+    assert!(machine.advance_pi_marker(&wrong_same_gen, true).is_err());
     Ok(())
 }
