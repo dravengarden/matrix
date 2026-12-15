@@ -2,6 +2,42 @@
 
 use super::*;
 
+/// Keep the reservation alive through disconnect. An unconfirmed or cancelled
+/// stop must restore the original terminal failure, even if the peer is gone.
+pub(super) struct Reservation<'a> {
+    broker: &'a Broker,
+    session_id: &'a str,
+    sequence: Arc<AtomicU64>,
+    confirmed: bool,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        // Serialize with handle_worker_event before releasing the prompt fence.
+        let _cancelled = self.broker.cancelled_sessions.lock();
+        if let Some(peer) = self.broker.workers.lock().get_mut(self.session_id)
+            && peer.hibernating.ptr_eq(&Arc::downgrade(&self.sequence))
+        {
+            peer.hibernating = Default::default();
+        }
+        let failure = self
+            .broker
+            .dispatched_prompts
+            .lock()
+            .hibernation_failures
+            .remove(self.session_id);
+        if !self.confirmed
+            && let Some(mut worker) = failure
+        {
+            worker.last_runtime_seq = self
+                .sequence
+                .load(Ordering::Relaxed)
+                .max(worker.last_runtime_seq);
+            self.broker.send_controller(Frame::Snapshot { worker });
+        }
+    }
+}
+
 impl Broker {
     /// Release an idle session's worker without deleting the session. Unlike
     /// [`Self::reset_session`] nothing relaunches: the declaration is dropped
@@ -24,7 +60,7 @@ impl Broker {
             );
             return;
         }
-        let (mut snapshot, event_sequence) =
+        let (mut snapshot, mut reservation) =
             match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref()) {
                 Ok(snapshot) => snapshot,
                 Err(reason) => {
@@ -39,6 +75,7 @@ impl Broker {
         self.clear_terminal_exit_state(&session_id);
         self.unpin_fallback(&session_id);
         if !self.stop_reserved_worker(&session_id, true).await {
+            drop(reservation);
             if let Some(session) = released {
                 self.sessions.lock().insert(session_id.clone(), session);
             }
@@ -51,6 +88,9 @@ impl Broker {
             );
             return;
         }
+        reservation.confirmed = true;
+        let last_sequence = reservation.sequence.load(Ordering::Relaxed);
+        drop(reservation);
         // Only revoke the gateway replay snapshot after the worker stop is confirmed,
         // so a failed hibernation never drops protection for a still-running worker.
         if let Some(session) = &released {
@@ -62,9 +102,7 @@ impl Broker {
         // ACP may publish its terminal status while Stop settles. Even after
         // disconnect the Controller has that newer sequence and would discard
         // the pre-stop snapshot as stale, losing the resumable exit reason.
-        snapshot.last_runtime_seq = snapshot
-            .last_runtime_seq
-            .max(event_sequence.load(Ordering::Relaxed));
+        snapshot.last_runtime_seq = snapshot.last_runtime_seq.max(last_sequence);
         snapshot.state = WorkerState::Exited;
         snapshot.exit_detail = Some("hibernated".to_owned());
         snapshot.background_tasks = Some(0);
@@ -82,11 +120,11 @@ impl Broker {
         });
     }
 
-    pub(super) fn reserve_hibernation(
-        &self,
-        session_id: &str,
+    pub(super) fn reserve_hibernation<'a>(
+        &'a self,
+        session_id: &'a str,
         expected_worker_epoch: Option<&str>,
-    ) -> Result<(WorkerSnapshot, Arc<AtomicU64>), &'static str> {
+    ) -> Result<(WorkerSnapshot, Reservation<'a>), &'static str> {
         // Use the prompt dispatch lock order. Fence further dispatch while the
         // same snapshot that supplied the worker pins is still locked.
         let mut cancelled = self.cancelled_sessions.lock();
@@ -120,7 +158,15 @@ impl Broker {
         cancelled.insert(session_id.to_owned());
         let sequence = Arc::new(AtomicU64::new(peer.highest_runtime_seq));
         peer.hibernating = Arc::downgrade(&sequence);
-        Ok((worker.clone(), sequence))
+        Ok((
+            worker.clone(),
+            Reservation {
+                broker: self,
+                session_id,
+                sequence,
+                confirmed: false,
+            },
+        ))
     }
 
     pub(super) fn observe_hibernation_event(
@@ -130,13 +176,14 @@ impl Broker {
         runtime_seq: u64,
         event: &mut RuntimeEvent,
     ) {
-        let Some(sequence) = self
-            .workers
-            .lock()
+        let workers = self.workers.lock();
+        let Some(peer) = workers
             .get(session_id)
             .filter(|peer| peer.connection_id == connection_id)
-            .and_then(|peer| peer.hibernating.upgrade())
         else {
+            return;
+        };
+        let Some(sequence) = peer.hibernating.upgrade() else {
             return;
         };
         sequence.fetch_max(runtime_seq, Ordering::Relaxed);
@@ -147,8 +194,21 @@ impl Broker {
             state: WorkerState::Crashed,
             detail: Some(detail),
         } = event
-            && detail == "agent subprocess exited mid-session (signal: 15 (SIGTERM))"
+            && matches!(
+                detail.as_str(),
+                "agent subprocess exited mid-session (signal: 15 (SIGTERM))"
+                    | r#"acp connection: Internal error: "Broken pipe (os error 32)""#
+            )
         {
+            // The retained worker needs an ACK to exit. Forward a neutral
+            // terminal event now and retain the failure until stop is proven.
+            let mut failure = Box::new(peer.snapshot.clone());
+            failure.state = WorkerState::Crashed;
+            failure.exit_detail = Some(detail.clone());
+            self.dispatched_prompts
+                .lock()
+                .hibernation_failures
+                .insert(session_id.to_owned(), failure);
             *event = RuntimeEvent::Status {
                 state: WorkerState::Exited,
                 detail: None,

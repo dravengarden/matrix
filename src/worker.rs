@@ -713,7 +713,7 @@ async fn run_with_shutdown(
             let sink: Arc<dyn AgentSink> = Arc::new(RemoteSink {
                 shared: Arc::clone(&thread_shared),
             });
-            let settled_cleanly = acp::run_agent_with_initial_config(
+            let settled_cleanly = acp::run_agent_with_stop(
                 &spec,
                 &session_id,
                 cwd,
@@ -722,6 +722,7 @@ async fn run_with_shutdown(
                 args.initial_config_preferences,
                 cmd_rx,
                 &sink,
+                &thread_shared.crashed_drain.terminal_stop,
             );
             // Unit loss and teardown end every recorded target process
             // while the Machine connection still carries the requests.
@@ -1496,6 +1497,64 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
 mod tests {
     use super::*;
     use tokio::net::UnixListener;
+
+    #[tokio::test]
+    async fn broken_pipe_only_settles_cleanly_after_idle_worker_stop() {
+        for (stop, active) in [(true, false), (true, true), (false, false)] {
+            let (shared, _notifications) = shared();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            if stop {
+                assert!(matches!(
+                    handle_command(
+                        &shared,
+                        &mut Some(tx),
+                        WorkerCommand::Stop {
+                            command_id: "stop".into(),
+                        }
+                    ),
+                    Frame::CommandAck { accepted: true, .. }
+                ));
+                assert!(matches!(rx.try_recv(), Ok(AgentCommand::Cancel)));
+            }
+            let result = acp::settle_connection(
+                Err(agent_client_protocol::Error::internal_error()
+                    .data("Broken pipe (os error 32)")),
+                active,
+                false,
+                &shared.crashed_drain.terminal_stop,
+            );
+            let sink = RemoteSink {
+                shared: Arc::clone(&shared),
+            };
+            acp::report_agent_exit(
+                &result,
+                "codex",
+                &shared.session_id,
+                &sink,
+                &mut rx,
+                &crate::acp_wrap_up::UndispatchedPrompts::default(),
+                &AtomicBool::new(false),
+                &Mutex::new(None),
+            )
+            .await;
+            let snapshot = shared.snapshot();
+            if stop && !active {
+                result.unwrap();
+                assert_eq!(snapshot.state, WorkerState::Exited);
+                assert_eq!(snapshot.exit_detail, None);
+            } else {
+                assert_eq!(snapshot.state, WorkerState::Crashed);
+                assert_eq!(
+                    snapshot.exit_detail,
+                    Some(result.as_ref().unwrap_err().to_string())
+                );
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    r#"acp connection: Internal error: "Broken pipe (os error 32)""#
+                );
+            }
+        }
+    }
 
     #[test]
     fn initial_snapshot_preserves_resumed_thread_and_delivery_capabilities() {
