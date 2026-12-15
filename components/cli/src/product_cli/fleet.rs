@@ -1,232 +1,113 @@
 use super::*;
+use std::ffi::OsString;
+use std::io::Write;
+use tokio::process::Command;
 
 #[derive(Args)]
 pub struct FleetArgs {
-    #[command(flatten)]
-    connect: ConnectArgs,
     #[command(subcommand)]
     command: Fleet,
 }
 
 #[derive(Subcommand)]
 enum Fleet {
-    /// Snapshot registered hosts, workers, changes, jobs and train counts.
-    State {
-        #[arg(long)]
-        repo: Option<String>,
-    },
-    /// Queue a verification job for a canonical commit.
-    Enqueue(Box<Enqueue>),
-    /// Print the terminal job and succeed only if verification passed.
-    WaitJob {
-        job_id: String,
-        #[arg(long, default_value_t=600, value_parser=clap::value_parser!(u64).range(1..=86400))]
-        timeout_secs: u64,
-        #[arg(long, default_value_t=1000, value_parser=clap::value_parser!(u64).range(1..=60000))]
-        poll_ms: u64,
-    },
+    /// Run fleet status.
+    State(Forward),
+    /// Run fleet enqueue.
+    Enqueue(Forward),
+    /// Run fleet wait-job.
+    WaitJob(Forward),
 }
 
-#[derive(Args, serde::Serialize)]
-struct Enqueue {
-    #[arg(long)]
-    repo: String,
-    #[arg(long)]
-    candidate_oid: String,
-    #[arg(long, default_value = "main")]
-    target_branch: String,
-    #[arg(long)]
-    job_id: Option<String>,
-    #[arg(long, default_value="gate_slice", value_parser=["gate_slice","bisect","release_build"])]
-    kind: String,
-    #[arg(long, default_value = "x86_64-linux")]
-    required_arch: String,
-    #[arg(long = "required-capability")]
-    required_capabilities: Vec<String>,
-    #[arg(long, default_value="heavy", value_parser=["light","heavy"])]
-    weight: String,
-    #[arg(long, default_value_t = 1, allow_negative_numbers = true)]
-    priority: i32,
-    #[arg(long)]
-    speculation_parent_job_id: Option<String>,
+#[derive(Args)]
+#[command(disable_help_flag = true)]
+struct Forward {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    args: Vec<OsString>,
 }
 
-impl Enqueue {
-    fn job(mut self) -> Result<Value> {
-        self.job_id
-            .get_or_insert_with(|| crate::model::short_id::mint_l("job"));
-        // The scheduler calls release builds NixBuild on the wire.
-        if self.kind == "release_build" {
-            self.kind = "nix_build".into();
-        }
-        let mut job = serde_json::to_value(self)?;
-        job["state"] = json!("queued");
-        Ok(job)
+impl Fleet {
+    fn prepare(self, mut stderr: impl Write) -> Result<Command> {
+        let (name, forward) = match self {
+            Self::State(args) => ("status", args),
+            Self::Enqueue(args) => ("enqueue", args),
+            Self::WaitJob(args) => ("wait-job", args),
+        };
+        writeln!(
+            stderr,
+            "matrix fleet is deprecated. Use `fleet {name}` or https://fleet.stormbird.xyz"
+        )?;
+        let mut command = Command::new("fleet");
+        command.arg(name).args(forward.args);
+        Ok(command)
     }
 }
-
-const STATE: &str = "/api/ci/fleet/state";
 
 pub async fn run(args: FleetArgs) -> Result<()> {
-    let client = Client::new(&args.connect)?;
-    match args.command {
-        Fleet::State { repo } => {
-            let path = changes::filtered(STATE, repo, None);
-            println!("{}", client.expect(Method::GET, &path, None).await?);
+    let mut command = args.command.prepare(std::io::stderr())?;
+    let status = command.status().await.map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            anyhow!("fleet not found on PATH. Install the standalone Fleet CLI and add it to PATH.")
+        } else {
+            anyhow!(err).context("could not run fleet")
         }
-        Fleet::Enqueue(input) => {
-            let job = input.job()?;
-            let reply = client
-                .expect(Method::POST, "/api/ci/jobs", Some(&job))
-                .await?;
-            let mut receipt: Value = serde_json::from_str(&reply)?;
-            receipt["job_id"] = job["job_id"].clone();
-            println!("{receipt}");
-        }
-        Fleet::WaitJob {
-            job_id,
-            timeout_secs,
-            poll_ms,
-        } => {
-            wait(&client, &job_id, timeout_secs, poll_ms).await?;
-        }
-    }
-    Ok(())
-}
-
-async fn wait(client: &Client, id: &str, timeout: u64, poll: u64) -> Result<()> {
-    let mut last = None;
-    let outcome = tokio::time::timeout(Duration::from_secs(timeout), async {
-        loop {
-            let text = client.expect(Method::GET, STATE, None).await?;
-            let snapshot: Value = serde_json::from_str(&text)?;
-            let jobs = snapshot["jobs"].as_array().context("missing fleet jobs")?;
-            if let Some(job) = jobs.iter().find(|j| j["job_id"] == id) {
-                if matches!(
-                    job["state"].as_str(),
-                    Some("succeeded" | "failed" | "cancelled_superseded")
-                ) {
-                    return Ok::<_, anyhow::Error>(job.clone());
-                }
-                last = Some(job.clone());
-            }
-            tokio::time::sleep(Duration::from_millis(poll)).await;
-        }
-    })
-    .await;
-    let job = match outcome {
-        Ok(result) => result?,
-        Err(_) => {
-            println!(
-                "{}",
-                last.unwrap_or_else(|| json!({"job_id":id,"state":"timeout"}))
-            );
-            anyhow::bail!("job {id} timed out after {timeout}s");
-        }
-    };
-    println!("{job}");
-    ensure!(
-        job["state"] == "succeeded",
-        "job {id} ended with {}",
-        job["state"]
-    );
+    })?;
+    ensure!(status.success(), "fleet exited with {status}");
     Ok(())
 }
 
 #[cfg(test)]
-#[test]
-fn ci_fleet_job_payload() {
+mod tests {
+    use super::*;
     use clap::Parser;
-    let parse = |extra: &[&str]| {
+
+    fn prepare(args: &[&str]) -> (Command, String) {
         let cli = crate::cli::Cli::try_parse_from(
-            [
-                "matrix",
-                "fleet",
-                "enqueue",
-                "--repo",
-                "demo",
-                "--candidate-oid",
-                "abc",
-            ]
-            .into_iter()
-            .chain(extra.iter().copied()),
+            ["matrix", "fleet"].into_iter().chain(args.iter().copied()),
         )
         .unwrap();
-        let crate::cli::Command::Fleet(FleetArgs {
-            command: Fleet::Enqueue(args),
-            ..
-        }) = cli.command
-        else {
-            panic!()
+        let crate::cli::Command::Fleet(args) = cli.command else {
+            panic!("expected fleet");
         };
-        args.job().unwrap()
-    };
-    let job = parse(&[]);
-    assert!(job["job_id"].as_str().unwrap().starts_with("job-"));
-    assert_eq!(job["state"], "queued");
-    assert_eq!(job["kind"], "gate_slice");
-    assert_eq!(job["target_branch"], "main");
-    assert_eq!(job["required_arch"], "x86_64-linux");
-    assert_eq!(job["priority"], 1);
-    assert_eq!(job["weight"], "heavy");
-    let job = parse(&[
-        "--job-id",
-        "j",
-        "--kind",
-        "release_build",
-        "--required-capability",
-        "git",
-        "--required-capability",
-        "nix",
-    ]);
-    assert_eq!(job["job_id"], "j");
-    assert_eq!(job["kind"], "nix_build");
-    assert_eq!(job["required_capabilities"], json!(["git", "nix"]));
-}
+        let mut stderr = Vec::new();
+        let command = args.command.prepare(&mut stderr).unwrap();
+        (command, String::from_utf8(stderr).unwrap())
+    }
 
-#[cfg(test)]
-#[tokio::test]
-async fn ci_fleet_wait_tracks_only_the_requested_job() -> Result<()> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let first = std::sync::Arc::new(AtomicBool::new(true));
-    let app = axum::Router::new().route(
-        STATE,
-        axum::routing::get(move || {
-            let state = if first.swap(false, Ordering::Relaxed) {
-                "leased"
-            } else {
-                "succeeded"
-            };
-            async move {
-                axum::Json(json!({"jobs":[
-                    {"job_id":"a","state":"failed"},
-                    {"job_id":"b","state":"cancelled_superseded"},
-                    {"job_id":"c","state":state}
-                ]}))
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let client = Client::fixture(Url::parse(&format!("http://{}/", listener.local_addr()?))?);
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    wait(&client, "c", 5, 1).await?;
-    for id in ["a", "b"] {
-        assert!(
-            wait(&client, id, 5, 1)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("ended with")
+    #[test]
+    fn maps_commands_and_preserves_trailing_arguments() {
+        for (legacy, current) in [
+            ("state", "status"),
+            ("enqueue", "enqueue"),
+            ("wait-job", "wait-job"),
+        ] {
+            let (command, _) = prepare(&[legacy, "--repo", "a b", "--priority", "-1"]);
+            let command = command.as_std();
+            assert_eq!(command.get_program(), "fleet");
+            assert!(
+                command
+                    .get_args()
+                    .eq([current, "--repo", "a b", "--priority", "-1"])
+            );
+        }
+    }
+
+    #[test]
+    fn shows_shim_help_but_forwards_subcommand_help() {
+        let error = crate::cli::Cli::try_parse_from(["matrix", "fleet", "--help"])
+            .err()
+            .expect("expected help");
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+        let (command, _) = prepare(&["wait-job", "--help"]);
+        assert!(command.as_std().get_args().eq(["wait-job", "--help"]));
+    }
+
+    #[test]
+    fn writes_one_deprecation_line_before_launch() {
+        let (_, stderr) = prepare(&["state"]);
+        assert_eq!(
+            stderr,
+            "matrix fleet is deprecated. Use `fleet status` or https://fleet.stormbird.xyz\n"
         );
     }
-    assert!(
-        wait(&client, "absent", 1, 5000)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("timed out")
-    );
-    server.abort();
-    Ok(())
 }
