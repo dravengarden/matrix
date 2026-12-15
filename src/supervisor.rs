@@ -20,6 +20,12 @@ pub use hibernation::KeepaliveRuntimeProof;
 pub mod launch_gate;
 mod launch_preferences;
 mod runtime_policy;
+pub mod p10 {
+    pub use crate::admission::*;
+    pub use crate::matrix_policy_floor::{
+        Condition, DualGuardGate, EnforcementDenial, EnforcementMode, Option2AContext,
+    };
+}
 mod session_agent_advance;
 pub use session_agent_advance::RecoveryHandoff;
 mod session_lifecycle;
@@ -72,6 +78,7 @@ pub struct Supervisor {
     lifecycle: Mutex<()>,
     runtime_restrictions: Arc<crate::project_placement::RuntimeRestrictions>,
     runtime_preferences: Arc<crate::project_placement::RuntimePreferences>,
+    p10_gate: Arc<crate::admission::P10ControllerGateState>,
     /// Told the id of every dormant session a prompt woke, so the server can
     /// return its Device to capacity. Opening a session no longer wakes it.
     wake_listener: parking_lot::Mutex<Option<WakeListener>>,
@@ -123,6 +130,7 @@ impl Supervisor {
             lifecycle: Mutex::new(()),
             runtime_restrictions: Arc::default(),
             runtime_preferences: Arc::default(),
+            p10_gate: Arc::new(crate::admission::P10ControllerGateState::new()),
             wake_listener: parking_lot::Mutex::new(None),
             wake_admission: parking_lot::Mutex::new(None),
             recovery_admission: parking_lot::Mutex::new(None),
@@ -317,7 +325,7 @@ impl Supervisor {
             workspace,
             execution_binding,
         } = placement;
-        self.runtime_restrictions.check(provider, machine_id)?;
+        self.check_p10_runtime_gate(provider, machine_id, crate::admission::P10_CAP_LAUNCH)?;
         let ProviderGeneration {
             account_id,
             version,
@@ -477,8 +485,11 @@ impl Supervisor {
         meta.require_colocated_admission()?;
         meta.require_runtime_launch()?;
         let runtime = self.runtime_for_session(session_id)?;
-        self.runtime_restrictions
-            .check(&meta.provider, &meta.machine_id)?;
+        self.check_p10_runtime_gate(
+            &meta.provider,
+            &meta.machine_id,
+            crate::admission::P10_CAP_LAUNCH,
+        )?;
         let mcp_plan = crate::controller_hooks::launch_mcp(&self.hub, &meta)
             .map_err(|error| error.to_string())?;
         let extensions = mcp_plan
@@ -1070,8 +1081,11 @@ impl Supervisor {
         } else {
             meta.require_runtime_launch()?;
         }
-        self.runtime_restrictions
-            .check(&meta.provider, &meta.machine_id)?;
+        self.check_p10_runtime_gate(
+            &meta.provider,
+            &meta.machine_id,
+            crate::admission::P10_CAP_LAUNCH,
+        )?;
         if let Some(runtime) = self.router.runtime(&meta.machine_id) {
             runtime.check_account_admission(&meta.provider, &meta.provider_account_id)?;
         }
@@ -1279,8 +1293,11 @@ impl Supervisor {
             .find(|meta| meta.id == session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
         meta.require_colocated_admission()?;
-        self.runtime_restrictions
-            .check(&meta.provider, &meta.machine_id)?;
+        self.check_p10_runtime_gate(
+            &meta.provider,
+            &meta.machine_id,
+            crate::admission::P10_CAP_LAUNCH,
+        )?;
         if meta.awaits_workspace_preparation() && !self.has_worker(session_id) {
             return Err(if meta.status == Status::Starting {
                 "session workspace is still being prepared; reload it after preparation finishes"

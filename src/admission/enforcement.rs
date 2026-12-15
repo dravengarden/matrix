@@ -2,6 +2,11 @@
 //! `Store` freezes/admission records/reservations, and sealed
 //! [`matrix_policy_floor`] gates while keeping live cutover default-off.
 
+mod egress_tracker;
+mod wiring;
+pub use egress_tracker::*;
+pub use wiring::*;
+
 use super::*;
 use crate::store::Store;
 use crate::store::admission_ledger::{

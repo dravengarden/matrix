@@ -73,6 +73,10 @@ pub(super) async fn reserve<'a>(
     if actual != owner_turn {
         return Err(error("owner_turn_changed", "not_submitted"));
     }
+    super::super::p10_gate::check_and_reserve_managed_call(
+        state, meta, target, request, owner_turn,
+    )
+    .await?;
     Ok(serial)
 }
 

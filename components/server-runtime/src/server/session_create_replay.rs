@@ -216,6 +216,169 @@ pub(super) fn session_id(state: &super::AppState) -> String {
         .try_with(Clone::clone)
         .unwrap_or_else(|_| state.supervisor.reserve_session_id())
 }
+pub(super) fn p10_gate_error(
+    error: crate::supervisor::p10::P10LiveGateError,
+) -> (StatusCode, String) {
+    match error {
+        crate::supervisor::p10::P10LiveGateError::Frozen { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, "admission_frozen".into())
+        }
+        other => (StatusCode::CONFLICT, other.to_string()),
+    }
+}
+
+pub(super) async fn p10_admit_session_effect(
+    state: &super::AppState,
+    meta: &crate::core::SessionMeta,
+    capability: &str,
+    operation_id: &str,
+    effect_id: &str,
+) -> Result<Option<crate::supervisor::p10::P10EffectGuard>, (StatusCode, String)> {
+    let Some(store) = state.store.as_ref() else {
+        return Ok(None);
+    };
+    let exec_machine = meta
+        .execution_binding
+        .as_ref()
+        .and_then(|b| b.decode().ok())
+        .map_or_else(|| meta.machine_id.clone(), |b| b.environment.machine_id);
+    crate::supervisor::p10::admit_and_dispatch_session_effect(
+        store,
+        meta.owner_user_id.as_deref().unwrap_or("local"),
+        &meta.id,
+        &meta.provider,
+        &meta.machine_id,
+        &exec_machine,
+        &meta.provider_generation_digest,
+        capability,
+        operation_id,
+        effect_id,
+        state
+            .supervisor
+            .runtime_allowed(&meta.provider, &meta.machine_id),
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .map_err(p10_gate_error)
+}
+
+pub(super) async fn p10_settle_status(
+    state: &super::AppState,
+    guard: Option<&crate::supervisor::p10::P10EffectGuard>,
+    receipt_ref: &str,
+    status: StatusCode,
+) {
+    if let (Some(store), Some(guard)) = (state.store.as_ref(), guard) {
+        crate::supervisor::p10::settle_guard_for_http_status(
+            store,
+            guard,
+            receipt_ref,
+            status.as_u16(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await;
+    }
+}
+
+pub(super) async fn p10_gate_session_creation(
+    state: &super::AppState,
+    principal: &super::ProductPrincipal,
+    req: &super::NewSessionRequest,
+    session_id: &str,
+) -> Result<Option<crate::supervisor::p10::P10EffectGuard>, (StatusCode, String)> {
+    let Some(store) = state.store.as_ref() else {
+        return Ok(None);
+    };
+    crate::supervisor::p10::reserve_and_dispatch_session_create(
+        store,
+        &principal.user_id,
+        session_id,
+        &req.provider,
+        &req.machine_id,
+        state
+            .supervisor
+            .runtime_allowed(&req.provider, &req.machine_id),
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .await
+    .map_err(p10_gate_error)
+}
+
+async fn p10_check_or_reserve_create(
+    db: &crate::store::Store,
+    operation: &str,
+    owner: &str,
+    id: &str,
+    read: bool,
+) -> Result<Option<crate::supervisor::p10::P10EffectGuard>, (StatusCode, String)> {
+    use crate::supervisor::p10::{
+        Condition, P10_CAP_CREATE, P10_SCOPE_GLOBAL, P10LiveGateError, check_capability_gate,
+        reserve_controller_operation_if_active,
+    };
+    if read {
+        return Ok(None);
+    }
+    let now_ms = chrono::Utc::now().timestamp_millis().max(1);
+    match check_capability_gate(
+        db,
+        &[P10_SCOPE_GLOBAL],
+        &[P10_CAP_CREATE],
+        P10_SCOPE_GLOBAL,
+        P10_CAP_CREATE,
+    )
+    .await
+    {
+        Err(P10LiveGateError::Frozen { .. }) => {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, "admission_frozen".into()));
+        }
+        Err(_) | Ok(crate::supervisor::p10::EnforcementMode::DefaultOff) => return Ok(None),
+        Ok(crate::supervisor::p10::EnforcementMode::Active) => {}
+    }
+    let effect_id = if id.is_empty() { operation } else { id };
+    reserve_controller_operation_if_active(
+        db,
+        owner,
+        operation,
+        effect_id,
+        "session-create",
+        None,
+        &[P10_CAP_CREATE],
+        P10_CAP_CREATE,
+        Condition::Verified,
+        Condition::Verified,
+        "durable_create",
+        "active",
+        crate::store::admission_ledger::P10HardKind::Concurrency,
+        64,
+        1,
+        now_ms,
+    )
+    .await
+    .map_err(p10_gate_error)
+}
+
+async fn p10_settle_create_guard(
+    db: &crate::store::Store,
+    guard: Option<&crate::supervisor::p10::P10EffectGuard>,
+    operation: &str,
+    response: Option<&serde_json::Value>,
+) {
+    let Some(guard) = guard else {
+        return;
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis().max(1);
+    let status = response
+        .and_then(|v| v["status"].as_u64())
+        .and_then(|n| u16::try_from(n).ok())
+        .and_then(|n| StatusCode::from_u16(n).ok());
+    let _ = match status {
+        Some(s) if s.is_success() => guard.settle_final(db, operation, 1, now_ms).await,
+        Some(s) if s.is_client_error() => guard.mark_non_dispatch(db, operation, now_ms).await,
+        // Timeout, body error, 5xx, or missing receipt: retain unknown hold; never auto-refund.
+        _ => guard.mark_unknown(db, now_ms).await,
+    };
+}
+
 async fn durable_create(
     db: &crate::store::Store,
     operation: &str,
@@ -242,18 +405,47 @@ async fn durable_create(
     };
     let record = if record["pending"] == true {
         let response = if first && !read {
-            let response = RESERVED.scope(id.to_owned(), create).await;
-            let status = response.status();
-            let kind = response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("text/plain")
-                .to_owned();
-            let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
-                .await
-                .ok();
-            bytes.as_deref().and_then(|b|std::str::from_utf8(b).ok()).filter(|_|status.is_success() || status.is_client_error()).map(|body|serde_json::json!({"status":status.as_u16(),"content_type":kind,"body":body}))
+            match p10_check_or_reserve_create(db, operation, owner, id, read).await {
+                Err((status, msg)) => Some(serde_json::json!({
+                    "status": status.as_u16(),
+                    "content_type": "text/plain",
+                    "body": msg,
+                })),
+                Ok(p10_guard) => {
+                    if let Some(guard) = &p10_guard {
+                        let now_ms = chrono::Utc::now().timestamp_millis().max(1);
+                        if guard.mark_dispatched(db, now_ms).await.is_err() {
+                            return (StatusCode::SERVICE_UNAVAILABLE, "admission_frozen")
+                                .into_response();
+                        }
+                    }
+                    let response = RESERVED.scope(id.to_owned(), create).await;
+                    let status = response.status();
+                    let kind = response
+                        .headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("text/plain")
+                        .to_owned();
+                    let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+                        .await
+                        .ok();
+                    let captured = bytes
+                        .as_deref()
+                        .and_then(|b| std::str::from_utf8(b).ok())
+                        .filter(|_| status.is_success() || status.is_client_error())
+                        .map(|body| {
+                            serde_json::json!({
+                                "status": status.as_u16(),
+                                "content_type": kind,
+                                "body": body,
+                            })
+                        });
+                    p10_settle_create_guard(db, p10_guard.as_ref(), operation, captured.as_ref())
+                        .await;
+                    captured
+                }
+            }
         } else {
             None
         };

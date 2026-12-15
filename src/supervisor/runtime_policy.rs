@@ -1,8 +1,15 @@
-//! Host-owned runtime admission and automatic-placement preferences.
+//! Host-owned runtime admission, P10-B2 dual-guard orchestration, and
+//! automatic-placement preferences.
 
 use super::{AgentCommand, Supervisor};
+use crate::admission::{
+    CachedCapabilityGate, ControllerGateDecision, EgressVendor, P10_CAP_CREDENTIAL,
+    P10_CAP_DELIVER, P10_CAP_LAUNCH, P10_SCOPE_GLOBAL, P10ControllerGateState,
+    global_egress_tracker,
+};
+use crate::matrix_policy_floor::{Condition, EnforcementDenial};
 use crate::project_placement::{
-    Operation, RuntimePreferences, RuntimeRestrictions, restriction_key,
+    Operation, PINNED_VENDOR_PROVIDERS, RuntimePreferences, RuntimeRestrictions, restriction_key,
 };
 use std::sync::Arc;
 
@@ -21,13 +28,114 @@ impl Supervisor {
         self
     }
 
+    #[must_use]
+    pub fn with_p10_gate(mut self, gate: Arc<P10ControllerGateState>) -> Self {
+        self.p10_gate = gate;
+        self
+    }
+
+    pub fn p10_gate(&self) -> &Arc<P10ControllerGateState> {
+        &self.p10_gate
+    }
+
+    /// Refresh a capability's persisted P10 freeze/cutover state from the store.
+    pub async fn sync_p10_gate_from_store(
+        &self,
+        store: &crate::store::Store,
+        scopes: &[&str],
+        capabilities: &[&str],
+        capability_scope: &str,
+        capability: &str,
+    ) -> anyhow::Result<CachedCapabilityGate> {
+        self.p10_gate
+            .sync_from_store(store, scopes, capabilities, capability_scope, capability)
+            .await
+    }
+
+    /// Evaluate legacy Guard A + canonical Guard B together with the P10
+    /// capability gate (default-off unless explicitly activated or frozen).
+    pub(crate) fn evaluate_p10_operation(
+        &self,
+        provider: &str,
+        machine: &str,
+        operation: Operation,
+        capability: &str,
+    ) -> ControllerGateDecision {
+        let key = restriction_key(provider);
+        let guard_a_ok = if PINNED_VENDOR_PROVIDERS.contains(&key)
+            || EgressVendor::from_provider(provider) != EgressVendor::Ordinary
+        {
+            self.runtime_restrictions.pinned(provider, machine)
+        } else {
+            matches!(operation, Operation::Delivery | Operation::Apply)
+                || self.runtime_restrictions.allows(provider, machine)
+        };
+        let legacy_allowed = self
+            .runtime_restrictions
+            .admit(provider, machine, operation);
+        let guard_a = if guard_a_ok {
+            Condition::Verified
+        } else {
+            Condition::Failed
+        };
+        let guard_b = if legacy_allowed {
+            Condition::Verified
+        } else if guard_a_ok {
+            Condition::Failed
+        } else {
+            Condition::Unknown
+        };
+        let vendor = EgressVendor::from_provider(provider);
+        let egress_cond = if vendor == EgressVendor::Ordinary {
+            Some(Condition::Verified)
+        } else {
+            let tracker = global_egress_tracker();
+            Some(tracker.egress_condition(
+                machine,
+                vendor,
+                None,
+                None,
+                None,
+                tracker.monotonic_secs(),
+            ))
+        };
+        self.p10_gate.evaluate_and_record(
+            P10_SCOPE_GLOBAL,
+            capability,
+            guard_a,
+            guard_b,
+            legacy_allowed,
+            egress_cond,
+        )
+    }
+
+    pub(super) fn check_p10_runtime_gate(
+        &self,
+        provider: &str,
+        machine: &str,
+        capability: &str,
+    ) -> Result<(), String> {
+        match self.evaluate_p10_operation(provider, machine, Operation::Runtime, capability) {
+            ControllerGateDecision::DefaultOffAllow { .. }
+            | ControllerGateDecision::ActiveAllow => Ok(()),
+            ControllerGateDecision::Denied(EnforcementDenial::Frozen) => {
+                Err(format!("P10 admission frozen for {capability}"))
+            }
+            ControllerGateDecision::Denied(EnforcementDenial::Floor(_)) => Err(format!(
+                "Provider {provider} lacks fresh authenticated egress evidence on Machine {machine}"
+            )),
+            ControllerGateDecision::Denied(_) => Err(format!(
+                "Provider {provider} is not permitted to run on Machine {machine}"
+            )),
+        }
+    }
+
     pub(super) fn check_delivery_placement(&self, session_id: &str) -> Result<(), String> {
         let info = self
             .hub
             .session_info(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
-        self.runtime_restrictions
-            .check(&info.meta.provider, &info.meta.machine_id)
+        self.check_p10_runtime_gate(&info.meta.provider, &info.meta.machine_id, P10_CAP_DELIVER)
     }
 
     pub(super) fn authorize_prompt_delivery(
@@ -52,8 +160,8 @@ impl Supervisor {
     }
 
     pub fn runtime_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_restrictions
-            .admit(provider, machine, Operation::Runtime)
+        self.evaluate_p10_operation(provider, machine, Operation::Runtime, P10_CAP_LAUNCH)
+            .is_allowed()
     }
 
     /// A disconnected runtime can wait for new proof only if both host
@@ -65,8 +173,8 @@ impl Supervisor {
 
     /// Ordinary portable credentials replicate independently of placement.
     pub fn credential_delivery_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_restrictions
-            .admit(provider, machine, Operation::Delivery)
+        self.evaluate_p10_operation(provider, machine, Operation::Delivery, P10_CAP_CREDENTIAL)
+            .is_allowed()
     }
 
     pub fn credential_apply_allowed(
@@ -75,8 +183,8 @@ impl Supervisor {
         machine: &str,
         protocol: Option<u16>,
     ) -> bool {
-        self.runtime_restrictions
-            .admit(provider, machine, Operation::Apply)
+        self.evaluate_p10_operation(provider, machine, Operation::Apply, P10_CAP_CREDENTIAL)
+            .is_allowed()
             && (!crate::provider_account::MACHINE_PINNED_CUSTODY_PROVIDERS
                 .contains(&restriction_key(provider))
                 || protocol
@@ -93,7 +201,7 @@ impl Supervisor {
 
     /// Vendor requests follow the same fail-closed policy as worker placement.
     pub fn vendor_request_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_restrictions
-            .allows_vendor_request(provider, machine)
+        self.evaluate_p10_operation(provider, machine, Operation::Request, P10_CAP_LAUNCH)
+            .is_allowed()
     }
 }

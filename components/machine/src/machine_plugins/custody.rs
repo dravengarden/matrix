@@ -239,6 +239,11 @@ impl MachinePluginStore {
     }
     pub(crate) fn require_custody(&self, provider: &str) -> Result<()> {
         crate::machine_floor::check(provider)?;
+        crate::machine_floor::p10_runtime::check_custody_operation(
+            provider,
+            &self.account_id,
+            false,
+        )?;
         ensure!(
             !MACHINE_PINNED_CUSTODY_PROVIDERS.contains(&provider)
                 || (self.device_permits(provider) && !self.revoking.lock().contains(provider)),
@@ -249,7 +254,11 @@ impl MachinePluginStore {
 
     pub(crate) fn check_custody(&self, envelope: &SealedProviderAuth) -> Result<()> {
         if envelope.action == ProviderAuthAction::Wipe {
-            return Ok(());
+            return crate::machine_floor::p10_runtime::check_custody_operation(
+                &envelope.provider_id,
+                &self.account_id,
+                true,
+            );
         }
         self.require_custody(&envelope.provider_id)
     }

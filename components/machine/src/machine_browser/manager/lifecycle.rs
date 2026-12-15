@@ -34,6 +34,15 @@ impl BrowserManager {
         if existing.network == network
             && existing.policy_variant.unwrap_or(PolicyVariant::Default) == variant
         {
+            if crate::machine_floor::p10_runtime::check_browser_admission(
+                &existing.instance_id,
+                crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
+                true,
+            )
+            .is_err()
+            {
+                return refuse(Reason::HostRequirements);
+            }
             // A positive capability may predate a host policy change.
             if ipv4_only(network)
                 && host::check_in(root, &existing.plan.contract.host_requirements, true).is_err()
@@ -88,7 +97,14 @@ impl BrowserManager {
         // runs this one with it whatever the open names; an existing unit
         // was started (or kept at adoption) only with it.
         let network = self.enforced_network.or(network);
-        if !browser_floor_permits(Some(variant)) {
+        if !browser_floor_permits(Some(variant))
+            || crate::machine_floor::p10_runtime::check_browser_admission(
+                &instance_id,
+                crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
+                false,
+            )
+            .is_err()
+        {
             return hibernated(Reason::HostRequirements);
         }
         // Browser instances are plain per-account tabs, independent of any

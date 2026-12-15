@@ -204,13 +204,49 @@ async fn serve(
                 tokio::select! {
                     biased;
                     _ = tx.closed() => return,
-                    _ = events.next_line() => break None,
+                    _ = events.next_line() => {
+                        let current_ip = address().ok();
+                        let current_digest = super::current_floor_digest();
+                        super::p10_runtime::on_local_drift_or_probe_failure(
+                            true,
+                            current_ip,
+                            current_digest.as_deref(),
+                        );
+                        break None;
+                    }
                     _ = changes.tick() => {
-                        if previous != routes().ok() { break None; }
+                        if previous != routes().ok() {
+                            let current_ip = address().ok();
+                            let current_digest = super::current_floor_digest();
+                            super::p10_runtime::on_local_drift_or_probe_failure(
+                                true,
+                                current_ip,
+                                current_digest.as_deref(),
+                            );
+                            break None;
+                        }
                     }
                     value = &mut response, if pending => {
                         pending = false;
-                        let Ok((capable, raw)) = value else { break None };
+                        let Ok((capable, raw)) = value else {
+                            let current_ip = address().ok();
+                            let current_digest = super::current_floor_digest();
+                            super::p10_runtime::on_local_drift_or_probe_failure(
+                                false,
+                                current_ip,
+                                current_digest.as_deref(),
+                            );
+                            break None;
+                        };
+                        if !capable {
+                            let current_ip = address().ok();
+                            let current_digest = super::current_floor_digest();
+                            super::p10_runtime::on_local_drift_or_probe_failure(
+                                false,
+                                current_ip,
+                                current_digest.as_deref(),
+                            );
+                        }
                         let Some(p) = lifetime.0.upgrade() else { return };
                         if tx.send(Message::Text(format!("{PREFIX}{raw}").into())).is_err() { return; }
                         *p.observed.lock() = capable.then(Instant::now);

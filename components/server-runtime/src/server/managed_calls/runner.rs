@@ -202,6 +202,7 @@ async fn advance_record(
             if advanced {
                 outcome::record(&next, &state.hub);
                 if next.state.terminal() {
+                    super::p10_gate::settle_terminal_call(state, store, previous, &next).await;
                     super::wait_observation::settled(state, &next);
                 }
                 state.managed_calls.notify();
@@ -421,6 +422,11 @@ async fn claim(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
                 .then_some(())
                 .ok_or("review_model_not_allowed")
         })
+    {
+        advance(state, store, record, fail(code, None)).await;
+        return Step::Again;
+    }
+    if let Err(code) = super::p10_gate::check_and_mark_dispatched(store, &parent.meta, record).await
     {
         advance(state, store, record, fail(code, None)).await;
         return Step::Again;

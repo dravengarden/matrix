@@ -13,6 +13,7 @@ mod coordinator;
 mod history;
 mod implicit;
 mod notice_delivery;
+mod p10_gate;
 mod runner;
 mod selection;
 pub(super) use selection::skills::preset_matches;

@@ -1,3 +1,4 @@
+mod p10b2_wiring;
 mod p10b_enforcement;
 mod p10b_review_regressions;
 mod regressions;

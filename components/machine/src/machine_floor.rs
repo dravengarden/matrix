@@ -2,6 +2,7 @@
 //! for the lifetime of the resident. A new store generation requires restart.
 mod immutable;
 mod observation;
+pub mod p10_runtime;
 pub mod process;
 mod witness;
 use anyhow::{Context, Result, ensure};
@@ -184,6 +185,16 @@ fn vendor(id: &str) -> Option<Vendor> {
 }
 pub fn required(id: &str) -> bool {
     configured() && vendor(id).is_some()
+}
+pub(crate) fn current_floor_digest() -> Option<String> {
+    Floor::current().ok().map(|f| f.digest.clone())
+}
+pub(crate) fn vendor_of(id: &str) -> Option<process::lease_watchdog::LeaseVendor> {
+    match vendor(id) {
+        Some(Vendor::Anthropic) => Some(process::lease_watchdog::LeaseVendor::Anthropic),
+        Some(Vendor::Google) => Some(process::lease_watchdog::LeaseVendor::Google),
+        None => None,
+    }
 }
 pub fn check(id: &str) -> Result<()> {
     #[cfg(test)]

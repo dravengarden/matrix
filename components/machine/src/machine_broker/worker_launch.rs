@@ -2045,6 +2045,7 @@ impl Broker {
                 .require_custody(&session.provider)?;
             anyhow::ensure!(network.is_some(), "missing signed floor generation");
         }
+        crate::machine_floor::p10_runtime::check_worker_launch(session, network.is_some())?;
         if network.is_some() && self.args.spawn_mode != SpawnMode::SystemdUser {
             anyhow::bail!("Provider network policy requires the systemd user spawn mode");
         }
@@ -2079,19 +2080,36 @@ impl Broker {
             return;
         }
         let unit = format!("{}.service", worker_unit_name(&self.args.socket, id));
-        if crate::machine_floor::process::verify_unit(&unit, pid)
+        let verified = crate::machine_floor::process::verify_unit(&unit, pid)
             .await
-            .is_ok()
-            && let Some(peer) = self
-                .workers
-                .lock()
-                .get_mut(id)
-                .filter(|p| p.connection_id == connection)
+            .is_ok();
+        let mut provider = None;
+        if let Some(peer) = self
+            .workers
+            .lock()
+            .get_mut(id)
+            .filter(|p| p.connection_id == connection)
         {
-            peer.floor_confined = true;
+            if verified {
+                peer.floor_confined = true;
+            }
+            provider = peer.snapshot.launch.as_ref().map(|l| l.provider.clone());
         }
+        crate::machine_floor::p10_runtime::observe_worker_unit_confinement(
+            id,
+            provider.as_deref(),
+            verified,
+        );
     }
     pub(super) fn floor_prompt_allowed(&self, peer: &WorkerPeer) -> bool {
+        if let Some(launch) = peer.snapshot.launch.as_ref()
+            && !crate::machine_floor::p10_runtime::worker_lease_allows_prompt(
+                &launch.session_id,
+                &launch.provider,
+            )
+        {
+            return false;
+        }
         if !crate::machine_floor::configured() {
             return true;
         }

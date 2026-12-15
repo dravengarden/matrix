@@ -232,27 +232,61 @@ pub async fn api_session_reload(
             Ok(recovery) => recovery,
             Err(error) => return (StatusCode::CONFLICT, error).into_response(),
         };
-    // Held from here so a Plugin change cannot begin during the replacement.
-    let reload_fence = state.plugin_lifecycle_fences.read();
-    if let Some(refusal) = fence_refusal(&reload_fence) {
-        return (StatusCode::CONFLICT, refusal).into_response();
-    }
-    let result = match recovery {
-        Some(intent) => {
-            // Recovery takes this same non-reentrant lease itself.
-            drop(maintenance);
-            state
-                .supervisor
-                .recover_execution_handoff(&session_id, intent)
-        }
-        None => state
-            .supervisor
-            .reload_session(&session_id, query.confirm_active_turn),
+    let reload_effect = format!("reload:{session_id}:{}", now_ms());
+    let p10_reload_guard = match super::session_create_replay::p10_admit_session_effect(
+        &state,
+        &info.meta,
+        crate::supervisor::p10::P10_CAP_LAUNCH,
+        &reload_effect,
+        &reload_effect,
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(refusal) => return refusal.into_response(),
     };
-    match result {
-        Ok(()) => (StatusCode::ACCEPTED, "reloading").into_response(),
-        Err(error) => (StatusCode::CONFLICT, error).into_response(),
-    }
+    // Held from here so a Plugin change cannot begin during the replacement.
+    let result: Result<Result<(), String>, &'static str> = {
+        let reload_fence = state.plugin_lifecycle_fences.read();
+        if let Some(refusal) = fence_refusal(&reload_fence) {
+            Err(refusal)
+        } else {
+            Ok(match recovery {
+                Some(intent) => {
+                    // Recovery takes this same non-reentrant lease itself.
+                    drop(maintenance);
+                    state
+                        .supervisor
+                        .recover_execution_handoff(&session_id, intent)
+                }
+                None => state
+                    .supervisor
+                    .reload_session(&session_id, query.confirm_active_turn),
+            })
+        }
+    };
+    let (status, response) = match result {
+        Err(refusal) => (
+            StatusCode::CONFLICT,
+            (StatusCode::CONFLICT, refusal).into_response(),
+        ),
+        Ok(Ok(())) => (
+            StatusCode::ACCEPTED,
+            (StatusCode::ACCEPTED, "reloading").into_response(),
+        ),
+        Ok(Err(error)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            (StatusCode::CONFLICT, error).into_response(),
+        ),
+    };
+    super::session_create_replay::p10_settle_status(
+        &state,
+        p10_reload_guard.as_ref(),
+        &reload_effect,
+        status,
+    )
+    .await;
+    response
 }
 
 /// Free an idle session's Agent process and Machine slot without ending it.
@@ -477,10 +511,48 @@ pub async fn api_session_prompt(
     if let Some(response) = retired_submit_response(&state, &session_id, &req, delivery).await {
         return response;
     }
+    let Some(info) = state.hub.session_info(&session_id) else {
+        return (StatusCode::NOT_FOUND, "unknown session").into_response();
+    };
+    let p10_op = req
+        .operation
+        .clone()
+        .unwrap_or_else(|| format!("prompt:{session_id}:{}", now_ms()));
+    let p10_guard = match super::session_create_replay::p10_admit_session_effect(
+        &state,
+        &info.meta,
+        crate::supervisor::p10::P10_CAP_DELIVER,
+        &p10_op,
+        &p10_op,
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let response = dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery);
+    super::session_create_replay::p10_settle_status(
+        &state,
+        p10_guard.as_ref(),
+        &p10_op,
+        response.status(),
+    )
+    .await;
+    response
+}
+
+fn dispatch_prompt_under_fence(
+    state: &Arc<AppState>,
+    session_id: &str,
+    caller: &crate::prompt_origin::RequestCaller,
+    req: SessionPromptRequest,
+    delivery: crate::send_delivery::SendDelivery,
+) -> Response {
+    use crate::send_delivery::SendDelivery;
     // Keep the read guard through dispatch. Provider uninstall acquires the
     // write guard before it snapshots active turns, so a prompt can never slip
     // between the fence check and the explicit active-turn confirmation.
-    let provider_key = provider_fence_key_for_session(&state.hub, &session_id);
+    let provider_key = provider_fence_key_for_session(&state.hub, session_id);
     let plugin_prompt_fence = state.plugin_lifecycle_fences.read();
     if let Some(refusal) = provider_key
         .as_ref()
@@ -489,7 +561,7 @@ pub async fn api_session_prompt(
     {
         return (StatusCode::CONFLICT, refusal).into_response();
     }
-    let Some(info) = state.hub.session_info(&session_id) else {
+    let Some(info) = state.hub.session_info(session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
     if info.meta.trashed_at_ms.is_some() {
@@ -522,9 +594,9 @@ pub async fn api_session_prompt(
         return (StatusCode::BAD_REQUEST, "empty prompt: no text or content").into_response();
     };
     if delivery == SendDelivery::WrapUp {
-        let response = submit_wrap_up_prompt(&state, &session_id, &caller, req, &built_blocks);
+        let response = submit_wrap_up_prompt(state, session_id, caller, req, &built_blocks);
         if response.status() == StatusCode::ACCEPTED {
-            super::colocated_preparation::retry_admitted(&state, &session_id);
+            super::colocated_preparation::retry_admitted(state, session_id);
         }
         return response;
     }
@@ -538,18 +610,18 @@ pub async fn api_session_prompt(
         // Before touching the queue: an interrupt of a retired session only
         // parks, so nothing is queued and nothing cancelled.
         if let Some(refusal) =
-            provider_accounts::retirement::session_refusal(&state.accounts, &session_id)
+            provider_accounts::retirement::session_refusal(&state.accounts, session_id)
         {
             return (StatusCode::CONFLICT, refusal).into_response();
         }
-        super::colocated_preparation::retry_admitted(&state, &session_id);
+        super::colocated_preparation::retry_admitted(state, session_id);
         let queued = match state.hub.force_submit_admission(
-            &session_id,
+            session_id,
             req.text,
             req.content,
             cmid,
             true,
-            &caller,
+            caller,
         ) {
             crate::core::PromptAdmission::Accepted { interrupt } => interrupt,
             crate::core::PromptAdmission::Duplicate => {
@@ -561,30 +633,30 @@ pub async fn api_session_prompt(
         };
         if queued
             && matches!(
-                state.hub.status(&session_id),
+                state.hub.status(session_id),
                 Some(Status::Busy | Status::Starting)
             )
         {
-            if let Err(error) = force_cancel_with_watchdog(&state, &session_id) {
+            if let Err(error) = force_cancel_with_watchdog(state, session_id) {
                 return (StatusCode::CONFLICT, error).into_response();
             }
         } else {
-            state.hub.drain_now(&session_id, &caller);
+            state.hub.drain_now(session_id, caller);
         }
     } else if req.front {
-        super::colocated_preparation::retry_admitted(&state, &session_id);
+        super::colocated_preparation::retry_admitted(state, session_id);
         if !state
             .hub
-            .force_submit_admission(&session_id, req.text, req.content, cmid, false, &caller)
+            .force_submit_admission(session_id, req.text, req.content, cmid, false, caller)
             .admitted()
         {
             return (StatusCode::CONFLICT, "prompt not admitted").into_response();
         }
     } else {
-        super::colocated_preparation::retry_admitted(&state, &session_id);
+        super::colocated_preparation::retry_admitted(state, session_id);
         if !state
             .hub
-            .submit(&session_id, req.text, req.content, cmid, &caller)
+            .submit(session_id, req.text, req.content, cmid, caller)
             .admitted()
         {
             return (StatusCode::CONFLICT, "prompt not admitted").into_response();
@@ -967,28 +1039,48 @@ async fn create_new_session(
         )
             .into_response();
     }
-    if req.machine_id != "local" {
-        return create_machine_session(
+    let p10_guard = match super::session_create_replay::p10_gate_session_creation(
+        &state,
+        &principal,
+        &req,
+        &session_id,
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let response = if req.machine_id != "local" {
+        create_machine_session(
             &state,
             &authenticated,
             req,
-            session_id,
+            session_id.clone(),
             cwd,
             provider_account_id,
             inheritance.as_deref(),
         )
-        .await;
-    }
-    create_local_session(
+        .await
+    } else {
+        create_local_session(
+            &state,
+            &authenticated,
+            req,
+            session_id.clone(),
+            cwd,
+            provider_account_id,
+            inheritance.as_deref(),
+        )
+        .await
+    };
+    super::session_create_replay::p10_settle_status(
         &state,
-        &authenticated,
-        req,
-        session_id,
-        cwd,
-        provider_account_id,
-        inheritance.as_deref(),
+        p10_guard.as_ref(),
+        &session_id,
+        response.status(),
     )
-    .await
+    .await;
+    response
 }
 
 pub(super) fn validate_creation_inheritance(

@@ -1,0 +1,895 @@
+//! Live Controller P10-B2 wiring helpers bridging [`resolve_controller_guard_gate`],
+//! [`admit_and_reserve_legacy_session_effect`], [`EgressEvidenceTracker`], and
+//! durable [`P10ReservationTransition`] settlement while keeping live cutover
+//! strictly default-off (`enforcement_enabled = false`).
+
+use super::egress_tracker::{EgressEvidenceTracker, EgressVendor, global_egress_tracker};
+use super::{
+    DurableEffectAdmission, LegacyEffectResumeRequest, admit_and_reserve_legacy_session_effect,
+    resolve_controller_guard_gate,
+};
+use crate::admission::HardKind;
+use crate::matrix_policy_floor::{
+    Condition, Denial, DualGuardGate, EnforcementDenial, EnforcementMode,
+};
+use crate::store::Store;
+use crate::store::admission_ledger::{
+    NewP10Reservation, P10HardKind, P10ReservationKey, P10ReservationRecord, P10ReservationState,
+    P10ReservationTransition,
+};
+use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
+use anyhow::Result;
+use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+
+pub const P10_SCOPE_GLOBAL: &str = "global";
+pub const P10_CAP_CREATE: &str = "create";
+pub const P10_CAP_LAUNCH: &str = "launch";
+pub const P10_CAP_DELIVER: &str = "deliver";
+pub const P10_CAP_MANAGED_CALL: &str = "managed_call";
+pub const P10_CAP_REVIEW: &str = "review";
+pub const P10_CAP_CREDENTIAL: &str = "credential";
+
+/// Decision produced by evaluating a persisted [`DualGuardGate`] alongside
+/// legacy Guard A / Guard B and optional authenticated egress evidence.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ControllerGateDecision {
+    DefaultOffAllow { shadow_would_allow: bool },
+    ActiveAllow,
+    Denied(EnforcementDenial),
+}
+
+impl ControllerGateDecision {
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, Self::DefaultOffAllow { .. } | Self::ActiveAllow)
+    }
+}
+
+/// Evaluate a Controller dual-guard decision:
+/// - Frozen capability ALWAYS fails closed (`EnforcementDenial::Frozen`).
+/// - `DefaultOff` preserves exact legacy behavior (`legacy_allowed`) while
+///   computing whether P10 active enforcement would have allowed.
+/// - `Active` requires unanimous `GuardA == Verified`, `GuardB == Verified`,
+///   `legacy_allowed == true`, and verified authenticated egress evidence.
+pub fn evaluate_controller_gate(
+    gate: DualGuardGate,
+    legacy_allowed: bool,
+    egress_condition: Option<Condition>,
+) -> ControllerGateDecision {
+    if gate.frozen {
+        return ControllerGateDecision::Denied(EnforcementDenial::Frozen);
+    }
+    let egress_ok = egress_condition.unwrap_or(Condition::Verified) == Condition::Verified;
+    let unanimous = gate.guard_a == Condition::Verified
+        && gate.guard_b == Condition::Verified
+        && legacy_allowed
+        && egress_ok;
+    match gate.mode {
+        EnforcementMode::DefaultOff => {
+            if legacy_allowed {
+                ControllerGateDecision::DefaultOffAllow {
+                    shadow_would_allow: unanimous,
+                }
+            } else if gate.guard_a != Condition::Verified {
+                ControllerGateDecision::Denied(EnforcementDenial::GuardA)
+            } else {
+                ControllerGateDecision::Denied(EnforcementDenial::GuardB)
+            }
+        }
+        EnforcementMode::Active => {
+            if gate.guard_a != Condition::Verified {
+                return ControllerGateDecision::Denied(EnforcementDenial::GuardA);
+            }
+            if gate.guard_b != Condition::Verified || !legacy_allowed {
+                return ControllerGateDecision::Denied(EnforcementDenial::GuardB);
+            }
+            if !egress_ok {
+                let denial = match egress_condition {
+                    Some(Condition::Failed) => Denial::Confinement,
+                    _ => Denial::Expired,
+                };
+                return ControllerGateDecision::Denied(EnforcementDenial::Floor(denial));
+            }
+            ControllerGateDecision::ActiveAllow
+        }
+    }
+}
+
+/// Snapshot of Controller P10 gate observations for shadow/cutover auditing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct P10GateAuditSnapshot {
+    pub default_off_observations: u64,
+    pub default_off_shadow_denials: u64,
+    pub active_allows: u64,
+    pub frozen_denials: u64,
+    pub guard_a_denials: u64,
+    pub guard_b_denials: u64,
+    pub egress_denials: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CachedCapabilityGate {
+    pub frozen: bool,
+    pub mode: EnforcementMode,
+}
+
+/// Thread-safe Controller gate cache attached to [`crate::supervisor::Supervisor`].
+///
+/// Defaults to `EnforcementMode::DefaultOff` and `frozen = false` for all
+/// capabilities so live traffic is never disrupted prior to explicit cutover.
+#[derive(Default)]
+pub struct P10ControllerGateState {
+    capabilities: Mutex<HashMap<(String, String), CachedCapabilityGate>>,
+    audit: Mutex<P10GateAuditSnapshot>,
+}
+
+impl P10ControllerGateState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Refresh a capability's persisted freeze/enforcement state from the durable store.
+    pub async fn sync_from_store(
+        &self,
+        store: &Store,
+        scopes: &[&str],
+        capabilities: &[&str],
+        capability_scope: &str,
+        capability: &str,
+    ) -> Result<CachedCapabilityGate> {
+        let gate = resolve_controller_guard_gate(
+            store,
+            scopes,
+            capabilities,
+            capability_scope,
+            capability,
+            Condition::Verified,
+            Condition::Verified,
+        )
+        .await?;
+        let cached = CachedCapabilityGate {
+            frozen: gate.frozen,
+            mode: gate.mode,
+        };
+        self.set_capability_state(capability_scope, capability, cached.frozen, cached.mode);
+        Ok(cached)
+    }
+
+    /// Set the cached freeze and enforcement state for `(scope, capability)`.
+    pub fn set_capability_state(
+        &self,
+        scope: &str,
+        capability: &str,
+        frozen: bool,
+        mode: EnforcementMode,
+    ) {
+        self.capabilities.lock().insert(
+            (scope.to_owned(), capability.to_owned()),
+            CachedCapabilityGate { frozen, mode },
+        );
+    }
+
+    /// Clear cached capability state back to default-off, unfrozen.
+    pub fn reset(&self) {
+        self.capabilities.lock().clear();
+    }
+
+    /// Read cached state for `(scope, capability)`, inheriting any global freeze.
+    pub fn capability_state(&self, scope: &str, capability: &str) -> CachedCapabilityGate {
+        let map = self.capabilities.lock();
+        let exact = map
+            .get(&(scope.to_owned(), capability.to_owned()))
+            .copied()
+            .unwrap_or_default();
+        let global = if scope == P10_SCOPE_GLOBAL {
+            exact
+        } else {
+            map.get(&(P10_SCOPE_GLOBAL.to_owned(), capability.to_owned()))
+                .copied()
+                .unwrap_or_default()
+        };
+        CachedCapabilityGate {
+            frozen: exact.frozen || global.frozen,
+            mode: if exact.mode == EnforcementMode::Active || global.mode == EnforcementMode::Active
+            {
+                EnforcementMode::Active
+            } else {
+                EnforcementMode::DefaultOff
+            },
+        }
+    }
+
+    /// Evaluate and audit a synchronous Supervisor gate decision.
+    pub fn evaluate_and_record(
+        &self,
+        scope: &str,
+        capability: &str,
+        guard_a: Condition,
+        guard_b: Condition,
+        legacy_allowed: bool,
+        egress_condition: Option<Condition>,
+    ) -> ControllerGateDecision {
+        let cached = self.capability_state(scope, capability);
+        let gate = DualGuardGate {
+            guard_a,
+            guard_b,
+            frozen: cached.frozen,
+            mode: cached.mode,
+        };
+        let decision = evaluate_controller_gate(gate, legacy_allowed, egress_condition);
+        let mut audit = self.audit.lock();
+        match decision {
+            ControllerGateDecision::DefaultOffAllow { shadow_would_allow } => {
+                audit.default_off_observations = audit.default_off_observations.saturating_add(1);
+                if !shadow_would_allow {
+                    audit.default_off_shadow_denials =
+                        audit.default_off_shadow_denials.saturating_add(1);
+                }
+            }
+            ControllerGateDecision::ActiveAllow => {
+                audit.active_allows = audit.active_allows.saturating_add(1);
+            }
+            ControllerGateDecision::Denied(EnforcementDenial::Frozen) => {
+                audit.frozen_denials = audit.frozen_denials.saturating_add(1);
+            }
+            ControllerGateDecision::Denied(EnforcementDenial::GuardA) => {
+                audit.guard_a_denials = audit.guard_a_denials.saturating_add(1);
+            }
+            ControllerGateDecision::Denied(EnforcementDenial::GuardB) => {
+                audit.guard_b_denials = audit.guard_b_denials.saturating_add(1);
+            }
+            ControllerGateDecision::Denied(EnforcementDenial::Floor(_)) => {
+                audit.egress_denials = audit.egress_denials.saturating_add(1);
+            }
+            ControllerGateDecision::Denied(_) => {}
+        }
+        decision
+    }
+
+    pub fn audit_snapshot(&self) -> P10GateAuditSnapshot {
+        *self.audit.lock()
+    }
+}
+
+/// Refusal emitted by async Controller P10-B2 call-site admission helpers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum P10LiveGateError {
+    Frozen { capability: String },
+    GuardRefused(String),
+    EgressEvidenceUnavailable { machine_id: String },
+    UnknownPriorDispatch { operation_id: String },
+    ReviewRoundLimitExceeded { kind: &'static str, limit: u32 },
+    AdmissionRejected(String),
+    StoreUnavailable(String),
+}
+
+impl std::fmt::Display for P10LiveGateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Frozen { capability } => write!(f, "P10 admission frozen for {capability}"),
+            Self::GuardRefused(msg) => write!(f, "P10 dual-guard refused: {msg}"),
+            Self::EgressEvidenceUnavailable { machine_id } => {
+                write!(
+                    f,
+                    "fresh authenticated egress evidence unavailable for {machine_id}"
+                )
+            }
+            Self::UnknownPriorDispatch { operation_id } => {
+                write!(
+                    f,
+                    "prior dispatch outcome for operation {operation_id} is unknown; retry/fallback refused"
+                )
+            }
+            Self::ReviewRoundLimitExceeded { kind, limit } => {
+                write!(f, "{kind} review round limit ({limit}) exhausted")
+            }
+            Self::AdmissionRejected(msg) => write!(f, "P10 admission rejected: {msg}"),
+            Self::StoreUnavailable(msg) => write!(f, "P10 admission store error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for P10LiveGateError {}
+
+/// Canonical lowercase 64-hex SHA-256 digest over length-prefixed components.
+pub fn canonical_hex64_digest(parts: &[&str]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Construct a complete 13-floor baseline [`Floor`] slice for P10 legacy
+/// session admission intersection when no tighter floor override is supplied.
+pub fn baseline_policy_floors() -> Vec<Floor> {
+    use Input::*;
+    [
+        Global,
+        Vendor,
+        Identity,
+        Credential,
+        Grant,
+        RuntimeMachine,
+        WorkspaceMachine,
+        RuntimeCapabilities,
+        WorkspaceCapabilities,
+        Runtime,
+        User,
+        Agent,
+        Workspace,
+    ]
+    .into_iter()
+    .map(|kind| Floor {
+        kind,
+        id: format!("{kind:?}"),
+        revision: 1,
+        policy: EffectivePolicy::default(),
+    })
+    .collect()
+}
+
+/// Active P10 reservation guard holding composite keys for one admitted effect.
+/// Callers transition it through `mark_dispatched` -> `settle_final` /
+/// `mark_non_dispatch` / `mark_unknown` (never auto-refunding on timeout or
+/// ambiguous dispatch).
+#[derive(Clone, Debug)]
+pub struct P10EffectGuard {
+    pub admission_id: Option<String>,
+    pub keys: Vec<P10ReservationKey>,
+}
+
+impl P10EffectGuard {
+    pub fn from_records(admission_id: Option<String>, records: &[P10ReservationRecord]) -> Self {
+        let keys = records
+            .iter()
+            .map(|r| P10ReservationKey {
+                owner_user_id: r.owner_user_id.clone(),
+                operation_id: r.operation_id.clone(),
+                effect_id: r.effect_id.clone(),
+                pool: r.pool.clone(),
+                window_id: r.window_id.clone(),
+                kind: r.kind,
+            })
+            .collect();
+        Self { admission_id, keys }
+    }
+
+    pub async fn mark_dispatched(&self, store: &Store, now_ms: i64) -> Result<()> {
+        for key in &self.keys {
+            store
+                .p10_transition_reservation(key, &P10ReservationTransition::MarkDispatched, now_ms)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn settle_final(
+        &self,
+        store: &Store,
+        receipt_ref: &str,
+        charged_amount: i64,
+        now_ms: i64,
+    ) -> Result<()> {
+        let transition = P10ReservationTransition::SettleFinal {
+            receipt_ref: receipt_ref.to_owned(),
+            charged_amount,
+        };
+        for key in &self.keys {
+            store
+                .p10_transition_reservation(key, &transition, now_ms)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn mark_non_dispatch(
+        &self,
+        store: &Store,
+        receipt_ref: &str,
+        now_ms: i64,
+    ) -> Result<()> {
+        let transition = P10ReservationTransition::MarkNonDispatch {
+            receipt_ref: receipt_ref.to_owned(),
+        };
+        for key in &self.keys {
+            store
+                .p10_transition_reservation(key, &transition, now_ms)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Retain full unresolved exposure on timeout, crash, or ambiguous send.
+    /// Never auto-refunds.
+    pub async fn mark_unknown(&self, store: &Store, now_ms: i64) -> Result<()> {
+        for key in &self.keys {
+            store
+                .p10_transition_reservation(key, &P10ReservationTransition::MarkUnknown, now_ms)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// Check persisted freeze and enforcement status for a Controller capability.
+///
+/// Returns `Ok(EnforcementMode::DefaultOff)` when unfrozen and not yet enabled,
+/// `Ok(EnforcementMode::Active)` when enabled and unfrozen, or
+/// `Err(P10LiveGateError::Frozen)` whenever frozen.
+pub async fn check_capability_gate(
+    store: &Store,
+    scopes: &[&str],
+    capabilities: &[&str],
+    capability_scope: &str,
+    capability: &str,
+) -> std::result::Result<EnforcementMode, P10LiveGateError> {
+    let gate = resolve_controller_guard_gate(
+        store,
+        scopes,
+        capabilities,
+        capability_scope,
+        capability,
+        Condition::Verified,
+        Condition::Verified,
+    )
+    .await
+    .map_err(|e| P10LiveGateError::StoreUnavailable(e.to_string()))?;
+    if gate.frozen {
+        return Err(P10LiveGateError::Frozen {
+            capability: capability.to_owned(),
+        });
+    }
+    Ok(gate.mode)
+}
+
+/// Verify whether a persisted reservation for `key` is in `Unknown` state,
+/// blocking retries or fallbacks until reconciled.
+pub async fn check_no_unknown_prior_dispatch(
+    store: &Store,
+    key: &P10ReservationKey,
+) -> std::result::Result<(), P10LiveGateError> {
+    if let Some(row) = store
+        .load_p10_reservation(key)
+        .await
+        .map_err(|e| P10LiveGateError::StoreUnavailable(e.to_string()))?
+        && row.state == P10ReservationState::Unknown
+    {
+        return Err(P10LiveGateError::UnknownPriorDispatch {
+            operation_id: key.operation_id.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Enforce independent design vs implementation review round limits.
+pub fn check_independent_review_rounds(
+    is_design_review: bool,
+    design_rounds_used: u32,
+    implementation_rounds_used: u32,
+    design_limit: u32,
+    implementation_limit: u32,
+) -> std::result::Result<(), P10LiveGateError> {
+    if is_design_review {
+        if design_rounds_used >= design_limit {
+            return Err(P10LiveGateError::ReviewRoundLimitExceeded {
+                kind: "design_review",
+                limit: design_limit,
+            });
+        }
+    } else if implementation_rounds_used >= implementation_limit {
+        return Err(P10LiveGateError::ReviewRoundLimitExceeded {
+            kind: "implementation_review",
+            limit: implementation_limit,
+        });
+    }
+    Ok(())
+}
+
+/// Inputs for gating and reserving a legacy session effect (resume, reload, or
+/// queued delivery) when P10 enforcement is active.
+pub struct LiveSessionEffectRequest<'a> {
+    pub owner_user_id: &'a str,
+    pub session_id: &'a str,
+    pub provider: &'a str,
+    pub runtime_machine_id: &'a str,
+    pub execution_machine_id: &'a str,
+    pub supply_generation: &'a str,
+    pub operation_id: &'a str,
+    pub effect_id: &'a str,
+    pub capability: &'a str,
+    pub guard_a: Condition,
+    pub guard_b: Condition,
+    pub expected_enrollment: Option<&'a str>,
+    pub expected_floor_digest: Option<&'a str>,
+    pub expected_ipv4: Option<Ipv4Addr>,
+    pub policy_revision: i64,
+    pub pricing_revision: i64,
+    pub lease_epoch: i64,
+    pub current_floors: &'a [Floor],
+    pub recorded_pre_p7_legacy_maximum: Option<&'a EffectivePolicy>,
+    pub budget_limits: &'a [(String, String, HardKind, i64, Option<i64>)],
+    pub now_ms: i64,
+}
+
+/// Gate and atomically admit/reserve a legacy session effect when P10 is Active
+/// (or fail closed if Frozen). Returns `Ok(None)` in `DefaultOff` mode so live
+/// sessions experience zero disruption before cutover.
+pub async fn admit_session_effect_if_active(
+    store: &Store,
+    tracker: &EgressEvidenceTracker,
+    now_monotonic_secs: u64,
+    req: &LiveSessionEffectRequest<'_>,
+) -> std::result::Result<Option<(DurableEffectAdmission, P10EffectGuard)>, P10LiveGateError> {
+    let scopes = [P10_SCOPE_GLOBAL];
+    let caps = [req.capability];
+    let gate = resolve_controller_guard_gate(
+        store,
+        &scopes,
+        &caps,
+        P10_SCOPE_GLOBAL,
+        req.capability,
+        req.guard_a,
+        req.guard_b,
+    )
+    .await
+    .map_err(|e| P10LiveGateError::StoreUnavailable(e.to_string()))?;
+
+    let vendor = EgressVendor::from_provider(req.provider);
+    let egress_cond = if vendor == EgressVendor::Ordinary {
+        Condition::Verified
+    } else {
+        tracker.egress_condition(
+            req.runtime_machine_id,
+            vendor,
+            req.expected_enrollment,
+            req.expected_floor_digest,
+            req.expected_ipv4,
+            now_monotonic_secs,
+        )
+    };
+    let decision = evaluate_controller_gate(gate, true, Some(egress_cond));
+    match decision {
+        ControllerGateDecision::DefaultOffAllow { .. } => return Ok(None),
+        ControllerGateDecision::Denied(EnforcementDenial::Frozen) => {
+            return Err(P10LiveGateError::Frozen {
+                capability: req.capability.to_owned(),
+            });
+        }
+        ControllerGateDecision::Denied(EnforcementDenial::Floor(_)) => {
+            return Err(P10LiveGateError::EgressEvidenceUnavailable {
+                machine_id: req.runtime_machine_id.to_owned(),
+            });
+        }
+        ControllerGateDecision::Denied(other) => {
+            return Err(P10LiveGateError::GuardRefused(format!("{other:?}")));
+        }
+        ControllerGateDecision::ActiveAllow => {}
+    }
+
+    for (pool, window, kind, _, _) in req.budget_limits {
+        let key = P10ReservationKey {
+            owner_user_id: req.owner_user_id.to_owned(),
+            operation_id: req.operation_id.to_owned(),
+            effect_id: req.effect_id.to_owned(),
+            pool: pool.clone(),
+            window_id: window.clone(),
+            kind: super::hard_kind_to_store(kind),
+        };
+        check_no_unknown_prior_dispatch(store, &key).await?;
+    }
+
+    let floor_digest = tracker
+        .observe_fresh(req.runtime_machine_id, now_monotonic_secs)
+        .map(|obs| obs.floor_file_digest)
+        .or_else(|| req.expected_floor_digest.map(str::to_owned))
+        .unwrap_or_else(|| canonical_hex64_digest(&["floor", req.runtime_machine_id]));
+    let intent_digest = canonical_hex64_digest(&[
+        req.owner_user_id,
+        req.session_id,
+        req.operation_id,
+        req.effect_id,
+        req.capability,
+        req.provider,
+        req.runtime_machine_id,
+        req.execution_machine_id,
+    ]);
+    let admission_id = format!("adm-{}", &intent_digest[..16]);
+    let supply_gen = if req.supply_generation.is_empty() {
+        "legacy-unpinned"
+    } else {
+        req.supply_generation
+    };
+    let outcome = admit_and_reserve_legacy_session_effect(
+        store,
+        &LegacyEffectResumeRequest {
+            owner_user_id: req.owner_user_id,
+            admission_id: &admission_id,
+            session_id: req.session_id,
+            effect_id: req.effect_id,
+            operation_id: req.operation_id,
+            intent_digest: &intent_digest,
+            policy_revision: req.policy_revision.max(1),
+            pricing_revision: req.pricing_revision.max(1),
+            lease_epoch: req.lease_epoch.max(1),
+            runtime_enrollment: req.runtime_machine_id,
+            execution_enrollment: req.execution_machine_id,
+            supply_generation: supply_gen,
+            floor_digest: &floor_digest,
+            current_floors: req.current_floors,
+            recorded_pre_p7_legacy_maximum: req.recorded_pre_p7_legacy_maximum,
+            budget_limits: req.budget_limits,
+            freeze_scopes: &scopes,
+            freeze_capabilities: &caps,
+            now_ms: req.now_ms.max(1),
+        },
+    )
+    .await
+    .map_err(|e| P10LiveGateError::AdmissionRejected(e.to_string()))?;
+
+    let guard = P10EffectGuard::from_records(
+        Some(outcome.admission.admission_id.clone()),
+        &outcome.reservations,
+    );
+    Ok(Some((outcome, guard)))
+}
+
+/// Reserve a non-session-linked Controller operation (such as fresh session
+/// creation or managed call admission) when P10 enforcement is Active, or fail
+/// closed when Frozen. Returns `Ok(None)` in `DefaultOff` mode.
+#[allow(clippy::too_many_arguments)]
+pub async fn reserve_controller_operation_if_active(
+    store: &Store,
+    owner_user_id: &str,
+    operation_id: &str,
+    effect_id: &str,
+    provider: &str,
+    runtime_machine_id: Option<&str>,
+    capabilities: &[&str],
+    primary_capability: &str,
+    guard_a: Condition,
+    guard_b: Condition,
+    pool: &str,
+    window_id: &str,
+    kind: P10HardKind,
+    limit_amount: i64,
+    bound_amount: i64,
+    now_ms: i64,
+) -> std::result::Result<Option<P10EffectGuard>, P10LiveGateError> {
+    let scopes = [P10_SCOPE_GLOBAL];
+    let gate = resolve_controller_guard_gate(
+        store,
+        &scopes,
+        capabilities,
+        P10_SCOPE_GLOBAL,
+        primary_capability,
+        guard_a,
+        guard_b,
+    )
+    .await
+    .map_err(|e| P10LiveGateError::StoreUnavailable(e.to_string()))?;
+
+    let vendor = EgressVendor::from_provider(provider);
+    let egress_cond = match (vendor, runtime_machine_id) {
+        (EgressVendor::Ordinary, _) | (_, None) => Condition::Verified,
+        (protected, Some(machine)) => {
+            let tracker = global_egress_tracker();
+            tracker.egress_condition(
+                machine,
+                protected,
+                None,
+                None,
+                None,
+                tracker.monotonic_secs(),
+            )
+        }
+    };
+    let decision = evaluate_controller_gate(gate, true, Some(egress_cond));
+    match decision {
+        ControllerGateDecision::DefaultOffAllow { .. } => return Ok(None),
+        ControllerGateDecision::Denied(EnforcementDenial::Frozen) => {
+            return Err(P10LiveGateError::Frozen {
+                capability: primary_capability.to_owned(),
+            });
+        }
+        ControllerGateDecision::Denied(EnforcementDenial::Floor(_)) => {
+            return Err(P10LiveGateError::EgressEvidenceUnavailable {
+                machine_id: runtime_machine_id.unwrap_or("unknown").to_owned(),
+            });
+        }
+        ControllerGateDecision::Denied(other) => {
+            return Err(P10LiveGateError::GuardRefused(format!("{other:?}")));
+        }
+        ControllerGateDecision::ActiveAllow => {}
+    }
+
+    let prior_key = P10ReservationKey {
+        owner_user_id: owner_user_id.to_owned(),
+        operation_id: operation_id.to_owned(),
+        effect_id: effect_id.to_owned(),
+        pool: pool.to_owned(),
+        window_id: window_id.to_owned(),
+        kind,
+    };
+    check_no_unknown_prior_dispatch(store, &prior_key).await?;
+
+    let intent_digest = canonical_hex64_digest(&[
+        owner_user_id,
+        operation_id,
+        effect_id,
+        primary_capability,
+        provider,
+        runtime_machine_id.unwrap_or("local"),
+        pool,
+        window_id,
+    ]);
+    let req = NewP10Reservation {
+        owner_user_id: owner_user_id.to_owned(),
+        operation_id: operation_id.to_owned(),
+        effect_id: effect_id.to_owned(),
+        pool: pool.to_owned(),
+        window_id: window_id.to_owned(),
+        kind,
+        intent_digest,
+        policy_revision: 1,
+        pricing_revision: 1,
+        lease_epoch: 1,
+        limit_amount,
+        bound_amount: Some(bound_amount),
+        admission_id: None,
+        now_ms: now_ms.max(1),
+    };
+    let record = store
+        .p10_hold_bound(&scopes, capabilities, &req)
+        .await
+        .map_err(|e| P10LiveGateError::AdmissionRejected(e.to_string()))?;
+    Ok(Some(P10EffectGuard::from_records(None, &[record])))
+}
+
+/// Compact session-effect admission + dispatch transition helper for HTTP
+/// handlers (`api_session_reload`, `api_session_prompt`). Preserves DefaultOff
+/// with zero DB writes when not frozen and not active.
+#[allow(clippy::too_many_arguments)]
+pub async fn admit_and_dispatch_session_effect(
+    store: &Store,
+    owner_user_id: &str,
+    session_id: &str,
+    provider: &str,
+    runtime_machine_id: &str,
+    execution_machine_id: &str,
+    supply_generation: &str,
+    capability: &str,
+    operation_id: &str,
+    effect_id: &str,
+    runtime_allowed: bool,
+    now_ms: i64,
+) -> std::result::Result<Option<P10EffectGuard>, P10LiveGateError> {
+    let cond = if runtime_allowed {
+        Condition::Verified
+    } else {
+        Condition::Failed
+    };
+    let floors = baseline_policy_floors();
+    let legacy_max = EffectivePolicy::default();
+    let budgets = [(
+        format!("session:{session_id}"),
+        "active".to_owned(),
+        HardKind::Concurrency,
+        64,
+        Some(1),
+    )];
+    let tracker = global_egress_tracker();
+    let admitted = admit_session_effect_if_active(
+        store,
+        tracker,
+        tracker.monotonic_secs(),
+        &LiveSessionEffectRequest {
+            owner_user_id,
+            session_id,
+            provider,
+            runtime_machine_id,
+            execution_machine_id,
+            supply_generation,
+            operation_id,
+            effect_id,
+            capability,
+            guard_a: cond,
+            guard_b: cond,
+            expected_enrollment: None,
+            expected_floor_digest: None,
+            expected_ipv4: None,
+            policy_revision: 1,
+            pricing_revision: 1,
+            lease_epoch: 1,
+            current_floors: &floors,
+            recorded_pre_p7_legacy_maximum: Some(&legacy_max),
+            budget_limits: &budgets,
+            now_ms: now_ms.max(1),
+        },
+    )
+    .await?;
+    let Some((_, guard)) = admitted else {
+        return Ok(None);
+    };
+    guard
+        .mark_dispatched(store, now_ms.max(1))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, session_id, capability, "P10 MarkDispatched refused");
+            P10LiveGateError::Frozen {
+                capability: capability.to_owned(),
+            }
+        })?;
+    Ok(Some(guard))
+}
+
+/// Compact session-creation reservation + dispatch helper.
+#[allow(clippy::too_many_arguments)]
+pub async fn reserve_and_dispatch_session_create(
+    store: &Store,
+    owner_user_id: &str,
+    session_id: &str,
+    provider: &str,
+    machine_id: &str,
+    runtime_allowed: bool,
+    now_ms: i64,
+) -> std::result::Result<Option<P10EffectGuard>, P10LiveGateError> {
+    let cond = if runtime_allowed {
+        Condition::Verified
+    } else {
+        Condition::Failed
+    };
+    let op = format!("create:{session_id}");
+    let Some(guard) = reserve_controller_operation_if_active(
+        store,
+        owner_user_id,
+        &op,
+        session_id,
+        provider,
+        (machine_id != "local").then_some(machine_id),
+        &[P10_CAP_CREATE, P10_CAP_LAUNCH],
+        P10_CAP_CREATE,
+        cond,
+        cond,
+        "session_create",
+        "active",
+        P10HardKind::Concurrency,
+        64,
+        1,
+        now_ms.max(1),
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    guard
+        .mark_dispatched(store, now_ms.max(1))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, session_id, "P10 create MarkDispatched refused");
+            P10LiveGateError::Frozen {
+                capability: P10_CAP_CREATE.to_owned(),
+            }
+        })?;
+    Ok(Some(guard))
+}
+
+/// Settle an active P10 guard from an HTTP status code: 2xx -> Final,
+/// 4xx -> NonDispatch, 5xx/other -> Unknown (never auto-refund).
+pub async fn settle_guard_for_http_status(
+    store: &Store,
+    guard: &P10EffectGuard,
+    receipt_ref: &str,
+    status_code: u16,
+    now_ms: i64,
+) {
+    let ts = now_ms.max(1);
+    let _ = match status_code {
+        200..=299 => guard.settle_final(store, receipt_ref, 1, ts).await,
+        400..=499 => guard.mark_non_dispatch(store, receipt_ref, ts).await,
+        _ => guard.mark_unknown(store, ts).await,
+    };
+}

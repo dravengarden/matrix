@@ -89,6 +89,7 @@ impl Broker {
                 .provider_store
                 .require_custody(&session.provider)?;
         }
+        crate::machine_floor::p10_runtime::check_session_agent_declaration(session)?;
         let journal = self
             .args
             .provider_store

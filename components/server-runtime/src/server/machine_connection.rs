@@ -727,7 +727,7 @@ pub async fn handle_machine_ws(
         runtime_forwarder.abort();
         return;
     };
-    let mut egress = crate::project_placement::EgressConnection::new(
+    let mut egress = crate::supervisor::p10::EgressBridge::new(
         connection.machine_id(),
         connection.epoch(),
         connection.retirement_fence(),
