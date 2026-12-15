@@ -4,7 +4,7 @@
 pub mod serialized_admission;
 use super::*;
 use crate::config::schema::PROJECTS_PICKER_HIDDEN;
-use crate::machine_control::ConnectionToken;
+use crate::machine_control::{ConnectionToken, GatewayInstall};
 use crate::machine_protocol::execution;
 use crate::managed_calls::protocol::Grant;
 use tokio::net::UnixStream;
@@ -1265,6 +1265,28 @@ pub(super) struct GatewayAttempt {
 }
 
 impl GatewayRetry {
+    pub fn schedule(
+        slot: &mut Option<Self>,
+        grant: &Grant,
+        connection: ConnectionToken,
+        control: &MachineControl,
+        wake: &Arc<tokio::sync::Notify>,
+    ) -> Option<(Arc<GatewayAttempt>, GatewayInstall)> {
+        let attempt = Self::begin(slot, grant, connection)?;
+        let Some(reservation) =
+            control.reserve_gateway_install(&attempt.connection, &grant.parent_session_id, wake)
+        else {
+            // No command was sent. The previous install's release wakes us.
+            *slot = None;
+            return None;
+        };
+        Some((attempt, reservation))
+    }
+
+    pub fn pending(&self, attempt: &Arc<GatewayAttempt>) -> bool {
+        Arc::ptr_eq(&self.attempt, attempt) && self.deadline.is_none()
+    }
+
     pub fn begin(
         slot: &mut Option<Self>,
         grant: &Grant,
@@ -1299,7 +1321,7 @@ impl GatewayRetry {
         acknowledged: bool,
     ) -> Option<Instant> {
         let retry = slot.as_mut()?;
-        if !Arc::ptr_eq(&retry.attempt, attempt) || retry.deadline.is_some() {
+        if !retry.pending(attempt) {
             return None;
         }
         if attempt.connection.is_retired() {
@@ -1317,10 +1339,18 @@ impl GatewayRetry {
 }
 
 impl GatewayAttempt {
-    pub async fn install(&self, control: &MachineControl, service: &str) -> bool {
+    pub async fn install(
+        &self,
+        control: &MachineControl,
+        service: &str,
+        reservation: GatewayInstall,
+        still_registered: impl FnOnce() -> bool,
+    ) -> bool {
         use crate::machine_protocol::execution::{Action, Request, Response};
-        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
-        let _permit = SLOTS.acquire().await.expect("static semaphore");
+        let _permit = reservation.acquire().await;
+        if !still_registered() {
+            return false;
+        }
         let request = Request {
             service_id: service.to_owned(),
             machine_id: self.connection.machine_id().to_owned(),
@@ -1368,4 +1398,17 @@ pub(super) fn revoke_gateway(state: &Arc<AppState>, machine: String, grant: Gran
         )
         .await;
     });
+}
+
+pub(super) fn gateway_grant(parent: String, mcp: bool) -> Grant {
+    Grant {
+        grant_id: cowboy::model::short_id::mint_m("grant"),
+        parent_session_id: parent,
+        // Every admitted Machine speaks the Agent API and
+        // action protocols (MACHINE_PROTOCOL_FLOOR).
+        agent_api: true,
+        agent_actions: true,
+        // Exact ready launch proves the pinned CLI probe completed.
+        mcp,
+    }
 }

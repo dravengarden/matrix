@@ -251,16 +251,7 @@ fn reconcile(state: &Arc<AppState>) {
                 continue;
             };
             let entry = grants.entry(parent.clone()).or_insert_with(|| GrantEntry {
-                grant: Grant {
-                    grant_id: cowboy::model::short_id::mint_m("grant"),
-                    parent_session_id: parent.clone(),
-                    // Every admitted Machine speaks the Agent API and
-                    // action protocols (MACHINE_PROTOCOL_FLOOR).
-                    agent_api: true,
-                    agent_actions: true,
-                    // Exact ready launch proves the pinned CLI probe completed.
-                    mcp: mcp_epoch.is_some(),
-                },
+                grant: super::super::gateway_grant(parent, mcp_epoch.is_some()),
                 authority,
                 mcp_epoch,
                 installed_on: None,
@@ -271,8 +262,13 @@ fn reconcile(state: &Arc<AppState>) {
                 .as_ref()
                 .is_some_and(|token| token.same(&connection));
             if !installed
-                && let Some(attempt) =
-                    GatewayRetry::begin(&mut entry.retry_after, &entry.grant, connection)
+                && let Some(attempt) = GatewayRetry::schedule(
+                    &mut entry.retry_after,
+                    &entry.grant,
+                    connection,
+                    &state.machine_control,
+                    &coordinator.reconcile_grants,
+                )
             {
                 install.push(attempt);
             }
@@ -281,22 +277,28 @@ fn reconcile(state: &Arc<AppState>) {
     for (grant, machine) in revoked {
         super::super::revoke_gateway(state, machine, grant);
     }
-    for attempt in install {
+    for (attempt, reservation) in install {
         let state = Arc::clone(state);
         tokio::spawn(async move {
             let parent = &attempt.grant.parent_session_id;
+            let registered = || {
+                let grants = state.managed_calls.grants.lock();
+                grants
+                    .get(parent)
+                    .and_then(|e| e.retry_after.as_ref())
+                    .is_some_and(|retry| retry.pending(&attempt))
+            };
+            let control = &state.machine_control;
             let acknowledged = attempt
-                .install(&state.machine_control, &state.service_id)
+                .install(control, &state.service_id, reservation, registered)
                 .await;
             let current = current_authority(&state, parent)
                 .filter(|(_, authority)| {
                     super::cleared_workers::admitted(&state, parent, authority)
                 })
                 .map(|(meta, authority)| {
-                    let epoch = state
-                        .extensions
-                        .launches
-                        .grant_epoch(&state, &meta, &authority);
+                    let launches = &state.extensions.launches;
+                    let epoch = launches.grant_epoch(&state, &meta, &authority);
                     (authority, epoch)
                 });
             let retry = {

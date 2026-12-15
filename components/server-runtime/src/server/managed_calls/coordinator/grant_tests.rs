@@ -248,16 +248,34 @@ async fn bound_install_waits_for_the_replacement_channels_own_reply() {
         (token, rx)
     };
     let mut entry = entry();
+    let wake = Arc::default();
     let (first, _old_commands) = connect();
-    let old = GatewayRetry::begin(&mut entry.retry_after, &entry.grant, first.clone()).unwrap();
+    let (old, old_guard) = GatewayRetry::schedule(
+        &mut entry.retry_after,
+        &entry.grant,
+        first.clone(),
+        &control,
+        &wake,
+    )
+    .unwrap();
     let (second, mut commands) = connect();
-    let new = GatewayRetry::begin(&mut entry.retry_after, &entry.grant, second.clone()).unwrap();
-    assert!(!old.install(&control, "service-test").await);
+    let (new, guard) = GatewayRetry::schedule(
+        &mut entry.retry_after,
+        &entry.grant,
+        second.clone(),
+        &control,
+        &wake,
+    )
+    .unwrap();
+    assert!(
+        !old.install(&control, "service-test", old_guard, || true)
+            .await
+    );
     assert!(
         commands.try_recv().is_err(),
         "old dispatch crossed connections"
     );
-    let install = new.install(&control, "service-test");
+    let install = new.install(&control, "service-test", guard, || true);
     tokio::pin!(install);
     let command = tokio::select! {
         result = &mut install => panic!("premature install result {result}"),
@@ -330,4 +348,167 @@ async fn reconnect_wake_waits_for_inventory_and_coalesces_before_the_periodic_ti
             .await
             .is_err()
     );
+}
+
+fn connect_gateway(
+    control: &crate::machine_control::MachineControl,
+    machine: &str,
+) -> (
+    ConnectionToken,
+    tokio::sync::mpsc::UnboundedReceiver<crate::machine_protocol::MachineCommand>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let token = control.install(
+        machine.into(),
+        "epoch".into(),
+        false,
+        crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+        tx,
+    );
+    (token, rx)
+}
+
+#[cfg(feature = "machine-host")]
+#[tokio::test(start_paused = true)]
+async fn same_connection_replacement_waits_for_the_old_install_and_leaves_new_gateway_active() {
+    use crate::machine_protocol::{MachineCommand, MachineEvent};
+    use crate::managed_calls::host::CallHost;
+    let control = crate::machine_control::MachineControl::default();
+    let (connection, mut commands) = connect_gateway(&control, "hawk");
+    let root = tempfile::tempdir().unwrap();
+    let host = CallHost::new(root.path()).unwrap();
+    let (events, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let _uplink = host.attach(events.clone());
+    let wake = Arc::default();
+    let schedule = |entry: &mut GrantEntry| {
+        GatewayRetry::schedule(
+            &mut entry.retry_after,
+            &entry.grant,
+            connection.clone(),
+            &control,
+            &wake,
+        )
+    };
+    let apply = |command| {
+        let MachineCommand::Execution {
+            request_id,
+            request,
+        } = command
+        else {
+            panic!("expected execution")
+        };
+        let execution::Action::InstallCallGateway { grant } = request.action else {
+            panic!("expected gateway install")
+        };
+        host.install_on(&grant, &events).unwrap();
+        control.record_remote(
+            &connection,
+            MachineEvent::ExecutionResponse {
+                request_id,
+                response: Box::new(execution::Response::CallGateway),
+            },
+        );
+    };
+    let mut old = entry();
+    old.grant.mcp = false;
+    old.mcp_epoch = None;
+    let (first, guard) = schedule(&mut old).unwrap();
+    let installing = first.install(&control, "service-test", guard, || true);
+    tokio::pin!(installing);
+    let paused = tokio::select! {
+        result = &mut installing => panic!("premature first result {result}"),
+        command = commands.recv() => command.unwrap(),
+    };
+    drop(old);
+    let mut replacement = entry();
+    replacement.grant.grant_id = "replacement".into();
+    assert!(schedule(&mut replacement).is_none());
+    assert!(replacement.retry_after.is_none());
+    assert!(commands.try_recv().is_err());
+    apply(paused);
+    assert!(installing.await);
+    tokio::time::timeout(Duration::ZERO, wake.notified())
+        .await
+        .unwrap();
+    let (second, guard) = schedule(&mut replacement).unwrap();
+    let (accepted, ()) = tokio::join!(
+        second.install(&control, "service-test", guard, || true),
+        async { apply(commands.recv().await.unwrap()) }
+    );
+    assert!(accepted);
+    GatewayRetry::finish(
+        &mut replacement.retry_after,
+        &second,
+        &mut replacement.installed_on,
+        accepted,
+    );
+    assert!(replacement.installed_on.unwrap().same(&connection));
+    assert_eq!(
+        host.installed_grant("parent"),
+        Some(replacement.grant.grant_id)
+    );
+    assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn saturated_connection_does_not_block_other_machines_or_dispatch_revoked_work() {
+    use crate::machine_protocol::{MachineCommand, MachineEvent};
+    let control = crate::machine_control::MachineControl::default();
+    let (stalled, mut stalled_commands) = connect_gateway(&control, "hawk");
+    let (healthy, mut healthy_commands) = connect_gateway(&control, "other");
+    let wake = Arc::default();
+    let reservations: Vec<_> = (0..16)
+        .map(|i| {
+            control
+                .reserve_gateway_install(&stalled, &format!("busy-{i}"), &wake)
+                .unwrap()
+        })
+        .collect();
+    let mut permits = Vec::new();
+    for guard in &reservations {
+        permits.push(guard.acquire().await);
+    }
+    let grant = entry().grant;
+    let mut slot = None;
+    let (queued, guard) =
+        GatewayRetry::schedule(&mut slot, &grant, stalled, &control, &wake).unwrap();
+    let registry = Mutex::new(slot);
+    let waiting = queued.install(&control, "service-test", guard, || {
+        registry
+            .lock()
+            .as_ref()
+            .is_some_and(|retry| retry.pending(&queued))
+    });
+    tokio::pin!(waiting);
+    tokio::select! {
+        biased;
+        result = &mut waiting => panic!("exceeded connection cap {result}"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(stalled_commands.try_recv().is_err());
+    let (other, guard) =
+        GatewayRetry::schedule(&mut None, &grant, healthy.clone(), &control, &wake).unwrap();
+    let install = other.install(&control, "service-test", guard, || true);
+    tokio::pin!(install);
+    let command = tokio::select! {
+        biased;
+        result = &mut install => panic!("premature result {result}"),
+        command = healthy_commands.recv() => command.unwrap(),
+        () = tokio::time::sleep(Duration::from_millis(1)) => panic!("healthy connection blocked"),
+    };
+    let MachineCommand::Execution { request_id, .. } = command else {
+        panic!("expected install")
+    };
+    control.record_remote(
+        &healthy,
+        MachineEvent::ExecutionResponse {
+            request_id,
+            response: Box::new(execution::Response::CallGateway),
+        },
+    );
+    assert!(install.await);
+    registry.lock().take();
+    drop(permits.pop());
+    assert!(!waiting.await);
+    assert!(stalled_commands.try_recv().is_err());
 }

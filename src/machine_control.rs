@@ -54,6 +54,7 @@ mod workspace;
 
 pub use background_command::BackgroundCommandRpcError;
 pub use browser::{BrowserCommandError, BrowserInventory, BrowserObserver, BrowserResultObserver};
+pub use execution::GatewayInstall;
 pub use reply::{Reply, ReplyKind};
 pub use session_agents::AgentRequest;
 pub use session_reads::SessionReadScope;
@@ -234,6 +235,7 @@ struct Connection {
     hibernation_epoch: bool,
     managed_resume: bool,
     background_commands: Option<crate::machine_protocol::background_command::Capability>,
+    gateway_installs: Arc<execution::GatewayInstalls>,
     bg_control_lane: Arc<tokio::sync::Semaphore>,
     bg_wait_lane: Arc<tokio::sync::Semaphore>,
     workflows: Option<crate::machine_protocol::workflow::Capability>,
