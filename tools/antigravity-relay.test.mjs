@@ -20,8 +20,8 @@ import {
   MANAGED_ALLOWED_TOOLS,
 } from "../components/provider-runtime/packages/antigravity-acp/managed.mjs";
 
-const RELAY_BIN = process.env.COWBOY_AGY_RELAY;
-assert.ok(RELAY_BIN, "COWBOY_AGY_RELAY must point to the built cowboy-agy-relay executable");
+const RELAY_BIN = process.env.MATRIX_AGY_RELAY;
+assert.ok(RELAY_BIN, "MATRIX_AGY_RELAY must point to the built cowboy-agy-relay executable");
 
 function runHook(bin, args, input, env) {
   const result = spawnSync(bin, args, {

@@ -7,31 +7,31 @@ pub(super) const UNKNOWN_TOOL: &str = "unknown tool; use matrix_status, matrix_r
 fn hint(code: &str, admission: Option<&str>) -> &'static str {
     match code {
         "unsupported_capability" | "capability_disabled" => {
-            "the tool is not available in this session; use cowboy_status and cowboy_read({help:\"index\"}) to discover permitted operations or use the native tool"
+            "the tool is not available in this session; use matrix_status and matrix_read({help:\"index\"}) to discover permitted operations or use the native tool"
         }
         "context_unavailable" | "invalid_context" => {
             "the live Matrix session context is unavailable; use the tool from a connected Matrix session and retry after it is ready"
         }
         "outcome_unknown" => {
-            "query cowboy_receipt with the original domain and operation; never retry an uncertain effect under a new ID"
+            "query matrix_receipt with the original domain and operation; never retry an uncertain effect under a new ID"
         }
         "gateway_unavailable" if admission == Some("not_submitted") => {
-            "the gateway was unavailable before submission; check cowboy_status, then retry the same request when connected"
+            "the gateway was unavailable before submission; check matrix_status, then retry the same request when connected"
         }
         "gateway_unavailable" => {
-            "the gateway reply was lost or unavailable; check cowboy_status and query cowboy_receipt for any submitted effect using its original domain and operation"
+            "the gateway reply was lost or unavailable; check matrix_status and query matrix_receipt for any submitted effect using its original domain and operation"
         }
         "permission_denied" | "grant_revoked" => {
             "the current session grant does not authorize this request; use only the capabilities permitted to this session"
         }
         "timeout" => {
-            "reduce the read scope or use timeout_ms up to 60000; resolve any uncertain write using its original cowboy_receipt"
+            "reduce the read scope or use timeout_ms up to 60000; resolve any uncertain write using its original matrix_receipt"
         }
         "runtime_unavailable" | "sandbox_failed" | "runtime_failed" => {
             "the read runtime could not run the program; retry a smaller read later and report persistent failures to the operator"
         }
         "call_limit" => {
-            "a read program permits at most 16 SDK calls; split it into separate cowboy_read programs"
+            "a read program permits at most 16 SDK calls; split it into separate matrix_read programs"
         }
         "reply_too_large" => {
             "the 256 KiB single-reply limit was exceeded; use describe:true, a deeper path or smaller limit/chars"
@@ -46,17 +46,17 @@ fn hint(code: &str, admission: Option<&str>) -> &'static str {
             "re-read the current revision and rebase the selection or intended edit before retrying"
         }
         "operation_conflict" => {
-            "the operation is already bound to different input; consult cowboy_receipt and replay only identical input with that ID"
+            "the operation is already bound to different input; consult matrix_receipt and replay only identical input with that ID"
         }
         "invalid_argument" | "invalid_contract" => {
-            "check the tool schema with tools/list and the operation contract with cowboy_read({help:\"index\"})"
+            "check the tool schema with tools/list and the operation contract with matrix_read({help:\"index\"})"
         }
-        "unknown_operation" => "discover operation names with cowboy_read({help:\"index\"})",
+        "unknown_operation" => "discover operation names with matrix_read({help:\"index\"})",
         "not_found" => {
-            "discover current visible IDs with the corresponding read operation; use cowboy_read({help:\"index\"})"
+            "discover current visible IDs with the corresponding read operation; use matrix_read({help:\"index\"})"
         }
         _ => {
-            "check cowboy_status and the operation contract with cowboy_read({help:\"index\"}); reconcile any uncertain write with cowboy_receipt before retrying"
+            "check matrix_status and the operation contract with matrix_read({help:\"index\"}); reconcile any uncertain write with matrix_receipt before retrying"
         }
     }
 }
@@ -80,13 +80,13 @@ pub(super) fn complete(reply: &mut Value) {
 pub(super) fn invalid_contract(tool: &str) -> String {
     let hint = match tool {
         "cowboy_execute" => {
-            "pass action (a declared name), arguments (an object) and a stable operation ID of 1–128 letters, digits, dots, underscores or hyphens; see cowboy_read({help:\"actions\"})"
+            "pass action (a declared name), arguments (an object) and a stable operation ID of 1–128 letters, digits, dots, underscores or hyphens; see matrix_read({help:\"actions\"})"
         }
         "cowboy_receipt" => {
-            "pass exactly domain and the original operation; see cowboy_read({help:\"actions\"})"
+            "pass exactly domain and the original operation; see matrix_read({help:\"actions\"})"
         }
         "cowboy_read" => {
-            "pass code (non-empty JS/TS body or module) or help, and timeout_ms in 1..=60000; see cowboy_read({help:\"index\"})"
+            "pass code (non-empty JS/TS body or module) or help, and timeout_ms in 1..=60000; see matrix_read({help:\"index\"})"
         }
         "cowboy_status" => "this tool takes no arguments",
         _ => UNKNOWN_TOOL,

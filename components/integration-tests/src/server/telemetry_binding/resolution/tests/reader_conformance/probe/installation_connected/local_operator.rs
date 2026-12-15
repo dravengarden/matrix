@@ -38,9 +38,9 @@ async fn immutable_local_operator_installation() -> Result<()> {
     manifest::require_isolation()?;
     let revision = manifest::clean_revision()?;
     let matrix: Matrix = serde_json::from_slice(&std::fs::read(std::env::var(
-        "COWBOY_TEST_LOCAL_OPERATOR_MATRIX",
+        "MATRIX_TEST_LOCAL_OPERATOR_MATRIX",
     )?)?)?;
-    let receipt = PathBuf::from(std::env::var("COWBOY_TEST_LOCAL_OPERATOR_RECEIPT")?);
+    let receipt = PathBuf::from(std::env::var("MATRIX_TEST_LOCAL_OPERATOR_RECEIPT")?);
     ensure!(
         receipt.is_absolute() && !receipt.exists(),
         "new absolute receipt required"

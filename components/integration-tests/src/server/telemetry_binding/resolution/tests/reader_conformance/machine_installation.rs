@@ -232,8 +232,8 @@ struct Receipt {
 #[ignore = "just plugin-machine-install-reader-conformance; immutable readers and isolated network required"]
 async fn immutable_machine_installation_readers() -> Result<()> {
     manifest::require_isolation()?;
-    let matrix = PathBuf::from(std::env::var("COWBOY_TEST_MACHINE_INSTALL_READER_MATRIX")?);
-    let output = PathBuf::from(std::env::var("COWBOY_TEST_MACHINE_INSTALL_READER_RECEIPT")?);
+    let matrix = PathBuf::from(std::env::var("MATRIX_TEST_MACHINE_INSTALL_READER_MATRIX")?);
+    let output = PathBuf::from(std::env::var("MATRIX_TEST_MACHINE_INSTALL_READER_RECEIPT")?);
     ensure!(
         output.is_absolute() && output.symlink_metadata().is_err(),
         "new absolute receipt required"

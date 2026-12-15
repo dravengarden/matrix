@@ -329,8 +329,8 @@ struct InstallReceipt {
 #[ignore = "just plugin-install-reader-conformance; immutable inputs and isolated loopback required"]
 async fn immutable_installation_readers() -> Result<()> {
     manifest::require_isolation()?;
-    let matrix = PathBuf::from(std::env::var("COWBOY_TEST_INSTALL_READER_MATRIX")?);
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_INSTALL_READER_RECEIPT")?);
+    let matrix = PathBuf::from(std::env::var("MATRIX_TEST_INSTALL_READER_MATRIX")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_INSTALL_READER_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
         "new absolute receipt required"

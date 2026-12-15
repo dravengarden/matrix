@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Enforce the reviewed namespace budget. There is deliberately no update mode."""
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = "ops/namespace-baseline.jsonl"
+INVENTORY = "specs/changes/chg-b08kmw-matrix-namespace/"
+PINS = {
+    INVENTORY + "files.tsv": "a5e5c22783a022953a63ef3ed7d5fd182d3173075b8c23982fb1ad3d6eca8eb7",
+    INVENTORY + "totals.tsv": "668d64e672dde153fb6688d839214bc6a308d18989d26deec6669d4e5316481c",
+}
+CATEGORIES = {
+    "W2-core", "W2-client", "W2-plugin", "W2-test", "W2-docs",
+    "W2-build", "W3-host", "W4-compat", "evidence",
+}
+WORD = re.compile(rb"[a-zA-Z0-9_.-]+")
+LEGACY = b"cowboy"
+
+
+def identifiers(data):
+    # ASCII byte matching also covers NUL-containing Rust fixtures and assets.
+    if LEGACY not in data.lower():
+        return Counter()
+    return Counter(
+        word.decode("ascii")
+        for line in data.split(b"\n") if LEGACY in line.lower()
+        for word in WORD.findall(line) if LEGACY in word.lower()
+    )
+
+
+def snapshot(root):
+    paths = subprocess.check_output(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=root,
+    )
+    for raw in sorted(set(paths.split(b"\0")) - {b""}):
+        name = os.fsdecode(raw)
+        if name == BASELINE:
+            continue  # Parsed as strict data by read_baseline.
+        path = root / name
+        if path.is_symlink():
+            data = os.fsencode(os.readlink(path))
+        elif path.is_file():
+            data = path.read_bytes()
+        else:
+            continue  # Deleted entry or submodule.
+        if name in PINS:
+            if hashlib.sha256(data).hexdigest() != PINS[name]:
+                raise ValueError(f"{name}: approved inventory digest changed")
+            continue
+        counts = identifiers(data)
+        if counts or LEGACY in raw.lower():
+            yield name, counts
+
+
+def read_baseline(path):
+    allowed = {}
+    for row in path.read_text().splitlines():
+        category, name, counts = json.loads(row)
+        if (category not in CATEGORIES or name in allowed or name == BASELINE
+                or not isinstance(counts, dict)
+                or any(not WORD.fullmatch(key.encode()) or "cowboy" not in key.lower()
+                       or type(n) is not int or n < 1 for key, n in counts.items())):
+            raise ValueError(f"malformed namespace allowance: {name}")
+        allowed[name] = Counter(counts)
+    return allowed
+
+
+def violations(root, allowed):
+    for name, counts in snapshot(root):
+        if name not in allowed and "cowboy" in name.lower():
+            yield f"{name}: new legacy path"
+        for token, delta in sorted((counts - allowed.get(name, Counter())).items()):
+            yield f"{name}: +{delta} {token}"
+
+
+def self_test():
+    scratch = subprocess.check_output(["bash", "tools/gate-tmpdir.sh"], cwd=ROOT, text=True)
+    with tempfile.TemporaryDirectory(dir=scratch.strip()) as directory:
+        root = Path(directory)
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        fixture = root / "fixture"
+        fixture.write_text("COWBOY_OLD")
+        subprocess.run(["git", "add", "fixture"], cwd=root, check=True)
+        allowed = dict(snapshot(root))
+        for contents, expected in [
+            ("COWBOY_OLD", []),
+            ("", []),
+            ("COWBOY_FAKE_TEST", ["fixture: +1 COWBOY_FAKE_TEST"]),
+            ("COWBOY_OLD COWBOY_OLD", ["fixture: +1 COWBOY_OLD"]),
+            ("preCowBoySuffix", ["fixture: +1 preCowBoySuffix"]),
+        ]:
+            fixture.write_text(contents)
+            actual = list(violations(root, allowed))
+            if actual != expected:
+                raise RuntimeError((contents, expected, actual))
+        fixture.unlink()
+        (root / "Cowboy.ts").touch()
+        (root / "new").symlink_to("COWBOY_FAKE_TEST")
+        if list(violations(root, allowed)) != [
+            "Cowboy.ts: new legacy path", "new: +1 COWBOY_FAKE_TEST"
+        ]:
+            raise RuntimeError("untracked path or symlink escaped the ratchet")
+    print("Namespace smoke passed. Rejected COWBOY_FAKE_TEST, duplicates, mixed case, paths and links.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true")
+    if parser.parse_args().self_test:
+        self_test()
+        return 0
+    allowed = read_baseline(ROOT / BASELINE)
+    errors = list(violations(ROOT, allowed))
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    print(f"Namespace check passed ({len(allowed)} categorized paths).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

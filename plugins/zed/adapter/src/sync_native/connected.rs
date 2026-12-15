@@ -21,7 +21,7 @@ impl Drop for Scratch {
 #[ignore = "requires immutable private server; run just zed-native-sync-conformance"]
 fn immutable_native_sync() {
     let server =
-        std::env::var_os("COWBOY_TEST_NATIVE_SYNC_SERVER").expect("immutable server is required");
+        std::env::var_os("MATRIX_TEST_NATIVE_SYNC_SERVER").expect("immutable server is required");
     let server = std::fs::canonicalize(server).unwrap();
     assert!(server.starts_with("/nix/store") && server.is_file());
     let mut random = [0; 16];
@@ -55,21 +55,21 @@ fn immutable_native_sync() {
         .env("XDG_RUNTIME_DIR", scratch.0.join("runtime"))
         .env("TMPDIR", scratch.0.join("tmp"))
         .env("PATH", "/nonexistent-cowboy-test-tools")
-        .env("COWBOY_TEST_NATIVE_SYNC_SERVER", server)
+        .env("MATRIX_TEST_NATIVE_SYNC_SERVER", server)
         .env(
-            "COWBOY_TEST_NAVIGATION_LSP",
+            "MATRIX_TEST_NAVIGATION_LSP",
             std::fs::canonicalize(
-                std::env::var_os("COWBOY_TEST_NAVIGATION_LSP")
+                std::env::var_os("MATRIX_TEST_NAVIGATION_LSP")
                     .expect("explicit test LSP fixture is required"),
             )
             .unwrap(),
         )
-        .env("COWBOY_TEST_NATIVE_SYNC_ROOT", &scratch.0)
+        .env("MATRIX_TEST_NATIVE_SYNC_ROOT", &scratch.0)
         .current_dir(&scratch.0);
-    if let Some(adapter) = std::env::var_os("COWBOY_TEST_NATIVE_NAVIGATION_ADAPTER") {
+    if let Some(adapter) = std::env::var_os("MATRIX_TEST_NATIVE_NAVIGATION_ADAPTER") {
         let adapter = std::fs::canonicalize(adapter).unwrap();
         assert!(adapter.starts_with("/nix/store") && adapter.is_file());
-        command.env("COWBOY_TEST_NATIVE_NAVIGATION_ADAPTER", adapter);
+        command.env("MATRIX_TEST_NATIVE_NAVIGATION_ADAPTER", adapter);
     }
     let status = command.status().unwrap();
     assert!(status.success(), "isolated native sync child failed");
@@ -391,13 +391,13 @@ async fn duplicate_native_open_preserves_original_peer(
 
 fn child_paths() -> (PathBuf, PathBuf) {
     let root = PathBuf::from(
-        std::env::var_os("COWBOY_TEST_NATIVE_SYNC_ROOT").expect("private child root"),
+        std::env::var_os("MATRIX_TEST_NATIVE_SYNC_ROOT").expect("private child root"),
     );
     assert_eq!(
         PathBuf::from(std::env::var_os("HOME").unwrap()),
         root.join("home")
     );
-    let server = PathBuf::from(std::env::var_os("COWBOY_TEST_NATIVE_SYNC_SERVER").unwrap());
+    let server = PathBuf::from(std::env::var_os("MATRIX_TEST_NATIVE_SYNC_SERVER").unwrap());
     (root, server)
 }
 

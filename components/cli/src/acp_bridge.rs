@@ -1,4 +1,4 @@
-//! Stdio ACP server face backed by the already-running cowboy daemon.
+//! Stdio ACP server face backed by the already-running Matrix daemon.
 //!
 //! This module is intentionally a transport bridge, not a second runtime: the
 //! daemon remains the sole owner of the Hub, persistence, agent subprocesses,
@@ -629,7 +629,7 @@ pub async fn serve(args: ServeAcpArgs) -> anyhow::Result<()> {
     tracing::info!(
         provider = %bridge.provider,
         daemon = %bridge.base_url,
-        "cowboy ACP bridge ready; daemon connection runs independently"
+        "Matrix ACP bridge ready; daemon connection runs independently"
     );
 
     run_acp_server(bridge, command_rx)
@@ -873,7 +873,7 @@ async fn run_acp_server(
                             Err(_) => {
                                 responder.respond_with_error(
                                     internal_error(
-                                        "cowboy daemon disconnected before the turn finished",
+                                        "Matrix daemon disconnected before the turn finished",
                                     ),
                                 )?;
                             }
@@ -988,7 +988,7 @@ impl Bridge {
         if !additional_directories.is_empty() {
             tracing::warn!(
                 count = additional_directories.len(),
-                "TODO(acp-bridge): additionalDirectories are not yet forwarded to an existing cowboy session"
+                "TODO(acp-bridge): additionalDirectories are not yet forwarded to an existing Matrix session"
             );
         }
         if mcp_servers > 0 {
@@ -1076,7 +1076,7 @@ impl Bridge {
             .sessions
             .get(session_id)
             .and_then(|cached| cached.meta.as_ref())
-            .ok_or_else(|| format!("unknown cowboy session {session_id:?}"))?;
+            .ok_or_else(|| format!("unknown Matrix session {session_id:?}"))?;
         if meta.provider != self.provider.as_ref() {
             return Err(format!(
                 "session {session_id:?} belongs to provider {:?}, not {:?}",
@@ -1163,7 +1163,7 @@ impl Bridge {
         };
         tokio::time::timeout(DAEMON_READY_TIMEOUT, wait)
             .await
-            .map_err(|_| "timed out waiting for the cowboy daemon to reconnect".to_owned())?
+            .map_err(|_| "timed out waiting for the Matrix daemon to reconnect".to_owned())?
     }
 
     async fn create_session(&self, cwd: PathBuf) -> Result<String, String> {
@@ -1228,7 +1228,7 @@ impl Bridge {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(format!("cowboy session creation failed ({status}): {body}"));
+            return Err(format!("Matrix session creation failed ({status}): {body}"));
         }
         response
             .json::<NewSessionHttpResponse>()
@@ -1240,7 +1240,7 @@ impl Bridge {
     fn send_command(&self, command: Inbound) -> Result<(), agent_client_protocol::Error> {
         self.command_tx
             .send(command)
-            .map_err(|_| internal_error("cowboy daemon connection is closed"))
+            .map_err(|_| internal_error("Matrix daemon connection is closed"))
     }
 
     fn register_prompt(&self, session_id: &str) -> (String, oneshot::Receiver<PromptOutcome>) {
@@ -1680,7 +1680,7 @@ impl Bridge {
                     tracing::warn!(
                         %error,
                         retry_ms = reconnect_delay.as_millis(),
-                        "cowboy daemon unavailable; ACP bridge will retry"
+                        "Matrix daemon unavailable; ACP bridge will retry"
                     );
                     tokio::time::sleep(reconnect_delay).await;
                     reconnect_delay = reconnect_delay.saturating_mul(2).min(RECONNECT_MAX_DELAY);
@@ -1691,9 +1691,9 @@ impl Bridge {
             self.set_connected(true);
             self.publish_attached_state(&cx);
             if connected_once {
-                tracing::info!(daemon = %self.base_url, "cowboy daemon WebSocket reconnected");
+                tracing::info!(daemon = %self.base_url, "Matrix daemon WebSocket reconnected");
             } else {
-                tracing::info!(daemon = %self.base_url, "cowboy daemon WebSocket connected");
+                tracing::info!(daemon = %self.base_url, "Matrix daemon WebSocket connected");
                 connected_once = true;
             }
             reconnect_delay = RECONNECT_INITIAL_DELAY;
@@ -1710,7 +1710,7 @@ impl Bridge {
             self.publish_reconnecting_state(&cx);
             tracing::warn!(
                 retry_ms = reconnect_delay.as_millis(),
-                "cowboy daemon WebSocket disconnected; keeping ACP server alive"
+                "Matrix daemon WebSocket disconnected; keeping ACP server alive"
             );
             tokio::time::sleep(reconnect_delay).await;
             reconnect_delay = reconnect_delay.saturating_mul(2).min(RECONNECT_MAX_DELAY);
@@ -1729,7 +1729,7 @@ impl Bridge {
                 .authorize(&reqwest::Method::GET, &target, rejected_access.as_deref())
                 .await?;
             let mut request = ws_url.as_str().into_client_request().with_context(|| {
-                format!("building cowboy daemon WebSocket request for {ws_url}")
+                format!("building Matrix daemon WebSocket request for {ws_url}")
             })?;
             if let Some(bearer) = &authorization.bearer {
                 request.headers_mut().insert(
@@ -1753,12 +1753,12 @@ impl Bridge {
                 }
                 Err(error) if websocket_auth_rejected(&error) => {
                     return Err(anyhow!(error).context(daemon_auth_rejection_message(
-                        "cowboy daemon rejected this computer login",
+                        "Matrix daemon rejected this computer login",
                     )));
                 }
                 Err(error) => {
                     return Err(
-                        anyhow!(error).context(format!("connecting to cowboy daemon at {ws_url}"))
+                        anyhow!(error).context(format!("connecting to Matrix daemon at {ws_url}"))
                     );
                 }
             }
@@ -1823,7 +1823,7 @@ impl Bridge {
                                         tracing::warn!(%error, "failed to forward daemon update to ACP client");
                                     }
                                 }
-                                Err(error) => tracing::warn!(%error, "invalid cowboy daemon WebSocket message"),
+                                Err(error) => tracing::warn!(%error, "invalid Matrix daemon WebSocket message"),
                             }
                         }
                         Some(Ok(Message::Ping(payload))) => {
@@ -1936,7 +1936,7 @@ impl Bridge {
                     let mut status = Self::status_from_cached(meta, Some(cached));
                     "reconnecting".clone_into(&mut status.state);
                     status.agent_alive = false;
-                    status.detail = Some("cowboy daemon disconnected; reconnecting".to_owned());
+                    status.detail = Some("Matrix daemon disconnected; reconnecting".to_owned());
                     Some(status)
                 })
                 .collect::<Vec<_>>()
@@ -1969,7 +1969,7 @@ impl Bridge {
                 session_id,
                 message,
             } => {
-                tracing::warn!(?session_id, %message, "cowboy daemon reported a command error");
+                tracing::warn!(?session_id, %message, "Matrix daemon reported a command error");
                 if let Some(session_id) = session_id {
                     self.fail_refused(&session_id, &message);
                 }
@@ -2038,7 +2038,7 @@ impl Bridge {
         cx: &ConnectionTo<Client>,
     ) -> Result<(), agent_client_protocol::Error> {
         let Ok(options) = serde_json::from_value::<Vec<SessionConfigOption>>(options) else {
-            tracing::warn!(session = %session_id, "invalid config options from cowboy daemon");
+            tracing::warn!(session = %session_id, "invalid config options from Matrix daemon");
             return Ok(());
         };
         let (waiters, attached) = {
@@ -2349,10 +2349,10 @@ async fn send_daemon_command(
     sink: &mut futures::stream::SplitSink<Socket, Message>,
     command: &Inbound,
 ) -> anyhow::Result<()> {
-    let text = serde_json::to_string(command).context("encoding cowboy daemon command")?;
+    let text = serde_json::to_string(command).context("encoding Matrix daemon command")?;
     sink.send(Message::Text(text.into()))
         .await
-        .context("sending cowboy daemon command")
+        .context("sending Matrix daemon command")
 }
 
 async fn wait_for_bootstrap(
@@ -2364,14 +2364,14 @@ async fn wait_for_bootstrap(
             let message = socket
                 .next()
                 .await
-                .ok_or_else(|| anyhow!("cowboy daemon closed during bootstrap"))??;
+                .ok_or_else(|| anyhow!("Matrix daemon closed during bootstrap"))??;
             let Message::Text(text) = message else {
                 continue;
             };
             // A newer daemon may add frame kinds; skipping one must not turn
             // every connection attempt into a bootstrap failure.
             let Ok(outbound) = serde_json::from_str::<Outbound>(&text) else {
-                tracing::debug!("ignoring an unknown cowboy daemon bootstrap frame");
+                tracing::debug!("ignoring an unknown Matrix daemon bootstrap frame");
                 continue;
             };
             let complete = matches!(outbound, Outbound::BootstrapComplete);
@@ -2382,7 +2382,7 @@ async fn wait_for_bootstrap(
         }
     })
     .await
-    .context("timed out waiting for cowboy WebSocket bootstrap")??;
+    .context("timed out waiting for Matrix WebSocket bootstrap")??;
     Ok(())
 }
 
@@ -2882,7 +2882,7 @@ mod tests {
         assert!(!is_fatal_auth_status(502));
         assert!(!is_fatal_auth_status(101));
         let error = anyhow!(daemon_auth_rejection_message(
-            "cowboy daemon rejected this computer login"
+            "Matrix daemon rejected this computer login"
         ));
         assert!(daemon_auth_rejected(&error));
         assert!(!daemon_auth_rejected(&anyhow!("connection refused")));

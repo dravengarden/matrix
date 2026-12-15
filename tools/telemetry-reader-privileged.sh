@@ -18,5 +18,5 @@ export MATRIX_TEST_READER_AUTHORITY="$scratch"
 export TMPDIR="$scratch/cases" HOME="$scratch"
 # Git verifies the caller's committed worktree, without reading root's config.
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
-export COWBOY_TEST_TELEMETRY_READER_MATRIX="$4" COWBOY_TEST_TELEMETRY_READER_RECEIPT="$5"
+export MATRIX_TEST_TELEMETRY_READER_MATRIX="$4" MATRIX_TEST_TELEMETRY_READER_RECEIPT="$5"
 "$3" server::telemetry_binding::resolution::tests::reader_conformance::immutable_telemetry_readers --ignored --exact --nocapture

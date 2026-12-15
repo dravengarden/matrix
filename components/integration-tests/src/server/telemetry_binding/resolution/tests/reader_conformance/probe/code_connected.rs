@@ -242,10 +242,10 @@ async fn immutable_connected_code_buffers() -> Result<()> {
     // them here and explicitly reap after their tracked parents have stopped.
     rustix::process::set_child_subreaper(rustix::process::Pid::from_raw(1))?;
     let input: Input = serde_json::from_slice(&std::fs::read(std::env::var(
-        "COWBOY_TEST_CODE_CONNECTED_INPUT",
+        "MATRIX_TEST_CODE_CONNECTED_INPUT",
     )?)?)?;
     ensure!(input.schema == 1, "unsupported Code conformance input");
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_CODE_CONNECTED_RECEIPT")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_CODE_CONNECTED_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
         "new absolute receipt required"

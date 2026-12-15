@@ -248,9 +248,7 @@ fn baseline(query: &Query) -> Option<Box<Query>> {
     Some(Box::new(old))
 }
 fn default_directory() -> Result<PathBuf> {
-    if let Some(directory) =
-        std::env::var_os("MATRIX_LOGS_DIR").or_else(|| std::env::var_os("COWBOY_LOGS_DIR"))
-    {
+    if let Some(directory) = super::directory_override() {
         return Ok(directory.into());
     }
     if let Some(state) = std::env::var_os("MATRIX_MACHINE_STATE_DIR")

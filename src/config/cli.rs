@@ -77,10 +77,10 @@ struct Target {
     /// `<state-dir>/config/matrix-device.toml` (existing Cowboy files reused).
     #[arg(long)]
     file: Option<PathBuf>,
-    /// Service data directory, the same as `cowboy serve --data-dir`.
+    /// Service data directory, the same as `matrix serve --data-dir`.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     data_dir: PathBuf,
-    /// Device state directory, the same as `cowboy-machine --state-dir`.
+    /// Device state directory, the same as `matrix-machine --state-dir`.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_STATE_DIR", "COWBOY_MACHINE_STATE_DIR"))]
     state_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "text")]
@@ -310,7 +310,7 @@ mod compatibility_tests {
 
     #[test]
     fn matrix_and_cowboy_config_paths_child() {
-        let Ok(mode) = std::env::var("COWBOY_TEST_CONFIG_ENV") else {
+        let Ok(mode) = std::env::var("MATRIX_TEST_CONFIG_ENV") else {
             return;
         };
         let expected = if mode == "legacy" {
@@ -350,7 +350,7 @@ mod compatibility_tests {
                     "config::cli::compatibility_tests::matrix_and_cowboy_config_paths_child",
                 ])
                 .env_clear()
-                .env("COWBOY_TEST_CONFIG_ENV", mode)
+                .env("MATRIX_TEST_CONFIG_ENV", mode)
                 .env("ZION_CONFIG", "/zion");
             if mode != "matrix" {
                 command

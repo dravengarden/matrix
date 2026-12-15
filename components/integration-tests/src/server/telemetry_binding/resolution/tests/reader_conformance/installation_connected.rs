@@ -111,8 +111,8 @@ struct Receipt {
 #[ignore = "just plugin-install-connected-conformance; isolated immutable writers/readers required"]
 async fn immutable_connected_installation() -> Result<()> {
     manifest::require_isolation()?;
-    let matrix = PathBuf::from(std::env::var("COWBOY_TEST_INSTALL_CONNECTED_MATRIX")?);
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_INSTALL_CONNECTED_RECEIPT")?);
+    let matrix = PathBuf::from(std::env::var("MATRIX_TEST_INSTALL_CONNECTED_MATRIX")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_INSTALL_CONNECTED_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
         "new absolute receipt required"

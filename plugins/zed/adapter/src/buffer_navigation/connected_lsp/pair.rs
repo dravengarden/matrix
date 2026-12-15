@@ -47,7 +47,7 @@ impl Client {
 }
 
 pub(crate) async fn immutable_pair(parent: &Path, server: &Path) {
-    let Some(adapter) = std::env::var_os("COWBOY_TEST_NATIVE_NAVIGATION_ADAPTER") else {
+    let Some(adapter) = std::env::var_os("MATRIX_TEST_NATIVE_NAVIGATION_ADAPTER") else {
         println!("immutable adapter navigation not checked; use zed-native-navigation-conformance");
         return;
     };

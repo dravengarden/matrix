@@ -42,11 +42,11 @@ fn resolve_blitz_config() -> Option<BlitzConfig> {
         .unwrap_or_else(|| PathBuf::from("/tmp"));
     let run_root = run_base.join(format!("cb-t-{}", std::process::id()));
     Some(BlitzConfig {
-        workerd: find("COWBOY_AGENT_SANDBOX_WORKERD", "workerd")?,
-        esbuild: find("COWBOY_AGENT_SANDBOX_ESBUILD", "esbuild")?,
-        bwrap: find("COWBOY_AGENT_SANDBOX_BWRAP", "bwrap")?,
+        workerd: find("MATRIX_AGENT_SANDBOX_WORKERD", "workerd")?,
+        esbuild: find("MATRIX_AGENT_SANDBOX_ESBUILD", "esbuild")?,
+        bwrap: find("MATRIX_AGENT_SANDBOX_BWRAP", "bwrap")?,
         supervisor: find(
-            "COWBOY_AGENT_SANDBOX_SUPERVISOR",
+            "MATRIX_AGENT_SANDBOX_SUPERVISOR",
             "cowboy-sandbox-supervisor",
         )?,
         run_root,

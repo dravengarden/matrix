@@ -4,6 +4,11 @@
 //! is a durability receipt. Business events, credentials and agent output are
 //! never captured by the tracing bridge.
 
+/// The standalone Code adapter also builds this module without Device config.
+pub fn directory_override() -> Option<std::ffi::OsString> {
+    std::env::var_os("MATRIX_LOGS_DIR").or_else(|| std::env::var_os("COWBOY_LOGS_DIR"))
+}
+
 mod analysis;
 mod capture;
 pub mod cli;

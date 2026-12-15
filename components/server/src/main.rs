@@ -15,7 +15,7 @@ fn tokio_worker_threads_for(configured: Option<&str>, parallelism: Option<usize>
 
 fn tokio_worker_threads() -> usize {
     tokio_worker_threads_for(
-        std::env::var("COWBOY_TOKIO_WORKERS").ok().as_deref(),
+        cowboy::config::compat::tokio_workers().as_deref(),
         std::thread::available_parallelism().ok().map(usize::from),
     )
 }

@@ -1,6 +1,6 @@
-# Cowboy service configuration (`cowboy-service.toml`).
+# Matrix service configuration (`matrix-service.toml`).
 # Every setting is optional; the values below are the defaults.
-# Validate edits with `cowboy config check --scope service`; see docs/configuration.md.
+# Validate edits with `matrix config check --scope service`; see docs/configuration.md.
 schema = 1
 
 [memory]

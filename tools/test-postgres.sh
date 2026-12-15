@@ -33,9 +33,9 @@ scratch="$(bash tools/gate-tmpdir.sh)"
 # `just test-postgres` passes the `just test` selection: the same package and
 # feature graph reuses those test executables instead of recompiling the
 # workspace under a different dependency feature unification.
-read -r -a fixture_cargo_args <<< "${COWBOY_RUST_TEST_ARGS:---all-features --locked -p cowboy -p cowboy-store -p cowboy-server-auth -p cowboy-server-runtime -p cowboy-server-agent-api -p cowboy-server --lib}"
-if [[ -n "${COWBOY_TEST_GRAPH_ARTIFACTS:-}" && -r "$COWBOY_TEST_GRAPH_ARTIFACTS" ]]; then
-  fixture_artifacts="$(cat "$COWBOY_TEST_GRAPH_ARTIFACTS")"
+read -r -a fixture_cargo_args <<< "${MATRIX_RUST_TEST_ARGS:---all-features --locked -p cowboy -p cowboy-store -p cowboy-server-auth -p cowboy-server-runtime -p cowboy-server-agent-api -p cowboy-server --lib}"
+if [[ -n "${MATRIX_TEST_GRAPH_ARTIFACTS:-}" && -r "$MATRIX_TEST_GRAPH_ARTIFACTS" ]]; then
+  fixture_artifacts="$(cat "$MATRIX_TEST_GRAPH_ARTIFACTS")"
 else
   fixture_artifacts="$(cargo test "${fixture_cargo_args[@]}" --no-run \
     --message-format=json-render-diagnostics)"

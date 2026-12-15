@@ -1,6 +1,6 @@
 // Both relays native Claude may start for a target MCP server, the Node
 // mcp-proxy.mjs and the packaged cowboy-mcp-relay, as real processes against
-// a bridge that answers like mod-bridge.mjs. COWBOY_MCP_RELAY names the
+// a bridge that answers like mod-bridge.mjs. MATRIX_MCP_RELAY names the
 // native binary; without it only the Node relay runs.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -19,9 +19,9 @@ const waiter = fileURLToPath(
 );
 const relays = [["node", [process.execPath, proxy]]];
 const waiters = [["node", [process.execPath, waiter]]];
-if (process.env.COWBOY_MCP_RELAY) {
-  relays.push(["native", [process.env.COWBOY_MCP_RELAY]]);
-  waiters.push(["native", [process.env.COWBOY_MCP_RELAY, "task-wait"]]);
+if (process.env.MATRIX_MCP_RELAY) {
+  relays.push(["native", [process.env.MATRIX_MCP_RELAY]]);
+  waiters.push(["native", [process.env.MATRIX_MCP_RELAY, "task-wait"]]);
 }
 
 async function bridge(t, route) {

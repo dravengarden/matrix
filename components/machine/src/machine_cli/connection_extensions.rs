@@ -9,9 +9,13 @@ pub(super) fn execution_paths(
     worker_command: &Path,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
     let config_path = args.execution_config.clone().or_else(|| {
-        args.service_id
-            .as_ref()
-            .and_then(|_| std::env::var_os("COWBOY_DEFAULT_EXECUTION_CONFIG").map(PathBuf::from))
+        args.service_id.as_ref().and_then(|_| {
+            crate::config::compat::env_os(
+                "MATRIX_DEFAULT_EXECUTION_CONFIG",
+                "COWBOY_DEFAULT_EXECUTION_CONFIG",
+            )
+            .map(PathBuf::from)
+        })
     });
     let cli = resolve_local_cli(config_path.as_deref(), worker_command);
     (config_path, cli)

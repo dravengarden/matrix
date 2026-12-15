@@ -59,7 +59,7 @@ cd "$native_repo"
 case "$native_platform" in
   android*)
     test "$(uname -s)" = Linux || { echo "Android builds run on a Linux build host" >&2; exit 1; }
-    test "${COWBOY_NATIVE_ANDROID_SHELL:-}" = 1 || {
+    test "${MATRIX_NATIVE_ANDROID_SHELL:-}" = 1 || {
       echo "Run Android builds inside: nix develop .#native-android" >&2; exit 1;
     }
     ;;
