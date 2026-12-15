@@ -14,15 +14,16 @@ use crate::matrix_policy_floor::{
 };
 use crate::store::Store;
 use crate::store::admission_ledger::{
-    NewP10Reservation, P10HardKind, P10ReservationKey, P10ReservationRecord, P10ReservationState,
-    P10ReservationTransition,
+    NewP10Reservation, P10FreezeState, P10HardKind, P10ReservationKey, P10ReservationRecord,
+    P10ReservationState, P10ReservationTransition,
 };
-use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
+use crate::store::policy_profiles::{EffectivePolicy, Floor};
 use anyhow::Result;
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const P10_SCOPE_GLOBAL: &str = "global";
 pub const P10_CAP_CREATE: &str = "create";
@@ -119,15 +120,54 @@ pub struct CachedCapabilityGate {
 ///
 /// Defaults to `EnforcementMode::DefaultOff` and `frozen = false` for all
 /// capabilities so live traffic is never disrupted prior to explicit cutover.
+/// Loaded from `p10_admission_freezes` at Controller startup before any
+/// dispatch; fails closed if startup hydration fails.
 #[derive(Default)]
 pub struct P10ControllerGateState {
     capabilities: Mutex<HashMap<(String, String), CachedCapabilityGate>>,
     audit: Mutex<P10GateAuditSnapshot>,
+    load_failed: AtomicBool,
 }
 
 impl P10ControllerGateState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Hydrate all persisted `p10_admission_freezes` rows from the durable
+    /// store. Fails closed if the store query fails so no dispatch can proceed
+    /// with stale or unknown freeze state.
+    pub async fn load_all_from_store(&self, store: &Store) -> Result<()> {
+        match store.list_p10_admission_freezes().await {
+            Ok(rows) => {
+                let mut next = HashMap::with_capacity(rows.len());
+                for row in rows {
+                    let frozen = row.state == P10FreezeState::Frozen;
+                    let mode = if row.enforcement_enabled {
+                        EnforcementMode::Active
+                    } else {
+                        EnforcementMode::DefaultOff
+                    };
+                    next.insert(
+                        (row.scope, row.capability),
+                        CachedCapabilityGate { frozen, mode },
+                    );
+                }
+                *self.capabilities.lock() = next;
+                self.load_failed.store(false, Ordering::Release);
+                Ok(())
+            }
+            Err(error) => {
+                self.load_failed.store(true, Ordering::Release);
+                Err(error)
+            }
+        }
+    }
+
+    /// Mark store freeze hydration failed (fails all synchronous gates closed
+    /// until a subsequent `load_all_from_store` succeeds).
+    pub fn mark_load_failed(&self) {
+        self.load_failed.store(true, Ordering::Release);
     }
 
     /// Refresh a capability's persisted freeze/enforcement state from the durable store.
@@ -174,10 +214,18 @@ impl P10ControllerGateState {
     /// Clear cached capability state back to default-off, unfrozen.
     pub fn reset(&self) {
         self.capabilities.lock().clear();
+        self.load_failed.store(false, Ordering::Release);
     }
 
     /// Read cached state for `(scope, capability)`, inheriting any global freeze.
+    /// If startup freeze hydration failed, returns frozen/active (fail closed).
     pub fn capability_state(&self, scope: &str, capability: &str) -> CachedCapabilityGate {
+        if self.load_failed.load(Ordering::Acquire) {
+            return CachedCapabilityGate {
+                frozen: true,
+                mode: EnforcementMode::Active,
+            };
+        }
         let map = self.capabilities.lock();
         let exact = map
             .get(&(scope.to_owned(), capability.to_owned()))
@@ -303,47 +351,51 @@ pub fn canonical_hex64_digest(parts: &[&str]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-/// Construct a complete 13-floor baseline [`Floor`] slice for P10 legacy
-/// session admission intersection when no tighter floor override is supplied.
-pub fn baseline_policy_floors() -> Vec<Floor> {
-    use Input::*;
-    [
-        Global,
-        Vendor,
-        Identity,
-        Credential,
-        Grant,
-        RuntimeMachine,
-        WorkspaceMachine,
-        RuntimeCapabilities,
-        WorkspaceCapabilities,
-        Runtime,
-        User,
-        Agent,
-        Workspace,
-    ]
-    .into_iter()
-    .map(|kind| Floor {
-        kind,
-        id: format!("{kind:?}"),
-        revision: 1,
-        policy: EffectivePolicy::default(),
-    })
-    .collect()
+/// Settled charge for one hard dimension on proven completion.
+///
+/// `Concurrency` slots are released on proven completion (`charged_amount = 0`)
+/// so only open holds (`Prepared`/`Dispatched`/`Unknown`) occupy concurrency
+/// capacity; cumulative dimensions (`UsdMicros`, `Tokens`, `Reviews`, `ToolRate`)
+/// charge their actual consumed amount.
+pub fn settle_charge_for_kind(kind: P10HardKind, requested_charge: i64) -> i64 {
+    match kind {
+        P10HardKind::Concurrency => 0,
+        P10HardKind::UsdMicros
+        | P10HardKind::Tokens
+        | P10HardKind::Reviews
+        | P10HardKind::ToolRate => requested_charge,
+    }
+}
+
+/// Outcome of attempting to transition a [`P10EffectGuard`] to `Dispatched`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum P10DispatchTransition {
+    DispatchedNow,
+    AlreadyDispatched,
+    AlreadyFinal,
+    AlreadyNonDispatch,
 }
 
 /// Active P10 reservation guard holding composite keys for one admitted effect.
-/// Callers transition it through `mark_dispatched` -> `settle_final` /
-/// `mark_non_dispatch` / `mark_unknown` (never auto-refunding on timeout or
-/// ambiguous dispatch).
+/// Rows remain `Prepared` until immediately before the actual side effect so
+/// pre-dispatch refusals cleanly settle `Prepared -> NonDispatch`. On proven
+/// completion, `Concurrency` dimensions settle with `charged_amount = 0` so
+/// slots are released while `Unknown` holds stay retained until reconciled.
 #[derive(Clone, Debug)]
 pub struct P10EffectGuard {
     pub admission_id: Option<String>,
     pub keys: Vec<P10ReservationKey>,
+    pub bound_amounts: Vec<i64>,
+    pub replayed_state: Option<P10ReservationState>,
 }
 
 impl P10EffectGuard {
     pub fn from_records(admission_id: Option<String>, records: &[P10ReservationRecord]) -> Self {
+        let replayed_state = records
+            .iter()
+            .map(|r| r.state)
+            .find(|state| *state != P10ReservationState::Prepared);
+        let bound_amounts = records.iter().map(|r| r.bound_amount).collect();
         let keys = records
             .iter()
             .map(|r| P10ReservationKey {
@@ -355,7 +407,12 @@ impl P10EffectGuard {
                 kind: r.kind,
             })
             .collect();
-        Self { admission_id, keys }
+        Self {
+            admission_id,
+            keys,
+            bound_amounts,
+            replayed_state,
+        }
     }
 
     pub async fn mark_dispatched(&self, store: &Store, now_ms: i64) -> Result<()> {
@@ -367,6 +424,66 @@ impl P10EffectGuard {
         Ok(())
     }
 
+    /// Idempotently transition `Prepared -> Dispatched` right before executing
+    /// the real effect. Replaying an already `Dispatched`, `Final`, or
+    /// `NonDispatch` operation returns its recorded state rather than a false
+    /// `admission_frozen` error; `Unknown` always fails closed.
+    pub async fn mark_dispatched_checked(
+        &self,
+        store: &Store,
+        now_ms: i64,
+    ) -> std::result::Result<P10DispatchTransition, P10LiveGateError> {
+        let mut outcome = P10DispatchTransition::DispatchedNow;
+        for key in &self.keys {
+            let Some(row) = store
+                .load_p10_reservation(key)
+                .await
+                .map_err(|e| P10LiveGateError::StoreUnavailable(e.to_string()))?
+            else {
+                return Err(P10LiveGateError::AdmissionRejected(
+                    "missing_p10_reservation".into(),
+                ));
+            };
+            match row.state {
+                P10ReservationState::Unknown => {
+                    return Err(P10LiveGateError::UnknownPriorDispatch {
+                        operation_id: key.operation_id.clone(),
+                    });
+                }
+                P10ReservationState::Final => {
+                    outcome = P10DispatchTransition::AlreadyFinal;
+                }
+                P10ReservationState::NonDispatch => {
+                    outcome = P10DispatchTransition::AlreadyNonDispatch;
+                }
+                P10ReservationState::Dispatched => {
+                    outcome = P10DispatchTransition::AlreadyDispatched;
+                }
+                P10ReservationState::Prepared => {
+                    store
+                        .p10_transition_reservation(
+                            key,
+                            &P10ReservationTransition::MarkDispatched,
+                            now_ms.max(1),
+                        )
+                        .await
+                        .map_err(|err| {
+                            let msg = err.to_string();
+                            tracing::warn!(%err, operation = %key.operation_id, "P10 MarkDispatched failed");
+                            if msg.contains("frozen") {
+                                P10LiveGateError::Frozen {
+                                    capability: key.pool.clone(),
+                                }
+                            } else {
+                                P10LiveGateError::StoreUnavailable(msg)
+                            }
+                        })?;
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
     pub async fn settle_final(
         &self,
         store: &Store,
@@ -374,14 +491,18 @@ impl P10EffectGuard {
         charged_amount: i64,
         now_ms: i64,
     ) -> Result<()> {
-        let transition = P10ReservationTransition::SettleFinal {
-            receipt_ref: receipt_ref.to_owned(),
-            charged_amount,
-        };
-        for key in &self.keys {
-            store
-                .p10_transition_reservation(key, &transition, now_ms)
-                .await?;
+        for (idx, key) in self.keys.iter().enumerate() {
+            let bound = self
+                .bound_amounts
+                .get(idx)
+                .copied()
+                .unwrap_or(charged_amount);
+            let effective_charge = settle_charge_for_kind(key.kind, charged_amount).min(bound);
+            let transition = P10ReservationTransition::SettleFinal {
+                receipt_ref: receipt_ref.to_owned(),
+                charged_amount: effective_charge,
+            };
+            transition_with_retry(store, key, &transition, now_ms.max(1)).await?;
         }
         Ok(())
     }
@@ -396,9 +517,7 @@ impl P10EffectGuard {
             receipt_ref: receipt_ref.to_owned(),
         };
         for key in &self.keys {
-            store
-                .p10_transition_reservation(key, &transition, now_ms)
-                .await?;
+            transition_with_retry(store, key, &transition, now_ms.max(1)).await?;
         }
         Ok(())
     }
@@ -407,12 +526,70 @@ impl P10EffectGuard {
     /// Never auto-refunds.
     pub async fn mark_unknown(&self, store: &Store, now_ms: i64) -> Result<()> {
         for key in &self.keys {
-            store
-                .p10_transition_reservation(key, &P10ReservationTransition::MarkUnknown, now_ms)
-                .await?;
+            transition_with_retry(
+                store,
+                key,
+                &P10ReservationTransition::MarkUnknown,
+                now_ms.max(1),
+            )
+            .await?;
         }
         Ok(())
     }
+}
+
+async fn transition_with_retry(
+    store: &Store,
+    key: &P10ReservationKey,
+    transition: &P10ReservationTransition,
+    now_ms: i64,
+) -> Result<()> {
+    let mut last_err = None;
+    for attempt in 0..3u8 {
+        match store
+            .p10_transition_reservation(key, transition, now_ms)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                let msg = err.to_string();
+                // Logical state conflicts are non-retryable.
+                if msg.contains("invalid")
+                    || msg.contains("conflict")
+                    || msg.contains("frozen")
+                    || msg.contains("missing")
+                {
+                    tracing::error!(
+                        %err,
+                        operation = %key.operation_id,
+                        effect = %key.effect_id,
+                        pool = %key.pool,
+                        "P10 reservation settlement failed"
+                    );
+                    return Err(err);
+                }
+                tracing::warn!(
+                    %err,
+                    attempt,
+                    operation = %key.operation_id,
+                    "transient P10 reservation settlement error; retrying"
+                );
+                last_err = Some(err);
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    25 * u64::from(attempt + 1),
+                ))
+                .await;
+            }
+        }
+    }
+    let err = last_err.unwrap_or_else(|| anyhow::anyhow!("p10 settlement failed"));
+    tracing::error!(
+        %err,
+        operation = %key.operation_id,
+        effect = %key.effect_id,
+        "P10 reservation settlement exhausted retries"
+    );
+    Err(err)
 }
 
 /// Check persisted freeze and enforcement status for a Controller capability.
@@ -749,11 +926,13 @@ pub async fn reserve_controller_operation_if_active(
     Ok(Some(P10EffectGuard::from_records(None, &[record])))
 }
 
-/// Compact session-effect admission + dispatch transition helper for HTTP
-/// handlers (`api_session_reload`, `api_session_prompt`). Preserves DefaultOff
-/// with zero DB writes when not frozen and not active.
+/// Prepare a session effect reservation in `Prepared` state (leaving
+/// `MarkDispatched` to immediately before the real worker/session effect).
+///
+/// Requires caller-supplied real P7-resolved current floors, policy revision,
+/// and recorded pre-P7 legacy maximum (never fabricates empty default floors).
 #[allow(clippy::too_many_arguments)]
-pub async fn admit_and_dispatch_session_effect(
+pub async fn prepare_session_effect_with_floors(
     store: &Store,
     owner_user_id: &str,
     session_id: &str,
@@ -765,6 +944,9 @@ pub async fn admit_and_dispatch_session_effect(
     operation_id: &str,
     effect_id: &str,
     runtime_allowed: bool,
+    policy_revision: i64,
+    current_floors: &[Floor],
+    recorded_pre_p7_legacy_maximum: Option<&EffectivePolicy>,
     now_ms: i64,
 ) -> std::result::Result<Option<P10EffectGuard>, P10LiveGateError> {
     let cond = if runtime_allowed {
@@ -772,15 +954,28 @@ pub async fn admit_and_dispatch_session_effect(
     } else {
         Condition::Failed
     };
-    let floors = baseline_policy_floors();
-    let legacy_max = EffectivePolicy::default();
-    let budgets = [(
+    let mut budgets = vec![(
         format!("session:{session_id}"),
         "active".to_owned(),
         HardKind::Concurrency,
         64,
         Some(1),
     )];
+    let spend_cap = current_floors
+        .iter()
+        .filter_map(|f| f.policy.spend_micros)
+        .chain(recorded_pre_p7_legacy_maximum.and_then(|m| m.spend_micros))
+        .min();
+    if let Some(cap) = spend_cap {
+        let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
+        budgets.push((
+            format!("session_spend:{session_id}"),
+            "lifetime".to_owned(),
+            HardKind::UsdMicros,
+            cap_i64,
+            Some(cap_i64.min(1)),
+        ));
+    }
     let tracker = global_egress_tracker();
     let admitted = admit_session_effect_if_active(
         store,
@@ -801,34 +996,23 @@ pub async fn admit_and_dispatch_session_effect(
             expected_enrollment: None,
             expected_floor_digest: None,
             expected_ipv4: None,
-            policy_revision: 1,
+            policy_revision: policy_revision.max(1),
             pricing_revision: 1,
             lease_epoch: 1,
-            current_floors: &floors,
-            recorded_pre_p7_legacy_maximum: Some(&legacy_max),
+            current_floors,
+            recorded_pre_p7_legacy_maximum,
             budget_limits: &budgets,
             now_ms: now_ms.max(1),
         },
     )
     .await?;
-    let Some((_, guard)) = admitted else {
-        return Ok(None);
-    };
-    guard
-        .mark_dispatched(store, now_ms.max(1))
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, session_id, capability, "P10 MarkDispatched refused");
-            P10LiveGateError::Frozen {
-                capability: capability.to_owned(),
-            }
-        })?;
-    Ok(Some(guard))
+    Ok(admitted.map(|(_, guard)| guard))
 }
 
-/// Compact session-creation reservation + dispatch helper.
+/// Prepare a session-creation reservation in `Prepared` state (leaving
+/// `MarkDispatched` to immediately before creation commits).
 #[allow(clippy::too_many_arguments)]
-pub async fn reserve_and_dispatch_session_create(
+pub async fn prepare_session_create(
     store: &Store,
     owner_user_id: &str,
     session_id: &str,
@@ -843,7 +1027,7 @@ pub async fn reserve_and_dispatch_session_create(
         Condition::Failed
     };
     let op = format!("create:{session_id}");
-    let Some(guard) = reserve_controller_operation_if_active(
+    reserve_controller_operation_if_active(
         store,
         owner_user_id,
         &op,
@@ -861,35 +1045,59 @@ pub async fn reserve_and_dispatch_session_create(
         1,
         now_ms.max(1),
     )
-    .await?
-    else {
-        return Ok(None);
-    };
-    guard
-        .mark_dispatched(store, now_ms.max(1))
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, session_id, "P10 create MarkDispatched refused");
-            P10LiveGateError::Frozen {
-                capability: P10_CAP_CREATE.to_owned(),
-            }
-        })?;
-    Ok(Some(guard))
+    .await
 }
 
-/// Settle an active P10 guard from an HTTP status code: 2xx -> Final,
-/// 4xx -> NonDispatch, 5xx/other -> Unknown (never auto-refund).
+/// Settle an active P10 guard from an HTTP status code and whether dispatch
+/// actually began:
+/// - Before dispatch (`dispatched == false`): 4xx -> `NonDispatch`, 2xx ->
+///   `MarkDispatched` + `SettleFinal`, other -> `MarkUnknown`.
+/// - After dispatch (`dispatched == true`): 2xx -> `SettleFinal` (0 charge for
+///   Concurrency), non-2xx -> `MarkUnknown` (never attempts illegal
+///   `Dispatched -> NonDispatch` and never auto-refunds).
+///
+/// Logs and returns settlement errors instead of discarding them.
 pub async fn settle_guard_for_http_status(
     store: &Store,
     guard: &P10EffectGuard,
     receipt_ref: &str,
     status_code: u16,
+    dispatched: bool,
     now_ms: i64,
-) {
+) -> Result<()> {
     let ts = now_ms.max(1);
-    let _ = match status_code {
-        200..=299 => guard.settle_final(store, receipt_ref, 1, ts).await,
-        400..=499 => guard.mark_non_dispatch(store, receipt_ref, ts).await,
-        _ => guard.mark_unknown(store, ts).await,
+    if matches!(
+        guard.replayed_state,
+        Some(P10ReservationState::Final | P10ReservationState::NonDispatch)
+    ) {
+        return Ok(());
+    }
+    let result = if !dispatched {
+        match status_code {
+            200..=299 => {
+                if let Err(err) = guard.mark_dispatched_checked(store, ts).await {
+                    Err(anyhow::anyhow!("{err}"))
+                } else {
+                    guard.settle_final(store, receipt_ref, 1, ts).await
+                }
+            }
+            400..=499 => guard.mark_non_dispatch(store, receipt_ref, ts).await,
+            _ => guard.mark_unknown(store, ts).await,
+        }
+    } else {
+        match status_code {
+            200..=299 => guard.settle_final(store, receipt_ref, 1, ts).await,
+            _ => guard.mark_unknown(store, ts).await,
+        }
     };
+    if let Err(ref error) = result {
+        tracing::error!(
+            %error,
+            receipt_ref,
+            status_code,
+            dispatched,
+            "failed to settle P10 HTTP effect guard"
+        );
+    }
+    result
 }

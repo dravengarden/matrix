@@ -135,6 +135,13 @@ impl Supervisor {
     }
 
     pub(super) fn recycle_session_inner(&self, session_id: &str) -> Result<(), String> {
+        if let Some(info) = self.hub.session_info(session_id) {
+            self.check_p10_runtime_gate(
+                &info.meta.provider,
+                &info.meta.machine_id,
+                crate::admission::P10_CAP_LAUNCH,
+            )?;
+        }
         let runtime = self.runtime_for_session(session_id)?;
         let session = self.start_session(session_id)?;
         self.hub.set_status(session_id, Status::Starting, None);

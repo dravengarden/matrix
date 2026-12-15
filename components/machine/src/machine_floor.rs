@@ -42,6 +42,9 @@ struct Policy {
     deny_vendors: Vec<Vendor>,
     #[serde(default)]
     vendor: BTreeMap<Vendor, Rule>,
+    /// Optional root-owned P10 Machine enforcement switch (`DefaultOff` when omitted).
+    #[serde(default)]
+    p10_enforcement: bool,
 }
 impl Policy {
     fn parse(source: &str, key: &str) -> Result<Self> {
@@ -114,10 +117,19 @@ pub fn configured() -> bool {
 }
 pub fn install(path: Option<&Path>, key: &str) -> Result<()> {
     let value = path.and_then(|path| Floor::load(path, key).ok());
+    let p10_enabled = value.as_ref().is_some_and(|f| f.policy.p10_enforcement);
     if value.is_none() {
         tracing::warn!("Machine floor unavailable, refusing vendor work");
     }
     ensure!(FLOOR.set(value).is_ok(), "duplicate machine floor");
+    p10_runtime::set_enforcement_mode(if p10_enabled {
+        crate::matrix_policy_floor::EnforcementMode::Active
+    } else {
+        crate::matrix_policy_floor::EnforcementMode::DefaultOff
+    });
+    if p10_enabled {
+        p10_runtime::ensure_resident_watchdog_started();
+    }
     Ok(())
 }
 impl Floor {
@@ -188,6 +200,10 @@ pub fn required(id: &str) -> bool {
 }
 pub(crate) fn current_floor_digest() -> Option<String> {
     Floor::current().ok().map(|f| f.digest.clone())
+}
+#[cfg(test)]
+pub(crate) fn parse_p10_enforcement_for_test(source: &str, key: &str) -> Result<bool> {
+    Ok(Policy::parse(source, key)?.p10_enforcement)
 }
 pub(crate) fn vendor_of(id: &str) -> Option<process::lease_watchdog::LeaseVendor> {
     match vendor(id) {

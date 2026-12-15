@@ -99,6 +99,7 @@ impl Broker {
         self.clear_pending_commands_and_retire_unhanded(&session_id);
         self.release_tombstone(&session_id);
         self.session_states.lock().remove(&session_id);
+        crate::machine_floor::p10_runtime::remove_worker_lease(&session_id);
         // ACP may publish its terminal status while Stop settles. Even after
         // disconnect the Controller has that newer sequence and would discard
         // the pre-stop snapshot as stale, losing the resumable exit reason.

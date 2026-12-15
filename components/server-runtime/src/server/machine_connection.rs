@@ -727,12 +727,7 @@ pub async fn handle_machine_ws(
         runtime_forwarder.abort();
         return;
     };
-    let mut egress = crate::supervisor::p10::EgressBridge::new(
-        connection.machine_id(),
-        connection.epoch(),
-        connection.retirement_fence(),
-        handshake.signing_public_key.clone(),
-    );
+    let mut egress = frames::new_egress_bridge(&state, &connection, &handshake);
     let (runtime_write_tx, runtime_write_rx) = delivery_queue();
     let mut runtime_writer = tokio::spawn(runtime_writer_loop(
         runtime_writer,

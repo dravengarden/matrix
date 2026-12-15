@@ -56,14 +56,19 @@ pub async fn update_policy(
     }
     match state.project_placement.update(
         &request.expected_revision,
-        machine,
+        machine.clone(),
         request.policy,
         request.preferred,
     ) {
-        Ok(value) => no_store_json(
-            StatusCode::OK,
-            serde_json::to_value(value).expect("placement JSON"),
-        ),
+        Ok(value) => {
+            let rev = crate::supervisor::p10::numeric_policy_revision(&value.revision);
+            crate::supervisor::p10::global_egress_tracker().note_policy_change(&machine, rev);
+            crate::supervisor::p10::global_egress_tracker().note_policy_change_all(rev);
+            no_store_json(
+                StatusCode::OK,
+                serde_json::to_value(value).expect("placement JSON"),
+            )
+        }
         Err(error) => (StatusCode::CONFLICT, error.to_string()).into_response(),
     }
 }

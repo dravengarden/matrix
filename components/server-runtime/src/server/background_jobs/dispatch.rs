@@ -309,20 +309,21 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
             return;
         }
     };
-    let cmid = Some(dispatch_cmid);
+    let cmid = Some(dispatch_cmid.clone());
     let explicit_command_id = claim_token.as_ref().map(|token| token.command_id.clone());
-    let outcome = send_under_dispatch_fence(
+    let outcome = dispatch_with_p10_guard(
         &state,
         plugin_key.as_ref(),
         &session_id,
         &text,
         &content,
         blocks,
-        cmid.as_ref(),
+        &dispatch_cmid,
         recovery,
         explicit_command_id,
-    );
-    drop(legacy_order);
+        legacy_order,
+    )
+    .await;
     finish_dispatch_outcome(
         &state,
         outcome,
@@ -338,6 +339,114 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         notice_rt,
     )
     .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_with_p10_guard(
+    state: &Arc<AppState>,
+    plugin_key: Option<&(String, String)>,
+    session_id: &str,
+    text: &str,
+    content: &[serde_json::Value],
+    blocks: Vec<ContentBlock>,
+    dispatch_cmid: &str,
+    recovery: Option<crate::supervisor::RecoveryHandoff>,
+    explicit_command_id: Option<String>,
+    legacy_order: Option<crate::store::session_widgets::order::ClearOrder>,
+) -> SyncSendOutcome {
+    let cmid_str = dispatch_cmid.to_owned();
+    let p10_dispatch_guard = if let Some(info) = state.hub.session_info(session_id) {
+        match super::super::session_create_replay::p10_prepare_session_effect(
+            state,
+            &info.meta,
+            crate::supervisor::p10::P10_CAP_DELIVER,
+            dispatch_cmid,
+            dispatch_cmid,
+        )
+        .await
+        {
+            Ok(guard) => guard,
+            Err((_, reason)) => {
+                tracing::warn!(session_id, %reason, "P10 dispatch preparation refused");
+                drop(legacy_order);
+                return SyncSendOutcome::SendError(reason);
+            }
+        }
+    } else {
+        None
+    };
+    let mut p10_dispatched = false;
+    if let Some(guard) = p10_dispatch_guard.as_ref() {
+        let pre_gate = check_sync_dispatch_gates(
+            state,
+            plugin_key,
+            session_id,
+            Some(dispatch_cmid),
+            recovery.is_none(),
+        );
+        if !matches!(pre_gate, SyncSendOutcome::Ready) {
+            drop(legacy_order);
+            if matches!(pre_gate, SyncSendOutcome::HandoffRefusal(_)) {
+                super::super::session_create_replay::p10_settle_status(
+                    state,
+                    Some(guard),
+                    dispatch_cmid,
+                    StatusCode::CONFLICT,
+                    false,
+                )
+                .await;
+            }
+            return pre_gate;
+        }
+        match super::super::session_create_replay::p10_mark_dispatched_session_effect(
+            state,
+            Some(guard),
+        )
+        .await
+        {
+            Ok(_) => p10_dispatched = true,
+            Err((_, reason)) => {
+                tracing::warn!(session_id, %reason, "P10 dispatch MarkDispatched refused");
+                drop(legacy_order);
+                return SyncSendOutcome::SendError(reason);
+            }
+        }
+    }
+    let outcome = send_under_dispatch_fence(
+        state,
+        plugin_key,
+        session_id,
+        text,
+        content,
+        blocks,
+        Some(&cmid_str),
+        recovery,
+        explicit_command_id,
+    );
+    drop(legacy_order);
+    if let Some(guard) = p10_dispatch_guard.as_ref() {
+        let settle_status = match &outcome {
+            SyncSendOutcome::Sent { .. } => Some(StatusCode::OK),
+            SyncSendOutcome::RequeueByFence | SyncSendOutcome::WakeForAgent(_)
+                if !p10_dispatched =>
+            {
+                None
+            }
+            SyncSendOutcome::HandoffRefusal(_) if !p10_dispatched => Some(StatusCode::CONFLICT),
+            _ => Some(StatusCode::INTERNAL_SERVER_ERROR),
+        };
+        if let Some(status) = settle_status {
+            super::super::session_create_replay::p10_settle_status(
+                state,
+                Some(guard),
+                dispatch_cmid,
+                status,
+                p10_dispatched,
+            )
+            .await;
+        }
+    }
+    outcome
 }
 
 /// Fix dispatch provenance as before. Reconcile only pre-existing legacy

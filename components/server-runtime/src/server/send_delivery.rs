@@ -451,6 +451,95 @@ fn operation_key(operation: &str) -> Option<String> {
     .then(|| format!("send:{operation}"))
 }
 
+async fn execute_p10_guarded_steer(
+    state: &Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    request: &SessionPromptRequest,
+    session: &str,
+    caller: &crate::prompt_origin::RequestCaller,
+    operation: &str,
+) -> serde_json::Value {
+    let guard =
+        match super::session_create_replay::p10_gate_current_turn_steer(state, meta, operation)
+            .await
+        {
+            Ok(guard) => guard,
+            Err((_, msg)) => {
+                return serde_json::json!({
+                    "status": "not_delivered",
+                    "delivery": request.delivery,
+                    "operation": request.operation,
+                    "error": msg,
+                });
+            }
+        };
+    let dispatched = if let Some(guard) = guard.as_ref() {
+        match super::session_create_replay::p10_mark_dispatched_session_effect(state, Some(guard))
+            .await
+        {
+            Ok(_) => true,
+            Err((_, msg)) => {
+                super::session_create_replay::p10_settle_status(
+                    state,
+                    Some(guard),
+                    operation,
+                    StatusCode::CONFLICT,
+                    false,
+                )
+                .await;
+                return serde_json::json!({
+                    "status": "not_delivered",
+                    "delivery": request.delivery,
+                    "operation": request.operation,
+                    "error": msg,
+                });
+            }
+        }
+    } else {
+        false
+    };
+    let receipt = if request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt) {
+        interrupt_once(state, session, caller, request).await
+    } else {
+        let effect = begin_recorded(
+            state,
+            session,
+            caller,
+            &request.text,
+            &request.content,
+            request
+                .operation
+                .clone()
+                .unwrap_or_else(|| operation.to_owned()),
+            request.target.as_ref(),
+            request.delivery == Some(crate::send_delivery::SendDelivery::NextCheckpoint),
+        )
+        .await;
+        match effect {
+            Ok(effect) => result(&effect.outcome().await),
+            Err(error) => {
+                serde_json::json!({"status":"not_delivered","delivery":"current_turn","error":error})
+            }
+        }
+    };
+    if let Some(guard) = guard.as_ref() {
+        let status = match receipt["status"].as_str() {
+            Some("submitted" | "injected") => StatusCode::OK,
+            Some("not_delivered") => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        super::session_create_replay::p10_settle_status(
+            state,
+            Some(guard),
+            operation,
+            status,
+            dispatched,
+        )
+        .await;
+    }
+    receipt
+}
+
 pub async fn submit(
     state: Arc<AppState>,
     session: String,
@@ -474,10 +563,25 @@ pub async fn submit(
         )
             .into_response();
     }
-    let owner = info.meta.owner_user_id.unwrap_or_else(|| "system".into());
+    let meta = info.meta;
+    let owner = meta
+        .owner_user_id
+        .clone()
+        .unwrap_or_else(|| "system".into());
     let Some(store) = state.store.clone() else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    if let Err(refusal) = crate::supervisor::p10::check_capability_gate(
+        &store,
+        &[crate::supervisor::p10::P10_SCOPE_GLOBAL],
+        &[crate::supervisor::p10::P10_CAP_DELIVER],
+        crate::supervisor::p10::P10_SCOPE_GLOBAL,
+        crate::supervisor::p10::P10_CAP_DELIVER,
+    )
+    .await
+    {
+        return super::session_create_replay::p10_gate_error(refusal).into_response();
+    }
     let Ok(permit) = Arc::clone(&IN_FLIGHT).try_acquire_owned() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
@@ -528,28 +632,8 @@ pub async fn submit(
     let pending = serde_json::json!({"status":"pending","delivery":request.delivery,"operation":request.operation});
     let task = tokio::spawn(async move {
         let _permit = permit;
-        let mut receipt = if request.delivery == Some(crate::send_delivery::SendDelivery::Interrupt)
-        {
-            interrupt_once(&state, &session, &caller, &request).await
-        } else {
-            let effect = begin_recorded(
-                &state,
-                &session,
-                &caller,
-                &request.text,
-                &request.content,
-                request.operation.clone().expect("validated operation"),
-                request.target.as_ref(),
-                request.delivery == Some(crate::send_delivery::SendDelivery::NextCheckpoint),
-            )
-            .await;
-            match effect {
-                Ok(effect) => result(&effect.outcome().await),
-                Err(error) => {
-                    serde_json::json!({"status":"not_delivered","delivery":"current_turn","error":error})
-                }
-            }
-        };
+        let mut receipt =
+            execute_p10_guarded_steer(&state, &meta, &request, &session, &caller, &operation).await;
         receipt["operation"] = serde_json::json!(request.operation);
         receipt["delivery"] = serde_json::json!(request.delivery);
         receipt["caller"] = serde_json::json!(&caller);

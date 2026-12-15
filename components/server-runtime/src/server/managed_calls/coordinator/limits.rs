@@ -25,12 +25,14 @@ pub(super) async fn existing(
 }
 
 /// Never await approval, worker readiness or replay while holding this lock.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn reserve<'a>(
     state: &'a Arc<AppState>,
     meta: &crate::core::SessionMeta,
     ledger: &Ledger,
     retry: Retry<'_>,
     target: &str,
+    target_runtime_machine: &str,
     owner_turn: i64,
     mandatory: bool,
 ) -> Result<tokio::sync::MutexGuard<'a, ()>, Value> {
@@ -74,10 +76,116 @@ pub(super) async fn reserve<'a>(
         return Err(error("owner_turn_changed", "not_submitted"));
     }
     super::super::p10_gate::check_and_reserve_managed_call(
-        state, meta, target, request, owner_turn,
+        state,
+        meta,
+        target,
+        target_runtime_machine,
+        request,
+        owner_turn,
     )
     .await?;
     Ok(serial)
+}
+
+/// Pin the exact child runtime Machine, acquire the serialized admission lock,
+/// reserve the P10 hold, run preflight/ledger admission, and cancel the
+/// `Prepared` P10 hold on any confirmed pre-insert failure.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn reserve_and_admit(
+    state: &Arc<AppState>,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    retry: Retry<'_>,
+    target: &agent_tools::CallTarget,
+    continued: Option<&crate::core::SessionMeta>,
+    selection: &'static str,
+    generation: Option<(String, String)>,
+    owner_turn: i64,
+    mandatory: bool,
+    ids: (&str, &str),
+) -> Result<Record, Value> {
+    let (submitted, preset, request, deadline) = retry;
+    let target_runtime_machine = match continued {
+        Some(child) => child.machine_id.clone(),
+        None => {
+            super::child_runtime_pinned(
+                state,
+                meta.owner_user_id.as_deref(),
+                &meta.machine_id,
+                Some(meta.machine_id.as_str()),
+                &target.agent,
+                request.purpose.profile(),
+                generation.as_ref().map(|(_, digest)| digest.as_str()),
+            )
+            .await
+            .0
+        }
+    };
+    let serial = reserve(
+        state,
+        meta,
+        ledger,
+        retry,
+        &target.agent,
+        &target_runtime_machine,
+        owner_turn,
+        mandatory,
+    )
+    .await?;
+    let choice = crate::managed_calls::service::Choice {
+        preset: target.recorded_preset(),
+        selection,
+        generation,
+        owner_turn: Some(owner_turn),
+    };
+    let fence = match preflight::admission_fence(state, &request.conversation).await {
+        Ok(fence) => fence,
+        Err(refusal) => {
+            drop(serial);
+            super::super::p10_gate::cancel_prepared_on_preinsert_failure(
+                state, meta, ledger, request, owner_turn, false,
+            )
+            .await;
+            return Err(refusal);
+        }
+    };
+    let admission = preflight::admit(
+        &state.machine_control,
+        meta,
+        ledger,
+        &target.agent,
+        request,
+        ids,
+        &choice,
+    )
+    .await;
+    drop(fence);
+    drop(serial);
+    match admission {
+        Ok(record) => Ok(record),
+        Err(preflight::AdmitError::Preflight(refusal)) => {
+            super::super::p10_gate::cancel_prepared_on_preinsert_failure(
+                state, meta, ledger, request, owner_turn, false,
+            )
+            .await;
+            Err(replay::or_refuse(state, ledger, retry, refusal).await)
+        }
+        Err(preflight::AdmitError::Ledger(error_detail)) => {
+            super::super::p10_gate::cancel_prepared_on_preinsert_failure(
+                state, meta, ledger, request, owner_turn, true,
+            )
+            .await;
+            Err(replay::admit_error(
+                state,
+                ledger,
+                &error_detail.to_string(),
+                (submitted, preset),
+                request,
+                deadline,
+            )
+            .await)
+        }
+    }
 }
 
 pub(super) async fn authorize(

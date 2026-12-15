@@ -325,6 +325,7 @@ impl Supervisor {
             workspace,
             execution_binding,
         } = placement;
+        self.check_p10_runtime_gate(provider, machine_id, crate::admission::P10_CAP_CREATE)?;
         self.check_p10_runtime_gate(provider, machine_id, crate::admission::P10_CAP_LAUNCH)?;
         let ProviderGeneration {
             account_id,

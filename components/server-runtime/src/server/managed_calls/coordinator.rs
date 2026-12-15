@@ -1071,60 +1071,23 @@ async fn start(
     }
     let call_id = &admission_ctx.call_id;
     let child_id = state.supervisor.reserve_session_id();
-    let serial = match limits::reserve(
+    let record = match limits::reserve_and_admit(
         state,
         meta,
         ledger,
         retry,
-        &target.agent,
+        &target,
+        continued.as_ref(),
+        selection,
+        generation.filter(|_| routed || request.purpose.is_review()),
         owner_turn,
         mandatory,
+        (call_id, &child_id),
     )
     .await
     {
-        Ok(guard) => guard,
-        Err(reply) => return reply,
-    };
-    let choice = crate::managed_calls::service::Choice {
-        preset: target.recorded_preset(),
-        selection,
-        generation: generation.filter(|_| routed || request.purpose.is_review()),
-        owner_turn: Some(owner_turn),
-    };
-    let fence = match preflight::admission_fence(state, &request.conversation).await {
-        Ok(fence) => fence,
-        Err(refusal) => return refusal,
-    };
-    let admission = preflight::admit(
-        &state.machine_control,
-        meta,
-        ledger,
-        &target.agent,
-        &request,
-        (call_id, &child_id),
-        &choice,
-    )
-    .await;
-    // The inserted call now protects its child; never hold the fence while
-    // waiting for the call to start or replaying a racing admission.
-    drop(fence);
-    drop(serial);
-    let record = match admission {
         Ok(record) => record,
-        Err(preflight::AdmitError::Preflight(refusal)) => {
-            return replay::or_refuse(state, ledger, retry, refusal).await;
-        }
-        Err(preflight::AdmitError::Ledger(error_detail)) => {
-            return replay::admit_error(
-                state,
-                ledger,
-                &error_detail.to_string(),
-                (submitted, preset),
-                &request,
-                deadline,
-            )
-            .await;
-        }
+        Err(reply) => return reply,
     };
     // I8: one transcript anchor per accepted Call, after the ledger commit. A
     // crash before this push is repaired at the next start. Only the admission

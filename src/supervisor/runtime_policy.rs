@@ -38,6 +38,15 @@ impl Supervisor {
         &self.p10_gate
     }
 
+    /// Hydrate all persisted `p10_admission_freezes` rows from the durable
+    /// store into this Supervisor's gate state. Fails closed on error.
+    pub async fn load_p10_freezes_from_store(
+        &self,
+        store: &crate::store::Store,
+    ) -> anyhow::Result<()> {
+        self.p10_gate.load_all_from_store(store).await
+    }
+
     /// Refresh a capability's persisted P10 freeze/cutover state from the store.
     pub async fn sync_p10_gate_from_store(
         &self,
@@ -135,7 +144,15 @@ impl Supervisor {
             .hub
             .session_info(session_id)
             .ok_or_else(|| format!("unknown session {session_id:?}"))?;
-        self.check_p10_runtime_gate(&info.meta.provider, &info.meta.machine_id, P10_CAP_DELIVER)
+        self.check_p10_runtime_gate(&info.meta.provider, &info.meta.machine_id, P10_CAP_DELIVER)?;
+        if !self.has_worker(session_id) {
+            self.check_p10_runtime_gate(
+                &info.meta.provider,
+                &info.meta.machine_id,
+                P10_CAP_LAUNCH,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn authorize_prompt_delivery(

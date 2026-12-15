@@ -223,26 +223,87 @@ pub(super) fn p10_gate_error(
         crate::supervisor::p10::P10LiveGateError::Frozen { .. } => {
             (StatusCode::SERVICE_UNAVAILABLE, "admission_frozen".into())
         }
+        crate::supervisor::p10::P10LiveGateError::StoreUnavailable(msg) => {
+            (StatusCode::SERVICE_UNAVAILABLE, msg)
+        }
         other => (StatusCode::CONFLICT, other.to_string()),
     }
 }
 
-pub(super) async fn p10_admit_session_effect(
+/// Prepare a session-scoped P10 admission + reservation in `Prepared` state.
+///
+/// - Refreshes the Supervisor's P10 capability state from the store.
+/// - Returns `Ok(None)` ONLY on explicit `DefaultOff` (unfrozen).
+/// - In `Active` mode, loads real P7 current floors/revisions (or recorded
+///   pre-P7 limits) via `agents::policy::resolve_live_floors_for_p10` and fails
+///   closed if unavailable.
+pub(super) async fn p10_prepare_session_effect(
     state: &super::AppState,
     meta: &crate::core::SessionMeta,
     capability: &str,
     operation_id: &str,
     effect_id: &str,
 ) -> Result<Option<crate::supervisor::p10::P10EffectGuard>, (StatusCode, String)> {
+    use crate::supervisor::p10::{
+        EnforcementMode, P10_SCOPE_GLOBAL, check_capability_gate,
+        prepare_session_effect_with_floors,
+    };
     let Some(store) = state.store.as_ref() else {
         return Ok(None);
     };
+    let mode = match check_capability_gate(
+        store,
+        &[P10_SCOPE_GLOBAL],
+        &[capability],
+        P10_SCOPE_GLOBAL,
+        capability,
+    )
+    .await
+    {
+        Ok(mode) => {
+            state.supervisor.p10_gate().set_capability_state(
+                P10_SCOPE_GLOBAL,
+                capability,
+                false,
+                mode,
+            );
+            mode
+        }
+        Err(err) => {
+            if matches!(err, crate::supervisor::p10::P10LiveGateError::Frozen { .. }) {
+                state.supervisor.p10_gate().set_capability_state(
+                    P10_SCOPE_GLOBAL,
+                    capability,
+                    true,
+                    EnforcementMode::DefaultOff,
+                );
+            }
+            return Err(p10_gate_error(err));
+        }
+    };
+    if mode == EnforcementMode::DefaultOff {
+        return Ok(None);
+    }
+    let live_floors = super::agents::policy::resolve_live_floors_for_p10(state, meta)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                %error,
+                session = %meta.id,
+                capability,
+                "P10 active session effect refused: live P7 floors unavailable"
+            );
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("session_policy_unavailable: {error}"),
+            )
+        })?;
     let exec_machine = meta
         .execution_binding
         .as_ref()
         .and_then(|b| b.decode().ok())
         .map_or_else(|| meta.machine_id.clone(), |b| b.environment.machine_id);
-    crate::supervisor::p10::admit_and_dispatch_session_effect(
+    prepare_session_effect_with_floors(
         store,
         meta.owner_user_id.as_deref().unwrap_or("local"),
         &meta.id,
@@ -256,10 +317,27 @@ pub(super) async fn p10_admit_session_effect(
         state
             .supervisor
             .runtime_allowed(&meta.provider, &meta.machine_id),
+        live_floors.policy_revision,
+        &live_floors.floors,
+        live_floors.recorded_pre_p7_legacy_maximum.as_ref(),
         chrono::Utc::now().timestamp_millis(),
     )
     .await
     .map_err(p10_gate_error)
+}
+
+pub(super) async fn p10_mark_dispatched_session_effect(
+    state: &super::AppState,
+    guard: Option<&crate::supervisor::p10::P10EffectGuard>,
+) -> Result<Option<crate::supervisor::p10::P10DispatchTransition>, (StatusCode, String)> {
+    let (Some(store), Some(guard)) = (state.store.as_ref(), guard) else {
+        return Ok(None);
+    };
+    guard
+        .mark_dispatched_checked(store, chrono::Utc::now().timestamp_millis())
+        .await
+        .map(Some)
+        .map_err(p10_gate_error)
 }
 
 pub(super) async fn p10_settle_status(
@@ -267,16 +345,26 @@ pub(super) async fn p10_settle_status(
     guard: Option<&crate::supervisor::p10::P10EffectGuard>,
     receipt_ref: &str,
     status: StatusCode,
+    dispatched: bool,
 ) {
-    if let (Some(store), Some(guard)) = (state.store.as_ref(), guard) {
-        crate::supervisor::p10::settle_guard_for_http_status(
+    if let (Some(store), Some(guard)) = (state.store.as_ref(), guard)
+        && let Err(error) = crate::supervisor::p10::settle_guard_for_http_status(
             store,
             guard,
             receipt_ref,
             status.as_u16(),
+            dispatched,
             chrono::Utc::now().timestamp_millis(),
         )
-        .await;
+        .await
+    {
+        tracing::error!(
+            %error,
+            receipt_ref,
+            status = status.as_u16(),
+            dispatched,
+            "P10 HTTP session effect settlement failed"
+        );
     }
 }
 
@@ -289,7 +377,14 @@ pub(super) async fn p10_gate_session_creation(
     let Some(store) = state.store.as_ref() else {
         return Ok(None);
     };
-    crate::supervisor::p10::reserve_and_dispatch_session_create(
+    if let Err(error) = state.supervisor.load_p10_freezes_from_store(store).await {
+        tracing::warn!(%error, "P10 freeze refresh failed before session creation");
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("admission store unavailable: {error}"),
+        ));
+    }
+    crate::supervisor::p10::prepare_session_create(
         store,
         &principal.user_id,
         session_id,
@@ -304,7 +399,110 @@ pub(super) async fn p10_gate_session_creation(
     .map_err(p10_gate_error)
 }
 
-async fn p10_check_or_reserve_create(
+pub(super) async fn p10_reload_provider_upgrade(
+    state: &Arc<super::AppState>,
+    meta: &crate::core::SessionMeta,
+    expected_generation_digest: Option<&str>,
+) -> Response {
+    let upgrade_op = format!(
+        "upgrade:{}:{}",
+        meta.id,
+        chrono::Utc::now().timestamp_millis()
+    );
+    let p10_upgrade_guard = match p10_prepare_session_effect(
+        state,
+        meta,
+        crate::supervisor::p10::P10_CAP_LAUNCH,
+        &upgrade_op,
+        &upgrade_op,
+    )
+    .await
+    {
+        Ok(guard) => guard,
+        Err(refusal) => return refusal.into_response(),
+    };
+    let _fence = match super::ProviderReloadFence::acquire(
+        &state.plugin_lifecycle_fences,
+        (meta.machine_id.clone(), meta.provider.clone()),
+    ) {
+        Ok(fence) => fence,
+        Err(error) => {
+            p10_settle_status(
+                state,
+                p10_upgrade_guard.as_ref(),
+                &upgrade_op,
+                StatusCode::CONFLICT,
+                false,
+            )
+            .await;
+            return (StatusCode::CONFLICT, error).into_response();
+        }
+    };
+    let target = match super::session_reload_target(state, meta).await {
+        Ok(target) => target,
+        Err(error) => {
+            p10_settle_status(
+                state,
+                p10_upgrade_guard.as_ref(),
+                &upgrade_op,
+                StatusCode::CONFLICT,
+                false,
+            )
+            .await;
+            return (StatusCode::CONFLICT, error).into_response();
+        }
+    };
+    if expected_generation_digest != Some(target.digest.as_str()) {
+        p10_settle_status(
+            state,
+            p10_upgrade_guard.as_ref(),
+            &upgrade_op,
+            StatusCode::CONFLICT,
+            false,
+        )
+        .await;
+        return (
+            StatusCode::CONFLICT,
+            "installed Provider changed; reopen Reload and confirm the new version",
+        )
+            .into_response();
+    }
+    if let Err(refusal) =
+        p10_mark_dispatched_session_effect(state, p10_upgrade_guard.as_ref()).await
+    {
+        return refusal.into_response();
+    }
+    let (status, resp) =
+        match super::apply_session_provider_reload(state, meta, &target, false).await {
+            Ok(()) => (
+                StatusCode::ACCEPTED,
+                (StatusCode::ACCEPTED, "reloading installed Provider version").into_response(),
+            ),
+            Err(error) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                (StatusCode::CONFLICT, error).into_response(),
+            ),
+        };
+    p10_settle_status(state, p10_upgrade_guard.as_ref(), &upgrade_op, status, true).await;
+    resp
+}
+
+pub(super) async fn p10_gate_current_turn_steer(
+    state: &super::AppState,
+    meta: &crate::core::SessionMeta,
+    operation: &str,
+) -> Result<Option<crate::supervisor::p10::P10EffectGuard>, (StatusCode, String)> {
+    p10_prepare_session_effect(
+        state,
+        meta,
+        crate::supervisor::p10::P10_CAP_DELIVER,
+        operation,
+        operation,
+    )
+    .await
+}
+
+pub(crate) async fn p10_check_or_reserve_create(
     db: &crate::store::Store,
     operation: &str,
     owner: &str,
@@ -312,7 +510,7 @@ async fn p10_check_or_reserve_create(
     read: bool,
 ) -> Result<Option<crate::supervisor::p10::P10EffectGuard>, (StatusCode, String)> {
     use crate::supervisor::p10::{
-        Condition, P10_CAP_CREATE, P10_SCOPE_GLOBAL, P10LiveGateError, check_capability_gate,
+        Condition, EnforcementMode, P10_CAP_CREATE, P10_SCOPE_GLOBAL, check_capability_gate,
         reserve_controller_operation_if_active,
     };
     if read {
@@ -328,11 +526,9 @@ async fn p10_check_or_reserve_create(
     )
     .await
     {
-        Err(P10LiveGateError::Frozen { .. }) => {
-            return Err((StatusCode::SERVICE_UNAVAILABLE, "admission_frozen".into()));
-        }
-        Err(_) | Ok(crate::supervisor::p10::EnforcementMode::DefaultOff) => return Ok(None),
-        Ok(crate::supervisor::p10::EnforcementMode::Active) => {}
+        Ok(EnforcementMode::DefaultOff) => return Ok(None),
+        Ok(EnforcementMode::Active) => {}
+        Err(err) => return Err(p10_gate_error(err)),
     }
     let effect_id = if id.is_empty() { operation } else { id };
     reserve_controller_operation_if_active(
@@ -362,21 +558,34 @@ async fn p10_settle_create_guard(
     guard: Option<&crate::supervisor::p10::P10EffectGuard>,
     operation: &str,
     response: Option<&serde_json::Value>,
+    dispatched: bool,
 ) {
     let Some(guard) = guard else {
         return;
     };
     let now_ms = chrono::Utc::now().timestamp_millis().max(1);
-    let status = response
+    let status_code = response
         .and_then(|v| v["status"].as_u64())
         .and_then(|n| u16::try_from(n).ok())
-        .and_then(|n| StatusCode::from_u16(n).ok());
-    let _ = match status {
-        Some(s) if s.is_success() => guard.settle_final(db, operation, 1, now_ms).await,
-        Some(s) if s.is_client_error() => guard.mark_non_dispatch(db, operation, now_ms).await,
-        // Timeout, body error, 5xx, or missing receipt: retain unknown hold; never auto-refund.
-        _ => guard.mark_unknown(db, now_ms).await,
-    };
+        .unwrap_or(500);
+    if let Err(error) = crate::supervisor::p10::settle_guard_for_http_status(
+        db,
+        guard,
+        operation,
+        status_code,
+        dispatched,
+        now_ms,
+    )
+    .await
+    {
+        tracing::error!(
+            %error,
+            operation,
+            status_code,
+            dispatched,
+            "failed to settle durable_create P10 guard"
+        );
+    }
 }
 
 async fn durable_create(
@@ -412,13 +621,6 @@ async fn durable_create(
                     "body": msg,
                 })),
                 Ok(p10_guard) => {
-                    if let Some(guard) = &p10_guard {
-                        let now_ms = chrono::Utc::now().timestamp_millis().max(1);
-                        if guard.mark_dispatched(db, now_ms).await.is_err() {
-                            return (StatusCode::SERVICE_UNAVAILABLE, "admission_frozen")
-                                .into_response();
-                        }
-                    }
                     let response = RESERVED.scope(id.to_owned(), create).await;
                     let status = response.status();
                     let kind = response
@@ -441,8 +643,14 @@ async fn durable_create(
                                 "body": body,
                             })
                         });
-                    p10_settle_create_guard(db, p10_guard.as_ref(), operation, captured.as_ref())
-                        .await;
+                    p10_settle_create_guard(
+                        db,
+                        p10_guard.as_ref(),
+                        operation,
+                        captured.as_ref(),
+                        false,
+                    )
+                    .await;
                     captured
                 }
             }
@@ -628,5 +836,91 @@ mod tests {
         drop(kept);
         let fresh = replays.claim("scope".into(), start + RETENTION);
         assert!(!expired.ptr_eq(&Arc::downgrade(&fresh)));
+    }
+
+    #[tokio::test]
+    async fn p10_check_or_reserve_create_fails_closed_with_503_on_store_error() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let db = fixture.state.store.as_ref().unwrap();
+        // Enable P10 enforcement on `create`, then inject a store failure by
+        // dropping `p10_admission_freezes` in this isolated SQLite test DB.
+        let frozen = db
+            .p10_freeze_admission(&crate::store::admission_ledger::P10FreezeRequest {
+                scope: crate::supervisor::p10::P10_SCOPE_GLOBAL.into(),
+                capability: crate::supervisor::p10::P10_CAP_CREATE.into(),
+                reason: "r1-store-err-test".into(),
+                in_flight_drained: true,
+                min_reader_schema: 1,
+                now_ms: 100_000,
+            })
+            .await
+            .unwrap();
+        db.p10_unfreeze_admission(&crate::store::admission_ledger::P10UnfreezeRequest {
+            scope: crate::supervisor::p10::P10_SCOPE_GLOBAL.into(),
+            capability: crate::supervisor::p10::P10_CAP_CREATE.into(),
+            expected_freeze_epoch: frozen.freeze_epoch,
+            evidence_digest: "e".repeat(64),
+            evidence_observed_at_ms: 100_500,
+            explicit_unfreeze: true,
+            enable_enforcement: true,
+            now_ms: 101_000,
+        })
+        .await
+        .unwrap();
+        db.execute_for_test("DROP TABLE p10_admission_freezes")
+            .await
+            .unwrap();
+
+        let err =
+            p10_check_or_reserve_create(db, "op-create-store-err", "alice", "sess-err", false)
+                .await
+                .expect_err(
+                    "store errors must fail closed with 503 instead of DefaultOff fallthrough",
+                );
+        assert_eq!(err.0, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn p10_live_floors_resolver_returns_real_revisions_and_pre_p7_limits() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let db = fixture.state.store.as_ref().unwrap();
+        db.execute_for_test(
+            "INSERT INTO users(id, username, password_algo, password_hash) \
+             VALUES ('alice', 'alice', 'argon2id', 'hash') ON CONFLICT DO NOTHING",
+        )
+        .await
+        .unwrap();
+        db.execute_for_test(
+            "INSERT INTO machines(id, display_name, connection_mode, platform, architecture) \
+             VALUES ('local', 'Local', 'local', 'linux', 'x86_64') ON CONFLICT DO NOTHING",
+        )
+        .await
+        .unwrap();
+        let meta: crate::core::SessionMeta = serde_json::from_value(serde_json::json!({
+            "id": "sess-r1-floors",
+            "provider": "codex",
+            "machine_id": "local",
+            "cwd": "/tmp",
+            "title": "Real floors test",
+            "status": "running",
+            "owner_user_id": "alice",
+            "provider_version": "1.0.0",
+            "provider_generation_digest": "sha256:gen-real-1"
+        }))
+        .unwrap();
+        db.insert_session(&meta).await.unwrap();
+        let resolved =
+            super::super::agents::policy::resolve_live_floors_for_p10(&fixture.state, &meta)
+                .await
+                .expect("pre-P7 live floors must resolve from real machine/tool state");
+        assert!(resolved.floors.len() >= 13);
+        assert!(
+            resolved.policy_revision > 1,
+            "policy revision must be computed from real floors"
+        );
+        assert!(
+            resolved.recorded_pre_p7_legacy_maximum.is_some(),
+            "pre-P7 session must compute recorded legacy maximum"
+        );
     }
 }

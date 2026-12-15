@@ -118,6 +118,7 @@ impl Witness {
         });
         let weak = Arc::downgrade(&permit);
         *ACTIVE.lock() = weak.clone();
+        super::p10_runtime::ensure_resident_watchdog_started();
         tokio::spawn(serve(
             identity.clone(),
             epoch.into(),
@@ -205,13 +206,15 @@ async fn serve(
                     biased;
                     _ = tx.closed() => return,
                     _ = events.next_line() => {
-                        let current_ip = address().ok();
-                        let current_digest = super::current_floor_digest();
-                        super::p10_runtime::on_local_drift_or_probe_failure(
-                            true,
-                            current_ip,
-                            current_digest.as_deref(),
-                        );
+                        if previous != routes().ok() {
+                            let current_ip = address().ok();
+                            let current_digest = super::current_floor_digest();
+                            super::p10_runtime::on_local_drift_or_probe_failure(
+                                true,
+                                current_ip,
+                                current_digest.as_deref(),
+                            );
+                        }
                         break None;
                     }
                     _ = changes.tick() => {

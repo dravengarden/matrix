@@ -169,6 +169,40 @@ impl Store {
         dispatch!(self, managed_call_turn_count(parent, owner_turn))
     }
 
+    /// Durable `owner_turn` recorded for one managed call (survives Controller restart).
+    pub async fn managed_call_owner_turn(
+        &self,
+        parent: &str,
+        call_id: &str,
+    ) -> Result<Option<i64>> {
+        dispatch!(self, managed_call_owner_turn(parent, call_id))
+    }
+
+    /// Resolve a prior managed call referenced by `escalated_from` (`call_id`,
+    /// `child_session_id`, or `request_id`) together with its durable `owner_turn`.
+    pub async fn find_managed_call_for_escalation(
+        &self,
+        parent: &str,
+        ref_id: &str,
+    ) -> Result<Option<(Record, Option<i64>)>> {
+        dispatch!(self, find_managed_call_for_escalation(parent, ref_id))
+    }
+
+    /// Recent terminal managed calls with their durable `owner_turn`, used at
+    /// Controller startup (`runner::recover`) to reconcile any still-open P10
+    /// reservations.
+    pub async fn terminal_managed_calls_for_reconciliation(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(Record, Option<i64>)>> {
+        dispatch!(self, terminal_managed_calls_for_reconciliation(limit))
+    }
+
+    /// Durable `owner_user_id` for a managed call's parent session.
+    pub async fn managed_call_parent_owner(&self, parent: &str) -> Result<Option<String>> {
+        dispatch!(self, managed_call_parent_owner(parent))
+    }
+
     /// Returns the original record after duplicate admission. A caller must
     /// claim Queued -> Starting using CAS; inserting/observing grants no launch.
     pub async fn admit_managed_call(&self, record: &Record, request: &Request) -> Result<Record> {
@@ -373,6 +407,69 @@ macro_rules! implementation {
                 sql::query_as::<_, Row>("SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 FROM managed_agent_calls WHERE state IN ('queued', 'starting', 'running', 'waiting_input', 'stopping') ORDER BY admission_order LIMIT 1000")
                     .fetch_all(&self.pool).await?
                     .into_iter().map(|row| row.decode().map(|(record, _)| record)).collect()
+            }
+
+            async fn managed_call_owner_turn(&self, parent: &str, call_id: &str) -> Result<Option<i64>> {
+                let row: Option<(Option<i64>,)> = sql::query_as(
+                    "SELECT owner_turn FROM managed_agent_calls WHERE parent_session_id = $1 AND call_id = $2",
+                )
+                .bind(parent)
+                .bind(call_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                Ok(row.and_then(|(turn,)| turn))
+            }
+
+            async fn find_managed_call_for_escalation(
+                &self,
+                parent: &str,
+                ref_id: &str,
+            ) -> Result<Option<(Record, Option<i64>)>> {
+                let row: Option<(String, String, String, String, String, String, i64, String, String, Option<i64>)> = sql::query_as(
+                    "SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn \
+                     FROM managed_agent_calls \
+                     WHERE parent_session_id = $1 AND (call_id = $2 OR child_session_id = $2 OR request_id = $2) \
+                     ORDER BY admission_order DESC LIMIT 1",
+                )
+                .bind(parent)
+                .bind(ref_id)
+                .fetch_optional(&self.pool)
+                .await?;
+                row.map(|(call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn)| {
+                    let base = Row { call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 };
+                    base.decode().map(|(record, _)| (record, owner_turn))
+                }).transpose()
+            }
+
+            async fn terminal_managed_calls_for_reconciliation(
+                &self,
+                limit: i64,
+            ) -> Result<Vec<(Record, Option<i64>)>> {
+                let rows: Vec<(String, String, String, String, String, String, i64, String, String, Option<i64>)> = sql::query_as(
+                    "SELECT call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn \
+                     FROM managed_agent_calls \
+                     WHERE state IN ('completed', 'failed', 'cancelled') \
+                     ORDER BY admission_order DESC LIMIT $1",
+                )
+                .bind(limit.max(1))
+                .fetch_all(&self.pool)
+                .await?;
+                rows.into_iter()
+                    .map(|(call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256, owner_turn)| {
+                        let base = Row { call_id, parent_session_id, request_id, request_document, child_session_id, state, revision, document, document_sha256 };
+                        base.decode().map(|(record, _)| (record, owner_turn))
+                    })
+                    .collect()
+            }
+
+            async fn managed_call_parent_owner(&self, parent: &str) -> Result<Option<String>> {
+                let row: Option<(Option<String>,)> = sql::query_as(
+                    "SELECT owner_user_id FROM sessions WHERE id = $1",
+                )
+                .bind(parent)
+                .fetch_optional(&self.pool)
+                .await?;
+                Ok(row.and_then(|(owner,)| owner))
             }
 
             async fn admit_managed_call(&self, record: &Record, request: &Request, owner_turn: Option<i64>) -> Result<Record> {

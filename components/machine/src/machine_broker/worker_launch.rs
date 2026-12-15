@@ -2097,6 +2097,7 @@ impl Broker {
         }
         crate::machine_floor::p10_runtime::observe_worker_unit_confinement(
             id,
+            &unit,
             provider.as_deref(),
             verified,
         );

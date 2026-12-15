@@ -169,6 +169,7 @@ struct MachineEgressState {
     sequence: u64,
     observation: Option<EgressObservation>,
     last_invalidation: Option<EgressInvalidationReason>,
+    challenge_wake: Arc<tokio::sync::Notify>,
 }
 
 /// Monotonic Controller-side registry of authenticated Machine `egress_facts`.
@@ -206,6 +207,25 @@ impl EgressEvidenceTracker {
         signing_public_key: &str,
         policy_revision: u64,
     ) -> Result<String> {
+        self.register_connection_with_generation(
+            machine_id,
+            connection_epoch,
+            signing_public_key,
+            policy_revision,
+            None,
+        )
+    }
+
+    /// Register or replace the active authenticated Machine connection, seeding
+    /// both the current policy revision and initial Provider generation digest.
+    pub fn register_connection_with_generation(
+        &self,
+        machine_id: &str,
+        connection_epoch: &str,
+        signing_public_key: &str,
+        policy_revision: u64,
+        generation_digest: Option<String>,
+    ) -> Result<String> {
         ensure!(
             !machine_id.is_empty() && !connection_epoch.is_empty(),
             "machine_id and connection_epoch must be non-empty"
@@ -227,7 +247,7 @@ impl EgressEvidenceTracker {
                 signing_public_key: signing_public_key.to_owned(),
                 enrollment: enrollment.clone(),
                 policy_revision: policy_revision.max(1),
-                generation_digest: None,
+                generation_digest,
                 pending_challenge: None,
                 used_challenges: HashSet::new(),
                 pinned_boot_id: None,
@@ -236,9 +256,23 @@ impl EgressEvidenceTracker {
                 sequence: 0,
                 observation: None,
                 last_invalidation: invalidation,
+                challenge_wake: Arc::new(tokio::sync::Notify::new()),
             },
         );
         Ok(enrollment)
+    }
+
+    /// Return the challenge wake handle for an active `(machine_id, epoch)`.
+    pub fn challenge_notify(
+        &self,
+        machine_id: &str,
+        connection_epoch: &str,
+    ) -> Option<Arc<tokio::sync::Notify>> {
+        self.machines
+            .lock()
+            .get(machine_id)
+            .filter(|entry| entry.connection_epoch == connection_epoch)
+            .map(|entry| Arc::clone(&entry.challenge_wake))
     }
 
     /// Record a freshly issued post-hello challenge nonce at monotonic `now_secs`.
@@ -403,30 +437,70 @@ impl EgressEvidenceTracker {
     }
 
     /// Record a Provider/supply generation change on `machine_id`, immediately
-    /// invalidating any cached egress evidence until fresh evidence arrives.
+    /// invalidating any cached egress evidence and waking the live challenge
+    /// loop to request fresh evidence.
     pub fn note_generation_change(&self, machine_id: &str, new_generation_digest: &str) {
-        let mut machines = self.machines.lock();
-        if let Some(entry) = machines.get_mut(machine_id)
-            && entry.generation_digest.as_deref() != Some(new_generation_digest)
-        {
-            entry.generation_digest = Some(new_generation_digest.to_owned());
-            entry.observation = None;
-            entry.pending_challenge = None;
-            entry.last_invalidation = Some(EgressInvalidationReason::GenerationChange);
+        let wake = {
+            let mut machines = self.machines.lock();
+            if let Some(entry) = machines.get_mut(machine_id)
+                && entry.generation_digest.as_deref() != Some(new_generation_digest)
+            {
+                entry.generation_digest = Some(new_generation_digest.to_owned());
+                entry.observation = None;
+                entry.pending_challenge = None;
+                entry.last_invalidation = Some(EgressInvalidationReason::GenerationChange);
+                Some(Arc::clone(&entry.challenge_wake))
+            } else {
+                None
+            }
+        };
+        if let Some(wake) = wake {
+            wake.notify_one();
         }
     }
 
     /// Record a policy revision change on `machine_id`, immediately invalidating
-    /// cached egress evidence until fresh evidence arrives.
+    /// cached egress evidence and waking the live challenge loop.
     pub fn note_policy_change(&self, machine_id: &str, new_policy_revision: u64) {
-        let mut machines = self.machines.lock();
-        if let Some(entry) = machines.get_mut(machine_id)
-            && entry.policy_revision != new_policy_revision
-        {
-            entry.policy_revision = new_policy_revision;
-            entry.observation = None;
-            entry.pending_challenge = None;
-            entry.last_invalidation = Some(EgressInvalidationReason::PolicyChange);
+        let wake = {
+            let mut machines = self.machines.lock();
+            if let Some(entry) = machines.get_mut(machine_id)
+                && entry.policy_revision != new_policy_revision
+            {
+                entry.policy_revision = new_policy_revision;
+                entry.observation = None;
+                entry.pending_challenge = None;
+                entry.last_invalidation = Some(EgressInvalidationReason::PolicyChange);
+                Some(Arc::clone(&entry.challenge_wake))
+            } else {
+                None
+            }
+        };
+        if let Some(wake) = wake {
+            wake.notify_one();
+        }
+    }
+
+    /// Advance the policy revision across all tracked machines (e.g. on a
+    /// global placement/policy update), invalidating stale observations and
+    /// immediately triggering fresh challenges.
+    pub fn note_policy_change_all(&self, new_policy_revision: u64) {
+        let wakes: Vec<Arc<tokio::sync::Notify>> = {
+            let mut machines = self.machines.lock();
+            let mut wakes = Vec::new();
+            for entry in machines.values_mut() {
+                if entry.policy_revision != new_policy_revision {
+                    entry.policy_revision = new_policy_revision;
+                    entry.observation = None;
+                    entry.pending_challenge = None;
+                    entry.last_invalidation = Some(EgressInvalidationReason::PolicyChange);
+                    wakes.push(Arc::clone(&entry.challenge_wake));
+                }
+            }
+            wakes
+        };
+        for wake in wakes {
+            wake.notify_one();
         }
     }
 
@@ -533,27 +607,101 @@ pub fn global_egress_tracker() -> &'static EgressEvidenceTracker {
     &GLOBAL_EGRESS_TRACKER
 }
 
+/// Deterministic canonical generation digest over a Machine's installed
+/// Plugin/Provider inventory for `EgressEvidenceTracker::note_generation_change`.
+pub fn plugin_inventory_generation_digest(
+    plugins: &[crate::machine_protocol::PluginInventory],
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut entries: Vec<(&str, &str, &str)> = plugins
+        .iter()
+        .map(|p| {
+            (
+                p.plugin_id.as_str(),
+                p.plugin_version.as_str(),
+                p.generation_digest.as_str(),
+            )
+        })
+        .collect();
+    entries.sort_unstable();
+    let mut hasher = Sha256::new();
+    for (id, ver, dig) in entries {
+        hasher.update((id.len() as u64).to_be_bytes());
+        hasher.update(id.as_bytes());
+        hasher.update((ver.len() as u64).to_be_bytes());
+        hasher.update(ver.as_bytes());
+        hasher.update((dig.len() as u64).to_be_bytes());
+        hasher.update(dig.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
+}
+
+/// Convert a string policy revision (e.g., `ProjectPlacementPolicy::revision`)
+/// into a stable positive `u64` revision for `EgressEvidenceTracker`.
+pub fn numeric_policy_revision(revision: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    if let Ok(parsed) = revision.trim().parse::<u64>()
+        && parsed > 0
+    {
+        return parsed;
+    }
+    let digest = Sha256::digest(revision.as_bytes());
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(bytes).max(1)
+}
+
 /// Live Machine connection bridge wrapping [`EgressConnection`] (preserving
 /// existing Guard A / Guard B) and feeding [`global_egress_tracker`] with
-/// authenticated post-hello `egress_facts` and immediate disconnect invalidation.
+/// authenticated post-hello `egress_facts`, immediate disconnect invalidation,
+/// and instant re-challenge wakeup on generation or policy revision changes.
 pub struct EgressBridge {
     inner: EgressConnection,
     machine: String,
     epoch: String,
+    wake: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl EgressBridge {
     pub fn new(machine: &str, epoch: &str, token: Arc<RetirementFence>, key: String) -> Self {
-        let _ = global_egress_tracker().register_connection(machine, epoch, &key, 1);
+        Self::new_with_state(machine, epoch, token, key, 1, None)
+    }
+
+    pub fn new_with_state(
+        machine: &str,
+        epoch: &str,
+        token: Arc<RetirementFence>,
+        key: String,
+        policy_revision: u64,
+        initial_generation: Option<String>,
+    ) -> Self {
+        let tracker = global_egress_tracker();
+        let _ = tracker.register_connection_with_generation(
+            machine,
+            epoch,
+            &key,
+            policy_revision,
+            initial_generation,
+        );
+        let wake = tracker.challenge_notify(machine, epoch);
         Self {
             inner: EgressConnection::new(machine, epoch, token, key),
             machine: machine.to_owned(),
             epoch: epoch.to_owned(),
+            wake,
         }
     }
 
     pub async fn challenge(&mut self) -> Vec<u8> {
-        let payload = self.inner.challenge().await;
+        let payload = if let Some(wake) = &self.wake {
+            tokio::select! {
+                biased;
+                _ = wake.notified() => self.inner.issue_now(),
+                payload = self.inner.challenge() => payload,
+            }
+        } else {
+            self.inner.challenge().await
+        };
         if let Ok(text) = std::str::from_utf8(&payload)
             && let Some(nonce) = text.strip_prefix(observation::PREFIX)
         {

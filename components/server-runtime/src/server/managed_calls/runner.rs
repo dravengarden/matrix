@@ -92,6 +92,7 @@ pub fn recover(state: &Arc<AppState>) {
         // Wait for Machines and restored Hub sessions before reading live children.
         tokio::time::sleep(Duration::from_secs(10)).await;
         withdraw_ended(&state, &store).await;
+        super::p10_gate::reconcile_recovered_calls(&state, &store).await;
         match store.active_managed_calls().await {
             Ok(records) => {
                 for record in records {
@@ -426,10 +427,17 @@ async fn claim(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
         advance(state, store, record, fail(code, None)).await;
         return Step::Again;
     }
-    if let Err(code) = super::p10_gate::check_and_mark_dispatched(store, &parent.meta, record).await
+    match super::p10_gate::check_and_mark_dispatched(state, store, &parent.meta, record, &runtime)
+        .await
     {
-        advance(state, store, record, fail(code, None)).await;
-        return Step::Again;
+        super::p10_gate::ClaimGateDecision::Proceed => {}
+        super::p10_gate::ClaimGateDecision::Wait(_) => {
+            return Step::Wait(Duration::from_secs(2));
+        }
+        super::p10_gate::ClaimGateDecision::Fail(code) => {
+            advance(state, store, record, fail(code, None)).await;
+            return Step::Again;
+        }
     }
     match ledger
         .claim(&record.call_id, &runtime, &version, &digest)

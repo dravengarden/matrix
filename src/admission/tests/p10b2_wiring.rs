@@ -925,3 +925,335 @@ async fn postgres_p10b2_live_wiring_legacy_resume_and_unknown_holds() {
         .unwrap();
     assert_eq!(p7_row.required_policy_schema, Some(1));
 }
+
+#[tokio::test]
+async fn supervisor_hydrates_persisted_freezes_from_store_and_fails_closed_on_load_error() {
+    use crate::core::Hub;
+    use crate::project_placement::RuntimeRestrictions;
+    use crate::runtime_router::RuntimeRouter;
+    use crate::supervisor::Supervisor;
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("sqlite://{}", dir.path().join("p10b2_sup.sqlite").display());
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+
+    // Persist a freeze on `launch` and `deliver` in the durable store.
+    for cap in [P10_CAP_LAUNCH, P10_CAP_DELIVER, P10_CAP_CREATE] {
+        store
+            .p10_freeze_admission(&P10FreezeRequest {
+                scope: P10_SCOPE_GLOBAL.into(),
+                capability: cap.into(),
+                reason: "r1-freeze-test".into(),
+                in_flight_drained: true,
+                min_reader_schema: 1,
+                now_ms: 100_000,
+            })
+            .await
+            .unwrap();
+    }
+
+    let sup = Supervisor::new(
+        Hub::new(),
+        dir.path().to_path_buf(),
+        0,
+        RuntimeRouter::new(),
+    )
+    .with_runtime_restrictions(Arc::new(RuntimeRestrictions::default()));
+    // Hydrate persisted freezes at startup before any dispatch.
+    sup.load_p10_freezes_from_store(&store).await.unwrap();
+    assert!(
+        !sup.runtime_allowed("codex", "hawk"),
+        "persisted launch freeze must block runtime_allowed"
+    );
+    assert!(
+        sup.prepare_session_on_with_id(
+            "sess-frozen-create",
+            "codex",
+            None,
+            crate::core::SessionOrigin::Web,
+            false,
+            crate::supervisor::SessionPlacement {
+                machine_id: "hawk",
+                workspace: None,
+                execution_binding: None,
+            },
+            crate::supervisor::ProviderGeneration {
+                account_id: None,
+                version: "1.0.0",
+                digest: "",
+                auth_generation: None,
+                behavior: None,
+            },
+            None,
+        )
+        .is_err(),
+        "persisted create/launch freeze must block prepare_session_on_with_id"
+    );
+
+    // If startup freeze hydration fails, mark_load_failed() fails all gates closed.
+    let gate = Arc::new(P10ControllerGateState::new());
+    gate.mark_load_failed();
+    let failed_sup = Supervisor::new(
+        Hub::new(),
+        dir.path().to_path_buf(),
+        0,
+        RuntimeRouter::new(),
+    )
+    .with_p10_gate(gate);
+    assert!(
+        !failed_sup.runtime_allowed("codex", "hawk"),
+        "failed freeze hydration must fail Supervisor gates closed"
+    );
+}
+
+#[tokio::test]
+async fn concurrency_slots_release_on_completion_across_65_sequential_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}",
+        dir.path().join("p10b2_conc.sqlite").display()
+    );
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    enable_p10_capability(&store, P10_SCOPE_GLOBAL, P10_CAP_CREATE).await;
+    enable_p10_capability(&store, P10_SCOPE_GLOBAL, P10_CAP_LAUNCH).await;
+
+    // Run 65 sequential effects on a limit-64 HardKind::Concurrency pool.
+    for i in 0..65_i64 {
+        let sid = format!("sess-seq-{i}");
+        let guard = prepare_session_create(
+            &store,
+            OWNER_ALICE,
+            &sid,
+            "codex",
+            "hawk",
+            true,
+            200_000 + i * 10,
+        )
+        .await
+        .unwrap()
+        .expect("active mode must prepare reservation");
+        guard
+            .mark_dispatched_checked(&store, 200_001 + i * 10)
+            .await
+            .unwrap();
+        settle_guard_for_http_status(&store, &guard, &sid, 201, true, 200_002 + i * 10)
+            .await
+            .unwrap();
+    }
+
+    let exp = store
+        .p10_pool_exposure(
+            OWNER_ALICE,
+            "session_create",
+            "active",
+            P10HardKind::Concurrency,
+            64,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        exp.settled, 0,
+        "completed concurrency slots must settle at 0"
+    );
+    assert_eq!(exp.held, 0);
+    assert_eq!(
+        exp.remaining, 64,
+        "all 64 concurrency slots must be available"
+    );
+}
+
+#[tokio::test]
+async fn prepared_reservation_settles_nondispatch_on_pre_dispatch_4xx_and_replays_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!(
+        "sqlite://{}",
+        dir.path().join("p10b2_prep.sqlite").display()
+    );
+    let store = Store::connect(&url, dir.path().join("artifacts"))
+        .await
+        .unwrap();
+    store.migrate().await.unwrap();
+    let (pre_p7_id, _p7_id, _digest, _snap) = seed_pre_p7_and_p7_sessions(&store).await;
+    enable_p10_capability(&store, P10_SCOPE_GLOBAL, P10_CAP_DELIVER).await;
+
+    let floors = p7_floors(500_000);
+    let legacy_max = EffectivePolicy {
+        spend_micros: Some(200_000),
+        ..EffectivePolicy::default()
+    };
+
+    // 1. Prepare a reservation -> stays Prepared; pre-dispatch 4xx cleanly settles NonDispatch.
+    let guard_4xx = prepare_session_effect_with_floors(
+        &store,
+        OWNER_ALICE,
+        &pre_p7_id,
+        "codex",
+        "Hawk",
+        "Hawk",
+        "g1",
+        P10_CAP_DELIVER,
+        "op-pre-4xx",
+        "op-pre-4xx",
+        true,
+        7,
+        &floors,
+        Some(&legacy_max),
+        300_000,
+    )
+    .await
+    .unwrap()
+    .expect("active mode prepares reservation");
+    let row_before = store
+        .load_p10_reservation(&guard_4xx.keys[0])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_before.state, P10ReservationState::Prepared);
+
+    settle_guard_for_http_status(&store, &guard_4xx, "op-pre-4xx", 409, false, 300_010)
+        .await
+        .unwrap();
+    let row_after_4xx = store
+        .load_p10_reservation(&guard_4xx.keys[0])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row_after_4xx.state, P10ReservationState::NonDispatch);
+
+    // 2. Queued 202 effect stays Prepared until real dispatch, settles Final(0), and replays cleanly
+    //    without returning a false 503 admission_frozen.
+    let guard_q = prepare_session_effect_with_floors(
+        &store,
+        OWNER_ALICE,
+        &pre_p7_id,
+        "codex",
+        "Hawk",
+        "Hawk",
+        "g1",
+        P10_CAP_DELIVER,
+        "op-queued-202",
+        "op-queued-202",
+        true,
+        7,
+        &floors,
+        Some(&legacy_max),
+        300_100,
+    )
+    .await
+    .unwrap()
+    .expect("active mode prepares queued prompt");
+    assert_eq!(
+        store
+            .load_p10_reservation(&guard_q.keys[0])
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        P10ReservationState::Prepared
+    );
+    assert_eq!(
+        guard_q
+            .mark_dispatched_checked(&store, 300_200)
+            .await
+            .unwrap(),
+        P10DispatchTransition::DispatchedNow
+    );
+    // Replaying dispatch while Dispatched returns AlreadyDispatched (not Frozen).
+    assert_eq!(
+        guard_q
+            .mark_dispatched_checked(&store, 300_205)
+            .await
+            .unwrap(),
+        P10DispatchTransition::AlreadyDispatched
+    );
+    settle_guard_for_http_status(&store, &guard_q, "op-queued-202", 200, true, 300_300)
+        .await
+        .unwrap();
+    // Replaying dispatch after Final returns AlreadyFinal (not Frozen).
+    assert_eq!(
+        guard_q
+            .mark_dispatched_checked(&store, 300_305)
+            .await
+            .unwrap(),
+        P10DispatchTransition::AlreadyFinal
+    );
+}
+
+#[tokio::test]
+async fn live_generation_and_policy_changes_invalidate_and_wake_egress_bridge_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let ovh_id = MachineIdentity::load_or_create(dir.path()).unwrap();
+    let token = crate::machine_transport::RetirementFence::new();
+    let machine = format!("ovh-r1-wake-{}", uuid::Uuid::new_v4().simple());
+    let mut bridge = EgressBridge::new_with_state(
+        &machine,
+        "epoch-wake-1",
+        token,
+        ovh_id.public_key().to_owned(),
+        numeric_policy_revision("rev-1"),
+        Some("gen-initial".into()),
+    );
+    // Initial challenge fires immediately on first tick.
+    let first_payload = tokio::time::timeout(std::time::Duration::from_secs(2), bridge.challenge())
+        .await
+        .expect("initial challenge must fire immediately");
+    let first_nonce = std::str::from_utf8(&first_payload)
+        .unwrap()
+        .strip_prefix("matrix.egress_facts.v1:")
+        .unwrap()
+        .to_owned();
+    let reply = signed_egress_reply(
+        &ovh_id,
+        "epoch-wake-1",
+        &first_nonce,
+        "40.160.141.233",
+        &"c".repeat(64),
+        &uuid::Uuid::new_v4().to_string(),
+        true,
+        true,
+        true,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    assert!(bridge.consume(&reply, chrono::Utc::now().timestamp_millis()));
+    let tracker = global_egress_tracker();
+    assert!(
+        tracker
+            .observe_fresh(&machine, tracker.monotonic_secs())
+            .is_some()
+    );
+
+    // Live generation change invalidates immediately AND wakes challenge() without waiting 30s!
+    tracker.note_generation_change(&machine, "gen-upgraded-v2");
+    assert!(
+        tracker
+            .observe_fresh(&machine, tracker.monotonic_secs())
+            .is_none()
+    );
+    assert_eq!(
+        tracker.last_invalidation(&machine),
+        Some(EgressInvalidationReason::GenerationChange)
+    );
+    let second_payload =
+        tokio::time::timeout(std::time::Duration::from_secs(2), bridge.challenge())
+            .await
+            .expect("generation change must wake EgressBridge::challenge() immediately");
+    assert_ne!(second_payload, first_payload);
+
+    // Live policy revision change also invalidates and wakes challenge() immediately!
+    tracker.note_policy_change(&machine, numeric_policy_revision("rev-2"));
+    assert_eq!(
+        tracker.last_invalidation(&machine),
+        Some(EgressInvalidationReason::PolicyChange)
+    );
+    let third_payload = tokio::time::timeout(std::time::Duration::from_secs(2), bridge.challenge())
+        .await
+        .expect("policy change must wake EgressBridge::challenge() immediately");
+    assert_ne!(third_payload, second_payload);
+}

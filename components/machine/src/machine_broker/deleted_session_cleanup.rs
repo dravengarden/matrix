@@ -108,6 +108,7 @@ impl Broker {
         // A broker socket disconnect is not process-exit proof.
         self.confirm_deleted_session_owner_exit(session_id).await?;
         self.workers.lock().remove(session_id);
+        crate::machine_floor::p10_runtime::remove_worker_lease(session_id);
         self.check_deletion_journal()?;
         let cleanup = cleanup.clone();
         let session_id = session_id.to_owned();
@@ -212,6 +213,7 @@ impl Broker {
                     .confirm_deleted_session_owner_exit(session_id)
                     .await?;
                 broker.workers.lock().remove(session_id);
+                crate::machine_floor::p10_runtime::remove_worker_lease(session_id);
                 let removed = broker.reclaim_after_exit(session_id, &workspace.workspace, reclaim).await?;
                 if broker
                     .deleted_session_workspaces

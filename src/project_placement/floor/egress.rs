@@ -59,6 +59,10 @@ impl EgressConnection {
     }
     pub async fn challenge(&mut self) -> Vec<u8> {
         self.refresh.tick().await;
+        self.issue_now()
+    }
+    pub fn issue_now(&mut self) -> Vec<u8> {
+        self.refresh.reset();
         let nonce = format!("{:032x}", rand::random::<u128>());
         self.pending = Some((nonce.clone(), Instant::now()));
         format!("{PREFIX}{nonce}").into_bytes()

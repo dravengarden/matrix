@@ -670,6 +670,159 @@ async fn current_at(
     Ok(Some(policy))
 }
 
+/// Real P7-resolved current floors, policy revision, and optional recorded
+/// pre-P7 legacy maximum for Wave P10-B2 session effect admission.
+pub(in crate::server) struct P10LiveFloors {
+    pub floors: Vec<Floor>,
+    pub policy_revision: i64,
+    pub recorded_pre_p7_legacy_maximum: Option<EffectivePolicy>,
+}
+
+/// Resolve the real live P7 floors and revisions for `meta`, or the recorded
+/// pre-P7 session limits for legacy sessions without a frozen snapshot.
+/// Fails closed if required store/machine/policy inputs cannot be resolved.
+pub(in crate::server) async fn resolve_live_floors_for_p10(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+) -> Result<P10LiveFloors> {
+    let db = store(state)?;
+    let execution = meta
+        .execution_binding
+        .as_ref()
+        .and_then(|v| {
+            v.decode()
+                .ok()
+                .map(|b| b.environment.machine_id)
+                .or_else(|| v.preparation().map(|v| v.machine_id))
+                .or_else(|| v.automation_run().map(|r| r.execution_machine_id))
+        })
+        .unwrap_or_else(|| meta.machine_id.clone());
+
+    if let Some(snapshot) = db.frozen_policy(&meta.id).await? {
+        let scope = snapshot.scope();
+        ensure!(
+            meta.owner_user_id.as_deref() == Some(scope.owner.as_str())
+                && meta.machine_id == scope.placement
+                && i32::try_from(meta.active_agent_no)? == scope.agent_no,
+            "session_policy_mismatch"
+        );
+        ensure!(
+            snapshot.input_id(Input::Caller) == Some(meta.provider_account_id.as_str())
+                && snapshot.input_id(Input::WorkspaceMachine) == Some(execution.as_str()),
+            "policy_target_mismatch"
+        );
+        let mut floors = checked_inputs(
+            state,
+            Target {
+                owner: &scope.owner,
+                agent: &scope.agent,
+                revision: scope.revision,
+                runtime: &scope.placement,
+                execution: &execution,
+                initiated: snapshot.input_id(Input::Trigger) != Some("person"),
+                credential: meta.provider_auth_generation,
+                workspace: meta.workspace_id.as_deref(),
+            },
+            None,
+        )
+        .await?;
+        if let Some(parent) = snapshot.input_id(Input::Parent) {
+            floors.push(
+                Box::pin(parent_floor(
+                    state,
+                    &scope.owner,
+                    parent,
+                    1,
+                    snapshot.input_revision(Input::Parent),
+                    None,
+                ))
+                .await?,
+            );
+        }
+        live::refresh(state, &snapshot, meta, &mut floors).await?;
+        let rev_summary: Vec<(String, &str, u64)> = floors
+            .iter()
+            .map(|f| (format!("{:?}", f.kind), f.id.as_str(), f.revision))
+            .collect();
+        let policy_revision = i64::try_from(live::revision_of(&json!(rev_summary))?)?.max(1);
+        return Ok(P10LiveFloors {
+            floors,
+            policy_revision,
+            recorded_pre_p7_legacy_maximum: None,
+        });
+    }
+
+    // Pre-P7 legacy session: assemble real live floors from machine/global/tool
+    // state and compute the recorded pre-P7 maximum from live session ceilings.
+    resolve_pre_p7_floors(state, meta, &execution).await
+}
+
+async fn resolve_pre_p7_floors(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    execution: &str,
+) -> Result<P10LiveFloors> {
+    let mut floors = live::machine_floors(state, &meta.machine_id, execution, None).await?;
+    let tools = agent_tools::effective(state, meta);
+    let mut legacy = tool_policy(&tools);
+    eligibility::qualify(&mut legacy, &meta.provider);
+    legacy.mcp = Some(
+        mcp_bindings::defaults::bindings_from_session(&state.hub, meta)
+            .map_err(anyhow::Error::msg)?,
+    );
+    let global = global_policy(state, &meta.provider);
+    let global_rev = live::revision_of(&json!(["global", &meta.provider, &global]))?;
+    let tools_rev = live::revision_of(&json!(tools))?;
+    let owner = meta.owner_user_id.as_deref().unwrap_or("local");
+    let account = meta.provider_account_id.as_str();
+    let cred_rev = meta.provider_auth_generation.unwrap_or(1).max(1);
+    let workspace_id = meta.workspace_id.as_deref().unwrap_or(&meta.cwd);
+    floors.push(floor(Input::Global, "global", global_rev, global));
+    floors.push(floor(
+        Input::Vendor,
+        &meta.provider,
+        global_rev,
+        placement(&meta.machine_id),
+    ));
+    floors.push(floor(
+        Input::Identity,
+        account,
+        cred_rev,
+        placement(&meta.machine_id),
+    ));
+    floors.push(floor(
+        Input::Credential,
+        account,
+        cred_rev,
+        placement(&meta.machine_id),
+    ));
+    floors.push(floor(Input::Grant, owner, 1, EffectivePolicy::default()));
+    floors.push(floor(
+        Input::Runtime,
+        &meta.provider,
+        live::revision_of(&json!([&meta.provider, &meta.provider_generation_digest]))?,
+        placement(&meta.machine_id),
+    ));
+    floors.push(floor(Input::User, owner, tools_rev, legacy.clone()));
+    floors.push(floor(Input::Agent, &meta.id, tools_rev, legacy.clone()));
+    floors.push(floor(
+        Input::Workspace,
+        workspace_id,
+        live::revision_of(&json!(workspace_id))?,
+        EffectivePolicy::default(),
+    ));
+    let rev_summary: Vec<(String, &str, u64)> = floors
+        .iter()
+        .map(|f| (format!("{:?}", f.kind), f.id.as_str(), f.revision))
+        .collect();
+    let policy_revision = i64::try_from(live::revision_of(&json!(rev_summary))?)?.max(1);
+    Ok(P10LiveFloors {
+        floors,
+        policy_revision,
+        recorded_pre_p7_legacy_maximum: Some(legacy),
+    })
+}
+
 pub(in crate::server) fn child_refusal(reason: &str) -> &'static str {
     tracing::warn!(%reason, "child policy refused");
     "policy_refused"
@@ -786,6 +939,10 @@ pub async fn adopt(
         .is_err_and(|err| err.to_string() == "step_up_required")
     {
         return StatusCode::PRECONDITION_REQUIRED.into_response();
+    }
+    if let Ok(ref value) = outcome {
+        let rev = crate::supervisor::p10::numeric_policy_revision(&value.to_string());
+        crate::supervisor::p10::global_egress_tracker().note_policy_change_all(rev);
     }
     response(outcome)
 }

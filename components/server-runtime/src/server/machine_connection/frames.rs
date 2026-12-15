@@ -10,6 +10,29 @@ use crate::machine_protocol::{
     WorkspaceRootIdentity,
 };
 
+/// Construct an [`EgressBridge`] seeded with the live placement policy revision
+/// and the Machine's reported Provider generation digest.
+pub(super) fn new_egress_bridge(
+    state: &AppState,
+    connection: &ConnectionToken,
+    handshake: &MachineHandshake,
+) -> crate::supervisor::p10::EgressBridge {
+    let policy_revision = crate::supervisor::p10::numeric_policy_revision(
+        &state.project_placement.snapshot().revision,
+    );
+    let initial_generation = handshake.plugins_reported.then(|| {
+        crate::supervisor::p10::plugin_inventory_generation_digest(&handshake.hello.plugins)
+    });
+    crate::supervisor::p10::EgressBridge::new_with_state(
+        connection.machine_id(),
+        connection.epoch(),
+        connection.retirement_fence(),
+        handshake.signing_public_key.clone(),
+        policy_revision,
+        initial_generation,
+    )
+}
+
 /// The latest component, workspace and plugin inventory this connection has
 /// reported, seeded from its hello.
 pub struct MachineInventory {
@@ -500,6 +523,10 @@ impl MachineLink<'_> {
         } = self;
         inventory.providers = plugins;
         inventory.plugins_reported = true;
+        let gen_digest =
+            crate::supervisor::p10::plugin_inventory_generation_digest(&inventory.providers);
+        crate::supervisor::p10::global_egress_tracker()
+            .note_generation_change(&hello.machine_id, &gen_digest);
         state.machine_control.record_remote(
             connection,
             MachineEvent::PluginInventory {

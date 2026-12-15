@@ -12,6 +12,24 @@ pub(super) enum StopMode {
     Replacement,
 }
 
+fn p10_browser_open_allowed(instance_id: &str, variant: PolicyVariant) -> bool {
+    browser_floor_permits(Some(variant))
+        && crate::machine_floor::p10_runtime::check_browser_admission(
+            instance_id,
+            crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
+            false,
+        )
+        .is_ok()
+}
+
+fn p10_browser_register(instance: &Instance, variant: PolicyVariant) {
+    crate::machine_floor::p10_runtime::register_browser_lease(
+        &instance.instance_id,
+        &instance.unit,
+        crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
+    );
+}
+
 impl BrowserManager {
     /// None permits a fresh launch after a confirmed, flushed stop.
     /// Otherwise this Open is answered here, including on a failed stop.
@@ -97,14 +115,7 @@ impl BrowserManager {
         // runs this one with it whatever the open names; an existing unit
         // was started (or kept at adoption) only with it.
         let network = self.enforced_network.or(network);
-        if !browser_floor_permits(Some(variant))
-            || crate::machine_floor::p10_runtime::check_browser_admission(
-                &instance_id,
-                crate::machine_floor::configured() && variant != PolicyVariant::Guarded,
-                false,
-            )
-            .is_err()
-        {
+        if !p10_browser_open_allowed(&instance_id, variant) {
             return hibernated(Reason::HostRequirements);
         }
         // Browser instances are plain per-account tabs, independent of any
@@ -221,6 +232,7 @@ impl BrowserManager {
             }
         };
         *slot.instance.lock() = Some(Arc::clone(&instance));
+        p10_browser_register(&instance, variant);
         tracing::info!(event_name = signal_codes::SignalCode::BrowserInstanceReady.as_str(),
             browser_instance = %instance.instance_id,
             browser_account = %account_id.as_str(),
@@ -799,6 +811,7 @@ impl BrowserManager {
         // set while termination was pending.
         let reason = instance.finalize_outcome(reason, unsaved);
         self.finish_stopped(instance);
+        crate::machine_floor::p10_runtime::remove_browser_lease(&instance.instance_id);
         tracing::info!(event_name = signal_codes::SignalCode::BrowserStopDone.as_str(),
             browser_instance = %instance.instance_id,
             browser_account = %instance.account_id.as_str(),

@@ -178,30 +178,12 @@ pub async fn api_session_reload(
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
     };
     if query.upgrade_provider {
-        let _fence = match ProviderReloadFence::acquire(
-            &state.plugin_lifecycle_fences,
-            (info.meta.machine_id.clone(), info.meta.provider.clone()),
-        ) {
-            Ok(fence) => fence,
-            Err(error) => return (StatusCode::CONFLICT, error).into_response(),
-        };
-        let target = match session_reload_target(&state, &info.meta).await {
-            Ok(target) => target,
-            Err(error) => return (StatusCode::CONFLICT, error).into_response(),
-        };
-        if query.expected_generation_digest.as_deref() != Some(target.digest.as_str()) {
-            return (
-                StatusCode::CONFLICT,
-                "installed Provider changed; reopen Reload and confirm the new version",
-            )
-                .into_response();
-        }
-        return match apply_session_provider_reload(&state, &info.meta, &target, false).await {
-            Ok(()) => {
-                (StatusCode::ACCEPTED, "reloading installed Provider version").into_response()
-            }
-            Err(error) => (StatusCode::CONFLICT, error).into_response(),
-        };
+        return super::session_create_replay::p10_reload_provider_upgrade(
+            &state,
+            &info.meta,
+            query.expected_generation_digest.as_deref(),
+        )
+        .await;
     }
     let reload_key = provider_fence_key_for_session(&state.hub, &session_id);
     let fence_refusal = |fences: &HashMap<_, _>| {
@@ -210,7 +192,8 @@ pub async fn api_session_reload(
             .and_then(|key| fences.get(key))
             .and_then(|fence| provider_fence_refusal(*fence))
     };
-    if let Some(refusal) = fence_refusal(&state.plugin_lifecycle_fences.read()) {
+    let pre_refusal = fence_refusal(&state.plugin_lifecycle_fences.read());
+    if let Some(refusal) = pre_refusal {
         return (StatusCode::CONFLICT, refusal).into_response();
     }
     tracing::info!(
@@ -233,7 +216,7 @@ pub async fn api_session_reload(
             Err(error) => return (StatusCode::CONFLICT, error).into_response(),
         };
     let reload_effect = format!("reload:{session_id}:{}", now_ms());
-    let p10_reload_guard = match super::session_create_replay::p10_admit_session_effect(
+    let p10_reload_guard = match super::session_create_replay::p10_prepare_session_effect(
         &state,
         &info.meta,
         crate::supervisor::p10::P10_CAP_LAUNCH,
@@ -245,6 +228,26 @@ pub async fn api_session_reload(
         Ok(guard) => guard,
         Err(refusal) => return refusal.into_response(),
     };
+    let pre_refusal = fence_refusal(&state.plugin_lifecycle_fences.read());
+    if let Some(refusal) = pre_refusal {
+        super::session_create_replay::p10_settle_status(
+            &state,
+            p10_reload_guard.as_ref(),
+            &reload_effect,
+            StatusCode::CONFLICT,
+            false,
+        )
+        .await;
+        return (StatusCode::CONFLICT, refusal).into_response();
+    }
+    if let Err(refusal) = super::session_create_replay::p10_mark_dispatched_session_effect(
+        &state,
+        p10_reload_guard.as_ref(),
+    )
+    .await
+    {
+        return refusal.into_response();
+    }
     // Held from here so a Plugin change cannot begin during the replacement.
     let result: Result<Result<(), String>, &'static str> = {
         let reload_fence = state.plugin_lifecycle_fences.read();
@@ -267,7 +270,7 @@ pub async fn api_session_reload(
     };
     let (status, response) = match result {
         Err(refusal) => (
-            StatusCode::CONFLICT,
+            StatusCode::INTERNAL_SERVER_ERROR,
             (StatusCode::CONFLICT, refusal).into_response(),
         ),
         Ok(Ok(())) => (
@@ -284,6 +287,7 @@ pub async fn api_session_reload(
         p10_reload_guard.as_ref(),
         &reload_effect,
         status,
+        true,
     )
     .await;
     response
@@ -514,11 +518,13 @@ pub async fn api_session_prompt(
     let Some(info) = state.hub.session_info(&session_id) else {
         return (StatusCode::NOT_FOUND, "unknown session").into_response();
     };
+    let mut req = req;
     let p10_op = req
         .operation
         .clone()
-        .unwrap_or_else(|| format!("prompt:{session_id}:{}", now_ms()));
-    let p10_guard = match super::session_create_replay::p10_admit_session_effect(
+        .unwrap_or_else(|| format!("api:{}", uuid::Uuid::new_v4()));
+    req.operation = Some(p10_op.clone());
+    let p10_guard = match super::session_create_replay::p10_prepare_session_effect(
         &state,
         &info.meta,
         crate::supervisor::p10::P10_CAP_DELIVER,
@@ -531,13 +537,18 @@ pub async fn api_session_prompt(
         Err(refusal) => return refusal.into_response(),
     };
     let response = dispatch_prompt_under_fence(&state, &session_id, &caller, req, delivery);
-    super::session_create_replay::p10_settle_status(
-        &state,
-        p10_guard.as_ref(),
-        &p10_op,
-        response.status(),
-    )
-    .await;
+    // Keep queued 202 prompts Prepared until actual worker delivery in `dispatch_admitted`.
+    // Only settle pre-queue refusals (4xx -> NonDispatch) or unexpected server errors here.
+    if response.status() != StatusCode::ACCEPTED {
+        super::session_create_replay::p10_settle_status(
+            &state,
+            p10_guard.as_ref(),
+            &p10_op,
+            response.status(),
+            false,
+        )
+        .await;
+    }
     response
 }
 
@@ -1078,6 +1089,7 @@ async fn create_new_session(
         p10_guard.as_ref(),
         &session_id,
         response.status(),
+        false,
     )
     .await;
     response

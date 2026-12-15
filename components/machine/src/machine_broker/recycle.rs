@@ -182,6 +182,7 @@ impl Broker {
         // Only confirmed process termination permits removing its IPC owner.
         // An existing lifecycle fence belongs to the caller, not this helper.
         self.workers.lock().remove(session_id);
+        crate::machine_floor::p10_runtime::remove_worker_lease(session_id);
         true
     }
 
@@ -1396,6 +1397,7 @@ impl Broker {
         peer: WorkerPeer,
         exit_detail: Option<String>,
     ) {
+        crate::machine_floor::p10_runtime::remove_worker_lease(&session_id);
         let mut snapshot = peer.snapshot;
         let clean_exit = exit_detail.is_none() && snapshot.state == WorkerState::Exited;
         snapshot.current_turn_id = None;
