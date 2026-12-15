@@ -6,6 +6,7 @@ use crate::plugin_operation::Actor;
 use ::cardea_authorization::{Error, ExecutionContext};
 use cardea_core::authorization::{self as wire, Plan};
 
+pub mod v4;
 pub const ACTION: &str = "plugin.install";
 pub type AuthResult<T> = ::cardea_authorization::Result<T>;
 
@@ -23,7 +24,7 @@ pub fn revision(
     provider: &crate::oidc::OidcProvider,
 ) -> AuthResult<String> {
     Ok(version(
-        &serde_json::json!({"policy":permission_policy(hub),"user_id":user.id,"account":provider.account(),"provider":provider.cardea_device_configuration().map_err(unavailable)?}),
+        &serde_json::json!({"policy":permission_policy(hub),"user_id":user.id,"account":provider.account(),"provider":v4::registration(provider)?}),
     ))
 }
 
@@ -44,8 +45,12 @@ pub fn decode_input(p: &Plan) -> AuthResult<Input> {
     serde_json::from_value(p.input.clone()).map_err(|_| Error::InvalidContract)
 }
 
-/// Only an SDK-verified execution context can mint this process-local authority.
+/// Only a verified SDK context or a consumed v4 review can mint this authority.
 /// It cannot authorize uninstall, recovery, telemetry or a different install.
+enum Source {
+    Device(String),
+    V4(super::product_continuation::ProductContinuation),
+}
 pub struct Grant {
     input: Input,
     operation: String,
@@ -54,7 +59,7 @@ pub struct Grant {
     policy: String,
     subject: String,
     account: String,
-    device: String,
+    credential: Source,
     provider_config: serde_json::Value,
     hub: Hub,
     permissions: crate::core::ProductPermissionObservation,
@@ -118,9 +123,11 @@ impl Grant {
             policy: p.policy_revision.clone(),
             subject: p.subject_id.clone(),
             account: user.username.clone(),
-            device: provider
-                .cardea_product_device_id(ctx.requester().grant_id())
-                .map_err(unavailable)?,
+            credential: Source::Device(
+                provider
+                    .cardea_product_device_id(ctx.requester().grant_id())
+                    .map_err(unavailable)?,
+            ),
             hub: auth.hub.clone(),
             permissions,
             provider_config: provider
@@ -194,7 +201,7 @@ impl Grant {
         let provider = auth.product_authentication.provider("cardea")?;
         if !provider.cardea_subject_matches(&self.subject)
             || provider.account() != self.account
-            || provider.cardea_device_configuration().ok()? != self.provider_config
+            || v4::registration(provider).ok()? != self.provider_config
         {
             return None;
         }
@@ -202,13 +209,22 @@ impl Grant {
             return None;
         };
         let user = auth.store?.user_by_id(user_id).await.ok()??;
-        if !auth
-            .store?
-            .cardea_device_allowed(user_id, &self.device)
-            .await
-            .ok()?
-        {
-            return None;
+        match &self.credential {
+            Source::Device(device) => {
+                if !auth
+                    .store?
+                    .cardea_device_allowed(user_id, device)
+                    .await
+                    .ok()?
+                {
+                    return None;
+                }
+            }
+            Source::V4(credential) => {
+                if credential.current(auth).await?.user_id != *user_id {
+                    return None;
+                }
+            }
         }
         (user.disabled_at_ms.is_none()
             && self.permissions.current(auth.hub, &user.username)

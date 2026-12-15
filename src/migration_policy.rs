@@ -11,6 +11,10 @@ use sha2::Digest as _;
 
 const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0144_cardea_v4.sql",
+        "8aa2a7611d6b276ff38d8e3e56c5800c0845d80823a3bbca8727554626abc947",
+    ),
+    (
         "0143_policy_profiles.sql",
         "6ac3858e1d3ce33c0ccc566be0de6c5ec71c298e0b80693b236e3c51f4d4088d",
     ),
@@ -452,6 +456,10 @@ const PUBLISHED_POSTGRES_MIGRATIONS: &[(&str, &str)] = &[
     ),
 ];
 const PUBLISHED_SQLITE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0117_cardea_v4.sql",
+        "984b6534290324ea08c228c83ae298be97753b0e9c3780c798e2f05b0270c292",
+    ),
     (
         "0116_policy_profiles.sql",
         "6ac3858e1d3ce33c0ccc566be0de6c5ec71c298e0b80693b236e3c51f4d4088d",
@@ -1363,5 +1371,13 @@ fn identity_entitlement_floor_has_backend_parity() {
         include_str!("../migrations/0136_identity_entitlement_floor.sql")
             .replace("BIGINT", "INTEGER"),
         include_str!("../migrations/sqlite/0109_identity_entitlement_floor.sql"),
+    );
+}
+
+#[test]
+fn cardea_v4_migrations_have_backend_parity() {
+    assert_eq!(
+        include_str!("../migrations/0144_cardea_v4.sql").replace("BIGINT", "INTEGER"),
+        include_str!("../migrations/sqlite/0117_cardea_v4.sql")
     );
 }

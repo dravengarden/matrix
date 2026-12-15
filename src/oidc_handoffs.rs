@@ -51,6 +51,25 @@ impl NativeCallbackScheme {
 }
 
 impl OidcTransactions {
+    // Charge before PAR. Neither a failed handoff nor a cancelled transaction
+    // refunds capacity, and one full source cannot evict another source's work.
+    fn charge_v4_start(&self, source: IpAddr) -> Result<()> {
+        let mut attempts = self.v4_attempts.lock();
+        let now = Instant::now();
+        while attempts.front().is_some_and(|(_, expiry)| *expiry <= now) {
+            attempts.pop_front();
+        }
+        anyhow::ensure!(
+            attempts.iter().filter(|(ip, _)| *ip == source).count() < MAX_TRANSACTIONS_PER_IP,
+            "too many Cardea login attempts"
+        );
+        if attempts.len() >= MAX_TRANSACTIONS {
+            attempts.pop_front();
+        }
+        attempts.push_back((source, now + TRANSACTION_TTL));
+        Ok(())
+    }
+
     pub async fn begin(
         &self,
         provider: &OidcProvider,
@@ -78,6 +97,9 @@ impl OidcTransactions {
                 );
             }
             AuthorizationTarget::Browser => {}
+        }
+        if provider.v4().is_some() {
+            self.charge_v4_start(source_ip)?;
         }
         let cookie_token = new_session_token()?;
         let state = new_session_token()?;
@@ -108,6 +130,7 @@ impl OidcTransactions {
             entries.insert(
                 hex_sha256(cookie_token.as_bytes()),
                 StoredTransaction {
+                    v4_request: None,
                     provider_id: provider.id.clone(),
                     redirect_uri: provider.redirect_uri.clone(),
                     state_hash: hex_sha256(state.as_bytes()),
@@ -131,6 +154,14 @@ impl OidcTransactions {
                 return Err(error);
             }
         };
+        if provider.v4().is_some() {
+            let id = cardea_v4::par_id(&location)?;
+            let mut entries = self.entries.lock();
+            entries
+                .get_mut(&hex_sha256(cookie_token.as_bytes()))
+                .context("expired transaction")?
+                .v4_request = Some(id);
+        }
         Ok(StartedAuthorization {
             location,
             cookie_token,
@@ -165,6 +196,7 @@ impl OidcTransactions {
             "OIDC state mismatch"
         );
         Ok(OidcTransaction {
+            v4_request: stored.v4_request,
             provider_id: stored.provider_id,
             redirect_uri: stored.redirect_uri,
             nonce: stored.nonce,

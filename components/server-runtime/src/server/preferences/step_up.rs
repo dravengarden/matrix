@@ -148,7 +148,8 @@ pub(in crate::server) async fn authorize(
         .product_authentication
         .provider("cardea")
         .ok_or(DENIED)?;
-    if session.user_id != *owner
+    if provider.v4().is_some()
+        || session.user_id != *owner
         || session.auth_provider_id.as_deref() != Some("cardea")
         || session.auth_issuer.as_deref() != Some(provider.issuer())
         || provider.account() != auth.principal.username

@@ -6,6 +6,11 @@ use serde_json::json;
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Validate a protected host profile offline without printing registration or key material.
+    Check {
+        #[arg(long)]
+        config: std::path::PathBuf,
+    },
     /// Print a catalog proposal; use cardea change propose for human review.
     Catalog {
         #[arg(long)]
@@ -53,6 +58,17 @@ pub fn proposal(
 }
 pub(super) fn run(command: Command) -> Result<()> {
     match command {
+        Command::Check { config } => {
+            let provider = crate::oidc::OidcProvider::load(&config)?;
+            println!(
+                "Cardea profile validated ({})",
+                if provider.v4().is_some() {
+                    "v4"
+                } else {
+                    "legacy"
+                }
+            );
+        }
         Command::Catalog {
             application,
             origin,

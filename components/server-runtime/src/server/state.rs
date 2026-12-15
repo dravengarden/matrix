@@ -179,7 +179,12 @@ pub struct AppStateInputs {
 }
 
 impl AppState {
-    pub fn build(i: AppStateInputs) -> Arc<Self> {
+    pub fn build(mut i: AppStateInputs) -> Arc<Self> {
+        product_auth_api::select_cardea_profile(
+            &i.hub,
+            i.store.as_mut(),
+            &i.product_authentication,
+        );
         Self::install_option_filter(&i);
         let device_access = Arc::new(crate::client_auth::DeviceAccessSessions::default());
         let public_origins = Arc::new(crate::product_auth::load_public_origins());

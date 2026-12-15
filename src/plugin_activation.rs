@@ -251,6 +251,12 @@ impl HostActivationPolicy {
         Ok(())
     }
 
+    /// An explicit host selection. Catalog selection still verifies the signed
+    /// release, host bundle and registered login renderer before activation.
+    pub fn has_host_pin(&self, id: &str) -> bool {
+        self.pins.contains_key(id) && self.required_bundles.contains(id)
+    }
+
     pub fn strict_activation(&self) -> bool {
         self.source == HostSourcePolicy::CatalogOnly || !self.pins.is_empty()
     }

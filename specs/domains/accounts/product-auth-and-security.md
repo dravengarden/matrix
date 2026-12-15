@@ -215,3 +215,52 @@ Source: `src/machine_auth.rs`.
 
 - Verified-by: `test:src/machine_auth.rs::verify_namespaced_rejects_malformed_sshsig_blobs`
 - Verified-by: `test:src/machine_auth.rs::verify_in_memory_matches_openssh_for_sha512_and_base64_armor`
+
+### req-kymd02: Cardea Principal and OIDC admission
+
+In product authentication, sign fresh Ed25519 `cardea-assertion+jwt` proofs
+binding X, kid, generations, epoch, method, exact URL, byte digest, bounded
+times and unique jti. Disable redirects. For PAR and code exchange sign the
+sorted RFC 3986 form including assertion type before appending the assertion
+last. Require pushed openid code flow, S256, one-use state, nonce and
+request URI. Send only client ID and request URI to authorization.
+
+Require strict EdDSA, unique kid from the correct key set, exact issuer,
+type, audience and validity for each closed profile. Reject duplicate or
+unknown fields, key confusion and remote key references. Bind `id+jwt`
+to X.id, allowed subject, nonce, auth_time, request ID and receipt jti.
+Verify the paired PoP `cardea-at+jwt` against the identity audience, scope,
+X subject, cnf thumbprint and kid, epoch and both generations. Require live
+signed `/v4/introspect` for every access use. Never issue Matrix authority
+from bearer presentation. Require fresh endpoint-bound holder proof and
+durable replay admission for any resource request. Fail closed on uncertainty.
+
+- Verified-by: manual: Exercise signed PAR through callback and exchange with independent ID and access keys, stale grants, replay and legacy rejection in both directions.
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_signed_login_introspection_and_replay`
+- Verified-by: `test:components/server-auth/src/server/product_auth_api/oidc.rs::cardea_v4_accepts_only_registered_tls_route_and_unambiguous_callback`
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_independent_identity_and_access_mutations`
+- Verified-by: `test:components/server-auth/src/server/product_auth_api_tests.rs::oidc_callback_validates_rfc9207_iss_and_rejects_duplicates_and_mismatches`
+
+### req-kymd03: Cardea one-use installation approval
+
+In product authentication, submit only closed version 4 `action.execute`
+facts to `POST /v4/actions` with a Cardea-Assertion over the actual body.
+Bind Principal, audience, environment, resource, idempotency ID and typed
+parameters to one exact Plugin, version, artifact, envelope, Machine,
+target revision and local policy. Reject changed retries. Hash RFC 8785
+action bytes and canonical null UI independently with SHA-256 and unpadded
+base64url. Obtain the signed receipt from the review response via an
+authenticated operator submission bound to the pending request.
+
+Recompute both digests locally. Verify `cardea-receipt+jwt` with receipt
+keys only, exact issuer, subject, audience, Principal, generations, epoch,
+kind, request, mode, approve decision, UV and issue times, expiry and jti.
+Never treat submission, denial or an offline signature as effect admission.
+Require online consumption and local installation authority restricted to
+the reviewed intent. Preserve freeze, current membership, release trust,
+device restrictions where applicable and Machine CAS through dispatch.
+
+- Verified-by: manual: Exercise a reviewed install and refuse wrong keys, altered facts, denial, expiry, revoke, changed preconditions and duplicate dispatch.
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_review_consume_status_and_single_start`
+- Verified-by: `test:src/oidc/cardea_v4/tests.rs::cardea_v4_receipt_claims_are_closed`
+- Verified-by: `test:components/server-auth/src/server/operator_approval/tests/installation.rs::cardea_v4_install_requires_consumption_current_membership_and_exact_target`
