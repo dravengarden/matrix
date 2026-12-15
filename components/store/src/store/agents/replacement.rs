@@ -118,7 +118,7 @@ impl Store {
         self.validate_replacement(&r).await?;
         let d = r.definition;
         let receipt = both!(self, db, {
-            let mut tx = sql::begin(&db.pool).await?;
+            let mut tx = db.policy_write_tx("agents::replace_agent").await?;
             db.confirm_agent_edit(&mut tx, owner, r.operation, r.digest)
                 .await?;
             db.lock_targets_tx(

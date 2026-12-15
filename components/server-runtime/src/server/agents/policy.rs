@@ -441,6 +441,13 @@ pub(in crate::server) async fn reserve(
     floors.push(signed);
     let ceiling = EffectivePolicy::resolve(&floors)
         .map_err(|reason| format!("policy_refused: {reason:?}"))?;
+    if ceiling
+        .placements
+        .as_ref()
+        .is_some_and(|ps| !ps.contains(runtime))
+    {
+        return Err("placement_denied".into());
+    }
     reserve_policy(db, &registration.id, owner, b, &floors).await?;
     cache_memory(state, &registration.id, 1, &ceiling);
     Ok(())
@@ -509,7 +516,7 @@ async fn parent_floor(
         meta.owner_user_id.as_deref() == Some(owner),
         "parent_scope_mismatch"
     );
-    let (revision, policy) = match current_at(state, id, depth).await? {
+    let (revision, mut policy) = match current_at(state, id, depth).await? {
         Some(policy) => (1, policy),
         None => {
             let mut legacy = tool_policy(&agent_tools::effective(state, &meta));
@@ -525,6 +532,9 @@ async fn parent_floor(
         generation.is_none_or(|g| g == revision),
         "parent_generation_changed"
     );
+    // The parent's runtime was checked by current_at. Each child must satisfy
+    // its own placement floors while inheriting all other restrictions.
+    policy.placements = None;
     Ok(floor(Input::Parent, id, revision, policy))
 }
 
@@ -609,7 +619,7 @@ async fn current_at(
 }
 
 pub(in crate::server) fn child_refusal(reason: &str) -> &'static str {
-    tracing::debug!(%reason,"child policy refused");
+    tracing::warn!(%reason, "child policy refused");
     "policy_refused"
 }
 
