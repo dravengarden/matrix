@@ -181,6 +181,7 @@ const zhMessages = {
   "plugins.filter.memory": "记忆",
   "plugins.filter.calls": "Agent 调用",
   "plugins.filter.browser": "Machine 浏览器",
+  "plugins.filter.mcp": "MCP 服务",
   "plugins.browse": "查看源码",
   "plugins.kind.agent": "Agent 提供方",
   "plugins.kind.code": "代码智能",
@@ -192,9 +193,12 @@ const zhMessages = {
   "plugins.kind.memory": "记忆",
   "plugins.kind.calls": "Agent 调用",
   "plugins.kind.browser": "Machine 浏览器",
+  "plugins.kind.mcp": "MCP 服务",
   "plugins.summary.github":
     "使用工作区所在 Machine 已有的 GitHub CLI 登录态，查看仓库的拉取请求、Issues 和 Actions。",
   "plugins.summary.vasco": "声明式 Vasco 变更规范识别、摘要校验与审批指引扩展。",
+  "plugins.summary.fleet":
+    "通过独立运行的 Fleet MCP 服务查询节点、队列与服务状态，执行受权操作并检索回执。",
   "plugins.summary.evals-cache": "Matrix Evals Controller 指标注册表中的五项声明式缓存指标。",
   "plugins.summary.evals-mcp": "Matrix Evals Controller 指标注册表中的五项声明式 MCP 指标。",
   "plugins.summary.evals-tools": "Matrix Evals Controller 指标注册表中的五项声明式工具指标。",

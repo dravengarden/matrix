@@ -1,6 +1,6 @@
 import {CardAccess,resources} from "./ResourceCards";
 import {useContext as useAccessContext} from "react";
-import {UsageQuotas} from "./v4/OperationalSections";
+import { FleetHandoff, UsageQuotas } from "./v4/OperationalSections";
 import { CowboyIntegrationSettings } from "../integration/CowboyIntegrationSettings";
 import { Check as CheckIcon, ExpandLess, ExpandMore } from "@mui/icons-material";
 import {
@@ -18,7 +18,6 @@ import { AgentToolsSettings } from "../AgentToolsPanel";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { InfoContent } from "../InfoSheet";
 import { ExperimentsPanel } from "../ExperimentsPanel";
-import { FleetOpsDashboard } from "../fleet-ops/FleetOpsDashboard";
 import { UpgradesDashboard } from "../upgrades/UpgradesDashboard";
 import { Action } from "../ui/primitives";
 import { ObservabilityDashboard } from "../observability/ObservabilityDashboard";
@@ -332,7 +331,7 @@ function MobileUpgradesFleetRoute(): React.JSX.Element {
           Fleet CI/CD Ops
         </Action>
       </Box>
-      {surface === "fleet-ops" ? <FleetOpsDashboard compact /> : <UpgradesDashboard compact />}
+      {surface === "fleet-ops" ? <FleetHandoff /> : <UpgradesDashboard compact />}
     </Stack>
   );
 }

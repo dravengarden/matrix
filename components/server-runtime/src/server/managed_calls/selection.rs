@@ -2,7 +2,8 @@
 //! Codex runs only GPT-6.3-Astra for new work: Medium by default,
 //! including declared high risk, and High only for the critical class. Claude
 //! reviews default to Opus High (routine) / Opus Max (high). Fable and Astra
-//! efforts above high are restricted and gated by the Controller.
+//! efforts above high remain explicit choices.
+pub(super) use super::relaxed_first_party_provider;
 use crate::core::SessionMeta;
 use crate::managed_calls::service::ReviewRoundCounts;
 use crate::store::eval_facts::capture::{
@@ -20,7 +21,7 @@ pub(in crate::server) mod skills;
 /// On-demand review policy (`calls.capabilities().review_selection`); the
 /// resident call guidance only points here; actual admission limits and choices
 /// are projected alongside it.
-pub const GUIDANCE: &str = "When a review is requested or project guidance opts in, use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only, exploratory edits unless requested; design_review and implementation review are separate. Routine: 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; at most 3 rounds per task (config may lower), 6 per turn, only while concrete critical/high findings remain. Omit preset for auto routing (Codex: Astra 6.3 Medium, High only for critical, no 6.2). Never Astra above high without explicit request/approval (astra_max_approval_required), never Fable unless user-requested; own model is refused (same_model). GPT models often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns briefly, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes. For long calls use notify:true and read calls.result on notice.";
+pub const GUIDANCE: &str = "Use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only, exploratory edits unless requested; design_review and implementation review are separate. Routine guidance is 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; aim for at most 3 rounds per task while blocking findings remain. Omit preset for auto routing (Codex: Astra 6.3 Medium, High only for critical, no 6.2). Pending P10, claude-code, codex and antigravity ignore quota percentages and round caps. Explicit presets bypass tier, same_model, Astra and Fable gates. Prefer independent reviewers. GPT models often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns briefly, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes. For long calls use notify:true and read calls.result on notice.";
 
 /// The round budgets the checks in `rounds` enforce, for `calls.capabilities()`.
 pub fn round_budgets(config: Option<&ReviewSkillConfig>) -> Value {
@@ -35,6 +36,23 @@ pub fn round_budgets(config: Option<&ReviewSkillConfig>) -> Value {
 pub fn managed_call_model_allowed(provider: &str, model: Option<&str>) -> bool {
     !(provider == "antigravity"
         && model.is_some_and(crate::account_controls::is_orchestrator_model))
+}
+
+/// Admission ranked presets from the latest Catalog and the session's
+/// preferences; the executed generation's values decide the model. That model
+/// must be a reviewer family of this Provider (never, say, Luna). Preference
+/// order is admission's concern, so a running review is not refused on
+/// recovery after a person narrows the list for future calls.
+pub(super) fn reviewer_family_allowed(provider: &str, model: Option<&str>) -> bool {
+    let families: &[&str] = match provider {
+        "codex" => &["astra", "sol"],
+        "antigravity" => &["gemini-neon", "gemini-hydrogen", "opus"],
+        _ => &["opus", "fable"],
+    };
+    managed_call_model_allowed(provider, model)
+        && model
+            .and_then(family)
+            .is_some_and(|f| families.contains(&f))
 }
 
 pub fn family(model: &str) -> Option<&'static str> {
@@ -109,17 +127,25 @@ pub fn candidates_for(
     (same_vendor, caller): (bool, Option<Option<&str>>),
     quota: Option<(&Value, i64)>,
 ) -> routing::Ranked {
-    let presets = exclude_caller_model(runnable, same_vendor, caller);
     let (quota_value, now_ms) = quota.map_or((None, 0), |(q, now)| (Some(q), now));
-    ranked(
-        &presets,
-        runnable,
-        provider,
-        preference,
-        high_risk,
-        quota_value,
-        now_ms,
-    )
+    let rank = |presets| {
+        ranked(
+            presets,
+            runnable,
+            provider,
+            preference,
+            high_risk,
+            quota_value,
+            now_ms,
+        )
+    };
+    let other_models = exclude_caller_model(runnable, same_vendor, caller);
+    let preferred = rank(&other_models);
+    if !preferred.automatic && relaxed_first_party_provider(provider) {
+        rank(runnable)
+    } else {
+        preferred
+    }
 }
 
 fn ranked(
@@ -286,6 +312,41 @@ pub fn admit(
     )
 }
 
+/// Use the same family and signed inventory checks as the pinned runner.
+fn explicit_review_override(
+    provider: &str,
+    runnable: &Value,
+    explicit: Option<&str>,
+) -> Option<Result<String, &'static str>> {
+    let id = explicit.filter(|_| relaxed_first_party_provider(provider))?;
+    let preset = runnable
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == id);
+    Some(match preset {
+        Some(p) if reviewer_family_allowed(provider, routing::model(p)) => Ok(id.to_owned()),
+        _ => Err("review_model_not_allowed"),
+    })
+}
+
+fn review_quota_mode(
+    provider: &str,
+    high_risk: bool,
+    quota: Option<(&Value, i64)>,
+) -> &'static str {
+    high_risk
+        .then(|| {
+            let (q, now) = quota.map_or((None, 0), |(q, now)| (Some(q), now));
+            routing::TABLE
+                .as_ref()
+                .and_then(|table| routing::high_quota_assessment(table, provider, q, now))
+                .map(|a| a.mode)
+        })
+        .flatten()
+        .unwrap_or("none")
+}
+
 #[allow(clippy::too_many_arguments)] // Config augments the existing immutable route inputs.
 pub(super) fn admit_with_config(
     request: &crate::managed_calls::Request,
@@ -305,16 +366,7 @@ pub(super) fn admit_with_config(
         .get(crate::managed_calls::review::RISK)
         .map_or("undeclared", String::as_str);
     let high_risk = risk == "high";
-    let quota_mode = high_risk
-        .then(|| {
-            let (q, now) = quota.map_or((None, 0), |(q, now)| (Some(q), now));
-            routing::TABLE
-                .as_ref()
-                .and_then(|table| routing::high_quota_assessment(table, provider, q, now))
-                .map(|a| a.mode)
-        })
-        .flatten()
-        .unwrap_or("none");
+    let quota_mode = review_quota_mode(provider, high_risk, quota);
     let decided = |outcome: &str, preset: Option<&str>| {
         if let Some(parent) = admission.parent {
             emit_routed(
@@ -356,6 +408,11 @@ pub(super) fn admit_with_config(
             "risk:'high' needs a reason naming the risk (for example persistence, permissions or a risk area in the review root's guidance)".into(),
         ));
     }
+    if let Some(result) = explicit_review_override(provider, runnable, explicit) {
+        let preset = result.map_err(|code| refuse(code, String::new()))?;
+        decided("explicit", Some(&preset));
+        return Ok(preset);
+    }
     let tier_candidates = |caller| {
         if let Some(config) = config {
             skills::review_order(
@@ -376,7 +433,10 @@ pub(super) fn admit_with_config(
     let choices = tier.list;
     let all = reviewers(presets, provider, preference);
     let unnamed = explicit.is_none() && !tier.automatic;
-    if same_vendor && (all.is_empty() || choices.is_empty() || unnamed) {
+    if !relaxed_first_party_provider(provider)
+        && same_vendor
+        && (all.is_empty() || choices.is_empty() || unnamed)
+    {
         return Err(refuse(
             "same_model",
             "a review never runs the caller's own model and this tier has no other model of this vendor; use another vendor's reviewer, or declare risk:'high' with a reason to name a stronger model of this vendor".into(),
@@ -408,33 +468,27 @@ pub(super) fn admit_with_config(
     if unnamed {
         return Err(refuse("preset_unavailable", String::new()));
     }
-    match review_preset(&choices, &all, explicit) {
-        Ok(preset) => {
-            decided(
-                if explicit.is_some() {
-                    "explicit"
-                } else {
-                    "automatic"
-                },
-                Some(&preset),
-            );
-            Ok(preset)
-        }
-        Err(code) => {
-            let hint = if code == "preset_outside_tier" {
-                format!(
-                    "this preset is stronger than a routine review needs; omit preset (automatic: {}), name a cheaper one, or declare risk:'high' with a reason",
-                    choices
-                        .first()
-                        .and_then(|choice| choice["id"].as_str())
-                        .unwrap_or("none")
-                )
-            } else {
-                String::new()
-            };
-            Err(refuse(code, hint))
-        }
-    }
+    let preset = review_preset(&choices, &all, explicit).map_err(|code| {
+        let hint = if code == "preset_outside_tier" {
+            let automatic = choices
+                .first()
+                .and_then(|choice| choice["id"].as_str())
+                .unwrap_or("none");
+            format!("this preset is stronger than a routine review needs; omit preset (automatic: {automatic}), name a cheaper one, or declare risk:'high' with a reason")
+        } else {
+            String::new()
+        };
+        refuse(code, hint)
+    })?;
+    decided(
+        if explicit.is_some() {
+            "explicit"
+        } else {
+            "automatic"
+        },
+        Some(&preset),
+    );
+    Ok(preset)
 }
 
 /// Enforce tier-aware and owner-turn review round budgets for a fresh review.
@@ -464,6 +518,9 @@ pub(super) fn check_fresh_rounds_with_config(
     counts: ReviewRoundCounts,
     admission: ReviewAdmission<'_>,
 ) -> Result<(), Value> {
+    if relaxed_first_party_provider(provider) {
+        return Ok(());
+    }
     let config = admission.config;
     let risk = request
         .labels
@@ -577,8 +634,9 @@ pub(super) fn admit_continuation_with_config(
         refused["error"]["hint"] = json!(hint);
         refused
     };
-    if let Err(hint) =
-        skills::check_rounds(request.purpose, high_risk, has_task, true, counts, config)
+    if !relaxed_first_party_provider(provider)
+        && let Err(hint) =
+            skills::check_rounds(request.purpose, high_risk, has_task, true, counts, config)
     {
         return Err(refuse("review_rounds_exhausted", hint));
     }
@@ -587,6 +645,10 @@ pub(super) fn admit_continuation_with_config(
             "risk_reason_required",
             "risk:'high' needs a reason naming the risk (for example persistence, permissions or a risk area in the review root's guidance)".into(),
         ));
+    }
+    if relaxed_first_party_provider(provider) {
+        decided("continued");
+        return Ok(());
     }
     // Continuations keep the existing child's preset; configured priority
     // never substitutes another model. The routine strength bound still applies.
@@ -948,8 +1010,8 @@ mod tests {
             "effective routing",
             "High only for critical",
             "verify independently",
-            "astra_max_approval_required",
-            "never Fable",
+            "Astra and Fable",
+            "Pending P10",
             "same_model",
             "notify:true",
         ] {
@@ -1216,11 +1278,7 @@ mod tests {
         };
         assert!(admit(&round, "sol-6-2-max").is_ok());
         assert!(admit(&round, "astra-medium").is_ok());
-        // The historical routine ceiling still holds for a 6.2 Astra Max child.
-        assert_eq!(
-            admit(&round, "astra-max").unwrap_err()["error"]["code"],
-            "preset_outside_tier"
-        );
+        assert!(admit(&round, "astra-max").is_ok());
         round.labels.insert("review_risk".into(), "high".into());
         round.labels.insert(
             "selection_reason".into(),
@@ -1231,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn a_same_vendor_review_excludes_the_callers_own_model() {
+    fn automatic_reviews_prefer_another_model_but_can_fall_back() {
         let options =
             json!([{"id":"model","currentValue":"opus[1m]"},{"id":"effort","currentValue":"high"}]);
         assert_eq!(caller_family(Some(&options)), Some(Some("opus")));
@@ -1285,9 +1343,9 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert_eq!(refused["error"]["code"], "same_model");
+        assert_eq!(refused["error"]["code"], "preset_unavailable");
         let fable_only = exclude_caller_model(&claude, true, Some(Some("opus")));
-        // Fable is not a routine Claude reviewer, so routine refuses it...
+        // An explicit Fable request can cross the routine tier.
         assert_eq!(
             admit(
                 &request,
@@ -1298,11 +1356,10 @@ mod tests {
                 (true, Some(Some("opus"))),
                 None
             )
-            .unwrap_err()["error"]["code"],
-            "same_model"
+            .unwrap(),
+            "fable-max"
         );
-        // ...and a high-risk review never falls back to Fable unnamed, but
-        // may name it with a reason.
+        // Unnamed high-risk reviews still avoid Fable.
         let mut high = request.clone();
         high.labels.insert("review_risk".into(), "high".into());
         high.labels
@@ -1319,7 +1376,7 @@ mod tests {
                 None
             )
             .unwrap_err()["error"]["code"],
-            "same_model"
+            "preset_unavailable"
         );
         assert_eq!(
             admit(
@@ -1358,148 +1415,133 @@ mod tests {
 
     #[test]
     fn a_continued_review_round_stays_inside_its_declared_tier() {
-        let preference = super::super::super::agent_tools::ReviewPreferences::default();
-        let gpt = astra_6_3();
-        let round: crate::managed_calls::Request = serde_json::from_value(json!({
-            "schema":1,"request_id":"r","purpose":"review","instruction":"Confirm the fixes",
+        let request = serde_json::from_value(json!({
+            "schema":1,"request_id":"r","purpose":"review","instruction":"Check fixes",
             "context":{"scope":"current-worktree"},"access":"read-only",
             "conversation":{"mode":"continue","child_session_id":"sess-child"}
         }))
         .unwrap();
-        // Same owner turn: a routine continuation after 1 completed round is refused.
-        let same_turn_one = ReviewRoundCounts {
-            child_total: 1,
-            child_in_turn: 1,
-            routine_in_turn: 1,
-            total_in_turn: 1,
-            ..Default::default()
-        };
-        assert_eq!(
-            admit_continuation(
-                &round,
-                &gpt,
-                "codex",
-                &preference,
-                (Some("astra-6-3-medium"), false, same_turn_one),
-                false,
-            )
-            .unwrap_err()["error"]["code"],
-            "review_rounds_exhausted"
+        let presets = json!([{"id":"opus-max","values":{"model":"opus","effort":"max"}}]);
+        let config = ReviewSkillConfig::default();
+        let result = admit_continuation_with_config(
+            &request,
+            &presets,
+            "claude-deepseek",
+            &Default::default(),
+            (Some("opus-max"), false, Default::default()),
+            false,
+            ReviewAdmission {
+                config: Some(&config),
+                ..Default::default()
+            },
         );
-        // A new owner turn (e.g. explicit user follow-up) resets in-turn counts;
-        // tier strength checks still apply to an Astra 6.3 Max child.
-        let new_turn_one = ReviewRoundCounts {
-            child_total: 1,
-            ..Default::default()
-        };
-        let admit = |request: &crate::managed_calls::Request, preset: Option<&str>| {
-            admit_continuation(
-                request,
-                &gpt,
-                "codex",
-                &preference,
-                (preset, false, new_turn_one),
-                false,
-            )
-        };
-        let refused = admit(&round, Some("astra-6-3-max")).unwrap_err();
-        assert_eq!(refused["error"]["code"], "preset_outside_tier");
-        assert!(
-            refused["error"]["hint"]
-                .as_str()
-                .unwrap()
-                .contains("astra-6-3-medium")
-        );
-        assert!(admit(&round, Some("astra-6-3-low")).is_ok());
-        assert!(admit(&round, Some("astra-6-3-medium")).is_ok());
-        assert!(admit(&round, Some("astra-6-3-high")).is_err());
-        // A custom or unrouted preset keeps running.
-        assert!(admit(&round, Some("custom:model=x")).is_ok());
-        assert!(admit(&round, None).is_ok());
-        // High keeps the strong child across same-turn rounds, but only with a reason.
-        let mut high = round.clone();
-        high.labels.insert("review_risk".into(), "high".into());
-        assert_eq!(
-            admit_continuation(
-                &high,
-                &gpt,
-                "codex",
-                &preference,
-                (Some("astra-6-3-max"), false, same_turn_one),
-                false,
-            )
-            .unwrap_err()["error"]["code"],
-            "risk_reason_required"
-        );
-        high.labels.insert(
-            "selection_reason".into(),
-            "the fixes rewrote the ledger CAS".into(),
-        );
-        assert!(
-            admit_continuation(
-                &high,
-                &gpt,
-                "codex",
-                &preference,
-                (Some("astra-6-3-max"), false, same_turn_one),
-                false,
-            )
-            .is_ok()
-        );
-        // A child that already completed three rounds takes no fourth, at any tier.
+        assert_eq!(result.unwrap_err()["error"]["code"], "preset_outside_tier");
+    }
+
+    #[test]
+    fn relaxed_calls_keep_explicit_presets_through_exhausted_rounds() {
+        let preference = super::super::super::agent_tools::ReviewPreferences::default();
         let exhausted = ReviewRoundCounts {
-            child_total: rounds::MAX_HIGH_REVIEW_ROUNDS,
-            child_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
-            total_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
+            child_total: 9,
+            child_in_turn: 9,
+            total_in_turn: 9,
+            routine_in_turn: 9,
+            task_in_turn: 9,
             ..Default::default()
         };
-        for request in [&round, &high] {
+        for purpose in ["review", "design_review"] {
+            let mut request: crate::managed_calls::Request = serde_json::from_value(json!({
+                "schema":1,"request_id":"r","purpose":purpose,"instruction":"Check the fixes",
+                "context":{"scope":"current-worktree"},"access":"read-only",
+                "conversation":{"mode":"fresh"},"labels":{"review_task":"t1"}
+            }))
+            .unwrap();
+            for (provider, id, model, family) in [
+                ("codex", "astra-6-3-max", "gpt-6.3-astra", "astra"),
+                ("claude-code", "fable-max", "claude-fable-5-1", "fable"),
+                (
+                    "antigravity",
+                    "gemini-neon-xhigh",
+                    "gemini-4-neon",
+                    "gemini-neon",
+                ),
+            ] {
+                let presets = json!([{"id":id,"values":{"model":model,"effort":"max"}}]);
+                let caller = (true, Some(Some(family)));
+                assert_eq!(
+                    admit(
+                        &request,
+                        &presets,
+                        provider,
+                        &preference,
+                        Some(id),
+                        caller,
+                        None
+                    )
+                    .unwrap(),
+                    id
+                );
+                assert!(
+                    admit(
+                        &request,
+                        &presets,
+                        provider,
+                        &preference,
+                        Some("unsigned"),
+                        caller,
+                        None
+                    )
+                    .is_err()
+                );
+                assert!(check_fresh_rounds(&request, provider, true, Some(id), exhausted).is_ok());
+                let mut continued = request.clone();
+                continued.conversation = serde_json::from_value(
+                    json!({"mode":"continue","child_session_id":"sess-child"}),
+                )
+                .unwrap();
+                assert!(
+                    admit_continuation(
+                        &continued,
+                        &presets,
+                        provider,
+                        &preference,
+                        (Some(id), true, exhausted),
+                        true
+                    )
+                    .is_ok()
+                );
+            }
+            assert_eq!(
+                check_fresh_rounds(&request, "codex-deepseek", false, None, exhausted).unwrap_err()
+                    ["error"]["code"],
+                "review_rounds_exhausted"
+            );
             assert_eq!(
                 admit_continuation(
-                    request,
-                    &gpt,
-                    "codex",
+                    &request,
+                    &json!([]),
+                    "claude-deepseek",
                     &preference,
-                    (Some("astra-6-3-medium"), false, exhausted),
+                    (None, true, exhausted),
                     false
                 )
                 .unwrap_err()["error"]["code"],
                 "review_rounds_exhausted"
             );
+            request.labels.insert("review_risk".into(), "high".into());
+            assert_eq!(
+                admit_continuation(
+                    &request,
+                    &astra_6_3(),
+                    "codex",
+                    &preference,
+                    (Some("astra-6-3-max"), true, exhausted),
+                    false
+                )
+                .unwrap_err()["error"]["code"],
+                "risk_reason_required"
+            );
         }
-        // Fresh task-bound reviews also enforce tier-aware round limits.
-        let mut fresh_routine: crate::managed_calls::Request = serde_json::from_value(json!({
-            "schema":1,"request_id":"r-fresh","purpose":"review","instruction":"Review",
-            "context":{"scope":"current-worktree"},"access":"read-only",
-            "conversation":{"mode":"fresh"},
-            "labels":{"review_task":"t1","review_risk":"routine"}
-        }))
-        .unwrap();
-        let one_task = ReviewRoundCounts {
-            task_in_turn: 1,
-            routine_in_turn: 1,
-            total_in_turn: 1,
-            ..Default::default()
-        };
-        assert_eq!(
-            check_fresh_rounds(&fresh_routine, "codex", false, None, one_task).unwrap_err()["error"]
-                ["code"],
-            "review_rounds_exhausted"
-        );
-        fresh_routine
-            .labels
-            .insert("review_risk".into(), "high".into());
-        assert!(check_fresh_rounds(&fresh_routine, "codex", false, None, one_task).is_ok());
-        let three_task = ReviewRoundCounts {
-            task_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
-            total_in_turn: rounds::MAX_HIGH_REVIEW_ROUNDS,
-            ..Default::default()
-        };
-        assert_eq!(
-            check_fresh_rounds(&fresh_routine, "codex", false, None, three_task).unwrap_err()["error"]
-                ["code"],
-            "review_rounds_exhausted"
-        );
     }
 
     #[test]
@@ -1595,8 +1637,8 @@ mod tests {
                 (false, Some(Some("opus"))),
                 None
             )
-            .unwrap_err()["error"]["code"],
-            "same_model"
+            .unwrap(),
+            "claude-opus-high"
         );
         assert_eq!(
             admit(
@@ -1621,8 +1663,8 @@ mod tests {
                 (true, Some(Some("gemini-neon"))),
                 None
             )
-            .unwrap_err()["error"]["code"],
-            "same_model"
+            .unwrap(),
+            "gemini-neon-high"
         );
     }
 
@@ -1747,8 +1789,7 @@ mod tests {
         assert_eq!(view["routine"]["preset"], "astra-6-3-medium");
         assert!(view.get("quota_mode").is_none());
 
-        // 2. Same-model exclusion: an Astra caller gets no Codex reviewer; a
-        // caller on a running 6.2 Sol session gets Astra 6.3 Medium.
+        // Codex has only Astra, so the same-model preference falls back.
         let high_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-high","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
@@ -1763,8 +1804,8 @@ mod tests {
             (true, Some(Some("astra"))),
             Some((&ample, now_ms)),
         )
-        .unwrap_err();
-        assert_eq!(astra_same["error"]["code"], "same_model");
+        .unwrap();
+        assert_eq!(astra_same, "astra-6-3-medium");
         assert_eq!(
             admit(
                 &high_req,
@@ -1778,8 +1819,7 @@ mod tests {
             .unwrap(),
             "astra-6-3-medium"
         );
-        // An explicit effort above high passes tier admission only with
-        // risk:high + reason (and is then checked by the approval gate).
+        // Explicit effort is independent of the automatic tier.
         assert_eq!(
             admit(
                 &high_req,
@@ -1793,14 +1833,14 @@ mod tests {
             .unwrap(),
             "astra-6-3-max"
         );
-        // Routine review always refuses High and above.
+        // Routine reviews accept stronger signed choices too.
         let routine_req: crate::managed_calls::Request = serde_json::from_value(json!({
             "schema":1,"request_id":"r-routine","purpose":"review","instruction":"i",
             "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
             "labels":{"review_risk":"routine"}
         })).unwrap();
         for stronger in ["astra-6-3-high", "astra-6-3-max"] {
-            let refused = admit(
+            let chosen = admit(
                 &routine_req,
                 &gpt,
                 "codex",
@@ -1809,8 +1849,8 @@ mod tests {
                 (false, Some(None)),
                 Some((&ample, now_ms)),
             )
-            .unwrap_err();
-            assert_eq!(refused["error"]["code"], "preset_outside_tier");
+            .unwrap();
+            assert_eq!(chosen, stronger);
         }
     }
 }

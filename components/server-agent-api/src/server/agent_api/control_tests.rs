@@ -417,6 +417,42 @@ fn delegate_with_inherited_mcp_can_choose_only_supported_colocated_runtime() {
 }
 
 #[tokio::test]
+async fn agent_creation_accepts_astra_above_high_but_still_refuses_retired_models() {
+    let fixture =
+        web::capability_exposure::test_support::Fixture::new(Arc::new(super::super::Bridge)).await;
+    let state = &fixture.state;
+    let parent = delegation_session(
+        &state.hub,
+        "planner",
+        "claude-code",
+        crate::execution_environment::fixture(),
+    );
+    let create = |model| json!({"body":{"provider":"codex","config":{"model":model,"reasoning_effort":"max"}}});
+    admit_write(
+        state,
+        &parent,
+        "sessions.create",
+        &create("gpt-6.3-astra"),
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        admit_write(
+            state,
+            &parent,
+            "sessions.create",
+            &create("gpt-6.2-astra"),
+            true
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "model_retired"
+    );
+}
+
+#[tokio::test]
 async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_preparation() {
     use crate::core::settings_keys::{AGENT_TOOLS_PREFIX, SESSION_CAPABILITIES_PREFIX};
     use crate::execution_environment::{ExecutionBinding, PreparationV1, RuntimeLocation};

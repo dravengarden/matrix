@@ -3492,6 +3492,22 @@ fn stop_transport_error(error: &Error) -> bool {
             ))
 }
 
+#[test]
+fn hibernation_accepts_only_idle_transport_closure() {
+    let stop = AtomicBool::new(true);
+    for detail in [
+        "Broken pipe (os error 32)",
+        "early eof",
+        "unexpected end of file",
+    ] {
+        let failure = || Err(Error::internal_error().data(detail));
+        assert!(settle_connection(failure(), false, false, &stop).is_ok());
+        assert!(settle_connection(failure(), true, false, &stop).is_err());
+        assert!(settle_connection(failure(), false, false, &AtomicBool::new(false)).is_err());
+    }
+    assert!(settle_connection(Err(Error::internal_error()), false, false, &stop).is_err());
+}
+
 /// Translate one incoming agent `SessionUpdate` into a Hub event.
 ///
 /// `config_option_update` is special-cased: rather than surfacing it as a
