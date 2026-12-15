@@ -39,7 +39,7 @@ export function browserReads(
   list: StandaloneBrowserList,
   index: BrowserIndexRow[] | undefined,
   previous: BrowserListState,
-): BrowserListState {
+): Extract<BrowserListState, { status: "ready" }> {
   const metadata = index ?? (previous.status === "ready" ? previous.index : undefined) ?? [];
   const accounts = metadata.filter((item) => item.origin !== "general");
   const general = new Map(

@@ -3,7 +3,7 @@
  * name is the dialog's shared title field. Creating lands the browser in the
  * dialog's folder and opens it as a Desktop workspace item. */
 import { MenuItem, Stack, Typography } from "@mui/material";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CockpitTextField } from "../desktop/modalCockpitViews";
 import { uiSize } from "../ui";
 import { type StandaloneBrowser, createBrowser, normalizeStartUrl } from "./api";
@@ -14,6 +14,22 @@ import {
   refreshBrowsers,
   useStandaloneBrowsers,
 } from "./store";
+
+export const CREATE_BROWSER_REQUEST = "cowboy:create-browser";
+
+/** The sidebar opens the same mounted Create dialog as New Session. */
+export function useBrowserRequest(enabled: boolean, open: boolean) {
+  const requested = useRef(false);
+  useEffect(() => {
+    if (!enabled || open) return;
+    const request = () => {
+      requested.current = true;
+    };
+    globalThis.addEventListener(CREATE_BROWSER_REQUEST, request);
+    return () => globalThis.removeEventListener(CREATE_BROWSER_REQUEST, request);
+  }, [enabled, open]);
+  return requested;
+}
 
 function capableMachines(state: BrowserListState): string[] {
   return state.status === "ready"

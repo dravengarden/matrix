@@ -252,3 +252,36 @@ test("[ci-count] 1000 Desktop rows: one status update invalidates one wrapper an
   }
   assert.equal(sessionShellInvalidations, 0);
 });
+
+test("root_browsers_follow_sessions_in_one_section", () => {
+  const browser = {
+    origin: "general" as const,
+    id: "brw-abc123",
+    browser_id: "brw-abc123",
+    folder_id: null,
+    label: "Research",
+    running: false,
+    state: null,
+    deleting: false,
+    pinned: false,
+    pinned_machine: null,
+    machines: [{ machine_id: "ovh", guarded: false }],
+    accounts: [],
+  };
+  const tree = buildSessionTree(
+    [{ id: "s", title: "Session", cwd: "/", status: "running" } as SessionMeta],
+    { folders: [], placement: {} },
+    new Set(),
+    [],
+    ["browser:brw-abc123", "session:s"],
+    undefined,
+    [],
+    [browser],
+    true,
+  );
+  assert.deepEqual(tree.rows.map(sessionTreeRowKey), ["s", "section:browsers"]);
+  const section = tree.rows[1];
+  assert(section?.kind === "browser" && "browsers" in section);
+  assert.deepEqual(section.browsers, [browser]);
+  assert(section.creatable);
+});

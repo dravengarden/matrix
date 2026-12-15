@@ -644,3 +644,18 @@ test("Desktop leading status and grip visibility is controlled only by Order mod
     }
   }
 });
+
+test("Desktop Enter opens browser workspace keys without running Session commands", () => {
+  const picks: string[] = [];
+  const ctx = { onPick: (key: string) => { picks.push(key); } } as SessionListCommandContext;
+  const keys = [
+    "browser:brw-abc123",
+    "browser:account/11111111-1111-4111-8111-111111111111",
+    "browser:shared/11111111-1111-4111-8111-111111111111",
+  ];
+  for (const key of keys) {
+    executeSessionRowCommand(ctx, "open", key, {} as HTMLElement);
+    executeSessionRowCommand(ctx, "toggleChildren", key, {} as HTMLElement);
+  }
+  assertEquals(picks, keys);
+});

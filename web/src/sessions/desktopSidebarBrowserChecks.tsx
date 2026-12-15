@@ -1,3 +1,4 @@
+import { checkBrowserSection } from "../standaloneBrowser/sidebarBrowserChecks";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { BrowserProductTheme } from "../browserProductTheme";
@@ -492,6 +493,7 @@ async function checkDesktopSessionChildFold(host: HTMLElement, row: (id: string)
 /** Run against the real Navigator, themes, row controller and command owner. */
 export async function checkDesktopSidebarRows(): Promise<string> {
   checkWholeRowDrag();
+  checkBrowserSection();
   const previousPeek = sidebarPeekMode.get();
   sidebarPeekMode.set(false);
   const fixture = await renderDesktopSidebarPreview();

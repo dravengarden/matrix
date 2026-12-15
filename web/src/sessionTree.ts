@@ -1,3 +1,4 @@
+import type { BrowserIndexRow } from "./standaloneBrowser/api";
 import type { SessionPinnedDoc } from "./api/pinnedDocsApi";
 import { pinnedDocKey } from "./pinnedDocs/model";
 import { childBucket, childRelation, groupSessionChildren, summarizeSessionChildren, visibleSessionChildren } from "./sessions/sessionChildGroups";
@@ -75,14 +76,20 @@ export interface PinnedDocRow {
   readonly depth: number;
   readonly folder: string | null;
 }
-/** A standalone Machine browser (chg-9c8gx3) in the Sessions tree. */
-export interface SidebarBrowser {
+export interface SidebarBrowser extends BrowserIndexRow {
   readonly browser_id: string;
-  readonly label: string;
-  readonly machine_id: string;
   readonly folder_id: string | null;
-  readonly deleting: boolean;
   readonly running: boolean;
+}
+/** Device-local fold key, outside the folder ID namespace. */
+export const BROWSER_SECTION_KEY = "section:browsers";
+export interface BrowserSectionRow {
+  readonly collapsed: boolean;
+  readonly kind: "browser";
+  readonly depth: 0;
+  readonly folder: null;
+  readonly browsers: readonly SidebarBrowser[];
+  readonly creatable: boolean;
 }
 export interface BrowserRow {
   readonly kind: "browser";
@@ -110,7 +117,7 @@ export interface SessionChildOverflowRow {
 }
 
 export type LegacySessionTreeRow = FolderRow | SessionRow | DraftRow | PinnedDocRow | BrowserRow | EmptyFolderRow;
-export type SessionTreeRow = LegacySessionTreeRow | SessionChildRow | SessionChildOverflowRow;
+export type SessionTreeRow = LegacySessionTreeRow | BrowserSectionRow | SessionChildRow | SessionChildOverflowRow;
 
 export interface SessionChildFoldOptions {
   expandedParents?: ReadonlySet<string>;
@@ -306,6 +313,7 @@ export function buildSessionTree(
   options?: SessionChildFoldOptions,
   pinnedDocs: readonly SessionPinnedDoc[] = [],
   browsers: readonly SidebarBrowser[] = [],
+  creatable = false,
 ): SessionTree {
   const ids = new Set(value.folders.map((folder) => folder.id));
   const folderParentOf = (folder: SessionFolder): string | null =>
@@ -378,7 +386,7 @@ export function buildSessionTree(
       }
     }
     const items: (SessionRow | DraftRow | PinnedDocRow | BrowserRow)[] = [
-      ...browsers.filter((browser) => folderOf.get(`browser:${browser.browser_id}`) === parent)
+      ...browsers.filter((browser) => parent !== null && folderOf.get(`browser:${browser.browser_id}`) === parent)
         .map((browser): BrowserRow => ({ kind: "browser", browser, depth, folder: parent })),
       ...liveDocs.filter((doc) => folderOf.get(pinnedDocKey(doc.id)) === parent)
         .sort((a, b) => b.updated_at_ms - a.updated_at_ms || a.id.localeCompare(b.id))
@@ -434,6 +442,12 @@ export function buildSessionTree(
     }
   };
   emit(null, 0);
+  // Root browsers form one disclosure after the ordered workspace items.
+  const root = browsers.filter((browser) => folderOf.get(`browser:${browser.browser_id}`) === null);
+  if (root.length || creatable) {
+    rows.push({ kind: "browser", browsers: root, depth: 0, folder: null, creatable,
+      collapsed: collapsed.has(BROWSER_SECTION_KEY) });
+  }
   return { rows, folderOf, parentOf, childrenByParent, childSummaries };
 }
 
@@ -451,6 +465,7 @@ export function workspaceOrderKey(row: SessionRow | DraftRow | PinnedDocRow | Br
 /** Stable list key of a row: the session id, `folder:<id>` or `empty:<id>`. */
 export function sessionTreeRowKey(row: SessionTreeRow): string {
   if (row.kind === "pinned_doc") return pinnedDocKey(row.doc.id);
+  if (row.kind === "browser" && "browsers" in row) return BROWSER_SECTION_KEY;
   if (row.kind === "browser") return `browser:${row.browser.browser_id}`;
   if (row.kind === "session-child-overflow") return `child-overflow:${row.parentId}`;
   return row.kind === "folder"
