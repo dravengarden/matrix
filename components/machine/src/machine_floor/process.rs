@@ -83,9 +83,19 @@ pub fn plugin(
     command: &mut Vec<String>,
     env: &mut BTreeMap<String, String>,
 ) -> Result<Option<String>> {
+    plugin_until(id, command, None, env)
+}
+
+pub fn plugin_until(
+    id: &str,
+    command: &mut Vec<String>,
+    expires_at_ms: Option<i64>,
+    env: &mut BTreeMap<String, String>,
+) -> Result<Option<String>> {
     if required(id) {
         check(id)?;
         let (unit, mut wrapped) = unit_args(env, true)?;
+        wrapped.push(serde_json::to_string(&expires_at_ms)?);
         wrapped.append(command);
         *command = wrapped;
         return Ok(Some(unit));

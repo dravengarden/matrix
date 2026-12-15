@@ -351,6 +351,7 @@ impl BrowserManager {
                 return Err(Reason::ConfinementUnverified);
             }
         }
+        require_live_floor(instance)?;
         let cgroup_dir = instance.cgroup_dir.clone();
         let runtime_dir = instance.runtime_dir.clone();
         let instance_id = instance.instance_id.clone();
@@ -393,6 +394,7 @@ impl BrowserManager {
         .await
         .unwrap_or(Err(Recheck::Unverified));
 
+        require_live_floor(instance)?;
         // Apply phase validation, pin checks, and denial-counter updates under
         // one live-state lock: ignore clean or inconclusive scans superseded by
         // teardown while preserving definite violations in a populated cgroup.
@@ -457,6 +459,17 @@ impl BrowserManager {
             }
         }
     }
+}
+
+pub(super) fn require_live_floor(instance: &Instance) -> Result<(), Reason> {
+    if let Some(reason) = instance.latched_reason() {
+        return Err(reason);
+    }
+    if !browser_floor_permits(instance.policy_variant, instance.network) {
+        latch_forced(instance, Reason::HostRequirements);
+        return Err(Reason::HostRequirements);
+    }
+    Ok(())
 }
 
 /// Why a confinement recheck did not pass.

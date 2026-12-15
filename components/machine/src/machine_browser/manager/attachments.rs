@@ -195,6 +195,9 @@ impl BrowserManager {
             Ok(instance) => instance,
             Err(event) => return Some((*event).with_request(request_id)),
         };
+        if let Err(reason) = supervision::require_live_floor(&instance) {
+            return Some(instance.state(Some(request_id.into())).with_reason(reason));
+        }
         let now = Instant::now();
         let renewed = {
             let mut live = instance.live.lock();

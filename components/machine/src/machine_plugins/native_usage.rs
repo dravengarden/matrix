@@ -502,9 +502,10 @@ impl MachinePluginStore {
             )
             .context("native_usage_collector_unavailable")?;
         verify_live_login(&active, profile, &resolved.environment)?;
-        resolved.floor_unit = crate::machine_floor::process::plugin(
+        resolved.floor_unit = crate::machine_floor::process::plugin_until(
             &profile.provider_id,
             &mut resolved.command,
+            Some(dispatch.expires_at_ms),
             &mut resolved.environment,
         )?
         .map(FloorUnit::prepare)
@@ -573,7 +574,7 @@ impl MachinePluginStore {
             return refuse("native_reset_unsupported");
         }
         before_expiry(&invocation, dispatch)?;
-        let (report, identity_started) = run_unstarted(&mut checked, &check).await?;
+        let report = run_unstarted(&mut checked, &check).await?;
         if let Some(lease) = crate::account_admission::current() {
             // The spend cannot start while the identity collector's tree is
             // still alive. Keep the account reservation between stages.
@@ -583,10 +584,9 @@ impl MachinePluginStore {
                 .context("account_exit_unconfirmed")?;
         }
         verify_reported_identity(&checked.environment, &report)?;
-        // The spend is the reset's second paced start: wait for its slot and
-        // a full spacing after the identity read's process actually spawned
-        // (monotonic), within the Controller's expiry.
-        let wait = spend_wait(dispatch, spacing, identity_started, unix_ms())?;
+        // systemd-run may have waited arbitrarily before starting the collector.
+        // Confirm its successful exit and identity before starting the pacing clock.
+        let wait = spend_wait(dispatch, spacing, unix_ms())?;
         if !wait.is_zero() {
             // Never hold the installation lifecycle across the paced wait;
             // after it, the exact selected release must still be active.
@@ -736,21 +736,15 @@ impl MachinePluginStore {
     }
 }
 
-/// When the spend may start: the Controller's paced slot and, when it sent the
-/// spacing, a full spacing after the identity read actually started. A spend
-/// that could then not start before the expiry is refused unsent.
-/// How long the spend waits from `now_ms`: until the Controller's absolute
-/// slot and a full `spacing` after the identity read spawned (monotonic).
-/// Refused (unsent) if it could then not start before the dispatch expiry.
+/// Wait the full spacing after confirmed identity completion, or until
+/// the Controller's absolute slot if later. Refuse an impossible deadline.
 fn spend_wait(
     dispatch: &crate::machine_protocol::NativeResetDispatch,
     spacing: i64,
-    identity_started: std::time::Instant,
     now_ms: i64,
 ) -> Result<Duration> {
     let millis = |value: i64| Duration::from_millis(u64::try_from(value).unwrap_or(0));
-    let wait = millis(dispatch.spend_not_before_ms.saturating_sub(now_ms))
-        .max(millis(spacing).saturating_sub(identity_started.elapsed()));
+    let wait = millis(dispatch.spend_not_before_ms.saturating_sub(now_ms)).max(millis(spacing));
     let wait_ms = i64::try_from(wait.as_millis()).unwrap_or(i64::MAX);
     ensure!(
         now_ms.saturating_add(wait_ms) < dispatch.expires_at_ms,
@@ -808,12 +802,9 @@ pub(super) fn unix_ms() -> i64 {
 async fn run_unstarted(
     resolved: &mut ResolvedPluginHostInvocation,
     payload: &serde_json::Value,
-) -> Result<(serde_json::Value, std::time::Instant)> {
-    let mut started = None;
+) -> Result<serde_json::Value> {
     let output = resolved
-        .run_bound(&serde_json::to_vec(payload)?, || {
-            started = Some(std::time::Instant::now());
-        })
+        .run_bound(&serde_json::to_vec(payload)?, || {})
         .await
         .map_err(|failure| {
             anyhow::anyhow!(if failure.error.to_string() == "containment_unavailable" {
@@ -822,22 +813,19 @@ async fn run_unstarted(
                 "native_reset_preflight_failed"
             })
         })?;
-    let started = started.context("native_reset_preflight_failed")?;
     // An authentication failure keeps its category so the Service backs off.
-    decode_host_response(&output)
-        .map_err(|failure| {
-            if failure
-                .error
-                .to_string()
-                .contains("Claude Code usage authentication required.")
-            {
-                anyhow::anyhow!("native_usage_authentication_required")
-            } else {
-                // The identity read failed before any spend: unsent.
-                anyhow::anyhow!("native_reset_preflight_failed")
-            }
-        })
-        .map(|report| (report, started))
+    decode_host_response(&output).map_err(|failure| {
+        if failure
+            .error
+            .to_string()
+            .contains("Claude Code usage authentication required.")
+        {
+            anyhow::anyhow!("native_usage_authentication_required")
+        } else {
+            // The identity read failed before any spend: unsent.
+            anyhow::anyhow!("native_reset_preflight_failed")
+        }
+    })
 }
 
 fn text(value: &serde_json::Value) -> Option<&str> {
@@ -1229,10 +1217,10 @@ mod tests {
         }
     }
 
-    /// The spend keeps a full spacing from the identity read's actual start
+    /// The spend keeps a full spacing from confirmed identity completion
     /// and is refused (unsent) if it could then not start before expiry.
     #[test]
-    fn the_spend_keeps_the_spacing_from_the_actual_identity_read() {
+    fn the_spend_keeps_the_spacing_from_confirmed_identity_completion() {
         let dispatch =
             |expires_at_ms, spend_not_before_ms| crate::machine_protocol::NativeResetDispatch {
                 plugin_version: "1".into(),
@@ -1242,23 +1230,17 @@ mod tests {
                 min_spacing_ms: Some(60_000),
             };
         let now = 1_000_000;
-        let started = std::time::Instant::now();
-        // An identity read that spawned late moves the spend past the slot.
-        let wait = spend_wait(&dispatch(i64::MAX, now), 60_000, started, now).unwrap();
-        assert!(wait > Duration::from_secs(59) && wait <= Duration::from_mins(1));
+        // Even if the wrapper started more than one interval ago, none of
+        // that delay counts toward the interval after the identity collector.
+        let wait = spend_wait(&dispatch(i64::MAX, now - 90_000), 60_000, now).unwrap();
+        assert_eq!(wait, Duration::from_secs(60));
         // A later absolute slot still wins.
         assert_eq!(
-            spend_wait(&dispatch(i64::MAX, now + 90_000), 60_000, started, now).unwrap(),
+            spend_wait(&dispatch(i64::MAX, now + 90_000), 60_000, now).unwrap(),
             Duration::from_secs(90)
         );
-        // Spacing already elapsed since the spawn: no wait.
-        let earlier = started.checked_sub(Duration::from_secs(61)).unwrap();
         assert_eq!(
-            spend_wait(&dispatch(i64::MAX, now), 60_000, earlier, now).unwrap(),
-            Duration::ZERO
-        );
-        assert_eq!(
-            spend_wait(&dispatch(now + 30_000, now), 60_000, started, now)
+            spend_wait(&dispatch(now + 30_000, now), 60_000, now)
                 .unwrap_err()
                 .to_string(),
             "native_reset_expired"

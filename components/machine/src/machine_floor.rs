@@ -73,6 +73,12 @@ impl Policy {
         }
         Ok(p)
     }
+    fn authorization(&self, ip: Ipv4Addr) -> observation::Authorization {
+        observation::Authorization {
+            anthropic: self.allows(Vendor::Anthropic, ip),
+            google: self.allows(Vendor::Google, ip),
+        }
+    }
     fn allows(&self, v: Vendor, ip: Ipv4Addr) -> bool {
         observation::valid_address(ip)
             && !self.deny_vendors.contains(&v)
@@ -105,16 +111,12 @@ pub fn configured() -> bool {
     }
     !cfg!(test) || FLOOR.get().is_some()
 }
-pub async fn install(path: Option<&Path>, key: &str) -> Result<()> {
+pub fn install(path: Option<&Path>, key: &str) -> Result<()> {
     let value = path.and_then(|path| Floor::load(path, key).ok());
     if value.is_none() {
         tracing::warn!("Machine floor unavailable, refusing vendor work");
     }
     ensure!(FLOOR.set(value).is_ok(), "duplicate machine floor");
-    // Survivor adoption runs before the first authenticated Controller connection.
-    if Floor::current().is_ok_and(|f| !f.policy.vendor.is_empty()) {
-        witness::prime().await;
-    }
     Ok(())
 }
 impl Floor {
@@ -179,6 +181,15 @@ fn vendor(id: &str) -> Option<Vendor> {
         "antigravity" | "antigravity.google" => Some(Vendor::Google),
         _ => None,
     }
+}
+// Inspection may run before the first authenticated connection. It never
+// publishes a dispatch permit. Every subsequent use needs a live witness.
+pub(crate) async fn inspect_browser_survivor() -> bool {
+    !configured()
+        || (witness::probe().await.is_ok()
+            && Floor::current().is_ok_and(|f| {
+                witness::address().is_ok_and(|ip| f.policy.allows(Vendor::Anthropic, ip))
+            }))
 }
 pub fn browser_allowed(guarded: bool) -> bool {
     guarded || check("claude-code").is_ok()
@@ -323,7 +334,9 @@ require_network = "ipv4_only_v1"
             let ip = address.parse().unwrap();
             assert!(policy.allows(Vendor::Google, ip));
             assert!(!policy.allows(Vendor::Anthropic, ip));
-            assert!(!parse(&header).unwrap().allows(Vendor::Google, ip));
+            assert!(!parse(&header).unwrap().authorization(ip).google);
+            assert!(policy.authorization(ip).google);
+            assert!(!policy.authorization(ip).anthropic);
             assert!(
                 !parse(&lan.replace("[\"anthropic\"]", "[\"anthropic\",\"google\"]"))
                     .unwrap()

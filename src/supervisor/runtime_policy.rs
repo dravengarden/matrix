@@ -56,6 +56,13 @@ impl Supervisor {
             .admit(provider, machine, Operation::Runtime)
     }
 
+    /// A disconnected runtime can wait for new proof only if both host
+    /// restrictions still select its exact enrollment. Never admits a launch.
+    pub fn runtime_can_await_evidence(&self, provider: &str, machine: &str, key: &str) -> bool {
+        self.runtime_restrictions
+            .can_await_evidence(provider, machine, key)
+    }
+
     /// Ordinary portable credentials replicate independently of placement.
     pub fn credential_delivery_allowed(&self, provider: &str, machine: &str) -> bool {
         self.runtime_restrictions

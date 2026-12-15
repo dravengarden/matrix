@@ -232,7 +232,11 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
     assert_eq!(policy.input_id(Input::WorkspaceMachine), Some("local"));
     assert!(policy.maximum.permits_tool("skills.list"));
     assert_eq!(policy.maximum.mcp, Some(Vec::new()));
-    assert!(live::machine_floors(state, "local", "hawk").await.is_err());
+    assert!(
+        live::machine_floors(state, "local", "hawk", None)
+            .await
+            .is_err()
+    );
     let child = registration("orchestrated");
     reserve_orchestrated(state, &child, &meta)
         .await

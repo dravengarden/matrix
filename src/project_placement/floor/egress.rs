@@ -27,6 +27,7 @@ pub(super) fn verify(policy: &Policy, vendor: Vendor, machine: &str) -> Result<(
             address: e.facts.ipv4_egress,
             digest: &e.facts.floor_file_digest,
             ipv4_only: e.facts.confinement_capable,
+            authorized: e.facts.authorized,
         });
     policy.verify(vendor, proof.as_ref())
 }
@@ -132,6 +133,10 @@ mod tests {
                 EgressConnection::new(machine, "epoch", RetirementFence::new(), key.into());
             let allowed = |vendor| verify(&policy, vendor, machine).is_ok();
             let facts = Facts {
+                authorized: Authorization {
+                    anthropic: true,
+                    google: true,
+                },
                 ipv4_egress: address.parse().unwrap(),
                 global_ipv6_route: true,
                 confinement_capable: true,
@@ -155,6 +160,17 @@ mod tests {
             };
             for (observation, valid) in [
                 (facts.clone(), true),
+                // A deny-only floor can have a perfectly valid pinned digest and probe.
+                (
+                    Facts {
+                        authorized: Authorization {
+                            anthropic: false,
+                            google: false,
+                        },
+                        ..facts.clone()
+                    },
+                    false,
+                ),
                 (
                     Facts {
                         confinement_capable: false,
@@ -220,6 +236,10 @@ mod tests {
         let allowed = || verify(&policy, Vendor::Anthropic, machine).is_ok();
         assert!(!allowed());
         let facts = Facts {
+            authorized: Authorization {
+                anthropic: true,
+                google: true,
+            },
             ipv4_egress: "192.0.2.42".parse().unwrap(),
             global_ipv6_route: true,
             confinement_capable: true,
@@ -258,6 +278,18 @@ mod tests {
             link.pending = Some((nonce.clone(), Instant::now() - age));
             link.consume(&sign(f, epoch, nonce), now);
         };
+        for (anthropic, google) in [(true, false), (false, true), (false, false)] {
+            let observed = Facts {
+                authorized: Authorization { anthropic, google },
+                ..facts.clone()
+            };
+            submit(&mut link, observed, "epoch", Duration::ZERO, 1000);
+            assert_eq!(allowed(), anthropic);
+            assert_eq!(
+                verify(&policy, Vendor::Antigravity, machine).is_ok(),
+                google
+            );
+        }
         submit(&mut link, facts.clone(), "epoch", REFRESH, 1000);
         assert!(!allowed());
         submit(&mut link, facts.clone(), "wrong", Duration::ZERO, 1000);

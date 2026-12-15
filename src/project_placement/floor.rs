@@ -195,7 +195,13 @@ impl Policy {
             .machines
             .get(proof.enrollment)
             .ok_or(Refusal::InvalidEvidence)?;
-        if !self.rule(vendor).matches(m)
+        let authorized = match vendor {
+            Vendor::Anthropic => proof.authorized.anthropic,
+            Vendor::Antigravity => proof.authorized.google,
+            Vendor::Other => unreachable!(),
+        };
+        if !authorized
+            || !self.rule(vendor).matches(m)
             || !valid_address(proof.address)
             || m.ipv4_egress.is_some_and(|pin| pin != proof.address)
             || m.floor_file_digest != proof.digest
@@ -222,11 +228,19 @@ struct VerifiedEgress<'a> {
     address: Ipv4Addr,
     digest: &'a str,
     ipv4_only: bool,
+    authorized: super::observation::Authorization,
 }
 
+enum PolicySource {
+    Host {
+        path: PathBuf,
+        target: PathBuf,
+    },
+    #[cfg(any(test, feature = "test-support"))]
+    Fixture,
+}
 pub(super) struct PlacementFloor {
-    path: PathBuf,
-    target: PathBuf,
+    source: PolicySource,
     policy: Policy,
 }
 impl std::fmt::Debug for PlacementFloor {
@@ -240,17 +254,44 @@ impl PlacementFloor {
         let target = immutable_target(path)?;
         let policy = Policy::parse(&std::fs::read_to_string(&target)?)?;
         Ok(Self {
-            path: path.into(),
-            target,
+            source: PolicySource::Host {
+                path: path.into(),
+                target,
+            },
             policy,
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn fixture(text: &str) -> Result<Self> {
+        Ok(Self {
+            source: PolicySource::Fixture,
+            policy: Policy::parse(text)?,
+        })
+    }
+
+    fn current(&self) -> bool {
+        match &self.source {
+            PolicySource::Host { path, target } => {
+                immutable_target(path).is_ok_and(|p| p == *target)
+                    && std::fs::File::open(target).is_ok()
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            PolicySource::Fixture => true,
+        }
+    }
+
+    // For refusal classification only. This never establishes live evidence.
+    pub(super) fn enrolled(&self, vendor: Vendor, key: &str) -> bool {
+        self.current()
+            && super::observation::enrollment(key)
+                .ok()
+                .and_then(|digest| self.policy.machines.get(&digest))
+                .is_some_and(|machine| self.policy.rule(vendor).matches(machine))
+    }
+
     pub(super) fn check(&self, vendor: Vendor, machine: &str) -> Result<(), Refusal> {
-        // Replacement requires a new launch. Never keep authorizing against a stale file.
-        if !immutable_target(&self.path).is_ok_and(|p| p == self.target)
-            || std::fs::File::open(&self.target).is_err()
-        {
+        if !self.current() {
             return Err(Refusal::MissingPolicy);
         }
         egress::verify(&self.policy, vendor, machine)
@@ -413,6 +454,10 @@ exactly_one_machine = false
             digest: &"d".repeat(64),
             address: "192.168.0.96".parse().unwrap(),
             ipv4_only: true,
+            authorized: super::super::observation::Authorization {
+                anthropic: true,
+                google: true,
+            },
         };
         assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_ok());
         proof.address = "192.168.0.57".parse().unwrap();
@@ -486,6 +531,10 @@ exactly_one_machine = false
             digest: &"b".repeat(64),
             address: "192.0.2.42".parse().unwrap(),
             ipv4_only: true,
+            authorized: super::super::observation::Authorization {
+                anthropic: true,
+                google: true,
+            },
         };
         for machine in ["ovh", "hawk"] {
             for key in ["a", "c"] {

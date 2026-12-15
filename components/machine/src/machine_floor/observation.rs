@@ -28,12 +28,19 @@ pub fn enrollment(key: &str) -> Result<String> {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Facts {
+    pub authorized: Authorization,
     pub ipv4_egress: Ipv4Addr,
     pub global_ipv6_route: bool,
     pub floor_file_digest: String,
     pub confinement_capable: bool,
     pub boot_id: String,
     pub observed_at_ms: i64,
+}
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Authorization {
+    pub anthropic: bool,
+    pub google: bool,
 }
 impl Facts {
     pub fn proof(&self, epoch: &str, challenge: &str) -> Result<Vec<u8>> {

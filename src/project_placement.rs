@@ -160,6 +160,36 @@ impl RuntimeRestrictions {
     }
 
     pub(crate) fn admit(&self, provider: &str, machine: &str, operation: Operation) -> bool {
+        let (vendor, pinned, unmapped) = self.static_guards(provider, machine, operation);
+        let live = match unmapped {
+            Some(reason) => Err(reason),
+            None => self.guard_b(vendor, machine),
+        };
+        floor::record(operation, vendor, pinned, live)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_test_inventory(bindings: &[String], text: &str) -> anyhow::Result<Self> {
+        Ok(Self(
+            Self::parse_bindings(bindings)?,
+            HostFloor::Enforced(PlacementFloor::fixture(text)?),
+        ))
+    }
+
+    pub(crate) fn can_await_evidence(&self, provider: &str, machine: &str, key: &str) -> bool {
+        let (vendor, pinned, unmapped) = self.static_guards(provider, machine, Operation::Runtime);
+        pinned
+            && unmapped.is_none()
+            && vendor != Vendor::Other
+            && matches!(&self.1, HostFloor::Enforced(floor) if floor.enrolled(vendor, key))
+    }
+
+    fn static_guards(
+        &self,
+        provider: &str,
+        machine: &str,
+        operation: Operation,
+    ) -> (Vendor, bool, Option<Refusal>) {
         use cowboy_provider_sdk::backend::{backend_parts, legacy_backend};
         let key = restriction_key(provider);
         let backend = legacy_backend(key).unwrap_or(key);
@@ -185,8 +215,8 @@ impl RuntimeRestrictions {
                     || self.allows(provider, machine)
             }
         };
-        let b = if vendor != Vendor::Other && guard.is_none() {
-            Err(
+        let unmapped = if vendor != Vendor::Other && guard.is_none() {
+            Some(
                 if matches!(base, "pi" | "matrix-pi" | "matrix-pi-anthropic") {
                     Refusal::ForbiddenSchema
                 } else {
@@ -194,9 +224,9 @@ impl RuntimeRestrictions {
                 },
             )
         } else {
-            self.guard_b(vendor, machine)
+            None
         };
-        floor::record(operation, vendor, a, b)
+        (vendor, a, unmapped)
     }
 
     fn guard_b(&self, vendor: Vendor, machine: &str) -> Result<(), Refusal> {

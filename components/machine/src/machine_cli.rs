@@ -560,7 +560,7 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
     let _file_buffers_policy =
         crate::config::file_buffers::start(device_config.clone(), file_buffers_policy.clone())?;
     let identity = MachineIdentity::load_or_create(&args.state_dir)?;
-    crate::machine_floor::install(args.machine_floor.as_deref(), identity.public_key()).await?;
+    crate::machine_floor::install(args.machine_floor.as_deref(), identity.public_key())?;
     let bootstrap_acp_generation = startup::bootstrap_generation(&args);
     let components = Arc::new(ComponentStore::new(
         args.state_dir.join("components"),
@@ -1666,7 +1666,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
             }
         }
     }.await;
-    // Revoke queued Plugin effects before cleaning up this connection's I/O.
+    drop(witness);
     drop(plugin_execution);
     // Login tasks belong to this authenticated connection. They cannot promote
     // credentials after it is gone, nor retain each other's channel senders.

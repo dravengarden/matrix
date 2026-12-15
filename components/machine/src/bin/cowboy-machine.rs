@@ -50,6 +50,11 @@ fn run_floor_helper(plugin: bool) -> anyhow::Result<()> {
         .into_iter()
         .map(|key| Ok((key.clone(), std::env::var(key)?)))
         .collect::<anyhow::Result<std::collections::BTreeMap<_, _>>>()?;
+    let expires_at_ms = if plugin {
+        serde_json::from_str(&args.next().context("missing collector deadline")?)?
+    } else {
+        None
+    };
     let program = args.next().context("missing helper command")?;
     if !plugin {
         return Err(std::process::Command::new(program)
@@ -64,14 +69,13 @@ fn run_floor_helper(plugin: bool) -> anyhow::Result<()> {
     let output = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(
-            cowboy_machine::plugin_process::run_plugin_command_with_environment(
-                &program,
-                &args.collect::<Vec<_>>(),
-                &input,
-                &env,
-            ),
-        )
+        .block_on(cowboy_machine::plugin_process::run_floor_collector(
+            &program,
+            &args.collect::<Vec<_>>(),
+            &input,
+            &env,
+            expires_at_ms,
+        ))
         .map_err(|e| e.error)?;
     std::io::stdout().write_all(&output.stdout)?;
     std::io::stderr().write_all(&output.stderr)?;

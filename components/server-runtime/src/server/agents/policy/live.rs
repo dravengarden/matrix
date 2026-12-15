@@ -3,29 +3,20 @@
 use super::*;
 use crate::store::policy_profiles::snapshot::Snapshot;
 
-// Only the missing connection of an enrolled, non-revoked Machine is transient.
-// Never classify text propagated by another policy source as retryable.
-#[derive(Debug)]
-struct MachineDisconnected;
-impl std::fmt::Display for MachineDisconnected {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("machine_disconnected")
-    }
-}
-
 pub(in crate::server) const RESUME_RETRY: &str = "retry";
-fn resume_error(error: anyhow::Error) -> &'static str {
-    if error.is::<MachineDisconnected>() {
-        RESUME_RETRY
-    } else {
-        "policy_refused"
-    }
+
+/// Sticky across both sessions and all ancestors. Only resume_child can
+/// create this inspection, and it cannot succeed after a deferral.
+#[derive(Default)]
+pub(super) struct Resume {
+    pub(super) disconnected: bool,
 }
 
 pub(super) async fn machine_floors(
     state: &AppState,
     runtime: &str,
     execution: &str,
+    mut resume: Option<(&Snapshot, &mut Resume)>,
 ) -> Result<Vec<Floor>> {
     use crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION;
     if runtime == "local" || execution == "local" {
@@ -87,18 +78,6 @@ pub(super) async fn machine_floors(
             Input::WorkspaceCapabilities,
         ),
     ] {
-        let protocol = state
-            .machine_control
-            .connection_protocol(id)
-            .context(MachineDisconnected)?
-            .1;
-        let mut policy = placement(runtime);
-        if protocol < MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION {
-            policy.mcp = Some(Vec::new());
-        }
-        if !state.machine_control.supports_managed_resume(id) {
-            policy.denials.insert("managed_resume".into());
-        }
         let revision = revision_of(&json!([
             record.platform,
             record.architecture,
@@ -106,7 +85,29 @@ pub(super) async fn machine_floors(
             record.fingerprint
         ]))?;
         rows.push(floor(kind, id, revision, placement(runtime)));
-        rows.push(floor(capabilities, id, u64::from(protocol), policy));
+        let mut policy = placement(runtime);
+        let revision = if let Some((_, protocol)) = state.machine_control.connection_protocol(id) {
+            if protocol < MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION {
+                policy.mcp = Some(Vec::new());
+            }
+            if !state.machine_control.supports_managed_resume(id) {
+                policy.denials.insert("managed_resume".into());
+            }
+            u64::from(protocol)
+        } else {
+            // No live capability can be inferred here. Keep the frozen ceiling
+            // while checking independently available denials, then wait.
+            let (snapshot, pending) = resume.as_mut().context("machine_disconnected")?;
+            pending.disconnected = true;
+            ensure!(
+                snapshot.input_id(capabilities) == Some(id),
+                "authority_changed"
+            );
+            snapshot
+                .input_revision(capabilities)
+                .context("missing_floor")?
+        };
+        rows.push(floor(capabilities, id, revision, policy));
     }
     Ok(rows)
 }
@@ -209,14 +210,23 @@ pub(in crate::server) async fn check(state: &AppState, id: &str) -> Result<(), S
         })
 }
 
+fn resume_refusal(cause: anyhow::Error) -> &'static str {
+    tracing::debug!(
+        depth = cause.chain().count(),
+        "managed resume policy refused"
+    );
+    "policy_refused"
+}
+
 pub(in crate::server) async fn resume_child(
     state: &AppState,
     record: &crate::managed_calls::lifecycle::Record,
 ) -> Result<(), &'static str> {
     let parent = &record.placement.parent_session_id;
-    let parent_policy = Box::pin(super::current(state, parent))
+    let mut pending = Resume::default();
+    let parent_policy = Box::pin(super::evaluate(state, parent, Some(&mut pending)))
         .await
-        .map_err(resume_error)?;
+        .map_err(resume_refusal)?;
     if let Some(policy) = parent_policy {
         let (Some(info), Some(db)) = (state.hub.session_info(parent), &state.store) else {
             return Err("policy_refused");
@@ -237,49 +247,18 @@ pub(in crate::server) async fn resume_child(
             return Err("policy_refused");
         }
     }
-    let child = Box::pin(super::current(state, &record.child_session_id))
-        .await
-        .map_err(resume_error)?;
+    let child = Box::pin(super::evaluate(
+        state,
+        &record.child_session_id,
+        Some(&mut pending),
+    ))
+    .await
+    .map_err(resume_refusal)?;
     if child.is_some_and(|policy| policy.denials.contains("managed_resume")) {
         return Err("policy_refused");
     }
-    Ok(())
-}
-
-#[cfg(test)]
-#[tokio::test]
-async fn resume_retries_only_disconnected_enrolled_machine() -> Result<()> {
-    use base64::Engine as _;
-    let fixture = peer_notices::tests::fixture().await;
-    let state = &fixture.state;
-    let db = store(state)?;
-    let key = base64::engine::general_purpose::STANDARD.encode([9_u8; 32]);
-    let token = db.create_machine_enrollment("hawk", "Hawk", 60).await?;
-    db.consume_machine_enrollment(&token, &format!("ssh-ed25519 {key}"), &key)
-        .await?;
-    let check = || async {
-        machine_floors(state, "hawk", "hawk")
-            .await
-            .map(drop)
-            .map_err(resume_error)
-    };
-    assert_eq!(check().await, Err(RESUME_RETRY));
-    assert_eq!(
-        machine_floors(state, "hawk", "missing")
-            .await
-            .map(drop)
-            .map_err(resume_error),
-        Err("policy_refused")
-    );
-    db.revoke_machine("hawk").await?;
-    assert_eq!(check().await, Err("policy_refused"));
-    for reason in [
-        "machine_disconnected",
-        "missing_floor",
-        "session_policy_mismatch",
-        "placement_denied",
-    ] {
-        assert_eq!(resume_error(anyhow::Error::msg(reason)), "policy_refused");
+    if pending.disconnected {
+        return Err(RESUME_RETRY);
     }
     Ok(())
 }

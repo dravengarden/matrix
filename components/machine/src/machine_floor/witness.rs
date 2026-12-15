@@ -4,16 +4,41 @@ use parking_lot::Mutex;
 use std::{
     fs,
     net::UdpSocket,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite::Message;
 type Writer = UnboundedSender<Message>;
-static PROBE: Mutex<Option<Instant>> = Mutex::new(None);
+// The connection and its monitor must both remain alive. A late probe on
+// a replaced socket can update only its own permit.
+struct Permit {
+    writer: Writer,
+    observed: Mutex<Option<Instant>>,
+}
+static ACTIVE: Mutex<Weak<Permit>> = Mutex::new(Weak::new());
+impl Permit {
+    fn valid(&self) -> bool {
+        !self.writer.is_closed()
+            && self
+                .observed
+                .lock()
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(90))
+    }
+    fn clear(&self) {
+        *self.observed.lock() = None;
+    }
+}
 pub(super) fn capable() -> bool {
-    PROBE
-        .lock()
-        .is_some_and(|at| at.elapsed() < Duration::from_secs(90))
+    ACTIVE.lock().upgrade().is_some_and(|p| p.valid())
+}
+struct Monitor(Weak<Permit>);
+impl Drop for Monitor {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.upgrade() {
+            p.clear();
+        }
+    }
 }
 // UDP connect performs a kernel route lookup without transmitting a packet.
 pub(super) fn address() -> Result<Ipv4Addr> {
@@ -41,11 +66,7 @@ fn routes() -> Result<(Ipv4Addr, bool, String)> {
             .into(),
     ))
 }
-pub(super) async fn prime() {
-    let ok = probe().await.is_ok();
-    *PROBE.lock() = ok.then(Instant::now);
-}
-async fn probe() -> Result<()> {
+pub(super) async fn probe() -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "unsupported confinement");
     let status = tokio::time::timeout(
         Duration::from_secs(8),
@@ -74,18 +95,40 @@ fn send(tx: &Writer, raw: &str) {
 }
 // Serialize challenges per socket. Neither a failed probe nor a late reply
 // from a retired writer can refresh the next connection.
-pub(crate) struct Witness(Option<tokio::sync::mpsc::Sender<String>>);
+pub(crate) struct Witness(Option<(tokio::sync::mpsc::Sender<String>, Arc<Permit>)>);
+impl Drop for Witness {
+    fn drop(&mut self) {
+        if let Some((_, permit)) = &self.0 {
+            let mut active = ACTIVE.lock();
+            if active.ptr_eq(&Arc::downgrade(permit)) {
+                *active = Weak::new();
+            }
+        }
+    }
+}
 impl Witness {
     pub(crate) fn start(identity: &MachineIdentity, epoch: &str, writer: &Writer) -> Self {
         if !configured() {
             return Self(None);
         }
         let (tx, rx) = tokio::sync::mpsc::channel(1);
-        tokio::spawn(serve(identity.clone(), epoch.into(), writer.clone(), rx));
-        Self(Some(tx))
+        let permit = Arc::new(Permit {
+            writer: writer.clone(),
+            observed: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&permit);
+        *ACTIVE.lock() = weak.clone();
+        tokio::spawn(serve(
+            identity.clone(),
+            epoch.into(),
+            writer.clone(),
+            rx,
+            Monitor(weak),
+        ));
+        Self(Some((tx, permit)))
     }
     pub(crate) fn respond(&self, value: &[u8]) {
-        if let Some(tx) = &self.0
+        if let Some((tx, _)) = &self.0
             && let Some(nonce) = value.strip_prefix(PREFIX.as_bytes())
             && nonce.len() == 32
             && nonce.iter().all(u8::is_ascii_hexdigit)
@@ -99,13 +142,15 @@ async fn observe(key: MachineIdentity, epoch: String, challenge: String) -> Resu
     let capable = probe().await.is_ok();
     tokio::task::spawn_blocking(move || {
         let (ipv4_egress, global_ipv6_route, boot_id) = routes()?;
+        let floor = Floor::current()?;
         let facts = Facts {
+            authorized: floor.policy.authorization(ipv4_egress),
             ipv4_egress,
             global_ipv6_route,
             boot_id,
             observed_at_ms: chrono::Utc::now().timestamp_millis(),
             confinement_capable: capable,
-            floor_file_digest: Floor::current()?.digest.clone(),
+            floor_file_digest: floor.digest.clone(),
         };
         let signature = key.sign(&facts.proof(&epoch, &challenge)?)?;
         Ok((
@@ -125,11 +170,15 @@ async fn serve(
     epoch: String,
     tx: Writer,
     mut challenges: tokio::sync::mpsc::Receiver<String>,
+    lifetime: Monitor,
 ) {
     use tokio::io::{AsyncBufReadExt, BufReader};
     // A legacy Controller never requests this extension. Do not send it
     // unsolicited invalidations, including when the local policy is missing.
     while let Some(challenge) = challenges.recv().await {
+        if let Some(p) = lifetime.0.upgrade() {
+            p.clear();
+        }
         let Ok(mut monitor) = tokio::process::Command::new("ip")
             .args(["monitor", "route", "address", "rule"])
             .stdout(std::process::Stdio::piped())
@@ -162,8 +211,9 @@ async fn serve(
                     value = &mut response, if pending => {
                         pending = false;
                         let Ok((capable, raw)) = value else { break None };
-                        *PROBE.lock() = capable.then(Instant::now);
-                        send(&tx, &raw);
+                        let Some(p) = lifetime.0.upgrade() else { return };
+                        if tx.send(Message::Text(format!("{PREFIX}{raw}").into())).is_err() { return; }
+                        *p.observed.lock() = capable.then(Instant::now);
                     }
                     challenge = challenges.recv() => {
                         let Some(challenge) = challenge else { return };
@@ -174,7 +224,33 @@ async fn serve(
             let Some(challenge) = change else { break };
             next = challenge;
         }
-        *PROBE.lock() = None;
+        if let Some(p) = lifetime.0.upgrade() {
+            p.clear();
+        }
         send(&tx, "");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn witness_lifetime_and_monitor_fence_dispatch() {
+    let (writer, rx) = tokio::sync::mpsc::unbounded_channel();
+    let permit = Arc::new(Permit {
+        writer,
+        observed: Mutex::new(None),
+    });
+    assert!(!permit.valid());
+    let monitor = Monitor(Arc::downgrade(&permit));
+    *permit.observed.lock() = Some(Instant::now());
+    assert!(permit.valid());
+    drop(monitor);
+    assert!(!permit.valid());
+    *permit.observed.lock() = Some(Instant::now());
+    drop(rx);
+    assert!(!permit.valid());
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    let witness = Witness(Some((tx, permit.clone())));
+    *ACTIVE.lock() = Arc::downgrade(&permit);
+    drop(witness);
+    assert!(ACTIVE.lock().upgrade().is_none());
 }
