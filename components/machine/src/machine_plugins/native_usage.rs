@@ -634,17 +634,7 @@ impl MachinePluginStore {
                 || {},
             )
             .await
-            .map_err(|failure| PluginHostInvocationFailure {
-                started: failure.started,
-                // A spend that provably never spawned is a pre-start refusal.
-                error: anyhow::anyhow!(if failure.started {
-                    "native_reset_outcome_unknown"
-                } else if failure.error.to_string() == "containment_unavailable" {
-                    "containment_unavailable"
-                } else {
-                    "native_reset_preflight_failed"
-                }),
-            })?;
+            .map_err(|failure| reset_failure(failure.started, &failure.error))?;
         // Held through the spend, as Service resets do.
         drop(lifecycle);
         // The collector answers every reset, refused or not, on stdout. Only
@@ -797,6 +787,22 @@ pub(super) fn unix_ms() -> i64 {
         })
 }
 
+fn reset_failure(started: bool, error: &anyhow::Error) -> PluginHostInvocationFailure {
+    let code = if started {
+        "native_reset_outcome_unknown"
+    } else {
+        match error.to_string().as_str() {
+            "native_reset_expired" => "native_reset_expired",
+            "containment_unavailable" => "containment_unavailable",
+            _ => "native_reset_preflight_failed",
+        }
+    };
+    PluginHostInvocationFailure {
+        started,
+        error: anyhow::anyhow!(code),
+    }
+}
+
 /// Run a read-only collector invocation that must not have reached anything
 /// yet from the caller's point of view: any failure is "not started".
 async fn run_unstarted(
@@ -806,13 +812,7 @@ async fn run_unstarted(
     let output = resolved
         .run_bound(&serde_json::to_vec(payload)?, || {})
         .await
-        .map_err(|failure| {
-            anyhow::anyhow!(if failure.error.to_string() == "containment_unavailable" {
-                "containment_unavailable"
-            } else {
-                "native_reset_preflight_failed"
-            })
-        })?;
+        .map_err(|failure| reset_failure(false, &failure.error).error)?;
     // An authentication failure keeps its category so the Service backs off.
     decode_host_response(&output).map_err(|failure| {
         if failure
@@ -958,6 +958,11 @@ impl ResolvedPluginHostInvocation {
             on_started,
         )
         .await;
+        let result = if self.floor_unit.is_some() {
+            result.and_then(crate::plugin_process::floor_reply::decode)
+        } else {
+            result
+        };
         FloorUnit::finish_optional(self.floor_unit.take())
             .await
             .map_err(|error| crate::plugin_process::PluginCommandFailure {
@@ -1029,6 +1034,30 @@ mod tests {
                 .is_none()
         );
     }
+    #[tokio::test]
+    async fn floor_collector_refusal_survives_reset_reply_and_cannot_be_forged() {
+        use crate::plugin_process::{floor_reply, run_floor_collector};
+        let expired = run_floor_collector("true", &[], b"", &BTreeMap::new(), Some(1)).await;
+        let reply = floor_reply::encode(expired).unwrap();
+        let imitation = crate::plugin_process::PluginCommandOutput {
+            status: reply.status,
+            stdout: reply.stdout.clone(),
+            stderr: Vec::new(),
+        };
+        let refusal = floor_reply::decode(reply).unwrap_err();
+        let failure = reset_failure(refusal.started, &refusal.error);
+        let code = crate::machine_protocol::native_usage_error_code(&failure.error.to_string());
+        assert_eq!(code, "native_reset_expired");
+        assert!(!failure.started);
+        assert!(crate::machine_protocol::reset_refusal_unsent(
+            Some(failure.started),
+            code
+        ));
+        let output = floor_reply::decode(floor_reply::encode(Ok(imitation)).unwrap()).unwrap();
+        assert!(!output.status.success());
+        assert!(decode_host_response(&output).is_err());
+    }
+
     #[tokio::test]
     async fn native_home_guard_blocks_its_account_but_not_other_accounts_or_installations() {
         let dir = tempfile::tempdir().unwrap();

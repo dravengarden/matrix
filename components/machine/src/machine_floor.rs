@@ -182,18 +182,6 @@ fn vendor(id: &str) -> Option<Vendor> {
         _ => None,
     }
 }
-// Inspection may run before the first authenticated connection. It never
-// publishes a dispatch permit. Every subsequent use needs a live witness.
-pub(crate) async fn inspect_browser_survivor() -> bool {
-    !configured()
-        || (witness::probe().await.is_ok()
-            && Floor::current().is_ok_and(|f| {
-                witness::address().is_ok_and(|ip| f.policy.allows(Vendor::Anthropic, ip))
-            }))
-}
-pub fn browser_allowed(guarded: bool) -> bool {
-    guarded || check("claude-code").is_ok()
-}
 pub fn required(id: &str) -> bool {
     configured() && vendor(id).is_some()
 }

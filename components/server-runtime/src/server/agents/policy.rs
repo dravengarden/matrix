@@ -174,10 +174,6 @@ async fn checked_inputs(
     );
     if !state.supervisor.runtime_allowed(&provider, runtime) {
         let (_, pending) = resume.as_mut().context("placement_denied")?;
-        ensure!(
-            state.machine_control.connection_protocol(runtime).is_none(),
-            "placement_denied"
-        );
         let key = db
             .machine_public_key(runtime)
             .await?
@@ -188,7 +184,16 @@ async fn checked_inputs(
                 .runtime_can_await_evidence(&provider, runtime, &key),
             "placement_denied"
         );
-        pending.disconnected = true;
+        // A valid first reply may have arrived during the enrollment read.
+        ensure!(
+            state
+                .machine_control
+                .connection_protocol(runtime)
+                .is_none_or(|(token, _)| token.initial_witness_pending())
+                || state.supervisor.runtime_allowed(&provider, runtime),
+            "placement_denied"
+        );
+        pending.deferred = true;
     }
     let mut rows = account_floors(
         state, owner, member, &registry, &provider, initiated, credential,
@@ -521,10 +526,10 @@ async fn evaluate(
     mut resume: Option<&mut live::Resume>,
 ) -> Result<Option<EffectivePolicy>> {
     let result = current_at(state, session, 0, resume.as_deref_mut()).await;
-    let disconnected = resume.is_some_and(|r| r.disconnected);
+    let deferred = resume.is_some_and(|r| r.deferred);
     if let Some(info) = state.hub.session_info(session) {
         match &result {
-            Ok(Some(policy)) if !disconnected => {
+            Ok(Some(policy)) if !deferred => {
                 cache_memory(state, session, info.meta.active_agent_no, policy)
             }
             Ok(Some(_)) | Err(_) => {

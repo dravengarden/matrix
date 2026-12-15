@@ -156,6 +156,30 @@ impl MachineControl {
         tx: super::mpsc::UnboundedSender<MachineCommand>,
         account_admission: crate::machine_protocol::account_admission::Capabilities,
     ) -> ConnectionToken {
+        self.install_negotiated(
+            machine_id,
+            epoch,
+            colocated,
+            protocol,
+            tx,
+            account_admission,
+            (false, false),
+        )
+    }
+
+    /// Publish the authenticated capabilities with the connection. A resume
+    /// racing registration must not see a temporary capability downgrade.
+    #[allow(clippy::too_many_arguments)]
+    pub fn install_negotiated(
+        &self,
+        machine_id: String,
+        epoch: String,
+        colocated: bool,
+        protocol: u16,
+        tx: super::mpsc::UnboundedSender<MachineCommand>,
+        account_admission: crate::machine_protocol::account_admission::Capabilities,
+        (hibernation_epoch, managed_resume): (bool, bool),
+    ) -> ConnectionToken {
         let mut live = self.live.write();
         let token = ConnectionToken::new(machine_id.clone(), epoch);
         live.disconnect(&machine_id);
@@ -166,8 +190,8 @@ impl MachineControl {
                 colocated,
                 protocol,
                 account_admission,
-                hibernation_epoch: false,
-                managed_resume: false,
+                hibernation_epoch,
+                managed_resume,
                 background_commands: None,
                 gateway_installs: std::sync::Arc::default(),
                 bg_control_lane: std::sync::Arc::new(tokio::sync::Semaphore::new(

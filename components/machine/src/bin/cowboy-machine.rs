@@ -75,8 +75,8 @@ fn run_floor_helper(plugin: bool) -> anyhow::Result<()> {
             &input,
             &env,
             expires_at_ms,
-        ))
-        .map_err(|e| e.error)?;
+        ));
+    let output = cowboy_machine::plugin_process::floor_reply::encode(output)?;
     std::io::stdout().write_all(&output.stdout)?;
     std::io::stderr().write_all(&output.stderr)?;
     std::process::exit(output.status.code().unwrap_or(1))

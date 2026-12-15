@@ -63,20 +63,17 @@ impl EgressConnection {
         self.pending = Some((nonce.clone(), Instant::now()));
         format!("{PREFIX}{nonce}").into_bytes()
     }
-    fn invalidate(&self) {
-        let mut entries = CURRENT.lock();
-        if entries
-            .get(&self.machine)
-            .is_some_and(|e| Arc::ptr_eq(&e.token, &self.token))
-        {
-            entries.remove(&self.machine);
-        }
-    }
     pub fn consume(&mut self, text: &str, now_ms: i64) -> bool {
         let Some(raw) = text.strip_prefix(PREFIX) else {
             return false;
         };
-        self.invalidate();
+        // Keep the last valid observation visible through signature verification.
+        let replacement = self.validate(raw, now_ms);
+        self.publish(replacement);
+        true
+    }
+
+    fn validate(&mut self, raw: &str, now_ms: i64) -> Option<Entry> {
         if let Some((challenge, issued)) = self.pending.take()
             && issued.elapsed() < REFRESH
             && !self.token.is_retired()
@@ -90,25 +87,40 @@ impl EgressConnection {
             && let Ok(enrollment) = enrollment(&self.key)
             && self.boot.get_or_insert_with(|| reply.facts.boot_id.clone()) == &reply.facts.boot_id
         {
-            let mut entries = CURRENT.lock();
-            if !self.token.is_retired() {
-                entries.insert(
-                    self.machine.clone(),
-                    Entry {
-                        token: self.token.clone(),
-                        enrollment,
-                        issued,
-                        facts: reply.facts,
-                    },
-                );
-            }
+            Some(Entry {
+                token: self.token.clone(),
+                enrollment,
+                issued,
+                facts: reply.facts,
+            })
+        } else {
+            None
         }
-        true
+    }
+
+    fn publish(&self, replacement: Option<Entry>) {
+        let mut entries = CURRENT.lock();
+        if entries
+            .get(&self.machine)
+            .is_some_and(|old| !Arc::ptr_eq(&old.token, &self.token) && !old.token.is_retired())
+        {
+            return;
+        }
+        if let Some(entry) = replacement
+            && !self.token.is_retired()
+        {
+            entries.insert(self.machine.clone(), entry);
+        } else if entries
+            .get(&self.machine)
+            .is_some_and(|old| Arc::ptr_eq(&old.token, &self.token))
+        {
+            entries.remove(&self.machine);
+        }
     }
 }
 impl Drop for EgressConnection {
     fn drop(&mut self) {
-        self.invalidate();
+        self.publish(None);
     }
 }
 
@@ -262,6 +274,19 @@ mod tests {
         let nonce = String::from_utf8(link.challenge().await).unwrap();
         let response = sign(facts.clone(), "epoch", nonce[PREFIX.len()..].into());
         assert!(link.consume(&response, 1000));
+        assert!(allowed());
+        // Simulate admission between verification and publication of a refresh.
+        let nonce = "fresh".to_string();
+        link.pending = Some((nonce.clone(), Instant::now()));
+        let fresh = sign(facts.clone(), "epoch", nonce);
+        let replacement = link.validate(fresh.strip_prefix(PREFIX).unwrap(), 1000);
+        assert!(replacement.is_some());
+        assert!(allowed());
+        link.publish(replacement);
+        assert!(allowed());
+        let mut stale = EgressConnection::new(machine, "stale", RetirementFence::new(), key.into());
+        stale.token.retire();
+        stale.consume(PREFIX, 1000);
         assert!(allowed());
         assert!(
             verify(

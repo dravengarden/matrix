@@ -163,6 +163,30 @@ exactly_one_machine = false
     assert!(!state.supervisor.runtime_allowed("antigravity", "hawk"));
     assert!(current(state, "resume-parent").await.is_err());
     assert_eq!(resume_child(state, &record).await, Err(RESUME_RETRY));
+    // The installed connection is visible before the first witness ping.
+    let reconnect = || {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let token = state.machine_control.install_negotiated(
+            "hawk".into(),
+            "reconnected".into(),
+            false,
+            u16::MAX,
+            tx,
+            Default::default(),
+            (false, true),
+        );
+        assert!(state.machine_control.supports_managed_resume("hawk"));
+        (token, rx)
+    };
+    let (first, _rx) = reconnect();
+    assert_eq!(resume_child(state, &record).await, Err(RESUME_RETRY));
+    // Failed evidence ends the grace period, even when the child is offline.
+    first.finish_initial_witness();
+    assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
+    let (second, _rx2) = reconnect();
+    first.finish_initial_witness();
+    assert!(second.initial_witness_pending());
+    assert_eq!(resume_child(state, &record).await, Err(RESUME_RETRY));
     agent_tools::store_session(
         &state.hub,
         "resume-parent",
@@ -184,6 +208,8 @@ exactly_one_machine = false
         RuntimeRestrictions::with_test_inventory(&bindings, &text)?,
     );
     store(state)?.revoke_machine("ovh").await?;
+    assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
+    state.machine_control.disconnect("hawk");
     assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
     Ok(())
 }

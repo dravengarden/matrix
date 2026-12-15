@@ -984,6 +984,7 @@ pub async fn handle_machine_ws(
             continue;
         };
         if egress.consume(&text, now_ms()) {
+            connection.finish_initial_witness();
             continue;
         }
         let Ok(frame) =
@@ -1116,29 +1117,20 @@ async fn register_current_machine_connection(
         return None;
     }
     let admission = serialized_admission::latch_hello(handshake).await?;
-    let connection = state.machine_control.install_with_account_admission(
+    let connection = state.machine_control.install_negotiated(
         hello.machine_id.clone(),
         handshake.challenge_id.clone(),
         colocated,
         handshake.protocol,
         machine_command_tx,
         admission,
+        (hibernation_epoch, managed_resume),
     );
     if let Some(report) = &handshake.device_report {
         let mut snapshot = report.clone();
         snapshot["_observed_at_ms"] = serde_json::json!(now_ms());
         snapshot["_capacity"] = serde_json::json!({"max_sessions":hello.capacity.max_sessions,"draining":hello.capacity.draining});
         connection.observe_device(snapshot);
-    }
-    if hibernation_epoch {
-        state
-            .machine_control
-            .mark_hibernation_epoch_supported(&connection);
-    }
-    if managed_resume {
-        state
-            .machine_control
-            .mark_managed_resume_supported(&connection);
     }
     let Some(runtime) = install_machine_runtime(
         state,

@@ -1219,22 +1219,21 @@ fn unix_ms() -> i64 {
         })
 }
 
-fn browser_floor_permits(variant: Option<PolicyVariant>, network: Option<BrowserNetwork>) -> bool {
-    let guarded = variant == Some(PolicyVariant::Guarded);
-    guarded
-        || (!crate::machine_floor::configured() || ipv4_only(network))
-            && crate::machine_floor::browser_allowed(false)
+// RestrictAddressFamilies sets no_new_privs, preventing the launcher's
+// AppArmor transition. A sealed IPv4 label alone cannot replace the floor.
+// Guarded tabs cannot reach Anthropic. Refuse every other variant on a
+// floor-enabled Machine, including survivors from earlier releases.
+fn browser_floor_permits(variant: Option<PolicyVariant>) -> bool {
+    variant == Some(PolicyVariant::Guarded) || !crate::machine_floor::configured()
 }
 #[cfg(test)]
 #[test]
-fn machine_floor_browser_requires_guard_or_verified_ipv4() {
-    crate::machine_floor::MISSING_POLICY.sync_scope((), || {
-        assert!(browser_floor_permits(Some(PolicyVariant::Guarded), None));
-        assert!(!browser_floor_permits(None, None));
-        assert!(!browser_floor_permits(
-            None,
-            Some(BrowserNetwork::Ipv4OnlyV1)
-        ));
+fn machine_floor_browser_requires_guard_even_with_anthropic_authorization() {
+    crate::machine_floor::TEST_ADMITTED_VENDOR.sync_scope("claude-code", || {
+        assert!(crate::machine_floor::check("claude-code").is_ok());
+        assert!(browser_floor_permits(Some(PolicyVariant::Guarded)));
+        assert!(!browser_floor_permits(None));
+        assert!(!browser_floor_permits(Some(PolicyVariant::Default)));
         assert_eq!(
             confinement_labels(Some(BrowserNetwork::Ipv4OnlyV1)).1,
             host::enforce_label(host::SEALED_IPV4_PROFILE)

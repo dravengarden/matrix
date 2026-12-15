@@ -237,6 +237,54 @@ struct SpawnPolicy<'a> {
     expires_at_ms: Option<i64>,
 }
 
+/// Only the resident helper can emit this pair. Never forward the reserved
+/// exit status from a collector, even if its stdout imitates the refusal.
+#[cfg(feature = "machine-host")]
+pub mod floor_reply {
+    use super::{PluginCommandFailure, PluginCommandOutput};
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::process::ExitStatus;
+
+    const REFUSED: i32 = 79;
+    const EXPIRED: &[u8] = br#"{"started":false,"detail":"native_reset_expired"}"#;
+
+    pub fn encode(
+        result: Result<PluginCommandOutput, PluginCommandFailure>,
+    ) -> anyhow::Result<PluginCommandOutput> {
+        match result {
+            Err(failure)
+                if !failure.started && failure.error.to_string() == "native_reset_expired" =>
+            {
+                Ok(PluginCommandOutput {
+                    status: ExitStatus::from_raw(REFUSED << 8),
+                    stdout: EXPIRED.to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+            Err(failure) => Err(failure.error),
+            Ok(mut output) => {
+                if output.status.code() == Some(REFUSED) {
+                    output.status = ExitStatus::from_raw(1 << 8);
+                }
+                Ok(output)
+            }
+        }
+    }
+
+    pub fn decode(
+        output: PluginCommandOutput,
+    ) -> Result<PluginCommandOutput, PluginCommandFailure> {
+        if output.status.code() == Some(REFUSED) && output.stdout == EXPIRED {
+            return Err(PluginCommandFailure {
+                started: false,
+                timed_out: false,
+                error: anyhow::anyhow!("native_reset_expired"),
+            });
+        }
+        Ok(output)
+    }
+}
+
 /// Recheck the Controller's absolute deadline inside the restricted unit,
 /// after systemd startup, stdin transfer and command setup.
 #[cfg(feature = "machine-host")]

@@ -9,7 +9,7 @@ pub(in crate::server) const RESUME_RETRY: &str = "retry";
 /// create this inspection, and it cannot succeed after a deferral.
 #[derive(Default)]
 pub(super) struct Resume {
-    pub(super) disconnected: bool,
+    pub(super) deferred: bool,
 }
 
 pub(super) async fn machine_floors(
@@ -98,7 +98,7 @@ pub(super) async fn machine_floors(
             // No live capability can be inferred here. Keep the frozen ceiling
             // while checking independently available denials, then wait.
             let (snapshot, pending) = resume.as_mut().context("machine_disconnected")?;
-            pending.disconnected = true;
+            pending.deferred = true;
             ensure!(
                 snapshot.input_id(capabilities) == Some(id),
                 "authority_changed"
@@ -257,7 +257,7 @@ pub(in crate::server) async fn resume_child(
     if child.is_some_and(|policy| policy.denials.contains("managed_resume")) {
         return Err("policy_refused");
     }
-    if pending.disconnected {
+    if pending.deferred {
         return Err(RESUME_RETRY);
     }
     Ok(())

@@ -151,6 +151,7 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
     .map(OsString::from)
     .collect();
     if launch.floor_confined {
+        arguments.push(crate::machine_floor::PROPERTY.into());
         arguments.push(crate::machine_floor::UNSET.into());
     }
     arguments.push(OsString::from("--"));
@@ -164,6 +165,10 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
 /// # Errors
 /// Returns when a unit of that name still exists or `systemd-run` fails.
 pub async fn start(launch: &Launch<'_>) -> Result<()> {
+    ensure!(
+        !launch.floor_confined,
+        "browser floor incompatible with AppArmor transition"
+    );
     prepare_start(&RuntimeUnit(launch.unit)).await?;
     let output = run_bounded(
         Command::new("systemd-run").args(systemd_run_arguments(launch)),
@@ -869,8 +874,8 @@ mod tests {
         assert!(parse_show("ActiveState=active\n").is_err());
     }
 
-    #[test]
-    fn systemd_run_arguments_carry_every_limit_and_the_runtime_directory() {
+    #[tokio::test]
+    async fn systemd_run_arguments_carry_every_limit_and_the_runtime_directory() {
         let mut launch = Launch {
             floor_confined: false,
             unit: "cowboy-browser-inst-1",
@@ -888,11 +893,18 @@ mod tests {
         launch.floor_confined = true;
         let restricted = systemd_run_arguments(&launch);
         assert!(
-            !restricted
+            restricted
                 .iter()
                 .any(|a| a == crate::machine_floor::PROPERTY)
         );
         assert!(restricted.iter().any(|a| a == crate::machine_floor::UNSET));
+        assert!(
+            start(&launch)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("AppArmor transition")
+        );
         launch.floor_confined = false;
         let arguments: Vec<String> = systemd_run_arguments(&launch)
             .into_iter()
