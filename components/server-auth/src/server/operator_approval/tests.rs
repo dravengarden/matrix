@@ -5,43 +5,72 @@ use crate::store::{ProductApiToken, ProductUser, ProductUserSession};
 mod installation;
 mod telemetry_recovery;
 
+fn agent_credential(h: &Harness) -> (crate::core::SessionMeta, AuthenticatedProductRequest) {
+    h.hub.create_session(crate::core::SessionRegistration {
+        id: "parent".into(),
+        provider: "codex".into(),
+        provider_account_id: Default::default(),
+        provider_version: "1".into(),
+        provider_generation_digest: "digest".into(),
+        provider_auth_generation: Some(1),
+        provider_behavior: None,
+        machine_id: "machine".into(),
+        workspace_id: None,
+        workspace_name: None,
+        workspace_source_path: None,
+        execution_binding: None,
+        cwd: "/tasks/project".into(),
+        title: String::new(),
+        origin: crate::core::SessionOrigin::Web,
+        system: false,
+        owner_user_id: Some(h.user.id.clone()),
+        owner_username: Some(h.user.username.clone()),
+    });
+    h.hub.set_agent_session_id("parent", "native-one".into());
+    let parent = h.hub.session_info("parent").unwrap().meta;
+    let authenticated = AuthenticatedProductRequest {
+        principal: product_principal(&h.hub, &h.user),
+        caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    }
+    .observe_permissions(&h.hub)
+    .unwrap();
+    (parent, authenticated)
+}
+
+#[tokio::test]
+async fn cardea_v4_agent_installation_requires_review() {
+    let mut h = Harness::new().await;
+    let (parent, authenticated) = agent_credential(&h);
+    for v4 in [false, true] {
+        if v4 {
+            let provider = crate::server::cardea_grant::v4::cardea_v4_provider(h._root.path());
+            h.authentication =
+                crate::auth_plugins::ProductAuthentication::test_default(Some(provider));
+        }
+        let approval =
+            OperatorApproval::capture_agent(h.context(), "service-test", &parent, &authenticated)
+                .unwrap();
+        let result = approval.bind_installation(
+            "machine-test",
+            &installation::desired(),
+            "agent-install-fixture-0001".into(),
+            crate::machine_protocol::plugin_install::InstallTarget::Vacant {},
+        );
+        assert_eq!(result.is_err(), v4);
+    }
+}
+
 #[tokio::test]
 async fn agent_approval_retains_parent_identity_and_cannot_survive_permission_revocation() {
     for change in ["none", "role", "disabled", "native_identity", "deleted"] {
         let h = Harness::new().await;
-        h.hub.create_session(crate::core::SessionRegistration {
-            id: "parent".into(),
-            provider: "codex".into(),
-            provider_account_id: Default::default(),
-            provider_version: "1".into(),
-            provider_generation_digest: "digest".into(),
-            provider_auth_generation: Some(1),
-            provider_behavior: None,
-            machine_id: "machine".into(),
-            workspace_id: None,
-            workspace_name: None,
-            workspace_source_path: None,
-            execution_binding: None,
-            cwd: "/tasks/project".into(),
-            title: String::new(),
-            origin: crate::core::SessionOrigin::Web,
-            system: false,
-            owner_user_id: Some(h.user.id.clone()),
-            owner_username: Some(h.user.username.clone()),
-        });
-        h.hub.set_agent_session_id("parent", "native-one".into());
-        let parent = h.hub.session_info("parent").unwrap().meta;
-        let authenticated = AuthenticatedProductRequest {
-            principal: product_principal(&h.hub, &h.user),
-            caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
-            cookie_session: None,
-            device_identity: None,
-            permissions: None,
-        }
-        .observe_permissions(&h.hub)
-        .unwrap();
+        let (parent, authenticated) = agent_credential(&h);
         let approval =
-            OperatorApproval::capture_agent("service-test", &parent, &authenticated).unwrap();
+            OperatorApproval::capture_agent(h.context(), "service-test", &parent, &authenticated)
+                .unwrap();
         match change {
             "role" => {
                 h.role(AdminRole::Viewer);
@@ -743,6 +772,7 @@ async fn admin_continuation_keeps_credential_precedence_and_current_role() {
                 last_step_up_at_ms: None,
             }],
             sessions: vec![crate::admin::AdminSessionRecord {
+                auth: None,
                 token_hash: hex_sha256(b"hermetic-admin-secret"),
                 account: "admin".into(),
                 expires_at_ms: auth_now_ms() + 300_000,

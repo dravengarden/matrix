@@ -1257,6 +1257,7 @@ mod observability_policy_tests {
                 last_step_up_at_ms: None,
             }],
             sessions: vec![AdminSessionRecord {
+                auth: None,
                 token_hash: crate::admin::hex_sha256(b"fixture-admin"),
                 account: "admin".into(),
                 expires_at_ms: now + 60_000,

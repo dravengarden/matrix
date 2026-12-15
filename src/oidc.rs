@@ -247,6 +247,7 @@ pub struct StartedAuthorization {
 
 #[derive(Debug, Default)]
 pub struct OidcTransactions {
+    v4_attempts: parking_lot::Mutex<std::collections::VecDeque<(IpAddr, Instant)>>,
     entries: parking_lot::Mutex<HashMap<String, StoredTransaction>>,
     passkey_entries: parking_lot::Mutex<HashMap<String, StoredPasskeyTransaction>>,
 }

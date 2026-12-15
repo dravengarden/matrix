@@ -30,8 +30,6 @@ struct Confirmation {
     jkt: String,
 }
 
-// Introspection must echo every verified claim. Flatten into the same closed
-// struct, so that neither a missing claim nor an additional field can pass.
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Access {
@@ -47,10 +45,36 @@ pub(super) struct Access {
     account_epoch: u64,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Introspection {
     active: bool,
-    #[serde(flatten)]
-    claims: Access,
+    iss: String,
+    sub: String,
+    aud: String,
+    scope: String,
+    iat: u64,
+    exp: u64,
+    cnf: Confirmation,
+    key_generation: u64,
+    capability_generation: u64,
+    account_epoch: u64,
+}
+
+impl From<Introspection> for Access {
+    fn from(live: Introspection) -> Self {
+        Self {
+            iss: live.iss,
+            sub: live.sub,
+            aud: live.aud,
+            scope: live.scope,
+            iat: live.iat,
+            exp: live.exp,
+            cnf: live.cnf,
+            key_generation: live.key_generation,
+            capability_generation: live.capability_generation,
+            account_epoch: live.account_epoch,
+        }
+    }
 }
 
 fn component(text: &str) -> String {
@@ -101,10 +125,15 @@ impl Profile {
         let now = Instant::now();
         let mut pushed = self.pushed.lock();
         pushed.retain(|_, expiry| *expiry > now);
-        ensure!(
-            pushed.len() < MAX_TRANSACTIONS && !pushed.contains_key(&id),
-            INVALID
-        );
+        ensure!(!pushed.contains_key(&id), INVALID);
+        if pushed.len() >= MAX_TRANSACTIONS
+            && let Some(oldest) = pushed
+                .iter()
+                .min_by_key(|(_, expiry)| **expiry)
+                .map(|(key, _)| key.clone())
+        {
+            pushed.remove(&oldest);
+        }
         pushed.insert(id, now + TRANSACTION_TTL);
         Ok(location)
     }
@@ -191,7 +220,7 @@ impl Profile {
                 json!({"token":tokens.access_token}),
             )
             .await?;
-        ensure!(live.active && live.claims == access, INVALID);
+        ensure!(live.active && Access::from(live) == access, INVALID);
         store
             .admit_v4_login(&id.request_id, &id.receipt_jti)
             .await?;

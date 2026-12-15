@@ -85,7 +85,7 @@ async fn installation_wire_deadline_keeps_time_spent_before_binding() {
     assert!(authority.intent().expires_at_ms <= auth_now_ms() + 60_000);
 }
 
-fn desired() -> crate::machine_protocol::DesiredPlugin {
+pub(super) fn desired() -> crate::machine_protocol::DesiredPlugin {
     // This fixture tests confirmation binding, not package/signature admission.
     // It deliberately needs no Machine-host module in the Controller test slice.
     serde_json::from_value(serde_json::json!({

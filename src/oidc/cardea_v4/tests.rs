@@ -93,11 +93,15 @@ pub(super) struct Worker {
     par: BTreeMap<String, String>,
     proofs: BTreeSet<String>,
     access: Value,
+    introspection_extra: Option<Value>,
+    par_sequence: Option<u8>,
     inactive: bool,
     wrong_set: bool,
     lost: bool,
     revoked: bool,
     consumes: usize,
+    statuses: usize,
+    status_reply: Option<Value>,
     deadline: u64,
 }
 impl Worker {
@@ -144,7 +148,13 @@ impl Worker {
             assert_eq!(fields["response_type"], "code");
             assert_eq!(fields["code_challenge_method"], "S256");
             self.par = fields;
-            return Ok(json!({"request_uri":format!("{PREFIX}{}",request_id()),"expires_in":300}));
+            let id = if let Some(n) = &mut self.par_sequence {
+                *n += 1;
+                B64.encode([*n; 32])
+            } else {
+                request_id()
+            };
+            return Ok(json!({"request_uri":format!("{PREFIX}{id}"),"expires_in":300}));
         }
         assert_eq!(url, format!("{ISSUER}/token"));
         assert_eq!(fields.len(), 6);
@@ -198,6 +208,9 @@ impl Worker {
                 assert_eq!(b, json!({"token":sign(3,"cardea-at+jwt",&self.access)}));
                 let mut live = self.access.clone();
                 live["active"] = json!(!self.inactive);
+                if let Some(extra) = &self.introspection_extra {
+                    live["extra"] = extra.clone();
+                }
                 live
             }
             "/v4/actions" => {
@@ -223,7 +236,11 @@ impl Worker {
                         anyhow::bail!("lost response")
                     }
                 } else {
-                    assert_eq!(path, format!("/v4/review/{}/status", request_id()))
+                    assert_eq!(path, format!("/v4/review/{}/status", request_id()));
+                    self.statuses += 1;
+                    if let Some(reply) = &self.status_reply {
+                        return Ok(serde_json::to_vec(reply)?);
+                    }
                 }
                 json!({"intent_id":intent(),"phase":if self.revoked{"voided"}else{"consumed"},"revision":4,"consume_until":self.deadline})
             }
@@ -457,7 +474,10 @@ async fn cardea_v4_review_consume_status_and_single_start() -> Result<()> {
                 .await?
         );
         assert!(p.consume(&db, &intent(), &a, &ok).await.is_err());
-        assert_eq!(p.fixture.lock().as_ref().unwrap().consumes, 1);
+        let guard = p.fixture.lock();
+        let worker = guard.as_ref().unwrap();
+        assert_eq!(worker.consumes, 1);
+        assert_eq!(worker.statuses, usize::from(lost));
     }
     Ok(())
 }
@@ -539,4 +559,128 @@ fn cardea_v4_duplicate_claims_and_remote_header_keys_fail_closed() {
     ] {
         assert!(verify::<login::Identity>(pin, "id+jwt", &jwt).is_err());
     }
+}
+
+#[tokio::test]
+async fn cardea_v4_introspection_rejects_unknown_fields_before_login_admission() -> Result<()> {
+    let provider = fixture();
+    let db = store().await?;
+    let p = provider.v4().unwrap();
+    let tx = transaction(&provider).await?;
+    let code = B64.encode([5; 32]);
+    p.fixture.lock().as_mut().unwrap().introspection_extra = Some(json!("unrecognized"));
+    assert!(p.exchange(&db, &tx, &code).await.is_err());
+    p.fixture.lock().as_mut().unwrap().introspection_extra = None;
+    p.exchange(&db, &tx, &code).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_v4_cancelled_browser_handoffs_cannot_exhaust_par() -> Result<()> {
+    let provider = fixture();
+    let p = provider.v4().unwrap();
+    p.fixture.lock().as_mut().unwrap().par_sequence = Some(0);
+    let transactions = OidcTransactions::default();
+    let handoffs = NativeHandoffs::default();
+    let ip = "192.0.2.1".parse()?;
+    let code = B64.encode([1; 32]);
+    let handoff = B64.encode([2; 32]);
+    handoffs.begin_browser("cardea", &code, &handoff)?;
+    for i in 0..=MAX_TRANSACTIONS {
+        let result = transactions
+            .begin(
+                &provider,
+                ip,
+                AuthorizationTarget::BrowserShell {
+                    code_challenge: code.clone(),
+                    handoff_challenge: handoff.clone(),
+                },
+            )
+            .await;
+        if i < MAX_TRANSACTIONS_PER_IP {
+            let started = result?;
+            assert!(handoffs.begin_browser("cardea", &code, &handoff).is_err());
+            transactions.cancel(&started.cookie_token);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    assert_eq!(
+        p.fixture.lock().as_ref().unwrap().proofs.len(),
+        MAX_TRANSACTIONS_PER_IP
+    );
+    // A full replay cache from other sources must still permit a fresh PAR.
+    {
+        let mut pushed = p.pushed.lock();
+        let now = Instant::now();
+        pushed.insert("oldest".into(), now + Duration::from_secs(10));
+        while pushed.len() < MAX_TRANSACTIONS {
+            let id = pushed.len().to_string();
+            pushed.insert(id, now + TRANSACTION_TTL);
+        }
+    }
+    transactions
+        .begin(
+            &provider,
+            "192.0.2.2".parse()?,
+            AuthorizationTarget::Browser,
+        )
+        .await?;
+    let pushed = p.pushed.lock();
+    assert_eq!(pushed.len(), MAX_TRANSACTIONS);
+    assert!(!pushed.contains_key("oldest"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cardea_v4_consume_retry_after_transport_failure_requires_matching_approved_status()
+-> Result<()> {
+    let provider = fixture();
+    let p = provider.v4().unwrap();
+    let db = store().await?;
+    let action = p.action(&intent(), "install", "plugin", "binding", "hawk")?;
+    p.submit(&db, &intent(), &action).await?;
+    let t = now_seconds()?;
+    let token = sign(4, "cardea-receipt+jwt", &receipt(&action, t));
+    let approved = approval(token.clone());
+    {
+        let mut guard = p.fixture.lock();
+        let w = guard.as_mut().unwrap();
+        w.deadline = t + 60;
+        w.lost = true;
+    }
+    assert!(p.consume(&db, &intent(), &action, &approved).await.is_err());
+    let status = json!({"phase":"approved","revision":2,"receipt":token});
+    for (field, wrong) in [
+        ("revision", json!(1)),
+        ("receipt", json!("changed")),
+        ("phase", json!("pending")),
+        ("extra", json!(null)),
+        ("intent_id", json!(intent())),
+    ] {
+        let mut bad = status.clone();
+        bad[field] = wrong;
+        p.fixture.lock().as_mut().unwrap().status_reply = Some(bad);
+        assert!(p.consume(&db, &intent(), &action, &approved).await.is_err());
+        assert!(db.v4_intent(&intent()).await?.deadline.is_none());
+    }
+    {
+        let mut guard = p.fixture.lock();
+        let w = guard.as_mut().unwrap();
+        assert_eq!(w.consumes, 1);
+        w.status_reply = Some(status);
+        w.lost = false;
+    }
+    p.consume(&db, &intent(), &action, &approved).await?;
+    assert_eq!(p.fixture.lock().as_ref().unwrap().statuses, 6);
+    assert_eq!(p.fixture.lock().as_ref().unwrap().consumes, 2);
+    assert!(
+        db.start_v4_install(&intent(), action.binding(), t as i64)
+            .await?
+    );
+    assert!(
+        !db.start_v4_install(&intent(), action.binding(), t as i64)
+            .await?
+    );
+    Ok(())
 }

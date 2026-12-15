@@ -217,34 +217,4 @@ impl<'a> Review<'a> {
 }
 
 #[cfg(test)]
-pub(crate) fn cardea_v4_provider(root: &std::path::Path) -> Arc<crate::oidc::OidcProvider> {
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-    use serde_json::json;
-    use std::os::unix::fs::PermissionsExt;
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let issuer = crate::oidc::cardea_v4::ISSUER;
-    let public = |n| {
-        B64.encode(
-            ed25519_dalek::SigningKey::from_bytes(&[n; 32])
-                .verifying_key()
-                .as_bytes(),
-        )
-    };
-    let pin = |n, suffix: &str| json!({"uri":format!("{issuer}/jwks{suffix}"),"kid":format!("key-{n}"),"x":public(n)});
-    let key = root.join("key");
-    let config = root.join("config");
-    std::fs::write(
-        &key,
-        json!({"kty":"OKP","crv":"Ed25519","x":public(1),"d":B64.encode([1;32])}).to_string(),
-    )
-    .unwrap();
-    std::fs::write(&config,json!({"protocol":"v4","origin":"https://cardea.stormbird.xyz","issuer":issuer,
-        "client_id":B64.encode([1;16]),"kid":B64.encode(Sha256::digest(B64.decode(public(1)).unwrap())),"client_private_key_file":key,"account_epoch":1,
-        "key_generation":1,"capability_generation":1,"redirect_uri":"https://matrix.stormbird.xyz/api/auth/providers/cardea/callback",
-        "subject":"owner","account":"operator","environment":"test","identity_audience":"app.test","action_audience":"app.test",
-        "id_jwks":pin(2,""),"access_jwks":pin(3,"/at"),"receipt_jwks":pin(4,"/receipt")}).to_string()).unwrap();
-    for path in [&key, &config] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    Arc::new(crate::oidc::OidcProvider::load(&config).unwrap())
-}
+pub(crate) use crate::oidc::cardea_v4::cardea_v4_provider;

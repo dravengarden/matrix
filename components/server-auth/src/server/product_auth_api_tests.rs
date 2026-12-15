@@ -219,7 +219,12 @@ fn test_verified_identity() -> crate::oidc::VerifiedIdentity {
     }
 }
 
-async fn spawn_auth(state: ProductAuthState) -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_auth(mut state: ProductAuthState) -> (String, tokio::task::JoinHandle<()>) {
+    select_cardea_profile(
+        &state.hub,
+        state.store.as_mut(),
+        &state.product_authentication,
+    );
     install_rustls();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

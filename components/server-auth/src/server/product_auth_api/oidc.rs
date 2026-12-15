@@ -798,7 +798,8 @@ pub fn oidc_admin_session_cookie(
         return Ok(None);
     };
     let mut identities = admin_identities(&state.hub);
-    let token = identities.login_federated(account, auth_now_ms())?;
+    let token =
+        identities.login_federated(account, provider.id(), provider.issuer(), auth_now_ms())?;
     persist_admin_identities(&state.hub, &identities);
     Ok(Some(crate::admin::session_cookie(
         &token,

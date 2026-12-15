@@ -134,6 +134,13 @@ host and scoped callback path. A paired origin cannot substitute for this
 registration. Rotation requires updating the host pins. An unavailable,
 overlapping or mismatched published key set prevents admission.
 
+With `catalog_only` or CoreSecurity, pin the exact signed `cardea` release
+(version and artifact digest) in the host activation file. Its login slot
+must implement `login-oidc-v1`. Omit Cardea from the authentication file's
+OIDC driver selections. The host supplies the renderer and the protected
+v4 profile owns the protocol. A legacy driver selection alongside v4 fails
+startup.
+
 The same X needs token introspection and action consumption for its bound
 audience. At Worker revision `b86a1501` the same bound audience can be
 required for both grants. Matrix never accepts an incoming Cardea bearer
@@ -141,8 +148,13 @@ as a product credential. Only a locally initiated code exchange uses the
 paired access token. Legacy broker login, consumer passkeys, provider
 logout, human step-up and legacy operations are unavailable in v4.
 
+Admin cookies issued through Cardea require their original issuer. A switch
+to v4 also invalidates older admin cookies without provenance. Password
+sessions issued with provenance remain valid across a switch.
+
 ### Installation API
 
+In v4 mode an Agent API credential cannot authorize `plugins.install`.
 An authenticated Matrix operator with a current Cardea v4 browser session
 submits JSON to `POST /api/cardea/v4/install` under the normal Matrix
 origin and device checks. Send exactly `intent_id` (fresh, unpadded
@@ -157,9 +169,12 @@ For execution, submit those fields with an `approval` object containing
 `request_id`, `revision` and `receipt` from the approved review. Transfer
 the signed receipt privately in the request body. Never put it in URLs,
 logs, saved intents or browser displays. Submission alone cannot execute.
-A lost consume reply requires the same submission and matching signed
-status. An inconclusive response, changed intent, expired deadline or a
-started effect without matching installer evidence leaves execution fenced.
+Retry a lost consume reply with the same submission. A signed status
+confirming consumption permits local admission. A still-approved status
+must return the same revision and verified receipt before Matrix retries
+the identical consume command. An inconclusive response, changed intent,
+expired deadline or a started effect without matching installer evidence
+leaves execution fenced.
 After a start, reconcile with the installer journal under the same intent ID.
 No retry issues another start. A confirmed install retains Machine CAS and
 the installer's release, role, session and convergence checks.

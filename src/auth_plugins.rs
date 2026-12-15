@@ -640,14 +640,21 @@ impl ProductAuthentication {
     /// Legacy hostless OIDC remains supported only during bootstrap migration.
     pub fn configure_host_policy(&self, policy: &mut HostActivationPolicy) -> Result<()> {
         let catalog_only = policy.source == HostSourcePolicy::CatalogOnly;
-        ensure!(
-            !catalog_only
-                || self
-                    .providers
-                    .keys()
-                    .all(|id| self.host_releases.iter().any(|pin| &pin.plugin_id == id)),
-            "catalog_only requires signed Authentication Provider selections; migrate legacy OIDC configuration first"
-        );
+        if catalog_only {
+            for (id, provider) in &self.providers {
+                if id == "cardea" && provider.v4().is_some() {
+                    ensure!(
+                        policy.has_host_pin(id),
+                        "catalog_only requires an exact signed Cardea v4 login host pin"
+                    );
+                } else {
+                    ensure!(
+                        self.host_releases.iter().any(|pin| &pin.plugin_id == id),
+                        "catalog_only requires signed Authentication Provider selections; migrate legacy OIDC configuration first"
+                    );
+                }
+            }
+        }
         for pin in &self.host_releases {
             policy.pin(pin.clone(), catalog_only)?;
         }

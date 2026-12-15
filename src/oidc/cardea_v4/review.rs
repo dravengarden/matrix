@@ -27,12 +27,17 @@ struct Created {
     phase: String,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Consumed {
-    revision: i64,
-    phase: String,
-    intent_id: String,
-    consume_until: i64,
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+enum ReviewStatus {
+    Approved {
+        revision: i64,
+        receipt: String,
+    },
+    Consumed {
+        revision: i64,
+        intent_id: String,
+        consume_until: i64,
+    },
 }
 
 #[derive(Deserialize)]
@@ -169,20 +174,45 @@ impl Profile {
                 && journal.started == 0,
             INVALID
         );
-        let op = if first { "consume" } else { "status" };
-        let answer: Consumed = self
-            .post(
-                store,
-                &format!("/v4/review/{}/{op}", r.request_id),
-                json!({"expected_revision":approval.revision,"receipt_jti":r.jti,"intent_id":id}),
-            )
-            .await?;
+        let body =
+            json!({"expected_revision":approval.revision,"receipt_jti":r.jti,"intent_id":id});
+        let send = |op: &'static str| {
+            let body = body.clone();
+            let path = format!("/v4/review/{}/{op}", r.request_id);
+            async move { self.post::<ReviewStatus>(store, &path, body).await }
+        };
+        let answer = if first {
+            send("consume").await?
+        } else {
+            match send("status").await? {
+                ReviewStatus::Approved { revision, receipt } => {
+                    // The original POST may never have reached Cardea. Only the
+                    // same verified receipt and revision permit that exact CAS.
+                    ensure!(
+                        journal.deadline.is_none()
+                            && revision == approval.revision
+                            && receipt == approval.receipt
+                            && i64::try_from(now_seconds()?)? < r.exp,
+                        INVALID
+                    );
+                    send("consume").await?
+                }
+                consumed @ ReviewStatus::Consumed { .. } => consumed,
+            }
+        };
+        let ReviewStatus::Consumed {
+            revision,
+            intent_id,
+            consume_until,
+        } = answer
+        else {
+            anyhow::bail!(INVALID)
+        };
         // The Worker increments once on reservation and once on reconciliation.
         ensure!(
-            answer.phase == "consumed"
-                && answer.intent_id == id
-                && approval.revision.checked_add(2) == Some(answer.revision)
-                && answer.consume_until == r.exp
+            intent_id == id
+                && approval.revision.checked_add(2) == Some(revision)
+                && consume_until == r.exp
                 && i64::try_from(now_seconds()?)? < r.exp,
             INVALID
         );

@@ -33,10 +33,17 @@ pub struct OperatorApproval {
     received: TimeSample,
 }
 
+fn installation_requires_review(auth: ProductRequestAuth<'_>) -> bool {
+    auth.product_authentication
+        .provider("cardea")
+        .is_some_and(|p| p.v4().is_some())
+}
+
 impl OperatorApproval {
     /// A native session's live product authority, never a host delegation or
     /// a synthetic browser cookie. Captured only after gateway admission.
     pub fn capture_agent(
+        auth: ProductRequestAuth<'_>,
         service: &str,
         parent: &crate::core::SessionMeta,
         authenticated: &AuthenticatedProductRequest,
@@ -53,7 +60,7 @@ impl OperatorApproval {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(Self {
-            installation_requires_review: false,
+            installation_requires_review: installation_requires_review(auth),
             service: service.to_owned(),
             actor: Actor::Product {
                 user_id: authenticated.principal.user_id.clone(),
@@ -162,10 +169,7 @@ impl OperatorApproval {
                 return Ok(approval);
             };
         Ok(Self {
-            installation_requires_review: auth
-                .product_authentication
-                .provider("cardea")
-                .is_some_and(|p| p.v4().is_some()),
+            installation_requires_review: installation_requires_review(auth),
             service: service.to_owned(),
             actor,
             credential,
@@ -201,10 +205,7 @@ impl OperatorApproval {
                 headers,
             )?);
         Ok(Self {
-            installation_requires_review: auth
-                .product_authentication
-                .provider("cardea")
-                .is_some_and(|p| p.v4().is_some()),
+            installation_requires_review: installation_requires_review(auth),
             service: service.to_owned(),
             actor: Actor::Product {
                 user_id: verified.principal.user_id.clone(),

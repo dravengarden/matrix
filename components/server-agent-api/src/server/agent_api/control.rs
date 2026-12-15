@@ -973,9 +973,13 @@ async fn dispatch_plugin_lifecycle(
     if web::service_managed_refusal(&state.plugins, &machine).is_some() {
         return Err("service_managed_membership".into());
     }
-    let approval =
-        web::operator_approval::OperatorApproval::capture_agent(&state.service_id, parent, auth)
-            .map_err(|_| "permission_denied")?;
+    let approval = web::operator_approval::OperatorApproval::capture_agent(
+        state.as_ref().into(),
+        &state.service_id,
+        parent,
+        auth,
+    )
+    .map_err(|_| "permission_denied")?;
     let response = match name {
         "plugins.install" => {
             only_keys(input, &["machine", "plugin", "version", "digest"])?;
