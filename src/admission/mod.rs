@@ -125,6 +125,9 @@ impl CallPurpose {
     }
 }
 pub struct InvocationIntent {
+    /// Authoritative recovery request identity, independent of the snapshot
+    /// being offered as evidence. Pre-P7 recovery has no P7 scope.
+    pub expected_p7_scope: Option<crate::store::policy_profiles::snapshot::Scope>,
     pub required_tools: Names,
     pub call_purpose: Option<CallPurpose>,
     pub workload: Roles<Option<WorkloadClass>>,
@@ -178,11 +181,14 @@ pub struct AdmissionEvaluator {
 }
 impl AdmissionEvaluator {
     fn recovery_maximum(&self, i: &InvocationIntent) -> Result<Option<&EffectivePolicy>, Refusal> {
-        if i.kind != InvocationKind::Recovery || self.stage == Stage::Definition {
+        if i.kind != InvocationKind::Recovery {
             return Ok(None);
         }
+        if self.stage == Stage::Definition {
+            return Err(Refusal::Recovery);
+        }
         let context = self.recovery.as_ref().ok_or(Refusal::Recovery)?;
-        context.maximum(self.binding.as_ref(), &i.agent).map(Some)
+        context.maximum(self.binding.as_ref(), i).map(Some)
     }
 
     fn context(&self, i: &InvocationIntent) -> Result<(), Refusal> {
@@ -309,7 +315,7 @@ impl AdmissionEvaluator {
             policy.restrict(maximum)
         }
         let tool_denied = |name: &str| {
-            name.is_empty()
+            name.trim().is_empty()
                 || policy.denials.contains(name)
                 || policy.tools.as_ref().is_some_and(|s| !s.contains(name))
         };
@@ -324,6 +330,7 @@ impl AdmissionEvaluator {
                 .is_some_and(|s| !s.contains(&c.runtime.facts.site.enrollment))
             || policy.delegation.is_some_and(|n| i.depth > n)
             || policy.sandboxes.as_ref().is_some_and(BTreeSet::is_empty)
+            || (i.kind == InvocationKind::Tool && i.required_tools.is_empty())
             || i.required_tools.iter().any(|t| tool_denied(t))
         {
             return Err(Refusal::Policy);

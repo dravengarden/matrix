@@ -158,6 +158,7 @@ fn recovery_cannot_rank_fresh_sites_or_drop_the_verified_cohort() {
     assert!(
         RecoveryContext::verify(
             &pin,
+            &i,
             CreationRow {
                 required_policy_schema: Some(1),
                 ..row()
@@ -166,7 +167,7 @@ fn recovery_cannot_rank_fresh_sites_or_drop_the_verified_cohort() {
         )
         .is_err()
     );
-    for stage in [Stage::Placement, Stage::Effect] {
+    for stage in [Stage::Definition, Stage::Placement, Stage::Effect] {
         a.stage = stage;
         a.binding = None;
         a.recovery = None;
@@ -181,7 +182,11 @@ fn recovery_cannot_rank_fresh_sites_or_drop_the_verified_cohort() {
                 .refusal_code,
             Some(Refusal::Recovery)
         );
-        a.recovery = Some(RecoveryContext::verify(&pin, row(), &floors()).unwrap());
+        a.recovery = Some(RecoveryContext::verify(&pin, &i, row(), &floors()).unwrap());
+        if stage == Stage::Definition {
+            assert_eq!(a.pair(&i, &c).unwrap_err(), Refusal::Recovery);
+            continue;
+        }
         i.required_tools = names(&["read"]);
         assert_eq!(a.pair(&i, &c).unwrap().binding.maximum.tools, legacy.tools);
         i.required_tools = names(&["write"]);
@@ -216,12 +221,13 @@ fn p7_recovery_rejects_a_mismatched_snapshot_scope_and_agent() {
         policy_digest: Some(&digest),
         policy_snapshot: Some(&bytes),
     };
+    i.kind = InvocationKind::Recovery;
+    i.expected_p7_scope = Some(scope.clone());
     let mut different = pin.clone();
     different.account.owner = "someone".into();
-    assert!(RecoveryContext::verify(&different, row(), &floors()).is_err());
-    a.recovery = Some(RecoveryContext::verify(&pin, row(), &floors()).unwrap());
+    assert!(RecoveryContext::verify(&different, &i, row(), &floors()).is_err());
+    a.recovery = Some(RecoveryContext::verify(&pin, &i, row(), &floors()).unwrap());
     a.binding = Some(pin);
-    i.kind = InvocationKind::Recovery;
     assert!(a.pair(&i, &c).is_ok());
     i.required_tools = names(&["write"]);
     assert_eq!(a.pair(&i, &c).unwrap_err(), Refusal::Policy);
@@ -394,4 +400,95 @@ fn reserved_taints_match_the_trusted_class_of_each_role_independently() {
         assert!(check(service).is_ok());
         assert_eq!(check(workspace), Err(Refusal::Taint));
     }
+}
+
+#[test]
+fn p7_recovery_checks_full_request_scope_at_verification_and_reuse() {
+    let (mut a, mut i, c) = setup();
+    let pin = a.pair(&i, &c).unwrap().binding;
+    let expected = Scope {
+        owner: "alice".into(),
+        session: "requested".into(),
+        incarnation: 1,
+        agent_no: 1,
+        agent: "agent".into(),
+        revision: 1,
+        placement: "Ovh".into(),
+    };
+    i.kind = InvocationKind::Recovery;
+    a.binding = Some(pin.clone());
+    for change in [
+        |s: &mut Scope| s.session = "other".into(),
+        |s: &mut Scope| s.incarnation += 1,
+        |s: &mut Scope| s.agent_no += 1,
+        |s: &mut Scope| s.revision += 1,
+    ] {
+        let mut other = expected.clone();
+        change(&mut other);
+        // The foreign snapshot and digest are internally consistent.
+        let snapshot = Snapshot::admit(other.clone(), Default::default(), floors()).unwrap();
+        let (digest, bytes) = snapshot.encode().unwrap();
+        let row = || CreationRow {
+            required_policy_schema: Some(1),
+            recorded_legacy: None,
+            active_agent: Some(&other),
+            policy_digest: Some(&digest),
+            policy_snapshot: Some(&bytes),
+        };
+        for scope in [None, Some(expected.clone())] {
+            i.expected_p7_scope = scope;
+            assert_eq!(
+                RecoveryContext::verify(&pin, &i, row(), &floors()).unwrap_err(),
+                Refusal::Recovery
+            );
+        }
+        i.expected_p7_scope = Some(other.clone());
+        a.recovery = Some(RecoveryContext::verify(&pin, &i, row(), &floors()).unwrap());
+        for stage in [Stage::Placement, Stage::Effect] {
+            a.stage = stage;
+            i.expected_p7_scope = Some(other.clone());
+            assert!(a.pair(&i, &c).is_ok());
+            for scope in [None, Some(expected.clone())] {
+                i.expected_p7_scope = scope;
+                assert_eq!(
+                    a.evaluate(&i, std::slice::from_ref(&c))
+                        .explain
+                        .refusal_code,
+                    Some(Refusal::Recovery)
+                );
+                assert_eq!(a.pair(&i, &c).unwrap_err(), Refusal::Recovery);
+            }
+        }
+    }
+}
+
+#[test]
+fn tools_need_an_explicit_identity_allowed_by_both_current_and_pinned_policy() {
+    let (mut a, mut i, mut c) = setup();
+    i.kind = InvocationKind::Tool;
+    i.call_purpose = None;
+    for allowed in [None, Some(Names::new()), Some(names(&["read"]))] {
+        c.floors[0].policy.tools = allowed;
+        for required in [Names::new(), names(&[""]), names(&[" "])] {
+            i.required_tools = required;
+            assert_eq!(
+                a.evaluate(&i, std::slice::from_ref(&c))
+                    .explain
+                    .refusal_code,
+                Some(Refusal::Policy)
+            );
+        }
+    }
+    i.required_tools = names(&["read"]);
+    a.binding = Some(a.pair(&i, &c).unwrap().binding);
+    a.stage = Stage::Effect;
+    c.floors[0].policy.tools = Some(names(&["read", "write"]));
+    assert!(a.pair(&i, &c).is_ok());
+    i.required_tools.clear();
+    assert_eq!(a.pair(&i, &c).unwrap_err(), Refusal::Policy);
+    i.required_tools = names(&["write"]);
+    assert_eq!(a.pair(&i, &c).unwrap_err(), Refusal::Policy);
+    i.required_tools = names(&["read"]);
+    c.floors[0].policy.tools = Some(Names::new());
+    assert_eq!(a.pair(&i, &c).unwrap_err(), Refusal::Policy);
 }

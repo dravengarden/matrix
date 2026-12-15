@@ -144,6 +144,7 @@ fn record<T>(value: T) -> Revision<T> {
 fn setup() -> (AdmissionEvaluator, InvocationIntent, Candidate) {
     let c = pair(Provider::ClaudeCode, HostKind::Ovh);
     let i = InvocationIntent {
+        expected_p7_scope: None,
         required_tools: Names::new(),
         call_purpose: Some(CallPurpose::Standard),
         workload: Roles::default(),

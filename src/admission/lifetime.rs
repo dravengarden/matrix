@@ -216,41 +216,57 @@ impl ExecutionBinding {
 pub struct RecoveryContext {
     binding: ExecutionBinding,
     maximum: EffectivePolicy,
-    agent: Option<String>,
+    scope: Option<Scope>,
 }
 impl RecoveryContext {
+    fn check_scope(
+        binding: &ExecutionBinding,
+        intent: &InvocationIntent,
+        scope: Option<&Scope>,
+    ) -> Result<(), Refusal> {
+        if intent.kind != InvocationKind::Recovery
+            || intent.expected_p7_scope.as_ref() != scope
+            || scope.is_some_and(|s| {
+                s.owner != binding.account.owner
+                    || s.owner != intent.scope.identity.owner
+                    || s.placement != binding.sites.runtime.enrollment
+                    || s.agent != intent.agent
+            })
+        {
+            return Err(Refusal::Recovery);
+        }
+        Ok(())
+    }
+
     pub fn verify(
         binding: &ExecutionBinding,
+        intent: &InvocationIntent,
         row: CreationRow<'_>,
         current: &[Floor],
     ) -> Result<Self, Refusal> {
-        let agent = if row.required_policy_schema == Some(1) {
-            let scope = row.active_agent.ok_or(Refusal::Recovery)?;
-            if scope.owner != binding.account.owner
-                || scope.placement != binding.sites.runtime.enrollment
-            {
-                return Err(Refusal::Recovery);
-            }
-            Some(scope.agent.clone())
-        } else {
-            None
+        let scope = match row.required_policy_schema {
+            Some(1) => Some(row.active_agent.ok_or(Refusal::Recovery)?),
+            None => None,
+            _ => return Err(Refusal::Recovery),
         };
+        Self::check_scope(binding, intent, scope)?;
         let maximum = recover(Some(row), current)?;
         Ok(Self {
             binding: binding.clone(),
             maximum,
-            agent,
+            scope: scope.cloned(),
         })
     }
 
     pub(super) fn maximum(
         &self,
         binding: Option<&ExecutionBinding>,
-        agent: &str,
+        intent: &InvocationIntent,
     ) -> Result<&EffectivePolicy, Refusal> {
-        if binding != Some(&self.binding) || self.agent.as_ref().is_some_and(|id| id != agent) {
+        if binding != Some(&self.binding) {
             return Err(Refusal::Recovery);
         }
+        Self::check_scope(&self.binding, intent, self.scope.as_ref())?;
         Ok(&self.maximum)
     }
 }
