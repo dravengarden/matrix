@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "deepseek-harness",
-  "version": "1.0.139",
+  "version": "1.0.140",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -98,6 +98,12 @@
       "session": "portable_v1",
       "turn_end": "portable_v1",
       "configuration": "anthropic_gateway_v1",
+      "execution": {
+        "interface": "jsonrpc_v1",
+        "executor_digests": [
+          "sha256:8bf204b36a2f6dd0dab73aa2f639892e67ef9ac8befccb4a05b1496ebf25c479"
+        ]
+      },
       "default_preferences": {
         "reasoning_effort": "max"
       },
@@ -203,8 +209,8 @@
       {
         "id": "deepseek-harness",
         "version": "0.3.0-rc.2",
-        "source": "https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.3.0-rc.2.tgz",
-        "integrity": "sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==",
+        "source": "cowboy:components/provider-runtime/packages/deepseek-harness",
+        "integrity": "sha256:268f662fadfff89127889ca5d15a711bdbfb442c5cb4187c812605bb264bd4cd",
         "private": true
       },
       {
@@ -278,7 +284,8 @@
     ],
     "required_capabilities": [
       "provider.runtime.v1",
-      "provider.gateway.v1"
+      "provider.gateway.v1",
+      "provider.execution-jsonrpc.v1"
     ]
   },
   "authentication": {

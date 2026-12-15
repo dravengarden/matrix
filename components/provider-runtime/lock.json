@@ -128,11 +128,21 @@
       "package_dir": "packages/deepseek-harness",
       "script": "node_modules/@deepseek-ai/dsh/lib/bin.js",
       "launcher": "packages/deepseek-harness/launch.mjs",
+      "files": [
+        "execution-descriptor.mjs",
+        "remote-execution.mjs",
+        "remote-fs.mjs",
+        "remote-subprocess.mjs"
+      ],
+      "shared_files": [
+        "execution-connection.mjs"
+      ],
       "include_optional": true,
       "exclude_source_maps": true,
       "probe": [
         "--version"
       ],
+      "integrity": "sha256:268f662fadfff89127889ca5d15a711bdbfb442c5cb4187c812605bb264bd4cd",
       "bundle_node": false
     },
     "claude-deepseek-gateway": {
