@@ -120,11 +120,15 @@ fn canonical_snapshot_checks_scope_and_maximum() {
     assert_eq!(snapshot.enforce(floors()).unwrap(), snapshot.maximum);
 }
 
-async fn projection_contract(url: &str) -> anyhow::Result<()> {
-    use crate::store::{Store, fixtures::session, reader_floor::AgentRevision};
-    let dir = tempfile::tempdir()?;
-    let db = Store::connect(url, dir.path().join("artifacts")).await?;
-    db.migrate().await?;
+async fn projection_inputs(
+    db: &crate::store::Store,
+) -> anyhow::Result<(
+    crate::model::SessionMeta,
+    crate::store::reader_floor::AgentRevision,
+    String,
+    Vec<Floor>,
+)> {
+    use crate::store::{fixtures::session, reader_floor::AgentRevision};
     db.execute_for_test("INSERT INTO users(id,username,password_algo,password_hash) VALUES ('root','policy-fixture','fixture','fixture')").await?;
     let mut meta = session("policy-session");
     meta.owner_user_id = Some("root".into());
@@ -150,6 +154,50 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
         revision: 1,
         policy: policy.clone(),
     });
+    Ok((meta, d, agent, inputs))
+}
+
+#[tokio::test]
+async fn sqlite_reserve_session_policy_serializes_concurrent_writers() -> anyhow::Result<()> {
+    use crate::store::{Store, fixtures::SqliteWriteLatch};
+    use tokio::time::{Duration, timeout};
+    let dir = tempfile::tempdir()?;
+    let url = format!(
+        "sqlite://{}?mode=rwc",
+        dir.path().join("policy.sqlite").display()
+    );
+    let db = Store::connect(&url, dir.path().join("artifacts")).await?;
+    db.migrate().await?;
+    let (_, _, agent, inputs) = projection_inputs(&db).await?;
+    let latch = SqliteWriteLatch::new("policy_profiles::policy_bundle");
+    let first = latch.scope(db.reserve_session_policy("first", "root", &agent, 1, &inputs));
+    let second = async {
+        timeout(Duration::from_secs(5), latch.reached())
+            .await
+            .expect("reservation must begin immediate");
+        let writer = db.reserve_session_policy("second", "root", &agent, 1, &inputs);
+        tokio::pin!(writer);
+        assert!(
+            timeout(Duration::from_millis(50), &mut writer)
+                .await
+                .is_err()
+        );
+        latch.release();
+        writer.await
+    };
+    tokio::try_join!(first, second)?;
+    for id in ["first", "second"] {
+        db.registration_intent(id, "root").await?;
+    }
+    Ok(())
+}
+
+async fn projection_contract(url: &str) -> anyhow::Result<()> {
+    use crate::store::Store;
+    let dir = tempfile::tempdir()?;
+    let db = Store::connect(url, dir.path().join("artifacts")).await?;
+    db.migrate().await?;
+    let (meta, d, agent, inputs) = projection_inputs(&db).await?;
     db.reserve_head_policy(&meta.id, "root", &agent, 1, &inputs)
         .await?;
     assert!(db.frozen_policy(&meta.id).await.is_err());

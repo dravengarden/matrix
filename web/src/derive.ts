@@ -3,6 +3,7 @@
 // latest plan, and unresolved permission requests. This is the multi-agent
 // transcript model — no code editor / file tree / git, just the conversation.
 
+import { assistantMessage, deriveStreaming, rememberStreamEnd, type StreamCursor, visibleRow } from "./deriveStreaming";
 import { docCardOfNotice } from "./pinnedDocs/docCard";
 import { placeNotice, widgetOfNotice } from "./widgets/widgetRows";
 import { crashDetailsMatch, prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
@@ -80,6 +81,8 @@ export {
 export function derive(timeline: Envelope[]): RenderItem[] {
   const cached = DERIVE_CACHE.get(timeline);
   if (cached) return cached;
+  const streamed = deriveStreaming(timeline);
+  if (streamed) return streamed;
   const items: RenderItem[] = [];
   const nativeTools = new ContextTools(items);
   const permIndex = new Map<string, number>();
@@ -93,11 +96,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   const runtimeFailures = new Set<Extract<RenderItem, { kind: "lifecycle" }>>();
 
   // Coalesce consecutive chunks of the same role/thought into one item.
-  let cursor: {
-    kind: "message" | "thought";
-    role: "assistant" | "user";
-    messageId?: string;
-  } | null = null;
+  let cursor: StreamCursor | null = null;
   let lastHumanUser: Extract<RenderItem, { kind: "message" }> | undefined;
   let promptReplayOffset = 0;
   // The tagged first block may be unrenderable. Keep its delivery identity
@@ -161,17 +160,15 @@ export function derive(timeline: Envelope[]): RenderItem[] {
               last.lastSeq = env.seq;
             } else {
               const text = chunk.type === "text" ? chunk.text : "";
-              const origin = role === "user" ? resolvePromptOrigin(u, text) : undefined;
-              items.push({
+              items.push(role === "assistant" ? assistantMessage(env.seq, chunk, messageId) : {
                 kind: "message",
                 role,
                 chunks: [chunk],
                 key: String(env.seq),
                 lastSeq: env.seq,
-                origin,
-                ...(role === "user" && userCmid !== undefined ? { cmid: userCmid } : {}),
-                ...(role === "assistant" && messageId ? { messageId } : {}),
-                ...(role === "user" && isSteeringEcho(u) ? { steered: true } : {}),
+                origin: resolvePromptOrigin(u, text),
+                ...(userCmid !== undefined ? { cmid: userCmid } : {}),
+                ...(isSteeringEcho(u) ? { steered: true } : {}),
               });
               cursor = { kind: "message", role, ...(messageId ? { messageId } : {}) };
             }
@@ -380,6 +377,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
       }
     }
   }
+  rememberStreamEnd(timeline, cursor, items);
   // Drop thought items that never accrued any text. An `agent_thought_chunk`
   // with empty/unsupported content (some agents emit a thinking-block *marker*
   // with no text on a trivial turn) would otherwise leave a `text: ""` thought
@@ -387,9 +385,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   // forever, even after the turn ended, because that render path isn't gated on
   // session status. The transient "thinking, no text yet" state is covered by
   // the trailing indicator instead, so an empty thought carries nothing.
-  const filtered = nativeTools.finish().filter(
-    (it) => it.kind !== "thought" || it.sections.some((section) => section.trim() !== ""),
-  );
+  const filtered = nativeTools.finish().filter(visibleRow);
   finalizeRows(filtered, subagentSeen, workerBoundarySeq);
   const result = shareUnchangedRows(timeline, filtered);
   DERIVE_CACHE.set(timeline, result);

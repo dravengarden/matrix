@@ -136,15 +136,10 @@ fn policy_profiles_call_exceptions_do_not_override_gateway_denials() {
     assert!(!allows(&frozen, "antigravity", "analysis"));
 }
 
-#[tokio::test]
-async fn policy_profiles_persistent_local_registration_pins_the_requested_preset() -> Result<()> {
+fn registration(id: &str, account: &str, machine: &str) -> crate::core::SessionRegistration {
     use crate::core::{SessionOrigin, SessionRegistration};
     use crate::server::capability_exposure::test_support::OWNER_ID;
-    let fixture = peer_notices::tests::fixture().await;
-    let state = &fixture.state;
-    let db = store(state)?;
-    let (account, expected, preset) = tests_support::legacy_variant(state).await?;
-    let registration = |id: &str| SessionRegistration {
+    SessionRegistration {
         id: id.into(),
         provider: "codex".into(),
         provider_account_id: account.parse().unwrap(),
@@ -152,7 +147,7 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
         provider_generation_digest: String::new(),
         provider_auth_generation: None,
         provider_behavior: None,
-        machine_id: "local".into(),
+        machine_id: machine.into(),
         workspace_id: None,
         workspace_name: None,
         workspace_source_path: None,
@@ -163,7 +158,98 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
         system: false,
         owner_user_id: Some(OWNER_ID.into()),
         owner_username: None,
-    };
+    }
+}
+
+#[tokio::test]
+async fn policy_profiles_managed_child_has_its_own_runtime() -> Result<()> {
+    use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+    let fixture = Fixture::with_pins(
+        Arc::new(peer_notices::tests::UnusedAgentApi),
+        crate::core::Hub::new(),
+        "placement-test",
+        None,
+        None,
+        &["codex=hawk".into(), "codex=ovh".into()],
+    )
+    .await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let (account, _, preset) = tests_support::legacy_variant(state).await?;
+    let (tx, _commands) = tokio::sync::mpsc::unbounded_channel();
+    for machine in ["hawk", "ovh", "other"] {
+        db.execute_for_test(&format!("INSERT INTO machines(id,display_name,connection_mode,platform,architecture,status) VALUES ('{machine}','{machine}','outbound_wss','linux','x86_64','offline') ON CONFLICT(id) DO NOTHING")).await?;
+        state
+            .machine_control
+            .install(machine.into(), machine.into(), true, 70, tx.clone());
+    }
+    let parent = registration("parent", &account, "hawk");
+    reserve(
+        state,
+        &parent,
+        None,
+        Some(&preset.id),
+        None,
+        CallerKind::PersonInteractive,
+        None,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    let meta = crate::core::Hub::prepare_session(parent);
+    db.insert_session(&meta).await?;
+    assert!(state.hub.project_persisted_session(meta));
+    let frozen = db.frozen_policy("parent").await?.unwrap();
+    assert_eq!(frozen.maximum.placements, placement("hawk").placements);
+    let child = registration("child", &account, "ovh");
+    let lineage = Some(("parent", false));
+    reserve(
+        state,
+        &child,
+        None,
+        Some(&preset.id),
+        lineage,
+        CallerKind::AgentInitiated,
+        None,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    db.registration_intent("child", OWNER_ID).await?;
+    let meta = crate::core::Hub::prepare_session(child);
+    db.insert_session(&meta).await?;
+    assert!(state.hub.project_persisted_session(meta));
+    let frozen = db.frozen_policy("child").await?.unwrap();
+    assert_eq!(frozen.input_id(Input::Parent), Some("parent"));
+    assert_eq!(frozen.maximum.placements, placement("ovh").placements);
+    assert_eq!(
+        current(state, "child").await?.unwrap().placements,
+        placement("ovh").placements
+    );
+    assert!(!state.supervisor.runtime_allowed("codex", "other"));
+    let denied = registration("denied", &account, "other");
+    assert!(
+        reserve(
+            state,
+            &denied,
+            None,
+            Some(&preset.id),
+            lineage,
+            CallerKind::AgentInitiated,
+            None
+        )
+        .await
+        .is_err()
+    );
+    assert!(db.registration_intent("denied", OWNER_ID).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn policy_profiles_persistent_local_registration_pins_the_requested_preset() -> Result<()> {
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let (account, expected, preset) = tests_support::legacy_variant(state).await?;
     let principal = crate::product_auth::ProductPrincipal {
         user_id: OWNER_ID.into(),
         username: "owner".into(),
@@ -237,7 +323,7 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
             .await
             .is_err()
     );
-    let child = registration("orchestrated");
+    let child = registration("orchestrated", &account, "local");
     reserve_orchestrated(state, &child, &meta)
         .await
         .map_err(anyhow::Error::msg)?;
@@ -254,7 +340,7 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
         Some(json!({"schema":1,"calls":{"enabled":false},"memory":{}})),
     );
     let spawner = crate::server::swarms::spawn::policy_parent(state, &meta, &child.id).unwrap();
-    let helper = registration("depth-two");
+    let helper = registration("depth-two", &account, "local");
     reserve_orchestrated(state, &helper, &spawner)
         .await
         .map_err(anyhow::Error::msg)?;

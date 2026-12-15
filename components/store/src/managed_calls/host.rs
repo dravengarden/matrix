@@ -41,6 +41,8 @@ struct Installed {
     grant_id: String,
     agent_api: bool,
     agent_actions: bool,
+    mcp: bool,
+    confirmed_on: Option<u64>,
     lifetime: Arc<live_grant::Lifetime>,
     _gateway: Gateway,
 }
@@ -83,7 +85,6 @@ impl Drop for Uplink {
             .is_some_and(|connection| connection.id == self.id)
         {
             *uplink = None;
-            drop(uplink);
             host.pending.lock().clear();
         }
     }
@@ -162,7 +163,8 @@ impl CallHost {
         protocol: u16,
     ) -> Uplink {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        *self.uplink.lock() = Some(Connection {
+        let mut uplink = self.uplink.lock();
+        *uplink = Some(Connection {
             id,
             protocol,
             events,
@@ -182,17 +184,50 @@ impl CallHost {
         }
     }
 
+    /// Local setup alone cannot confirm a Controller connection.
     pub fn install(self: &Arc<Self>, grant: &Grant) -> Result<()> {
+        self.install_inner(grant, None)
+    }
+
+    /// The event channel belongs to the command reader that received the
+    /// install. A delayed task must never use a replacement reader's uplink.
+    pub fn install_on(
+        self: &Arc<Self>,
+        grant: &Grant,
+        source: &mpsc::UnboundedSender<MachineEvent>,
+    ) -> Result<()> {
+        self.install_inner(grant, Some(source))
+    }
+
+    fn install_inner(
+        self: &Arc<Self>,
+        grant: &Grant,
+        source: Option<&mpsc::UnboundedSender<MachineEvent>>,
+    ) -> Result<()> {
         ensure!(grant.validate(), "invalid managed call grant");
         let mut installed = self.installed.lock();
-        if let Some(current) = installed.get(&grant.parent_session_id)
+        let confirmed_on = if let Some(source) = source {
+            Some(
+                self.uplink
+                    .lock()
+                    .as_ref()
+                    .filter(|link| link.events.same_channel(source))
+                    .context("retired gateway uplink")?
+                    .id,
+            )
+        } else {
+            None
+        };
+        if let Some(current) = installed.get_mut(&grant.parent_session_id)
             && current.grant_id == grant.grant_id
         {
             ensure!(
                 current.agent_api == grant.agent_api
-                    && current.agent_actions == grant.agent_actions,
+                    && current.agent_actions == grant.agent_actions
+                    && current.mcp == grant.mcp,
                 "managed call grant identity has conflicting capabilities"
             );
+            current.confirmed_on = confirmed_on;
             return Ok(());
         }
         // Revoke first: a tool must never read a context that names a socket
@@ -242,6 +277,8 @@ impl CallHost {
                 grant_id: grant.grant_id.clone(),
                 agent_api: grant.agent_api,
                 agent_actions: grant.agent_actions,
+                mcp: grant.mcp,
+                confirmed_on,
                 lifetime: Arc::new(live_grant::Lifetime::default()),
                 _gateway: gateway,
             },
@@ -301,6 +338,7 @@ impl CallHost {
         );
         let (sender, receiver) = oneshot::channel();
         {
+            let installed = self.installed.lock();
             let uplink = self.uplink.lock();
             let Some(connection) = uplink.as_ref() else {
                 return refusal("gateway_unavailable", "not_submitted");
@@ -309,6 +347,14 @@ impl CallHost {
                 && connection.protocol < super::protocol::PEER_WAIT_PROTOCOL_VERSION
             {
                 return refusal("unsupported_capability", "not_submitted");
+            }
+            if !installed
+                .get(&grant.parent_session_id)
+                .is_some_and(|entry| {
+                    entry.grant_id == grant.grant_id && entry.confirmed_on == Some(connection.id)
+                })
+            {
+                return refusal("gateway_unavailable", "not_submitted");
             }
             self.pending.lock().insert(request_id.clone(), sender);
             if connection
@@ -391,7 +437,11 @@ mod tests {
         drop(old);
 
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let new = host.attach_with_protocol(tx, super::super::protocol::PEER_WAIT_PROTOCOL_VERSION);
+        let new = host.attach_with_protocol(
+            tx.clone(),
+            super::super::protocol::PEER_WAIT_PROTOCOL_VERSION,
+        );
+        host.install_on(&grant, &tx).unwrap();
         let waiting = tokio::spawn(async move { request(&context, action).await });
         let Some(MachineEvent::ManagedCall {
             request_id, action, ..
@@ -405,6 +455,53 @@ mod tests {
         drop(new);
         drop(host);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn surviving_gateway_waits_for_same_grant_confirmation_on_reconnect() {
+        let root = tempfile::tempdir().unwrap();
+        let host = CallHost::new(root.path()).unwrap();
+        let grant = Grant {
+            grant_id: "grant-1".into(),
+            parent_session_id: "parent".into(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: true,
+        };
+        let (first, _rx) = mpsc::unbounded_channel();
+        let old = host.attach(first.clone());
+        host.install_on(&grant, &first).unwrap();
+        let context = host.context_path("parent").unwrap();
+        let wiring = std::fs::read(&context).unwrap();
+        let (second, mut rx) = mpsc::unbounded_channel();
+        let _current = host.attach(second.clone());
+        drop(old);
+        assert!(host.install_on(&grant, &first).is_err());
+        let conflict = Grant {
+            mcp: false,
+            ..grant.clone()
+        };
+        assert!(host.install_on(&conflict, &second).is_err());
+        let action = json!({"kind":"agent_status"});
+        let refused = request(&context, action.clone()).await;
+        assert_eq!(refused, refusal("gateway_unavailable", "not_submitted"));
+        assert!(rx.try_recv().is_err());
+
+        host.install_on(&grant, &second).unwrap();
+        assert_eq!(std::fs::read(&context).unwrap(), wiring);
+        assert!(host.install_on(&grant, &first).is_err());
+        let waiting = tokio::spawn(async move { request(&context, action).await });
+        let Some(MachineEvent::ManagedCall {
+            request_id,
+            grant: forwarded,
+            ..
+        }) = rx.recv().await
+        else {
+            panic!("expected the original worker's request")
+        };
+        assert_eq!(forwarded, grant);
+        host.reply(&request_id, json!({"schema":1,"state":"ok"}));
+        assert_eq!(waiting.await.unwrap()["state"], "ok");
     }
 
     #[tokio::test]
@@ -427,7 +524,8 @@ mod tests {
         let refused = request(&context, json!({"kind":"capabilities"})).await;
         assert_eq!(refused["error"]["admission"], "not_submitted");
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let uplink = host.attach(tx);
+        let uplink = host.attach(tx.clone());
+        host.install_on(&grant, &tx).unwrap();
         let waiting = tokio::spawn({
             let context = context.clone();
             async move { request(&context, json!({"kind":"capabilities"})).await }

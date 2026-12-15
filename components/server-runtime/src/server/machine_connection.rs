@@ -4,8 +4,16 @@
 pub mod serialized_admission;
 use super::*;
 use crate::config::schema::PROJECTS_PICKER_HIDDEN;
+use crate::machine_control::{ConnectionToken, GatewayInstall};
+use crate::machine_protocol::execution;
+use crate::managed_calls::protocol::Grant;
+use std::collections::VecDeque;
 use tokio::net::UnixStream;
+use tokio::time::{Duration, Instant};
 
+use crate::remote_runtime::pump_observation::{
+    DeliveryReceiver, DeliverySender, PumpObservation, delivery_queue, frame_phase,
+};
 mod frames;
 mod liveness;
 mod picker_hidden;
@@ -504,21 +512,55 @@ where
     }
 }
 
-pub async fn write_machine_runtime_frames<W>(
+struct RuntimePacket {
+    kind: &'static str,
+    wire: Vec<u8>,
+}
+
+impl RuntimePacket {
+    async fn encode(frame: crate::runtime_wire::Frame) -> anyhow::Result<Self> {
+        let kind = frame_phase(&frame);
+        let mut wire = Vec::new();
+        crate::runtime_wire::write_frame(&mut wire, &frame).await?;
+        Ok(Self { kind, wire })
+    }
+}
+
+type PendingDelivery<'a> = futures::future::BoxFuture<'a, anyhow::Result<()>>;
+
+async fn queue_runtime_packet(
+    tx: &DeliverySender<RuntimePacket>,
+    frame: crate::runtime_wire::Frame,
+) -> anyhow::Result<()> {
+    let packet = RuntimePacket::encode(frame).await?;
+    let bytes = packet.wire.len() - 4;
+    tx.send(packet, bytes).await
+}
+
+async fn runtime_writer_loop<W: tokio::io::AsyncWrite + Unpin>(
+    mut writer: W,
+    mut rx: DeliveryReceiver<RuntimePacket>,
+    pump: PumpObservation,
+    machine: String,
+) -> anyhow::Result<()> {
+    while let Some(packet) = rx.recv().await {
+        pump.write_packet(&mut writer, &packet.wire, packet.kind, &rx.gauge, &machine)
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub async fn write_machine_runtime_frames<W: tokio::io::AsyncWrite + Unpin>(
     mut writer: W,
     mut rx: mpsc::UnboundedReceiver<crate::runtime_wire::Frame>,
-) -> anyhow::Result<()>
-where
-    W: tokio::io::AsyncWrite + Unpin,
-{
+) -> anyhow::Result<()> {
+    let pump = PumpObservation::default();
+    let gauge = crate::remote_runtime::pump_observation::QueueGauge::default();
     while let Some(frame) = rx.recv().await {
-        tokio::time::timeout(
-            WEBSOCKET_FRAME_SEND_TIMEOUT,
-            crate::runtime_wire::write_frame(&mut writer, &frame),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("writing Machine runtime frame timed out"))?
-        .context("writing Machine runtime frame")?;
+        let packet = RuntimePacket::encode(frame).await?;
+        pump.write_packet(&mut writer, &packet.wire, packet.kind, &gauge, "test")
+            .await?;
     }
     Ok(())
 }
@@ -597,6 +639,7 @@ async fn next_machine_io_event<S>(
     machine_command_rx: &mut mpsc::UnboundedReceiver<crate::machine_protocol::MachineCommand>,
     runtime_frame_rx: &mut mpsc::Receiver<crate::runtime_wire::Frame>,
     socket_stream: &mut S,
+    pending: &mut VecDeque<PendingDelivery<'_>>,
 ) -> MachineIoEvent
 where
     S: StreamExt<Item = Result<Message, axum::Error>> + Unpin,
@@ -604,7 +647,23 @@ where
     tokio::select! {
         command = machine_command_rx.recv() => MachineIoEvent::Command(command.map(Box::new)),
         frame = runtime_frame_rx.recv() => MachineIoEvent::RuntimeFrame(frame.map(Box::new)),
-        message = socket_stream.next() => MachineIoEvent::Socket(message),
+        message = std::future::poll_fn(|cx| {
+            // Poll only the oldest admission. One lookahead lets a ping,
+            // heartbeat or gateway request pass a blocked runtime enqueue.
+            // A second reliable frame applies transport backpressure.
+            while let Some(send) = pending.front_mut() {
+                match send.as_mut().poll(cx) {
+                    std::task::Poll::Ready(Ok(())) => { pending.pop_front(); }
+                    std::task::Poll::Ready(Err(error)) => {
+                        tracing::warn!(%error, "Machine runtime enqueue failed");
+                        return std::task::Poll::Ready(None);
+                    }
+                    std::task::Poll::Pending if pending.len() == 2 => return std::task::Poll::Pending,
+                    std::task::Poll::Pending => break,
+                }
+            }
+            socket_stream.poll_next_unpin(cx)
+        }) => MachineIoEvent::Socket(message),
     }
 }
 
@@ -654,11 +713,6 @@ pub async fn handle_machine_ws(
         runtime_reader,
         runtime_frame_tx,
     ));
-    let (runtime_write_tx, runtime_write_rx) = mpsc::unbounded_channel();
-    let mut runtime_writer = tokio::spawn(write_machine_runtime_frames(
-        runtime_writer,
-        runtime_write_rx,
-    ));
     let Some((connection, connected_runtime)) = register_current_machine_connection(
         &state,
         &handshake,
@@ -671,7 +725,6 @@ pub async fn handle_machine_ws(
     .await
     else {
         runtime_forwarder.abort();
-        runtime_writer.abort();
         return;
     };
     let mut egress = crate::project_placement::EgressConnection::new(
@@ -680,6 +733,13 @@ pub async fn handle_machine_ws(
         connection.retirement_fence(),
         handshake.signing_public_key.clone(),
     );
+    let (runtime_write_tx, runtime_write_rx) = delivery_queue();
+    let mut runtime_writer = tokio::spawn(runtime_writer_loop(
+        runtime_writer,
+        runtime_write_rx,
+        connected_runtime.delivery_observer(),
+        handshake.hello.machine_id.clone(),
+    ));
     let MachineHandshake {
         store,
         hello,
@@ -759,7 +819,8 @@ pub async fn handle_machine_ws(
         connection.clone(),
         liveness.clone(),
     );
-    let link = MachineLink {
+    let mut link = MachineLink {
+        pending: VecDeque::with_capacity(2),
         state: &state,
         hello: &hello,
         liveness: &liveness,
@@ -847,7 +908,7 @@ pub async fn handle_machine_ws(
                 tracing::warn!(machine = %hello.machine_id, timeout_ms = MACHINE_HEARTBEAT_TIMEOUT.as_millis(), "Machine heartbeat timed out");
                 break;
             }
-            event = next_machine_io_event(&mut machine_command_rx, &mut runtime_frame_rx, &mut socket_stream) => {
+            event = next_machine_io_event(&mut machine_command_rx, &mut runtime_frame_rx, &mut socket_stream, &mut link.pending) => {
                 match event {
                     MachineIoEvent::Command(Some(command)) => {
                         if queue_outbound_machine_command(&state.machine_control, &connection, &machine_write_tx, &hello.machine_id, *command).is_err() {
@@ -1185,6 +1246,8 @@ fn install_machine_runtime(
     let handle = Arc::clone(&runtime);
     let wake_hub = state.hub.clone();
     let wake_store = state.store.clone();
+    let grants = state.managed_calls.clone();
+    let token = connection.clone();
     tokio::spawn(async move {
         match RemoteBootstrap::from_stream(label, runtime_core).await {
             Ok(bootstrap) => {
@@ -1195,6 +1258,13 @@ fn install_machine_runtime(
                     return;
                 }
                 runtime.start(bootstrap);
+                // start() merges the initial worker inventory in a task and
+                // publishes connected only once the merge has completed.
+                tokio::spawn(wake_gateway_reconciliation(
+                    token,
+                    runtime.clone(),
+                    grants.reconcile_grants.clone(),
+                ));
                 machine_snapshots.publish().await;
                 if router
                     .runtime(&machine_id)
@@ -1236,4 +1306,249 @@ fn machine_colocation(state: &AppState, handshake: &MachineHandshake) -> bool {
         );
     }
     colocated
+}
+
+pub(super) async fn wake_gateway_reconciliation(
+    token: ConnectionToken,
+    runtime: Arc<RemoteRuntime>,
+    wake: Arc<tokio::sync::Notify>,
+) {
+    // The runtime publishes readiness as an atomic flag. Observe it only
+    // during bootstrap, independently of snapshot publication and notice I/O.
+    let mut delay = Duration::from_millis(5);
+    while !token.is_retired() {
+        if runtime.connected() {
+            wake.notify_one();
+            return;
+        }
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_millis(100));
+    }
+}
+
+/// A grant entry owns one retry barrier. It expires on connection replacement,
+/// on acknowledgement, or at the failure deadline. Arc identity distinguishes
+/// successive attempts even for an identical grant on the same connection.
+pub(super) struct GatewayRetry {
+    attempt: Arc<GatewayAttempt>,
+    deadline: Option<Instant>,
+}
+
+pub(super) struct GatewayAttempt {
+    pub connection: ConnectionToken,
+    pub grant: Grant,
+    delay: Duration,
+}
+
+impl GatewayRetry {
+    pub fn schedule(
+        slot: &mut Option<Self>,
+        grant: &Grant,
+        connection: ConnectionToken,
+        control: &MachineControl,
+        wake: &Arc<tokio::sync::Notify>,
+    ) -> Option<(Arc<GatewayAttempt>, GatewayInstall)> {
+        let attempt = Self::begin(slot, grant, connection)?;
+        let Some(reservation) =
+            control.reserve_gateway_install(&attempt.connection, &grant.parent_session_id, wake)
+        else {
+            // No command was sent. The previous install's release wakes us.
+            *slot = None;
+            return None;
+        };
+        Some((attempt, reservation))
+    }
+
+    pub fn pending(&self, attempt: &Arc<GatewayAttempt>) -> bool {
+        Arc::ptr_eq(&self.attempt, attempt) && self.deadline.is_none()
+    }
+
+    pub fn begin(
+        slot: &mut Option<Self>,
+        grant: &Grant,
+        connection: ConnectionToken,
+    ) -> Option<Arc<GatewayAttempt>> {
+        let mut delay = Duration::from_millis(250);
+        if let Some(previous) = slot
+            && previous.attempt.connection.same(&connection)
+            && previous.attempt.grant == *grant
+        {
+            if Instant::now() < previous.deadline? {
+                return None;
+            }
+            delay = (previous.attempt.delay * 2).min(Duration::from_secs(30));
+        }
+        let attempt = Arc::new(GatewayAttempt {
+            connection,
+            grant: grant.clone(),
+            delay,
+        });
+        *slot = Some(Self {
+            attempt: attempt.clone(),
+            deadline: None,
+        });
+        Some(attempt)
+    }
+
+    pub fn finish(
+        slot: &mut Option<Self>,
+        attempt: &Arc<GatewayAttempt>,
+        installed_on: &mut Option<ConnectionToken>,
+        acknowledged: bool,
+    ) -> Option<Instant> {
+        let retry = slot.as_mut()?;
+        if !retry.pending(attempt) {
+            return None;
+        }
+        if attempt.connection.is_retired() {
+            *slot = None;
+        } else if acknowledged {
+            *installed_on = Some(attempt.connection.clone());
+            *slot = None;
+        } else {
+            let deadline = Instant::now() + attempt.delay;
+            retry.deadline = Some(deadline);
+            return Some(deadline);
+        }
+        None
+    }
+}
+
+impl GatewayAttempt {
+    pub async fn install(
+        &self,
+        control: &MachineControl,
+        service: &str,
+        reservation: GatewayInstall,
+        still_registered: impl FnOnce() -> bool,
+    ) -> bool {
+        use crate::machine_protocol::execution::{Action, Request, Response};
+        let _permit = reservation.acquire().await;
+        if !still_registered() {
+            return false;
+        }
+        let request = Request {
+            service_id: service.to_owned(),
+            machine_id: self.connection.machine_id().to_owned(),
+            action: Action::InstallCallGateway {
+                grant: self.grant.clone(),
+            },
+        };
+        matches!(
+            control
+                .execution_request_bound(&self.connection, None, request)
+                .await,
+            Ok(Response::CallGateway)
+        )
+    }
+}
+
+pub(super) async fn execution_action(
+    state: &AppState,
+    machine: &str,
+    action: execution::Action,
+) -> Result<execution::Response, String> {
+    state
+        .machine_control
+        .execution_request(
+            machine,
+            execution::Request {
+                service_id: state.service_id.clone(),
+                machine_id: machine.to_owned(),
+                action,
+            },
+        )
+        .await
+}
+
+pub(super) fn revoke_gateway(state: &Arc<AppState>, machine: String, grant: Grant) {
+    // The grant is already gone from the registry, so every action that
+    // still reaches its gateway is refused. Removing the context file
+    // is cleanup, not the security boundary.
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let _ = execution_action(
+            &state,
+            &machine,
+            execution::Action::RevokeCallGateway { grant },
+        )
+        .await;
+    });
+}
+
+pub(super) fn gateway_grant(parent: String, mcp: bool) -> Grant {
+    Grant {
+        grant_id: cowboy::model::short_id::mint_m("grant"),
+        parent_session_id: parent,
+        // Every admitted Machine speaks the Agent API and
+        // action protocols (MACHINE_PROTOCOL_FLOOR).
+        agent_api: true,
+        agent_actions: true,
+        // Exact ready launch proves the pinned CLI probe completed.
+        mcp,
+    }
+}
+
+#[cfg(test)]
+mod runtime_delivery_tests {
+    use super::*;
+    use crate::runtime_wire::Frame;
+    use tokio::io::AsyncReadExt as _;
+    use tokio::time::{Duration, Instant};
+
+    #[tokio::test(start_paused = true)]
+    async fn wedged_partial_header_ends_stream_before_next_frame() {
+        let (mut peer, writer) = tokio::io::duplex(2);
+        let (tx, rx) = delivery_queue();
+        let expected = RuntimePacket::encode(Frame::Heartbeat).await.unwrap();
+        for _ in 0..2 {
+            queue_runtime_packet(&tx, Frame::Heartbeat).await.unwrap();
+        }
+        let start = Instant::now();
+        let result =
+            runtime_writer_loop(writer, rx, PumpObservation::default(), "test".into()).await;
+        assert!(result.unwrap_err().to_string().contains("no progress"));
+        assert_eq!(start.elapsed(), Duration::from_secs(30));
+        let mut sent = Vec::new();
+        peer.read_to_end(&mut sent).await.unwrap();
+        assert_eq!(sent, &expected.wire[..2]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_delivery_survives_outbound_control_and_resumes_socket_in_order() {
+        let (tx, mut rx) = delivery_queue();
+        let packet = RuntimePacket::encode(Frame::Heartbeat).await.unwrap();
+        // Reserve both maximum-sized byte allowances with tiny test payloads.
+        for _ in 0..2 {
+            tx.send(0, crate::runtime_wire::MAX_FRAME_BYTES)
+                .await
+                .unwrap();
+        }
+        let mut pending: VecDeque<PendingDelivery<'_>> = VecDeque::new();
+        pending.push_back(Box::pin(tx.send(1, packet.wire.len())));
+        let (_commands, mut commands) = mpsc::unbounded_channel();
+        let (outbound, mut frames) = mpsc::channel(1);
+        let mut socket = futures::stream::iter([Ok(Message::Ping(Vec::new().into()))]);
+        assert!(matches!(
+            next_machine_io_event(&mut commands, &mut frames, &mut socket, &mut pending).await,
+            MachineIoEvent::Socket(Some(Ok(Message::Ping(_))))
+        ));
+        assert_eq!(pending.len(), 1);
+        pending.push_back(Box::pin(tx.send(2, packet.wire.len())));
+        outbound.send(Frame::Heartbeat).await.unwrap();
+        assert!(matches!(
+            next_machine_io_event(&mut commands, &mut frames, &mut socket, &mut pending).await,
+            MachineIoEvent::RuntimeFrame(Some(frame)) if *frame == Frame::Heartbeat
+        ));
+        assert_eq!(pending.len(), 2);
+        assert_eq!(rx.recv().await, Some(0));
+        assert!(matches!(
+            next_machine_io_event(&mut commands, &mut frames, &mut socket, &mut pending).await,
+            MachineIoEvent::Socket(None)
+        ));
+        assert!(pending.is_empty());
+        assert_eq!(rx.recv().await, Some(0));
+        assert_eq!(rx.recv().await, Some(1));
+        assert_eq!(rx.recv().await, Some(2));
+    }
 }

@@ -1352,7 +1352,8 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     );
     command_plugins::spawn_post_welcome_inventory_publish(&config.providers, &event_tx);
     let (plugin_execution, mcp_link) = connection_extensions::McpLink::attach(config);
-    // Gateway actions travel only over a negotiated connection.
+    // Each connection owns a fresh event channel. Gateway installs use its
+    // identity to confirm only the uplink that received the command.
     let _call_uplink = (protocol >= crate::machine_protocol::MANAGED_CALL_PROTOCOL_VERSION)
         .then(|| config.execution.calls())
         .flatten()
@@ -2534,6 +2535,28 @@ fn provider_auth_roll_target(
         .then(|| receipt.provider_id.clone())
 }
 
+fn install_gateway(
+    manager: &execution::Manager,
+    events: &tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    request: crate::machine_protocol::execution::Request,
+) -> crate::machine_protocol::execution::Response {
+    use crate::machine_protocol::execution::{Action, Refusal, Response};
+    if !manager.accepts_identity(&request) {
+        return Response::Refused {
+            reason: Refusal::IdentityMismatch,
+        };
+    }
+    if let (Some(host), Action::InstallCallGateway { grant }) = (manager.calls(), request.action) {
+        match host.install_on(&grant, events) {
+            Ok(()) => return Response::CallGateway,
+            Err(error) => tracing::warn!(%error, "managed call gateway refused"),
+        }
+    }
+    Response::Refused {
+        reason: Refusal::Unavailable,
+    }
+}
+
 fn handle_machine_command(
     command: MachineCommand,
     context: MachineCommandContext,
@@ -2565,6 +2588,25 @@ fn handle_machine_command(
         | MachineCommand::AbortSessionAgentAdvance { .. }
         | MachineCommand::AttestExistingColocated { .. }) => {
             command_session_agents::handle(command, context)
+        }
+        // Keep the receiving connection's sender across asynchronous dispatch.
+        MachineCommand::Execution {
+            request_id,
+            request,
+        } if matches!(
+            request.action,
+            crate::machine_protocol::execution::Action::InstallCallGateway { .. }
+        ) =>
+        {
+            let manager = context.execution_manager;
+            let events = context.events;
+            tokio::task::spawn_blocking(move || {
+                let response = install_gateway(&manager, &events, *request);
+                let _ = events.send(MachineEvent::ExecutionResponse {
+                    request_id,
+                    response: Box::new(response),
+                });
+            });
         }
         command @ (MachineCommand::Execution { .. }
         | MachineCommand::CodeBufferNavigation { .. }
