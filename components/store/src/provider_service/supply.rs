@@ -2,6 +2,102 @@
 //! signature bind `projection_schema` (the complete supply binding).
 use super::*;
 
+// The vault derives its scope and lineage from one typed projection. Callers
+// cannot independently choose the serialized payload or a different lineage.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Issuer {
+    runtime: String,
+    provider_key: String,
+    credential_schema: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    supply_v1: Issuer,
+    backend: String,
+    owner: String,
+    account: String,
+    custody: String,
+    generation: u64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Projection {
+    binding: Scope,
+    descriptor_digest: String,
+    account_id: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credential {
+    issuer: Issuer,
+    account: String,
+    owner: String,
+    audience: String,
+    token: String,
+}
+
+pub struct PiVaultTarget {
+    projection: Projection,
+    audience: String,
+}
+impl PiVaultTarget {
+    pub fn checked(
+        projection: &str,
+        descriptor_digest: &str,
+        provider_key: &str,
+        schema: &str,
+        audience: &str,
+    ) -> Result<Self> {
+        ensure!(projection.len() <= 4096, "oversized Pi projection");
+        let projection: Projection = serde_json::from_str(projection)?;
+        let scope = &projection.binding;
+        let issuer = &scope.supply_v1;
+        ensure!(
+            issuer.runtime == "pi"
+                && issuer.provider_key == provider_key
+                && !provider_key.is_empty()
+                && issuer.credential_schema == schema
+                && !schema.is_empty()
+                && scope.custody == "portable"
+                && scope.generation > 0
+                && !scope.owner.is_empty()
+                && projection.descriptor_digest == descriptor_digest
+                && descriptor_digest.len() == 64
+                && audience.starts_with("https://"),
+            "invalid Pi vault target"
+        );
+        Ok(Self {
+            projection,
+            audience: audience.into(),
+        })
+    }
+
+    fn lineage(&self) -> Result<String> {
+        let mut p = self.projection.clone();
+        p.binding.generation = 0;
+        Ok(serde_json::to_string(&p)?)
+    }
+
+    fn validate(&self, account: &ProviderAccountId, key: &Credential) -> Result<()> {
+        let scope = &self.projection.binding;
+        ensure!(
+            scope.account == account.as_str()
+                && key.account == scope.account
+                && key.owner == scope.owner
+                && key.issuer == scope.supply_v1
+                && key.audience == self.audience
+                && !key.token.is_empty()
+                && key.token.len() <= 8192
+                && key.token.bytes().all(|b| b.is_ascii_graphic())
+                && !key.token.starts_with("sk-ant-")
+                && !key.token.starts_with("ya29."),
+            "Pi credential binding mismatch"
+        );
+        Ok(())
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PiRecord {
@@ -76,13 +172,20 @@ impl ProviderAuthService {
         atomic_write(&self.root.join("pi-v1.vault"), &bytes, 0o600)
     }
 
-    pub fn enroll_pi(
-        &self,
-        generation: u64,
-        lineage: String,
-        projection: String,
-        payload: Vec<u8>,
-    ) -> Result<()> {
+    pub fn enroll_pi(&self, target: &PiVaultTarget, token: &str) -> Result<()> {
+        let scope = &target.projection.binding;
+        let credential = Credential {
+            issuer: scope.supply_v1.clone(),
+            account: scope.account.clone(),
+            owner: scope.owner.clone(),
+            audience: target.audience.clone(),
+            token: token.into(),
+        };
+        target.validate(&self.account_id, &credential)?;
+        let generation = scope.generation;
+        let lineage = target.lineage()?;
+        let projection = serde_json::to_string(&target.projection)?;
+        let payload = serde_json::to_vec(&credential)?;
         let _lock = self.providers.write();
         let previous = self.pi_head()?;
         ensure!(
@@ -114,18 +217,52 @@ impl ProviderAuthService {
         Ok(record)
     }
 
-    pub fn sign_pi_launch(
-        &self,
-        generation: u64,
-        projection: &str,
-        proof: &[u8],
-    ) -> Result<String> {
-        let _lock = self.providers.read();
-        ensure!(
-            self.current_pi(generation, projection)?.payload.is_some(),
-            "revoked Pi credential"
+    /// Derive the ledger key, recipient and proof from the same launch bytes.
+    /// The signed frame cannot leave the vault without a committed reservation.
+    pub async fn sign_pi_launch(&self, db: &crate::store::Store, launch: &[u8]) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Dispatch {
+            projection: Projection,
+            operation_id: String,
+            machine_key: String,
+        }
+        let request: Dispatch = serde_json::from_slice(launch)?;
+        let scope = &request.projection.binding;
+        let projection = serde_json::to_string(&request.projection)?;
+        let verify = || -> Result<()> {
+            ensure!(
+                scope.account == self.account_id.as_str()
+                    && !request.machine_key.is_empty()
+                    && self
+                        .current_pi(scope.generation, &projection)?
+                        .payload
+                        .is_some(),
+                "revoked or mismatched Pi credential"
+            );
+            Ok(())
+        };
+        {
+            let _guard = self.providers.read();
+            verify()?;
+        }
+        let partition = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&("supply_v1", scope))?)
         );
-        self.sign_pi_frame(b"matrix-pi-launch-v1\n", proof)
+        let digest = format!("{:x}", Sha256::digest(launch));
+        let proof = serde_json::to_vec(&("matrix.supply_v1", partition, "launch", &digest))?;
+        db.reserve_pi_dispatch(
+            &scope.owner,
+            &request.operation_id,
+            &format!("{:x}", Sha256::digest(&request.machine_key)),
+            &digest,
+        )
+        .await?;
+        // Do not hold a synchronous lock over SQL. A concurrent rotation
+        // invalidates the signature and leaves the operation consumed.
+        let _guard = self.providers.read();
+        verify()?;
+        self.sign_pi_frame(b"matrix-pi-launch-v1\n", &proof)
     }
 
     pub fn sign_pi_lookup(
@@ -161,10 +298,11 @@ impl ProviderAuthService {
     pub fn seal_pi_supply(
         &self,
         machine: &str,
-        generation: u64,
-        projection: &str,
+        target: &PiVaultTarget,
         wipe: bool,
     ) -> Result<SealedProviderAuth> {
+        let generation = target.projection.binding.generation;
+        let projection = serde_json::to_string(&target.projection)?;
         ensure!(
             !self.account_id.is_default() && generation > 0 && self.recipient_key.is_none(),
             "expected named supply account"
@@ -177,7 +315,15 @@ impl ProviderAuthService {
         );
         let recipient = decode_fixed::<32>(machine, "Machine encryption public key")?;
         let _lock = self.providers.write();
-        let mut record = self.current_pi(generation, projection)?;
+        let mut record = self.current_pi(generation, &projection)?;
+        ensure!(
+            record.lineage == target.lineage()?
+                && target.projection.binding.account == self.account_id.as_str(),
+            "wrong Pi vault lineage"
+        );
+        if let Some(bytes) = &record.payload {
+            target.validate(&self.account_id, &serde_json::from_slice(bytes)?)?;
+        }
         if wipe {
             record.payload = None;
             self.write_pi_head(&record)?;
@@ -198,7 +344,7 @@ impl ProviderAuthService {
             account_id: self.account_id.clone(),
             auth_generation: generation,
             auth_contract_fingerprint: format!("{:x}", Sha256::digest(projection.as_bytes())),
-            projection_schema: projection.to_owned(),
+            projection_schema: projection,
             action,
             ephemeral_public_key: String::new(),
             nonce: String::new(),
@@ -244,4 +390,41 @@ impl ProviderAuthService {
             .sign_namespaced(PROVIDER_AUTH_SIGNATURE_NAMESPACE, &envelope.proof())?;
         Ok(envelope)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pi_vault_refuses_foreign_payload_before_sealing() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let service = ProviderAuthService::open(root.path())?;
+    let account = "11111111-1111-4111-8111-111111111111";
+    let vault = service.account(&serde_json::from_value(serde_json::json!(account))?)?;
+    let digest = "a".repeat(64);
+    let projection = serde_json::json!({"binding":{"supply_v1":{"runtime":"pi","provider_key":"first","credential_schema":"ordinary-api-key-v1"},"backend":"pi.openai_chat","owner":"owner","account":account,"custody":"portable","generation":1},"descriptor_digest":digest,"account_id":null});
+    let target = PiVaultTarget::checked(
+        &projection.to_string(),
+        &digest,
+        "first",
+        "ordinary-api-key-v1",
+        "https://first.example/api",
+    )?;
+    assert!(vault.enroll_pi(&target, "sk-ant-fixture").is_err());
+    vault.enroll_pi(&target, "opaque")?;
+    let recipient = "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    vault.seal_pi_supply(recipient, &target, false)?;
+    let mut record = vault.pi_head()?.unwrap();
+    let original = record.payload.clone().unwrap();
+    for key in ["issuer", "audience", "owner", "account"] {
+        let mut credential: Credential = serde_json::from_slice(&original)?;
+        match key {
+            "issuer" => credential.issuer.provider_key = "second".into(),
+            "audience" => credential.audience = "https://second.example/api".into(),
+            "owner" => credential.owner = "other".into(),
+            _ => credential.account = "other".into(),
+        }
+        record.payload = Some(serde_json::to_vec(&credential)?);
+        vault.write_pi_head(&record)?;
+        assert!(vault.seal_pi_supply(recipient, &target, false).is_err());
+    }
+    Ok(())
 }

@@ -387,15 +387,11 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
             .await?,
         choice
     );
-    #[derive(Default)]
-    struct Fixture(std::cell::RefCell<Option<cowboy_provider_sdk::ProviderManifest>>);
-    impl catalog::sealed::Installed for Fixture {}
-    impl catalog::PiCatalog for Fixture {
-        fn signed_pi(&self) -> Option<(String, cowboy_provider_sdk::ProviderManifest)> {
-            Some(("fixture".into(), self.0.borrow().clone()?))
-        }
-    }
-    let catalog = Fixture::default();
+    let plugins = std::sync::Arc::new(crate::plugin_catalog::PluginCatalog::open(
+        dir.path(),
+        None,
+    )?);
+    let catalog = crate::provider_catalog::ProviderCatalog::open(dir.path(), plugins)?;
     let request = |initiator| Admission {
         catalog: &catalog,
         owner: "owner",
@@ -413,14 +409,16 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
         .await?;
     assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
     assert!(request(Initiator::Person).sign(&db, &auth).await.is_err());
-    let method = pi_fixture(d.key())?;
-    let mut invalid = method.clone();
-    invalid.backends.as_mut().unwrap()[0].methods[0].custody =
-        cowboy_provider_sdk::backend::Custody::MachineNative;
-    catalog.0.replace(Some(invalid));
-    assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
+    install_signed_pi(dir.path(), d.key())?;
+    catalog.refresh_external()?;
+    assert!(catalog.latest_package("matrix-pi").is_some());
+    assert!(signed_package("matrix-pi", "ordinary-api-key-v1").is_err());
+    assert!(requires_supply_evidence("matrix-pi"));
+    db.execute_for_test("UPDATE account_metadata SET custody='machine_native'")
+        .await?;
     assert!(request(Initiator::Person).sign(&db, &auth).await.is_err());
-    catalog.0.replace(Some(method));
+    db.execute_for_test("UPDATE account_metadata SET custody='portable'")
+        .await?;
     assert_eq!(
         request(Initiator::Agent)
             .sign(&db, &auth)
@@ -430,7 +428,12 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
             .to_string(),
         "agent_initiated_use_denied"
     );
-    request(Initiator::Person).sign(&db, &auth).await?;
+    Admission {
+        operation_id: "manual",
+        ..request(Initiator::Person)
+    }
+    .sign(&db, &auth)
+    .await?;
     db.execute_for_test("UPDATE account_metadata SET agent_initiated_use=NULL")
         .await?;
     assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
@@ -443,7 +446,21 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
     custody::Lookup::sign(&projection, &d, "fixture", Operation::Recovery, &auth)?;
     assert!(custody::Lookup::sign(&projection, &d, "fixture", Operation::Renewal, &auth).is_err());
     assert!(request(Initiator::Person).sign(&db, &auth).await.is_err());
+    assert!(
+        Admission {
+            projection: &rotated,
+            machine_key: "other-machine",
+            ..request(Initiator::Person)
+        }
+        .sign(&db, &auth)
+        .await
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("requires reconciliation")
+    );
     Admission {
+        operation_id: "second",
         projection: &rotated,
         ..request(Initiator::Person)
     }
@@ -457,7 +474,18 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
             .await
             .is_err()
     );
+    assert!(
+        Admission {
+            projection: &rotated,
+            machine_key: "third-machine",
+            ..request(Initiator::Person)
+        }
+        .sign(&db, &reopened)
+        .await
+        .is_err()
+    );
     Admission {
+        operation_id: "third",
         projection: &rotated,
         ..request(Initiator::Person)
     }
@@ -523,7 +551,7 @@ fn compiled_origins_are_exclusive_to_their_issuer() -> Result<()> {
 }
 
 #[cfg(all(feature = "full", feature = "test-support"))]
-fn pi_fixture(vendor: &str) -> Result<cowboy_provider_sdk::ProviderManifest> {
+fn install_signed_pi(root: &std::path::Path, vendor: &str) -> Result<()> {
     use cowboy_provider_sdk::{
         StandardProviderSource,
         backend::{Backend, BackendMethod, CredentialKind, Custody},
@@ -534,6 +562,15 @@ fn pi_fixture(vendor: &str) -> Result<cowboy_provider_sdk::ProviderManifest> {
     let mut package = build_package(source.compile()?)?;
     let m = &mut package.manifest;
     m.id = "matrix-pi".into();
+    m.authentication.schema_version = 2;
+    m.authentication.portable_schema = "ordinary-api-key-v1".into();
+    m.authentication.projection_schema = "matrix-pi-v1".into();
+    m.compatibility.min_controller_contract = 3;
+    m.compatibility.max_controller_contract = 3;
+    m.compatibility.auth_contract_fingerprint = format!(
+        "sha256:{:x}",
+        Sha256::digest(serde_json::to_vec(&m.authentication)?)
+    );
     m.backends = Some(vec![Backend {
         id: format!("matrix-pi.{vendor}"),
         vendor: vendor.into(),
@@ -554,7 +591,17 @@ fn pi_fixture(vendor: &str) -> Result<cowboy_provider_sdk::ProviderManifest> {
         presets: m.configuration.presets.clone(),
         usage_collector: "usage".into(),
     }]);
-    Ok(package.manifest)
+    let mut invalid = m.clone();
+    invalid.backends.as_mut().unwrap()[0].methods[0].credential_schema =
+        "anthropic-oauth-v2".into();
+    assert!(crate::project_placement::validate_signed_floor(&invalid).is_err());
+    package.package_schema = 3;
+    package.contract_fingerprint = cowboy_provider_sdk::contract_fingerprint(m)?;
+    // The retained SDK reads schema three but its writer emits legacy packages only.
+    let mut value = serde_json::to_value(&package)?;
+    value["manifest"]["backends"] = serde_json::to_value(&package.manifest.backends)?;
+    crate::provider_catalog::write_signed_provider(root, &package, &serde_json::to_vec(&value)?);
+    Ok(())
 }
 
 #[cfg(feature = "full")]

@@ -185,6 +185,7 @@ const TABLES: &[&str] = &[
     "models",
     "offerings",
     "agent_offering_shortlists",
+    "pi_dispatch_reservations",
     "agent_replacements",
     "binding_snapshots",
     "automation_revision_bindings",
@@ -613,8 +614,14 @@ const POLICY_TABLES: &[&str] = &[
     "session_policy_intents",
 ];
 
-async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool)> {
+async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool)> {
     let available = postgres_tables(snapshot).await?;
+    let pre_dispatch = !available.contains("pi_dispatch_reservations")
+        && !sql::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 146 AND success)",
+        )
+        .fetch_one(&mut *snapshot)
+        .await?;
     let pre_supply = SUPPLY_TABLES.iter().all(|name| !available.contains(*name));
     let legacy = POLICY_TABLES.iter().all(|name| !available.contains(*name))
         && !postgres_columns(snapshot, "sessions")
@@ -630,11 +637,12 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool)> {
             .iter()
             .chain(EVAL_LEDGER_TABLES)
             .copied()
+            .filter(|name| !pre_dispatch || *name != "pi_dispatch_reservations")
             .filter(|name| !pre_supply || !SUPPLY_TABLES.contains(name))
             .filter(|name| !legacy || !POLICY_TABLES.contains(name)),
         "PostgreSQL",
     )?;
-    Ok((legacy, pre_supply))
+    Ok((legacy, pre_supply, pre_dispatch))
 }
 
 async fn copy_snapshot(
@@ -650,7 +658,7 @@ async fn copy_snapshot(
         .execute(&mut *snapshot)
         .await
         .context("configuring source snapshot")?;
-    let (legacy, pre_supply) = check_source(&mut snapshot).await?;
+    let (legacy, pre_supply, pre_dispatch) = check_source(&mut snapshot).await?;
     require_tables(
         &sqlite_tables(main).await?,
         TABLES.iter().copied(),
@@ -695,6 +703,7 @@ async fn copy_snapshot(
         for &table in tables {
             if (legacy && POLICY_TABLES.contains(&table))
                 || (pre_supply && SUPPLY_TABLES.contains(&table))
+                || (pre_dispatch && table == "pi_dispatch_reservations")
             {
                 copied.insert(table.to_owned(), 0);
                 continue;
@@ -1126,15 +1135,32 @@ mod tests {
         ] {
             source.execute_for_test(statement).await.unwrap();
         }
+        source
+            .reserve_pi_dispatch("o", "paid", &"a".repeat(64), &"b".repeat(64))
+            .await
+            .unwrap();
+        assert!(
+            source
+                .reserve_pi_dispatch("o", "paid", &"c".repeat(64), &"d".repeat(64))
+                .await
+                .is_err()
+        );
         let target_url = format!("sqlite://{}", dir.path().join("copy.sqlite").display());
         let report = postgres_to_sqlite(&url, &target_url, artifacts.clone())
             .await
             .unwrap();
+        assert_eq!(report.tables["pi_dispatch_reservations"], 1);
         for table in SUPPLY_TABLES {
             assert_eq!(report.tables[*table], 1);
         }
         assert_eq!(report.integrity_check, "ok");
         let target = Store::connect(&target_url, artifacts).await.unwrap();
+        assert!(
+            target
+                .reserve_pi_dispatch("o", "paid", &"c".repeat(64), &"d".repeat(64))
+                .await
+                .is_err()
+        );
         target.migrate().await.unwrap();
         check_readers(&target).await;
         check_replacement_fences(&target).await;

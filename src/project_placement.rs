@@ -788,6 +788,12 @@ mod tests {
             Err(Refusal::MissingPolicy)
         );
         assert!(pins.check("claude-code", "ovh").is_err());
-        assert!(pins.check("claude-deepseek", "hawk").is_ok());
+        assert!(pins.check("matrix-pi-openai", "hawk").is_ok());
+        for provider in ["matrix-pi", "matrix-pi-gemini", "claude-deepseek"] {
+            for host in ["hawk", "ovh"] {
+                assert!(pins.check(provider, host).is_err());
+                assert!(!pins.can_await_evidence(provider, host, "unverified"));
+            }
+        }
     }
 }

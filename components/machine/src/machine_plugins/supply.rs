@@ -65,6 +65,62 @@ impl MachinePluginStore {
         projection.check(d)?;
         Ok(projection)
     }
+    fn pi_marker(&self, projection: &Projection) -> Result<std::path::PathBuf> {
+        let b = &projection.binding;
+        let key = Sha256::digest(serde_json::to_vec(&(&b.owner, &b.account))?);
+        Ok(self
+            .auth_base
+            .join("supply_v1")
+            .join(format!("current-{key:x}")))
+    }
+
+    fn pi_current(&self, expected: &Projection) -> Result<Option<(u64, bool)>> {
+        let path = self.pi_marker(expected)?;
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        ensure!(path.symlink_metadata()?.is_file(), "invalid Pi marker");
+        let (mut stored, revoked): (Projection, bool) = serde_json::from_slice(&fs::read(path)?)?;
+        let generation = stored.binding.generation;
+        stored.binding.generation = expected.binding.generation;
+        ensure!(generation > 0 && stored == *expected, "wrong Pi lineage");
+        Ok(Some((generation, revoked)))
+    }
+
+    fn require_current_pi(&self, expected: &Projection, recovery: bool) -> Result<()> {
+        let (current, revoked) = self.pi_current(expected)?.context("missing Pi marker")?;
+        let generation = expected.binding.generation;
+        ensure!(
+            !revoked && (generation == current || (recovery && generation < current)),
+            "obsolete Pi generation"
+        );
+        Ok(())
+    }
+
+    // Advance first, under the replica lock. A crash between the two writes
+    // blocks both old and new dispatch until the signed apply is redelivered.
+    fn advance_pi_marker(&self, projection: &Projection, wipe: bool) -> Result<()> {
+        let generation = projection.binding.generation;
+        if let Some((current, revoked)) = self.pi_current(projection)? {
+            ensure!(
+                generation > current || (current == generation && (!revoked || wipe)),
+                "obsolete Pi generation"
+            );
+            if generation == current && revoked == wipe {
+                return Ok(());
+            }
+        }
+        let base = self.auth_base.join("supply_v1");
+        crate::provider_account::prepare_private_directory(&base)?;
+        atomic_write(
+            &self.pi_marker(projection)?,
+            &serde_json::to_vec(&(projection, wipe))?,
+            0o600,
+        )?;
+        sync_directories(&[&base, &self.auth_base])?;
+        Ok(())
+    }
+
     fn read_pi_replica(
         &self,
         expected: &Projection,
@@ -119,6 +175,7 @@ impl MachinePluginStore {
                 );
             }
         }
+        self.advance_pi_marker(&projection, e.action == ProviderAuthAction::Wipe)?;
         let changed = previous.as_ref().is_none_or(|old| old.action != e.action);
         if changed {
             let base = self.auth_base.join("supply_v1");
@@ -138,9 +195,16 @@ impl MachinePluginStore {
             materialization_state: ProviderMaterializationState::Current,
         })
     }
-    /// Read only the generation named by the signed launch or recovery proof.
-    fn open_pi_projection(&self, expected: &Projection, d: &Verified) -> Result<Enrolled> {
+    /// Hold the replica lock from the final generation check through reservation.
+    fn release_pi_launch(
+        &self,
+        expected: &Projection,
+        d: &Verified,
+        operation: &str,
+        proof: &[u8],
+    ) -> Result<Enrolled> {
         let _guard = self.auth_candidates.lock();
+        self.require_current_pi(expected, false)?;
         let envelope = self
             .read_pi_replica(expected, d)?
             .context("missing supply replica")?;
@@ -150,6 +214,7 @@ impl MachinePluginStore {
         );
         let stored: Enrolled = serde_json::from_slice(&self.encryption.open(&envelope)?)?;
         stored.validate(expected, d)?;
+        self.reserve_pi_operation(operation, proof)?;
         Ok(stored)
     }
 }
@@ -192,6 +257,7 @@ impl MachinePluginStore {
             &lookup.signature,
         )?;
         let _guard = self.auth_candidates.lock();
+        self.require_current_pi(expected, matches!(purpose, Operation::Recovery))?;
         let replica = self
             .read_pi_replica(expected, d)?
             .context("missing supply generation")?;
@@ -246,17 +312,21 @@ impl MachinePluginStore {
         };
         request
             .send(&projection.binding.supply_v1, HostResolver, || {
-                let token = self.open_pi_projection(projection, d)?;
-                self.reserve_pi_operation(&launch.operation_id, &launch.proof()?)?;
-                Ok(token)
+                self.release_pi_launch(projection, d, &launch.operation_id, &launch.proof()?)
             })
             .await
     }
 }
 
 #[cfg(all(test, feature = "full"))]
-#[tokio::test]
-async fn supply_projection_wipe_and_recovery() -> Result<()> {
+async fn pi_fixture() -> Result<(
+    tempfile::TempDir,
+    MachinePluginStore,
+    cowboy::provider_service::ProviderAuthService,
+    Verified,
+    Projection,
+    SealedProviderAuth,
+)> {
     use cowboy::supply::{SupplyV1, custody::Binding};
     let root = tempfile::tempdir()?;
     let machine = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into())?;
@@ -281,6 +351,15 @@ async fn supply_projection_wipe_and_recovery() -> Result<()> {
     };
     projection.enroll(&service, &d, "fixture-token")?;
     let apply = projection.seal(&service, &d, machine.encryption_public_key(), false)?;
+    machine.pin_service_key(&apply.service_public_key)?;
+    machine.apply_auth(&apply).await?;
+    Ok((root, machine, service, d, projection, apply))
+}
+
+#[cfg(all(test, feature = "full"))]
+#[tokio::test]
+async fn supply_projection_wipe_and_recovery() -> Result<()> {
+    let (_root, machine, service, d, projection, apply) = pi_fixture().await?;
     let mut rotated = projection.clone();
     rotated.binding.generation += 1;
     machine.reserve_pi_operation("op", &projection.binding.frame(Operation::Launch, b"one")?)?;
@@ -294,11 +373,13 @@ async fn supply_projection_wipe_and_recovery() -> Result<()> {
             .reserve_pi_operation("op", &projection.binding.frame(Operation::Launch, b"one")?)
             .is_err()
     );
-    machine.pin_service_key(&apply.service_public_key)?;
-    machine.apply_auth(&apply).await?;
     let mut other = projection.clone();
     other.binding.supply_v1.provider_key = "second".into();
-    assert!(machine.open_pi_projection(&other, &d).is_err());
+    assert!(
+        machine
+            .release_pi_launch(&other, &d, "other", b"other")
+            .is_err()
+    );
     for purpose in [
         Operation::Recovery,
         Operation::Retention,
@@ -341,10 +422,70 @@ async fn supply_projection_wipe_and_recovery() -> Result<()> {
     forged.projection_schema = serde_json::to_string(&other)?;
     assert!(machine.apply_auth(&forged).await.is_err());
     machine
-        .open_pi_projection(&projection, &d)?
+        .release_pi_launch(&projection, &d, "ok", b"ok")?
         .validate(&projection, &d)?;
     machine.apply_auth(&wipe).await?;
-    assert!(machine.open_pi_projection(&projection, &d).is_err());
+    assert!(
+        machine
+            .release_pi_launch(&projection, &d, "wiped", b"wiped")
+            .is_err()
+    );
     assert!(machine.apply_auth(&apply).await.is_err());
+    Ok(())
+}
+
+#[cfg(all(test, feature = "full"))]
+#[tokio::test]
+async fn supply_delayed_launch_after_rotation_and_restart() -> Result<()> {
+    let (root, machine, service, d, projection, apply) = pi_fixture().await?;
+    let mut rotated = projection.clone();
+    rotated.binding.generation += 1;
+    let db =
+        cowboy::store::Store::connect("sqlite::memory:", root.path().join("artifacts")).await?;
+    db.migrate().await?;
+    let delayed = cowboy::supply::custody::Launch {
+        projection: projection.clone(),
+        agent_id: "agent".into(),
+        agent_revision: 1,
+        offering_id: "offering".into(),
+        offering_revision: 1,
+        pricing_revision: 1,
+        remote_id: d.models()[0].clone(),
+        machine_key: machine.encryption_public_key().into(),
+        operation_id: "delayed".into(),
+        input_digest: format!("{:x}", Sha256::digest(b"hello")),
+    };
+    let signature = service
+        .account(&apply.account_id)?
+        .sign_pi_launch(&db, &serde_json::to_vec(&delayed)?)
+        .await?;
+    let recovery = Lookup::sign(
+        &projection,
+        &d,
+        machine.encryption_public_key(),
+        Operation::Recovery,
+        &service,
+    )?;
+    rotated.enroll(&service, &d, "second-token")?;
+    let fresh = rotated.seal(&service, &d, machine.encryption_public_key(), false)?;
+    machine.apply_auth(&fresh).await?;
+    drop(machine);
+    let machine = MachinePluginStore::new(root.path(), Platform::Linux, "x86_64".into())?;
+    assert!(machine.apply_auth(&apply).await.is_err());
+    machine.verify_pi_frame(b"matrix-pi-launch-v1\n", &delayed.proof()?, &signature)?;
+    assert!(
+        machine
+            .release_pi_launch(
+                &delayed.projection,
+                &d,
+                &delayed.operation_id,
+                &delayed.proof()?
+            )
+            .is_err()
+    );
+    machine.lookup_pi_generation(&projection, &d, Operation::Recovery, &recovery)?;
+    machine
+        .release_pi_launch(&rotated, &d, "fresh", b"new")?
+        .validate(&rotated, &d)?;
     Ok(())
 }

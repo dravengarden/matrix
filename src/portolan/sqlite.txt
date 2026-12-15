@@ -80,6 +80,7 @@ offerings
 oidc_logout_jtis
 peer_notices
 peer_watches
+pi_dispatch_reservations
 plugin_install_operations
 plugin_install_staging_resolutions
 plugin_uninstall_operations

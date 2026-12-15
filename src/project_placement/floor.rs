@@ -303,6 +303,67 @@ impl PlacementFloor {
 // is eligible for admission, saving or projection.
 const FORBIDDEN_SCHEMA_RUNTIME: (&str, &str) = ("matrix-pi", "anthropic");
 
+/// A catalog entry proves only a declaration. Launch still requires an
+/// independently verified supply, account, descriptor and placement.
+fn unified_declaration(manifest: &cowboy_provider_sdk::ProviderManifest) -> bool {
+    use crate::provider_service::ProviderAuthService;
+    use cowboy_provider_sdk::backend::{CredentialKind, Custody, backend_parts};
+    let Some(backends) = manifest.backends.as_deref() else {
+        return false;
+    };
+    if !ProviderAuthService::supported_authentication("matrix-pi", &manifest.authentication)
+        || !backends.iter().any(|b| b.available)
+    {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for backend in backends {
+        let Some(("matrix-pi", key)) = backend_parts(&backend.id) else {
+            return false;
+        };
+        let [method] = backend.methods.as_slice() else {
+            return false;
+        };
+        let auth = &backend.projection;
+        let schema = auth.portable_schema.as_str();
+        if key != backend.vendor || !seen.insert(key) || method.credential_schema != schema {
+            return false;
+        }
+        let provider = if key == "anthropic" {
+            "matrix-pi-anthropic"
+        } else {
+            "matrix-pi"
+        };
+        if !ProviderAuthService::supported_authentication(provider, auth) {
+            return false;
+        }
+        if key == "google" {
+            if schema != "pi-google-ai-ultra-v1" || method.kind != CredentialKind::Subscription {
+                return false;
+            }
+            continue;
+        }
+        let expected = match key {
+            "anthropic" if method.id == "api-key" => "anthropic-api-key-v1",
+            "openai" => "openai-api-key-v1",
+            "deepseek" => "deepseek-api-key-v1",
+            "cloudflare-workers-ai" => "ordinary-api-key-v1",
+            _ if crate::supply::descriptor::ordinary_namespace(key) => "ordinary-api-key-v1",
+            _ => return false,
+        };
+        if schema != expected
+            || method.kind != CredentialKind::ApiKey
+            || method.custody != Custody::Portable
+            || !auth.required
+            || auth.refresh != cowboy_provider_sdk::RefreshOwnership::Service
+            || !matches!(auth.methods.as_slice(), [executor] if executor.id == method.id && executor.flow == cowboy_provider_sdk::AuthFlow::SecretInput)
+        {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn validate_signed_floor(
     manifest: &cowboy_provider_sdk::ProviderManifest,
 ) -> Result<()> {
@@ -315,6 +376,11 @@ pub(crate) fn validate_signed_floor(
         record(Operation::Catalog, Vendor::Anthropic, true, Err(reason));
         anyhow::anyhow!("signed placement contract refused: {reason:?}")
     };
+    if provider == "matrix-pi" {
+        return unified_declaration(manifest)
+            .then_some(())
+            .ok_or_else(|| refuse(Refusal::ForbiddenSchema));
+    }
     if crate::supply::signed_package(provider, &manifest.authentication.portable_schema).is_err()
         || !auth_ok(&manifest.authentication)
     {

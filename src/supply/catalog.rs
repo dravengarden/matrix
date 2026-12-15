@@ -202,11 +202,11 @@ impl Admission<'_> {
             self.verify_method(&row)? == signed_release,
             "signed method changed"
         );
-        let signature = service.account(&account)?.sign_pi_launch(
-            binding.generation,
-            &serde_json::to_string(self.projection)?,
-            &launch.proof()?,
-        )?;
+        launch.proof()?;
+        let signature = service
+            .account(&account)?
+            .sign_pi_launch(db, &serde_json::to_vec(&launch)?)
+            .await?;
         Ok(SignedLaunch { launch, signature })
     }
 }

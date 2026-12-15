@@ -175,6 +175,30 @@ StorageBackend::Sqlite(db)=>{let mut $tx=sql::immediate(&db.pool,"supply::append
 }}
 }
 impl Store {
+    /// Commit before exposing a signature. Identical retries and conflicting
+    /// recipients both fail closed, including after an uncertain commit.
+    pub async fn reserve_pi_dispatch(
+        &self,
+        owner: &str,
+        operation: &str,
+        recipient: &str,
+        proof: &str,
+    ) -> Result<()> {
+        ensure!(
+            !owner.is_empty() && !operation.is_empty() && operation.len() <= 256,
+            "invalid dispatch identity"
+        );
+        write!(self, tx, {
+            let result=sql::query("INSERT INTO pi_dispatch_reservations(owner_user_id,operation_id,recipient_digest,dispatch_digest) VALUES($1,$2,$3,$4) ON CONFLICT(owner_user_id,operation_id) DO NOTHING")
+                .bind(owner).bind(operation).bind(recipient).bind(proof).execute(&mut *tx).await?;
+            ensure!(
+                result.rows_affected() == 1,
+                "Pi dispatch requires reconciliation"
+            );
+        });
+        Ok(())
+    }
+
     pub async fn append_supply(
         &self,
         owner: &str,

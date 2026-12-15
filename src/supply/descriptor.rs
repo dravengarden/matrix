@@ -188,27 +188,7 @@ fn verify(
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())),
         "invalid namespace or revision"
     );
-    ensure!(
-        builtin
-            || !crate::first_party_sources::PROVIDER_SOURCES
-                .iter()
-                .any(|(id, _)| *id == key)
-                && !key.starts_with("matrix-pi-")
-                && !matches!(
-                    key,
-                    CF | "anthropic"
-                        | "google"
-                        | "openai"
-                        | "deepseek"
-                        | "xai"
-                        | "antigravity"
-                        | "claude-code"
-                        | "codex"
-                        | "pi"
-                        | "matrix-pi"
-                ),
-        "reserved namespace"
-    );
+    ensure!(builtin || ordinary_namespace(key), "reserved namespace");
     ensure!(
         !data.label.is_empty()
             && data.label.len() <= 80
@@ -241,4 +221,24 @@ fn verify(
         data,
         digest: digest.into(),
     })
+}
+
+pub(crate) fn ordinary_namespace(key: &str) -> bool {
+    !crate::first_party_sources::PROVIDER_SOURCES
+        .iter()
+        .any(|(id, _)| *id == key)
+        && !key.starts_with("matrix-pi-")
+        && !matches!(
+            key,
+            CF | "anthropic"
+                | "google"
+                | "openai"
+                | "deepseek"
+                | "xai"
+                | "antigravity"
+                | "claude-code"
+                | "codex"
+                | "pi"
+                | "matrix-pi"
+        )
 }

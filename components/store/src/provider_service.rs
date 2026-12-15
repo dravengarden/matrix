@@ -46,7 +46,7 @@ static ATOMIC_WRITE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 mod antigravity_refresh;
 mod deliveries;
-mod supply;
+pub mod supply;
 mod vault_encoding;
 pub use deliveries::{Delivery, ObservedDelivery, Recipient};
 pub mod grants;

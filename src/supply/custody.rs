@@ -103,6 +103,20 @@ impl Projection {
         lineage.binding.generation = 0;
         Ok(serde_json::to_string(&lineage)?)
     }
+    #[cfg(feature = "full")]
+    fn vault_target(
+        &self,
+        d: &super::descriptor::Verified,
+    ) -> Result<crate::provider_service::supply::PiVaultTarget> {
+        let endpoint = self.check(d)?;
+        crate::provider_service::supply::PiVaultTarget::checked(
+            &serde_json::to_string(self)?,
+            d.digest(),
+            d.key(),
+            d.schema(),
+            endpoint.as_str(),
+        )
+    }
     /// Enrollment is the sole raw-secret boundary. Bind the authenticated
     /// descriptor, owner, account and endpoint before the first projection.
     #[cfg(feature = "full")]
@@ -112,26 +126,9 @@ impl Projection {
         d: &super::descriptor::Verified,
         token: &str,
     ) -> Result<()> {
-        let audience = self.check(d)?;
-        let credential = Enrolled {
-            issuer: SupplyV1 {
-                runtime: "pi".into(),
-                provider_key: d.key().into(),
-                credential_schema: d.schema().into(),
-            },
-            audience: audience.to_string(),
-            account: self.binding.account.clone(),
-            owner: self.binding.owner.clone(),
-            token: token.into(),
-        };
-        credential.validate(self, d)?;
-        let id = serde_json::from_value(serde_json::Value::String(credential.account.clone()))?;
-        service.account(&id)?.enroll_pi(
-            self.binding.generation,
-            self.lineage()?,
-            serde_json::to_string(self)?,
-            serde_json::to_vec(&credential)?,
-        )
+        let target = self.vault_target(d)?;
+        let id = serde_json::from_value(serde_json::Value::String(self.binding.account.clone()))?;
+        service.account(&id)?.enroll_pi(&target, token)
     }
     #[cfg(feature = "full")]
     pub fn seal(
@@ -141,14 +138,9 @@ impl Projection {
         machine: &str,
         wipe: bool,
     ) -> Result<crate::machine_protocol::SealedProviderAuth> {
-        self.check(d)?;
+        let target = self.vault_target(d)?;
         let id = serde_json::from_value(serde_json::Value::String(self.binding.account.clone()))?;
-        service.account(&id)?.seal_pi_supply(
-            machine,
-            self.binding.generation,
-            &serde_json::to_string(self)?,
-            wipe,
-        )
+        service.account(&id)?.seal_pi_supply(machine, &target, wipe)
     }
 }
 
