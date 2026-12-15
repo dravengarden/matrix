@@ -41,8 +41,8 @@ pub(super) async fn candidates(
     let db = h.state.store.as_ref().ok_or(ABSENT)?;
     let selector = p.resolver["ref"].as_str().ok_or(INVALID)?;
     if let Some(workspace) = p.resolver.get("workspace") {
-        let id = h.meta.workspace_id.as_deref().ok_or(ABSENT)?;
-        if workspace != id && workspace != &format!("workspace:{}:{id}", h.meta.machine_id) {
+        let id = h.session()?.workspace_id.as_deref().ok_or(ABSENT)?;
+        if workspace != id && workspace != &format!("workspace:{}:{id}", h.session()?.machine_id) {
             return Err(ABSENT);
         }
     }
@@ -51,7 +51,7 @@ pub(super) async fn candidates(
     }
     if selector == "inherit" {
         let active = db
-            .session_agent_scope(&h.meta.id, h.meta.active_agent_no as i32)
+            .session_agent_scope(&h.session()?.id, h.session()?.active_agent_no as i32)
             .await
             .map_err(refusal(ABSENT))?
             .ok_or(ABSENT)?;

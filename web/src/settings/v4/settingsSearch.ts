@@ -15,6 +15,8 @@ import { accountProviderLabel, usageAccountId } from "../../usageLimits";
  * Keys are the same stable mnemonics used by the rendered rows.
  */
 const settingsRows: Readonly<Record<number, Readonly<Record<string, string>>>> = {
+  10: { a: "Skills MCP servers policy profiles bindings integration" },
+  11: { a: "Automations revisions approval state" },
   [SETTINGS_V4_INDEX.appearance]: {
     t: "Mode theme appearance system dark light fixed palette",
     b: "Dark theme preview select palette",
@@ -163,17 +165,19 @@ export function useSettingsSearch(
   section: number,
   setSection: (value: number) => void,
   localOwner: boolean,
+  ready = false,
 ) {
   // Keep the search index live for named usage accounts even when a
   // different section is open. This is the shared owner-scoped inventory,
   // not a mount of the collection or account action panels.
-  const { data: accountInventory } = useSubscriptionAccounts();
   const [query, setQuery] = useState("");
+  const { data: accountInventory } = useSubscriptionAccounts(!ready || Boolean(query));
   const matches = matchingSettingsSections(
     query,
     localOwner,
     accountInventory?.registry.accounts ?? [],
   );
+  if (ready) matches.unshift(...[10, 11].filter((i) => matchingSettingsRows(i, query).length));
   const sectionMatches = matches.includes(section);
   const firstMatch = matches[0];
   useEffect(() => {
@@ -187,6 +191,7 @@ export function useSettingsSearch(
       localOwner,
       accountInventory?.registry.accounts ?? [],
     );
+    if (ready) sections.unshift(...[10, 11].filter((i) => matchingSettingsRows(i, next).length));
     if (!sections.includes(section) && sections[0] !== undefined) setSection(sections[0]);
   }
   return { query, setQuery, matches, sectionMatches, changeQuery };

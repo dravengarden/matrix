@@ -1,5 +1,6 @@
 {
   "http": {
+    "agent_api::query::catalog_query": "matrix.query",
     "agent_api::api_machine_post_edit_inspect": "exception:native \u2014 internal enrolled-Machine post-edit diagnostic transport for Agent Provider facades; agents inspect diagnostics directly through code.diagnostics and code.post_edit.",
     "agent_api::api_widget_app_message": "exception:human \u2014 sending what an app wrote needs the person to read and confirm it; an agent sending it would speak for them.",
     "agent_api::api_widget_interaction": "exception:human \u2014 a widget decision is the person answering the agent; an agent tapping it would put words in their mouth.",

@@ -1,3 +1,5 @@
+import { CardAccess, ResourceCards, resources } from "../ResourceCards";
+import { useCardAccess } from "../../useCardAccess";
 import {
   ComputerOutlined,
   DataUsageOutlined,
@@ -73,6 +75,18 @@ import {
 } from "./OperationalSections";
 import { Section5ProvidersAccounts } from "./Section5ProvidersAccounts";
 
+function useSections() {
+  const access = useContext(CardAccess);
+  const order =
+    access?.mode === "ready"
+      ? [...resources.map((r) => r.index), 0, 1, 2, 7, 8, 9]
+      : SETTINGS_V4_SECTIONS.map((_, i) => i);
+  const label = (i: number) =>
+    (access?.mode === "ready" ? resources.find((r) => r.index === i)?.label : undefined) ??
+    SETTINGS_V4_SECTIONS[i] ??
+    "Settings";
+  return { order, label };
+}
 const sectionMeta = [
   { icon: PaletteOutlined, description: "Mode, themes, reading type, density and web updates" },
   { icon: KeyboardOutlined, description: "Vim, composer behavior and code review" },
@@ -90,6 +104,11 @@ const sectionMeta = [
     icon: SecurityOutlined,
     description: "Identity, session protection, devices and Service diagnostics",
   },
+  {
+    icon: ExtensionOutlined,
+    description: "Skills, MCP Servers, Policy Profiles and Agent bindings",
+  },
+  { icon: SmartToyOutlined, description: "Definitions, revisions and approval state" },
 ] as const;
 
 type CenterProps = {
@@ -197,6 +216,7 @@ function SectionNavigation({
   localOwner: boolean;
   setSection: (value: number) => void;
 }) {
+  const sections = useSections();
   const tokens = useUiTokens();
   return (
     <ModalPane
@@ -219,7 +239,8 @@ function SectionNavigation({
         ...desktopScrollbarSx,
       }}
     >
-      {SETTINGS_V4_SECTIONS.map((label, index) => {
+      {sections.order.map((index) => {
+        const label = sections.label(index);
         if (!matches.includes(index)) return null;
         const active = section === index;
         const Icon = sectionMeta[index]!.icon;
@@ -258,7 +279,7 @@ function SectionNavigation({
             <Text role="mono" tone="muted" tabular sx={{ fontSize: UI_TYPE.xs, flexShrink: 0 }}>
               {matchingSettingsRows(index, query, localOwner).length}
             </Text>
-            <Keycap keys={settingsV4SectionShortcutLabel(index)} size="xs" />
+            {index < 10 && <Keycap keys={settingsV4SectionShortcutLabel(index)} size="xs" />}
           </ButtonBase>
         );
       })}
@@ -299,7 +320,7 @@ function SectionHeader({
       }}
     >
       <Text role="section" truncate>
-        {SETTINGS_V4_SECTIONS[section]}
+        {useSections().label(section)}
         {breadcrumb && ` › ${breadcrumb}`}
       </Text>
       <Text role="micro" tone="muted" truncate sx={{ flex: 1 }}>
@@ -411,6 +432,7 @@ function SettingsHelp({ onClose }: { onClose: () => void }) {
 function SettingsPanel(props: CenterProps & { section: number; onInspectUpgrades: () => void }) {
   const { section, themeMode, onSetThemeMode, providerIntent, initialTab, onOpenThemePicker } =
     props;
+  const access = useContext(CardAccess);
   switch (section) {
     case SETTINGS_V4_INDEX.appearance:
       return (
@@ -424,8 +446,13 @@ function SettingsPanel(props: CenterProps & { section: number; onInspectUpgrades
       return <EditorKeys />;
     case SETTINGS_V4_INDEX.notifications:
       return <Notifications />;
+    case 10:
     case SETTINGS_V4_INDEX.agents:
-      return <AgentsSkills />;
+      return (
+        <AgentsSkills
+          section={access?.mode === "ready" ? (section === 10 ? "skills" : "agents") : undefined}
+        />
+      );
     case SETTINGS_V4_INDEX.providers:
       return (
         <Section5ProvidersAccounts
@@ -467,6 +494,11 @@ function SettingsSectionContent({
   matches: boolean;
   onInspectUpgrades: () => void;
 }) {
+  const access = useContext(CardAccess);
+  if (!access && resources.some((r) => r.index === section))
+    return <span role="status">Loading Settings…</span>;
+  if (access?.mode === "denied" && resources.some((r) => r.index === section))
+    return <span role="alert">Resource access unavailable</span>;
   if (!matches) {
     return (
       <Box sx={{ py: uiSize(40), textAlign: "center" }}>
@@ -486,6 +518,7 @@ function SettingsSectionContent({
       />
       <SettingsSearchScope.Provider value={{ section, query, localOwner }}>
         <Box key={section} sx={{ pt: uiSize(6), minWidth: 0 }}>
+          <ResourceCards index={section} />
           <SettingsPanel {...props} section={section} onInspectUpgrades={onInspectUpgrades} />
         </Box>
       </SettingsSearchScope.Provider>
@@ -543,11 +576,12 @@ function SettingsContentPane({
   scroll: RefObject<HTMLDivElement | null>;
   onInspectUpgrades: () => void;
 }) {
+  const sections = useSections();
   const tokens = useUiTokens();
   return (
     <ModalPane
       pane="content"
-      label={SETTINGS_V4_SECTIONS[section]!}
+      label={sections.label(section)!}
       entry="[data-settings-row]"
       frameOverlay
       sx={{
@@ -563,7 +597,7 @@ function SettingsContentPane({
       <Box
         ref={scroll}
         role="region"
-        aria-label={SETTINGS_V4_SECTIONS[section]}
+        aria-label={sections.label(section)}
         data-settings-scroll
         sx={{
           flex: 1,
@@ -605,6 +639,17 @@ function SettingsContentPane({
 }
 
 export function DesktopSettingsCenter(props: CenterProps) {
+  const { me } = useProductAuth();
+  const access = useCardAccess(true, me.user_id ?? me.account);
+  return (
+    <CardAccess.Provider value={access}>
+      <Center key={me.user_id ?? me.account} {...props} />
+    </CardAccess.Provider>
+  );
+}
+function Center(props: CenterProps) {
+  const access = useContext(CardAccess);
+  const ready = access?.mode === "ready";
   const { initialTab, initialSection, providerIntent, onClose } = props;
   const { me } = useProductAuth();
   const localOwner = me.auth_enabled === false;
@@ -613,6 +658,7 @@ export function DesktopSettingsCenter(props: CenterProps) {
     section,
     setSection,
     localOwner,
+    ready,
   );
   const [help, setHelp] = useState(false);
   const [breadcrumb, setBreadcrumb] = useState("");
@@ -623,14 +669,21 @@ export function DesktopSettingsCenter(props: CenterProps) {
   const scroll = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    setSection(settingsV4Section(initialTab, initialSection));
+    setSection(
+      ready && initialTab === "integration" ? 10 : settingsV4Section(initialTab, initialSection),
+    );
     setQuery("");
   }, [initialTab, initialSection, providerIntent?.requestId]);
+  useEffect(() => {
+    if (ready && initialTab === "integration")
+      setSection((previous) => (previous === SETTINGS_V4_INDEX.agents ? 10 : previous));
+  }, [ready, initialTab]);
   useLayoutEffect(() => {
     scroll.current?.scrollTo(0, 0);
     setBreadcrumb("");
   }, [section]);
   useSettingsKeys({
+    order: useSections().order,
     root,
     scroll,
     search,

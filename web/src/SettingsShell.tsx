@@ -1,3 +1,6 @@
+import {useCardAccess} from "./useCardAccess";
+import {productSyncPrincipal} from "./productSyncIdentity";
+import {CardAccess} from "./settings/ResourceCards";
 import { DesktopThemeShortcutHost } from "./settings/v4/DesktopThemeShortcutHost";
 import { DesktopSettingsCenter } from "./settings/v4/DesktopSettingsCenter";
 import { ThemePicker } from "./settings/v4/ThemePicker";
@@ -195,9 +198,11 @@ export function SettingsShell({
     const surface = useContext(SurfaceContext);
     const pointerDesktop = useMediaQuery("(pointer: fine) and (hover: hover)");
     const desktop = surface ? surface.kind === "desktop" : pointerDesktop;
+    const access=useCardAccess(open&&!desktop,productSyncPrincipal()??"");
     const settingsPanelRef = useRef<HTMLDivElement>(null);
     const settingsListRef = useRef<HTMLDivElement>(null);
     const settingsListScrollRef = useRef(0);
+    const returnSection = useRef<MobileSettingsSection | null>(null);
     const viewTransitionRef = useRef<ControlCenterViewTransition | null>(null);
     const settingsScrollSurface = useCallback((): HTMLElement | null => {
         const list = settingsPanelRef.current ?? settingsListRef.current;
@@ -235,12 +240,17 @@ export function SettingsShell({
                 settingsListScrollRef.current,
             );
         }
+        if (next === null) returnSection.current = mobileSettingsSection;
         setMobileSettingsSection(next);
     }, [mobileSettingsSection, settingsScrollSurface]);
     useLayoutEffect(() => {
         if (!open || desktop || tab !== "settings") return;
         const surface = settingsScrollSurface();
         if (surface === null) return;
+        if (mobileSettingsSection === null && returnSection.current) {
+            settingsListRef.current?.querySelector<HTMLElement>(`[data-mobile-settings-route="${returnSection.current}"]`)?.focus({ preventScroll: true });
+            returnSection.current = null;
+        }
         surface.scrollTop = mobileSettingsSection === null
             ? settingsListScrollRef.current
             : 0;
@@ -409,6 +419,7 @@ export function SettingsShell({
         (mobileSettingsSection === "observability" || mobileSettingsSection === "logs" || mobileSettingsSection === "upgrades");
     return (
         <>
+        <CardAccess.Provider value={access}>
         <Sheet
             open={open}
             onClose={onClose}
@@ -445,6 +456,7 @@ export function SettingsShell({
             />
             )}
         </Sheet>
+        </CardAccess.Provider>
         </>
     );
 }

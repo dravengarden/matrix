@@ -50,22 +50,32 @@ export async function postCreateSession({
   idempotencyKey: string;
   payload: CreateSessionRequestPayload;
 }): Promise<CreateSessionResponse> {
-  const response = await apiFetch(
-    separate && !("agent_id" in payload) ? "/api/execution-sessions" : "/api/sessions",
-    {
+  const send = (receiptOnly: boolean) =>
+    apiFetch(separate && !("agent_id" in payload) ? "/api/execution-sessions" : "/api/sessions", {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "idempotency-key": idempotencyKey,
+        ...(receiptOnly ? { "matrix-receipt-only": "1" } : {}),
       },
       body: JSON.stringify({
         ...payload,
+        folder_id: payload.folder_id || undefined,
         origin: "web",
       }),
-    },
-  );
+    });
+  const checked = "agent_revision" in payload && payload.agent_revision !== undefined;
+  let response: Response;
+  try {
+    response = await send(false);
+  } catch (error) {
+    if (!checked || !(error instanceof TypeError)) throw error;
+    response = await send(true);
+  }
   if (!response.ok) {
     const detail = (await apiFetchText(response)).trim();
+    if (response.status === 409 && detail.includes("placement_changed"))
+      throw new Error("Placement changed. Check both Machines and submit again.");
     throw new Error(detail || `Session creation failed (${response.status})`);
   }
   const data = (await apiFetchJson(response)) as Partial<CreateSessionResponse>;

@@ -58,7 +58,7 @@ impl Budget {
                 plan.cost.nodes += plan.sources().len() * (plan.cost.kinds.len() + 2);
             }
         }
-        self.reserve(&h.meta.id, plans)?;
+        self.reserve(h.budget_key, plans)?;
         if let Some((i, code)) = plans
             .iter()
             .enumerate()
@@ -74,7 +74,7 @@ impl Budget {
             plan.pin(h).await.map_err(|code| narrow(code, &plan.q))?;
             actual += plan.cost.nodes;
         }
-        self.extend(&h.meta.id, actual.saturating_sub(base))
+        self.extend(h.budget_key, actual.saturating_sub(base))
     }
     pub(super) fn extend(&self, session: &str, extra: usize) -> std::result::Result<(), Value> {
         if extra == 0 {

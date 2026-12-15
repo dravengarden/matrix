@@ -1,3 +1,4 @@
+import { runResourceChecks } from "./resourceBrowserChecks";
 import { managementEntryFixture } from "../providerManagement.fixture";
 import { resetProviderCatalog } from "../providerCatalogRegistry";
 import { flushSync } from "react-dom";
@@ -162,6 +163,7 @@ function codexEntry() {
 }
 
 export async function runAgentBrowserChecks() {
+  await runResourceChecks();
   resetProviderCatalog();
   const entry = codexEntry();
   const original = globalThis.fetch;

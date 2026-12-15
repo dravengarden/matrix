@@ -17,18 +17,50 @@ pub(in crate::server) async fn product_query(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
+    respond(state, auth, Some(id), body).await
+}
+
+pub(in crate::server) async fn catalog_query(
+    State(state): State<Arc<AppState>>,
+    Extension(auth): Extension<AuthenticatedProductRequest>,
+    body: Bytes,
+) -> Response {
+    let mut response = respond(state, auth, None, body).await;
+    response.headers_mut().insert(
+        "matrix-agent-placement",
+        axum::http::HeaderValue::from_static("1"),
+    );
+    response
+}
+
+async fn respond(
+    state: Arc<AppState>,
+    auth: AuthenticatedProductRequest,
+    id: Option<String>,
+    body: Bytes,
+) -> Response {
+    let mut response = read(state, auth, id, body).await;
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("private, no-store"),
+    );
+    response
+}
+
+async fn read(
+    state: Arc<AppState>,
+    auth: AuthenticatedProductRequest,
+    id: Option<String>,
+    body: Bytes,
+) -> Response {
     let denied = || (StatusCode::NOT_FOUND, Json(problem("not_found"))).into_response();
-    let Some(info) = state.hub.session_info(&id) else {
+    if !auth.is_person() || state.query_release() == Profile::OFF {
         return denied();
-    };
-    let meta = &info.meta;
-    if state.query_release() == Profile::OFF
-        || !auth.is_person()
-        || meta.owner_user_id.as_deref() != Some(&auth.principal.user_id)
-        || super::super::actions::preference_owner(&state, meta)
-            .await
-            .is_err()
-    {
+    }
+    let owner = &auth.principal.user_id;
+    let info = id.as_ref().and_then(|id| state.hub.session_info(id));
+    let meta = info.as_ref().map(|i| &i.meta);
+    if id.is_some() && meta.and_then(|m| m.owner_user_id.as_ref()) != Some(owner) {
         return denied();
     }
     if body.len() > 16384 {
@@ -40,21 +72,25 @@ pub(in crate::server) async fn product_query(
     let Some(store) = state.store.clone() else {
         return denied();
     };
-    let Ok(ledger) = super::super::Ledger::for_parent(store, &state.service_id, meta) else {
+    let Ok(ledger) = meta
+        .map(|m| super::super::Ledger::for_parent(store, &state.service_id, m))
+        .transpose()
+    else {
         return denied();
     };
-    let principal = digest(&json!([
-        "product",
-        state.service_id,
-        auth.principal.user_id,
-        id
-    ]));
+    let principal = digest(&json!(["product", state.service_id, owner, id]));
+    let key = digest(&json!(["product", state.service_id, owner]));
     let reader = Reader {
         state: &state,
+        owner,
         meta,
-        ledger: &ledger,
+        ledger: ledger.as_ref(),
+        budget_key: &key,
         query_budget: &Budget::default(),
     };
+    if reader.profile().await.is_none() {
+        return denied();
+    }
     let Ok(mut result) = evaluate_batch(&reader, json!({"queries":[q]}), &principal).await else {
         return denied();
     };

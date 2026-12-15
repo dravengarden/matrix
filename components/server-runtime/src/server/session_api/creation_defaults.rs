@@ -172,7 +172,7 @@ pub(super) fn select_runtime(
 }
 
 /// Why an enrolled Machine cannot take a new session of `provider`.
-fn unavailable(machine: &MachineRecord, provider: &str) -> Option<&'static str> {
+pub(super) fn unavailable(machine: &MachineRecord, provider: &str) -> Option<&'static str> {
     if machine.revoked {
         return Some("not_enrolled");
     }

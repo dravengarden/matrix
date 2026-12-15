@@ -5,6 +5,7 @@ use super::*;
 pub fn product_routes(state: &AppState) -> Router<Arc<AppState>> {
     let workers = ci_worker_routes::routes().with_state(state.store.clone());
     widget_routes()
+        .route("/api/cards/query", post(agent_api::query::catalog_query))
         .route(
             "/api/sessions/{id}/cards/query",
             post(agent_api::query::product_query),

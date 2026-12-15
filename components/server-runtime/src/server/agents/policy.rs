@@ -98,6 +98,31 @@ pub(super) fn compatible_profile(rows: &[Floor], d: &AgentRevision) -> Result<Ef
 
     Ok(legacy)
 }
+pub(in crate::server) async fn preview_target(
+    state: &AppState,
+    owner: &str,
+    b: &Binding,
+    runtime: &str,
+    execution: &str,
+    workspace: &str,
+    credential: Option<u64>,
+) -> bool {
+    inputs(
+        state,
+        Target {
+            owner,
+            agent: &b.id,
+            revision: b.revision,
+            runtime,
+            execution,
+            initiated: false,
+            credential,
+            workspace: Some(workspace),
+        },
+    )
+    .await
+    .is_ok()
+}
 async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
     let Target {
         owner,

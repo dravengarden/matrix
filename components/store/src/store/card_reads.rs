@@ -14,6 +14,52 @@ macro_rules! agent_join {
         " FROM agents a JOIN agent_revisions r ON r.owner_user_id=a.owner_user_id AND r.agent_id=a.id AND r.revision=a.current_revision AND r.schema_version=1 WHERE a.owner_user_id=$1 AND a.id IN (",$ids,")")};
 }
 impl Store {
+    pub async fn card_automations(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<(String, String, String, Option<String>, Option<String>)>> {
+        Ok(both!(self, db, {
+            sql::query_as("SELECT id,title,state,active_revision_id,pending_revision_id FROM automations WHERE owner_user_id=$1 ORDER BY id LIMIT 301").bind(owner).fetch_all(&db.pool).await?
+        }))
+    }
+    pub async fn card_usage(&self, owner: &str, kind: &str, id: &str) -> Result<(i64, i64)> {
+        let field = match kind {
+            "agent" => "a.agent_id",
+            "account" => "a.provider_account_id",
+            _ => anyhow::bail!("invalid usage kind"),
+        };
+        let query = format!(
+            "SELECT COUNT(DISTINCT a.session_id),COUNT(*) FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE s.owner_user_id=$1 AND NOT s.system AND {field}=$2"
+        );
+        Ok(both!(self, db, {
+            sql::query_as(&query)
+                .bind(owner)
+                .bind(id)
+                .fetch_one(&db.pool)
+                .await?
+        }))
+    }
+    pub async fn card_bindings(
+        &self,
+        owner: &str,
+        kind: &str,
+    ) -> Result<Vec<(String, i64, String)>> {
+        let table = match kind {
+            "skill" => "agent_skills",
+            "mcp_server" => "agent_mcp_servers",
+            "policy_profile" => "agent_policy_profiles",
+            _ => anyhow::bail!("invalid resource"),
+        };
+        let query = format!(
+            "SELECT b.resource_id,b.resource_revision,b.agent_id FROM {table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND NOT a.archived ORDER BY b.resource_id,b.agent_id LIMIT 301"
+        );
+        Ok(both!(self, db, {
+            sql::query_as(&query)
+                .bind(owner)
+                .fetch_all(&db.pool)
+                .await?
+        }))
+    }
     /// Project keys only. The Controller applies the same picker filter
     /// used for `MachineSummary` before counting or materializing workspaces.
     pub async fn card_machine_keys(&self, enrolled: bool) -> Result<Vec<(String, String)>> {

@@ -7,6 +7,9 @@ import { ProviderIcon } from "../ProviderIcon";
 import { providerPresentationEntry, useProviderCatalog } from "../providerCatalog";
 
 type Placement = {
+  derived?: boolean;
+  preview?: import("./useCreationPlacement").Preview | undefined;
+  retry?: () => void;
   agentInstallation(
     provider: string,
   ): { machine: { display_name: string }; entry: ProviderCatalogEntry } | undefined;
@@ -170,6 +173,27 @@ export function RunsOn({
   );
 }
 
+export function PlacementSummary({ placement }: { placement: Placement }) {
+  const p = placement.preview;
+  if (!p) return <Typography role="status">Choose a workspace to check placement.</Typography>;
+  const runtime = p.runtime_machine_id;
+  const workspace = p.machine_id;
+  return (
+    <Stack spacing={1}>
+      {workspace && runtime && (
+        <Typography role="status">
+          {workspace === runtime ? "Colocated" : "Split"} · Workspace{" "}
+          {placement.machineName(workspace)} · Runtime {placement.machineName(runtime)}
+        </Typography>
+      )}
+      {!p.ready && (
+        <Alert severity="warning" action={<Button onClick={placement.retry}>Retry</Button>}>
+          {p.reason?.replaceAll("_", " ")}. Choose another Agent or workspace.
+        </Alert>
+      )}
+    </Stack>
+  );
+}
 export function AgentFields({
   placement,
   choice,
@@ -183,7 +207,12 @@ export function AgentFields({
   unavailable?: boolean;
   children: React.ReactNode;
 }) {
-  if (choice.legacy) return <>{children}</>;
+  if (choice.legacy)
+    return placement?.derived ? (
+      <Alert severity="info">Create an Agent in Settings to start a session.</Alert>
+    ) : (
+      <>{children}</>
+    );
   if (choice.error)
     return (
       <Alert severity="error" action={<Button onClick={refreshAgents}>Retry</Button>}>
@@ -204,10 +233,11 @@ export function AgentFields({
         }}
         disabled={disabled}
       />
-      {agent && placement?.installations && (
+      {placement?.derived && agent && <PlacementSummary placement={placement} />}
+      {agent && !placement?.derived && placement?.installations && (
         <RunsOn agent={agent} placement={placement} disabled={disabled} />
       )}
-      {unavailable && choice.selection && (
+      {unavailable && !placement?.derived && choice.selection && (
         <Alert severity="warning">
           This Agent cannot run on the selected project. Choose another Agent or project.
         </Alert>

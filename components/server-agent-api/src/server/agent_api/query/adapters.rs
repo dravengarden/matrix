@@ -121,14 +121,30 @@ async fn accounts(
                 ));
             }
         }
-        s.insert(card(
+        let mut account = card(
             "account",
             id,
             row["label"].as_str().unwrap_or(id),
             state(ready),
             json!({"provider":row["provider_id"],"eligible":eligible,"ready":ready}),
             links,
-        ));
+        );
+        if let Some(pools) = row["group"]["quota_pool_ids"].as_array() {
+            let ids = pools
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|v| safe(v))
+                .take(16)
+                .collect::<Vec<_>>();
+            attach(
+                s,
+                &mut account,
+                "quota_pools",
+                json!({"ids":ids,"more":pools.len()>16}),
+                None,
+            );
+        }
+        s.insert(account);
     }
     Ok(())
 }
@@ -305,7 +321,7 @@ async fn session_cards(
     scope: &str,
     profile: Profile,
 ) -> Result<()> {
-    let owner = h.meta.owner_user_id.as_deref();
+    let owner = Some(h.owner);
     for id in &p.inputs.keys["session"] {
         let Some(info) = h.state.hub.session_info(id).filter(|i| {
             !i.meta.system && !i.meta.closing && i.meta.owner_user_id.as_deref() == owner
@@ -365,8 +381,11 @@ async fn bindings(
     p: &Plan,
     registry: &Registry,
 ) -> Result<()> {
-    let context =
-        crate::session_context::read(&h.state.hub, &h.meta.id).map_err(refusal(UNAVAILABLE))?;
+    let context = h
+        .meta
+        .map(|m| crate::session_context::read(&h.state.hub, &m.id))
+        .transpose()
+        .map_err(refusal(UNAVAILABLE))?;
     if p.index_find("agent") {
         let decisions = agents::card_decisions(
             h.state,
@@ -380,7 +399,7 @@ async fn bindings(
         return indexes::agent_rows(
             s,
             &decisions,
-            context.staged_agent.as_ref(),
+            context.as_ref().and_then(|c| c.staged_agent.as_ref()),
             p.cost.kinds.contains("runtime"),
         );
     }
@@ -394,7 +413,11 @@ async fn bindings(
     )
     .await
     .map_err(refusal(UNAVAILABLE))?;
-    project_bindings(s, &data, context.staged_agent.as_ref())
+    project_bindings(
+        s,
+        &data,
+        context.as_ref().and_then(|c| c.staged_agent.as_ref()),
+    )
 }
 
 pub(super) fn project_bindings(
@@ -551,7 +574,7 @@ pub(super) fn models() -> Result<&'static serde_json::Map<String, Value>> {
         .ok_or(UNAVAILABLE)
 }
 async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Result<Snapshot> {
-    let owner = h.meta.owner_user_id.as_deref().ok_or("not_found")?;
+    let owner = h.owner;
     let mut s = Snapshot::default();
     let kinds = &p.cost.kinds;
     if p.index_find(p.kind.name) {
@@ -623,11 +646,17 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Re
     if kinds.contains("call") && !p.index_find("call") {
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
         for id in &p.inputs.keys["call"] {
-            let Some(r) = h.ledger.inspect(id).await.map_err(refusal(UNAVAILABLE))? else {
+            let Some(r) = h
+                .ledger
+                .ok_or("not_found")?
+                .inspect(id)
+                .await
+                .map_err(refusal(UNAVAILABLE))?
+            else {
                 continue;
             };
             if db
-                .managed_call_dismissed(&h.meta.id, id)
+                .managed_call_dismissed(&h.session()?.id, id)
                 .await
                 .map_err(refusal(UNAVAILABLE))?
             {
@@ -639,8 +668,31 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Re
                 &r.call_id,
                 "ok",
                 json!({"runtime":r.provider,"status":r.state}),
-                vec![format!("session:{}", h.meta.id)],
+                vec![format!("session:{}", h.session()?.id)],
             ));
+        }
+    }
+    for row in &p.inputs.resources {
+        s.insert(row.clone());
+    }
+    if p.q["facet"] == "usage" {
+        let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
+        for key in &p.refs {
+            if let Some(mut row) = s.cards.get(key).cloned() {
+                let (kind, id) = key.split_once(':').ok_or(INVALID)?;
+                let (sessions, bindings) = db
+                    .card_usage(owner, kind, id)
+                    .await
+                    .map_err(refusal(UNAVAILABLE))?;
+                attach(
+                    &mut s,
+                    &mut row,
+                    "usage",
+                    json!({"sessions":sessions,"bindings":bindings}),
+                    None,
+                );
+                s.insert(row);
+            }
         }
     }
     if kinds.contains("model") {
@@ -671,7 +723,7 @@ pub(super) async fn load(
     let mut status = (false, false);
     if p.inputs.history > 0 {
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
-        let owner = h.meta.owner_user_id.as_deref().ok_or("not_found")?;
+        let owner = h.owner;
         status = db.exporter_state();
         history_rows = db
             .card_history(owner, p.inputs.history)

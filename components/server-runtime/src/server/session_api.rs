@@ -735,24 +735,14 @@ pub struct SessionCreationInheritance {
     pub delegated: bool,
 }
 
-pub async fn api_new_session(
-    State(state): State<Arc<AppState>>,
-    Extension(authenticated): Extension<AuthenticatedProductRequest>,
-    Json(req): Json<NewSessionRequest>,
-) -> Response {
-    api_new_session_with_inheritance(
-        State(state),
-        Extension(authenticated),
-        None,
-        None,
-        None,
-        Json(AgentCreationBody {
-            request: req,
-            title: None,
-        }),
-    )
-    .await
+fn runtime_inventory(
+    machine: &crate::store::MachineRecord,
+) -> Vec<crate::machine_protocol::PluginInventory> {
+    execution::sessions::providers(machine)
 }
+mod placement;
+pub use placement::api_new_session;
+pub(super) use placement::placement_preview;
 
 /// Only the internal Agent API router accepts the validated spawn title.
 /// Public HTTP creation continues to extract NewSessionRequest directly.
@@ -1111,7 +1101,7 @@ pub(super) async fn create_machine_session(
         Err(response) => return response,
     };
     let source_path = selected_workspace.canonical_path.clone();
-    let providers = execution::sessions::providers(&machine);
+    let providers = runtime_inventory(&machine);
     let mut provider_generation = match provider_accounts::registration::generation(
         &state.accounts,
         &providers,

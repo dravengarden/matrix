@@ -97,6 +97,7 @@ export interface MigrationReport {
   unresolved: unknown[];
 }
 export interface AgentSelection {
+  agent_revision?: number;
   agent_id: string;
   overrides?: { model?: string; effort?: string };
 }

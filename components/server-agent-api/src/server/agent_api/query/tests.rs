@@ -278,6 +278,27 @@ async fn controller_cards(url: Option<&str>) {
             body.into(),
         )
     };
+    let query = json!({"from":"machine","take":1});
+    let mcp = make_host()
+        .call(
+            "query.batch",
+            json!({"queries":[query]}),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    let independent = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(auth.clone()),
+        query.to_string().into(),
+    )
+    .await;
+    let bytes = axum::body::to_bytes(independent.into_body(), 8192)
+        .await
+        .unwrap();
+    let product: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(product["items"], mcp[0]["items"]);
+    assert!(product["items"].is_array());
     let response = ui(r#"{"ref":"session:p4-parent"}"#).await;
     assert_eq!(response.status(), 200);
     let body = axum::body::to_bytes(response.into_body(), 8192)
@@ -771,8 +792,10 @@ async fn pinned_and_indexed_agents(state: &std::sync::Arc<super::super::AppState
     let ledger = super::super::Ledger::for_parent(db.clone(), &state.service_id, &meta).unwrap();
     let reader = |budget| Reader {
         state,
-        meta: &meta,
-        ledger: &ledger,
+        owner: &owner,
+        meta: Some(&meta),
+        ledger: Some(&ledger),
+        budget_key: &meta.id,
         query_budget: budget,
     };
     let pin_budget = Budget::default();
@@ -802,8 +825,10 @@ async fn pinned_and_indexed_agents(state: &std::sync::Arc<super::super::AppState
         let result = evaluate_batch(
             &Reader {
                 state,
-                meta: &meta,
-                ledger: &ledger,
+                owner: &owner,
+                meta: Some(&meta),
+                ledger: Some(&ledger),
+                budget_key: &meta.id,
                 query_budget: &budget,
             },
             json!({"queries":[{"from":"agent","take":1,"where":filter}]}),
@@ -824,4 +849,106 @@ async fn pinned_and_indexed_agents(state: &std::sync::Arc<super::super::AppState
             assert_eq!(page["items"][0]["ref"], resolved[2]["ref"]);
         }
     }
+}
+
+#[tokio::test]
+async fn product_catalog_is_independent_private_and_principal_scoped() {
+    use crate::prompt_origin::RequestCaller;
+    use crate::server::{
+        AuthenticatedProductRequest,
+        capability_exposure::test_support::{Fixture, OWNER_ID},
+    };
+    use axum::extract::{Extension, State};
+    let fixture = Fixture::new(std::sync::Arc::new(super::super::Bridge)).await;
+    let state = &fixture.state;
+    *state.query_fixture.write() = Profile::ALL;
+    let db = state.store.as_ref().unwrap();
+    let mut second = db.user_by_id(OWNER_ID).await.unwrap().unwrap();
+    second.id = "123456789abcdef0123456789abcdef0".into();
+    second.username = "another".into();
+    db.insert_user(&second).await.unwrap();
+    let read = |user: &str, caller: RequestCaller, q: Value| {
+        let auth = AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: user.to_owned(),
+                username: "ignored".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        async move {
+            let response =
+                catalog_query(State(state.clone()), Extension(auth), q.to_string().into()).await;
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            let status = response.status().as_u16();
+            if status == 429 {
+                assert!(
+                    response.headers()["retry-after"]
+                        .to_str()
+                        .unwrap()
+                        .parse::<u64>()
+                        .unwrap()
+                        > 0
+                )
+            }
+            let body = axum::body::to_bytes(response.into_body(), 49152)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        }
+    };
+    let person = |owner: &str, q: Value| read(owner, RequestCaller::Person, q);
+    let domains = json!({"describe":"domains"});
+    assert_eq!(
+        person(OWNER_ID, domains.clone()).await,
+        (200, json!("model"))
+    );
+    for caller in [RequestCaller::Automation, RequestCaller::agent("absent")] {
+        assert_eq!(read(OWNER_ID, caller, domains.clone()).await.0, 404);
+    }
+    assert_eq!(
+        person(OWNER_ID, json!({"from":"account"})).await.1,
+        problem("not_found")
+    );
+    state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"owner","grants":[]}),
+    );
+    assert!(state.hub.card_session_index(OWNER_ID).is_empty());
+    for k in ["session", "call"] {
+        assert_eq!(
+            person(OWNER_ID, json!({"from":k})).await.1,
+            problem("not_found")
+        );
+    }
+    for k in ["skill", "policy_profile", "mcp_server", "automation"] {
+        let (_, page) = person(OWNER_ID, json!({"from":k})).await;
+        assert_eq!(page["total"], 0, "{page}");
+    }
+    db.execute_for_test(&format!("INSERT INTO routes(owner_user_id,id,role,class,schema_version,agent_ids) VALUES ('{OWNER_ID}','private','worker','default',1,'[]'),('{OWNER_ID}','other','worker','default',1,'[]')")).await.unwrap();
+    let query = json!({"from":"route","take":1});
+    let (_, first) = person(OWNER_ID, query.clone()).await;
+    assert_eq!(first["total"], 2, "{first}");
+    assert_eq!(person(&second.id, query.clone()).await.1["total"], 0);
+    assert_eq!(
+        person(&second.id, json!({"ref":"route:private"})).await.1,
+        problem("not_found")
+    );
+    let next = json!({"from":"route","take":1,"cursor":first["next"]});
+    assert_eq!(
+        person(&second.id, next.clone()).await.1["error"],
+        "invalid_cursor"
+    );
+    assert_ne!(person(OWNER_ID, next).await.1["items"], first["items"]);
+    db.set_user_disabled_at(&second.id, Some(2)).await.unwrap();
+    assert_eq!(person(&second.id, domains.clone()).await.0, 404);
+    for _ in 0..61 {
+        if person(OWNER_ID, domains.clone()).await.0 == 429 {
+            return;
+        }
+    }
+    panic!("missing per-principal throttle");
 }

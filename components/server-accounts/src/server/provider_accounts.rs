@@ -224,7 +224,7 @@ pub async fn card_rows(
         let eligible = ready && a.enabled && !a.revoking && admitted && allowed.as_str() == "allow";
         let group = groups
             .remove(id)
-            .map(|g| json!({"identity_id":g.identity_id,"primary_identity_id":g.primary_identity_id,"entitlement_id":g.entitlement_id}));
+            .map(|g| json!({"identity_id":g.identity_id,"primary_identity_id":g.primary_identity_id,"entitlement_id":g.entitlement_id,"quota_pool_ids":g.quota_pool_ids}));
         rows.push(json!({"id":id,"label":a.label,"provider_id":a.provider_id,"group":group,"ready":ready,"eligible":eligible}));
     }
     Ok(rows)

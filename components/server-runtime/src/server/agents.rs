@@ -35,6 +35,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/agent-resources",
             get(resources::cards).post(resources::append),
         )
+        .route(
+            "/api/agents/placement",
+            post(session_api::placement_preview),
+        )
         .route("/api/agents/options", get(options))
         .route("/api/agents/migration-report", get(report))
         .route("/api/agents/{id}", get(one).patch(patch))

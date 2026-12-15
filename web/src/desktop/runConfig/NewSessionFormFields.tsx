@@ -263,6 +263,7 @@ function TargetFields({
   );
   return (
     <>
+      {placement.error && !choice.legacy && <ContextNotice compact={compact} tone="warning">{placement.error}</ContextNotice>}
       <AgentFields choice={choice} placement={placement} disabled={locked} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
       <Box
         data-new-session-target

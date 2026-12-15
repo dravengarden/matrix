@@ -3,15 +3,17 @@ import type { ConfigOption, SessionMeta } from "../protocol";
 import { useEffect, useState } from "react";
 import { agentsApi, type Agent, type AgentOptions, type AgentSelection } from "../api/agents";
 
-let reading: Promise<Agent[] | null> | undefined;
-function loadAgents() {
-  if (!reading) {
+import { productSyncPrincipal } from "../productSyncIdentity";
+import { productSessionSignal } from "../productSessionEnd";
+let reading: { owner: string; request: Promise<Agent[] | null> } | undefined;
+function loadAgents(owner: string) {
+  if (reading?.owner !== owner) {
     const current = agentsApi.list().finally(() => {
-      if (reading === current) reading = undefined;
+      if (reading?.request === current) reading = undefined;
     });
-    reading = current;
+    reading = { owner, request: current };
   }
-  return reading;
+  return reading.request;
 }
 const changed = "cowboy:agents-updated";
 export function refreshAgents() {
@@ -20,24 +22,35 @@ export function refreshAgents() {
 }
 export { agentsApi };
 export function useAgents(enabled = true) {
-  const [agents, setAgents] = useState<Agent[] | null>();
+  const owner = productSyncPrincipal() ?? "";
+  const [catalog, setCatalog] = useState<{ owner: string; agents: Agent[] | null }>();
   const [error, setError] = useState("");
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      setCatalog(undefined);
+      return;
+    }
+    const lifetime = productSessionSignal();
     let ticket = 0;
+    const clear = () => {
+      ticket++;
+      setCatalog(undefined);
+    };
+    lifetime.addEventListener("abort", clear);
     function reload() {
       const mine = ++ticket;
-      void loadAgents().then(
+      if (lifetime.aborted) return;
+      void loadAgents(owner).then(
         (list) => {
           if (ticket === mine) {
-            setAgents(list);
+            setCatalog({ owner, agents: list });
             setError("");
           }
         },
         (err) => {
           if (ticket === mine) {
             setError(String(err));
-            setAgents(undefined);
+            setCatalog(undefined);
           }
         },
       );
@@ -47,11 +60,12 @@ export function useAgents(enabled = true) {
     globalThis.addEventListener("focus", reload);
     return () => {
       ticket++;
+      lifetime.removeEventListener("abort", clear);
       globalThis.removeEventListener(changed, reload);
       globalThis.removeEventListener("focus", reload);
     };
-  }, [enabled]);
-  return { agents, error };
+  }, [enabled, owner]);
+  return { agents: enabled && owner === catalog?.owner ? catalog.agents : undefined, error };
 }
 // Placement uses legacy provider IDs until Machine inventory is backend-aware.
 // Keep aligned with components/provider-sdk/src/backend.rs::legacy_backend.
@@ -108,6 +122,7 @@ export function initialAgentId(
     .sort((a, b) => Number(Boolean(a.variant_of)) - Number(Boolean(b.variant_of)));
   const explicit = usable.find((a) => a.id === preferred);
   if (explicit) return explicit.id;
+  if (preferred && !session) return preferred;
   const bound = usable.find((a) => a.id === binding);
   if (session) {
     const same = usable.filter(
@@ -178,9 +193,26 @@ export function useAgentChoice(
   }, [enabled]);
   const current = choice?.scope === scope ? choice : undefined;
   const source = useSessionAgent(session, agents);
-  const referenceId =
-    current?.id ??
-    initialAgentId(agents ?? [], preferred, source?.agent_id, session, liveOptions, preset);
+  // Capture the first valid catalog choice for this form. Inventory refresh
+  // may disable it, but cannot silently change which Agent will be created.
+  const [seed, remember] = useState<{ scope: string; id: string }>();
+  const initial = initialAgentId(
+    agents ?? [],
+    preferred,
+    source?.agent_id,
+    session,
+    liveOptions,
+    preset,
+  );
+  useEffect(() => {
+    if (!enabled) {
+      remember(undefined);
+      return;
+    }
+    if (!session && agents?.length && initial && seed?.scope !== scope)
+      remember({ scope, id: initial });
+  }, [enabled, session, scope, agents, initial, seed]);
+  const referenceId = current?.id ?? (seed?.scope === scope ? seed.id : initial);
   const { agent, reference, id } = agentPreselection(agents ?? [], referenceId);
   const allow = Boolean(enabled && overrides && agent?.allow_session_override);
   useEffect(() => {
@@ -218,7 +250,7 @@ export function useAgentChoice(
   const customModel = modelId && modelId !== agent?.model;
   const customEffort = effort && effort !== agent?.effort;
   const selection: AgentSelection | undefined =
-    agent && selectable(agent)
+    agent && selectable(agent) && !agent.alias_of && (!agent.variant_of || session)
       ? {
           agent_id: allow ? id : referenceId,
           ...(allow && (customModel || customEffort)

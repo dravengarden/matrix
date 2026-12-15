@@ -14,13 +14,44 @@ mod plan;
 mod resolution;
 mod schema;
 mod ui;
-pub(in crate::server) use ui::product_query;
+pub(in crate::server) use ui::{catalog_query, product_query};
 
 struct Reader<'a> {
     state: &'a std::sync::Arc<super::AppState>,
-    meta: &'a super::SessionMeta,
-    ledger: &'a super::Ledger,
+    owner: &'a str,
+    meta: Option<&'a super::SessionMeta>,
+    ledger: Option<&'a super::Ledger>,
+    budget_key: &'a str,
     query_budget: &'a Budget,
+}
+impl Reader<'_> {
+    fn session(&self) -> Result<&super::SessionMeta> {
+        self.meta.ok_or("not_found")
+    }
+    async fn profile(&self) -> Option<Profile> {
+        if let Some(meta) = self.meta {
+            super::actions::preference_owner(self.state, meta)
+                .await
+                .ok()?;
+        }
+        let profile = current_profile(self.state, self.owner).await?;
+        Some(if self.meta.is_some() {
+            profile
+        } else {
+            profile.independent()
+        })
+    }
+}
+pub(super) async fn current_profile(state: &super::AppState, owner: &str) -> Option<Profile> {
+    let user = state.store.as_ref()?.user_by_id(owner).await.ok()??;
+    if user.disabled_at_ms.is_some() {
+        return None;
+    }
+    let principal = super::super::product_principal(&state.hub, &user);
+    Some(state.query_release().product(
+        principal.can_reorder(),
+        principal.role == crate::admin::AdminRole::Owner,
+    ))
 }
 use budget::Cost;
 pub(super) use budget::{Budget, analytical};
@@ -133,8 +164,10 @@ pub(super) async fn batch(
         overflow::principal(&host.state.service_id, host.meta, host.grant).ok_or("not_found")?;
     let reader = Reader {
         state: host.state,
-        meta: host.meta,
-        ledger: host.ledger,
+        owner: host.meta.owner_user_id.as_deref().ok_or("not_found")?,
+        meta: Some(host.meta),
+        ledger: Some(host.ledger),
+        budget_key: &host.meta.id,
         query_budget: &host.query_budget,
     };
     evaluate_batch(&reader, args, &principal).await
@@ -156,16 +189,13 @@ async fn evaluate_batch(
     {
         return Err(INVALID.into());
     }
-    let owner = super::actions::account_owner(host.state, host.meta)
-        .await
-        .is_ok();
-    let profile = host.state.query_release().scoped(owner);
+    let profile = host.profile().await.unwrap_or_default();
     if profile == Profile::OFF {
         return Ok(json!(vec![problem("not_found"); queries.len()]));
     }
     let principal = digest(&json!([
         principal,
-        owner,
+        host.owner,
         profile.names().collect::<Vec<_>>()
     ]));
     let mut plans = queries
@@ -196,15 +226,7 @@ async fn evaluate_batch(
                 .unwrap_or_else(|code| narrow(code, &p.q)),
         );
     }
-    if host.state.query_release().scoped(owner) != profile
-        || super::actions::preference_owner(host.state, host.meta)
-            .await
-            .is_err()
-        || super::actions::account_owner(host.state, host.meta)
-            .await
-            .is_ok()
-            != owner
-    {
+    if host.profile().await != Some(profile) {
         return Ok(json!(vec![problem("not_found"); queries.len()]));
     }
     let reply = Value::Array(out);

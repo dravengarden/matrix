@@ -121,6 +121,25 @@ pub async fn replay(State(replays): State<Arc<Replays>>, request: Request, next:
         .get::<AuthenticatedProductRequest>()
         .map_or("", |authenticated| authenticated.principal.user_id.as_str());
     let scope = format!("{owner}\n{}\n{key}", request.uri().path());
+    if request.headers().contains_key("matrix-receipt-only") {
+        // An uncertain Web create is a read of the original operation. A
+        // miss (including a Controller restart) must never run the writer.
+        let entries = replays.0.lock();
+        return entries
+            .get(&scope)
+            .filter(|e| e.claimed.elapsed() < RETENTION)
+            .and_then(|e| e.created.get())
+            .map_or_else(
+                || {
+                    (
+                        StatusCode::CONFLICT,
+                        "Creation outcome unknown. Check Sessions before retrying.",
+                    )
+                        .into_response()
+                },
+                Created::response,
+            );
+    }
     replays.create_once(scope, next.run(request)).await
 }
 

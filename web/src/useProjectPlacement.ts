@@ -98,6 +98,7 @@ export function useProjectPlacement(
   defaults: FolderDefaults = {},
   hints?: FolderSessionHints,
   agentSelected = false,
+  controllerPlacement = false,
 ) {
   const [policies, setPolicies] = useState<ProjectPolicies>();
   const [projectKey, setProjectKey] = useState("");
@@ -140,7 +141,7 @@ export function useProjectPlacement(
     return (): void => controller.abort();
   }, [open]);
   useEffect(() => {
-    if (!open || !machineId || !policies) return;
+    if (!open || !machineId || !policies || controllerPlacement) return;
     const controller = new AbortController();
     // Keep the shown answer for this Machine while it revalidates, so an
     // inventory change does not blank the installation picker.
@@ -158,7 +159,7 @@ export function useProjectPlacement(
         if (!controller.signal.aborted) setError(String(error));
       });
     return (): void => controller.abort();
-  }, [open, machineId, policies, inventoryRevision]);
+  }, [open, machineId, policies, inventoryRevision,controllerPlacement]);
   const installations = useMemo(() => {
     if (availability?.machine_id !== machineId) return [];
     return availability.placements.flatMap((placement) => {

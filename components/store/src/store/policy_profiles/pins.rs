@@ -123,10 +123,21 @@ impl Store {
         }
     }
     pub async fn resource_heads(&self, owner: &str) -> Result<Vec<Bound>> {
+        self.resource_index(owner, None).await
+    }
+    pub async fn resource_index(&self, owner: &str, kind: Option<&str>) -> Result<Vec<Bound>> {
         let mut list = Vec::new();
-        for table in ["skills", "mcp_servers", "policy_profiles"] {
+        for (k, table) in [
+            ("skill", "skills"),
+            ("mcp_server", "mcp_servers"),
+            ("policy_profile", "policy_profiles"),
+        ] {
+            if kind.is_some_and(|name| name != k) {
+                continue;
+            }
+            let limit = if kind.is_some() { "LIMIT 301" } else { "" };
             let query = format!(
-                "SELECT id,revision,CAST(NULL AS TEXT),payload,digest FROM {table} r WHERE owner_user_id=$1 AND NOT archived AND schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision) ORDER BY id"
+                "SELECT id,revision,CAST(NULL AS TEXT),payload,digest FROM {table} r WHERE owner_user_id=$1 AND NOT archived AND schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision) ORDER BY id {limit}"
             );
             macro_rules! read {
                 ($db:expr) => {
@@ -140,6 +151,7 @@ impl Store {
                 StorageBackend::Postgres(db) => read!(db),
                 StorageBackend::Sqlite(db) => read!(db),
             };
+            ensure!(kind.is_none() || rows.len() <= 300, "catalog too large");
             for row in rows {
                 let b = decode(row)?;
                 if matches!(

@@ -181,6 +181,7 @@ function closeDisclosure(active: HTMLElement | null): boolean {
 }
 
 type SettingsKeys = {
+  order?: number[];
   root: RefObject<HTMLDivElement | null>;
   scroll: RefObject<HTMLDivElement | null>;
   search: RefObject<HTMLInputElement | null>;
@@ -298,7 +299,11 @@ function settingsKey(
     if (document.activeElement === active) body.focus({ preventScroll: true });
   } else if (digitSection !== null || key === "[" || key === "]") {
     props.setQuery("");
-    const next = digitSection ?? adjacentSettingsV4Section(props.section, key === "]" ? 1 : -1);
+    const next =
+      digitSection ??
+      (props.order
+        ? nextSettingsMatch(props.order, props.section, key === "]" ? 1 : -1)
+        : adjacentSettingsV4Section(props.section, key === "]" ? 1 : -1));
     if (next === props.section) focusSection(own, next);
     else cursor.pendingFocus.current = nav ? "section" : "row";
     props.setSection(next);

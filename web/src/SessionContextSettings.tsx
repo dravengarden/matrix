@@ -20,6 +20,8 @@ import {
   useSessionContext,
   withoutAgentSwitch,
 } from "./sessionContext";
+import { useCardAccess } from "./useCardAccess";
+import { useCreationPlacement } from "./agents/useCreationPlacement";
 import { useProjectPlacement } from "./useProjectPlacement";
 import {
   resolveForkOverrides,
@@ -361,7 +363,9 @@ function NewSessionForm({
     runtime_machine: snapshot.next_agent?.runtime_machine_id || session.machine_id || null,
     provider: choice.agent ? agentProvider(choice.agent) : snapshot.next_agent?.provider || session.provider,
   };
-  const placement = useProjectPlacement(true, machines, defaults, undefined, Boolean(choice.agent));
+  const access = useCardAccess(!forkOnly && !choice.legacy && Boolean(choice.agent));
+  const sourcePlacement = useProjectPlacement(true, machines, defaults, undefined, Boolean(choice.agent), access?.mode === "ready");
+  const { placement } = useCreationPlacement(!forkOnly && !choice.legacy && Boolean(choice.agent), "", sourcePlacement, choice, access);
   const provider = placement.installation?.provider || defaults.provider;
   const sourceAccount = session.provider_account_id || "default";
   const sameInstallation = provider === defaults.provider &&

@@ -8,6 +8,7 @@ const UNAVAILABLE: &str = "source_unavailable";
 pub(super) struct Inputs {
     pub keys: BTreeMap<&'static str, Vec<String>>,
     pub routes: BTreeMap<String, Vec<String>>,
+    pub resources: Vec<Value>,
     pub history: i64,
     pub pins: BTreeMap<String, i64>,
     pub machines: usize,
@@ -29,14 +30,14 @@ impl Plan {
         if self.q.get("describe").is_some() || self.q["explain"] == true {
             return Ok(());
         }
-        let owner = h.meta.owner_user_id.as_deref().ok_or("not_found")?;
+        let owner = h.owner;
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
         let mut reads = 0;
         let mut inputs = Inputs::default();
         for source in self.sources() {
             if let Some(name) = source.as_str().and_then(|s| s.strip_prefix("proposal/")) {
-                let proposal =
-                    proposals::lookup(&h.state.hub, owner, &h.meta.id, name).ok_or(UNAVAILABLE)?;
+                let proposal = proposals::lookup(&h.state.hub, owner, &h.session()?.id, name)
+                    .ok_or(UNAVAILABLE)?;
                 reads += proposal.documents().len();
                 inputs.proposals.insert(name.to_owned(), proposal);
             } else if source != "live" {
@@ -102,7 +103,7 @@ impl Plan {
                         }
                         ("session" | "call" | "route", _) if self.index_find(name) => continue,
                         ("agent" | "session" | "route" | "call", Some(ids)) => ids,
-                        ("session", _) => vec![h.meta.id.clone()],
+                        ("session", _) => vec![h.session()?.id.clone()],
                         ("agent", _) => {
                             let mut keys = indexes::agent_keys(
                                 self,
@@ -122,6 +123,10 @@ impl Plan {
                             inputs.routes.keys().cloned().collect()
                         }
                         ("machine" | "workspace" | "account" | "identity" | "entitlement", _) => {
+                            continue;
+                        }
+                        ("skill" | "mcp_server" | "policy_profile" | "automation", _) => {
+                            reads += indexes::resources(h, name, &mut inputs).await?;
                             continue;
                         }
                         ("model", _) => {

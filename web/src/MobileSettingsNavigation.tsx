@@ -1,10 +1,12 @@
+import {useContext} from "react";
+import {CardAccess,resources} from "./settings/ResourceCards";
 import { Box, Typography } from "@mui/material";
 import { MobileSheetActionGroup } from "@cowboy/app-shell";
 import { ArrowBackIosNew, Close } from "@mui/icons-material";
 import type { MobileSettingsSection } from "./SettingsShell";
 
 const titles: Record<MobileSettingsSection, string> = {
-  appearance: "Appearance", reading: "Reading layout", agent: "Agent behavior", code: "Code & diff",
+  usage:"Usage",automations:"Automations",appearance: "Appearance", reading: "Reading layout", agent: "Agent behavior", code: "Code & diff",
   notifications: "Notifications", providers: "Accounts & sign-in", machines: "Machines",
   info: "About", observability: "Observability & Performance", evals: "Evals", upgrades: "Upgrades & Rollouts", logs: "Logs", account: "Account", experiments: "Experiments", integration: "Matrix Integration",
 };
@@ -14,7 +16,9 @@ export function MobileSettingsNavigation({ section, onBack, onClose }: {
   onBack: () => void;
   onClose: () => void;
 }) {
-  const title = section ? titles[section] : "Settings";
+  const access=useContext(CardAccess);
+  const resource=access?.mode==="ready"&&resources.find(r=>r.id===section);
+  const title = resource?resource.label:section ? titles[section] : "Settings";
   return (
     <Box component="nav" aria-label="Settings navigation" data-mobile-settings-navigation sx={{
       width: "100%", display: "grid", gridTemplateColumns: section ? "106px minmax(0, 1fr) 106px" : "56px minmax(0, 1fr) 56px",

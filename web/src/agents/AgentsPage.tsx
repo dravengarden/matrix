@@ -221,7 +221,22 @@ function useAgentEditor({
       refreshAgents();
       close(true, result);
     } catch (cause) {
-      setError(String(cause));
+      if ("agent" in task && task.agent && String(cause).includes("conflict")) {
+        const previous = task.agent;
+        const latest = await agentsApi.get(previous.id).catch((error: unknown) => {
+          setError(String(error));
+          return undefined;
+        });
+        if (!latest) return;
+        const fields = (Object.keys(previous) as (keyof Agent)[]).filter(
+          (k) => previous[k] !== latest[k],
+        );
+        setError(
+          "Agent changed. Your draft is preserved. Changed fields · " +
+            (fields.join(", ") || "revision"),
+        );
+        refreshAgents();
+      } else setError(String(cause));
     } finally {
       setBusy(false);
     }

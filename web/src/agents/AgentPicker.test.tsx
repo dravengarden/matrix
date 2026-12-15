@@ -282,7 +282,7 @@ test("preselection honors folder, binding and live Provider/account/preset befor
     initialAgentId(agents, undefined, undefined, undefined, undefined, exact.preset),
     exact.id,
   );
-  assertEquals(initialAgentId(agents, disabled.id), other.id);
+  assertEquals(initialAgentId(agents, disabled.id), disabled.id);
   assertEquals(initialAgentId(agents, "gone", undefined, { provider: "grok" }), other.id);
 });
 

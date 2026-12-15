@@ -283,6 +283,9 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
             RouteAuth::ProductOperator
         };
     }
+    if *method == Method::POST && path == "/api/cards/query" {
+        return RouteAuth::Product;
+    }
     if path == "/api/sessions/reconcile-project" {
         return RouteAuth::AdminOperator;
     }
@@ -1100,6 +1103,18 @@ pub fn is_admin_console_path(requested: &str) -> bool {
 #[cfg(test)]
 #[test]
 fn card_queries_use_session_visibility_even_on_post() {
+    assert!(matches!(
+        classify_route(&Method::POST, "/api/cards/query"),
+        RouteAuth::Product
+    ));
+    assert!(!matches!(
+        classify_route(&Method::GET, "/api/cards/query"),
+        RouteAuth::Product
+    ));
+    assert!(!matches!(
+        classify_route(&Method::POST, "/api/cards/query/other"),
+        RouteAuth::Product
+    ));
     let path = "/api/sessions/sess-0123abcd/cards/query";
     assert!(matches!(
         classify_route(&Method::POST, path),

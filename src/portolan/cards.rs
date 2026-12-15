@@ -22,9 +22,9 @@ macro_rules! kind {
     };
 }
 pub static KINDS: &[Kind] = &[
-    kind!("agent",[runtime:string,backend:string,usable:boolean,revision:number],&[("account",1),("runtime",1)],&[]),
+    kind!("agent",[runtime:string,backend:string,usable:boolean,revision:number],&[("account",1),("runtime",1)],&["usage"]),
     kind!("route",[candidates:number],&[("agent",8)],&[]),
-    kind!("account",[provider:string,eligible:boolean,ready:boolean],&[("identity",8),("entitlement",8)],&[]),
+    kind!("account",[provider:string,eligible:boolean,ready:boolean],&[("identity",8),("entitlement",8)],&["usage","quota_pools"]),
     kind!("identity",[verified:boolean],&[("account",8)],&[]),
     kind!("entitlement",[eligible:boolean],&[("account",1)],&[]),
     kind!("machine",[connected:boolean,schedulable:boolean,sessions:number],&[],&["declared_budgets"]),
@@ -33,6 +33,10 @@ pub static KINDS: &[Kind] = &[
     kind!("call",[runtime:string,status:string],&[("session",1)],&[]),
     kind!("runtime",[available:boolean],&[("machine",8)],&[]),
     kind!("model",[family:string,vendor:string],&[],&[]),
+    kind!("skill",[revision:number,bindings:number],&[("agent",8)],&[]),
+    kind!("mcp_server",[revision:number,bindings:number],&[("agent",8)],&[]),
+    kind!("policy_profile",[revision:number,bindings:number,shared:boolean],&[("agent",8)],&[]),
+    kind!("automation",[active_revision:string,pending_revision:string,approval_pending:boolean,status:string],&[],&[]),
     kind!("workspace",[available:boolean],&[("machine",1)],&["placement","projects"]),
 ];
 pub fn sections(kind: &str) -> impl Iterator<Item = &'static super::registry::ConfigSurface> {
@@ -66,7 +70,7 @@ impl CursorKey {
 /// Release-time policy. Only a benchmarked release should replace OFF.
 /// A rollback uses the same empty profile for every discovery and read path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Profile(u16);
+pub struct Profile(u32);
 impl Profile {
     pub const OFF: Self = Self(0);
     pub const ALL: Self = Self((1 << KINDS.len()) - 1);
@@ -78,6 +82,17 @@ impl Profile {
                 .filter(|(_, k)| names.contains(&k.name))
                 .fold(0, |bits, (i, _)| bits | (1 << i)),
         )
+    }
+    pub fn product(self, operator: bool, owner: bool) -> Self {
+        let base = self.scoped(operator);
+        if owner {
+            base
+        } else {
+            Self(base.0 & !Self::verified(&["skill", "mcp_server", "policy_profile"]).0)
+        }
+    }
+    pub fn independent(self) -> Self {
+        Self(self.0 & !Self::verified(&["session", "call"]).0)
     }
     pub fn scoped(self, operator: bool) -> Self {
         if operator {
@@ -138,6 +153,10 @@ pub const RELEASE: Release = Release {
         "call",
         "runtime",
         "model",
+        "skill",
+        "mcp_server",
+        "policy_profile",
+        "automation",
         "workspace",
     ],
 };

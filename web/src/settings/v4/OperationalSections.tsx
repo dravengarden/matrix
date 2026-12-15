@@ -53,34 +53,43 @@ export function Notifications() {
     </SettingsGroup>
   );
 }
-export function AgentsSkills() {
+export function AgentsSkills({ section }: { section?: "agents" | "skills" | undefined } = {}) {
   return (
-    <SettingsGroup title="Agent capabilities" shortcuts="atr">
-      <SettingsCard
-        title="Skills directory and configuration"
-        shortcut="A"
-        description="Installed Matrix skills and their configuration"
-        icon={<AutoAwesomeOutlined />}
-        initiallyOpen
-      >
-        <CowboyIntegrationSettings />
-      </SettingsCard>
-      <SettingsCard
-        title="Agent tools and context rollover"
-        shortcut="T"
-        description="Call defaults, memory and context renewal"
-        icon={<SmartToyOutlined />}
-      >
-        <AgentToolsSettings />
-      </SettingsCard>
-      <SettingsCard
-        title="Review routing"
-        shortcut="R"
-        description="Automatic reviewer by Provider and risk tier"
-        icon={<RateReviewOutlined />}
-      >
-        <ReviewRoutingTable />
-      </SettingsCard>
+    <SettingsGroup
+      title="Agent capabilities"
+      shortcuts={section === "skills" ? "a" : section === "agents" ? "tr" : "atr"}
+    >
+      {section !== "agents" && (
+        <SettingsCard
+          title="Skills directory and configuration"
+          shortcut="A"
+          description="Installed Matrix skills and their configuration"
+          icon={<AutoAwesomeOutlined />}
+          initiallyOpen
+        >
+          <CowboyIntegrationSettings />
+        </SettingsCard>
+      )}
+      {section !== "skills" && (
+        <>
+          <SettingsCard
+            title="Agent tools and context rollover"
+            shortcut="T"
+            description="Call defaults, memory and context renewal"
+            icon={<SmartToyOutlined />}
+          >
+            <AgentToolsSettings />
+          </SettingsCard>
+          <SettingsCard
+            title="Review routing"
+            shortcut="R"
+            description="Automatic reviewer by Provider and risk tier"
+            icon={<RateReviewOutlined />}
+          >
+            <ReviewRoutingTable />
+          </SettingsCard>
+        </>
+      )}
     </SettingsGroup>
   );
 }

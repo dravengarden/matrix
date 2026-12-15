@@ -1,3 +1,6 @@
+import {CardAccess,resources} from "./ResourceCards";
+import {useContext as useAccessContext} from "react";
+import {UsageQuotas} from "./v4/OperationalSections";
 import { CowboyIntegrationSettings } from "../integration/CowboyIntegrationSettings";
 import { Check as CheckIcon, ExpandLess, ExpandMore } from "@mui/icons-material";
 import {
@@ -506,6 +509,7 @@ export function MobileSettingsRoutesView({
   composerDebug: boolean;
   initialProviderIntent?: ProviderSettingsIntent | null | undefined;
 }): React.JSX.Element {
+  const access=useAccessContext(CardAccess);
   return (
     <Stack
       key={mobileSettingsSection ?? "index"}
@@ -530,6 +534,7 @@ export function MobileSettingsRoutesView({
         },
       }}
     >
+      {access?.mode==="ready"&&resources.map(r=>mobileSettingsSection===null||r.id==="usage"||r.id==="automations"?<MobileSettingsRoute key={r.id} id={r.id} title={r.label} description={r.description} activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>{r.id==="usage"?<UsageQuotas/>:null}</MobileSettingsRoute>:null)}
       <MobileSettingsRoute
         id="appearance"
         title="Appearance"

@@ -345,7 +345,12 @@ impl Host for SessionHost<'_> {
         if release == query::Profile::OFF {
             return release;
         }
-        release.scoped(actions::account_owner(self.state, self.meta).await.is_ok())
+        let Ok(owner) = actions::preference_owner(self.state, self.meta).await else {
+            return query::Profile::OFF;
+        };
+        query::current_profile(self.state, &owner)
+            .await
+            .unwrap_or_default()
     }
 
     fn spill(&self, value: &Value) -> Option<Value> {

@@ -1,3 +1,4 @@
+import {CardAccess,resources,ResourceCards} from "./ResourceCards";
 import {
   ChatBubbleOutline,
   TuneRounded,
@@ -293,6 +294,7 @@ export function DesktopSettingsRow({
 }
 
 export type MobileSettingsSection =
+    | "usage" | "automations"
     | "appearance"
     | "reading"
     | "agent"
@@ -334,6 +336,8 @@ export function MobileSettingsRoute({
     onChange: (section: MobileSettingsSection | null) => void;
     children: React.ReactNode;
 }): React.JSX.Element {
+    const access=useContext(CardAccess);
+    const resource=resources.find(r=>r.id===id);
     const heavyContent = id === "machines" || id === "providers";
     const [contentReady, setContentReady] = useState(!heavyContent);
     useEffect(() => {
@@ -349,7 +353,10 @@ export function MobileSettingsRoute({
         return () => globalThis.clearTimeout(timer);
     }, [activeSection, heavyContent, id]);
     if (activeSection !== null && activeSection !== id) return <></>;
+    if(resource&&access?.mode==="denied")return activeSection===id?<span role="alert">Resource access unavailable</span>:<></>;
+    if(resource&&!access&&activeSection===id)return <span role="status">Loading Settings…</span>;
     if (activeSection === null) {
+        if(resource&&access?.mode==="ready"&&title!==resource.label)return <></>;
         return (
             <ButtonBase
                 data-mobile-settings-route={id}
@@ -408,6 +415,7 @@ export function MobileSettingsRoute({
                                 },
                             }}
                         >
+                            {resource&&<ResourceCards index={resource.index}/>}
                             {children}
                         </Box>
                     )

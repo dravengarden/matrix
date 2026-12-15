@@ -1,3 +1,5 @@
+import { useCardAccess } from "../useCardAccess";
+import { useCreationPlacement } from "../agents/useCreationPlacement";
 import { AgentFields } from "../agents/AgentPicker";
 import { agentProvider, useAgentChoice } from "../agents/useAgents";
 import { DetentSheet } from "@cowboy/app-shell";
@@ -103,13 +105,14 @@ export function CreateDialog({
         () => folderSessionHints(allSessions, sessionDirectories, directory || null),
         [allSessions, sessionDirectories, directory],
     );
-    const choice = useAgentChoice(open, directoryDefaults.values.default_agent_id, directory, true, { preset: directoryDefaults.values.preset });
-    const placement = useProjectPlacement(open && !folderOnly, machines, choice.agent ? { ...directoryDefaults.values, provider: agentProvider(choice.agent) } : directoryDefaults.values, sessionHints, Boolean(choice.agent));
+    const access = useCardAccess(open && variant === "session");
+    const choice = useAgentChoice(open && access?.mode !== "denied", directoryDefaults.values.default_agent_id, directory, true, { preset: directoryDefaults.values.preset });
+    const sourcePlacement = useProjectPlacement(open && !folderOnly, machines, choice.agent ? { ...directoryDefaults.values, provider: agentProvider(choice.agent) } : directoryDefaults.values, sessionHints, Boolean(choice.agent), variant === "session" && access?.mode !== "legacy");
+    const { placement, provider, derived, retry } = useCreationPlacement(open && variant === "session", directory, sourcePlacement, choice, access);
     const [presetOverride, setPresetOverride] = useState<string | undefined>();
     const fullInstallation = placement.installations.find((installation) => installation.full);
     const machineId = placement.machineId;
     const cwd = placement.project?.projectId ?? "";
-    const provider = placement.installation?.provider ?? "";
     const subscription = useSessionSubscription(
         open && variant === "session" && choice.legacy,
         provider,
@@ -292,6 +295,7 @@ export function CreateDialog({
                     idempotencyKey: createKeyRef.current,
                     payload: {
                         ...(choice.selection ?? { provider, provider_account_id: subscription.value || undefined, preset: selectedPreset }),
+                        ...(derived ? { agent_revision: choice.agent!.revision, agent_id: choice.agent!.id } : {}),
                         context_sources: contextSources,
                         machine_id: machineId,
                         runtime_machine_id: placement.runtimeMachineId,
@@ -350,6 +354,7 @@ export function CreateDialog({
                 created = true;
                 onClose();
             } catch (error) {
+                if (derived) retry();
                 setCreateError(createSessionFailureMessage(error));
             } finally {
                 // A created session keeps the sheet submitted while it closes;
@@ -387,13 +392,13 @@ export function CreateDialog({
         explicitSources: Object.values(directoryDefaults.sources).map((id) => sessionFolderById(sessionDirectories, id)?.name ?? "directory"),
         hintSession: placement.hinted.project || placement.hinted.installation || subscription.hinted ? sessionHints?.session.title : undefined,
     });
-    const saveableDefaults = variant === "session" && (choice.legacy || choice.selection) && directory && placement.ready && placement.project && placement.installation
+    const saveableDefaults = variant === "session" && (choice.legacy || choice.selection) && directory && placement.ready && placement.project && (derived || placement.installation)
         ? createDefaultsChanges(directoryDefaults.values, {
             project: placement.project.projectId,
             projectName: placement.project.name,
             machine: placement.project.machineId,
-            runtime_machine: placement.installation.runtime_machine_id,
-            provider: placement.installation.provider,
+            runtime_machine: placement.runtimeMachineId,
+            provider,
             agentId: choice.selection?.agent_id,
             // Only a picked preset is pinned; the agent default stays live.
             preset: effectivePresetOverride || undefined,
