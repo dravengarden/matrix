@@ -116,6 +116,96 @@ mod tests {
     use super::*;
     use crate::machine_auth::MachineIdentity;
     #[tokio::test]
+    async fn antigravity_requires_fresh_signed_authorized_host_and_confinement() {
+        for (machine, slot, digest, address) in [
+            ("test-floor-ovh", "a", "b", "40.160.141.233"),
+            ("test-floor-hawk", "c", "d", "192.168.0.96"),
+            ("test-floor-falcon", "e", "f", "192.168.0.57"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let id = MachineIdentity::load_or_create(dir.path()).unwrap();
+            let key = id.public_key();
+            let original = super::super::tests::multi_host();
+            let text = original.replace(&slot.repeat(64), &enrollment(key).unwrap());
+            let policy = Policy::parse(&text).unwrap();
+            let mut link =
+                EgressConnection::new(machine, "epoch", RetirementFence::new(), key.into());
+            let allowed = |vendor| verify(&policy, vendor, machine).is_ok();
+            let facts = Facts {
+                ipv4_egress: address.parse().unwrap(),
+                global_ipv6_route: true,
+                confinement_capable: true,
+                floor_file_digest: digest.repeat(64),
+                boot_id: uuid::Uuid::new_v4().to_string(),
+                observed_at_ms: 1000,
+            };
+            let submit = |facts: Facts| {
+                let challenge = uuid::Uuid::new_v4().to_string();
+                let signature = id.sign(&facts.proof("epoch", &challenge).unwrap()).unwrap();
+                let response = format!(
+                    "{PREFIX}{}",
+                    serde_json::to_string(&Reply {
+                        facts,
+                        challenge: challenge.clone(),
+                        signature,
+                    })
+                    .unwrap()
+                );
+                (challenge, response)
+            };
+            for (observation, valid) in [
+                (facts.clone(), true),
+                (
+                    Facts {
+                        confinement_capable: false,
+                        ..facts.clone()
+                    },
+                    false,
+                ),
+                (
+                    Facts {
+                        floor_file_digest: "0".repeat(64),
+                        ..facts.clone()
+                    },
+                    false,
+                ),
+                (
+                    Facts {
+                        ipv4_egress: Ipv4Addr::LOCALHOST,
+                        ..facts.clone()
+                    },
+                    false,
+                ),
+                (
+                    Facts {
+                        ipv4_egress: "192.168.0.99".parse().unwrap(),
+                        ..facts.clone()
+                    },
+                    slot != "a",
+                ),
+            ] {
+                let (nonce, response) = submit(observation);
+                link.pending = Some((nonce, Instant::now()));
+                assert!(link.consume(&response, 1000));
+                assert_eq!(allowed(Vendor::Antigravity), valid);
+                assert_eq!(allowed(Vendor::Anthropic), valid && slot == "a");
+                assert!(
+                    verify(
+                        &Policy::parse(&original).unwrap(),
+                        Vendor::Antigravity,
+                        machine
+                    )
+                    .is_err()
+                );
+                CURRENT.lock().get_mut(machine).unwrap().issued -= TTL;
+                assert!(!allowed(Vendor::Antigravity));
+                link.consume(&response, 1000);
+                assert!(!allowed(Vendor::Antigravity));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn signed_machine_floor_freshness_replay_rotation_and_disconnect() {
         let root = tempfile::tempdir().unwrap();
         let id = MachineIdentity::load_or_create(root.path()).unwrap();

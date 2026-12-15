@@ -1,6 +1,6 @@
 //! Host-owned placement. No Machine name, hint or hello can supply an enrollment proof.
 mod egress;
-use super::immutable::immutable_target;
+use super::{immutable::immutable_target, observation::valid_address};
 use anyhow::{Result, ensure};
 pub use egress::EgressConnection;
 use serde::Deserialize;
@@ -75,10 +75,11 @@ pub(super) fn record(
 enum Tag {
     EgressOvh,
     Ipv4Static,
+    AntigravityRuntime,
 }
 const VENDOR_FLOOR_REQUIRED: [(Vendor, &[Tag]); 2] = [
     (Vendor::Anthropic, &[Tag::EgressOvh, Tag::Ipv4Static]),
-    (Vendor::Antigravity, &[Tag::EgressOvh]),
+    (Vendor::Antigravity, &[Tag::AntigravityRuntime]),
 ];
 
 #[derive(Deserialize)]
@@ -92,7 +93,7 @@ struct Policy {
 #[serde(deny_unknown_fields)]
 struct Machine {
     trusted_tags: Vec<Tag>,
-    ipv4_egress: Ipv4Addr,
+    ipv4_egress: Option<Ipv4Addr>,
     floor_file_digest: String,
 }
 #[derive(Deserialize)]
@@ -136,16 +137,12 @@ impl Policy {
         })?;
         ensure!(policy.version == 1, "unsupported placement version");
         for (key, m) in &policy.machines {
-            let ip = m.ipv4_egress;
+            let optional = !m.trusted_tags.contains(&Tag::Ipv4Static);
             ensure!(
                 digest(key)
                     && digest(&m.floor_file_digest)
                     && unique(&m.trusted_tags)
-                    && !(ip.is_unspecified()
-                        || ip.is_multicast()
-                        || ip.is_loopback()
-                        || ip.is_broadcast()
-                        || ip.is_link_local()),
+                    && m.ipv4_egress.map_or(optional, valid_address),
                 "invalid placement enrollment"
             );
         }
@@ -160,16 +157,22 @@ impl Policy {
         );
         for (vendor, minimum) in VENDOR_FLOOR_REQUIRED {
             let rule = policy.rule(vendor);
+            // Preserve the original single-OVH Antigravity selector. Multi-host
+            // rules always need an explicit runtime tag, independent of egress.
+            let legacy = vendor == Vendor::Antigravity
+                && rule.exactly_one_machine
+                && rule.require_all.contains(&Tag::EgressOvh);
             ensure!(
-                rule.exactly_one_machine
+                (vendor == Vendor::Antigravity || rule.exactly_one_machine)
                     && rule.require_network == "ipv4_only_v1"
                     && unique(&rule.require_all)
-                    && minimum.iter().all(|tag| rule.require_all.contains(tag)),
+                    && (legacy || minimum.iter().all(|tag| rule.require_all.contains(tag))),
                 "weak placement rule"
             );
+            let matches = policy.machines.values().filter(|m| rule.matches(m)).count();
             ensure!(
-                policy.machines.values().filter(|m| rule.matches(m)).count() == 1,
-                "placement requires one enrollment"
+                matches > 0 && (!rule.exactly_one_machine || matches == 1),
+                "invalid placement enrollment count"
             );
         }
         Ok(policy)
@@ -193,7 +196,8 @@ impl Policy {
             .get(proof.enrollment)
             .ok_or(Refusal::InvalidEvidence)?;
         if !self.rule(vendor).matches(m)
-            || m.ipv4_egress != proof.address
+            || !valid_address(proof.address)
+            || m.ipv4_egress.is_some_and(|pin| pin != proof.address)
             || m.floor_file_digest != proof.digest
         {
             return Err(Refusal::InvalidEvidence);
@@ -325,6 +329,94 @@ exactly_one_machine = true
             "a".repeat(64),
             "b".repeat(64)
         )
+    }
+
+    pub(super) fn multi_host() -> String {
+        format!(
+            r#"version = 1
+[machines."{}"]
+trusted_tags = ["egress-ovh","ipv4-static","antigravity-runtime"]
+ipv4_egress = "40.160.141.233"
+floor_file_digest = "{}"
+[machines."{}"]
+trusted_tags = ["antigravity-runtime"]
+floor_file_digest = "{}"
+[machines."{}"]
+trusted_tags = ["antigravity-runtime"]
+floor_file_digest = "{}"
+[vendor.anthropic]
+require_all = ["egress-ovh","ipv4-static"]
+require_network = "ipv4_only_v1"
+exactly_one_machine = true
+[vendor.google.runtime.antigravity]
+require_all = ["antigravity-runtime"]
+require_network = "ipv4_only_v1"
+exactly_one_machine = false
+"#,
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            "d".repeat(64),
+            "e".repeat(64),
+            "f".repeat(64)
+        )
+    }
+
+    #[test]
+    fn antigravity_host_set_cannot_relax_anthropic_or_static_pins() {
+        let s = multi_host();
+        Policy::parse(&s).unwrap();
+        for invalid in [
+            s.replace("true", "false"),
+            s.replace("false", "true"),
+            s.replace("ipv4_egress = \"40.160.141.233\"\n", ""),
+            s.replace("40.160.141.233", "127.0.0.1"),
+            s.replace(
+                r#"require_all = ["egress-ovh","ipv4-static"]"#,
+                r#"require_all = ["ipv4-static"]"#,
+            ),
+            s.replace(
+                r#"require_all = ["egress-ovh","ipv4-static"]"#,
+                r#"require_all = ["egress-ovh"]"#,
+            ),
+            s.replace(
+                r#"require_all = ["antigravity-runtime"]"#,
+                r#"require_all = ["egress-ovh"]"#,
+            ),
+            s.replace(
+                r#"trusted_tags = ["antigravity-runtime"]"#,
+                r#"trusted_tags = ["antigravity-runtime","egress-ovh"]"#,
+            ),
+            s.replace(
+                r#"trusted_tags = ["antigravity-runtime"]"#,
+                r#"trusted_tags = ["antigravity-runtime","ipv4-static"]"#,
+            ),
+            s.replace(r#","antigravity-runtime""#, "").replace(
+                r#"trusted_tags = ["antigravity-runtime"]"#,
+                "trusted_tags = []",
+            ),
+            s.replace(
+                "ipv4_only_v1\"\nexactly_one_machine = false",
+                "default\"\nexactly_one_machine = false",
+            ),
+        ] {
+            assert!(Policy::parse(&invalid).is_err(), "{invalid}");
+        }
+        let pinned = s.replacen(
+            r#"trusted_tags = ["antigravity-runtime"]"#,
+            "trusted_tags = [\"antigravity-runtime\"]\nipv4_egress = \"192.168.0.96\"",
+            1,
+        );
+        let policy = Policy::parse(&pinned).unwrap();
+        let mut proof = VerifiedEgress {
+            enrollment: &"c".repeat(64),
+            digest: &"d".repeat(64),
+            address: "192.168.0.96".parse().unwrap(),
+            ipv4_only: true,
+        };
+        assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_ok());
+        proof.address = "192.168.0.57".parse().unwrap();
+        assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_err());
     }
 
     #[test]

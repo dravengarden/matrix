@@ -30,7 +30,7 @@ enum Vendor {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
-    ipv4_egress: Ipv4Addr,
+    ipv4_egress: Option<Ipv4Addr>,
     require_network: String,
 }
 #[derive(Deserialize)]
@@ -58,26 +58,28 @@ impl Policy {
         for (i, v) in p.deny_vendors.iter().enumerate() {
             ensure!(!p.deny_vendors[..i].contains(v), "duplicate denial");
         }
-        for rule in p.vendor.values() {
-            let ip = rule.ipv4_egress;
+        for (vendor, rule) in &p.vendor {
+            // Only a Google-only LAN floor may omit its local route pin.
+            let optional = *vendor == Vendor::Google
+                && p.deny_vendors.contains(&Vendor::Anthropic)
+                && !p.vendor.contains_key(&Vendor::Anthropic);
             ensure!(
                 rule.require_network == "ipv4_only_v1"
-                    && !(ip.is_unspecified()
-                        || ip.is_loopback()
-                        || ip.is_multicast()
-                        || ip.is_link_local()
-                        || ip.is_broadcast()),
+                    && rule
+                        .ipv4_egress
+                        .map_or(optional, observation::valid_address),
                 "invalid vendor rule"
             );
         }
         Ok(p)
     }
     fn allows(&self, v: Vendor, ip: Ipv4Addr) -> bool {
-        !self.deny_vendors.contains(&v)
+        observation::valid_address(ip)
+            && !self.deny_vendors.contains(&v)
             && self
                 .vendor
                 .get(&v)
-                .is_some_and(|rule| rule.ipv4_egress == ip)
+                .is_some_and(|rule| rule.ipv4_egress.is_none_or(|pin| pin == ip))
     }
 }
 struct Floor {
@@ -308,6 +310,42 @@ require_network = "ipv4_only_v1"
             "a".repeat(64)
         )
     }
+    #[test]
+    fn antigravity_lan_requires_local_google_policy_and_denies_anthropic() {
+        let key = "a".repeat(64);
+        let parse = |text: &str| Policy::parse(text, &key);
+        let header = format!(
+            "version = 1\nenrollment_key_sha256 = \"{key}\"\ndeny_vendors = [\"anthropic\"]\n"
+        );
+        let lan = format!("{header}[vendor.google]\nrequire_network = \"ipv4_only_v1\"\n");
+        let policy = parse(&lan).unwrap();
+        for address in ["192.168.0.96", "192.168.0.57"] {
+            let ip = address.parse().unwrap();
+            assert!(policy.allows(Vendor::Google, ip));
+            assert!(!policy.allows(Vendor::Anthropic, ip));
+            assert!(!parse(&header).unwrap().allows(Vendor::Google, ip));
+            assert!(
+                !parse(&lan.replace("[\"anthropic\"]", "[\"anthropic\",\"google\"]"))
+                    .unwrap()
+                    .allows(Vendor::Google, ip)
+            );
+        }
+        assert!(!policy.allows(Vendor::Google, Ipv4Addr::LOCALHOST));
+        assert!(parse(&lan.replace("ipv4_only_v1", "default")).is_err());
+        assert!(parse(&lan.replace("vendor.google", "vendor.anthropic")).is_err());
+        assert!(parse(&fixture().replace("ipv4_egress = \"192.0.2.42\"\n", "")).is_err());
+        let ovh = format!(
+            "{}[vendor.google]\nrequire_network = \"ipv4_only_v1\"\n",
+            fixture()
+        );
+        assert!(parse(&ovh).is_err());
+        let pinned = parse(&(ovh + "ipv4_egress = \"192.0.2.42\"\n")).unwrap();
+        for vendor in [Vendor::Anthropic, Vendor::Google] {
+            assert!(pinned.allows(vendor, "192.0.2.42".parse().unwrap()));
+            assert!(!pinned.allows(vendor, "192.168.0.96".parse().unwrap()));
+        }
+    }
+
     #[test]
     fn closed_host_policy_and_deny_wins() {
         let key = "a".repeat(64);

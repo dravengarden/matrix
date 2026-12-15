@@ -6,6 +6,15 @@ use sha2::{Digest, Sha256};
 use std::net::Ipv4Addr;
 
 pub const PREFIX: &str = "matrix.egress_facts.v1:";
+// Both sides validate the route observation even when a LAN address is not pinned.
+pub fn valid_address(ip: Ipv4Addr) -> bool {
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_multicast()
+        || ip.is_link_local()
+        || ip.is_broadcast())
+}
+
 pub fn enrollment(key: &str) -> Result<String> {
     let normalized = crate::machine_auth::validate_public_key(key)?;
     let blob = base64::engine::general_purpose::STANDARD.decode(
