@@ -151,6 +151,9 @@ impl Admission<'_> {
             id: selected.offering_id,
             revision: selected.offering_revision,
         };
+        let (offering_card, persisted_pin) = db
+            .supply_offering_revision_with_pin(self.owner, &pin)
+            .await?;
         let Card::Offering {
             provider,
             model,
@@ -163,11 +166,17 @@ impl Admission<'_> {
             capabilities,
             serving_hosts,
             ..
-        } = db
-            .supply_revision(self.owner, Facet::Offering, &pin)
-            .await?
+        } = offering_card
         else {
             anyhow::bail!("invalid offering")
+        };
+        let effective_pin = match (persisted_pin, serving_host_pin) {
+            (Some(stored), Some(requested)) => {
+                ensure!(stored == requested, "serving_host_pin_mismatch");
+                Some(stored)
+            }
+            (Some(stored), None) => Some(stored),
+            (None, requested) => requested,
         };
         ensure!(
             target == endpoint.as_str()
@@ -204,7 +213,7 @@ impl Admission<'_> {
             Some((&pin.id, pin.revision)),
             Some(&data_policy),
             &serving_hosts,
-            serving_host_pin.as_ref(),
+            effective_pin.as_ref(),
         )?;
         let choice = crate::store::supply::Choice {
             offering_id: pin.id.clone(),
@@ -236,7 +245,7 @@ impl Admission<'_> {
             },
             offering_data_policy: data_policy,
             supported_serving_hosts: serving_hosts,
-            serving_host_pin,
+            serving_host_pin: effective_pin,
         };
         Ok((launch, registry.revision, signed_release, row))
     }
@@ -248,6 +257,10 @@ impl Admission<'_> {
     pub async fn sign(self, db: &Store, service: &ProviderAuthService) -> Result<SignedLaunch> {
         let (pinned, registry_revision, signed_release, row) =
             self.prepare_launch(db, None).await?;
+        ensure!(
+            pinned.serving_host_pin.is_none(),
+            "offering serving host pin requires sign_pinned"
+        );
         let launch = pinned.launch;
         ensure!(
             self.descriptor

@@ -4,8 +4,6 @@ use super::*;
 use crate::store::supply::{BillingMode, Card, ChargeKind, CostProvenance, Facet};
 use std::collections::BTreeMap;
 
-const PASSIVE_SPEND_PROJECTION_LIMIT: u16 = 500;
-
 #[derive(Debug, Clone, Serialize)]
 pub struct PassiveSpendEntryPayload {
     pub receipt_id: String,
@@ -45,34 +43,49 @@ pub struct PassiveSpendEntryPayload {
     pub input_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<i64>,
+    pub entry_count: i64,
     pub recorded_at_ms: i64,
 }
 
-async fn project_passive_spend_entries(
+#[derive(Debug, Clone, Serialize)]
+pub struct PassiveSpendProjectionPayload {
+    pub spend_entries: Vec<PassiveSpendEntryPayload>,
+    pub total_rows: i64,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earliest_recorded_at_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_recorded_at_ms: Option<i64>,
+}
+
+pub(crate) async fn project_passive_spend(
     store: &Store,
     owner: &str,
-) -> anyhow::Result<Vec<PassiveSpendEntryPayload>> {
-    let rows = store
-        .list_passive_spend(owner, PASSIVE_SPEND_PROJECTION_LIMIT)
-        .await?;
-    if rows.is_empty() {
-        return Ok(Vec::new());
+) -> anyhow::Result<PassiveSpendProjectionPayload> {
+    let aggregate = store.aggregate_passive_spend(owner).await?;
+    if aggregate.buckets.is_empty() {
+        return Ok(PassiveSpendProjectionPayload {
+            spend_entries: Vec::new(),
+            total_rows: aggregate.total_rows,
+            truncated: aggregate.truncated,
+            earliest_recorded_at_ms: aggregate.earliest_recorded_at_ms,
+            latest_recorded_at_ms: aggregate.latest_recorded_at_ms,
+        });
     }
-    let account_labels: BTreeMap<String, String> = store
-        .provider_accounts(owner)
-        .await
-        .map(|reg| {
-            reg.accounts
-                .into_iter()
-                .map(|a| (a.id.as_str().to_owned(), a.label))
-                .collect()
-        })
-        .unwrap_or_default();
-    let provider_labels: BTreeMap<String, String> = store
-        .supply_cards(owner, Facet::Provider, "", 100)
-        .await
-        .map(|cards| {
-            cards
+    let account_labels: BTreeMap<String, String> = match store.provider_accounts(owner).await {
+        Ok(reg) => reg
+            .accounts
+            .into_iter()
+            .map(|a| (a.id.as_str().to_owned(), a.label))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "passive spend account label lookup failed");
+            BTreeMap::new()
+        }
+    };
+    let provider_labels: BTreeMap<String, String> =
+        match super::supply_api::load_all_cards(store, owner, Facet::Provider).await {
+            Ok(cards) => cards
                 .into_iter()
                 .filter_map(|(_, card)| match card {
                     Card::Provider {
@@ -82,78 +95,96 @@ async fn project_passive_spend_entries(
                     } => Some((provider_key, label)),
                     _ => None,
                 })
-                .collect()
-        })
-        .unwrap_or_default();
-    let model_labels: BTreeMap<String, String> = store
-        .supply_cards(owner, Facet::Model, "", 100)
-        .await
-        .map(|cards| {
-            cards
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "passive spend provider label lookup failed");
+                BTreeMap::new()
+            }
+        };
+    let model_labels: BTreeMap<String, String> =
+        match super::supply_api::load_all_cards(store, owner, Facet::Model).await {
+            Ok(cards) => cards
                 .into_iter()
                 .filter_map(|(pin, card)| match card {
                     Card::Model { canonical_id, .. } => Some((pin.id, canonical_id)),
                     _ => None,
                 })
-                .collect()
-        })
-        .unwrap_or_default();
-    let agent_labels: BTreeMap<String, String> = store
-        .agents(owner)
-        .await
-        .map(|agents| agents.into_iter().map(|(id, a)| (id, a.name)).collect())
-        .unwrap_or_default();
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "passive spend model label lookup failed");
+                BTreeMap::new()
+            }
+        };
+    let agent_labels: BTreeMap<String, String> = match store.agents(owner).await {
+        Ok(agents) => agents.into_iter().map(|(id, a)| (id, a.name)).collect(),
+        Err(error) => {
+            tracing::warn!(%error, "passive spend agent label lookup failed");
+            BTreeMap::new()
+        }
+    };
 
-    Ok(rows
+    let spend_entries = aggregate
+        .buckets
         .into_iter()
-        .map(|row| {
-            let cost_usd_micros = match row.cost_provenance {
+        .enumerate()
+        .map(|(idx, bucket)| {
+            let cost_usd_micros = match bucket.cost_provenance {
                 CostProvenance::Unknown => None,
-                CostProvenance::Reported | CostProvenance::Estimated => row.cost_usd_micros,
+                CostProvenance::Reported | CostProvenance::Estimated => {
+                    bucket.total_cost_usd_micros
+                }
             };
-            let account_label = account_labels.get(&row.account_id).cloned();
-            let provider_label = row
+            let account_label = account_labels.get(&bucket.account_id).cloned();
+            let provider_label = bucket
                 .provider_key
                 .as_ref()
                 .and_then(|key| provider_labels.get(key))
                 .cloned();
-            let model_label = row
+            let model_label = bucket
                 .model_id
                 .as_ref()
                 .and_then(|id| model_labels.get(id))
                 .cloned();
-            let agent_label = row
+            let agent_label = bucket
                 .agent_id
                 .as_ref()
                 .and_then(|id| agent_labels.get(id))
                 .cloned();
             PassiveSpendEntryPayload {
-                receipt_id: row.receipt_id,
-                contribution_key: row.contribution_key,
-                account_id: row.account_id,
+                receipt_id: format!("agg:{idx}"),
+                contribution_key: "sql_rollup".to_owned(),
+                account_id: bucket.account_id,
                 account_label,
-                entitlement_id: row.entitlement_id,
-                provider_key: row.provider_key,
+                entitlement_id: bucket.entitlement_id,
+                provider_key: bucket.provider_key,
                 provider_label,
-                offering_id: row.offering_id,
-                offering_revision: row.offering_revision,
-                model_id: row.model_id,
+                offering_id: None,
+                offering_revision: None,
+                model_id: bucket.model_id,
                 model_label,
-                runtime: row.runtime,
-                agent_id: row.agent_id,
+                runtime: None,
+                agent_id: bucket.agent_id,
                 agent_label,
-                pricing_revision: row.pricing_revision,
-                downstream_host: row.downstream_host,
-                cost_provenance: row.cost_provenance,
+                pricing_revision: None,
+                downstream_host: bucket.downstream_host,
+                cost_provenance: bucket.cost_provenance,
                 cost_usd_micros,
-                billing_mode: row.billing_mode,
-                charge_kind: row.charge_kind,
-                input_tokens: row.input_tokens,
-                output_tokens: row.output_tokens,
-                recorded_at_ms: row.recorded_at_ms,
+                billing_mode: bucket.billing_mode,
+                charge_kind: bucket.charge_kind,
+                input_tokens: None,
+                output_tokens: None,
+                entry_count: bucket.row_count,
+                recorded_at_ms: bucket.latest_recorded_at_ms,
             }
         })
-        .collect())
+        .collect();
+    Ok(PassiveSpendProjectionPayload {
+        spend_entries,
+        total_rows: aggregate.total_rows,
+        truncated: aggregate.truncated,
+        earliest_recorded_at_ms: aggregate.earliest_recorded_at_ms,
+        latest_recorded_at_ms: aggregate.latest_recorded_at_ms,
+    })
 }
 
 pub async fn usage_response_for_owner(
@@ -173,13 +204,12 @@ pub async fn usage_response_for_owner(
         Err(_) => return Json(enriched).into_response(),
     };
     if let (Some(store), Some(owner)) = (state.store.as_ref(), owner.filter(|o| !o.is_empty())) {
-        match project_passive_spend_entries(store, owner).await {
-            Ok(spend_entries) => {
-                if let Some(obj) = payload.as_object_mut() {
-                    obj.insert(
-                        "passive".to_owned(),
-                        serde_json::json!({ "spend_entries": spend_entries }),
-                    );
+        match project_passive_spend(store, owner).await {
+            Ok(projection) => {
+                if let (Some(obj), Ok(passive_val)) =
+                    (payload.as_object_mut(), serde_json::to_value(&projection))
+                {
+                    obj.insert("passive".to_owned(), passive_val);
                 }
             }
             Err(error) => {
@@ -817,26 +847,32 @@ mod passive_spend_projection_tests {
         let owner_resp = api_usage(State(state.clone()), Some(Extension(auth_for(OWNER_ID)))).await;
         assert_eq!(owner_resp.status(), StatusCode::OK);
         let body = decode_json(owner_resp).await;
+        assert_eq!(body["passive"]["total_rows"], 3);
+        assert_eq!(body["passive"]["truncated"], false);
         let entries = body["passive"]["spend_entries"].as_array().unwrap();
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0]["receipt_id"], "rcpt-zero");
         assert_eq!(entries[0]["account_id"], acc_a);
         assert_eq!(entries[0]["account_label"], "OpenRouter Main");
         assert_eq!(entries[0]["cost_provenance"], "reported");
         assert_eq!(entries[0]["cost_usd_micros"], 0);
+        assert_eq!(entries[0]["entry_count"], 1);
         assert_eq!(entries[0]["downstream_host"], "anthropic");
 
-        assert_eq!(entries[1]["receipt_id"], "rcpt-tool");
         assert_eq!(entries[1]["account_id"], acc_b);
         assert_eq!(entries[1]["account_label"], "Relace Tools");
         assert_eq!(entries[1]["cost_provenance"], "estimated");
         assert_eq!(entries[1]["cost_usd_micros"], 125_000);
         assert_eq!(entries[1]["charge_kind"], "tool");
+        assert_eq!(entries[1]["entry_count"], 1);
 
-        assert_eq!(entries[2]["receipt_id"], "rcpt-unknown");
         assert_eq!(entries[2]["cost_provenance"], "unknown");
         assert!(entries[2]["cost_usd_micros"].is_null());
-        assert!(!body.to_string().contains("rcpt-foreign"));
+        assert_eq!(entries[2]["entry_count"], 1);
+        assert!(
+            !body
+                .to_string()
+                .contains("99999999-9999-4999-8999-999999999999")
+        );
 
         // Foreign owner sees only their own row
         let foreign_resp = api_usage(
@@ -845,13 +881,88 @@ mod passive_spend_projection_tests {
         )
         .await;
         let foreign_body = decode_json(foreign_resp).await;
+        assert_eq!(foreign_body["passive"]["total_rows"], 1);
         let foreign_entries = foreign_body["passive"]["spend_entries"].as_array().unwrap();
         assert_eq!(foreign_entries.len(), 1);
-        assert_eq!(foreign_entries[0]["receipt_id"], "rcpt-foreign");
+        assert_eq!(foreign_entries[0]["cost_usd_micros"], 9_999_999);
 
         // Unauthenticated caller sees no owner ledger rows
         let anon_resp = api_usage(State(state), None).await;
         let anon_body = decode_json(anon_resp).await;
         assert!(anon_body.get("passive").is_none());
+    }
+
+    #[tokio::test]
+    async fn api_usage_aggregates_over_500_rows_without_truncation_and_pages_over_100_model_labels()
+    {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = fixture.state.clone();
+        let store = state.store.as_ref().unwrap();
+
+        // Seed 105 model cards so the 105th model sits past the first 100-card page.
+        let mut last_model_pin = None;
+        for i in 0..105_u32 {
+            let pin = store
+                .append_supply(
+                    OWNER_ID,
+                    None,
+                    &Card::Model {
+                        canonical_id: format!("model-canonical-{i:03}"),
+                        maker: "openrouter".into(),
+                        lineage: crate::store::supply::Lineage::Exact,
+                    },
+                )
+                .await
+                .unwrap();
+            if i == 104 {
+                last_model_pin = Some(pin);
+            }
+        }
+        let target_model = last_model_pin.unwrap();
+        let acc = "44444444-4444-4444-8444-444444444444";
+
+        // Insert 525 ledger rows (exceeds the old 500-row cap) at 1_000 micros each.
+        for i in 0..525_i64 {
+            store
+                .append_passive_spend(
+                    OWNER_ID,
+                    &PassiveSpendRecord {
+                        receipt_id: format!("rcpt-{i:04}"),
+                        contribution_key: "turn:1".into(),
+                        account_id: acc.into(),
+                        entitlement_id: Some("ent-bulk0001".into()),
+                        provider_key: Some("openrouter".into()),
+                        offering_id: None,
+                        offering_revision: None,
+                        model_id: Some(target_model.id.clone()),
+                        runtime: Some("pi".into()),
+                        agent_id: None,
+                        pricing_revision: Some(1),
+                        downstream_host: Some("fireworks".into()),
+                        cost_provenance: CostProvenance::Reported,
+                        cost_usd_micros: Some(1_000),
+                        billing_mode: BillingMode::ApiUsd,
+                        charge_kind: ChargeKind::Turn,
+                        input_tokens: Some(10),
+                        output_tokens: Some(5),
+                        recorded_at_ms: 10_000 + i,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let resp = api_usage(State(state), Some(Extension(auth_for(OWNER_ID)))).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = decode_json(resp).await;
+        assert_eq!(body["passive"]["total_rows"], 525);
+        assert_eq!(body["passive"]["truncated"], false);
+        assert_eq!(body["passive"]["earliest_recorded_at_ms"], 10_000);
+        assert_eq!(body["passive"]["latest_recorded_at_ms"], 10_524);
+        let entries = body["passive"]["spend_entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["entry_count"], 525);
+        assert_eq!(entries[0]["cost_usd_micros"], 525_000);
+        assert_eq!(entries[0]["model_label"], "model-canonical-104");
     }
 }

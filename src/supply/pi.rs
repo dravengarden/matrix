@@ -7,11 +7,14 @@ use super::{
     destination::{self, Resolver},
 };
 use anyhow::{Result, ensure};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg(feature = "full")]
+pub use crate::store::supply::ServingHostPin;
+
+#[cfg(not(feature = "full"))]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServingHostPin {
     #[serde(default)]

@@ -183,16 +183,28 @@ export function Section5ProvidersAccounts({
   providerIntent,
   onInspectUpgrades = openUpgradesSettings,
   supplyProps,
+  supplyStatus,
 }: {
   providerIntent?: ProviderSettingsIntent | undefined;
   onInspectUpgrades?: (() => void) | undefined;
   supplyProps?: SupplySetupPanelProps | undefined;
+  supplyStatus?:
+    | {
+        readonly loading: boolean;
+        readonly loadError: string | null;
+        readonly refresh: () => Promise<unknown> | void;
+      }
+    | undefined;
 }): React.JSX.Element {
-  const supplyController = useSupplyController({ enabled: supplyProps === undefined });
+  const managed = supplyProps === undefined && supplyStatus === undefined;
+  const supplyController = useSupplyController({ enabled: managed });
   const resolvedSupplyProps = supplyProps ?? supplyController.supplyProps;
+  const supplyLoading = supplyStatus ? supplyStatus.loading : supplyController.loading;
+  const supplyLoadError = supplyStatus ? supplyStatus.loadError : supplyController.loadError;
+  const supplyRefresh = supplyStatus ? supplyStatus.refresh : supplyController.refresh;
   return (
     <Stack spacing={0} data-section-5-providers-accounts>
-      <SettingsGroup title="Accounts" shortcuts={resolvedSupplyProps ? "as" : "a"}>
+      <SettingsGroup title="Accounts" shortcuts="as">
         <SettingsCard
           title="Accounts & sign-in"
           shortcut="A"
@@ -211,16 +223,55 @@ export function Section5ProvidersAccounts({
             authenticationRequestId={providerIntent?.requestId}
           />
         </SettingsCard>
-        {resolvedSupplyProps && (
-          <SettingsCard
-            title="Model supply & endpoints"
-            shortcut="S"
-            description="Provider presets, OpenRouter Serving Hosts, Relace grants and Custom Endpoints"
-            icon={<ExtensionOutlined />}
-          >
-            <SupplySetupPanel {...resolvedSupplyProps} />
-          </SettingsCard>
-        )}
+        <SettingsCard
+          title="Model supply & endpoints"
+          shortcut="S"
+          description="Provider presets, OpenRouter Serving Hosts, Relace grants and Custom Endpoints"
+          icon={<ExtensionOutlined />}
+          initiallyOpen={Boolean(supplyLoadError && !resolvedSupplyProps)}
+        >
+          {supplyLoading && !resolvedSupplyProps && (
+            <Typography variant="caption" color="text.secondary" data-supply-loading>
+              Loading model supply overview…
+            </Typography>
+          )}
+          {supplyLoadError && !resolvedSupplyProps && (
+            <Notice
+              tone="error"
+              compact
+              action={
+                <Action variant="subtle" onClick={() => void supplyRefresh()}>
+                  Retry
+                </Action>
+              }
+            >
+              <Box component="span" data-supply-load-error>
+                {supplyLoadError}
+              </Box>
+            </Notice>
+          )}
+          {supplyLoadError && resolvedSupplyProps && (
+            <Notice
+              tone="warning"
+              compact
+              action={
+                <Action variant="subtle" onClick={() => void supplyRefresh()}>
+                  Retry
+                </Action>
+              }
+            >
+              <Box component="span" data-supply-stale-warning>
+                Model supply data may be stale ({supplyLoadError}). Retry before saving changes.
+              </Box>
+            </Notice>
+          )}
+          {resolvedSupplyProps && (
+            <SupplySetupPanel
+              {...resolvedSupplyProps}
+              mutationsLocked={Boolean(resolvedSupplyProps.mutationsLocked || supplyLoadError)}
+            />
+          )}
+        </SettingsCard>
       </SettingsGroup>
       <SettingsGroup title="Provider software" shortcuts="cm">
         <SettingsCard

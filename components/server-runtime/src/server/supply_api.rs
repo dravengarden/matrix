@@ -1,35 +1,38 @@
 //! Owner-only Model Supply HTTP endpoints (`/api/supply/...`, Wave P9-B:
-//! `req-v2p901`, `req-v2p902`, `req-v2p904`, `req-v2p905`, `req-v2p906`).
+//! `req-v2p901`, `req-v2p902`, `req-v2p904`, `req-v2p905`, `req-v2p906`, `req-v2p907`).
 //!
 //! Every endpoint requires an authenticated person with `AdminRole::Owner`,
 //! strictly scopes reads and writes to `auth.principal.user_id`, and never
 //! returns raw API keys, vault payloads, or foreign-owner rows.
 
 use super::*;
-use crate::provider_account::ProviderAccountId;
+use crate::admin::AdminRole;
 use crate::store::supply::{
-    Card, Evidence, Facet, Lineage, NewToolGrant, Pin, Protocol, SpecializedToolGrant, Task,
+    Card, Evidence, Facet, Lineage, Pin, Protocol, ServingHostPin, SpecializedToolGrant, Task,
     ToolGrantTask,
 };
-use crate::supply::{
-    catalog::custom::{CustomEndpointRegistration, register_custom_endpoint},
-    custody::vault_current_generation,
-    descriptor::{Auth, CustomEndpointSpec, Protocol as DescriptorProtocol, builtin},
-    destination::{HostResolver, Resolution, Resolver},
-    pi::{ServingHostPin, validate_serving_host_pin},
-};
-use serde_json::{Value, json};
+use crate::supply::custody::vault_current_generation;
+use serde_json::json;
 use std::collections::BTreeMap;
+
+mod custom;
+mod grants;
+mod pins;
+
+pub use custom::api_save_custom_endpoint;
+#[cfg(test)]
+pub(crate) use custom::save_custom_endpoint_with_resolver;
+pub use grants::{api_issue_tool_grant, api_revoke_tool_grant};
+pub use pins::api_save_serving_host_pin;
 
 const DEFAULT_OFFERING_LIMIT: u16 = 50;
 const MAX_OFFERING_LIMIT: u16 = 100;
-const MAX_CATALOG_PAGES: usize = 16;
-
-static SERVING_HOST_PINS_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+const MAX_CATALOG_PAGES: usize = 64;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/supply/overview", get(api_supply_overview))
+        .route("/api/supply/passive-spend", get(api_supply_passive_spend))
         .route(
             "/api/supply/custom-endpoints",
             post(api_save_custom_endpoint).layer(DefaultBodyLimit::max(128 * 1024)),
@@ -94,6 +97,8 @@ pub struct OfferingView {
     pub data_policy: String,
     pub zdr_supported: bool,
     pub serving_hosts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_host_pin: Option<ServingHostPin>,
     pub capabilities: BTreeMap<String, Evidence>,
     pub task: Task,
 }
@@ -120,6 +125,10 @@ pub struct CustomEndpointView {
     pub credential_generation: i64,
     pub descriptor_digest: String,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub offerings_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,7 +138,7 @@ pub struct SupplyAccountView {
     pub provider_id: String,
     pub provider_key: String,
     pub billing_mode: String,
-    pub entitlement_id: String,
+    pub entitlement_id: Option<String>,
     pub credential_generation: i64,
     pub agent_initiated_allowed: bool,
     pub ready: bool,
@@ -192,7 +201,7 @@ impl From<SpecializedToolGrant> for ToolGrantView {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SavedServingHostPin {
     pub scope_key: String,
@@ -222,19 +231,15 @@ pub struct SupplyOverviewResponse {
     pub serving_host_pins: Vec<SavedServingHostPin>,
 }
 
-fn default_custom_auth() -> Auth {
-    Auth::Bearer
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaveCustomEndpointRequest {
     pub provider_key: String,
     pub label: String,
     pub base_url: String,
-    pub protocol: DescriptorProtocol,
-    #[serde(default = "default_custom_auth")]
-    pub auth: Auth,
+    pub protocol: Protocol,
+    #[serde(default)]
+    pub auth: Option<String>,
     pub models: Vec<String>,
     pub api_token: String,
     #[serde(default)]
@@ -255,6 +260,8 @@ pub struct SaveCustomEndpointRequest {
 #[serde(deny_unknown_fields)]
 pub struct IssueToolGrantRequest {
     pub owner_confirmed: bool,
+    #[serde(default)]
+    pub operation_id: Option<String>,
     pub agent_id: String,
     pub agent_revision: i64,
     pub task: ToolGrantTask,
@@ -277,8 +284,12 @@ pub struct IssueToolGrantRequest {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeToolGrantRequest {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub owner_confirmed: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,20 +311,26 @@ pub struct SaveServingHostPinRequest {
     pub data_collection_deny: bool,
 }
 
-fn no_store_json<T: Serialize>(status: StatusCode, body: &T) -> Response {
+pub(super) fn error_response(
+    status: StatusCode,
+    code: &str,
+    message: impl Into<String>,
+) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "error": { "code": code, "message": message.into() } })),
+    )
+        .into_response()
+}
+
+pub(super) fn no_store_json<T: Serialize>(status: StatusCode, body: &T) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
-fn error_response(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    no_store_json(
-        status,
-        &json!({ "error": { "code": code, "message": message.into() } }),
-    )
-}
-
-fn require_owner(
+pub(super) fn require_owner(
     authenticated: Option<&Extension<AuthenticatedProductRequest>>,
-    mutation: bool,
+    person_only: bool,
 ) -> Result<&str, Box<Response>> {
     let Some(Extension(auth)) = authenticated else {
         return Err(Box::new(error_response(
@@ -322,10 +339,7 @@ fn require_owner(
             "Owner authentication is required",
         )));
     };
-    if mutation && let Some(refusal) = auth.account_write_refusal() {
-        return Err(Box::new(refusal));
-    }
-    if !auth.is_person() || auth.principal.role != crate::admin::AdminRole::Owner {
+    if auth.principal.role != AdminRole::Owner || (person_only && !auth.is_person()) {
         return Err(Box::new(error_response(
             StatusCode::FORBIDDEN,
             "owner_only",
@@ -343,7 +357,7 @@ fn require_owner(
     Ok(owner)
 }
 
-fn require_store(state: &AppState) -> Result<&Store, Box<Response>> {
+pub(super) fn require_store(state: &AppState) -> Result<&Store, Box<Response>> {
     state.store.as_ref().ok_or_else(|| {
         Box::new(error_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -353,7 +367,7 @@ fn require_store(state: &AppState) -> Result<&Store, Box<Response>> {
     })
 }
 
-async fn load_all_cards(
+pub(crate) async fn load_all_cards(
     store: &Store,
     owner: &str,
     facet: Facet,
@@ -374,25 +388,7 @@ async fn load_all_cards(
     Ok(out)
 }
 
-fn serving_host_pins_path(state: &AppState, owner: &str) -> std::path::PathBuf {
-    let mut hasher = Sha256::new();
-    hasher.update(b"matrix:supply:serving-host-pins:v1\0");
-    hasher.update(owner.as_bytes());
-    let digest: String = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    let root = state
-        .service_config_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    root.join("supply-serving-host-pins")
-        .join(format!("{digest}.json"))
-}
-
-fn pin_scope_key(
+pub(super) fn pin_scope_key(
     offering_id: &str,
     offering_revision: i64,
     agent_id: Option<&str>,
@@ -407,159 +403,125 @@ fn pin_scope_key(
     }
 }
 
-fn read_serving_host_pins_locked(
-    path: &std::path::Path,
-) -> anyhow::Result<BTreeMap<String, SavedServingHostPin>> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(error) => Err(error.into()),
-    }
-}
-
-fn load_serving_host_pins(
-    state: &AppState,
-    owner: &str,
-) -> anyhow::Result<BTreeMap<String, SavedServingHostPin>> {
-    let _guard = SERVING_HOST_PINS_LOCK.lock();
-    read_serving_host_pins_locked(&serving_host_pins_path(state, owner))
-}
-
-fn deterministic_custom_account_id(owner: &str, provider_key: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"matrix:supply:custom-endpoint-account:v1\0");
-    hasher.update(owner.as_bytes());
-    hasher.update(b"\0");
-    hasher.update(provider_key.as_bytes());
-    let digest = hasher.finalize();
-    let mut b = [0u8; 16];
-    b.copy_from_slice(&digest[..16]);
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    format!(
-        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        b[0],
-        b[1],
-        b[2],
-        b[3],
-        b[4],
-        b[5],
-        b[6],
-        b[7],
-        b[8],
-        b[9],
-        b[10],
-        b[11],
-        b[12],
-        b[13],
-        b[14],
-        b[15]
-    )
-}
-
-type ProviderLabelMap = BTreeMap<(String, i64), (String, String)>;
-type ModelMetaMap = BTreeMap<(String, i64), (String, String, Lineage)>;
+type ProviderLookupMap = BTreeMap<(String, i64), (String, String)>;
+type ModelLookupMap = BTreeMap<(String, i64), (String, String, Lineage)>;
 
 async fn load_providers_and_custom_endpoints(
     store: &Store,
     owner: &str,
-) -> anyhow::Result<(Vec<ProviderView>, ProviderLabelMap, Vec<CustomEndpointView>)> {
-    let raw = load_all_cards(store, owner, Facet::Provider).await?;
-    let mut providers = Vec::with_capacity(raw.len());
-    let mut map = BTreeMap::new();
+    accounts: &[SupplyAccountView],
+) -> anyhow::Result<(
+    Vec<ProviderView>,
+    ProviderLookupMap,
+    Vec<CustomEndpointView>,
+)> {
+    let provider_cards = load_all_cards(store, owner, Facet::Provider).await?;
+    let mut providers = Vec::with_capacity(provider_cards.len());
+    let mut provider_map = BTreeMap::new();
     let mut custom_endpoints = Vec::new();
-    for (pin, card) in raw {
-        if let Card::Provider {
+    for (pin, card) in provider_cards {
+        let Card::Provider {
             provider_key,
             descriptor_digest,
             label,
             endpoint,
         } = card
+        else {
+            continue;
+        };
+        provider_map.insert(
+            (pin.id.clone(), pin.revision),
+            (provider_key.clone(), label.clone()),
+        );
+        if let Ok((Some((rev, ..)), _)) = store
+            .custom_endpoint_state(owner, &provider_key, Some(&pin.id))
+            .await
+            && let Ok(record) = store.load_custom_endpoint(owner, &provider_key, rev).await
         {
-            map.insert(
-                (pin.id.clone(), pin.revision),
-                (provider_key.clone(), label.clone()),
-            );
-            if let Ok((Some((rev, _, _, _)), _)) = store
-                .custom_endpoint_state(owner, &provider_key, Some(&pin.id))
-                .await
-                && let Ok(rec) = store.load_custom_endpoint(owner, &provider_key, rev).await
-            {
-                custom_endpoints.push(CustomEndpointView {
-                    provider_id: pin.id.clone(),
-                    provider_revision: pin.revision,
-                    provider_key: rec.provider_key,
-                    revision: rec.revision,
-                    label: rec.label,
-                    origin: rec.origin,
-                    path: rec.path,
-                    base_url: rec.base_url,
-                    protocol: rec.protocol,
-                    models: rec.models,
-                    credential_generation: rec.credential_generation,
-                    descriptor_digest: rec.descriptor_digest,
-                    created_at_ms: rec.created_at_ms,
-                });
-            }
-            providers.push(ProviderView {
-                provider_id: pin.id,
-                revision: pin.revision,
-                provider_key,
-                descriptor_digest,
-                label,
-                endpoint,
+            let account_id = accounts
+                .iter()
+                .find(|a| a.provider_key == provider_key && a.provider_id == "matrix-pi")
+                .map(|a| a.account_id.clone());
+            custom_endpoints.push(CustomEndpointView {
+                provider_id: pin.id.clone(),
+                provider_revision: pin.revision,
+                provider_key: record.provider_key,
+                revision: record.revision,
+                label: record.label,
+                origin: record.origin,
+                path: record.path,
+                base_url: record.base_url,
+                protocol: record.protocol,
+                offerings_count: record.models.len(),
+                models: record.models,
+                credential_generation: record.credential_generation,
+                descriptor_digest: record.descriptor_digest,
+                created_at_ms: record.created_at_ms,
+                account_id,
             });
         }
+        providers.push(ProviderView {
+            provider_id: pin.id,
+            revision: pin.revision,
+            provider_key,
+            descriptor_digest,
+            label,
+            endpoint,
+        });
     }
-    Ok((providers, map, custom_endpoints))
+    Ok((providers, provider_map, custom_endpoints))
 }
 
-async fn load_models(store: &Store, owner: &str) -> anyhow::Result<(Vec<ModelView>, ModelMetaMap)> {
-    let raw = load_all_cards(store, owner, Facet::Model).await?;
-    let mut models = Vec::with_capacity(raw.len());
-    let mut map = BTreeMap::new();
-    for (pin, card) in raw {
-        if let Card::Model {
+async fn load_models(
+    store: &Store,
+    owner: &str,
+) -> anyhow::Result<(Vec<ModelView>, ModelLookupMap)> {
+    let model_cards = load_all_cards(store, owner, Facet::Model).await?;
+    let mut models = Vec::with_capacity(model_cards.len());
+    let mut model_map = BTreeMap::new();
+    for (pin, card) in model_cards {
+        let Card::Model {
             canonical_id,
             maker,
             lineage,
         } = card
-        {
-            map.insert(
-                (pin.id.clone(), pin.revision),
-                (canonical_id.clone(), maker.clone(), lineage),
-            );
-            models.push(ModelView {
-                model_id: pin.id,
-                revision: pin.revision,
-                canonical_id,
-                maker,
-                lineage,
-            });
-        }
+        else {
+            continue;
+        };
+        model_map.insert(
+            (pin.id.clone(), pin.revision),
+            (canonical_id.clone(), maker.clone(), lineage),
+        );
+        models.push(ModelView {
+            model_id: pin.id,
+            revision: pin.revision,
+            canonical_id,
+            maker,
+            lineage,
+        });
     }
-    Ok((models, map))
+    Ok((models, model_map))
 }
 
 async fn load_paged_offerings(
     store: &Store,
     owner: &str,
     query: &SupplyOverviewQuery,
-    provider_map: &ProviderLabelMap,
-    model_map: &ModelMetaMap,
-) -> anyhow::Result<(Vec<OfferingView>, OfferingsPageMeta)> {
+    provider_map: &ProviderLookupMap,
+    model_map: &ModelLookupMap,
+) -> anyhow::Result<(
+    Vec<OfferingView>,
+    OfferingsPageMeta,
+    Vec<SavedServingHostPin>,
+)> {
     let limit = query
         .limit
         .unwrap_or(DEFAULT_OFFERING_LIMIT)
         .clamp(1, MAX_OFFERING_LIMIT);
     let after = query.after.as_deref().unwrap_or("");
-    let fetch_limit = if limit < MAX_OFFERING_LIMIT {
-        limit + 1
-    } else {
-        MAX_OFFERING_LIMIT
-    };
-    let mut raw = store
-        .page_offerings(
+    let fetch_limit = limit.min(MAX_OFFERING_LIMIT - 1).saturating_add(1);
+    let mut raw_offerings = store
+        .page_offerings_with_pins(
             owner,
             query.provider_id.as_deref(),
             query.task,
@@ -567,29 +529,16 @@ async fn load_paged_offerings(
             fetch_limit,
         )
         .await?;
-    let has_more = if limit < MAX_OFFERING_LIMIT {
-        if raw.len() > usize::from(limit) {
-            raw.truncate(usize::from(limit));
-            true
-        } else {
-            false
-        }
-    } else if let Some((last, _)) = raw.last() {
-        !store
-            .page_offerings(owner, query.provider_id.as_deref(), query.task, &last.id, 1)
-            .await?
-            .is_empty()
-    } else {
-        false
-    };
-    let next_cursor = if has_more {
-        raw.last().map(|(pin, _)| pin.id.clone())
-    } else {
-        None
-    };
-
-    let mut offerings = Vec::with_capacity(raw.len());
-    for (pin, card) in raw {
+    let has_more = raw_offerings.len() > usize::from(limit);
+    if has_more {
+        raw_offerings.truncate(usize::from(limit));
+    }
+    let next_cursor = has_more
+        .then(|| raw_offerings.last().map(|(pin, _, _)| pin.id.clone()))
+        .flatten();
+    let mut offerings = Vec::with_capacity(raw_offerings.len());
+    let mut saved_pins = Vec::new();
+    for (pin, card, serving_host_pin) in raw_offerings {
         let Card::Offering {
             provider,
             model,
@@ -638,6 +587,20 @@ async fn load_paged_offerings(
                 capabilities.get("zdr"),
                 Some(Evidence::Verified | Evidence::Discovered | Evidence::Declared)
             );
+        if let Some(ref shp) = serving_host_pin {
+            saved_pins.push(SavedServingHostPin {
+                scope_key: pin_scope_key(&pin.id, pin.revision, None, None),
+                offering_id: pin.id.clone(),
+                offering_revision: pin.revision,
+                agent_id: None,
+                agent_revision: None,
+                pinned_hosts: shp.pinned_hosts.clone(),
+                allow_fallbacks: shp.allow_fallbacks,
+                require_zdr: shp.require_zdr,
+                data_collection_deny: shp.data_collection_deny,
+                updated_at_ms: 0,
+            });
+        }
         offerings.push(OfferingView {
             offering_id: pin.id,
             offering_revision: pin.revision,
@@ -658,6 +621,7 @@ async fn load_paged_offerings(
             data_policy,
             zdr_supported,
             serving_hosts,
+            serving_host_pin,
             capabilities,
             task,
         });
@@ -669,6 +633,7 @@ async fn load_paged_offerings(
             has_more,
             next_cursor,
         },
+        saved_pins,
     ))
 }
 
@@ -678,13 +643,16 @@ async fn load_supply_accounts(
     owner: &str,
 ) -> anyhow::Result<Vec<SupplyAccountView>> {
     let registry = store.provider_accounts(owner).await?;
+    let entitlements = store.account_entitlement_ids(owner).await?;
     let mut accounts = Vec::new();
     for acct in registry.accounts.iter().filter(|a| !a.revoking) {
-        let meta = store
-            .account_metadata(owner, acct.id.as_str())
-            .await
-            .ok()
-            .flatten();
+        let meta = match store.account_metadata(owner, acct.id.as_str()).await {
+            Ok(meta) => meta,
+            Err(error) => {
+                tracing::warn!(%error, account_id = acct.id.as_str(), "account metadata read failed");
+                None
+            }
+        };
         let (provider_key, billing_mode, agent_initiated_allowed, ready) = match &meta {
             Some(m) => (
                 m.vendor.clone(),
@@ -703,19 +671,24 @@ async fn load_supply_accounts(
                 acct.available(),
             ),
         };
-        let credential_generation =
-            vault_current_generation(&state.provider_auth, acct.id.as_str())
-                .ok()
-                .flatten()
-                .and_then(|g| i64::try_from(g).ok())
-                .unwrap_or(0);
+        let credential_generation = match vault_current_generation(
+            &state.provider_auth,
+            acct.id.as_str(),
+        ) {
+            Ok(Some(generation)) => i64::try_from(generation).unwrap_or(0),
+            Ok(None) => 0,
+            Err(error) => {
+                tracing::warn!(%error, account_id = acct.id.as_str(), "vault generation read failed");
+                0
+            }
+        };
         accounts.push(SupplyAccountView {
             account_id: acct.id.as_str().to_owned(),
             label: acct.label.clone(),
             provider_id: acct.provider_id.clone(),
             provider_key,
             billing_mode,
-            entitlement_id: format!("ent-{}", acct.id.as_str()),
+            entitlement_id: entitlements.get(acct.id.as_str()).cloned(),
             credential_generation,
             agent_initiated_allowed,
             ready,
@@ -730,12 +703,12 @@ async fn build_overview(
     owner: &str,
     query: &SupplyOverviewQuery,
 ) -> anyhow::Result<SupplyOverviewResponse> {
-    let (providers, provider_map, custom_endpoints) =
-        load_providers_and_custom_endpoints(store, owner).await?;
-    let (models, model_map) = load_models(store, owner).await?;
-    let (offerings, offerings_page) =
-        load_paged_offerings(store, owner, query, &provider_map, &model_map).await?;
     let accounts = load_supply_accounts(state, store, owner).await?;
+    let (providers, provider_map, custom_endpoints) =
+        load_providers_and_custom_endpoints(store, owner, &accounts).await?;
+    let (models, model_map) = load_models(store, owner).await?;
+    let (offerings, offerings_page, serving_host_pins) =
+        load_paged_offerings(store, owner, query, &provider_map, &model_map).await?;
     let agents = store
         .agents(owner)
         .await?
@@ -755,9 +728,6 @@ async fn build_overview(
         .await?
         .into_iter()
         .map(ToolGrantView::from)
-        .collect();
-    let serving_host_pins = load_serving_host_pins(state, owner)?
-        .into_values()
         .collect();
     Ok(SupplyOverviewResponse {
         providers,
@@ -798,32 +768,13 @@ pub async fn api_supply_overview(
     }
 }
 
-struct PreResolvedHost {
-    host: String,
-    result: std::result::Result<Resolution, String>,
-}
-
-impl Resolver for PreResolvedHost {
-    fn resolve(&self, host: &str) -> anyhow::Result<Resolution> {
-        if host != self.host {
-            anyhow::bail!("unexpected resolution host");
-        }
-        match &self.result {
-            Ok(res) => Ok(Resolution {
-                aliases: res.aliases.clone(),
-                addresses: res.addresses.clone(),
-            }),
-            Err(msg) => anyhow::bail!("{msg}"),
-        }
-    }
-}
-
-pub async fn api_save_custom_endpoint(
+/// Dedicated owner-only passive spend projection endpoint so live WS global
+/// usage broadcasts never overwrite or carry owner-scoped spend rows.
+pub async fn api_supply_passive_spend(
     State(state): State<Arc<AppState>>,
     authenticated: Option<Extension<AuthenticatedProductRequest>>,
-    Json(request): Json<SaveCustomEndpointRequest>,
 ) -> Response {
-    let owner = match require_owner(authenticated.as_ref(), true) {
+    let owner = match require_owner(authenticated.as_ref(), false) {
         Ok(owner) => owner,
         Err(resp) => return *resp,
     };
@@ -831,575 +782,17 @@ pub async fn api_save_custom_endpoint(
         Ok(store) => store,
         Err(resp) => return *resp,
     };
-    let parsed_host = crate::supply::descriptor::destination::parse(&request.base_url)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_owned));
-    let resolver = match parsed_host {
-        Some(host) => {
-            let lookup_host = host.clone();
-            let result = tokio::task::spawn_blocking(move || HostResolver.resolve(&lookup_host))
-                .await
-                .map_err(|error| format!("destination DNS check cancelled: {error}"))
-                .and_then(|r| r.map_err(|e| e.to_string()));
-            PreResolvedHost { host, result }
-        }
-        None => PreResolvedHost {
-            host: String::new(),
-            result: Err("invalid custom endpoint URL".to_owned()),
-        },
-    };
-    save_custom_endpoint_with_resolver(&state, store, owner, request, &resolver).await
-}
-
-fn resolve_custom_account_id(
-    owner: &str,
-    provider_key: &str,
-    requested: Option<&str>,
-) -> Result<String, Box<Response>> {
-    match requested {
-        Some(raw) => {
-            match serde_json::from_value::<ProviderAccountId>(Value::String(raw.to_owned())) {
-                Ok(id) if !id.is_default() => Ok(id.as_str().to_owned()),
-                _ => Err(Box::new(error_response(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_account_id",
-                    "Custom Endpoint requires a valid non-default Account ID",
-                ))),
-            }
-        }
-        None => Ok(deterministic_custom_account_id(owner, provider_key)),
-    }
-}
-
-pub(crate) async fn save_custom_endpoint_with_resolver(
-    state: &AppState,
-    store: &Store,
-    owner: &str,
-    request: SaveCustomEndpointRequest,
-    resolver: &impl Resolver,
-) -> Response {
-    let account_id = match resolve_custom_account_id(
-        owner,
-        &request.provider_key,
-        request.account_id.as_deref(),
-    ) {
-        Ok(id) => id,
-        Err(resp) => return *resp,
-    };
-    let (ep_head, prov_head) = match store
-        .custom_endpoint_state(owner, &request.provider_key, request.provider_id.as_deref())
-        .await
-    {
-        Ok(heads) => heads,
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "custom_endpoint_lookup_failed",
-                "Could not inspect existing Custom Endpoint state",
-            );
-        }
-    };
-    let expected_revision = request
-        .expected_revision
-        .unwrap_or_else(|| ep_head.as_ref().map_or(0, |(rev, ..)| *rev));
-    let Some(next_rev_u64) = expected_revision
-        .checked_add(1)
-        .and_then(|v| u64::try_from(v).ok())
-    else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_revision",
-            "Custom Endpoint revision must be valid and positive",
-        );
-    };
-    let provider_head = match (request.provider_id, request.provider_revision) {
-        (Some(id), Some(revision)) => Some(Pin { id, revision }),
-        (Some(_), None) | (None, Some(_)) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                "invalid_provider_head",
-                "Provide both provider_id and provider_revision together",
-            );
-        }
-        (None, None) if expected_revision > 0 => {
-            prov_head.map(|(id, revision, ..)| Pin { id, revision })
-        }
-        (None, None) => None,
-    };
-    let credential_generation = request.credential_generation.unwrap_or_else(|| {
-        ep_head
-            .as_ref()
-            .map_or(1, |(_, _, prior_gen, _)| prior_gen.saturating_add(1))
-    });
-    let spec = CustomEndpointSpec {
-        provider_key: request.provider_key,
-        revision: next_rev_u64,
-        label: request.label,
-        base_url: request.base_url,
-        protocol: request.protocol,
-        auth: request.auth,
-        models: request.models,
-    };
-    let reg = CustomEndpointRegistration {
-        owner,
-        account_id: &account_id,
-        expected_revision,
-        provider_head: provider_head.as_ref(),
-        credential_generation,
-        owner_confirmed_origin_change: request.owner_confirmed_origin_change,
-        api_token: &request.api_token,
-        now_ms: now_ms(),
-    };
-    match register_custom_endpoint(store, &state.provider_auth, &spec, &reg, resolver).await {
-        Ok(registered) => {
-            let status = if registered.record.revision == 1 {
-                StatusCode::CREATED
-            } else {
-                StatusCode::OK
-            };
-            let view = CustomEndpointView {
-                provider_id: registered.provider_pin.id,
-                provider_revision: registered.provider_pin.revision,
-                provider_key: registered.record.provider_key,
-                revision: registered.record.revision,
-                label: registered.record.label,
-                origin: registered.record.origin,
-                path: registered.record.path,
-                base_url: registered.record.base_url,
-                protocol: registered.record.protocol,
-                models: registered.record.models,
-                credential_generation: registered.record.credential_generation,
-                descriptor_digest: registered.record.descriptor_digest,
-                created_at_ms: registered.record.created_at_ms,
-            };
-            no_store_json(status, &view)
-        }
+    match super::usage_api::project_passive_spend(store, owner).await {
+        Ok(projection) => no_store_json(StatusCode::OK, &projection),
         Err(error) => {
-            let raw = error.to_string();
-            let safe_msg = if !request.api_token.is_empty() && raw.contains(&request.api_token) {
-                "Custom Endpoint registration failed".to_owned()
-            } else {
-                raw
-            };
-            let (status, code) = if safe_msg.contains("owner confirmation") {
-                (StatusCode::CONFLICT, "origin_change_confirmation_required")
-            } else if safe_msg.contains("conflict") || safe_msg.contains("stale provider head") {
-                (StatusCode::CONFLICT, "custom_endpoint_conflict")
-            } else {
-                (StatusCode::BAD_REQUEST, "invalid_custom_endpoint")
-            };
-            error_response(status, code, safe_msg)
-        }
-    }
-}
-
-async fn resolve_tool_grant_account(
-    store: &Store,
-    owner: &str,
-    offering_provider_key: &str,
-    requested_account: Option<String>,
-) -> Result<String, Box<Response>> {
-    if let Some(id) = requested_account {
-        let Ok(Some(meta)) = store.account_metadata(owner, &id).await else {
-            return Err(Box::new(error_response(
-                StatusCode::NOT_FOUND,
-                "account_not_found",
-                "Selected Account was not found for this Owner",
-            )));
-        };
-        if meta.vendor != offering_provider_key {
-            return Err(Box::new(error_response(
-                StatusCode::BAD_REQUEST,
-                "account_provider_mismatch",
-                "Account does not match the Offering Provider",
-            )));
-        }
-        return Ok(id);
-    }
-    let Ok(registry) = store.provider_accounts(owner).await else {
-        return Err(Box::new(error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "account_lookup_failed",
-            "Could not resolve owner Account for specialized tool grant",
-        )));
-    };
-    for acct in registry.accounts.iter().filter(|a| a.available()) {
-        if let Ok(Some(meta)) = store.account_metadata(owner, acct.id.as_str()).await
-            && meta.vendor == offering_provider_key
-        {
-            return Ok(acct.id.as_str().to_owned());
-        }
-    }
-    Err(Box::new(error_response(
-        StatusCode::BAD_REQUEST,
-        "account_not_found",
-        "No available owner Account matches this Offering Provider",
-    )))
-}
-
-pub async fn api_issue_tool_grant(
-    State(state): State<Arc<AppState>>,
-    authenticated: Option<Extension<AuthenticatedProductRequest>>,
-    Json(request): Json<IssueToolGrantRequest>,
-) -> Response {
-    let owner = match require_owner(authenticated.as_ref(), true) {
-        Ok(owner) => owner,
-        Err(resp) => return *resp,
-    };
-    let store = match require_store(&state) {
-        Ok(store) => store,
-        Err(resp) => return *resp,
-    };
-    if !request.owner_confirmed {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "owner_confirmation_required",
-            "Explicit owner confirmation is required to issue a specialized tool grant",
-        );
-    }
-    let agent = match store.agent(owner, &request.agent_id).await {
-        Ok(Some(agent)) if !agent.archived && agent.alias_of.is_none() => agent,
-        Ok(_) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "agent_not_found",
-                "Selected Agent was not found or is archived",
-            );
-        }
-        Err(_) => {
-            return error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "agent_lookup_failed",
-                "Could not verify selected Agent",
-            );
-        }
-    };
-    if agent.current_revision != request.agent_revision {
-        return error_response(
-            StatusCode::CONFLICT,
-            "stale_agent_revision",
-            format!(
-                "Agent revision {} is stale; current revision is {}",
-                request.agent_revision, agent.current_revision
-            ),
-        );
-    }
-    let offering_pin = Pin {
-        id: request.offering_id.clone(),
-        revision: request.offering_revision,
-    };
-    let offering_provider_key = match store
-        .supply_revision(owner, Facet::Offering, &offering_pin)
-        .await
-    {
-        Ok(Card::Offering { provider, .. }) => {
-            match store
-                .supply_revision(owner, Facet::Provider, &provider)
-                .await
-            {
-                Ok(Card::Provider { provider_key, .. }) => provider_key,
-                _ => {
-                    return error_response(
-                        StatusCode::NOT_FOUND,
-                        "provider_not_found",
-                        "Offering Provider was not found",
-                    );
-                }
-            }
-        }
-        _ => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "offering_not_found",
-                "Selected specialized Offering was not found",
-            );
-        }
-    };
-    let account_id =
-        match resolve_tool_grant_account(store, owner, &offering_provider_key, request.account_id)
-            .await
-        {
-            Ok(id) => id,
-            Err(resp) => return *resp,
-        };
-    let credential_generation = request.credential_generation.unwrap_or_else(|| {
-        vault_current_generation(&state.provider_auth, &account_id)
-            .ok()
-            .flatten()
-            .and_then(|g| i64::try_from(g).ok())
-            .filter(|g| *g > 0)
-            .unwrap_or(1)
-    });
-    let tool_id = request.tool_id.unwrap_or_else(|| match request.task {
-        ToolGrantTask::Apply => "relace.fast_apply".to_owned(),
-        ToolGrantTask::Embed => "relace.embed".to_owned(),
-    });
-    let new_grant = NewToolGrant {
-        owner_confirmed: request.owner_confirmed,
-        agent: Pin {
-            id: request.agent_id,
-            revision: request.agent_revision,
-        },
-        tool_id,
-        tool_revision: request.tool_revision.unwrap_or(1),
-        task: request.task,
-        offering: offering_pin,
-        account_id: account_id.clone(),
-        credential_generation,
-        entitlement_id: request
-            .entitlement_id
-            .unwrap_or_else(|| format!("ent-{account_id}")),
-        expires_at_ms: request.expires_at_ms,
-        cap_usd_micros: request.usd_cap_micros,
-        now_ms: now_ms(),
-    };
-    match store.issue_tool_grant(owner, &new_grant).await {
-        Ok(grant) => no_store_json(StatusCode::CREATED, &ToolGrantView::from(grant)),
-        Err(error) => {
-            let msg = error.to_string();
-            let (status, code) = if msg.contains("agent revision") {
-                (StatusCode::CONFLICT, "stale_agent_revision")
-            } else {
-                (StatusCode::BAD_REQUEST, "invalid_tool_grant")
-            };
-            error_response(status, code, msg)
-        }
-    }
-}
-
-pub async fn api_revoke_tool_grant(
-    State(state): State<Arc<AppState>>,
-    authenticated: Option<Extension<AuthenticatedProductRequest>>,
-    Path(grant_id): Path<String>,
-    body: Option<Json<RevokeToolGrantRequest>>,
-) -> Response {
-    let owner = match require_owner(authenticated.as_ref(), true) {
-        Ok(owner) => owner,
-        Err(resp) => return *resp,
-    };
-    let store = match require_store(&state) {
-        Ok(store) => store,
-        Err(resp) => return *resp,
-    };
-    let owner_confirmed = body.is_none_or(|Json(req)| req.owner_confirmed);
-    if !owner_confirmed {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "owner_confirmation_required",
-            "Explicit owner confirmation is required to revoke a specialized tool grant",
-        );
-    }
-    let existing = match store.load_tool_grant(owner, &grant_id).await {
-        Ok(grant) => grant,
-        Err(_) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "tool_grant_not_found",
-                "Specialized tool grant was not found",
-            );
-        }
-    };
-    if existing.revoked {
-        return error_response(
-            StatusCode::CONFLICT,
-            "tool_grant_already_revoked",
-            "Specialized tool grant is already revoked",
-        );
-    }
-    if let Err(error) = store
-        .revoke_tool_grant(owner, &grant_id, true, now_ms())
-        .await
-    {
-        return error_response(
-            StatusCode::CONFLICT,
-            "tool_grant_revoke_failed",
-            error.to_string(),
-        );
-    }
-    match store.load_tool_grant(owner, &grant_id).await {
-        Ok(updated) => no_store_json(StatusCode::OK, &ToolGrantView::from(updated)),
-        Err(_) => error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "tool_grant_reload_failed",
-            "Grant revoked, but could not reload updated record",
-        ),
-    }
-}
-
-fn write_serving_host_pin_atomic(
-    path: &std::path::Path,
-    saved: &SavedServingHostPin,
-) -> anyhow::Result<()> {
-    use std::io::Write;
-    let _guard = SERVING_HOST_PINS_LOCK.lock();
-    let Some(parent) = path.parent() else {
-        anyhow::bail!("serving host pin path has no parent directory");
-    };
-    std::fs::create_dir_all(parent)?;
-    let mut pins = read_serving_host_pins_locked(path)?;
-    pins.insert(saved.scope_key.clone(), saved.clone());
-    let payload = serde_json::to_vec_pretty(&pins)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("pins.json");
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&tmp_path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    file.write_all(&payload)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp_path, path)?;
-    Ok(())
-}
-
-fn persist_serving_host_pin(
-    state: &AppState,
-    owner: &str,
-    saved: &SavedServingHostPin,
-) -> Response {
-    let path = serving_host_pins_path(state, owner);
-    match write_serving_host_pin_atomic(&path, saved) {
-        Ok(()) => no_store_json(StatusCode::OK, saved),
-        Err(error) => {
-            tracing::warn!(%error, "serving host pin persistence failed");
+            tracing::warn!(%error, "passive spend projection failed");
             error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "serving_host_pin_save_failed",
-                "Could not persist Serving Host pin",
+                "passive_spend_failed",
+                "Could not load passive spend attribution",
             )
         }
     }
-}
-
-pub async fn api_save_serving_host_pin(
-    State(state): State<Arc<AppState>>,
-    authenticated: Option<Extension<AuthenticatedProductRequest>>,
-    Json(request): Json<SaveServingHostPinRequest>,
-) -> Response {
-    let owner = match require_owner(authenticated.as_ref(), true) {
-        Ok(owner) => owner,
-        Err(resp) => return *resp,
-    };
-    let store = match require_store(&state) {
-        Ok(store) => store,
-        Err(resp) => return *resp,
-    };
-    let offering_pin = Pin {
-        id: request.offering_id.clone(),
-        revision: request.offering_revision,
-    };
-    let offering_card = match store
-        .supply_revision(owner, Facet::Offering, &offering_pin)
-        .await
-    {
-        Ok(card) => card,
-        Err(_) => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "offering_not_found",
-                "Offering was not found for this Owner",
-            );
-        }
-    };
-    let Card::Offering {
-        provider,
-        data_policy,
-        serving_hosts,
-        ..
-    } = offering_card
-    else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_offering",
-            "Target supply pin is not an Offering",
-        );
-    };
-    let provider_key = match store
-        .supply_revision(owner, Facet::Provider, &provider)
-        .await
-    {
-        Ok(Card::Provider { provider_key, .. }) => provider_key,
-        _ => {
-            return error_response(
-                StatusCode::NOT_FOUND,
-                "provider_not_found",
-                "Offering Provider was not found",
-            );
-        }
-    };
-    let Ok(descriptor) = builtin(&provider_key) else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "serving_host_pin_unsupported",
-            "Serving Host pins are only supported on OpenRouter Offerings",
-        );
-    };
-    if let Some(agent_id) = request.agent_id.as_deref() {
-        let agent = match store.agent(owner, agent_id).await {
-            Ok(Some(agent)) if !agent.archived && agent.alias_of.is_none() => agent,
-            _ => {
-                return error_response(
-                    StatusCode::NOT_FOUND,
-                    "agent_not_found",
-                    "Scoped Agent was not found or is archived",
-                );
-            }
-        };
-        if let Some(expected_rev) = request.agent_revision
-            && agent.current_revision != expected_rev
-        {
-            return error_response(
-                StatusCode::CONFLICT,
-                "stale_agent_revision",
-                format!(
-                    "Agent revision {expected_rev} is stale; current revision is {}",
-                    agent.current_revision
-                ),
-            );
-        }
-    }
-    let pin = ServingHostPin {
-        pinned_hosts: request.pinned_hosts.clone(),
-        allow_fallbacks: request.allow_fallbacks,
-        require_zdr: request.require_zdr,
-        data_collection_deny: request.data_collection_deny,
-    };
-    if let Err(error) =
-        validate_serving_host_pin(&descriptor, Some(&data_policy), &serving_hosts, &pin)
-    {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_serving_host_pin",
-            error.to_string(),
-        );
-    }
-    let saved = SavedServingHostPin {
-        scope_key: pin_scope_key(
-            &request.offering_id,
-            request.offering_revision,
-            request.agent_id.as_deref(),
-            request.agent_revision,
-        ),
-        offering_id: request.offering_id,
-        offering_revision: request.offering_revision,
-        agent_id: request.agent_id,
-        agent_revision: request.agent_revision,
-        pinned_hosts: request.pinned_hosts,
-        allow_fallbacks: request.allow_fallbacks,
-        require_zdr: request.require_zdr,
-        data_collection_deny: request.data_collection_deny,
-        updated_at_ms: now_ms(),
-    };
-    persist_serving_host_pin(&state, owner, &saved)
 }
 
 #[cfg(test)]

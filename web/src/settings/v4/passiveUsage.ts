@@ -169,6 +169,7 @@ function parseSpendEntry(
     chargeKind: row.charge_kind === "tool" ? "tool" : "turn",
     inputTokens: num(row.input_tokens),
     outputTokens: num(row.output_tokens),
+    entryCount: num(row.entry_count),
     recordedAtMs: num(row.recorded_at_ms) ?? fallback.observedAtMs ?? 0,
   };
 }
@@ -214,4 +215,15 @@ export function passiveSpendEntriesFromCards(
     }
   }
   return out;
+}
+
+export function passiveSpendMetaFromSnapshot(snapshot?: unknown): {
+  readonly truncated: boolean;
+  readonly totalRows: number | undefined;
+} {
+  const passive = record(record(snapshot)?.passive);
+  return {
+    truncated: passive?.truncated === true,
+    totalRows: num(passive?.total_rows),
+  };
 }

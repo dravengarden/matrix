@@ -558,7 +558,7 @@ fn classify_supply_route(path: &str, method: &Method) -> Option<RouteAuth> {
         return None;
     }
     match (method.as_str(), segs.as_slice()) {
-        ("GET" | "HEAD", ["overview"]) => Some(RouteAuth::ProductOperator),
+        ("GET" | "HEAD", ["overview" | "passive-spend"]) => Some(RouteAuth::ProductOperator),
         ("POST", ["custom-endpoints" | "tool-grants" | "serving-host-pins"])
         | ("POST", ["tool-grants", _, "revoke"]) => Some(RouteAuth::ProductOperator),
         _ => None,

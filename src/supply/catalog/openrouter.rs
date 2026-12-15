@@ -582,6 +582,9 @@ async fn reauthorize_candidate(
         .descriptor
         .endpoint(candidate.descriptor_account_id)?;
     destination::pin(&endpoint, resolver)?;
+    let (offering_card, persisted_pin) = db
+        .supply_offering_revision_with_pin(ctx.owner, &candidate.offering)
+        .await?;
     let Card::Offering {
         provider,
         model,
@@ -593,9 +596,7 @@ async fn reauthorize_candidate(
         task,
         serving_hosts,
         ..
-    } = db
-        .supply_revision(ctx.owner, Facet::Offering, &candidate.offering)
-        .await?
+    } = offering_card
     else {
         bail!("missing_offering_revision");
     };
@@ -627,7 +628,15 @@ async fn reauthorize_candidate(
     check_offering_fence(&remote_id, lineage, agentic_evidence, ctx.selection)?;
     let resolved = ctx.lineage.resolve(candidate.descriptor.key(), &remote_id);
     check_lineage_gates(resolved, &ctx.gates)?;
-    if let Some(pin) = candidate.serving_host_pin {
+    let effective_pin = match (&persisted_pin, candidate.serving_host_pin) {
+        (Some(stored), Some(requested)) => {
+            ensure!(stored == requested, "serving_host_pin_mismatch");
+            Some(stored)
+        }
+        (Some(stored), None) => Some(stored),
+        (None, requested) => requested,
+    };
+    if let Some(pin) = effective_pin {
         validate_serving_host_pin(
             candidate.descriptor,
             Some(&data_policy),

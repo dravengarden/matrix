@@ -13,6 +13,8 @@ import {
 export interface PassiveSpendPanelProps {
   readonly entries: readonly PassiveSpendEntry[];
   readonly initialGroupBy?: UsageGroupBy;
+  readonly truncated?: boolean | undefined;
+  readonly totalRows?: number | undefined;
 }
 
 /**
@@ -24,6 +26,8 @@ export interface PassiveSpendPanelProps {
 export function PassiveSpendPanel({
   entries,
   initialGroupBy = DEFAULT_USAGE_GROUP_BY,
+  truncated = false,
+  totalRows,
 }: PassiveSpendPanelProps) {
   const [groupBy, setGroupBy] = useState<UsageGroupBy>(initialGroupBy);
   const rollup = useMemo(() => aggregatePassiveSpend(entries, groupBy), [entries, groupBy]);
@@ -59,6 +63,14 @@ export function PassiveSpendPanel({
           ))}
         </Stack>
       </Stack>
+
+      {truncated && (
+        <Typography variant="caption" color="warning.main" data-passive-spend-truncated>
+          Showing the top aggregated spend buckets
+          {totalRows !== undefined ? ` across ${totalRows.toLocaleString()} ledger entries` : ""};
+          older dimensions were truncated.
+        </Typography>
+      )}
 
       {rollup.groups.length === 0 ? (
         <Typography variant="caption" color="text.secondary">

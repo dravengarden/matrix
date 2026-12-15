@@ -2,6 +2,7 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import {
   fetchSupplyOverview,
+  fetchSupplyPassiveSpend,
   issueRelaceToolGrant,
   mapSupplyOverview,
   revokeRelaceToolGrant,
@@ -52,6 +53,12 @@ function sampleOverview(): SupplyOverviewResponse {
         data_policy: "zdr",
         zdr_supported: true,
         serving_hosts: ["anthropic", "fireworks"],
+        serving_host_pin: {
+          pinned_hosts: ["anthropic"],
+          allow_fallbacks: false,
+          require_zdr: true,
+          data_collection_deny: true,
+        },
         capabilities: { agentic: "verified", zdr: "verified" },
         task: "agentic",
       },
@@ -148,6 +155,12 @@ test("supplyApi routes all five supply endpoints with expected methods, paths, a
         headers: { "Content-Type": "application/json" },
       });
     }
+    if (url === "/api/supply/passive-spend") {
+      return new Response(
+        JSON.stringify({ spend_entries: [], total_rows: 0, truncated: false }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
     if (url === "/api/supply/custom-endpoints") {
       return new Response(JSON.stringify(sampleOverview().custom_endpoints[0]), {
         status: 201,
@@ -217,6 +230,10 @@ test("supplyApi routes all five supply endpoints with expected methods, paths, a
       /ZDR unavailable/,
     );
 
+    const passive = await fetchSupplyPassiveSpend();
+    assert.equal(passive.total_rows, 0);
+    assert.equal(passive.truncated, false);
+
     assert.equal(calls[0]?.url, "/api/supply/overview?provider_id=prv-1&task=agentic&limit=25");
     assert.equal(calls[0]?.method, "GET");
     assert.equal(calls[1]?.url, "/api/supply/custom-endpoints");
@@ -227,6 +244,8 @@ test("supplyApi routes all five supply endpoints with expected methods, paths, a
     assert.equal(calls[3]?.method, "POST");
     assert.equal(calls[4]?.url, "/api/supply/serving-host-pins");
     assert.equal(calls[4]?.method, "POST");
+    assert.equal(calls[5]?.url, "/api/supply/passive-spend");
+    assert.equal(calls[5]?.method, "GET");
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -243,4 +262,6 @@ test("mapSupplyOverview preserves exact agent currentRevision, redacted custom e
   assert.equal(mapped.customEndpoints[0]?.credentialGeneration, 2);
   assert.ok(mapped.providers.some((p) => p.providerKey === "custom-lab"));
   assert.equal(mapped.servingHostPins[0]?.requireZdr, true);
+  assert.deepEqual(mapped.offerings[0]?.servingHostPin?.pinnedHosts, ["anthropic"]);
+  assert.equal(mapped.offerings[0]?.servingHostPin?.requireZdr, true);
 });

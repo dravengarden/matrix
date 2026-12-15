@@ -456,3 +456,77 @@ test("passiveSpendEntriesFromCards projects Usage snapshot spend_entries includi
   assert.match(html, /Unknown/);
   assert.doesNotMatch(html, /\bVendor\b/i);
 });
+
+test("WS usage broadcast omitting passive preserves HTTP passive spend attribution and SQL bucket counts", async () => {
+  const { mergeUsageSnapshot } = await import("../../store/inbound");
+  const { passiveSpendEntriesFromCards, passiveSpendMetaFromSnapshot } = await import(
+    "./passiveUsage"
+  );
+  const { PassiveSpendPanel } = await import("../../supply/PassiveSpendPanel");
+
+  const httpSnapshot = {
+    refreshed_at_ms: NOW,
+    next_refresh_at_ms: NOW + 60_000,
+    refresh_interval_ms: 60_000,
+    providers: [],
+    passive: {
+      total_rows: 525,
+      truncated: false,
+      spend_entries: [
+        {
+          receipt_id: "agg:0",
+          contribution_key: "sql_rollup",
+          account_id: "acc-or",
+          account_label: "OpenRouter Main",
+          provider_key: "openrouter",
+          provider_label: "OpenRouter",
+          model_id: "mdl-105",
+          model_label: "model-canonical-104",
+          downstream_host: "fireworks",
+          cost_provenance: "reported",
+          cost_usd_micros: 525_000,
+          billing_mode: "api_usd",
+          charge_kind: "turn",
+          entry_count: 525,
+          recorded_at_ms: NOW,
+        },
+      ],
+    },
+  };
+  const wsBroadcast = {
+    refreshed_at_ms: NOW + 5_000,
+    next_refresh_at_ms: NOW + 65_000,
+    refresh_interval_ms: 60_000,
+    providers: [],
+  };
+
+  // Applying a global WS usage frame omitting `passive` must preserve the HTTP passive payload.
+  const merged = mergeUsageSnapshot(
+    httpSnapshot as unknown as import("../../usageLimits").UsageSnapshot,
+    wsBroadcast as unknown as import("../../usageLimits").UsageSnapshot,
+  );
+  const entries = passiveSpendEntriesFromCards([pika()], merged);
+  const meta = passiveSpendMetaFromSnapshot(merged);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0]?.entryCount, 525);
+  assert.equal(meta.totalRows, 525);
+  assert.equal(meta.truncated, false);
+
+  const html = renderToStaticMarkup(
+    createElement(PassiveSpendPanel, {
+      entries,
+      truncated: meta.truncated,
+      totalRows: meta.totalRows,
+    }),
+  );
+  assert.match(html, /OpenRouter Main/);
+  assert.match(html, /reported \$0\.53/);
+  assert.match(html, /API turns: 525/);
+  assert.match(html, /Serving Host: fireworks \(525\)/);
+  assert.doesNotMatch(html, /data-passive-spend-truncated/);
+
+  const truncatedHtml = renderToStaticMarkup(
+    createElement(PassiveSpendPanel, { entries, truncated: true, totalRows: 5000 }),
+  );
+  assert.match(truncatedHtml, /data-passive-spend-truncated/);
+});

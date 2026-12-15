@@ -60,6 +60,15 @@ export interface SupplyOfferingDto {
   readonly data_policy: string;
   readonly zdr_supported: boolean;
   readonly serving_hosts: readonly string[];
+  readonly serving_host_pin?:
+    | {
+        readonly pinned_hosts: readonly string[];
+        readonly allow_fallbacks: boolean;
+        readonly require_zdr: boolean;
+        readonly data_collection_deny: boolean;
+      }
+    | null
+    | undefined;
   readonly capabilities: Readonly<Record<string, CapabilityEvidence>>;
   readonly task: SupplyTask;
 }
@@ -84,6 +93,8 @@ export interface CustomEndpointDto {
   readonly credential_generation: number;
   readonly descriptor_digest: string;
   readonly created_at_ms: number;
+  readonly account_id?: string | null | undefined;
+  readonly offerings_count?: number | undefined;
 }
 
 export interface SupplyAccountDto {
@@ -92,7 +103,7 @@ export interface SupplyAccountDto {
   readonly provider_id: string;
   readonly provider_key: string;
   readonly billing_mode: "subscription" | "api_usd";
-  readonly entitlement_id: string;
+  readonly entitlement_id: string | null;
   readonly credential_generation: number;
   readonly agent_initiated_allowed: boolean;
   readonly ready: boolean;
@@ -171,6 +182,7 @@ export interface SaveCustomEndpointRequest {
 
 export interface IssueToolGrantRequest {
   readonly owner_confirmed: boolean;
+  readonly operation_id?: string | undefined;
   readonly agent_id: string;
   readonly agent_revision: number;
   readonly task: "apply" | "embed";
@@ -289,6 +301,24 @@ export async function revokeRelaceToolGrant(
   return expectJson<SupplyToolGrantDto>(response, "Could not revoke specialized tool grant");
 }
 
+export interface PassiveSpendProjectionDto {
+  readonly spend_entries: readonly Record<string, unknown>[];
+  readonly total_rows: number;
+  readonly truncated: boolean;
+  readonly earliest_recorded_at_ms?: number | undefined;
+  readonly latest_recorded_at_ms?: number | undefined;
+}
+
+export async function fetchSupplyPassiveSpend(
+  signal?: AbortSignal,
+): Promise<PassiveSpendProjectionDto> {
+  const response = await providerApiFetch("/api/supply/passive-spend", {
+    cache: "no-store",
+    ...(signal === undefined ? {} : { signal }),
+  });
+  return expectJson<PassiveSpendProjectionDto>(response, "Could not load passive spend");
+}
+
 export async function saveServingHostPin(
   request: SaveServingHostPinRequest,
   signal?: AbortSignal,
@@ -349,7 +379,7 @@ export function mapSupplyOverview(overview: SupplyOverviewResponse): MappedSuppl
     label: a.label,
     providerKey: a.provider_key,
     identityLabel: a.provider_id,
-    entitlementId: a.entitlement_id,
+    entitlementId: a.entitlement_id ?? "",
     billingMode: a.billing_mode === "subscription" ? "subscription" : "api_usd",
     credentialGeneration: a.credential_generation,
     agentInitiatedAllowed: a.agent_initiated_allowed,
@@ -378,6 +408,16 @@ export function mapSupplyOverview(overview: SupplyOverviewResponse): MappedSuppl
     dataPolicy: o.data_policy,
     zdrSupported: o.zdr_supported,
     servingHosts: o.serving_hosts,
+    ...(o.serving_host_pin
+      ? {
+          servingHostPin: {
+            pinnedHosts: o.serving_host_pin.pinned_hosts,
+            allowFallbacks: o.serving_host_pin.allow_fallbacks,
+            requireZdr: o.serving_host_pin.require_zdr,
+            dataCollectionDeny: o.serving_host_pin.data_collection_deny,
+          },
+        }
+      : {}),
     capabilities: o.capabilities,
     protocol: o.protocol,
   }));
@@ -413,6 +453,7 @@ export function mapSupplyOverview(overview: SupplyOverviewResponse): MappedSuppl
     models: ep.models,
     credentialGeneration: ep.credential_generation,
     descriptorDigest: ep.descriptor_digest,
+    ...(ep.account_id ? { accountId: ep.account_id } : {}),
   }));
 
   const servingHostPins: SavedServingHostPinSummary[] = overview.serving_host_pins.map((pin) => ({

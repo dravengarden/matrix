@@ -13,14 +13,17 @@ import {
   type SupplyOverviewParams,
   type SupplyOverviewResponse,
 } from "../../api/supplyApi";
-import type { SupplySetupPanelProps } from "../../supply/SupplySetupPanel";
+import type { OfferingsServerPaging, SupplySetupPanelProps } from "../../supply/SupplySetupPanel";
 import type {
   CustomEndpointDraft,
   CustomEndpointSummary,
   RelaceGrantDraft,
   ServingHostPinInput,
   SupplyFeedback,
+  SupplyOffering,
 } from "../../supply/supplyModel";
+
+const DEFAULT_SERVER_PAGE_SIZE = 50;
 
 export interface SupplyApiClient {
   readonly fetchOverview: (
@@ -54,6 +57,13 @@ const DEFAULT_CLIENT: SupplyApiClient = {
   saveServingHostPin,
 };
 
+export function createGrantOperationId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `grant-${crypto.randomUUID()}`;
+  }
+  return `grant-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
 export function buildCustomEndpointRequest(
   draft: CustomEndpointDraft,
   existingEndpoints: readonly CustomEndpointSummary[],
@@ -74,6 +84,7 @@ export function buildCustomEndpointRequest(
     api_token: draft.apiKey.trim(),
     ...(existing
       ? {
+          ...(existing.accountId ? { account_id: existing.accountId } : {}),
           expected_revision: existing.revision,
           provider_id: existing.providerId,
           provider_revision: existing.providerRevision,
@@ -90,14 +101,17 @@ export function buildCustomEndpointRequest(
 export function buildRelaceGrantRequest(
   draft: RelaceGrantDraft,
   nowMs: number,
+  operationId: string = createGrantOperationId(),
 ): IssueToolGrantRequest {
   return {
     owner_confirmed: draft.ownerConfirmed,
+    operation_id: operationId,
     agent_id: draft.agentId,
     agent_revision: draft.agentRevision,
     task: draft.task,
     offering_id: draft.offeringId,
     offering_revision: draft.offeringRevision,
+    ...(draft.accountId ? { account_id: draft.accountId } : {}),
     usd_cap_micros: Math.round(Number(draft.capUsd) * 1_000_000),
     expires_at_ms: nowMs + Math.round(draft.expiryHours * 3_600_000),
   };
@@ -109,17 +123,63 @@ function errorMessage(error: unknown, fallback: string): string {
 
 export async function executeSupplyMutation(options: {
   readonly action: () => Promise<void>;
-  readonly refresh: () => Promise<void>;
+  readonly refresh: () => Promise<boolean>;
   readonly successMessage: string;
   readonly failureFallback: string;
 }): Promise<SupplyFeedback> {
   try {
     await options.action();
-    await options.refresh();
+    const refreshed = await options.refresh();
+    if (!refreshed) {
+      return {
+        tone: "error",
+        message: `${options.successMessage} Refresh failed; retry to load current state.`,
+      };
+    }
     return { tone: "success", message: options.successMessage };
   } catch (error) {
     return { tone: "error", message: errorMessage(error, options.failureFallback) };
   }
+}
+
+export interface SupplyPageSnapshot {
+  readonly overview: SupplyOverviewResponse;
+  readonly toolOfferings: readonly SupplyOffering[];
+}
+
+export async function loadPagedSupplySnapshot(
+  client: SupplyApiClient,
+  options: {
+    readonly after?: string | undefined;
+    readonly limit?: number | undefined;
+    readonly signal?: AbortSignal | undefined;
+  },
+): Promise<SupplyPageSnapshot> {
+  const pageLimit = options.limit ?? DEFAULT_SERVER_PAGE_SIZE;
+  const [primary, applyRes, embedRes] = await Promise.all([
+    client.fetchOverview(
+      {
+        task: "agentic",
+        ...(options.after ? { after: options.after } : {}),
+        limit: pageLimit,
+      },
+      options.signal,
+    ),
+    client.fetchOverview({ task: "apply", limit: 100 }, options.signal),
+    client.fetchOverview({ task: "embed", limit: 100 }, options.signal),
+  ]);
+  const dedupedTools = new Map<string, SupplyOffering>();
+  for (const res of [primary, applyRes, embedRes]) {
+    const mapped = mapSupplyOverview(res);
+    for (const offering of mapped.offerings) {
+      if (offering.task === "agentic") continue;
+      dedupedTools.set(`${offering.offeringId}@${offering.offeringRevision}`, offering);
+    }
+  }
+  return {
+    overview: primary,
+    toolOfferings: [...dedupedTools.values()],
+  };
 }
 
 export interface SupplyControllerState {
@@ -128,35 +188,45 @@ export interface SupplyControllerState {
   readonly loadError: string | null;
   readonly feedback: SupplyFeedback | null;
   readonly supplyProps: SupplySetupPanelProps | undefined;
-  readonly refresh: () => Promise<void>;
+  readonly refresh: () => Promise<boolean>;
 }
 
 function useSupplyMutations(
   client: SupplyApiClient,
   mapped: MappedSupplyOverview | null,
   nowMs: () => number,
-  refresh: () => Promise<void>,
+  refresh: () => Promise<boolean>,
   mountedRef: { readonly current: boolean },
+  staleRef: { readonly current: boolean },
 ) {
   const [mutating, setMutating] = useState(false);
   const [feedback, setFeedback] = useState<SupplyFeedback | null>(null);
+  const inFlightRef = useRef(false);
 
   const runMutation = useCallback(
     async (action: () => Promise<void>, successMessage: string, failureFallback: string) => {
+      if (inFlightRef.current || staleRef.current) return;
+      inFlightRef.current = true;
       setMutating(true);
       setFeedback(null);
-      const outcome = await executeSupplyMutation({
-        action,
-        refresh,
-        successMessage,
-        failureFallback,
-      });
-      if (mountedRef.current) {
-        setFeedback(outcome);
-        setMutating(false);
+      try {
+        const outcome = await executeSupplyMutation({
+          action,
+          refresh,
+          successMessage,
+          failureFallback,
+        });
+        if (mountedRef.current) {
+          setFeedback(outcome);
+        }
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current) {
+          setMutating(false);
+        }
       }
     },
-    [mountedRef, refresh],
+    [mountedRef, refresh, staleRef],
   );
 
   const onSaveServingHostPin = useCallback(
@@ -181,9 +251,10 @@ function useSupplyMutations(
 
   const onIssueRelaceGrant = useCallback(
     async (draft: RelaceGrantDraft) => {
+      const opId = createGrantOperationId();
       await runMutation(
         async () => {
-          await client.issueRelaceToolGrant(buildRelaceGrantRequest(draft, nowMs()));
+          await client.issueRelaceToolGrant(buildRelaceGrantRequest(draft, nowMs(), opId));
         },
         "Specialized tool grant issued.",
         "Could not issue specialized tool grant.",
@@ -233,30 +304,49 @@ export function useSupplyController(options?: {
   readonly enabled?: boolean | undefined;
   readonly client?: SupplyApiClient | undefined;
   readonly nowMs?: (() => number) | undefined;
+  readonly pageSize?: number | undefined;
 }): SupplyControllerState {
   const enabled = options?.enabled !== false;
   const client = options?.client ?? DEFAULT_CLIENT;
   const nowMs = options?.nowMs ?? Date.now;
+  const pageSize = options?.pageSize ?? DEFAULT_SERVER_PAGE_SIZE;
 
-  const [overview, setOverview] = useState<SupplyOverviewResponse | null>(null);
+  const [snapshot, setSnapshot] = useState<SupplyPageSnapshot | null>(null);
+  const [cursorStack, setCursorStack] = useState<readonly string[]>([""]);
+  const [pageIndex, setPageIndex] = useState(0);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const staleRef = useRef(false);
+  staleRef.current = loadError !== null;
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    try {
-      const next = await client.fetchOverview();
-      if (!mountedRef.current) return;
-      setOverview(next);
-      setLoadError(null);
-    } catch (error) {
-      if (!mountedRef.current) return;
-      setLoadError(errorMessage(error, "Could not load model supply overview."));
-    } finally {
-      if (mountedRef.current) setLoading(false);
-    }
-  }, [client]);
+  const currentCursor = cursorStack[pageIndex] ?? "";
+
+  const loadPage = useCallback(
+    async (cursor: string, signal?: AbortSignal): Promise<boolean> => {
+      setLoading(true);
+      try {
+        const next = await loadPagedSupplySnapshot(client, {
+          after: cursor || undefined,
+          limit: pageSize,
+          signal,
+        });
+        if (!mountedRef.current || signal?.aborted) return false;
+        setSnapshot(next);
+        setLoadError(null);
+        return true;
+      } catch (error) {
+        if (!mountedRef.current || signal?.aborted) return false;
+        setLoadError(errorMessage(error, "Could not load model supply overview."));
+        return false;
+      } finally {
+        if (mountedRef.current && !signal?.aborted) setLoading(false);
+      }
+    },
+    [client, pageSize],
+  );
+
+  const refresh = useCallback(async () => loadPage(currentCursor), [currentCursor, loadPage]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -266,54 +356,82 @@ export function useSupplyController(options?: {
       };
     }
     const controller = new AbortController();
-    setLoading(true);
-    void client
-      .fetchOverview(undefined, controller.signal)
-      .then((next) => {
-        if (!mountedRef.current || controller.signal.aborted) return;
-        setOverview(next);
-        setLoadError(null);
-      })
-      .catch((error: unknown) => {
-        if (!mountedRef.current || controller.signal.aborted) return;
-        setLoadError(errorMessage(error, "Could not load model supply overview."));
-      })
-      .finally(() => {
-        if (mountedRef.current && !controller.signal.aborted) setLoading(false);
-      });
+    void loadPage(currentCursor, controller.signal).catch((error: unknown) => {
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setLoadError(errorMessage(error, "Could not load model supply overview."));
+    });
     return () => {
       mountedRef.current = false;
       controller.abort();
     };
-  }, [client, enabled]);
+  }, [currentCursor, enabled, loadPage]);
 
-  const mapped = useMemo(() => (overview ? mapSupplyOverview(overview) : null), [overview]);
-  const mutations = useSupplyMutations(client, mapped, nowMs, refresh, mountedRef);
+  const mapped = useMemo(
+    () => (snapshot ? mapSupplyOverview(snapshot.overview) : null),
+    [snapshot],
+  );
+  const mutations = useSupplyMutations(client, mapped, nowMs, refresh, mountedRef, staleRef);
+
+  const pageMeta = snapshot?.overview.offerings_page;
+  const onNextPage = useCallback(() => {
+    if (!pageMeta?.has_more || !pageMeta.next_cursor) return;
+    const nextCursor = pageMeta.next_cursor;
+    setCursorStack((prev) => {
+      const next = prev.slice(0, pageIndex + 1);
+      next.push(nextCursor);
+      return next;
+    });
+    setPageIndex((prev) => prev + 1);
+  }, [pageIndex, pageMeta]);
+
+  const onPrevPage = useCallback(() => {
+    setPageIndex((prev) => Math.max(0, prev - 1));
+  }, []);
+
+  const offeringsPaging = useMemo<OfferingsServerPaging | undefined>(() => {
+    if (!pageMeta) return undefined;
+    return {
+      page: pageIndex + 1,
+      hasPrev: pageIndex > 0,
+      hasNext: Boolean(pageMeta.has_more && pageMeta.next_cursor),
+      loading,
+      onPrev: onPrevPage,
+      onNext: onNextPage,
+    };
+  }, [loading, onNextPage, onPrevPage, pageIndex, pageMeta]);
 
   const supplyProps = useMemo<SupplySetupPanelProps | undefined>(() => {
-    if (!mapped) return undefined;
+    if (!mapped || !snapshot) return undefined;
     return {
       providers: mapped.providers,
       accounts: mapped.accounts,
       agents: mapped.agents,
       offerings: mapped.offerings,
+      toolOfferings: snapshot.toolOfferings,
+      offeringsPaging,
       grants: mapped.grants,
       customEndpoints: mapped.customEndpoints,
       feedback: mutations.feedback,
       busy: mutations.mutating,
+      mutationsLocked: loadError !== null,
+      pageSize,
       onSaveServingHostPin: mutations.onSaveServingHostPin,
       onIssueRelaceGrant: mutations.onIssueRelaceGrant,
       onRevokeRelaceGrant: mutations.onRevokeRelaceGrant,
       onSaveCustomEndpoint: mutations.onSaveCustomEndpoint,
     };
   }, [
+    loadError,
     mapped,
     mutations.feedback,
     mutations.mutating,
-    mutations.onSaveServingHostPin,
     mutations.onIssueRelaceGrant,
     mutations.onRevokeRelaceGrant,
     mutations.onSaveCustomEndpoint,
+    mutations.onSaveServingHostPin,
+    offeringsPaging,
+    pageSize,
+    snapshot,
   ]);
 
   return {
