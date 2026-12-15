@@ -560,10 +560,10 @@ export async function renderQuestionKeyboardPreview(coverPx = 268): Promise<unkn
   return questionGeometry(scenario.container);
 }
 
-/** A busy session whose newest row is a running tool call, on a phone layout. */
-async function mountRunningToolScenario(): Promise<{ container: HTMLElement; teardown: () => void }> {
-  const mobile = mount("touch", "390px");
-  await until(() => editorIn(mobile.container) && liveSocket, "the Mobile composer");
+/** A busy session whose newest row is a running tool call. */
+async function mountRunningToolScenario(surface: "touch" | "desktop" = "touch"): Promise<{ container: HTMLElement; teardown: () => void }> {
+  const app = mount(surface, surface === "touch" ? "390px" : "1200px");
+  await until(() => editorIn(app.container) && liveSocket, "the running session composer");
   await delay(100);
   const event = (seq: number, update: Record<string, unknown>) =>
     liveSocket?.publish({ type: "event", envelope: { session_id: SESSION, seq, kind: "update", update } });
@@ -584,26 +584,28 @@ async function mountRunningToolScenario(): Promise<{ container: HTMLElement; tea
     kind: "execute",
     status: "in_progress",
   });
-  await until(() => mobile.container.querySelector("[data-transcript-tail-row=activity]"), "the activity row under the running card");
+  await until(() => app.container.querySelector("[data-transcript-tail-row=activity]"), "the activity row under the running card");
   await delay(300);
   return {
-    container: mobile.container,
+    container: app.container,
     teardown: () => {
-      mobile.root.unmount();
-      mobile.container.remove();
+      app.root.unmount();
+      app.container.remove();
     },
   };
 }
 
 /** The tool row's card and the row under it, measured in page pixels. */
 function runningToolGeometry(container: HTMLElement) {
-  const row = container.querySelector<HTMLElement>("[data-key]");
-  const card = row?.firstElementChild as HTMLElement | null | undefined;
-  check(row && card, "the running tool row is missing");
+  const card = container.querySelector<HTMLElement>("[data-tool-status=in_progress]");
+  check(card, "the running tool card is missing");
   const activity = container.querySelector("[data-transcript-tail-row=activity]");
   check(activity, "the activity row is missing");
+  const glyph = activity.querySelector("[data-transcript-leading-glyph]");
+  check(glyph, "the activity glyph is missing");
   const animations = card.getAnimations({ subtree: true });
   return {
+    glyphGap: glyph.getBoundingClientRect().top - card.getBoundingClientRect().bottom,
     cardBottom: Math.round(card.getBoundingClientRect().bottom),
     activityTop: Math.round(activity.getBoundingClientRect().top),
     animated: animations.length > 0
@@ -613,6 +615,11 @@ function runningToolGeometry(container: HTMLElement) {
       : null,
     opacity: getComputedStyle(card).opacity,
   };
+}
+
+function checkActivityGap(running: ReturnType<typeof runningToolGeometry>, surface: string) {
+  check(running.cardBottom <= running.activityTop, `${surface} card overlaps the activity row`);
+  check(running.glyphGap >= 8, `${surface} activity glyph needs 8px of clearance above it (got ${running.glyphGap}px)`);
 }
 
 /** Leave the running-tool tail on screen for a visual review. */
@@ -1087,9 +1094,12 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   );
   check(!running.animated.some((property: string) => ["opacity", "transform", "filter", "backdropFilter"].includes(property)), `the breath stays off the compositor (${running.animated.join(",")})`);
   check(running.opacity === "1", `the card itself is never dimmed (${running.opacity})`);
-  check(running.cardBottom <= running.activityTop, `the card ends above the activity row (${running.cardBottom} > ${running.activityTop})`);
+  checkActivityGap(running, "touch");
   tail.teardown();
-  passed.push("A running tool card breathes off the compositor and stays above the activity row");
+  const desktopTail = await mountRunningToolScenario("desktop");
+  checkActivityGap(runningToolGeometry(desktopTail.container), "desktop");
+  desktopTail.teardown();
+  passed.push("A running tool card breathes off the compositor on Mobile and leaves activity clearance on both layouts");
 
   // Back to Prompt (refusedMessage.ts): a refused message returns to the real
   // Composer with its image as an inline thumbnail where it was sent.
