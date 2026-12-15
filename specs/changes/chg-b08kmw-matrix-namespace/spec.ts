@@ -9,9 +9,9 @@ export default defineSpecChange({
   targets: ["specs/architecture/platform-releases.md"],
   created: "2026-12-15T05:09:04.025Z",
   approved: {
-    digest: "sha256:41cc3bbf5e3d8c6a2317a21e387d39954e535ffd558f37b5cbf98c8ae989abcc",
-    blob: "93579b8f09a2f6e8577792ef253d5a6c55722f24",
-    at: "2026-12-15T05:23:28.531Z",
+    digest: "sha256:9371749a7fc33e3254c14b474ed9cfd4f6aafd3dd7971eb8f0df649b2ac26bb2",
+    blob: "742d71b45f3d2f509601558fcf6fb28959ed106e",
+    at: "2026-12-15T10:31:25.782Z",
     by: "draven",
   },
   amendments: [
