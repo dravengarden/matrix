@@ -380,3 +380,28 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
     }
     Ok(())
 }
+
+pub(super) async fn process_buffered(
+    shared: &Arc<Shared>,
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    buffered: Vec<Frame>,
+) -> anyhow::Result<()> {
+    use super::pump_observation::{frame_phase, observe_phase};
+    let pump = &shared.pump_observation;
+    for frame in buffered {
+        if shared.shutdown.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        observe_phase!(
+            pump,
+            "drain_ready_ingress",
+            drain_ready_ingress(shared, writer)
+        )?;
+        observe_phase!(
+            pump,
+            frame_phase(&frame),
+            super::handle_frame(shared, frame, writer)
+        )?;
+    }
+    Ok(())
+}

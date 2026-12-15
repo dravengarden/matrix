@@ -1,6 +1,6 @@
 use super::{
     Arc, AtomicBool, EventAdmission, Ordering, PortableCall, Shared, StartSession, WorkerSnapshot,
-    is_retryable_native_store_error, matches, survivor, with_portable,
+    current_launch, is_retryable_native_store_error, survivor, with_portable,
 };
 
 /// A Service-held lineage advances on every key change and the Machine
@@ -54,12 +54,7 @@ pub(super) async fn admit_portable_snapshot(
             survivor::reconcile(shared, meta, worker, launch, None)?;
         }
         anyhow::ensure!(
-            shared.hub.session_info(&meta.id).is_some_and(|info| {
-                !info.meta.closing
-                    && info.meta.owner_user_id == meta.owner_user_id
-                    && info.meta.machine_id == machine
-                    && matches(&info.meta, launch)
-            }),
+            current_launch(shared, meta, machine, launch),
             "portable_session_binding_changed"
         );
         project();

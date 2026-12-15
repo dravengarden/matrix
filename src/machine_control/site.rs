@@ -169,6 +169,7 @@ impl MachineControl {
                 hibernation_epoch: false,
                 managed_resume: false,
                 background_commands: None,
+                gateway_installs: std::sync::Arc::default(),
                 bg_control_lane: std::sync::Arc::new(tokio::sync::Semaphore::new(
                     super::background_command::BG_CONTROL_LANE_PERMITS,
                 )),

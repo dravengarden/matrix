@@ -265,6 +265,7 @@ export function useDesktopStageController(options: DesktopStageOptions) {
   const [newTabPane, setNewTabPane] = useState<PaneSlotId | null>(null);
   const [agentsPane, setAgentsPane] = useState<PaneSlotId | null>(null);
 
+  const tabActions = useTabActions(tiling, nav, setNewTabPane);
   const actions = useStageChromeActions({
     tiling,
     nav,
@@ -312,9 +313,10 @@ export function useDesktopStageController(options: DesktopStageOptions) {
       menu,
       setMenu,
       newTabPane,
-      setNewTabPane,
       agentsPane,
       setAgentsPane,
+      tabActions,
+      ...tabActions,
       ...actions,
       ...paneActions,
     }),
@@ -340,9 +342,29 @@ export function useDesktopStageController(options: DesktopStageOptions) {
       newTabPane,
       agentsPane,
       actions,
+      tabActions,
       paneActions,
     ],
   );
+}
+
+// Navigation reads its live options at gesture time. Keep tab commands
+// independent of location, geometry and menus within the same layout store.
+function useTabActions(
+  tiling: ReturnType<typeof createTilingStore>,
+  nav: ReturnType<typeof useStageNavigation>,
+  setNewTabPane: React.Dispatch<React.SetStateAction<PaneSlotId | null>>,
+) {
+  return useMemo(() => {
+    function showTab(paneId: PaneSlotId, tab: WorkPaneTab) {
+      nav.manualUpdate((current) => showWorkTab(current, paneId, tab));
+      nav.focusSlot(tiling.get().focusedPaneId);
+    }
+    function closeTab(pane: PaneSlotId, id: string) {
+      nav.manualUpdate((value) => closePaneTab(value, pane, id));
+    }
+    return { showTab, closeTab, setNewTabPane };
+  }, [tiling, setNewTabPane]);
 }
 
 function useStageChromeActions({
@@ -363,10 +385,6 @@ function useStageChromeActions({
   setNavigatorView: (view: SidebarView) => void;
 }) {
   return useMemo(() => {
-    function showTab(paneId: PaneSlotId, tab: WorkPaneTab) {
-      nav.manualUpdate((current) => showWorkTab(current, paneId, tab));
-      nav.focusSlot(tiling.get().focusedPaneId);
-    }
     function setLayout(preset: TilingPreset) {
       nav.manualUpdate((current) => uniqueVisibleSurfaces(setTilingPreset(current, preset)));
       setMenu(null);
@@ -404,7 +422,7 @@ function useStageChromeActions({
       if (!current.chrome.prompt) tiling.update((value) => setStageChrome(value, "prompt", true));
     }
 
-    return { showTab, setLayout, toggleSidebar, revealSidebar, revealPrompt };
+    return { setLayout, toggleSidebar, revealSidebar, revealPrompt };
   }, [tiling, nav, geometry, workspace, standalone, setMenu, setNavigatorView]);
 }
 
@@ -446,9 +464,6 @@ function stagePaneActions({
     closePane: (id = state.focusedPaneId) => {
       nav.manualUpdate((value) => closeStagePane(value, id));
       nav.focusSlot(tiling.get().focusedPaneId);
-    },
-    closeTab: (pane: PaneSlotId, id: string) => {
-      nav.manualUpdate((value) => closePaneTab(value, pane, id));
     },
     togglePrompt: () =>
       tiling.update((value) => setStageChrome(value, "prompt", !value.chrome.prompt)),

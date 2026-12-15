@@ -277,6 +277,12 @@ function verifyRichRows(reader: HTMLElement, desktop: boolean, streaming: boolea
     )
   )
     throw new Error("Assistant prose bubble missing");
+  if (!streaming) {
+    const activity = query(reader, "[data-transcript-tail-row=activity]");
+    const glyph = query(activity, "[data-transcript-leading-glyph]");
+    const gap = glyph.getBoundingClientRect().top - activity.getBoundingClientRect().top;
+    if (gap < 8) throw new Error(`Expected 8px of headroom for activity motion, found ${gap}px`);
+  }
   const dots = [...reader.querySelectorAll("[data-tool-icon]")].filter(
     (el) => !el.querySelector("svg"),
   );

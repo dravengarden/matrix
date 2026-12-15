@@ -61,9 +61,14 @@ impl Evidence {
     }
 }
 macro_rules! evidence {
- ($stamp:literal)=>{concat!("SELECT s.required_policy_schema AS schema,s.owner_user_id AS owner,s.id AS session,s.machine_id AS placement,", $stamp," AS incarnation,a.agent_no,a.agent_id AS agent,a.agent_revision AS revision,a.policy_digest,a.policy_snapshot FROM sessions s LEFT JOIN session_agents a ON a.session_id=s.id AND a.state='active' WHERE s.required_policy_schema IS NOT NULL AND (CAST($1 AS TEXT) IS NULL OR s.id=$1)")};
+    ($stamp:literal, one) => { evidence!($stamp, " AND s.id = $1") };
+    ($stamp:literal, all) => { evidence!($stamp, "") };
+    ($stamp:literal, $filter:literal) => { concat!("SELECT s.required_policy_schema AS schema,s.owner_user_id AS owner,s.id AS session,s.machine_id AS placement,", $stamp," AS incarnation,a.agent_no,a.agent_id AS agent,a.agent_revision AS revision,a.policy_digest,a.policy_snapshot FROM sessions s LEFT JOIN session_agents a ON a.session_id=s.id AND a.state='active' WHERE s.required_policy_schema IS NOT NULL", $filter) };
 }
 pub(in crate::store) use evidence;
+
+pub(in crate::store) const PENDING_SESSION: &str =
+    "SELECT EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id = $1)";
 /// An exact match is required for cleanup. A stale failure cannot cancel a
 /// replacement or touch an already committed session.
 #[derive(Clone, sqlx::FromRow)]
@@ -146,14 +151,27 @@ impl Store {
         Ok(())
     }
     async fn pending_intent(&self, id: Option<&str>) -> Result<bool> {
-        const SQL: &str = "SELECT EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id=$1 OR (CAST($1 AS TEXT) IS NULL AND EXISTS(SELECT 1 FROM sessions s WHERE s.id=i.session_id)))";
+        const PENDING_REGISTERED: &str = "SELECT EXISTS(SELECT 1 FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id)";
+        macro_rules! pending {
+            ($db:expr) => {
+                match id {
+                    Some(session) => {
+                        sql::query_scalar(PENDING_SESSION)
+                            .bind(session)
+                            .fetch_one(&$db.pool)
+                            .await?
+                    }
+                    None => {
+                        sql::query_scalar(PENDING_REGISTERED)
+                            .fetch_one(&$db.pool)
+                            .await?
+                    }
+                }
+            };
+        }
         Ok(match &self.backend {
-            StorageBackend::Postgres(db) => {
-                sql::query_scalar(SQL).bind(id).fetch_one(&db.pool).await?
-            }
-            StorageBackend::Sqlite(db) => {
-                sql::query_scalar(SQL).bind(id).fetch_one(&db.pool).await?
-            }
+            StorageBackend::Postgres(db) => pending!(db),
+            StorageBackend::Sqlite(db) => pending!(db),
         })
     }
     pub(in crate::store) async fn verify_policy_index(&self) -> Result<()> {
@@ -162,15 +180,14 @@ impl Store {
         let rows = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_as::<_, Evidence>(evidence!(
-                    "round(extract(epoch FROM s.created_at) * 1000)::bigint"
+                    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
+                    all
                 ))
-                .bind(None::<&str>)
                 .fetch_all(&db.pool)
                 .await?
             }
             StorageBackend::Sqlite(db) => {
-                sql::query_as::<_, Evidence>(evidence!("s.created_at_ms"))
-                    .bind(None::<&str>)
+                sql::query_as::<_, Evidence>(evidence!("s.created_at_ms", all))
                     .fetch_all(&db.pool)
                     .await?
             }
@@ -188,14 +205,15 @@ impl Store {
         let row = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_as::<_, Evidence>(evidence!(
-                    "round(extract(epoch FROM s.created_at) * 1000)::bigint"
+                    "round(extract(epoch FROM s.created_at) * 1000)::bigint",
+                    one
                 ))
                 .bind(session)
                 .fetch_optional(&db.pool)
                 .await?
             }
             StorageBackend::Sqlite(db) => {
-                sql::query_as::<_, Evidence>(evidence!("s.created_at_ms"))
+                sql::query_as::<_, Evidence>(evidence!("s.created_at_ms", one))
                     .bind(session)
                     .fetch_optional(&db.pool)
                     .await?
@@ -542,5 +560,88 @@ impl Store {
                 chrono::Utc::now().timestamp_millis()
             ),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn sqlite_mirror_and_startup_verify_the_same_frozen_evidence() -> Result<()> {
+        use crate::store::{fixtures::session, session_agents::mirror_sqlite};
+        let dir = tempfile::tempdir()?;
+        let store = Store::connect("sqlite::memory:", dir.path().join("artifacts")).await?;
+        store.migrate().await?;
+        let id = "bound";
+        store.insert_session(&session(id)).await?;
+        store.insert_session(&session("legacy")).await?;
+        let StorageBackend::Sqlite(db) = &store.backend else {
+            unreachable!()
+        };
+        let incarnation = sql::query_scalar("SELECT created_at_ms FROM sessions WHERE id=$1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await?;
+        let scope = Scope {
+            owner: "local".into(),
+            session: id.into(),
+            placement: "hawk".into(),
+            incarnation,
+            agent_no: 1,
+            agent: "agent".into(),
+            revision: 1,
+        };
+        let inputs = crate::store::policy_profiles::REQUIRED
+            .iter()
+            .map(|&kind| Floor {
+                kind,
+                id: "fixture".into(),
+                revision: 1,
+                policy: EffectivePolicy::default(),
+            })
+            .collect();
+        let snapshot = Snapshot::admit(scope, std::collections::BTreeSet::new(), inputs)?;
+        let (digest, bytes) = snapshot.encode()?;
+        store.execute_for_test("UPDATE sessions SET required_policy_schema=1,agent_session_id='native' WHERE id='bound'").await?;
+        sql::query("UPDATE session_agents SET agent_id='agent',agent_revision=1,policy_digest=$1,policy_snapshot=$2 WHERE session_id='bound'")
+        .bind(digest).bind(bytes).execute(&db.pool).await?;
+        let read = "SELECT agent_session_id,policy_digest,policy_snapshot FROM session_agents WHERE session_id='bound'";
+        let mut tx = sql::begin(&db.pool).await?;
+        mirror_sqlite(&mut tx, id).await?;
+        let mirrored: (String, String, String) = sql::query_as(read).fetch_one(&mut *tx).await?;
+        assert_eq!(mirrored.0, "native");
+        sql::rollback(tx).await?;
+        store.reconcile_session_agents().await?;
+        assert_eq!(
+            sql::query_as::<_, (String, String, String)>(read)
+                .fetch_one(&db.pool)
+                .await?,
+            mirrored
+        );
+        assert_eq!(store.frozen_policy(id).await?, Some(snapshot));
+        store
+            .execute_for_test(
+                "UPDATE session_agents SET policy_digest='broken' WHERE session_id='bound'",
+            )
+            .await?;
+        assert!(store.frozen_policy("legacy").await?.is_none());
+        let mut tx = sql::begin(&db.pool).await?;
+        mirror_sqlite(&mut tx, "legacy").await?;
+        let error = mirror_sqlite(&mut tx, id).await.unwrap_err();
+        sql::rollback(tx).await?;
+        assert_eq!(error.to_string(), "policy mismatch");
+        assert_eq!(
+            store.frozen_policy(id).await.unwrap_err().to_string(),
+            error.to_string()
+        );
+        assert_eq!(
+            store
+                .reconcile_session_agents()
+                .await
+                .unwrap_err()
+                .to_string(),
+            error.to_string()
+        );
+        Ok(())
     }
 }

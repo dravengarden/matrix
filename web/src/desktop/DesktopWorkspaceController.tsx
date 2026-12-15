@@ -74,7 +74,7 @@ function afterLayout(action: () => void): void {
   requestAnimationFrame(() => requestAnimationFrame(action));
 }
 
-const DesktopWorkspaceContext = createContext<DesktopWorkspaceContextValue | null>(null);
+export const DesktopWorkspaceContext = createContext<DesktopWorkspaceContextValue | null>(null);
 
 function paneFromTarget(target: EventTarget | null): DesktopPane | null {
   if (!(target instanceof Element)) return null;
