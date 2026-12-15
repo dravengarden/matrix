@@ -340,9 +340,9 @@ async fn exercise(
 #[ignore = "just product-sync-controller-conformance <matrix> <new receipt>"]
 async fn immutable_product_sync() -> Result<()> {
     let input: Input = serde_json::from_slice(&std::fs::read(std::env::var(
-        "COWBOY_TEST_PRODUCT_SYNC_MATRIX",
+        "MATRIX_TEST_PRODUCT_SYNC_MATRIX",
     )?)?)?;
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_PRODUCT_SYNC_RECEIPT")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_PRODUCT_SYNC_RECEIPT")?);
     let mut receipt = Receipt {
         schema: "dravengarden.cowboy.product-sync-controller-conformance/v1",
         source_revision: manifest::clean_revision()?,

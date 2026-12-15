@@ -18,7 +18,7 @@ if [ "${2:-}" = --receipt-path ]; then
 elif [ "$#" != 1 ]; then
   echo "unknown argument: $2" >&2; exit 2
 fi
-test "${COWBOY_NATIVE_ANDROID_SHELL:-}" = 1 || {
+test "${MATRIX_NATIVE_ANDROID_SHELL:-}" = 1 || {
   echo "Run Android signing inside: nix develop .#native-android" >&2; exit 1;
 }
 : "${ANDROID_HOME:?Set ANDROID_HOME to the SDK Manager-owned Android SDK}"

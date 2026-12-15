@@ -26,7 +26,8 @@ pub const MAX: usize = 32;
 /// Provider namespaces, credential-shaped names, and loader or shell startup
 /// hooks stay closed.
 pub fn operator_name_allowed(name: &str) -> bool {
-    const RESERVED_PREFIXES: [&str; 10] = [
+    const RESERVED_PREFIXES: [&str; 11] = [
+        "MATRIX_ACP_",
         "COWBOY_",
         "CODEX_",
         "ANTHROPIC_",
@@ -39,7 +40,7 @@ pub fn operator_name_allowed(name: &str) -> bool {
         "DYLD_",
     ];
     const RESERVED_SUFFIXES: [&str; 5] = ["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS"];
-    const RESERVED: [&str; 8] = [
+    const RESERVED: [&str; 10] = [
         "BASH_ENV",
         "ENV",
         "IFS",
@@ -48,6 +49,8 @@ pub fn operator_name_allowed(name: &str) -> bool {
         "NODE_OPTIONS",
         "MATRIX_CALL_CONTEXT",
         "MATRIX_SESSION_EXTENSIONS",
+        "MATRIX_FILE_BUFFERS_POLICY",
+        "MATRIX_LOGS_DIR",
     ];
     name.len() <= 64
         && name

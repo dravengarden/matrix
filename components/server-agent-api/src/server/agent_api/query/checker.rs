@@ -30,7 +30,10 @@ impl Checker {
         ] {
             tokio::fs::write(dir.path().join(name), text).await.ok()?;
         }
-        let mut child = Command::new(option_env!("COWBOY_AGENT_SANDBOX_BWRAP").unwrap_or("bwrap"))
+        let bwrap = option_env!("MATRIX_AGENT_SANDBOX_BWRAP")
+            .or(option_env!("COWBOY_AGENT_SANDBOX_BWRAP"))
+            .unwrap_or("bwrap");
+        let mut child = Command::new(bwrap)
             .env_clear()
             .env("GOMAXPROCS", "2")
             .args([

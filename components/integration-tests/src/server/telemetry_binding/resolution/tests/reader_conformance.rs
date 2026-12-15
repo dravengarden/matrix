@@ -106,8 +106,8 @@ fn write_receipt(path: &Path, receipt: &impl Serialize) -> Result<()> {
 #[ignore = "just telemetry-reader-conformance; immutable inputs and isolated loopback required"]
 async fn immutable_telemetry_readers() -> Result<()> {
     let authority = authority::Authority::isolated()?;
-    let matrix = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_READER_MATRIX")?);
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_READER_RECEIPT")?);
+    let matrix = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_READER_MATRIX")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_READER_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
         "new absolute receipt required"

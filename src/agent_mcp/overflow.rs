@@ -32,7 +32,7 @@ pub(super) fn valid_link(link: &Value) -> bool {
 
 pub(super) async fn read(uri: &str) -> Result<Value, (i64, String)> {
     let not_found = || {
-        (-32002, "resource not found: the Cowboy overflow link may be expired, invalid or unavailable to this session; re-run cowboy_read with a narrower projection".to_owned())
+        (-32002, "resource not found: the Matrix overflow link may be expired, invalid or unavailable to this session; re-run matrix_read with a narrower projection".to_owned())
     };
     let code = overflow_read_code(uri).ok_or_else(not_found)?;
     let context = wiring().map_err(|_| not_found())?;

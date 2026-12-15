@@ -3,7 +3,7 @@
 # Control-plane environment variables prefer `MATRIX_*` and fall back to `COWBOY_*` when unset;
 # Zion memory backend variables (`ZION_*`) stay separate.
 # Every setting is optional; the values below are the defaults.
-# Validate edits with `cowboy config check --scope service`; see docs/configuration.md.
+# Validate edits with `matrix config check --scope service`; see docs/configuration.md.
 schema = 1
 
 [memory]

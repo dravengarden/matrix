@@ -1,7 +1,7 @@
 //! Resolve a bash/zsh path for plugins whose adapter requires one.
 //!
-//! The override env is `COWBOY_ACP_<PLUGIN_ID>_SHELL`, where `<PLUGIN_ID>` is
-//! the plugin id upper-cased with `-`→`_` (e.g. `COWBOY_ACP_CLAUDE_DEEPSEEK_SHELL`).
+//! The host override is `MATRIX_ACP_<PLUGIN_ID>_SHELL`, where `<PLUGIN_ID>` is
+//! the plugin id upper-cased with `-`→`_` (e.g. `MATRIX_ACP_CLAUDE_DEEPSEEK_SHELL`).
 
 use std::path::Path;
 
@@ -96,7 +96,7 @@ pub fn resolve(plugin_id: &str, get_env: &impl Fn(&str) -> Option<String>) -> Op
 }
 
 pub fn available(plugin_id: &str) -> bool {
-    resolve(plugin_id, &|key| std::env::var(key).ok()).is_some()
+    resolve(plugin_id, &crate::config::compat::adapter_env).is_some()
 }
 
 #[cfg(test)]

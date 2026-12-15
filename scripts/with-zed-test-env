@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Zed's signed source closure includes its test harness. Retire this projection
+# with the next accepted adapter that reads the Matrix test keys.
+set -euo pipefail
+export COWBOY_TEST_NAVIGATION_LSP="${MATRIX_TEST_NAVIGATION_LSP:?}"
+export COWBOY_TEST_NATIVE_SYNC_SERVER="${MATRIX_TEST_NATIVE_SYNC_SERVER:?}"
+if [[ -v MATRIX_TEST_NATIVE_NAVIGATION_ADAPTER ]]; then
+  export COWBOY_TEST_NATIVE_NAVIGATION_ADAPTER="$MATRIX_TEST_NATIVE_NAVIGATION_ADAPTER"
+fi
+exec "$@"

@@ -200,6 +200,9 @@ def main():
             state = Path(temporary)
             authority.select(new)
             with NativeProcess(default_reader, state, extra_env={
+                    'MATRIX_SESSION_DELETION_WRITER_BUILD': 'schema1',
+                    'MATRIX_SESSION_INCARNATION_WRITER_BUILD': 'schema1',
+                    'MATRIX_SESSION_DELETION_WRITER_REVISION': new['source']['revision'],
                     'COWBOY_SESSION_DELETION_WRITER_BUILD': 'schema1',
                     'COWBOY_SESSION_DELETION_WRITER_REVISION': new['source']['revision']}) as process:
                 process.ready(fixture=False)

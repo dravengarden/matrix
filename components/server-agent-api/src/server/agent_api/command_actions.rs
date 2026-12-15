@@ -310,7 +310,7 @@ pub(super) async fn execute_start(
             "state": "error",
             "error": {
                 "code": "outcome_unknown",
-                "message": "background command start confirmation timed out; check cowboy_receipt({domain:\"commands\",operation})"
+                "message": "background command start confirmation timed out; check matrix_receipt({domain:\"commands\",operation})"
             },
             "command_id": command_id,
             "operation": operation_id,

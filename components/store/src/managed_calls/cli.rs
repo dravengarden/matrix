@@ -40,7 +40,7 @@ pub struct StartArgs {
 }
 
 /// The request contract, shown by `--help` so the always-on agent prompt need
-/// not carry it. For a code review, `cowboy review` builds all of this.
+/// not carry it. For a code review, `matrix review` builds all of this.
 pub const START_HELP: &str = r#"Request (JSON on stdin with --request-file -):
   {"schema":1,"request_id":"<new unique id>","purpose":"review|design_review|analysis|image_generate|image_edit",
    "instruction":"<self-contained task>","context":{"scope":"current-worktree"},
@@ -355,7 +355,7 @@ async fn submit(
             return observed;
         }
         value["request_id"] = json!(request_id);
-        value["next"] = json!({"argv":["cowboy","call","observe",request_id]});
+        value["next"] = json!({"argv":["matrix","call","observe",request_id]});
     }
     value
 }
@@ -407,7 +407,7 @@ pub struct ReviewArgs {
     risk: Option<String>,
     /// Return once the review is admitted. Matrix queues one notice into
     /// this session when it ends; end your turn, then read
-    /// `cowboy call result <call_id>`. Use this when a shell command cannot
+    /// `matrix call result <call_id>`. Use this when a shell command cannot
     /// wait for a whole review.
     #[arg(long)]
     notify: bool,
@@ -502,7 +502,7 @@ fn review_line(value: &Value) -> String {
             .and_then(Value::as_str)
             .filter(|id| valid_id(id))
     {
-        return format!("review outcome unknown; inspect with: cowboy call observe {request}");
+        return format!("review outcome unknown; inspect with: matrix call observe {request}");
     }
     let code = value
         .pointer("/error/code")
@@ -558,7 +558,7 @@ pub async fn review(args: ReviewArgs) -> anyhow::Result<()> {
     }
 }
 
-/// What `cowboy review` prints: the findings, or one `skipped:` line, both
+/// What `matrix review` prints: the findings, or one `skipped:` line, both
 /// successes; any other outcome is one error line.
 async fn run_review(context: &Wiring, args: &ReviewArgs, focus: &str) -> Result<String, String> {
     let request =

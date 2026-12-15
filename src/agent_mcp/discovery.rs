@@ -101,7 +101,7 @@ fn catalog_bytes(catalog: &ToolCatalog) -> usize {
 
 fn validated_catalog(actions: bool) -> ToolCatalog {
     let catalog = ToolCatalog::from_wire(&tool_definitions(actions), RESIDENT_BUDGET)
-        .expect("Cowboy resident tool definitions must be valid MCP");
+        .expect("Matrix resident tool definitions must be valid MCP");
     let size = catalog_bytes(&catalog) + INSTRUCTIONS.len();
     assert!(
         size < RESIDENT_BUDGET,

@@ -53,8 +53,7 @@ pub fn log_runtime_configuration() {
         "jemalloc configuration"
     );
     tracing::info!(
-        tokio_workers = std::env::var("COWBOY_TOKIO_WORKERS")
-            .ok()
+        tokio_workers = crate::config::compat::tokio_workers()
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(4),
         "controller tokio runtime"

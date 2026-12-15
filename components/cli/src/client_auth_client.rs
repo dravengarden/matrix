@@ -82,7 +82,7 @@ impl ClientAuthentication {
     ) -> Result<Self> {
         if legacy_token.is_some() {
             anyhow::bail!(
-                "Bearer-only credentials are retired; use cowboy login for device authentication"
+                "Bearer-only credentials are retired; use matrix login for device authentication"
             );
         }
         Ok(Self(Arc::new(DeviceCredentialManager::new(
@@ -483,7 +483,7 @@ impl DeviceCredentialManager {
             .context("Cardea binary is required to refresh this device login")?;
         ensure!(
             status.success(),
-            "Cardea identity refresh failed; check cardea auth status; rerun cowboy login --cardea-profile when reapproval is needed"
+            "Cardea identity refresh failed; check cardea auth status; rerun matrix login --cardea-profile when reapproval is needed"
         );
         let evidence = (|| -> Result<serde_json::Value> {
             let mut file = private_open_options().read(true).open(&evidence_path)?;

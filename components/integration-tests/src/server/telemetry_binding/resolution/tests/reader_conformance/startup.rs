@@ -212,8 +212,8 @@ struct StartupReceipt {
 #[ignore = "just telemetry-background-startup-conformance; immutable isolated inputs required"]
 async fn immutable_background_startup() -> Result<()> {
     manifest::require_isolation()?;
-    let matrix = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_STARTUP_MATRIX")?);
-    let path = PathBuf::from(std::env::var("COWBOY_TEST_TELEMETRY_STARTUP_RECEIPT")?);
+    let matrix = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_STARTUP_MATRIX")?);
+    let path = PathBuf::from(std::env::var("MATRIX_TEST_TELEMETRY_STARTUP_RECEIPT")?);
     ensure!(
         path.is_absolute() && path.symlink_metadata().is_err(),
         "new absolute receipt required"

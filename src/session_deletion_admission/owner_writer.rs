@@ -40,8 +40,8 @@ impl Dataset {
     /// Compile-time build selector. Runtime environment can never enable a writer.
     fn build(self) -> Option<&'static str> {
         match self {
-            Self::Deletion => option_env!("COWBOY_SESSION_DELETION_WRITER_BUILD"),
-            Self::Incarnation => option_env!("COWBOY_SESSION_INCARNATION_WRITER_BUILD"),
+            Self::Deletion => option_env!("MATRIX_SESSION_DELETION_WRITER_BUILD"),
+            Self::Incarnation => option_env!("MATRIX_SESSION_INCARNATION_WRITER_BUILD"),
         }
     }
 }
@@ -243,7 +243,7 @@ pub fn admitted_dataset(dataset: Dataset, namespace: &Path, machine: &str) -> Re
         Some("schema1") => {}
         Some(_) => bail!("unsupported compiled {} writer build", dataset.noun()),
     }
-    let revision = option_env!("COWBOY_SESSION_DELETION_WRITER_REVISION")
+    let revision = option_env!("MATRIX_SESSION_DELETION_WRITER_REVISION")
         .with_context(|| format!("{} writer build has no source revision", dataset.noun()))?;
     let profile = Path::new(PROFILE);
     let release = selected_release(profile)

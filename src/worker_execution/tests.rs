@@ -706,10 +706,7 @@ async fn the_loopback_descriptor_names_the_endpoint() {
     // environment. Cowboy Machines export it to their workers, so a gate run
     // inside a Cowboy session inherits it; assert against the actual
     // environment instead of assuming it is unset.
-    match std::env::var(crate::config::file_buffers::POLICY_ENV)
-        .ok()
-        .filter(|path| Path::new(path).is_absolute())
-    {
+    match crate::config::file_buffers::policy_path().filter(|path| Path::new(path).is_absolute()) {
         None => assert!(fixture.descriptor.get("file_buffers").is_none()),
         Some(policy) => assert_eq!(fixture.descriptor["file_buffers"], json!(policy)),
     }

@@ -957,14 +957,14 @@ pub static DEVICE_FIELDS: &[Field] = &[
         kind: Kind::Integer { min: 1, max: 1024 },
         default: Value::Integer(8),
         reload: Reload::Restart,
-        doc: "Maximum detached ACP sessions this Device accepts.\nAn explicit --max-sessions / COWBOY_MACHINE_MAX_SESSIONS still takes precedence.",
+        doc: "Maximum detached ACP sessions this Device accepts.\nAn explicit --max-sessions / MATRIX_MACHINE_MAX_SESSIONS still takes precedence.",
     },
     Field {
         key: "capacity.draining",
         kind: Kind::Bool,
         default: Value::Bool(false),
         reload: Reload::Restart,
-        doc: "Keep existing sessions alive while refusing new placement.\nAn explicit --draining / COWBOY_MACHINE_DRAINING still takes precedence.",
+        doc: "Keep existing sessions alive while refusing new placement.\nAn explicit --draining / MATRIX_MACHINE_DRAINING still takes precedence.",
     },
     Field {
         key: "disk.low_watermark",

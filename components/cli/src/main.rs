@@ -6,8 +6,7 @@ use cowboy_cli::cli::Cli;
 static GLOBAL_ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 fn tokio_worker_threads() -> usize {
-    std::env::var("COWBOY_TOKIO_WORKERS")
-        .ok()
+    cowboy::config::compat::tokio_workers()
         .and_then(|value| value.parse().ok())
         .unwrap_or_else(|| {
             std::thread::available_parallelism()

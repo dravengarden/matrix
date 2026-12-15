@@ -157,7 +157,7 @@ pub async fn register(
     let host = machine_host_binary(None);
     anyhow::ensure!(
         host.is_file(),
-        "cowboy-machine was not found next to this cowboy binary ({host}). Install both on this computer, then run register again.",
+        "The Matrix Machine executable was not found next to this CLI ({host}). Install both on this computer, then run register again.",
         host = host.display()
     );
     let bundle = bootstrap_probe::Bundle::prepare(&host)?;

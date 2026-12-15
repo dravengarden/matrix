@@ -26,7 +26,7 @@ fn catalog(enabled: bool) -> &'static Catalog {
                 skill.id,
                 BTreeMap::from([("SKILL.md".to_owned(), skill.skill_md.as_bytes().to_vec())]),
             )
-            .expect("embedded Cowboy skill is valid");
+            .expect("embedded Matrix skill is valid");
             catalog
                 .add(provider, Access::Public)
                 .expect("unique built-in skill");
@@ -54,7 +54,7 @@ fn catalog_result(value: impl serde::Serialize, key: &str) -> RpcResult<Value> {
 }
 
 fn catalog_error() -> (i64, String) {
-    (-32603, "skill catalog unavailable; retry skills/list or use cowboy_read({help:\"skills\"}) when connected".into())
+    (-32603, "skill catalog unavailable; retry skills/list or use matrix_read({help:\"skills\"}) when connected".into())
 }
 
 pub(super) fn discover(method: &str, params: &Value, enabled: bool) -> RpcResult<Value> {

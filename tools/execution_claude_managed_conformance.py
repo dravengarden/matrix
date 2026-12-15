@@ -43,7 +43,7 @@ def main():
     args = parser.parse_args()
     require([name for _, name in socket.if_nameindex()] == ["lo"], "loopback namespace required")
     require(args.receipt.is_absolute() and not args.receipt.exists(), "new receipt required")
-    inputs = json.loads(Path(os.environ["COWBOY_TEST_EXECUTION_INPUT"]).read_text())
+    inputs = json.loads(Path(os.environ["MATRIX_TEST_EXECUTION_INPUT"]).read_text())
     binary = Path(inputs["claude_cli"])
     require(hashlib.sha256(binary.read_bytes()).hexdigest() == inputs["claude_sha256"], "Claude artifact changed")
     wrapper = Path(inputs["adapter_launcher"]).parent.parent / "bin/cowboy-configured-cli"

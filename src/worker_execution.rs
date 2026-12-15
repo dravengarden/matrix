@@ -822,9 +822,8 @@ impl Endpoint {
             });
         }
         // The Machine's file-buffer settings; absent on older Machines.
-        if let Some(policy) = std::env::var_os(crate::config::file_buffers::POLICY_ENV)
-            .and_then(|path| path.into_string().ok())
-            .filter(|path| Path::new(path).is_absolute())
+        if let Some(policy) =
+            crate::config::file_buffers::policy_path().filter(|path| Path::new(path).is_absolute())
         {
             descriptor_value["file_buffers"] = json!(policy);
         }

@@ -16,7 +16,7 @@ struct Args {
     state_dir: Option<PathBuf>,
     #[arg(long)]
     socket: Option<PathBuf>,
-    #[arg(long, env = "COWBOY_LOGS_DIR")]
+    #[arg(long, env = cowboy::config::compat::env_name("MATRIX_LOGS_DIR", "COWBOY_LOGS_DIR"))]
     logs_dir: Option<PathBuf>,
 }
 
