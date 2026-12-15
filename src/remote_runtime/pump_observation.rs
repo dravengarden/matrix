@@ -82,7 +82,7 @@ impl<T> DeliverySender<T> {
             .tx
             .reserve()
             .await
-            .map_err(|_| anyhow::anyhow!("runtime queue closed"))?;
+            .map_err(|error| anyhow::anyhow!("runtime queue closed: {error}"))?;
         let permit = self
             .bytes
             .clone()
