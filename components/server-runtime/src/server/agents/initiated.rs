@@ -35,10 +35,7 @@ pub struct Refusal {
 
 impl Refusal {
     pub fn message(&self) -> String {
-        format!(
-            "Account \"{}\" is owner-started only; the owner can allow agents to start sessions with it in Settings > Accounts",
-            self.account_label
-        )
+        format!("Account \"{}\" is owner-started only", self.account_label)
     }
 
     pub fn body(&self) -> Value {
@@ -68,7 +65,7 @@ async fn label(
         .unwrap_or_else(|| provider.to_owned())
 }
 
-pub use provider_accounts::metadata::effective_agent_use as effective_use;
+pub use provider_accounts::metadata::{effective_agent_use as effective_use, interactive_only};
 
 /// Person-started interactive use is always allowed. Agent-initiated use
 /// needs the owner's `allow` (explicit, or the kind default).

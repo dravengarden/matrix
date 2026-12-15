@@ -516,9 +516,8 @@ fn write_gate(
 
 /// [`write_gate`], then the Codex model policy for agent-chosen
 /// configuration: sessions an agent creates, duplicates or hands context to
-/// (including delegations), and configuration it writes. No retired GPT 6.2
-/// model, and an Astra effort above high only with the owner's explicit
-/// request or approval. A human's own live choices never pass through here.
+/// (including delegations), and configuration it writes. GPT 6.2 retirement
+/// still applies during the temporary Astra effort exception.
 async fn admit_write(
     state: &Arc<AppState>,
     parent: &SessionMeta,
@@ -589,7 +588,8 @@ async fn admit_write(
     if retired && (name != "sessions.configure" || input["config_id"] == "model") {
         return Err(codex::RETIRED_CODE.into());
     }
-    if codex::restricted_values(&values)
+    if !web::managed_calls::relaxed_first_party_provider("codex")
+        && codex::restricted_values(&values)
         && !web::managed_calls::owner_approved_restricted_effort(state, &parent.id).await
     {
         return Err("astra_max_approval_required".into());
