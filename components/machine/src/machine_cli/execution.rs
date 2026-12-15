@@ -497,10 +497,13 @@ impl Manager {
         }
     }
 
+    pub(super) fn accepts_identity(&self, request: &Request) -> bool {
+        Some(&request.service_id) == self.service_id.as_ref()
+            && request.machine_id == self.machine_id
+    }
+
     pub async fn request(&self, request: Request, workspaces: &[MachineWorkspace]) -> Response {
-        if Some(request.service_id.as_str()) != self.service_id.as_deref()
-            || request.machine_id != self.machine_id
-        {
+        if !self.accepts_identity(&request) {
             return Response::Refused {
                 reason: Refusal::IdentityMismatch,
             };
@@ -559,19 +562,9 @@ impl Manager {
                 Ok(response) => Response::Call { response },
                 Err(reason) => Response::Refused { reason },
             },
-            Action::InstallCallGateway { grant } => match &self.calls {
-                Some(calls) if self.service_id.is_some() => match calls.install(&grant) {
-                    Ok(()) => Response::CallGateway,
-                    Err(error) => {
-                        tracing::warn!(%error, "managed call gateway refused");
-                        Response::Refused {
-                            reason: Refusal::Unavailable,
-                        }
-                    }
-                },
-                _ => Response::Refused {
-                    reason: Refusal::Unavailable,
-                },
+            // Only the connection-bound handler can confirm a gateway.
+            Action::InstallCallGateway { .. } => Response::Refused {
+                reason: Refusal::Unavailable,
             },
             Action::RevokeCallGateway { grant } => match &self.calls {
                 Some(calls) => {
