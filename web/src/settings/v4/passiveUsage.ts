@@ -1,6 +1,7 @@
 import type { UsageAccountCard } from "../../usageAccounts";
 import type { UsageCreditRow } from "../../usageCreditDetails";
 import { num, record, type JsonRecord } from "../../usageLimits";
+import type { PassiveSpendEntry } from "../../supply/passiveSpendModel";
 
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 const windows = [
@@ -78,7 +79,9 @@ function budgets(data: JsonRecord, facts: UsageCreditRow[]) {
   if (retry)
     facts.push({
       label: retry.retry_after ? "Last 429 · Retry-After" : "Last 429",
-      value: retry.retry_after ? `${retry.retry_after} · ${retry.observed_at}` : String(retry.observed_at),
+      value: retry.retry_after
+        ? `${retry.retry_after} · ${retry.observed_at}`
+        : String(retry.observed_at),
     });
   return headroom.length ? `Last observed remaining · ${headroom.join(" · ")}` : undefined;
 }
@@ -87,7 +90,7 @@ export function passiveReading(account: UsageAccountCard) {
   const provider = account.providerId;
   if (
     !provider ||
-    !["matrix-pi-anthropic", "matrix-pi-openai", "matrix-pi-gemini"].includes(provider)
+    !["matrix-pi", "matrix-pi-anthropic", "matrix-pi-openai", "matrix-pi-gemini"].includes(provider)
   )
     return;
   const api = provider !== "matrix-pi-gemini";
@@ -115,4 +118,52 @@ export function passiveReading(account: UsageAccountCard) {
   }
   const remaining = api ? budgets(data, facts) : undefined;
   return { summary: `30d · ${summary(month, api)}`, facts, remaining, api, failed: false };
+}
+
+/** Project passive spend ledger entries carried on Usage cards without inventing $0 for unknown costs. */
+export function passiveSpendEntriesFromCards(
+  cards: readonly UsageAccountCard[],
+): PassiveSpendEntry[] {
+  const out: PassiveSpendEntry[] = [];
+  for (const card of cards) {
+    const passive = record(record(card.native)?.passive);
+    const rawEntries = passive?.spend_entries;
+    if (!Array.isArray(rawEntries)) continue;
+    for (const item of rawEntries) {
+      const row = record(item);
+      if (!row || typeof row.receipt_id !== "string" || typeof row.contribution_key !== "string") {
+        continue;
+      }
+      const provenance =
+        row.cost_provenance === "reported" || row.cost_provenance === "estimated"
+          ? row.cost_provenance
+          : "unknown";
+      const micros = num(row.cost_usd_micros);
+      out.push({
+        receiptId: row.receipt_id,
+        contributionKey: row.contribution_key,
+        accountId: card.id,
+        accountLabel: card.title,
+        providerKey: typeof row.provider_key === "string" ? row.provider_key : card.group,
+        providerLabel: typeof row.provider_label === "string" ? row.provider_label : undefined,
+        offeringId: typeof row.offering_id === "string" ? row.offering_id : undefined,
+        offeringRevision: num(row.offering_revision),
+        modelId: typeof row.model_id === "string" ? row.model_id : undefined,
+        modelLabel: typeof row.model_label === "string" ? row.model_label : undefined,
+        runtime: typeof row.runtime === "string" ? row.runtime : undefined,
+        agentId: typeof row.agent_id === "string" ? row.agent_id : undefined,
+        agentLabel: typeof row.agent_label === "string" ? row.agent_label : undefined,
+        pricingRevision: num(row.pricing_revision),
+        downstreamHost: typeof row.downstream_host === "string" ? row.downstream_host : undefined,
+        costProvenance: provenance,
+        costUsdMicros: provenance === "unknown" ? null : (micros ?? null),
+        billingMode: row.billing_mode === "subscription" ? "subscription" : "api_usd",
+        chargeKind: row.charge_kind === "tool" ? "tool" : "turn",
+        inputTokens: num(row.input_tokens),
+        outputTokens: num(row.output_tokens),
+        recordedAtMs: num(row.recorded_at_ms) ?? card.usage.observed_at_ms,
+      });
+    }
+  }
+  return out;
 }

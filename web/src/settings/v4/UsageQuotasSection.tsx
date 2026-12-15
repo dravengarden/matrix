@@ -29,7 +29,8 @@ import {
 } from "../DesktopSettingsPrimitives";
 import { Action, Keycap, Notice, Stack, StatusGlyph, Text, useUiTokens } from "../../ui/primitives";
 import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
-import { passiveReading } from "./passiveUsage";
+import { passiveReading, passiveSpendEntriesFromCards } from "./passiveUsage";
+import { PassiveSpendPanel } from "../../supply/PassiveSpendPanel";
 import { UsageQuotaAccountActions } from "./UsageQuotaAccountActions";
 import { matchingSettingsRows, usageSettingsAccountRows } from "./settingsSearch";
 
@@ -653,6 +654,11 @@ export function UsageQuotasSection() {
         </Text>
       )}
       <RefreshUsageRow usage={usage} />
+      {passiveSpendEntriesFromCards([...cards.values()]).length > 0 && (
+        <Box sx={{ px: uiSize(10), pt: uiSize(8) }}>
+          <PassiveSpendPanel entries={passiveSpendEntriesFromCards([...cards.values()])} />
+        </Box>
+      )}
     </Box>
   );
 }

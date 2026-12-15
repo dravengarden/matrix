@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(all(feature = "full", feature = "test-support"))]
+mod p9b;
 use custody::{Binding, Operation};
 use descriptor::{Trust, cloudflare, install};
 use destination::{Resolution, Resolver, parse, pin};

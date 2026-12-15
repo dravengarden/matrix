@@ -52,6 +52,7 @@ const settingsRows: Readonly<Record<number, Readonly<Record<string, string>>>> =
   },
   [SETTINGS_V4_INDEX.providers]: {
     a: "Accounts sign-in OAuth device-code API key subscriptions authentication shared browser groups admission revocation provider",
+    s: "Model supply OpenRouter Serving Host ZDR Relace Fast Apply Embed grants Cloudflare Workers AI Custom Endpoint shortlist",
     c: "Provider catalog signed releases versions update",
     m: "Machine plugin installations signed Provider versions status upgrades rollouts",
   },

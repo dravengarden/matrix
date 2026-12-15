@@ -15,6 +15,7 @@ import type { ProviderSettingsIntent } from "../../SettingsShell";
 import { Action, Notice, StatusBadge, useUiTokens } from "../../ui/primitives";
 import { UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 import { SettingsCard, SettingsGroup } from "./SettingsCard";
+import { SupplySetupPanel } from "../../supply/SupplySetupPanel";
 
 function ProviderCatalogSummary(): React.JSX.Element {
   const { catalog, error, refresh } = useProviderCatalog();
@@ -186,7 +187,7 @@ export function Section5ProvidersAccounts({
 }): React.JSX.Element {
   return (
     <Stack spacing={0} data-section-5-providers-accounts>
-      <SettingsGroup title="Accounts" shortcuts="a">
+      <SettingsGroup title="Accounts" shortcuts="as">
         <SettingsCard
           title="Accounts & sign-in"
           shortcut="A"
@@ -204,6 +205,14 @@ export function Section5ProvidersAccounts({
             autoBeginAuthentication={providerIntent?.autoBeginAuthentication}
             authenticationRequestId={providerIntent?.requestId}
           />
+        </SettingsCard>
+        <SettingsCard
+          title="Model supply & endpoints"
+          shortcut="S"
+          description="Provider presets, OpenRouter Serving Hosts, Relace grants and Custom Endpoints"
+          icon={<ExtensionOutlined />}
+        >
+          <SupplySetupPanel />
         </SettingsCard>
       </SettingsGroup>
       <SettingsGroup title="Provider software" shortcuts="cm">

@@ -119,6 +119,20 @@ impl Projection {
         service.account(&id)?.enroll_pi(&target, token)
     }
     #[cfg(feature = "full")]
+    pub fn rotate_origin(
+        &self,
+        service: &crate::provider_service::ProviderAuthService,
+        d: &super::descriptor::Verified,
+        token: &str,
+        owner_confirmed: bool,
+    ) -> Result<()> {
+        let target = self.vault_target(d)?;
+        let id = serde_json::from_value(serde_json::Value::String(self.binding.account.clone()))?;
+        service
+            .account(&id)?
+            .rotate_pi_origin(&target, token, owner_confirmed)
+    }
+    #[cfg(feature = "full")]
     pub fn seal(
         &self,
         service: &crate::provider_service::ProviderAuthService,

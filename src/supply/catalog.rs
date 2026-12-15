@@ -1,4 +1,7 @@
 //! Controller selection on exact, owner-visible, immutable catalog edges.
+pub mod custom;
+pub mod grants;
+pub mod openrouter;
 use super::{
     custody::{Launch, Projection, SignedLaunch},
     descriptor::Verified,

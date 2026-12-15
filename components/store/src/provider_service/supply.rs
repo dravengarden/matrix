@@ -197,6 +197,54 @@ impl ProviderAuthService {
         })
     }
 
+    /// Rebind a Tier 3 Custom Endpoint after an origin change. Requires explicit
+    /// owner confirmation, the same `owner/account/provider_key/ordinary` schema,
+    /// a different lineage, and a strictly incremented credential generation.
+    pub fn rotate_pi_origin(
+        &self,
+        target: &PiVaultTarget,
+        token: &str,
+        owner_confirmed: bool,
+    ) -> Result<()> {
+        ensure!(
+            owner_confirmed,
+            "origin change requires explicit owner confirmation"
+        );
+        let scope = &target.projection.binding;
+        let credential = Credential {
+            issuer: scope.supply_v1.clone(),
+            account: scope.account.clone(),
+            owner: scope.owner.clone(),
+            audience: target.audience.clone(),
+            token: token.into(),
+        };
+        target.validate(&self.account_id, &credential)?;
+        let generation = scope.generation;
+        let lineage = target.lineage()?;
+        let projection = serde_json::to_string(&target.projection)?;
+        let payload = serde_json::to_vec(&credential)?;
+        let _lock = self.providers.write();
+        let previous = self.pi_head()?.context("missing Pi custody")?;
+        let old: Projection = serde_json::from_str(&previous.projection)?;
+        ensure!(
+            old.binding.owner == scope.owner
+                && old.binding.account == scope.account
+                && old.binding.supply_v1 == scope.supply_v1
+                && scope.supply_v1.credential_schema == "ordinary-api-key-v1"
+                && previous.lineage != lineage
+                && previous.generation.checked_add(1) == Some(generation)
+                && !payload.is_empty()
+                && projection.len() <= 4096,
+            "invalid Pi origin rotation"
+        );
+        self.write_pi_head(&PiRecord {
+            generation,
+            lineage,
+            projection,
+            payload: Some(payload),
+        })
+    }
+
     fn current_pi(&self, generation: u64, projection: &str) -> Result<PiRecord> {
         let record = self.pi_head()?.context("missing Pi custody")?;
         ensure!(

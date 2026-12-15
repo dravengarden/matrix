@@ -1,5 +1,6 @@
 //! Closed inference transport. Requests have no caller-defined headers,
 //! forwarding fields, endpoint overrides, or caller-selected wire models.
+pub mod embeddings;
 use super::{
     SupplyV1,
     descriptor::{Auth, Protocol, Verified},

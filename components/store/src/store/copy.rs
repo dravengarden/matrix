@@ -186,6 +186,10 @@ const TABLES: &[&str] = &[
     "offerings",
     "agent_offering_shortlists",
     "pi_dispatch_reservations",
+    "specialized_tool_grants",
+    "specialized_tool_holds",
+    "custom_endpoints",
+    "passive_spend_ledger",
     "agent_replacements",
     "binding_snapshots",
     "automation_revision_bindings",
@@ -598,6 +602,12 @@ fn require_tables(
     Ok(())
 }
 
+const P9B_TABLES: &[&str] = &[
+    "specialized_tool_grants",
+    "specialized_tool_holds",
+    "custom_endpoints",
+    "passive_spend_ledger",
+];
 const SUPPLY_TABLES: &[&str] = &[
     "providers",
     "models",
@@ -614,8 +624,14 @@ const POLICY_TABLES: &[&str] = &[
     "session_policy_intents",
 ];
 
-async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool)> {
+async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool, bool)> {
     let available = postgres_tables(snapshot).await?;
+    let pre_p9b = P9B_TABLES.iter().all(|name| !available.contains(*name))
+        && !sql::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 147 AND success)",
+        )
+        .fetch_one(&mut *snapshot)
+        .await?;
     let pre_dispatch = !available.contains("pi_dispatch_reservations")
         && !sql::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version >= 146 AND success)",
@@ -637,12 +653,13 @@ async fn check_source(snapshot: &mut PgConnection) -> Result<(bool, bool, bool)>
             .iter()
             .chain(EVAL_LEDGER_TABLES)
             .copied()
+            .filter(|name| !pre_p9b || !P9B_TABLES.contains(name))
             .filter(|name| !pre_dispatch || *name != "pi_dispatch_reservations")
             .filter(|name| !pre_supply || !SUPPLY_TABLES.contains(name))
             .filter(|name| !legacy || !POLICY_TABLES.contains(name)),
         "PostgreSQL",
     )?;
-    Ok((legacy, pre_supply, pre_dispatch))
+    Ok((legacy, pre_supply, pre_dispatch, pre_p9b))
 }
 
 async fn copy_snapshot(
@@ -658,7 +675,7 @@ async fn copy_snapshot(
         .execute(&mut *snapshot)
         .await
         .context("configuring source snapshot")?;
-    let (legacy, pre_supply, pre_dispatch) = check_source(&mut snapshot).await?;
+    let (legacy, pre_supply, pre_dispatch, pre_p9b) = check_source(&mut snapshot).await?;
     require_tables(
         &sqlite_tables(main).await?,
         TABLES.iter().copied(),
@@ -704,6 +721,7 @@ async fn copy_snapshot(
             if (legacy && POLICY_TABLES.contains(&table))
                 || (pre_supply && SUPPLY_TABLES.contains(&table))
                 || (pre_dispatch && table == "pi_dispatch_reservations")
+                || (pre_p9b && P9B_TABLES.contains(&table))
             {
                 copied.insert(table.to_owned(), 0);
                 continue;
@@ -1159,6 +1177,10 @@ mod tests {
             "INSERT INTO models VALUES ('o','mdl-00000001',1,'{}')",
             "INSERT INTO offerings VALUES ('o','off-00000001',1,'prv-00000001',1,'mdl-00000001',1,'{}')",
             "INSERT INTO agent_offering_shortlists VALUES ('o','a',1,'off-00000001',1,TRUE)",
+            "INSERT INTO specialized_tool_grants VALUES ('o','stg-00000001','a',1,'relace.embed',1,'embed','off-00000001',1,'12345678-1234-1234-1234-123456789abc',1,'ent-00000001',9999999999999,1000000,100000,50000,FALSE,1000,NULL)",
+            "INSERT INTO specialized_tool_holds VALUES ('o','op-embed-1','stg-00000001','embed',50000,NULL,'uncertain',NULL,1000,1000)",
+            "INSERT INTO custom_endpoints VALUES ('o','custom-llm',1,'Custom LLM','https://llm.example.org/v1/chat/completions','https://llm.example.org','/v1/chat/completions','openai_chat',1,'[\"llama-3\"]',repeat('b',64),1000)",
+            "INSERT INTO passive_spend_ledger VALUES ('o','rcpt-1','turn-1','12345678-1234-1234-1234-123456789abc','ent-00000001','openrouter','off-00000001',1,'mdl-00000001','pi','a',1,'anthropic','reported',4200,'api_usd','turn',1000,500,1000)",
         ] {
             source.execute_for_test(statement).await.unwrap();
         }
@@ -1180,6 +1202,9 @@ mod tests {
             .unwrap();
         assert_eq!(report.tables["pi_dispatch_reservations"], 1);
         for table in SUPPLY_TABLES {
+            assert_eq!(report.tables[*table], 1);
+        }
+        for table in P9B_TABLES {
             assert_eq!(report.tables[*table], 1);
         }
         assert_eq!(report.integrity_check, "ok");

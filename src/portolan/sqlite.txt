@@ -41,6 +41,7 @@ ci_hosts
 ci_jobs
 ci_workers
 core_security_authority
+custom_endpoints
 doc_translation_cache
 draft_document_history
 draft_document_operations
@@ -78,6 +79,7 @@ notification_deliveries
 notification_intents
 offerings
 oidc_logout_jtis
+passive_spend_ledger
 peer_notices
 peer_watches
 pi_dispatch_reservations
@@ -154,6 +156,8 @@ session_worker_task_observations
 sessions
 settings
 skills
+specialized_tool_grants
+specialized_tool_holds
 standalone_browser_operations
 standalone_browsers
 subagent_definitions
