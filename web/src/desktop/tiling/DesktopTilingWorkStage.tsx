@@ -1,18 +1,28 @@
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
 import { Box, Stack } from "@mui/material";
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useContext,
+  useState,
+} from "react";
 import { Notice, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
 import { ComposerRecovery } from "../../PutBackButton";
 import { DesktopConversationReader } from "../reader";
 import { useStageReaderProps } from "../reader/useStageReaderProps";
 import { useDesktopAttention } from "../attention/attentionContext";
-import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { DesktopWorkspaceContext, useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { DesktopApprovalDock } from "../DesktopApprovalDock";
 import { DesktopReadOnlySystemSession } from "../DesktopShellResilienceHost";
 import type { SessionMeta } from "../../protocol";
 import type { PaneSlot, PaneSlotId, StageSurface, TilingState } from "../stage/tilingStore";
 import { activePaneSurface } from "../stage/tilingStore";
-import { useDesktopStage } from "./stageContext";
+import { DesktopStageContext, useDesktopStage } from "./stageContext";
 import { DesktopWorkTabStrip } from "./DesktopWorkTabStrip";
 import { BranchSwitcherModal } from "../../LineageBranchSwitcher";
 import { useBranchRelationCount } from "../../lineage/useLineageBranchStore";
@@ -49,6 +59,16 @@ export function surfaceKey(surface: StageSurface | null | undefined): string {
     : `${surface.kind}:${session.length}:${session}:${surface.itemId}`;
 }
 
+const TabActionsContext = createContext<ReturnType<typeof useDesktopStage>["tabActions"] | null>(
+  null,
+);
+
+function useTabActions() {
+  const actions = useContext(TabActionsContext);
+  if (!actions) throw new Error("Missing stage tab actions");
+  return actions;
+}
+
 const StageReader = memo(function StageReader({
   session,
   paneId,
@@ -59,36 +79,38 @@ const StageReader = memo(function StageReader({
   onOpenBranches: (sessionId: string) => void;
 }) {
   const props = useStageReaderProps(session);
-  const stage = useDesktopStage();
+  const { showTab } = useTabActions();
   const writable = writableSession(session);
   const relationCount = useBranchRelationCount(session.id);
   const openBranches = useCallback(() => onOpenBranches(session.id), [onOpenBranches, session.id]);
-  const showTab = useRef(stage.showTab);
-  showTab.current = stage.showTab;
   const onOpenMessageDocument = useCallback(
     (id: string) =>
-      showTab.current(paneId, {
+      showTab(paneId, {
         // Keep the persisted tab identity; only the presentation name changes.
         id: `reply:${id}`,
         surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
       }),
-    [paneId, session.id],
+    [paneId, session.id, showTab],
   );
   return (
-    <StageReaderLifecycle session={session} paneId={paneId}>
-      <DesktopDocRefHost sessionId={session.id}>
+    <DesktopDocRefHost sessionId={session.id}>
+      <StageReaderLifecycle session={session} paneId={paneId}>
         <DesktopConversationReader
           {...props}
           paneId={paneId}
           onOpenMessageDocument={onOpenMessageDocument}
           onOpenBranches={writable || relationCount > 0 ? openBranches : undefined}
         />
-      </DesktopDocRefHost>
-    </StageReaderLifecycle>
+      </StageReaderLifecycle>
+    </DesktopDocRefHost>
   );
 });
 
-function StageReaderLifecycle({ session, paneId, children }: {
+function StageReaderLifecycle({
+  session,
+  paneId,
+  children,
+}: {
   session: SessionMeta;
   paneId: PaneSlotId;
   children: React.ReactNode;
@@ -113,10 +135,19 @@ function StageReaderLifecycle({ session, paneId, children }: {
     if (promptOwns || !writable) close();
   }, [promptOwns, writable, close]);
   const readerOwnsKeys = workspace.focusedRegion === "conversation.transcript";
+  // The legacy reader controller reads only pane ownership, transcript
+  // scope and Vim eligibility. Keep the full dock and document route owners
+  // outside these snapshots so they always see the current binding and layout.
+  const focused = stage.state.focusedPaneId === paneId;
+  const inScope = focused && readerOwnsKeys;
+  const vimEligible = inScope && workspace.mode === "normal" && workspace.selectedSplitter === null;
+  const readerStage = useMemo(() => stage, [stage.tiling, focused]);
+  const readerWorkspace = useMemo(
+    () => (focused ? workspace : { ...workspace, focusedRegion: null }),
+    [focused, inScope, vimEligible],
+  );
   const lifecycleInScope =
-    stage.hasPrompt &&
-    stage.prompt.bound !== null &&
-    (readerOwnsKeys ? stage.state.focusedPaneId === paneId : promptOwns);
+    stage.hasPrompt && stage.prompt.bound !== null && (readerOwnsKeys ? focused : promptOwns);
   const lifecycle = writable
     ? {
         stop: {
@@ -151,13 +182,16 @@ function StageReaderLifecycle({ session, paneId, children }: {
     : undefined;
   return (
     <ComposerRecovery.Provider value={!session.system}>
-      <ReaderLifecycle.Provider value={lifecycle}>{children}</ReaderLifecycle.Provider>
+      <ReaderLifecycle.Provider value={lifecycle}>
+        <DesktopStageContext.Provider value={readerStage}>
+          <DesktopWorkspaceContext.Provider value={readerWorkspace}>
+            {children}
+          </DesktopWorkspaceContext.Provider>
+        </DesktopStageContext.Provider>
+      </ReaderLifecycle.Provider>
       {writable && !promptOwns && <PromptSessionConfirm key={confirmation.sessionId} data={confirmation} />}
       {writable && providerUpdateOpen && providerUpdate && (
-        <ProviderUpdateDialog
-          session={session}
-          onClose={() => setProviderUpdateOpen(false)}
-        />
+        <ProviderUpdateDialog session={session} onClose={() => setProviderUpdateOpen(false)} />
       )}
     </ComposerRecovery.Provider>
   );
@@ -181,7 +215,7 @@ function SessionTile({
   );
 }
 
-function TileContent({
+function PaneBody({
   pane,
   onOpenBranches,
 }: {
@@ -191,6 +225,44 @@ function TileContent({
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
+  const reviewAllowed =
+    surface?.kind === "review" &&
+    !!session &&
+    (session.id === stage.root?.id ||
+      (surface.itemId.startsWith("file:") &&
+        desktopRootKey(session.id, stage.parents) === stage.root?.id));
+  return (
+    <TileContent
+      key={surfaceKey(surface)}
+      paneId={pane.id}
+      surface={surface}
+      session={session}
+      reviewAllowed={reviewAllowed}
+      pinnedTab={surface?.kind === "pinned_doc" ? pane.activeTabId : null}
+      focused={surface?.kind === "pinned_doc" && stage.state.focusedPaneId === pane.id}
+      onOpenBranches={onOpenBranches}
+    />
+  );
+}
+
+const TileContent = memo(function TileContent({
+  paneId,
+  surface,
+  session,
+  reviewAllowed,
+  pinnedTab,
+  focused,
+  onOpenBranches,
+}: {
+  paneId: PaneSlotId;
+  surface: StageSurface | null;
+  session: SessionMeta | undefined;
+  reviewAllowed: boolean;
+  pinnedTab: string | null;
+  focused: boolean;
+  onOpenBranches: (sessionId: string) => void;
+}) {
+  const actions = useTabActions();
   if (!surface)
     return (
       <Stack
@@ -207,51 +279,73 @@ function TileContent({
           icon={<Box component="span">+</Box>}
           shortcut="␣WN"
           label="New work tab"
-          onClick={() => stage.setNewTabPane(pane.id)}
+          onClick={() => actions.setNewTabPane(paneId)}
         />
       </Stack>
     );
-  if (surface.kind === "pinned_doc") return <StagePinnedDoc id={surface.itemId} focused={stage.state.focusedPaneId === pane.id} {...(surface.readingMode ? { mode: surface.readingMode } : {})} {...(surface.readingRequest !== undefined ? { readingRequest: surface.readingRequest } : {})} close={() => stage.closeTab(pane.id, pane.activeTabId!)} />;
-  if (surface.kind === "draft") return <StageDraftReader id={surface.itemId} paneId={pane.id} />;
+  if (surface.kind === "pinned_doc")
+    return (
+      <StagePinnedDoc
+        id={surface.itemId}
+        focused={focused}
+        {...(surface.readingMode ? { mode: surface.readingMode } : {})}
+        {...(surface.readingRequest !== undefined
+          ? { readingRequest: surface.readingRequest }
+          : {})}
+        close={() => actions.closeTab(paneId, pinnedTab!)}
+      />
+    );
+  if (surface.kind === "draft") return <StageDraftReader id={surface.itemId} paneId={paneId} />;
   if (!session) return <Notice tone="warning">This session is no longer available.</Notice>;
   switch (surface.kind) {
     case "session":
-      return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
+      return <SessionTile session={session} paneId={paneId} onOpenBranches={onOpenBranches} />;
     case "review": {
       const source = surface.itemId.startsWith("file:");
       // Ordinary Review is ambient to Main. A file ref has an explicit
       // origin and may read an attached child's worktree in the root layout.
       // Never substitute Main's checkout for a child's ref.
-      return session.id === stage.root?.id ||
-        (source && desktopRootKey(session.id, stage.parents) === stage.root?.id) ? (
+      return reviewAllowed ? (
         <Suspense fallback={null}>
-          <DesktopReviewView active {...(source ? {
-            sourceRef: { sessionId: session.id, path: surface.itemId.slice("file:".length), ...(surface.sourceRequest !== undefined ? { request: surface.sourceRequest } : {}), ...(surface.line !== undefined ? { line: surface.line } : {}) },
-          } : {})} />
+          <DesktopReviewView
+            active
+            {...(source
+              ? {
+                  sourceRef: {
+                    sessionId: session.id,
+                    path: surface.itemId.slice("file:".length),
+                    ...(surface.sourceRequest !== undefined
+                      ? { request: surface.sourceRequest }
+                      : {}),
+                    ...(surface.line !== undefined ? { line: surface.line } : {}),
+                  },
+                }
+              : {})}
+          />
         </Suspense>
       ) : (
         <Notice tone="neutral">Choose this session’s worktree in the root’s Code Review.</Notice>
       );
     }
     case "plan":
-      return <StageArtifactPane sessionId={session.id} paneId={pane.id} root="" plan />;
+      return <StageArtifactPane sessionId={session.id} paneId={paneId} root="" plan />;
     case "artifact":
     case "doc":
       return (
         <StageArtifactPane
           sessionId={session.id}
-          paneId={pane.id}
+          paneId={paneId}
           root={surface.itemId === "workspace" ? "" : surface.itemId}
           document={surface.kind === "doc"}
         />
       );
     case "tasks":
     case "call":
-      return <StageTaskPane parent={session.id} taskKey={surface.itemId} paneId={pane.id} />;
+      return <StageTaskPane parent={session.id} taskKey={surface.itemId} paneId={paneId} />;
     default:
       return <Notice tone="neutral">This surface is not available in this session.</Notice>;
   }
-}
+});
 
 export function gridGeometry(
   state: Pick<TilingState, "preset" | "columnRatio" | "rowRatio" | "zoomedPaneId">,
@@ -334,43 +428,41 @@ export function DesktopTilingWorkStage() {
         bgcolor: tokens.surface.canvas,
       }}
     >
-      {stage.visiblePanes.map((pane) => (
-        <Box
-          component="section"
-          key={pane.id}
-          aria-label={`Work pane ${pane.id}`}
-          data-desktop-pane="conversation"
-          data-desktop-stage-pane={pane.id}
-          data-cockpit-focused={
-            stage.state.focusedPaneId === pane.id && workspace.focusedPane === "conversation"
-              ? "true"
-              : undefined
-          }
-          tabIndex={-1}
-          // A pane is selected before an action or text-field click; just
-          // focusing a pane is observation, not a worker-open operation.
-          onPointerDownCapture={() => activate(pane.id)}
-          onFocusCapture={() => activate(pane.id)}
-          sx={{
-            ...grid.areaFor(pane.id),
-            position: "relative",
-            display: "flex",
-            flexDirection: "column",
-            minWidth: 0,
-            minHeight: 0,
-            overflow: "hidden",
-            containerType: "inline-size",
-            outline: "none",
-          }}
-        >
-          <DesktopWorkTabStrip pane={pane} />
-          <TileContent
-            key={surfaceKey(activePaneSurface(pane))}
-            pane={pane}
-            onOpenBranches={branches.setSessionId}
-          />
-        </Box>
-      ))}
+      <TabActionsContext.Provider value={stage.tabActions}>
+        {stage.visiblePanes.map((pane) => (
+          <Box
+            component="section"
+            key={pane.id}
+            aria-label={`Work pane ${pane.id}`}
+            data-desktop-pane="conversation"
+            data-desktop-stage-pane={pane.id}
+            data-cockpit-focused={
+              stage.state.focusedPaneId === pane.id && workspace.focusedPane === "conversation"
+                ? "true"
+                : undefined
+            }
+            tabIndex={-1}
+            // A pane is selected before an action or text-field click; just
+            // focusing a pane is observation, not a worker-open operation.
+            onPointerDownCapture={() => activate(pane.id)}
+            onFocusCapture={() => activate(pane.id)}
+            sx={{
+              ...grid.areaFor(pane.id),
+              position: "relative",
+              display: "flex",
+              flexDirection: "column",
+              minWidth: 0,
+              minHeight: 0,
+              overflow: "hidden",
+              containerType: "inline-size",
+              outline: "none",
+            }}
+          >
+            <DesktopWorkTabStrip pane={pane} />
+            <PaneBody pane={pane} onOpenBranches={branches.setSessionId} />
+          </Box>
+        ))}
+      </TabActionsContext.Provider>
       {grid.columns && (
         <DesktopStageSplitter id="columns" sx={{ gridColumn: "2", gridRow: "1 / -1" }} />
       )}
