@@ -46,7 +46,7 @@ impl Inference<'_> {
         &self,
         issuer: &SupplyV1,
         resolver: impl Resolver + Send + 'static,
-        release: impl FnOnce() -> Result<String>,
+        release: impl FnOnce() -> Result<super::custody::Enrolled>,
     ) -> Result<Value> {
         issuer.floor(Some(self.descriptor))?.admit(None)?;
         let endpoint = self.descriptor.endpoint(self.account_id)?;
@@ -54,12 +54,9 @@ impl Inference<'_> {
         let target = endpoint.clone();
         let client =
             tokio::task::spawn_blocking(move || destination::client(&target, &resolver)).await??;
-        let token = release()?;
-        let key = Credential {
-            issuer,
-            audience: endpoint.as_str(),
-            token: &token,
-        };
+        let stored = release()?;
+        let key = stored.key();
+        ensure!(issuer == key.issuer, "wrong credential issuer");
         self.authorize(&key)?;
         let request = client.post(endpoint.clone()).json(&body);
         let request = match self.descriptor.auth() {

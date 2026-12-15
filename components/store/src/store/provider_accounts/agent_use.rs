@@ -31,6 +31,29 @@ impl AgentInitiatedUse {
     }
 }
 
+/// Pi is interactive-only even when the underlying subscription or stored
+/// account policy allows agents. Keep the stored preference for other runtimes.
+pub fn interactive_only(provider: &str) -> bool {
+    provider == "matrix-pi" || provider.starts_with("matrix-pi-")
+}
+
+/// Restrict method evidence to the authenticated package and Account issuer.
+pub fn pi_methods(
+    manifest: &cowboy_provider_sdk::ProviderManifest,
+    vendor: &str,
+) -> Vec<BackendMethod> {
+    if manifest.id != "matrix-pi" || vendor.is_empty() {
+        return vec![];
+    }
+    manifest
+        .backends
+        .iter()
+        .flatten()
+        .filter(|b| b.available && b.vendor == vendor)
+        .flat_map(|b| b.methods.iter().cloned())
+        .collect()
+}
+
 /// Choose a unique signed method by schema before consulting owner policy.
 /// A kind supplied by metadata cannot disambiguate conflicting signed methods.
 #[must_use]
@@ -41,34 +64,45 @@ pub fn effective_agent_initiated_use(
     let Some(row) = account else {
         return AgentInitiatedUse::Deny;
     };
-    classify(
-        &row.kind,
-        &row.credential_schema,
-        row.agent_initiated_use.as_deref(),
-        methods,
-    )
+    let Some(default) = verified_default(&row.kind, &row.credential_schema, &row.custody, methods)
+    else {
+        return AgentInitiatedUse::Deny;
+    };
+    owner_policy(default, row.agent_initiated_use.as_deref())
 }
-fn classify(
+
+/// Missing or contradictory method evidence is distinct from a paid API
+/// default. Even a manual launch requires a proven method.
+pub fn verified_default(
     kind: &str,
     schema: &str,
-    explicit: Option<&str>,
+    custody: &str,
     methods: &[BackendMethod],
-) -> AgentInitiatedUse {
+) -> Option<AgentInitiatedUse> {
     use AgentInitiatedUse::{Allow, Deny};
-    let mut matches = methods
+    use cowboy_provider_sdk::backend::Custody;
+    let mut candidates = methods
         .iter()
         .filter(|m| !schema.is_empty() && m.credential_schema == schema);
-    let Some(method) = matches.next() else {
-        return Deny;
-    };
-    if matches.next().is_some() || method.id.is_empty() {
-        return Deny;
+    let method = candidates.next()?;
+    if candidates.next().is_some()
+        || method.id.is_empty()
+        || !matches!(
+            (method.custody, custody),
+            (Custody::Portable, "portable") | (Custody::MachineNative, "machine_native")
+        )
+    {
+        return None;
     }
-    let default = match (method.kind, kind) {
-        (CredentialKind::ApiKey, "api_key") => Deny,
-        (CredentialKind::Subscription, "subscription") => Allow,
-        _ => return Deny,
-    };
+    match (method.kind, kind) {
+        (CredentialKind::ApiKey, "api_key") => Some(Deny),
+        (CredentialKind::Subscription, "subscription") => Some(Allow),
+        _ => None,
+    }
+}
+
+fn owner_policy(default: AgentInitiatedUse, explicit: Option<&str>) -> AgentInitiatedUse {
+    use AgentInitiatedUse::Deny;
     explicit.map_or(default, |value| {
         AgentInitiatedUse::parse(value).unwrap_or(Deny)
     })
@@ -78,6 +112,31 @@ fn classify(
 mod tests {
     use super::*;
     use cowboy_provider_sdk::backend::Custody;
+    fn classify(
+        kind: &str,
+        schema: &str,
+        explicit: Option<&str>,
+        methods: &[BackendMethod],
+    ) -> AgentInitiatedUse {
+        verified_default(kind, schema, "portable", methods)
+            .map_or(AgentInitiatedUse::Deny, |v| owner_policy(v, explicit))
+    }
+    #[test]
+    fn contradictory_custody_precedes_default_and_override() {
+        let mut native = method("signed", CredentialKind::Subscription);
+        native.custody = Custody::MachineNative;
+        let methods = [native];
+        assert_eq!(
+            verified_default("subscription", "signed", "machine_native", &methods),
+            Some(AgentInitiatedUse::Allow)
+        );
+        for policy in [None, Some("allow")] {
+            assert_eq!(
+                classify("subscription", "signed", policy, &methods),
+                AgentInitiatedUse::Deny
+            );
+        }
+    }
     fn method(schema: &str, kind: CredentialKind) -> BackendMethod {
         BackendMethod {
             id: schema.into(),

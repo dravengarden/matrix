@@ -322,19 +322,25 @@ impl Store {
             for c in choices {
                 let payload:String=sql::query_scalar("SELECT o.payload FROM offerings o JOIN providers p ON p.owner_user_id=o.owner_user_id AND p.id=o.provider_id AND p.revision=o.provider_revision JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE o.owner_user_id=$1 AND o.id=$2 AND o.revision=$3 AND m.account_id=$4").bind(owner).bind(&c.offering_id).bind(c.offering_revision).bind(&definition.account_id).fetch_one(&mut *tx).await?;
                 let card: Card = serde_json::from_str(&payload)?;
+                let Card::Offering {
+                    task: Task::Agentic,
+                    protocol,
+                    ..
+                } = card
+                else {
+                    anyhow::bail!("incompatible offering");
+                };
                 ensure!(
                     matches!(
-                        card,
-                        Card::Offering {
-                            task: Task::Agentic,
-                            protocol: Protocol::OpenaiChat
-                                | Protocol::OpenaiResponses
-                                | Protocol::AnthropicMessages,
-                            ..
-                        }
+                        (protocol, definition.backend_id.as_str()),
+                        (Protocol::OpenaiChat, "pi.openai_chat")
+                            | (Protocol::OpenaiResponses, "pi.openai_responses")
+                            | (Protocol::AnthropicMessages, "pi.anthropic_messages")
                     ),
                     "incompatible offering"
                 );
+            }
+            for c in choices {
                 sql::query("INSERT INTO agent_offering_shortlists VALUES($1,$2,$3,$4,$5,$6)")
                     .bind(owner)
                     .bind(&agent.id)
@@ -392,7 +398,10 @@ impl Store {
     pub async fn supply_links(&self, owner: &str, facet: Facet) -> Result<Vec<(String, String)>> {
         let query = match facet {
             Facet::Provider => {
-                "SELECT DISTINCT p.id,'account:'||m.account_id FROM providers p JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE p.owner_user_id=$1 ORDER BY 1,2 LIMIT 4097"
+                "SELECT DISTINCT p.id,'account:'||m.account_id FROM providers p JOIN account_metadata m ON m.owner_user_id=p.owner_user_id AND m.vendor=p.provider_key WHERE p.owner_user_id=$1
+                 UNION ALL SELECT provider_id,'offering:'||id FROM offerings o
+                 WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=o.owner_user_id AND h.id=o.id)
+                 ORDER BY 1,2 LIMIT 4097"
             }
             Facet::Model => {
                 "SELECT model_id,'offering:'||id FROM offerings o WHERE owner_user_id=$1 AND revision=(SELECT MAX(revision) FROM offerings h WHERE h.owner_user_id=o.owner_user_id AND h.id=o.id) ORDER BY 1,2 LIMIT 4097"
@@ -447,6 +456,7 @@ mod tests {
                 },
             )
             .await?;
+        let provider_id = provider.id.clone();
         let offering = Card::Offering {
             provider,
             model: first,
@@ -460,7 +470,15 @@ mod tests {
             capabilities: BTreeMap::new(),
         };
         assert!(store.append_supply("x", None, &offering).await.is_err());
-        store.append_supply("o", None, &offering).await?;
+        let first_offer = store.append_supply("o", None, &offering).await?;
+        store
+            .append_supply("o", Some(&first_offer), &offering)
+            .await?;
+        assert_eq!(
+            store.supply_links("o", Facet::Provider).await?,
+            vec![(provider_id, format!("offering:{}", first_offer.id))]
+        );
+        assert!(store.supply_links("x", Facet::Provider).await?.is_empty());
         let raw = serde_json::to_string(&model)?;
         let rows = vec![
             ("one".into(), 1, true, raw.clone()),

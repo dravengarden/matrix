@@ -2,7 +2,7 @@
 //! their exact signature, generation and projection paths.
 use super::*;
 use cowboy::supply::{
-    custody::{Lookup, Operation, Projection},
+    custody::{Enrolled, Lookup, Operation, Projection},
     descriptor::{Verified, builtin},
 };
 
@@ -110,7 +110,7 @@ impl MachinePluginStore {
         if e.action == ProviderAuthAction::Wipe {
             ensure!(payload.is_empty(), "wipe carries data");
         } else {
-            projection.validate_token(d, std::str::from_utf8(&payload)?)?;
+            serde_json::from_slice::<Enrolled>(&payload)?.validate(&projection, d)?;
             if let Some(old) = &previous {
                 ensure!(
                     old.action == ProviderAuthAction::Apply
@@ -139,7 +139,7 @@ impl MachinePluginStore {
         })
     }
     /// Read only the generation named by the signed launch or recovery proof.
-    fn open_pi_projection(&self, expected: &Projection, d: &Verified) -> Result<String> {
+    fn open_pi_projection(&self, expected: &Projection, d: &Verified) -> Result<Enrolled> {
         let _guard = self.auth_candidates.lock();
         let envelope = self
             .read_pi_replica(expected, d)?
@@ -148,16 +148,16 @@ impl MachinePluginStore {
             envelope.action == ProviderAuthAction::Apply,
             "revoked supply"
         );
-        let token = String::from_utf8(self.encryption.open(&envelope)?)?;
-        expected.validate_token(d, &token)?;
-        Ok(token)
+        let stored: Enrolled = serde_json::from_slice(&self.encryption.open(&envelope)?)?;
+        stored.validate(expected, d)?;
+        Ok(stored)
     }
 }
 
 impl MachinePluginStore {
-    fn verify_pi_frame(&self, proof: &[u8], signature: &str) -> Result<()> {
+    fn verify_pi_frame(&self, domain: &[u8], proof: &[u8], signature: &str) -> Result<()> {
         use crate::machine_auth::{PROVIDER_AUTH_SIGNATURE_NAMESPACE, verify_namespaced};
-        let mut message = b"matrix-pi-launch-v1\n".to_vec();
+        let mut message = domain.to_vec();
         message.extend_from_slice(proof);
         let pin = self.auth_base.join("service.pub");
         ensure!(
@@ -186,7 +186,11 @@ impl MachinePluginStore {
             lookup.machine_key == self.encryption.public_key() && lookup.projection == *expected,
             "wrong supply lookup"
         );
-        self.verify_pi_frame(&lookup.proof(purpose)?, &lookup.signature)?;
+        self.verify_pi_frame(
+            b"matrix-pi-lookup-v1\n",
+            &lookup.proof(purpose)?,
+            &lookup.signature,
+        )?;
         let _guard = self.auth_candidates.lock();
         let replica = self
             .read_pi_replica(expected, d)?
@@ -195,6 +199,24 @@ impl MachinePluginStore {
             replica.action == ProviderAuthAction::Apply,
             "revoked supply generation"
         );
+        Ok(())
+    }
+
+    // A paid operation is consumed across all generations and supplies.
+    // An empty or partial receipt also blocks retries after uncertain writes.
+    fn reserve_pi_operation(&self, operation_id: &str, proof: &[u8]) -> Result<()> {
+        ensure!(!operation_id.is_empty(), "missing operation");
+        let root = self.auth_base.join("pi-operations-v1");
+        crate::provider_account::prepare_private_directory(&root)?;
+        let op = root.join(format!("{:x}", Sha256::digest(operation_id)));
+        let mut receipt = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(op)?;
+        receipt.write_all(proof)?;
+        receipt.sync_all()?;
+        sync_directories(&[&root, &self.auth_base])?;
         Ok(())
     }
 
@@ -209,7 +231,7 @@ impl MachinePluginStore {
         use cowboy::supply::{destination::HostResolver, pi::Inference};
         let launch = &frame.launch;
         let projection = &launch.projection;
-        self.verify_pi_frame(&launch.proof()?, &frame.signature)?;
+        self.verify_pi_frame(b"matrix-pi-launch-v1\n", &launch.proof()?, &frame.signature)?;
         ensure!(
             launch.machine_key == self.encryption.public_key()
                 && launch.input_digest == format!("{:x}", Sha256::digest(input)),
@@ -225,16 +247,7 @@ impl MachinePluginStore {
         request
             .send(&projection.binding.supply_v1, HostResolver, || {
                 let token = self.open_pi_projection(projection, d)?;
-                let home = projection.binding.home(&self.auth_base)?;
-                let op = home.join(format!("op-{:x}", Sha256::digest(&launch.operation_id)));
-                let mut receipt = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(op)?;
-                receipt.write_all(&launch.proof()?)?;
-                receipt.sync_all()?;
-                sync_directories(&[&home])?;
+                self.reserve_pi_operation(&launch.operation_id, &launch.proof()?)?;
                 Ok(token)
             })
             .await
@@ -266,12 +279,21 @@ async fn supply_projection_wipe_and_recovery() -> Result<()> {
         descriptor_digest: d.digest().into(),
         account_id: Some("0123456789abcdef0123456789abcdef".into()),
     };
-    let apply = projection.seal(
-        &service,
-        &d,
-        machine.encryption_public_key(),
-        Some("fixture-token"),
-    )?;
+    projection.enroll(&service, &d, "fixture-token")?;
+    let apply = projection.seal(&service, &d, machine.encryption_public_key(), false)?;
+    let mut rotated = projection.clone();
+    rotated.binding.generation += 1;
+    machine.reserve_pi_operation("op", &projection.binding.frame(Operation::Launch, b"one")?)?;
+    assert!(
+        machine
+            .reserve_pi_operation("op", &rotated.binding.frame(Operation::Launch, b"two")?)
+            .is_err()
+    );
+    assert!(
+        machine
+            .reserve_pi_operation("op", &projection.binding.frame(Operation::Launch, b"one")?)
+            .is_err()
+    );
     machine.pin_service_key(&apply.service_public_key)?;
     machine.apply_auth(&apply).await?;
     let mut other = projection.clone();
@@ -314,14 +336,13 @@ async fn supply_projection_wipe_and_recovery() -> Result<()> {
                 .is_err()
         );
     }
-    let wipe = projection.seal(&service, &d, machine.encryption_public_key(), None)?;
+    let wipe = projection.seal(&service, &d, machine.encryption_public_key(), true)?;
     let mut forged = wipe.clone();
     forged.projection_schema = serde_json::to_string(&other)?;
     assert!(machine.apply_auth(&forged).await.is_err());
-    assert_eq!(
-        machine.open_pi_projection(&projection, &d)?,
-        "fixture-token"
-    );
+    machine
+        .open_pi_projection(&projection, &d)?
+        .validate(&projection, &d)?;
     machine.apply_auth(&wipe).await?;
     assert!(machine.open_pi_projection(&projection, &d).is_err());
     assert!(machine.apply_auth(&apply).await.is_err());

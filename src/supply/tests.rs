@@ -236,6 +236,13 @@ fn signed_fifth_and_protocols() -> Result<()> {
         .replace("cloudflare-workers-ai", "fifth")
         .replace("api.cloudflare.com", "api.example.org")
         .replace("true", "false");
+    for &(key, _) in crate::first_party_sources::PROVIDER_SOURCES {
+        assert!(
+            verify(&data.replace("fifth", key), 0, key, false).is_err(),
+            "{key}"
+        );
+    }
+
     for protocol in [
         "openai_chat",
         "openai_responses",
@@ -350,6 +357,29 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
         id: db.create_agent("owner", "Cloud", &def, None).await?,
         revision: 1,
     };
+    let mut incompatible = db
+        .supply_revision(
+            "owner",
+            crate::store::supply::Facet::Offering,
+            &Pin {
+                id: choice.offering_id.clone(),
+                revision: 1,
+            },
+        )
+        .await?;
+    if let Card::Offering { protocol, .. } = &mut incompatible {
+        *protocol = Protocol::OpenaiResponses;
+    }
+    let bad = db.append_supply("owner", None, &incompatible).await?;
+    let mismatch = Choice {
+        offering_id: bad.id,
+        offering_revision: bad.revision,
+    };
+    assert!(
+        db.bind_shortlist("owner", &agent, &choice, &[choice.clone(), mismatch])
+            .await
+            .is_err()
+    );
     db.bind_shortlist("owner", &agent, &choice, std::slice::from_ref(&choice))
         .await?;
     assert_eq!(
@@ -357,7 +387,17 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
             .await?,
         choice
     );
+    #[derive(Default)]
+    struct Fixture(std::cell::RefCell<Option<cowboy_provider_sdk::ProviderManifest>>);
+    impl catalog::sealed::Installed for Fixture {}
+    impl catalog::PiCatalog for Fixture {
+        fn signed_pi(&self) -> Option<(String, cowboy_provider_sdk::ProviderManifest)> {
+            Some(("fixture".into(), self.0.borrow().clone()?))
+        }
+    }
+    let catalog = Fixture::default();
     let request = |initiator| Admission {
+        catalog: &catalog,
         owner: "owner",
         agent: &agent,
         selection: Selector::Exact(&choice),
@@ -368,10 +408,61 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
         input: "hello",
         initiator,
     };
+    projection.enroll(&auth, &d, "opaque-first")?;
+    db.execute_for_test("UPDATE account_metadata SET agent_initiated_use='allow'")
+        .await?;
+    assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
+    assert!(request(Initiator::Person).sign(&db, &auth).await.is_err());
+    let method = pi_fixture(d.key())?;
+    let mut invalid = method.clone();
+    invalid.backends.as_mut().unwrap()[0].methods[0].custody =
+        cowboy_provider_sdk::backend::Custody::MachineNative;
+    catalog.0.replace(Some(invalid));
+    assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
+    assert!(request(Initiator::Person).sign(&db, &auth).await.is_err());
+    catalog.0.replace(Some(method));
+    assert_eq!(
+        request(Initiator::Agent)
+            .sign(&db, &auth)
+            .await
+            .err()
+            .unwrap()
+            .to_string(),
+        "agent_initiated_use_denied"
+    );
+    request(Initiator::Person).sign(&db, &auth).await?;
+    db.execute_for_test("UPDATE account_metadata SET agent_initiated_use=NULL")
+        .await?;
     assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
     let frame = request(Initiator::Person).sign(&db, &auth).await?;
     assert_eq!(frame.launch.offering_id, choice.offering_id);
     assert_eq!(frame.launch.projection, projection);
+    let mut rotated = projection.clone();
+    rotated.binding.generation = 2;
+    rotated.enroll(&auth, &d, "opaque-second")?;
+    custody::Lookup::sign(&projection, &d, "fixture", Operation::Recovery, &auth)?;
+    assert!(custody::Lookup::sign(&projection, &d, "fixture", Operation::Renewal, &auth).is_err());
+    assert!(request(Initiator::Person).sign(&db, &auth).await.is_err());
+    Admission {
+        projection: &rotated,
+        ..request(Initiator::Person)
+    }
+    .sign(&db, &auth)
+    .await?;
+    drop(auth);
+    let reopened = ProviderAuthService::open(dir.path())?;
+    assert!(
+        request(Initiator::Person)
+            .sign(&db, &reopened)
+            .await
+            .is_err()
+    );
+    Admission {
+        projection: &rotated,
+        ..request(Initiator::Person)
+    }
+    .sign(&db, &reopened)
+    .await?;
     Ok(())
 }
 
@@ -428,5 +519,95 @@ fn compiled_origins_are_exclusive_to_their_issuer() -> Result<()> {
     }
     assert!(requires_supply_evidence("claude-code.unknown"));
     assert!(requires_supply_evidence("matrix-pi.unknown"));
+    Ok(())
+}
+
+#[cfg(all(feature = "full", feature = "test-support"))]
+fn pi_fixture(vendor: &str) -> Result<cowboy_provider_sdk::ProviderManifest> {
+    use cowboy_provider_sdk::{
+        StandardProviderSource,
+        backend::{Backend, BackendMethod, CredentialKind, Custody},
+        build_package,
+    };
+    let source: StandardProviderSource =
+        serde_json::from_str(include_str!("../../plugins/matrix-pi-openai/provider.json"))?;
+    let mut package = build_package(source.compile()?)?;
+    let m = &mut package.manifest;
+    m.id = "matrix-pi".into();
+    m.backends = Some(vec![Backend {
+        id: format!("matrix-pi.{vendor}"),
+        vendor: vendor.into(),
+        available: true,
+        methods: vec![BackendMethod {
+            id: m.authentication.methods[0].id.clone(),
+            kind: CredentialKind::ApiKey,
+            credential_schema: "ordinary-api-key-v1".into(),
+            custody: Custody::Portable,
+            requires_host_placement_pin: false,
+            service_admission_required: true,
+            network_constraints: vec![],
+            identity_extractor: "subject".into(),
+        }],
+        runtime: m.runtime.clone(),
+        projection: m.authentication.clone(),
+        model_catalog: Default::default(),
+        presets: m.configuration.presets.clone(),
+        usage_collector: "usage".into(),
+    }]);
+    Ok(package.manifest)
+}
+
+#[cfg(feature = "full")]
+#[test]
+fn supply_vault_rejects_foreign_opaque_credentials() -> Result<()> {
+    use custody::Projection;
+    let signer = signer();
+    let provider = |name: &str| {
+        let data = include_str!("cloudflare.json")
+            .replace("cloudflare-workers-ai", name)
+            .replace("api.cloudflare.com", &format!("{name}.example.org"))
+            .replace("true", "false");
+        let bytes = data.as_bytes();
+        install(
+            Trust {
+                namespace: name,
+                signer: signer.public_key().as_ref().try_into().unwrap(),
+                head: 0,
+            },
+            bytes,
+            signer.sign(bytes).as_ref(),
+            &format!("{:x}", Sha256::digest(bytes)),
+            &GOOD,
+        )
+    };
+    let first = provider("first")?;
+    let second = provider("second")?;
+    let projection = |d: &descriptor::Verified| Projection {
+        binding: Binding {
+            supply_v1: supply(d.key(), "pi", "ordinary-api-key-v1"),
+            backend: "pi.openai_chat".into(),
+            owner: "o".into(),
+            account: "11111111-1111-4111-8111-111111111111".into(),
+            custody: "portable".into(),
+            generation: 1,
+        },
+        descriptor_digest: d.digest().into(),
+        account_id: None,
+    };
+    let dir = tempfile::tempdir()?;
+    let service = crate::provider_service::ProviderAuthService::open(dir.path())?;
+    let original = projection(&first);
+    let mut foreign = projection(&second);
+    original.enroll(&service, &first, "opaque")?;
+    let recipient = "CQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    original.seal(&service, &first, recipient, false)?;
+    assert!(foreign.seal(&service, &second, recipient, false).is_err());
+    assert!(foreign.seal(&service, &second, recipient, true).is_err());
+    foreign.binding.generation = 2;
+    assert!(foreign.enroll(&service, &second, "opaque").is_err());
+    let mut swapped = original.clone();
+    swapped.binding.account = "22222222-2222-4222-8222-222222222222".into();
+    assert!(swapped.seal(&service, &first, recipient, false).is_err());
+    original.seal(&service, &first, recipient, false)?;
     Ok(())
 }

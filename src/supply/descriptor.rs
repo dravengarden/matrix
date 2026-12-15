@@ -190,7 +190,10 @@ fn verify(
     );
     ensure!(
         builtin
-            || !key.starts_with("matrix-pi-")
+            || !crate::first_party_sources::PROVIDER_SOURCES
+                .iter()
+                .any(|(id, _)| *id == key)
+                && !key.starts_with("matrix-pi-")
                 && !matches!(
                     key,
                     CF | "anthropic"

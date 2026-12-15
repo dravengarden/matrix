@@ -1023,6 +1023,17 @@ pub use service_catalog::{
     subscription_account_contract,
 };
 
+#[cfg(feature = "full")]
+impl crate::supply::catalog::sealed::Installed for ProviderCatalog {}
+
+#[cfg(feature = "full")]
+impl crate::supply::catalog::PiCatalog for ProviderCatalog {
+    fn signed_pi(&self) -> Option<(String, cowboy_provider_sdk::ProviderManifest)> {
+        let (_, digest, package) = self.latest_package("matrix-pi")?;
+        Some((digest, package.manifest))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

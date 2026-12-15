@@ -53,6 +53,26 @@ pub(super) async fn pin(h: &Reader<'_>, name: &str, inputs: &mut Inputs) -> Resu
     }
     Ok(count + legacy)
 }
+fn bound_links(links: &mut Vec<String>) {
+    let mut counts = std::collections::BTreeMap::new();
+    links.retain(|link| {
+        let Some((kind, _)) = link.split_once(':') else {
+            return false;
+        };
+        let count = counts.entry(kind.to_owned()).or_insert(0);
+        *count += 1;
+        *count <= 8
+    });
+}
+
+fn offering_label(remote: &str) -> &str {
+    match remote {
+        "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b" => "DeepSeek R1 Distill Qwen 32B",
+        name if adapters::safe(name) => name,
+        _ => "Model offering",
+    }
+}
+
 pub(super) fn project(p: &Plan, s: &mut Snapshot) {
     for (pin, data) in &p.inputs.supply {
         let mut links = p
@@ -61,9 +81,9 @@ pub(super) fn project(p: &Plan, s: &mut Snapshot) {
             .get(&pin.id)
             .cloned()
             .unwrap_or_default();
-        links.truncate(8);
+        bound_links(&mut links);
         let revision = pin.revision;
-        let (kind, name, facts, facet) = match data {
+        let (kind, name, facts, facet): (&str, &str, Value, Value) = match data {
             Card::Provider {
                 provider_key,
                 label,
@@ -109,7 +129,7 @@ pub(super) fn project(p: &Plan, s: &mut Snapshot) {
                 }
                 (
                     "offering",
-                    remote_id,
+                    offering_label(remote_id),
                     json!({"revision":revision,"task":task,"context_window":context_window}),
                     json!({"pricing_revision":pricing_revision,"provider_revision":provider.revision,"model_revision":model.revision}),
                 )
@@ -119,4 +139,26 @@ pub(super) fn project(p: &Plan, s: &mut Snapshot) {
         adapters::attach(s, &mut card, "supply", facet, None);
         s.insert(card);
     }
+}
+
+#[test]
+fn provider_link_limits_and_cloudflare_display() {
+    let mut links: Vec<_> = ["account", "offering"]
+        .iter()
+        .flat_map(|k| (0..10).map(move |i| format!("{k}:{i}")))
+        .collect();
+    bound_links(&mut links);
+    assert_eq!(links.len(), 16);
+    assert_eq!(links[8], "offering:0");
+    let remote = "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b";
+    let card = adapters::card(
+        "offering",
+        "fixture",
+        offering_label(remote),
+        "ok",
+        json!({}),
+        vec![],
+    );
+    assert_eq!(card["name"], "DeepSeek R1 Distill Qwen 32B");
+    assert!(!card.to_string().contains(remote));
 }

@@ -97,14 +97,41 @@ impl Projection {
         );
         d.endpoint(self.account_id.as_deref())
     }
-    pub fn validate_token(&self, d: &super::descriptor::Verified, token: &str) -> Result<()> {
+    #[cfg(feature = "full")]
+    fn lineage(&self) -> Result<String> {
+        let mut lineage = self.clone();
+        lineage.binding.generation = 0;
+        Ok(serde_json::to_string(&lineage)?)
+    }
+    /// Enrollment is the sole raw-secret boundary. Bind the authenticated
+    /// descriptor, owner, account and endpoint before the first projection.
+    #[cfg(feature = "full")]
+    pub fn enroll(
+        &self,
+        service: &crate::provider_service::ProviderAuthService,
+        d: &super::descriptor::Verified,
+        token: &str,
+    ) -> Result<()> {
         let audience = self.check(d)?;
-        super::pi::Credential {
-            issuer: &self.binding.supply_v1,
-            audience: audience.as_str(),
-            token,
-        }
-        .validate(d, &audience)
+        let credential = Enrolled {
+            issuer: SupplyV1 {
+                runtime: "pi".into(),
+                provider_key: d.key().into(),
+                credential_schema: d.schema().into(),
+            },
+            audience: audience.to_string(),
+            account: self.binding.account.clone(),
+            owner: self.binding.owner.clone(),
+            token: token.into(),
+        };
+        credential.validate(self, d)?;
+        let id = serde_json::from_value(serde_json::Value::String(credential.account.clone()))?;
+        service.account(&id)?.enroll_pi(
+            self.binding.generation,
+            self.lineage()?,
+            serde_json::to_string(self)?,
+            serde_json::to_vec(&credential)?,
+        )
     }
     #[cfg(feature = "full")]
     pub fn seal(
@@ -112,18 +139,15 @@ impl Projection {
         service: &crate::provider_service::ProviderAuthService,
         d: &super::descriptor::Verified,
         machine: &str,
-        token: Option<&str>,
+        wipe: bool,
     ) -> Result<crate::machine_protocol::SealedProviderAuth> {
         self.check(d)?;
-        if let Some(value) = token {
-            self.validate_token(d, value)?;
-        }
         let id = serde_json::from_value(serde_json::Value::String(self.binding.account.clone()))?;
         service.account(&id)?.seal_pi_supply(
             machine,
             self.binding.generation,
             &serde_json::to_string(self)?,
-            token.map(str::as_bytes),
+            wipe,
         )
     }
 }
@@ -207,9 +231,42 @@ impl Lookup {
             machine_key: machine.into(),
             signature: String::new(),
         };
-        lookup.signature = service
-            .account(&id)?
-            .sign_pi_launch(&lookup.proof(purpose)?)?;
+        lookup.signature = service.account(&id)?.sign_pi_lookup(
+            projection.binding.generation,
+            &projection.lineage()?,
+            matches!(purpose, Operation::Recovery),
+            &lookup.proof(purpose)?,
+        )?;
         Ok(lookup)
+    }
+}
+
+/// Kept encrypted at rest and in transit. Never derive this proof from
+/// a launch request or a destination selected by the caller.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enrolled {
+    issuer: SupplyV1,
+    account: String,
+    owner: String,
+    audience: String,
+    token: String,
+}
+impl Enrolled {
+    pub fn validate(&self, expected: &Projection, d: &super::descriptor::Verified) -> Result<()> {
+        ensure!(
+            self.account == expected.binding.account
+                && self.owner == expected.binding.owner
+                && self.issuer == expected.binding.supply_v1,
+            "credential provenance mismatch"
+        );
+        self.key().validate(d, &expected.check(d)?)
+    }
+    pub(super) fn key(&self) -> super::pi::Credential<'_> {
+        super::pi::Credential {
+            issuer: &self.issuer,
+            audience: &self.audience,
+            token: &self.token,
+        }
     }
 }

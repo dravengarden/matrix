@@ -19,7 +19,16 @@ pub enum Initiator {
     Person,
     Agent,
 }
+pub(crate) mod sealed {
+    pub trait Installed {}
+}
+/// Only the Controller's signed release catalog can supply launch evidence.
+pub trait PiCatalog: sealed::Installed {
+    fn signed_pi(&self) -> Option<(String, cowboy_provider_sdk::ProviderManifest)>;
+}
+
 pub struct Admission<'a> {
+    pub catalog: &'a dyn PiCatalog,
     pub initiator: Initiator,
     pub owner: &'a str,
     pub agent: &'a Pin,
@@ -31,6 +40,30 @@ pub struct Admission<'a> {
     pub input: &'a str,
 }
 impl Admission<'_> {
+    fn verify_method(&self, row: &crate::store::reader_floor::AccountMetadata) -> Result<String> {
+        use crate::store::provider_accounts::agent_use::{
+            AgentInitiatedUse, effective_agent_initiated_use, interactive_only, pi_methods,
+            verified_default,
+        };
+        let (digest, manifest) = self
+            .catalog
+            .signed_pi()
+            .context("missing signed Pi package")?;
+        let methods = pi_methods(&manifest, &row.vendor);
+        ensure!(
+            verified_default(&row.kind, &row.credential_schema, &row.custody, &methods).is_some(),
+            "missing signed account method"
+        );
+        ensure!(
+            self.initiator == Initiator::Person
+                || (!interactive_only(&manifest.id)
+                    && effective_agent_initiated_use(Some(row), &methods)
+                        == AgentInitiatedUse::Allow),
+            "agent_initiated_use_denied"
+        );
+        Ok(digest)
+    }
+
     /// Paid API inference requires already verified capability and an exact
     /// lineage. Manual warnings and unknown-lineage exceptions aren't implied.
     pub async fn sign(self, db: &Store, service: &ProviderAuthService) -> Result<SignedLaunch> {
@@ -59,11 +92,7 @@ impl Admission<'_> {
                 && row.credential_lifecycle == "ready",
             "invalid account method"
         );
-        ensure!(
-            self.initiator == Initiator::Person
-                || row.agent_initiated_use.as_deref() == Some("allow"),
-            "agent_initiated_use_denied"
-        );
+        let signed_release = self.verify_method(&row)?;
         let registry = db.provider_accounts(self.owner).await?;
         ensure!(
             registry
@@ -169,9 +198,15 @@ impl Admission<'_> {
             input_digest: format!("{:x}", Sha256::digest(self.input)),
         };
         let account = serde_json::from_value(serde_json::Value::String(binding.account.clone()))?;
-        let signature = service
-            .account(&account)?
-            .sign_pi_launch(&launch.proof()?)?;
+        ensure!(
+            self.verify_method(&row)? == signed_release,
+            "signed method changed"
+        );
+        let signature = service.account(&account)?.sign_pi_launch(
+            binding.generation,
+            &serde_json::to_string(self.projection)?,
+            &launch.proof()?,
+        )?;
         Ok(SignedLaunch { launch, signature })
     }
 }

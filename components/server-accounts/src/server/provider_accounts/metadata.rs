@@ -119,11 +119,7 @@ pub(super) async fn refresh(
     }
 }
 
-/// Pi is interactive-only even when the underlying subscription or stored
-/// account policy allows agents. Keep the stored preference for other runtimes.
-pub fn interactive_only(provider: &str) -> bool {
-    provider == "matrix-pi" || provider.starts_with("matrix-pi-")
-}
+pub use crate::store::provider_accounts::agent_use::interactive_only;
 
 /// The effective agent-initiated-use policy of one concrete Account
 /// (`req-ap7s01`): the owner's stored value, else the kind default. A stored
@@ -153,13 +149,7 @@ pub async fn effective_agent_use(
     match db.account_metadata(owner, account.as_str()).await {
         Ok(Some(row)) => {
             let methods: Vec<_> = if unified {
-                manifest
-                    .backends
-                    .iter()
-                    .flatten()
-                    .filter(|b| b.available && b.vendor == row.vendor)
-                    .flat_map(|b| b.methods.iter().cloned())
-                    .collect()
+                crate::store::provider_accounts::agent_use::pi_methods(&manifest, &row.vendor)
             } else {
                 if legacy_backend(provider)
                     .and_then(|b| b.split_once('.'))
