@@ -170,7 +170,7 @@ an isolated Columbus checkout. Rehearse cold recovery without rebooting producti
 | scripts | Update check-machines-nix and check-machines-outputs with dual checks, then docs-preview and storybook-preview with their tests. |
 | routes | Migrate matrix-web resource.ts and service/DNS docs with both origins valid. Check routing, callback, TLS and cache behavior before withdrawing old DNS. |
 
-Keep /home/draven/.local/state/cowboy-machine and provider-auth physically in
+Keep `$HOME/.local/state/cowboy-machine` and provider-auth physically in
 place. Verify any existing matrix-machine alias resolves to the same device,
 inode, owner, permissions and mount in every namespace. If absent, stage only
 a canonical alias to that existing root after sandbox testing. If distinct

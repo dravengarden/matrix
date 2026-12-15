@@ -14,4 +14,11 @@ export default defineSpecChange({
     at: "2026-12-15T05:23:28.531Z",
     by: "draven",
   },
+  amendments: [
+    {
+      reason: "Use the portable home-directory spelling required by the documentation gate. Preserve the same Machine state root and all provider protections.",
+      at: "2026-12-15T06:03:04.054Z",
+      priorDigest: "sha256:41cc3bbf5e3d8c6a2317a21e387d39954e535ffd558f37b5cbf98c8ae989abcc",
+    },
+  ],
 });
