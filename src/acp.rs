@@ -2975,8 +2975,37 @@ pub fn run_agent_with_initial_config(
     start: NativeStart,
     service_auth_projected: bool,
     initial_config_preferences: Option<serde_json::Map<String, serde_json::Value>>,
+    cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
+    sink: &Arc<dyn AgentSink>,
+) -> bool {
+    run_agent_with_stop(
+        spec,
+        session_id,
+        cwd,
+        start,
+        service_auth_projected,
+        initial_config_preferences,
+        cmd_rx,
+        sink,
+        &AtomicBool::new(false),
+    )
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)]
+pub(crate) fn run_agent_with_stop(
+    spec: &LaunchSpec,
+    session_id: &str,
+    cwd: PathBuf,
+    start: NativeStart,
+    service_auth_projected: bool,
+    initial_config_preferences: Option<serde_json::Map<String, serde_json::Value>>,
     mut cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
     sink: &Arc<dyn AgentSink>,
+    terminal_stop: &AtomicBool,
 ) -> bool {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -3022,25 +3051,46 @@ pub fn run_agent_with_initial_config(
                 Arc::clone(&recycle_error_detail),
                 Arc::clone(&undispatched_prompts),
                 v2_session.clone(),
-            ).await;
+                terminal_stop,
+            )
+            .await;
             let Err(error) = &result else { break result };
-            let has_pending = v2_session.as_ref().is_some_and(|runtime| runtime.has_pending());
-            if !has_pending && error.is::<v2_protocol::UseFreshV1>() && v2_session.take().is_some() {
-                tracing::info!(session = session_id, "Starting a fresh ACP v1 connection after version negotiation");
+            let has_pending = v2_session
+                .as_ref()
+                .is_some_and(|runtime| runtime.has_pending());
+            if !has_pending && error.is::<v2_protocol::UseFreshV1>() && v2_session.take().is_some()
+            {
+                tracing::info!(
+                    session = session_id,
+                    "Starting a fresh ACP v1 connection after version negotiation"
+                );
                 continue;
             }
             if error.is::<v2_protocol::ResumeOpenRun>()
-                && let Some((run, resume)) = v2_session.as_ref().and_then(|runtime| runtime.resume_target(sink.as_ref(), session_id))
+                && let Some((run, resume)) = v2_session
+                    .as_ref()
+                    .and_then(|runtime| runtime.resume_target(sink.as_ref(), session_id))
                 && resumed_run.as_ref() != Some(&run)
             {
                 resumed_run = Some(run);
                 start = resume;
                 continue;
             }
-            if !retried_stall && error.downcast_ref::<StartupTimeout>().is_some_and(StartupTimeout::retryable) {
+            if !retried_stall
+                && error
+                    .downcast_ref::<StartupTimeout>()
+                    .is_some_and(StartupTimeout::retryable)
+            {
                 retried_stall = true;
-                tracing::warn!(session = session_id, "ACP initialize stalled; auto-retrying spawn once");
-                sink.set_status(session_id, Status::Starting, Some("agent slow to start — retrying…".to_owned()));
+                tracing::warn!(
+                    session = session_id,
+                    "ACP initialize stalled; auto-retrying spawn once"
+                );
+                sink.set_status(
+                    session_id,
+                    Status::Starting,
+                    Some("agent slow to start — retrying…".to_owned()),
+                );
                 continue;
             }
             if has_pending {
@@ -3048,50 +3098,74 @@ pub fn run_agent_with_initial_config(
             }
             break result;
         };
-        match &result {
-            Ok(()) => {
-                salvage_session_prompts(
-                    &mut cmd_rx,
-                    &undispatched_prompts,
-                    sink.as_ref(),
-                    session_id,
-                    "agent exited before accepting prompt",
-                )
-                .await;
-                prompt_finish::await_prior_turn_settlement(sink.as_ref(), session_id).await;
-                let recycle_err = recycle_error_detail.lock().clone();
-                if let Some(detail) = recycle_err {
-                    sink.set_status(session_id, Status::Crashed, Some(detail));
-                } else if recycle_requested.load(Ordering::Acquire) {
-                    sink.set_status(
-                        session_id,
-                        Status::Exited,
-                        Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL.to_owned()),
-                    );
-                } else {
-                    sink.set_status(session_id, Status::Exited, None);
-                }
-            }
-            Err(e) => {
-                let raw_error = e.to_string();
-                let behavior = crate::provider::behavior(&spec.id);
-                let detail = crate::provider::user_facing_startup_error(&behavior, &raw_error)
-                    .unwrap_or_else(|| raw_error.clone());
-                tracing::error!(session = session_id, reason = crate::logs::text_reason(&raw_error), error = %raw_error, "agent session ended with error");
-                salvage_session_prompts(
-                    &mut cmd_rx,
-                    &undispatched_prompts,
-                    sink.as_ref(),
-                    session_id,
-                    &format!("agent failed before prompt: {detail}"),
-                )
-                .await;
-                sink.set_status(session_id, Status::Crashed, Some(detail));
-            }
-        }
+        report_agent_exit(
+            &result,
+            &spec.id,
+            session_id,
+            sink.as_ref(),
+            &mut cmd_rx,
+            &undispatched_prompts,
+            &recycle_requested,
+            &recycle_error_detail,
+        )
+        .await;
         result
     });
     result.is_ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn report_agent_exit(
+    result: &Result<()>,
+    provider_id: &str,
+    session_id: &str,
+    sink: &dyn AgentSink,
+    cmd_rx: &mut mpsc::UnboundedReceiver<AgentCommand>,
+    undispatched_prompts: &crate::acp_wrap_up::UndispatchedPrompts,
+    recycle_requested: &AtomicBool,
+    recycle_error_detail: &Mutex<Option<String>>,
+) {
+    match result {
+        Ok(()) => {
+            salvage_session_prompts(
+                cmd_rx,
+                undispatched_prompts,
+                sink,
+                session_id,
+                "agent exited before accepting prompt",
+            )
+            .await;
+            prompt_finish::await_prior_turn_settlement(sink, session_id).await;
+            let recycle_err = recycle_error_detail.lock().clone();
+            if let Some(detail) = recycle_err {
+                sink.set_status(session_id, Status::Crashed, Some(detail));
+            } else if recycle_requested.load(Ordering::Acquire) {
+                sink.set_status(
+                    session_id,
+                    Status::Exited,
+                    Some(crate::acp_wrap_up::CLEAN_RECYCLE_EXIT_DETAIL.to_owned()),
+                );
+            } else {
+                sink.set_status(session_id, Status::Exited, None);
+            }
+        }
+        Err(e) => {
+            let raw_error = e.to_string();
+            let behavior = crate::provider::behavior(provider_id);
+            let detail = crate::provider::user_facing_startup_error(&behavior, &raw_error)
+                .unwrap_or_else(|| raw_error.clone());
+            tracing::error!(session = session_id, reason = crate::logs::text_reason(&raw_error), error = %raw_error, "agent session ended with error");
+            salvage_session_prompts(
+                cmd_rx,
+                undispatched_prompts,
+                sink,
+                session_id,
+                &format!("agent failed before prompt: {detail}"),
+            )
+            .await;
+            sink.set_status(session_id, Status::Crashed, Some(detail));
+        }
+    }
 }
 
 async fn salvage_session_prompts(
@@ -3135,6 +3209,7 @@ async fn agent_main(
     recycle_error_detail: Arc<Mutex<Option<String>>>,
     undispatched_prompts: Arc<crate::acp_wrap_up::UndispatchedPrompts>,
     v2_session: Option<Arc<v2_protocol::Session>>,
+    terminal_stop: &AtomicBool,
 ) -> Result<()> {
     let cwd =
         std::path::absolute(&cwd).with_context(|| format!("resolving cwd {}", cwd.display()))?;
@@ -3294,39 +3369,45 @@ async fn agent_main(
             .as_ref()
             .is_some_and(|runtime| runtime.has_pending() || runtime.has_open_run())
     };
+    let active = || {
+        exit_state.current_prompt().is_some()
+            || open_v2()
+            || exit_state.native_cycle.lock().is_some()
+            || exit_state.activity.lock().status() == Status::Busy
+    };
     let result = tokio::select! {
         biased;
         r = &mut conn => {
             if !open_v2() {
                 exit_state.record_unconfirmed_if_prompt_open();
             }
-            if exit_state.current_prompt().is_none()
-                && exit_state.recycle_requested.load(Ordering::Acquire)
-            {
-                Ok(())
-            } else {
-                r.map_err(|error| {
-                    let detail = format!("acp connection: {error}");
-                    anyhow::Error::new(error).context(detail)
-                })
-            }
+            settle_connection(
+                r,
+                active(),
+                exit_state.recycle_requested.load(Ordering::Acquire),
+                terminal_stop,
+            )
         }
         (clean_exit, status) = process.exited() => {
             process_closed = true;
-            crate::acp_wrap_up::settle_subprocess_exit(
-                &mut conn,
-                clean_exit,
-                &status,
-                || exit_state.current_prompt().is_some(),
-                &exit_state.recycle_requested,
-                &exit_state.last_prompt_terminal_reply,
-                || {
-                    if !open_v2() {
-                        exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id);
-                    }
-                },
-            )
-            .await
+            if clean_exit && terminal_stop.load(Ordering::Acquire) && !active() {
+                Ok(())
+            } else {
+                crate::acp_wrap_up::settle_subprocess_exit(
+                    &mut conn,
+                    clean_exit,
+                    &status,
+                    || exit_state.current_prompt().is_some(),
+                    &exit_state.recycle_requested,
+                    &exit_state.last_prompt_terminal_reply,
+                    || {
+                        if !open_v2() {
+                            exit_state.sink.record_unconfirmed_exit_if_sandboxed(&exit_state.session_id);
+                        }
+                    },
+                )
+                .await
+            }
         }
         timeout = watchdog => {
             exit_state.record_unconfirmed_if_prompt_open();
@@ -3362,6 +3443,33 @@ async fn agent_main(
     } else {
         result
     }
+}
+
+// A broker Stop races the transport reader, so consult the flag published
+// before Cancel, even if the command loop never got to receive it.
+pub(crate) fn settle_connection(
+    result: Result<(), Error>,
+    active: bool,
+    recycling: bool,
+    terminal_stop: &AtomicBool,
+) -> Result<()> {
+    let Err(error) = result else { return Ok(()) };
+    if !active
+        && (recycling || (terminal_stop.load(Ordering::Acquire) && stop_transport_error(&error)))
+    {
+        return Ok(());
+    }
+    let detail = format!("acp connection: {error}");
+    Err(anyhow::Error::new(error).context(detail))
+}
+
+fn stop_transport_error(error: &Error) -> bool {
+    v2_protocol::local_transport_loss(error)
+        || (error.code == ErrorCode::INTERNAL_ERROR
+            && matches!(
+                error.data.as_ref().and_then(serde_json::Value::as_str),
+                Some("Broken pipe (os error 32)" | "unexpected end of file" | "early eof")
+            ))
 }
 
 /// Translate one incoming agent `SessionUpdate` into a Hub event.

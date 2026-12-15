@@ -596,6 +596,8 @@ struct DispatchedPromptRecord {
 /// unbound prompts.
 #[derive(Default)]
 pub(super) struct DispatchedPrompts {
+    /// Terminal failures held only while prompt admission is fenced for hibernation.
+    pub(super) hibernation_failures: std::collections::HashMap<String, Box<WorkerSnapshot>>,
     entries: std::collections::HashMap<(String, String), DispatchedPromptRecord>,
     pub(super) queued_core_prompts: std::collections::HashMap<(String, String), usize>,
     order: std::collections::VecDeque<(String, String, u64)>,
@@ -1916,9 +1918,15 @@ mod tests {
         writer.await.unwrap();
     }
 
-    #[tokio::test]
-    async fn pending_core_command_fences_inline_wrap_up_hint() {
-        let dir = tempfile::tempdir().unwrap();
+    type ConnectedPeer = (
+        Arc<super::super::Broker>,
+        u64,
+        mpsc::UnboundedReceiver<Frame>,
+        mpsc::UnboundedReceiver<Frame>,
+        mpsc::Receiver<Frame>,
+    );
+
+    fn connected_peer(dir: &tempfile::TempDir) -> ConnectedPeer {
         let broker = Arc::new(super::super::Broker::new(super::super::MachineBrokerArgs {
             socket: dir.path().join("broker.sock"),
             worker_command: std::path::PathBuf::from("/bin/false"),
@@ -1940,10 +1948,10 @@ mod tests {
             memory_relay: None,
             host_ipv4_only_egress: None,
         }));
-        let (ctrl_tx, _ctrl_rx) = mpsc::unbounded_channel();
+        let (ctrl_tx, ctrl_rx) = mpsc::unbounded_channel();
         let lease = broker.attach_controller_with_outer(8, Some(53), &ctrl_tx, None);
-        let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
-        let (hint_tx, mut hint_rx) = mpsc::channel(WORKER_HINT_CAPACITY);
+        let (worker_tx, worker_rx) = mpsc::unbounded_channel();
+        let (hint_tx, hint_rx) = mpsc::channel(WORKER_HINT_CAPACITY);
         let snap = sample_snapshot(Some("antigravity"));
         broker.workers.lock().insert(
             "s1".into(),
@@ -1974,6 +1982,101 @@ mod tests {
                 peer_pid: None,
             },
         );
+        (broker, lease, ctrl_rx, worker_rx, hint_rx)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hibernation_broken_pipe_is_clean_only_for_a_confirmed_idle_stop() {
+        for outcome in ["live", "confirmed", "failed"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (broker, _, mut rx, mut worker_rx, _hint_rx) = connected_peer(&dir);
+            let mut idle = sample_snapshot(Some("antigravity"));
+            idle.state = WorkerState::Running;
+            idle.current_turn_id = None;
+            idle.background_tasks = Some(0);
+            broker.workers.lock().get_mut("s1").unwrap().snapshot = idle;
+            while rx.try_recv().is_ok() {}
+            let detail = r#"acp connection: Internal error: "Broken pipe (os error 32)""#;
+            let crash = || {
+                broker.handle_worker_event(
+                    "s1",
+                    1,
+                    "s1".into(),
+                    "e1".into(),
+                    11,
+                    RuntimeEvent::Status {
+                        state: WorkerState::Crashed,
+                        detail: Some(detail.into()),
+                    },
+                    vec![],
+                )
+            };
+            if outcome == "live" {
+                crash();
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(Frame::WorkerEvent {
+                        event: RuntimeEvent::Status {
+                            state: WorkerState::Crashed,
+                            ..
+                        },
+                        ..
+                    })
+                ));
+                continue;
+            }
+            broker
+                .direct_worker_pids
+                .lock()
+                .insert("s1".into(), u32::MAX);
+            let stop = broker.hibernate_session("s1".into(), "hibernate".into(), Some("e1".into()));
+            let flush = async {
+                assert!(matches!(
+                    worker_rx.recv().await,
+                    Some(Frame::WorkerCommand {
+                        command: WorkerCommand::Stop { .. },
+                        ..
+                    })
+                ));
+                crash();
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(Frame::WorkerEvent {
+                        runtime_seq: 11,
+                        event: RuntimeEvent::Status {
+                            state: WorkerState::Exited,
+                            detail: None
+                        },
+                        ..
+                    })
+                ));
+                broker.remove_worker("s1", 1).unwrap();
+                if outcome == "confirmed" {
+                    broker.direct_worker_pids.lock().remove("s1");
+                }
+            };
+            tokio::join!(stop, flush);
+            let Frame::Snapshot { worker } = rx.try_recv().unwrap() else {
+                panic!("missing terminal snapshot")
+            };
+            assert_eq!(worker.last_runtime_seq, 11);
+            if outcome == "confirmed" {
+                assert_eq!(worker.state, WorkerState::Exited);
+                assert_eq!(worker.exit_detail.as_deref(), Some("hibernated"));
+            } else {
+                assert_eq!(worker.state, WorkerState::Crashed);
+                assert_eq!(worker.exit_detail.as_deref(), Some(detail));
+            }
+            assert!(
+                matches!(rx.try_recv(), Ok(Frame::CommandAck { accepted, .. }) if accepted == (outcome == "confirmed"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_core_command_fences_inline_wrap_up_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let (broker, lease, _ctrl_rx, _worker_rx, mut hint_rx) = connected_peer(&dir);
         let target = DeliveryTarget {
             worker_epoch: "e1".into(),
             turn_id: "t1".into(),
