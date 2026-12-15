@@ -321,6 +321,8 @@
           ./src/claude_shell.rs
           ./src/cgroup.rs
           ./src/cgroup
+          ./src/policy_floor/mod.rs
+          ./src/policy_floor/permit.rs
           ./components/store/src/execution_target_environment.rs
           ./src/durable_state.rs
           ./src/code_buffer_read.rs

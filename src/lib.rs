@@ -50,6 +50,8 @@ pub mod cgroup;
 pub mod claude_shell;
 #[cfg(feature = "full")]
 pub use cowboy_store::client_auth;
+#[cfg(feature = "full")]
+pub mod admission;
 #[cfg(any(feature = "full", feature = "code-adapter"))]
 pub mod code_adapter;
 #[cfg(any(feature = "full", feature = "machine-host"))]
@@ -64,6 +66,9 @@ pub mod component_proof;
 pub mod composition;
 #[cfg(any(feature = "full", feature = "machine-host"))]
 pub mod config;
+#[cfg(any(feature = "full", feature = "machine-host"))]
+#[path = "policy_floor/mod.rs"]
+pub mod matrix_policy_floor;
 #[cfg(feature = "full")]
 pub mod portolan;
 #[cfg(feature = "full")]
