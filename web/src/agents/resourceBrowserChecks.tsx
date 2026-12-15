@@ -89,6 +89,15 @@ export async function runResourceChecks() {
         .click();
       if (!desktop) await wait(() => document.body.innerText.includes("Retry in"), "facet retry");
       await wait(() => document.body.innerText.includes("observation-4"), "open facet");
+      state.throttle = "facet";
+      Array.from(document.querySelectorAll("button"))
+        .find((b) => b.textContent === "Next bindings")!
+        .click();
+      await wait(() => document.body.innerText.includes("Retry in"), "next bindings throttled");
+      await wait(
+        () => document.body.innerText.includes("page-two-4"),
+        "retry kept bindings cursor",
+      );
       state.revision = 5;
       globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
       await wait(
@@ -199,7 +208,8 @@ function installFixture() {
       if (query.ref && hidden) return Response.json({ error: "not_found" });
       if (query.facet)
         return Response.json({
-          data: { marker: "observation-" + revision },
+          data: { marker: (query.cursor === "page-two" ? "page-two-" : "observation-") + revision },
+          next: query.cursor ? undefined : "page-two",
           rev: String(revision),
           view_rev: "view-" + revision,
         });

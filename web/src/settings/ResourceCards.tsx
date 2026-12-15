@@ -18,7 +18,7 @@ type Row = {
   view_rev?: string;
   facts?: Record<string, string | number | boolean>;
   links?: string[];
-  facets?: Record<string, unknown>;
+  facets?: Record<string, { rev?: string }>;
 };
 type Page = { items: Row[]; next?: string };
 function AgentEditor() {
@@ -205,18 +205,28 @@ function ResourceList({ kind }: { kind: string }) {
 function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () => void }) {
   const [attempt, retry] = useState(0);
   const [facet, setFacet] = useState("");
-  const [cursor, page] = useState<string>();
+  const [position, page] = useState<{
+    cursor: string;
+    facet: string;
+    revision: string;
+    view: string;
+  }>();
+  const cursor = position?.cursor;
   const [current, set] = useState<{ row: Row; epoch: number; attempt: number }>();
   const [detail, show] = useState<{ key: string; data: unknown; next?: string | undefined }>();
   const [error, fail] = useState("");
   useEffect(() => {
     const c = new AbortController();
     show(undefined);
-    page(undefined);
     void cardQuery<Row>({ ref: id }, c.signal)
       .then(({ result }) => {
         if (c.signal.aborted) return;
         fail("");
+        page((old) =>
+          old && old.view === result.view_rev && old.revision === result.facets?.[old.facet]?.rev
+            ? old
+            : undefined,
+        );
         setFacet((f) => (Object.hasOwn(result.facets ?? {}, f) ? f : ""));
         set({ row: result, epoch, attempt });
       })
@@ -241,7 +251,7 @@ function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () =
     )
       .then(({ result }) => {
         if (c.signal.aborted) return;
-        const metadata = current.row.facets?.[facet] as { rev?: string } | undefined;
+        const metadata = current.row.facets?.[facet];
         if (result.view_rev !== current.row.view_rev || result.rev !== metadata?.rev) {
           denied();
           return;
@@ -305,7 +315,17 @@ function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () =
           {k.replaceAll("_", " ")}
         </Button>
       ))}
-      {detail?.next && <Button onClick={() => page(detail.next)}>Next bindings</Button>}
+      {detail?.next && (
+        <Button
+          onClick={() => {
+            const revision = card.facets?.[facet]?.rev;
+            if (detail.next && revision && card.view_rev)
+              page({ cursor: detail.next, facet, revision, view: card.view_rev });
+          }}
+        >
+          Next bindings
+        </Button>
+      )}
       {cursor && <Button onClick={() => page(undefined)}>First bindings</Button>}
       {facet &&
       detail?.key === facet &&

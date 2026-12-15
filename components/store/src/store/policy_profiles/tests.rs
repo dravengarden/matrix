@@ -1,3 +1,4 @@
+mod local_named;
 use super::{snapshot::*, *};
 fn policy(bits: u32) -> EffectivePolicy {
     let set: Names = (0..5)

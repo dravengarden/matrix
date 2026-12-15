@@ -692,8 +692,9 @@ pub async fn set(
         } else {
             serde_json::Value::Null
         };
-        let fresh_owner = auth.is_person().then_some(auth.principal.user_id.as_str());
-        save_edit(&state, &id, &saved, fresh_owner).await?;
+        // Every newly staged selection must still be current, including
+        // sessions.context_set. Continuations replay via save() instead.
+        save_edit(&state, &id, &saved, Some(&auth.principal.user_id)).await?;
         state.hub.set_setting(paid_consent_key(&id), consent_value);
         Ok::<serde_json::Value, SetError>(view(&state, &auth.principal, &id)?)
     })

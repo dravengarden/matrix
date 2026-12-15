@@ -68,7 +68,7 @@ async fn sqlite_existing(
             sql::begin(pool).await?
         };
         let row:Option<(String,bool)>=sql::query_as(
-            "SELECT value, EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8) FROM provider_account_registries WHERE owner_user_id=$2"
+            "SELECT value, EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8) FROM provider_account_registries WHERE owner_user_id=$2"
         ).bind(&meta.id).bind(owner).bind(meta.provider_account_id.as_str()).bind(&meta.machine_id)
         .bind(&meta.provider).bind(&meta.provider_version).bind(&meta.provider_generation_digest)
         .bind(meta.provider_auth_generation.map(i64::try_from).transpose()?).fetch_optional(&mut *tx).await?;
@@ -122,7 +122,7 @@ macro_rules! insert_portable_session {
             .bind(&$m.machine_id).bind($m.workspace_id.as_deref()).bind($m.workspace_name.as_deref())
             .bind($m.workspace_source_path.as_deref()).bind(&$m.cwd).bind(crate::store::strip_nul_str(&$m.title))
             .bind(crate::store::origin_to_str($m.origin)).bind(crate::store::status_to_str($m.status))
-            .bind($m.system).bind($m.owner_user_id.as_deref())
+            .bind($m.system).bind(crate::store::session_metadata::session_owner_fk($m.owner_user_id.as_deref()))
             .bind($m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
             .bind($m.provider_account_id.as_str()).bind($m.created_at_ms).execute(&mut *$tx).await?;
         $mirror(&mut $tx, &$m.id).await?;
@@ -404,7 +404,7 @@ impl Store {
                     observe_account_admitted!(tx, account, &registry.accounts[index].provider_id);
                 }
                 Use::Existing(m) => {
-                    let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                    let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                         .bind(&m.id).bind(owner).bind(account.as_str()).bind(&m.machine_id).bind(&m.provider)
                         .bind(&m.provider_version).bind(&m.provider_generation_digest)
                         .bind(m.provider_auth_generation.map(i64::try_from).transpose()?).execute(&mut *tx).await?;

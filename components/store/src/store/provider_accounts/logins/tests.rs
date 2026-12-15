@@ -1506,7 +1506,7 @@ struct SqliteNativeDonorFixture {
     session: crate::model::SessionMeta,
 }
 
-fn build_native_completion(
+pub(in crate::store) fn build_native_completion(
     machine_id: &str,
     fingerprint: &str,
     input: &Request,

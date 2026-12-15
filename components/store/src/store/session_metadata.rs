@@ -1,6 +1,12 @@
 use super::*;
 use crate::store::observed_sql as sql;
 
+/// The auth-disabled principal exists only in the session policy snapshot.
+/// Keep every real user ID subject to the users foreign key.
+pub(super) fn session_owner_fk(owner: Option<&str>) -> Option<&str> {
+    owner.filter(|id| *id != "local")
+}
+
 impl SessionRow {
     pub(super) fn into_meta(
         self,
@@ -838,7 +844,7 @@ impl PostgresStorage {
         .bind(m.system)
         // The synthetic local principal has no users row. Its identity is
         // recorded by the policy intent and verified snapshot instead.
-        .bind(m.owner_user_id.as_deref().filter(|id| *id!="local"))
+        .bind(crate::store::session_metadata::session_owner_fk(m.owner_user_id.as_deref()))
         .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(m.provider_account_id.as_str())
         .bind(m.created_at_ms)

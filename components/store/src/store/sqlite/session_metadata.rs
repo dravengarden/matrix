@@ -257,7 +257,7 @@ impl SqliteStorage {
         .bind(meta.system)
         // The synthetic local principal has no users row. Its identity is
         // recorded by the policy intent and verified snapshot instead.
-        .bind(meta.owner_user_id.as_deref().filter(|id| *id!="local"))
+        .bind(crate::store::session_metadata::session_owner_fk(meta.owner_user_id.as_deref()))
         .bind(meta.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(meta.provider_account_id.as_str())
         .bind(meta.created_at_ms)

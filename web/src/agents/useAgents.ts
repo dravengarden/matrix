@@ -130,7 +130,9 @@ export function initialAgentId(
   if (explicit) return explicit.id;
   if (preferred) return preferred;
   const bound = usable.find((a) => a.id === binding);
-  if (session && binding && !bound) return binding;
+  // A historical variant must pass equivalentVariant before live options
+  // can influence the choice. A different Agent may match the same model.
+  if (session && binding && (!bound || bound.variant_of)) return binding;
   if (session) {
     const same = usable.filter(
       (a) =>

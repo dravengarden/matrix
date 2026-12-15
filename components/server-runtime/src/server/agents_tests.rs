@@ -1209,3 +1209,54 @@ async fn policy_profiles_product_owner_can_publish_without_admin_session() -> Re
     assert_eq!(client.oneshot(req).await.unwrap().status(), StatusCode::OK);
     Ok(())
 }
+
+#[tokio::test]
+async fn agent_context_set_refuses_superseded_head_before_saving() -> Result<()> {
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (id, account) = seed(state, "codex").await?;
+    let db = store(state)?;
+    let meta = parent_on(state, "ctx", "codex", &account);
+    db.insert_session(&meta).await?;
+    let agent = db.agent(OWNER_ID, &id).await?.unwrap();
+    db.revise_agent(OWNER_ID, &id, 1, "Changed", &agent.definition, false)
+        .await?;
+    let stage = |revision| {
+        let auth = caller(crate::prompt_origin::RequestCaller::agent("ctx"))
+            .observe_permissions(&state.hub)
+            .unwrap();
+        let edit = serde_json::from_value(json!({"revision":0,"sources":[],"next_agent":{
+            "agent_id":id,"agent_revision":revision,"machine_id":"project","cwd":"/project"
+        }}))
+        .unwrap();
+        async move {
+            body_code(
+                session_context::set(
+                    State(state.clone()),
+                    Extension(auth),
+                    Path("ctx".into()),
+                    Json(edit),
+                )
+                .await,
+            )
+            .await
+        }
+    };
+    let (status, body) = stage(1).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("Context changed")),
+        "{body}"
+    );
+    let key = crate::session_context::key("ctx");
+    assert!(db.get_setting(&key).await?.is_none());
+    let (status, body) = stage(2).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        db.get_setting(&key).await?.unwrap()["staged_agent"]["revision"],
+        2
+    );
+    Ok(())
+}

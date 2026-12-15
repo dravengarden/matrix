@@ -291,7 +291,7 @@ macro_rules! insert_enrolled_native_session {
                 .bind(&m.machine_id).bind(m.workspace_id.as_deref()).bind(m.workspace_name.as_deref())
                 .bind(m.workspace_source_path.as_deref()).bind(&m.cwd).bind(crate::store::strip_nul_str(&m.title))
                 .bind(crate::store::origin_to_str(m.origin)).bind(crate::store::status_to_str(m.status))
-                .bind(m.system).bind(m.owner_user_id.as_deref())
+                .bind(m.system).bind(crate::store::session_metadata::session_owner_fk(m.owner_user_id.as_deref()))
                 .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
                 .bind(m.provider_account_id.as_str()).bind(m.created_at_ms).execute(&mut *$tx).await?;
              $mirror(&mut $tx, &m.id).await?;
@@ -851,7 +851,7 @@ impl Store {
             if let Some((id, version, digest)) = existing_binding_target(&usage, profile) {
                 // Lock the exact persisted binding, including against concurrent
                 // deletion or edits. A Hub snapshot alone cannot authorize reuse.
-                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                     .bind(id).bind(owner).bind(profile.account_id.as_str()).bind(&completion.machine_id)
                     .bind(&profile.provider_id).bind(version).bind(digest)
                     .bind(i64::try_from(profile.generation)?).execute(&mut *tx).await?;
@@ -864,7 +864,7 @@ impl Store {
             }
             if let BindingUse::Transition(operation, intent) | BindingUse::TransitionStop(operation, intent, _) | BindingUse::TransitionDispatch(operation, intent) | BindingUse::TransitionCommit(operation, intent, _) = usage {
                 let r = &intent.request;
-                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
+                let row = sql::query("UPDATE sessions SET id=id WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                     .bind(&r.session_id).bind(owner).bind(r.account_id.as_str()).bind(&r.machine_id)
                     .bind(&r.provider).bind(&r.from_version).bind(&r.from_digest)
                     .bind(i64::try_from(r.from_generation)?).execute(&mut *tx).await?;
@@ -944,7 +944,7 @@ async fn sqlite_existing(
         };
         let row:Option<(String,i64,Option<String>,String,bool)>=sql::query_as(
             "SELECT l.value,g.generation,m.encryption_public_key,r.value,
-                EXISTS(SELECT 1 FROM sessions WHERE id=$5 AND owner_user_id=$1 AND provider_account_id=$3 AND machine_id=$4 AND provider=$6 AND provider_version=$7 AND provider_generation_digest=$8 AND provider_auth_generation=$9)
+                EXISTS(SELECT 1 FROM sessions WHERE id=$5 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$1 AND provider_account_id=$3 AND machine_id=$4 AND provider=$6 AND provider_version=$7 AND provider_generation_digest=$8 AND provider_auth_generation=$9)
              FROM provider_login_operations l
              JOIN provider_native_generations g ON g.owner_user_id=l.owner_user_id AND g.account_id=$3 AND g.machine_id=$4
              JOIN provider_account_registries r ON r.owner_user_id=l.owner_user_id

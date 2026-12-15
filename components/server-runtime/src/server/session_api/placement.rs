@@ -15,10 +15,35 @@ pub async fn api_new_session(
     {
         return write(state, authenticated, req).await;
     }
-    let mut original = req.clone();
+    let original = req.clone();
     if let Err(response) = confirm(&state, &authenticated, &mut req).await {
         return *response;
     }
+    write_confirmed(state, authenticated, req, original).await
+}
+
+pub(super) async fn prepare_for_write(
+    state: &AppState,
+    auth: &AuthenticatedProductRequest,
+    req: &mut NewSessionRequest,
+) -> Result<(), &'static str> {
+    let result = agents::prepare_session(state, auth, req).await;
+    if matches!(result, Err("agent_conflict" | "agent_not_found"))
+        && let Ok(changed) = agents::policy::FRESH_WEB.try_with(Clone::clone)
+    {
+        // An archive or replacement can invalidate the pin even before
+        // reserve_head_policy gets to compare it with the Agent head.
+        changed.store(true, std::sync::atomic::Ordering::Release);
+    }
+    result
+}
+
+async fn write_confirmed(
+    state: Arc<AppState>,
+    authenticated: AuthenticatedProductRequest,
+    req: NewSessionRequest,
+    mut original: NewSessionRequest,
+) -> Response {
     let changed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let response = agents::policy::FRESH_WEB
         .scope(
@@ -433,4 +458,45 @@ async fn preview_filters_incompatible_installed_generations_and_staging_requires
     req.preset = None;
     req.provider = "antigravity".into();
     assert!(!compatible(state, &req, "hawk", &generation, &inventory).await);
+}
+
+#[tokio::test]
+async fn archived_after_confirmation_returns_a_fresh_placement_conflict() -> anyhow::Result<()> {
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let (default, _) = agents::tests_support::seed(state, "codex").await?;
+    let db = state.store.as_ref().unwrap();
+    let agent = db.agent(OWNER_ID, &default).await?.unwrap();
+    let id = db
+        .create_agent(OWNER_ID, "Temporary", &agent.definition, None)
+        .await?;
+    let auth = AuthenticatedProductRequest {
+        principal: ProductPrincipal {
+            user_id: OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let original: NewSessionRequest = serde_json::from_value(
+        json!({"agent_id":id,"agent_revision":1,"machine_id":"hawk","cwd":"repo","runtime_machine_id":"hawk","origin":"web"}),
+    )?;
+    let mut prepared = original.clone();
+    agents::prepare_session(state, &auth, &mut prepared)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    db.revise_agent(OWNER_ID, &id, 1, "Archived", &agent.definition, true)
+        .await?;
+    let response = write_confirmed(state.clone(), auth, prepared, original).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let result: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 8192).await?)?;
+    assert_eq!(result["error"], "placement_changed", "{result}");
+    assert_eq!(result["preview"]["ready"], false);
+    assert!(result["preview"]["reason"].is_string());
+    Ok(())
 }

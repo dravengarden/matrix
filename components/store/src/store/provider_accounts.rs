@@ -545,7 +545,7 @@ impl Store {
             if let Change::BeginRevocation { id } = &input.change {
                 // The advance plan owns forward-only activation. Refuse a new
                 // capture of its target until that durable operation settles.
-                let targets: Vec<serde_json::Value> = sql::query_scalar("SELECT a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE s.owner_user_id=$1 AND a.phase NOT IN ('committed','aborted')").bind(owner).fetch_all(&mut *tx).await?;
+                let targets: Vec<serde_json::Value> = sql::query_scalar("SELECT a.to_agent FROM session_agent_advances a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.phase NOT IN ('committed','aborted')").bind(owner).fetch_all(&mut *tx).await?;
                 if targets.iter().any(|target| target["provider_account_id"] == id.as_str()) {
                     return Ok(MutationResult::Invalid("session_agent_advance_pending"));
                 }
@@ -567,7 +567,7 @@ impl Store {
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let grants: Vec<(String, String)> = sql::query_as(concat!("SELECT operation_id,value FROM provider_account_grants WHERE owner_user_id=$1 AND ", $grant_account, "=$2 ORDER BY operation_id"))
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
-                let sessions: Vec<(String, Option<String>, i32)> = sql::query_as("SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE s.owner_user_id=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE s.owner_user_id=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3")
+                let sessions: Vec<(String, Option<String>, i32)> = sql::query_as("SELECT s.id,s.machine_id,a.agent_no FROM sessions s JOIN session_agents a ON a.session_id=s.id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 UNION SELECT s.id,s.machine_id,1 FROM sessions s WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND s.provider_account_id=$2 AND NOT EXISTS(SELECT 1 FROM session_agents a WHERE a.session_id=s.id) ORDER BY 1,3")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;
                 let browsers: Vec<(String, String)> = sql::query_as("SELECT machine_id,instance_id FROM browser_placements WHERE owner_user_id=$1 AND account_id=$2 ORDER BY machine_id")
                     .bind(owner).bind(account_id.as_str()).fetch_all(&mut *tx).await?;

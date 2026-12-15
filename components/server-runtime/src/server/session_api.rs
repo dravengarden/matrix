@@ -782,7 +782,7 @@ pub async fn api_new_session_with_inheritance(
         title,
     }): Json<AgentCreationBody>,
 ) -> Response {
-    if let Err(code) = agents::prepare_session(&state, &authenticated, &mut req).await {
+    if let Err(code) = placement::prepare_for_write(&state, &authenticated, &mut req).await {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"error":{"code":code}})),

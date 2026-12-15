@@ -164,7 +164,7 @@ impl Store {
         owner: &str,
         session: &str,
     ) -> Result<Option<(String, NativeCompletion)>> {
-        let query = "SELECT provider_account_id,machine_id,provider_auth_generation FROM sessions WHERE id=$1 AND owner_user_id=$2";
+        let query = "SELECT provider_account_id,machine_id,provider_auth_generation FROM sessions WHERE id=$1 AND COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END)=$2";
         let row: Option<(String, String, Option<i64>)> = match &self.backend {
             StorageBackend::Postgres(db) => {
                 sql::query_as(query)

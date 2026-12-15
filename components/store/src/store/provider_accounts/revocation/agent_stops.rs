@@ -39,7 +39,7 @@ macro_rules! capture {
     ($name:ident, $db:ty) => {
         pub(in crate::store) async fn $name(tx:&mut sqlx::Transaction<'_, $db>, owner:&str, operation:&str, receipt:&Receipt) -> Result<()> {
             let Some(plan)=&receipt.revocation else {return Ok(())};
-            let rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE s.owner_user_id=$1 AND a.provider_account_id=$2 AND a.state='retired'")
+            let rows: Vec<(String,i32,Option<serde_json::Value>)>=sql::query_as("SELECT a.session_id,a.agent_no,a.exit_evidence FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND a.provider_account_id=$2 AND a.state='retired'")
                 .bind(owner).bind(receipt.account_id.as_str()).fetch_all(&mut **tx).await?;
             for (session,number,exit) in rows {
                 if !plan.sessions.iter().any(|target| target.session_id==session && u32::try_from(number).is_ok_and(|n| target.agent_nos.contains(&n))) { continue; }

@@ -277,6 +277,12 @@ test("preselection honors folder, binding and live Provider/account/preset befor
     options: [],
   }));
   assertEquals(initialAgentId(agents, undefined, undefined, session, options), exact.id);
+  const variant = { ...agent, id: "historical", variant_of: agent.id, account_id: "retired" };
+  const rows = [...agents, variant];
+  const selected = initialAgentId(rows, undefined, variant.id, session, options);
+  assertEquals(selected, variant.id);
+  const pair = agentPreselection(rows, selected);
+  assertEquals(equivalentVariant(pair.agent!, pair.reference!, true), false);
   assertEquals(initialAgentId(agents, undefined, exact.id, session), exact.id);
   assertEquals(initialAgentId(agents, agent.id), agent.id);
   assertEquals(
