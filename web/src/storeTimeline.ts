@@ -99,10 +99,8 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
             },
           },
         };
-        merged = linkTimeline(
-          [...existing.slice(0, -1), absorbed(last, replacement, env.seq)],
-          existing,
-        );
+        merged = existing.slice();
+        merged[merged.length - 1] = absorbed(last, replacement, env.seq);
       }
     } else if (updateKind === "tool_call_update") {
       const toolId = env.update.toolCallId;
@@ -117,20 +115,18 @@ export function applyEnvelope(timelines: Map<string, Envelope[]>, env: Envelope)
             sessionUpdate: "tool_call",
           },
         };
-        merged = linkTimeline([...existing], existing);
+        merged = existing.slice();
         merged[index] = absorbed(initial, replacement, env.seq);
       }
     }
   }
 
-  merged ??= linkTimeline(
+  merged ??=
     existing.length === 0 || env.seq > (existing[existing.length - 1]?.seq ?? 0)
       ? [...existing, env]
-      : [...existing, env].sort((a, b) => a.seq - b.seq),
-    existing,
-  );
+      : [...existing, env].sort((a, b) => a.seq - b.seq);
   const next = new Map(timelines);
-  next.set(env.session_id, merged);
+  next.set(env.session_id, linkTimeline(merged, existing, env));
   return next;
 }
 

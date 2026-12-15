@@ -9,7 +9,7 @@ import { documentNotice } from "../../documents/DocumentNotifications";
 import type { SessionMeta } from "../../protocol";
 import { setSticky } from "../../stickyStore";
 import { isDesktopRegionVisible } from "../desktopFocusResolution";
-import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { useDesktopWorkspaceActions } from "../DesktopWorkspaceController";
 import type { DesktopAttentionNavigation } from "../attention";
 import type { StageStore } from "../stage/deviceLocalStore";
 import {
@@ -84,7 +84,7 @@ function capture(options: StageNavigationOptions): JumpLocation | null {
 
 export function focusWorkSlot(
   slot: PaneSlotId,
-  focusRegion: ReturnType<typeof useDesktopWorkspace>["focusRegion"],
+  focusRegion: ReturnType<typeof useDesktopWorkspaceActions>["focusRegion"],
 ) {
   const pane = paneElement(slot);
   const regions = [...(pane?.querySelectorAll<HTMLElement>("[data-desktop-region]") ?? [])].filter(
@@ -107,13 +107,11 @@ function sameItem(a: JumpLocation | null, b: JumpLocation | null): boolean {
 /** Capture the signed offset at a navigation gesture. MRU arrival stays
  * owned by App, but stage/tab moves and Back/Forward share its jumplist. */
 export function useStageNavigation(options: StageNavigationOptions) {
-  const workspace = useDesktopWorkspace();
+  const workspace = useDesktopWorkspaceActions();
   const sidebarDocs = usePinnedDocLibrary();
   const pinnedDocs = useWorkspacePinnedDocs(sidebarDocs);
   const live = useRef<StageNavigationOptions>({ ...options, pinnedDocs });
   live.current = { ...options, pinnedDocs };
-  const workspaceRef = useRef(workspace);
-  workspaceRef.current = workspace;
   const epoch = useRef(0);
   const frame = useRef(0);
   const pendingScroll = useRef<{ location: JumpLocation; epoch: number } | null>(null);
@@ -155,7 +153,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
     if (paneId === current.tiling.get().focusedPaneId) return;
     manualUpdate((state) => focusStagePane(state, paneId));
   }
-  const focusSlot = (paneId: PaneSlotId) => scheduleSlotFocus(paneId, live, epoch, workspaceRef);
+  const focusSlot = (paneId: PaneSlotId) => scheduleSlotFocus(paneId, live, epoch, workspace);
   async function navigateTop(key: string, prepare?: () => void): Promise<boolean> {
     const current = live.current;
     const started = ++epoch.current;
@@ -203,7 +201,7 @@ export function useStageNavigation(options: StageNavigationOptions) {
     options.rootKey,
     location?.itemId ?? null,
     location?.paneId ?? null,
-    workspaceRef,
+    workspace,
   );
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
   // A legacy MRU entry can be captured by the hub just before a stage action.
@@ -296,7 +294,7 @@ function scheduleSlotFocus(
   paneId: PaneSlotId,
   live: React.MutableRefObject<StageNavigationOptions>,
   epoch: React.MutableRefObject<number>,
-  workspaceRef: React.MutableRefObject<ReturnType<typeof useDesktopWorkspace>>,
+  workspace: ReturnType<typeof useDesktopWorkspaceActions>,
 ) {
   // A lazy Code or document reader may commit after the first frame.
   // Keep the exact tab/slot intent, and never steal a later user focus.
@@ -319,7 +317,7 @@ function scheduleSlotFocus(
       !paneElement(paneId)?.contains(active)
     )
       return;
-    if (!focusWorkSlot(paneId, workspaceRef.current.focusRegion) && remaining > 0)
+    if (!focusWorkSlot(paneId, workspace.focusRegion) && remaining > 0)
       requestAnimationFrame(() => focus(remaining - 1));
   };
   requestAnimationFrame(() => focus(60));
@@ -508,7 +506,7 @@ function useRestoreScroll(
   rootKey: string | null,
   itemId: string | null,
   paneId: PaneSlotId | null,
-  workspace: React.RefObject<ReturnType<typeof useDesktopWorkspace>>,
+  workspace: ReturnType<typeof useDesktopWorkspaceActions>,
 ) {
   useEffect(() => {
     const request = pending.current;
@@ -528,9 +526,9 @@ function useRestoreScroll(
         scroller.scrollTop = expected.scrollTop;
         if (Math.abs(scroller.scrollTop - expected.scrollTop) < 1 || remaining === 0) {
           if (expected.paneId !== null)
-            focusWorkSlot(expected.paneId, workspace.current.focusRegion);
+            focusWorkSlot(expected.paneId, workspace.focusRegion);
           else
-            workspace.current.focusRegion(
+            workspace.focusRegion(
               pinnedDocId(locationItem(expected)?.rootKey) ? "cockpit.doc" : "prompt.composer",
             );
           return;

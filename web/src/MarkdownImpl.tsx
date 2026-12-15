@@ -29,8 +29,8 @@ import {
 } from "react";
 import { Box, IconButton, Link, Menu, MenuItem } from "@mui/material";
 import { Check, ContentCopy } from "@mui/icons-material";
-import ReactMarkdown, { type Components } from "react-markdown";
-import rehypeKatex from "rehype-katex";
+import type { Components } from "react-markdown";
+import { MarkdownBlocks, MarkdownSource } from "./markdown/MarkdownBlocks";
 import "katex/dist/katex.min.css";
 import { ProtectedImageLightbox as ImageLightbox } from "./ProtectedImageLightbox";
 import { richFence } from "./richFence";
@@ -53,7 +53,6 @@ import {
 import { fencedCodeIsOpen } from "./markdownFence";
 import { normalizeMarkdownMath } from "./markdownMath";
 import { bindMarkdownTableFit, markdownTableFitSx } from "./markdownTableFit";
-import { markdownRemarkPlugins } from "./markdownPlugins";
 
 import "./markdown/cowboyShellGrammar";
 import { MarkdownImage, parseImages } from "./markdown/MarkdownImage";
@@ -137,9 +136,45 @@ function MarkdownTableCell({ children }: { children?: ReactNode }): React.JSX.El
   );
 }
 
+function CodeContents({ children }: { children?: ReactNode }) {
+  return <>{children}</>;
+}
+
+function codePresentation(code: string, lang: string, touchWrap: boolean, coarse: boolean, pending: boolean) {
+  const diffLanguage = lang.startsWith("diff-")
+    ? normalizeSyntaxLanguage(lang.slice("diff-".length))
+    : "";
+  const syntaxLanguage = diffLanguage || normalizeSyntaxLanguage(lang) || "text";
+  const diffLines = diffLanguage ? code.split("\n") : [];
+  // Only apply diff row treatment to a real prefixed patch. This also makes a
+  // hand-written ```diff-typescript fence degrade safely if it contains plain
+  // source rather than the structured diff format Matrix emits.
+  const sourceAwareDiff = Boolean(diffLanguage) &&
+    diffLines.some((line) => line.startsWith("+") || line.startsWith("-")) &&
+    diffLines.every((line) => line === "" || /^[ +-]/u.test(line));
+  // A horizontally panned diff loses both its line prefix and the left edge of
+  // every changed row. That is especially easy to trigger while vertically
+  // scrolling a sheet on a phone, and leaves the coloured row backgrounds
+  // looking detached from their text. Keep ordinary code user-selectable, but
+  // make structured diffs wrap by default on touch surfaces: the +/- and full
+  // statement remain visible together, while Desktop retains exact-line
+  // horizontal scrolling.
+  const wrapOnTouch = touchWrap || (sourceAwareDiff && coarse);
+  const diffSigns = sourceAwareDiff && !pending ? diffLines.map((line) => line[0] ?? " ") : [];
+  // A source-aware diff needs two independent layers: Prism should tokenize
+  // the underlying file language, while the row keeps its +/- diff meaning.
+  // Feeding the prefix into (for example) TypeScript makes the first token on
+  // every changed line invalid, so remove it for tokenization and paint it back
+  // with a row pseudo-element. Copy still uses the untouched `code`.
+  const highlightedCode = sourceAwareDiff && !pending
+    ? diffLines.map((line) => line.slice(1)).join("\n")
+    : code;
+  return { syntaxLanguage, sourceAwareDiff, wrapOnTouch, diffSigns, highlightedCode };
+}
+
 // A compact fence reserves a trailing copy slot beside its scroll viewport.
 // Multi-line fences reserve a top row for the pinned copy control.
-function CodeBlock({
+const CodeBlock = memo(function CodeBlock({
   code,
   lang,
   centerCopy,
@@ -163,35 +198,9 @@ function CodeBlock({
       globalThis.setTimeout(() => setCopied(false), 1500);
     });
   }, [code]);
-  const diffLanguage = lang.startsWith("diff-")
-    ? normalizeSyntaxLanguage(lang.slice("diff-".length))
-    : "";
-  const syntaxLanguage = diffLanguage || normalizeSyntaxLanguage(lang) || "text";
   const centerCompactCopy = centerCopy || !code.includes("\n");
-  const diffLines = diffLanguage ? code.split("\n") : [];
-  // Only apply diff row treatment to a real prefixed patch. This also makes a
-  // hand-written ```diff-typescript fence degrade safely if it contains plain
-  // source rather than the structured diff format Matrix emits.
-  const sourceAwareDiff = Boolean(diffLanguage) &&
-    diffLines.some((line) => line.startsWith("+") || line.startsWith("-")) &&
-    diffLines.every((line) => line === "" || /^[ +-]/u.test(line));
-  // A horizontally panned diff loses both its line prefix and the left edge of
-  // every changed row. That is especially easy to trigger while vertically
-  // scrolling a sheet on a phone, and leaves the coloured row backgrounds
-  // looking detached from their text. Keep ordinary code user-selectable, but
-  // make structured diffs wrap by default on touch surfaces: the +/- and full
-  // statement remain visible together, while Desktop retains exact-line
-  // horizontal scrolling.
-  const wrapOnTouch = touchWrap || (sourceAwareDiff && coarse);
-  const diffSigns = sourceAwareDiff ? diffLines.map((line) => line[0] ?? " ") : [];
-  // A source-aware diff needs two independent layers: Prism should tokenize
-  // the underlying file language, while the row keeps its +/- diff meaning.
-  // Feeding the prefix into (for example) TypeScript makes the first token on
-  // every changed line invalid, so remove it for tokenization and paint it back
-  // with a row pseudo-element. Copy still uses the untouched `code` above.
-  const highlightedCode = sourceAwareDiff
-    ? diffLines.map((line) => line.slice(1)).join("\n")
-    : code;
+  const { syntaxLanguage, sourceAwareDiff, wrapOnTouch, diffSigns, highlightedCode } =
+    codePresentation(code, lang, touchWrap, coarse, pending);
   const lightweight = shouldUseLightweightCode(code);
   const lightweightChunks = lightweight ? chunkCodeForRendering(code) : [];
   const lightweightPreview = lightweight ? previewCodeForRendering(code) : "";
@@ -216,15 +225,14 @@ function CodeBlock({
   // Reset only when the underlying block changes; ordinary reading scrolls are
   // left untouched. A freshly mounted <pre> already starts at 0; writing it
   // anyway forces a layout per code block while a transcript mounts.
-  const scrollResetMounted = useRef(false);
+  const skipReset = useRef(true);
   useLayoutEffect(() => {
-    if (!scrollResetMounted.current) {
-      scrollResetMounted.current = true;
-      return;
-    }
+    const keepPosition = skipReset.current || pending;
+    skipReset.current = pending;
+    if (keepPosition) return;
     const pre = rootRef.current?.querySelector("pre");
     if (pre) pre.scrollLeft = 0;
-  }, [highlightedCode, syntaxLanguage, wrapOnTouch]);
+  }, [highlightedCode, syntaxLanguage, wrapOnTouch, pending]);
   const copyControl = (
     <IconButton
       className="cowboy-copy-btn"
@@ -390,56 +398,61 @@ function CodeBlock({
           </Collapsible>
         )
         : (
-          <SyntaxHighlighter
-            language={syntaxLanguage}
-            style={PRISM_THEME}
-            // The library renderer recomputes the theme's selector list for
-            // every token; this one caches each class list's style.
-            renderer={cachedInlineRenderer}
-            // overflowX on the inline customStyle (highest specificity) so it wins
-            // over the prism theme's own pre style — the long-line scroll must not
-            // depend on the emotion class losing/winning the cascade.
-            customStyle={{
+          <pre
+            style={{
+              ...PRISM_THEME['pre[class*="language-"]'],
               margin: 0,
               borderRadius: `${UI_RADIUS.control}px`,
               padding: centerCompactCopy ? "12px 12px 18px" : "40px 12px 18px",
               overflowX: wrapOnTouch ? "hidden" : "auto",
               maxWidth: "100%",
             }}
-            wrapLongLines={wrapOnTouch}
-            wrapLines={sourceAwareDiff}
-            // RSH only supplies an actual row index to `lineProps` when line
-            // numbers are enabled. Keep that indexing contract, but hide the
-            // number gutter: the diff prefix itself is the useful marker here.
-            showLineNumbers={sourceAwareDiff}
-            lineNumberStyle={sourceAwareDiff ? { display: "none" } : undefined}
-            lineProps={sourceAwareDiff
-              ? (lineNumber: number): HTMLAttributes<HTMLElement> & { "data-diff-sign": string } => {
-                const sign = diffSigns[lineNumber - 1] ?? " ";
-                return {
-                  "data-diff-sign": sign,
-                  style: {
-                    display: "block",
-                    marginInline: -12,
-                    paddingInline: 12,
-                    background: sign === "+"
-                      ? colors.diff.added.bg
-                      : sign === "-"
-                      ? colors.diff.removed.bg
-                      : "transparent",
-                  },
-                };
-              }
-              : undefined}
-            PreTag="pre"
           >
-            {highlightedCode}
-          </SyntaxHighlighter>
+            {pending ? (
+              <code style={{ ...PRISM_THEME['code[class*="language-"]'], whiteSpace: wrapOnTouch ? "pre-wrap" : "pre" }}>{code}</code>
+            ) : (
+              <SyntaxHighlighter
+                language={syntaxLanguage}
+                style={PRISM_THEME}
+                // The library renderer recomputes the theme's selector list for
+                // every token; this one caches each class list's style.
+                renderer={cachedInlineRenderer}
+                wrapLongLines={wrapOnTouch}
+                wrapLines={sourceAwareDiff}
+                // RSH only supplies an actual row index to `lineProps` when line
+                // numbers are enabled. Keep that indexing contract, but hide the
+                // number gutter: the diff prefix itself is the useful marker here.
+                showLineNumbers={sourceAwareDiff}
+                lineNumberStyle={sourceAwareDiff ? { display: "none" } : undefined}
+                lineProps={sourceAwareDiff
+                  ? (lineNumber: number): HTMLAttributes<HTMLElement> & { "data-diff-sign": string } => {
+                    const sign = diffSigns[lineNumber - 1] ?? " ";
+                    return {
+                      "data-diff-sign": sign,
+                      style: {
+                        display: "block",
+                        marginInline: -12,
+                        paddingInline: 12,
+                        background: sign === "+"
+                          ? colors.diff.added.bg
+                          : sign === "-"
+                          ? colors.diff.removed.bg
+                          : "transparent",
+                      },
+                    };
+                  }
+                  : undefined}
+                PreTag={CodeContents}
+              >
+                {highlightedCode}
+              </SyntaxHighlighter>
+            )}
+          </pre>
         )}
       {!lightweight && copyControl}
     </Box>
   );
-}
+});
 
 // Build a heading component renderer at a given em size + line-height. Kept at
 // module scope so the `components` map below stays declarative; `mt`/`mb` are
@@ -561,11 +574,6 @@ const MarkdownImpl = memo(function MarkdownImpl({
   onLinkClickRef.current = onLinkClick;
   const nativeLinkMenu = useContext(SurfaceContext)?.kind === "desktop" && hasNativeExternalOpener();
   const [linkMenu, setLinkMenu] = useState<{ url: string; top: number; left: number } | null>(null);
-  const renderedTextRef = useRef(renderedText);
-  renderedTextRef.current = renderedText;
-  const streamingRef = useRef(streaming);
-  streamingRef.current = streaming;
-
   const components = useMemo((): Components => ({
     img({ src, alt }) {
       const url = typeof src === "string" ? src : "";
@@ -581,15 +589,13 @@ const MarkdownImpl = memo(function MarkdownImpl({
         />
       );
     },
-    // Inline `code` uses a subtle tint; fenced blocks get Prism. A fence with
-    // NO language tag carries no `language-*` class, so the className test alone
-    // misclassified it as inline — it then rendered as a tinted span inside
-    // ReactMarkdown's default `<pre>` (no overflow handling → clipped by the
-    // transcript's `overflow-x: hidden`). Treat any multi-line content as a
-    // block too, so an un-tagged fence still gets the scrollable highlighter.
-    code({ className, children, node, ...rest }) {
-      const text = String(children).replace(/\n$/, "");
-      const inline = !className?.startsWith("language-") && !text.includes("\n");
+    // Remark appends a newline to nonempty block code, even for an
+    // untagged, single-line fence. Inline code has normalized spaces.
+    code: function MarkdownCode({ className, children, node, ...rest }) {
+      const renderedTextRef = useContext(MarkdownSource);
+      const raw = String(children ?? "");
+      const text = raw.replace(/\n$/, "");
+      const inline = !className?.startsWith("language-") && raw !== "" && !raw.includes("\n");
       if (inline) {
         return <code data-md-inline-code="true" {...rest}>{children}</code>;
       }
@@ -597,7 +603,7 @@ const MarkdownImpl = memo(function MarkdownImpl({
       // A fence still being streamed is not final, so it cannot be copied yet.
       const start = node?.position?.start.offset;
       const end = node?.position?.end.offset;
-      const pending = streamingRef.current && start !== undefined && end !== undefined &&
+      const pending = !!renderedTextRef && start !== undefined && end !== undefined &&
         fencedCodeIsOpen(renderedTextRef.current.slice(start, end));
       const block = (
         <MarkdownCodeBoundary code={text}>
@@ -686,13 +692,14 @@ const MarkdownImpl = memo(function MarkdownImpl({
           ? (t) => ({ ...(fitTables && markdownTableFitSx), ...(invert ? MARKDOWN_INVERT_SX : MARKDOWN_SURFACE_SX(t)) })
           : (invert ? MARKDOWN_INVERT_SX : MARKDOWN_SURFACE_SX)}
       >
-        <ReactMarkdown
-          remarkPlugins={markdownRemarkPlugins(frontmatter, previewLinks)}
-          rehypePlugins={[rehypeKatex]}
+        <MarkdownBlocks
+          root={rootRef}
+          text={renderedText}
           components={components}
-        >
-          {renderedText}
-        </ReactMarkdown>
+          streaming={streaming}
+          frontmatter={frontmatter}
+          previewLinks={previewLinks}
+        />
       </Box>
       {linkMenu !== null && (
         <Menu

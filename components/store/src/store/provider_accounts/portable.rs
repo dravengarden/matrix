@@ -625,11 +625,6 @@ mod tests {
         let StorageBackend::Sqlite(db) = &store.backend else {
             unreachable!()
         };
-        let mut tx = sql::begin(&db.pool).await.unwrap();
-        let _: i64 = sql::query_scalar("SELECT count(*) FROM provider_account_registries")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
         let id = mutate(
             &store,
             "create",
@@ -641,6 +636,21 @@ mod tests {
         )
         .await
         .account_id;
+        let mut tx = sql::begin(&db.pool).await.unwrap();
+        let value: String = sql::query_scalar(
+            "SELECT value FROM provider_account_registries WHERE owner_user_id=$1",
+        )
+        .bind(OWNER)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let registry: Registry = serde_json::from_str(&value).unwrap();
+        assert!(
+            registry
+                .accounts
+                .iter()
+                .any(|a| a.id == id && a.available())
+        );
         mutate(&store, "revoke", 1, Change::BeginRevocation { id }).await;
         assert!(!promote_snapshot(&mut tx, "test").await.unwrap());
         sql::rollback(tx).await.unwrap();

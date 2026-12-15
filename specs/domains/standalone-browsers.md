@@ -109,6 +109,14 @@ current item, using the same location rule as Session and Folder, and opens
 the browser as a focused Desktop workspace tab (`browser:<id>`, rendered in
 the main pane) that names the browser and Machine, never an account.
 
+The Sessions tree keeps foldered browsers in their folders and groups root
+browsers after the workspace rows under Browsers. Its locally remembered
+disclosure shows the running count even when folded. Running browsers lead,
+followed by placed accounts, shared profiles and general browsers. Other
+accounts expands to reveal accounts without a placement or running browser.
+The Desktop shortcut opens the gated Browser tab at the root. Rows distinguish
+the Machine and lifecycle from placement and destination restrictions.
+
 Mobile Create keeps its existing tabs. Mobile Sessions lists the owner's
 existing standalone browsers in their folders. Tapping a browser row closes
 the drawer and opens that browser over the current session. Closing the
@@ -117,6 +125,7 @@ browser route. The viewer names the browser and Machine and offers the
 touch keyboard, navigation, paste, address paste and remote clipboard.
 
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::start_pages_are_https_pages_the_machine_and_the_launcher_accept
+- Verified-by: test:web/src/sessions/SessionListRows.test.ts::root_browsers_follow_sessions_in_one_section
 - Verified-by: test:web/src/standaloneBrowser/standaloneBrowser.test.ts::browser_rows_join_the_sessions_tree_in_their_folder
 - Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::CreateBrowser
 - Verified-by: story:storybook/src/stories/App/StandaloneBrowser.stories.tsx::MobileTile
