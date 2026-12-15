@@ -122,6 +122,7 @@ impl MachinePluginStore {
             anyhow::bail!("{detail}");
         }
         self.require_custody(&package.manifest.id)?;
+        crate::machine_floor::network(&package.manifest)?;
         self.ensure_account_not_fenced(&package.manifest.id)?;
         if !package.manifest.authentication.required {
             return Ok((None, None));

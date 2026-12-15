@@ -287,6 +287,9 @@ enum CliSpawnMode {
 #[derive(Debug, Parser)]
 #[command(name = "matrix-machine", version)]
 pub struct Args {
+    /// Immutable host policy for vendor custody and execution.
+    #[arg(long)]
+    machine_floor: Option<PathBuf>,
     /// Owned immutable execution component configuration. Omission disables new
     /// environments; already-created keepers retain their exact local contract.
     #[arg(long, requires = "service_id")]
@@ -556,6 +559,8 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
     let file_buffers_policy = crate::config::file_buffers::path(&args.state_dir);
     let _file_buffers_policy =
         crate::config::file_buffers::start(device_config.clone(), file_buffers_policy.clone())?;
+    let identity = MachineIdentity::load_or_create(&args.state_dir)?;
+    crate::machine_floor::install(args.machine_floor.as_deref(), identity.public_key())?;
     let bootstrap_acp_generation = startup::bootstrap_generation(&args);
     let components = Arc::new(ComponentStore::new(
         args.state_dir.join("components"),
@@ -662,7 +667,7 @@ async fn run_args(mut args: Args) -> anyhow::Result<()> {
             "invalid Matrix Service id"
         );
     }
-    let identity = MachineIdentity::load_or_create(&args.state_dir)?;
+
     let display_name = args.display_name.unwrap_or_else(default_display_name);
     let file_token = args
         .enrollment_token_file
@@ -1288,48 +1293,14 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     if expires_at_ms < unix_ms() {
         bail!("controller challenge already expired");
     }
-    let (workspace_snapshot, workspace_identities) = config.workspaces.advertisement();
-    let mut hello = MachineHello {
-        serialized_accounts: config.providers.admissions.serialized_accounts()?,
-        machine_id: config.machine_id.clone(),
-        display_name: config.display_name.clone(),
-        platform: current_platform(),
-        arch: std::env::consts::ARCH.to_owned(),
-        connection_mode: if config.local {
-            ConnectionMode::LocalUds
-        } else {
-            ConnectionMode::OutboundTls
-        },
-        min_protocol: MIN_MACHINE_PROTOCOL_VERSION,
-        max_protocol: MACHINE_PROTOCOL_VERSION,
-        min_runtime_protocol: crate::runtime_wire::MIN_PROTOCOL_VERSION,
-        max_runtime_protocol: crate::runtime_wire::PROTOCOL_VERSION,
-        host_build: env!("CARGO_PKG_VERSION").to_owned(),
-        challenge_id: Some(challenge_id.clone()),
-        challenge_signature: None,
-        encryption_public_key: Some(config.providers.encryption_public_key().to_owned()),
-        components: pre_dial.components,
-        plugins: pre_dial.plugins,
-        provider_contracts: Some(cowboy_provider_sdk::ProviderContractInventory::current_machine()),
-        plugin_contracts: Some(cowboy_plugin_sdk::PluginContractInventory::current_machine(
-            crate::plugin_host::PLUGIN_HOST_SCHEMA_VERSION,
-        )),
-        workspace_identities,
-        workspaces: workspace_snapshot.workspaces,
-        workspace_revision: workspace_snapshot.revision,
-        workspace_owner: Some(workspace_snapshot.owner),
-        capacity: config.capacity.clone(),
-        browser: pre_dial.browser,
-        background_commands: Some(config.background_commands.capability()),
-    };
-    let proof = command_sessions::compute_challenge_proof(
+    let hello = handshake_frames::signed_hello(
+        config,
+        pre_dial,
         proof_version,
-        &challenge_id,
-        &nonce,
+        challenge_id.clone(),
+        nonce,
         expires_at_ms,
-        &hello,
-    );
-    hello.challenge_signature = Some(config.identity.sign(&proof)?);
+    )?;
     send_resident_hello(&mut socket, config, hello).await?;
     let MachineFrame::Welcome {
         protocol,
@@ -1406,6 +1377,8 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
     let (socket_sink, mut socket_stream) = socket.split();
     let (controller_write_tx, controller_write_rx) = tokio::sync::mpsc::unbounded_channel();
     let credit = Arc::new(crate::machine_transport::Credit::default());
+    let witness =
+        crate::machine_floor::Witness::start(&config.identity, &challenge_id, &controller_write_tx);
     let mut controller_writer = tokio::spawn(write_controller_messages(
         socket_sink,
         controller_write_rx,
@@ -1538,6 +1511,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
                             return Ok(());
                         }
                         Some(Ok(Message::Ping(value))) => {
+                            witness.respond(&value);
                             queue_controller_message(&controller_write_tx, Message::Pong(value))?;
                         }
                         Some(Ok(Message::Pong(payload))) => {
@@ -1692,7 +1666,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
             }
         }
     }.await;
-    // Revoke queued Plugin effects before cleaning up this connection's I/O.
+    drop(witness);
     drop(plugin_execution);
     // Login tasks belong to this authenticated connection. They cannot promote
     // credentials after it is gone, nor retain each other's channel senders.
@@ -2052,7 +2026,7 @@ async fn collect_inventory(
         inventory.push(bootstrap_acp_inventory(store.bootstrap_acp_generation()));
     }
     for slot in crate::plugin_runtime_args::occupancy_slots() {
-        if disabled.iter().any(|disabled| disabled == slot) {
+        if skip_inventory_slot(&disabled, slot) {
             continue;
         }
         let Some(command) = crate::plugin_runtime_args::cli_command_for_slot(slot) else {
@@ -2142,7 +2116,7 @@ async fn collect_inventory(
         else {
             continue;
         };
-        if disabled.iter().any(|disabled| disabled == slot) {
+        if skip_inventory_slot(&disabled, slot) {
             continue;
         }
         if inventory.iter().any(|component| {
@@ -2249,6 +2223,16 @@ async fn loopback_gateway_ready(origin: &str) -> bool {
     )
     .await
     .is_ok_and(|result| result.is_ok_and(|response| response.status().is_success()))
+}
+
+// Bootstrap executables have no signed generation. Never start a shared
+// occupancy slot that could probe floor credentials before authentication.
+fn skip_inventory_slot(disabled: &[String], slot: &str) -> bool {
+    disabled.iter().any(|disabled| disabled == slot)
+        || (crate::machine_floor::configured()
+            && crate::plugin_runtime_args::occupancy_provider_ids(slot)
+                .into_iter()
+                .any(crate::machine_floor::required))
 }
 
 fn bootstrap_acp_inventory(generation: &str) -> ComponentInventory {

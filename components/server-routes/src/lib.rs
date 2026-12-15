@@ -387,6 +387,10 @@ fn with_session_context_routes(
         )
         .route("/api/sessions/{id}/fork", post(session_context::fork))
         .route(
+            "/api/sessions/{id}/btw/promote",
+            post(session_context::promote_btw),
+        )
+        .route(
             "/api/sessions/{id}/lineage",
             get(session_context::lineage_get),
         )

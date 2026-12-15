@@ -698,23 +698,7 @@ pub async fn handle_machine_ws(
     let execution_calls = Arc::new(tokio::sync::Semaphore::new(64));
     let credit = Arc::new(crate::machine_transport::Credit::default());
     let (machine_command_tx, mut machine_command_rx) = mpsc::unbounded_channel();
-    // A declared connection mode is a request to be read on this host, not
-    // evidence of running on it: the transport is the same TCP socket either
-    // way, and a reverse proxy makes every peer look local. Require an
-    // explicit permission as well, so an enrolled remote Machine cannot name
-    // Controller-host paths and have them read back.
-    let colocated = colocated_execution_permitted(
-        handshake.connection_mode == "local",
-        &handshake.hello.machine_id,
-        &state.colocated_machines,
-    );
-    if handshake.connection_mode == "local" && !colocated {
-        tracing::warn!(
-            machine = %handshake.hello.machine_id,
-            "Machine declared local mode without colocation permission; \
-             its reads will execute on the Machine"
-        );
-    }
+    let colocated = machine_colocation(&state, &handshake);
     let (runtime_core, runtime_tunnel) = match UnixStream::pair() {
         Ok(pair) => pair,
         Err(error) => {
@@ -743,6 +727,12 @@ pub async fn handle_machine_ws(
         runtime_forwarder.abort();
         return;
     };
+    let mut egress = crate::project_placement::EgressConnection::new(
+        connection.machine_id(),
+        connection.epoch(),
+        connection.retirement_fence(),
+        handshake.signing_public_key.clone(),
+    );
     let (runtime_write_tx, runtime_write_rx) = delivery_queue();
     let mut runtime_writer = tokio::spawn(runtime_writer_loop(
         runtime_writer,
@@ -863,6 +853,10 @@ pub async fn handle_machine_ws(
     loop {
         let message = tokio::select! {
             biased;
+            nonce = egress.challenge() => {
+                if queue_machine_message(&machine_write_tx, Message::Ping(nonce.into())).is_err() { break; }
+                continue;
+            }
             fenced = &mut liveness_fenced => {
                 if fenced.is_ok() {
                     tracing::info!(machine = %hello.machine_id, "Machine connection fenced");
@@ -989,6 +983,10 @@ pub async fn handle_machine_ws(
             }
             continue;
         };
+        if egress.consume(&text, now_ms()) {
+            connection.finish_initial_witness();
+            continue;
+        }
         let Ok(frame) =
             crate::machine_protocol::account_scope::legacy_frame(&text, handshake.protocol)
         else {
@@ -1004,6 +1002,7 @@ pub async fn handle_machine_ws(
             break;
         }
     }
+    drop(egress);
     liveness_tasks.abort();
     usage_task.abort();
     socket_writer.abort();
@@ -1118,29 +1117,20 @@ async fn register_current_machine_connection(
         return None;
     }
     let admission = serialized_admission::latch_hello(handshake).await?;
-    let connection = state.machine_control.install_with_account_admission(
+    let connection = state.machine_control.install_negotiated(
         hello.machine_id.clone(),
         handshake.challenge_id.clone(),
         colocated,
         handshake.protocol,
         machine_command_tx,
         admission,
+        (hibernation_epoch, managed_resume),
     );
     if let Some(report) = &handshake.device_report {
         let mut snapshot = report.clone();
         snapshot["_observed_at_ms"] = serde_json::json!(now_ms());
         snapshot["_capacity"] = serde_json::json!({"max_sessions":hello.capacity.max_sessions,"draining":hello.capacity.draining});
         connection.observe_device(snapshot);
-    }
-    if hibernation_epoch {
-        state
-            .machine_control
-            .mark_hibernation_epoch_supported(&connection);
-    }
-    if managed_resume {
-        state
-            .machine_control
-            .mark_managed_resume_supported(&connection);
     }
     let Some(runtime) = install_machine_runtime(
         state,
@@ -1287,6 +1277,27 @@ fn install_machine_runtime(
         }
     });
     Some(handle)
+}
+
+fn machine_colocation(state: &AppState, handshake: &MachineHandshake) -> bool {
+    // A declared connection mode is a request to be read on this host, not
+    // evidence of running on it: the transport is the same TCP socket either
+    // way, and a reverse proxy makes every peer look local. Require an
+    // explicit permission as well, so an enrolled remote Machine cannot name
+    // Controller-host paths and have them read back.
+    let colocated = colocated_execution_permitted(
+        handshake.connection_mode == "local",
+        &handshake.hello.machine_id,
+        &state.colocated_machines,
+    );
+    if handshake.connection_mode == "local" && !colocated {
+        tracing::warn!(
+            machine = %handshake.hello.machine_id,
+            "Machine declared local mode without colocation permission; \
+             its reads will execute on the Machine"
+        );
+    }
+    colocated
 }
 
 pub(super) async fn wake_gateway_reconciliation(

@@ -393,6 +393,10 @@ impl BrowserManager {
         record: &InstanceRecord,
         status: &unit::UnitStatus,
     ) -> Result<Arc<Instance>> {
+        ensure!(
+            browser_floor_permits(record.policy_variant),
+            "browser floor refused"
+        );
         let providers = Arc::clone(&self.providers);
         let plan = tokio::task::spawn_blocking(move || providers.machine_browser_runtime())
             .await

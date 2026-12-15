@@ -16,7 +16,7 @@
 
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
-  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=eaa88265a48746b6558c52e80d440c615960cb1d";
+  inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=a2f2eda127ac731cf1d52a3f06bf74bb62eef30b";
 
   # Pinned Blitz MCP v2 protocol libraries, also used for Cargo vendoring.
   inputs.blitz-mcp = {
@@ -910,6 +910,15 @@
         postFixup = matrix-controller-links;
       });
 
+      machine-runtime-path = pkgs.lib.makeBinPath (
+        [ pkgs.openssh pkgs.gh bun pkgs.python3 ]
+        ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.iproute2
+      );
+      cowboy-machine-runtime-path = pkgs.runCommandLocal "cowboy-machine-runtime-path"
+        { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+        makeWrapper ${pkgs.bash}/bin/bash "$out" --prefix PATH : ${machine-runtime-path}
+        PATH= "$out" -c 'test "$(command -v ip)" = "${pkgs.iproute2}/bin/ip" && ip -Version'
+      '';
       cowboy-machine-common = cowboy-release-cenv // {
         pname = "cowboy-machine";
         version = "0.1.0";
@@ -934,7 +943,7 @@
           wrapProgram $out/bin/cowboy \
             --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun ]}
           wrapProgram $out/bin/cowboy-machine \
-            --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 ]}
+            --prefix PATH : ${machine-runtime-path}
         '';
         meta = {
           description = "Stable Cowboy Machine host for detached ACP workers";
@@ -1562,6 +1571,8 @@
           cowboy-web cowboy-web-check cowboy-controller-release cowboy-web-release
           cowboy-zed-integration cowboy-zed-adapter cowboy-zed-server;
         cowboy-worker-registry-input = worker-registry-check;
+      } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+        inherit cowboy-machine-runtime-path;
       } // machine-release-checks);
 
       # Android native-shell builds on Linux. The Rust and Tauri CLI versions

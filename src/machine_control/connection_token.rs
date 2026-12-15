@@ -13,6 +13,8 @@ pub(super) struct ConnectionIdentity {
     pub(super) machine_id: String,
     pub(super) epoch: String,
     conn_epoch: u64,
+    registered: std::time::Instant,
+    witness_answered: std::sync::OnceLock<()>,
     device: std::sync::OnceLock<serde_json::Value>,
     retired: Arc<crate::machine_transport::RetirementFence>,
 }
@@ -22,10 +24,25 @@ impl ConnectionToken {
         Self(Arc::new(ConnectionIdentity {
             machine_id,
             epoch,
+            registered: std::time::Instant::now(),
+            witness_answered: std::sync::OnceLock::new(),
             device: std::sync::OnceLock::new(),
             conn_epoch: NEXT_CONNECTION_EPOCH.fetch_add(1, Ordering::Relaxed),
             retired: crate::machine_transport::RetirementFence::new(),
         }))
+    }
+
+    /// Registration precedes the initial challenge. A missing reply only
+    /// defers resume for one challenge interval, never on later refreshes.
+    pub fn initial_witness_pending(&self) -> bool {
+        self.0.witness_answered.get().is_none()
+            && self.0.registered.elapsed() < std::time::Duration::from_secs(30)
+            && !self.is_retired()
+    }
+
+    /// Includes malformed replies and explicit negative observations.
+    pub fn finish_initial_witness(&self) {
+        self.0.witness_answered.get_or_init(|| ());
     }
 
     pub fn observe_device(&self, values: serde_json::Value) {

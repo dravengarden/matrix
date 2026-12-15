@@ -30,7 +30,8 @@ evidence. Preserve the old exact pin through rollback and defer consolidation.
 ### P2 Controller and infrastructure
 
 Columbus `machines/<id>/machine.ts` generates NixOS root-owned immutable
-`/etc/matrix/placement.toml`. Read through a mandatory host launch argument.
+`/etc/matrix/placement.toml`. Read through the host launch argument
+`--placement-policy /etc/matrix/placement.toml` (alias `--placement-floor`).
 An old binary must reject that argument. Validate file and parent ownership,
 immutable store targets and absence of untrusted writes. No DB, UI, MCP,
 Service or Device config override. This is host wiring. Expose only redacted
@@ -38,10 +39,18 @@ effective readiness and reason codes to authorized readers.
 
 ```toml
 version = 1
-[machines."<enrollment-key-sha256>"]
-trusted_tags = ["egress-ovh", "ipv4-static"]
-ipv4_egress = "<approved-static-ipv4>"
-floor_file_digest = "<sha256-of-local-policy>"
+[machines."<ovh-enrollment-sha256>"]
+trusted_tags = ["egress-ovh", "ipv4-static", "antigravity-runtime"]
+ipv4_egress = "40.160.141.233"
+floor_file_digest = "<ovh-floor-sha256>"
+
+[machines."<hawk-enrollment-sha256>"]
+trusted_tags = ["antigravity-runtime"]
+floor_file_digest = "<hawk-floor-sha256>"
+
+[machines."<falcon-enrollment-sha256>"]
+trusted_tags = ["antigravity-runtime"]
+floor_file_digest = "<falcon-floor-sha256>"
 
 [vendor.anthropic]
 require_all = ["egress-ovh", "ipv4-static"]
@@ -49,19 +58,35 @@ require_network = "ipv4_only_v1"
 exactly_one_machine = true
 
 [vendor.google.runtime.antigravity]
-require_all = ["egress-ovh"]
+require_all = ["antigravity-runtime"]
 require_network = "ipv4_only_v1"
-exactly_one_machine = true
+exactly_one_machine = false
 ```
 
-The map key is the digest of the authenticated enrollment public key. Hostname,
-display ID, self-reported tags and scheduler hints cannot satisfy it. Resolve
-the configured OVH pin to the same key. Require exactly one matching authorized
-enrollment across the entire inventory, including offline entries. Rotation
-requires explicit infrastructure replacement and fresh evidence. Reject unknown
-versions, fields, tags, duplicates, wildcards, regexes and empty selectors.
-A compiled minimum in VENDOR_FLOOR_REQUIRED mandates Anthropic on every Runtime
-and the existing Antigravity restriction. Reject absent or weaker rules. Invalid
+Use lowercase 64-hex SHA-256 digests. Hash the decoded public key blob for
+the authenticated enrollment and the exact local floor file bytes for
+`floor_file_digest`. Hostname, display ID, self-reported tags and scheduler
+hints cannot satisfy either check. Rotation requires explicit infrastructure
+replacement and fresh evidence. Reject unknown versions, fields, tags,
+duplicates, wildcards, regexes and empty selectors.
+
+Count the entire inventory including offline entries. Exactly one enrollment
+may carry `egress-ovh`. It must match the original OVH pin, carry `ipv4-static`
+and satisfy the Anthropic rule. Require both tags, `exactly_one_machine = true`
+and `ipv4_only_v1` for Anthropic on every Runtime. Only Google Antigravity
+may set `exactly_one_machine = false`. Require at least one match in that
+mode and exactly one when true. Require the explicit `antigravity-runtime`
+tag for the multi-host set, and keep legacy single-OVH selectors valid only
+in single-machine mode. Preserve the independent legacy Antigravity pins
+for each authorized Runtime Machine. Require `ipv4_only_v1` in both modes.
+
+Require a valid non-special `ipv4_egress` on every `ipv4-static` enrollment
+and whenever a rule requires that tag. Match every configured address
+exactly against the signed observation. Hawk and Falcon may omit the
+Antigravity address pin because Stormbird routes their traffic through OVH
+while the witness observes a local LAN address. Still require a valid observed
+IPv4 address, authorized enrollment, exact floor digest, fresh signed
+challenge response and verified confinement. Reject weaker rules. Invalid
 configuration inhibits affected admission immediately, never a permissive
 fallback. On unreadable global policy deny all vendor effects until repaired.
 
@@ -110,7 +135,40 @@ ownership and closed parsing rules, schema version, local enrollment digest,
 deny_vendors and required network policy. Hawk and Falcon must have
 `deny_vendors=["anthropic"]`. Only the exact authorized OVH key may have an
 Anthropic allow entry, with static IPv4 and ipv4_only_v1 mandatory. Deny wins.
-Missing, unreadable, stale, mismatched or unknown local policy denies floor work.
+Pass `--machine-floor /etc/matrix/machine-floor.toml`. Require a local
+`[vendor.google]` entry with `require_network = "ipv4_only_v1"` for direct-native
+Antigravity. Pin the static address for both vendors on OVH. Require exact
+agreement with the local witness for every supplied pin. Only Google on a
+non-static host may omit its pin. Missing, unreadable, stale, mismatched or
+unknown local policy denies floor work.
+
+OVH:
+
+```toml
+version = 1
+enrollment_key_sha256 = "<ovh-enrollment-sha256>"
+deny_vendors = []
+
+[vendor.anthropic]
+ipv4_egress = "40.160.141.233"
+require_network = "ipv4_only_v1"
+
+[vendor.google]
+ipv4_egress = "40.160.141.233"
+require_network = "ipv4_only_v1"
+```
+
+Hawk and Falcon each use their own enrollment digest:
+
+```toml
+version = 1
+enrollment_key_sha256 = "<local-enrollment-sha256>"
+deny_vendors = ["anthropic"]
+
+[vendor.google]
+require_network = "ipv4_only_v1"
+```
+
 Validate locally from installed generation and operation context even if a
 Controller sends a positive decision. Require the host floor AND existing
 auth.pinned_custody_allowed wherever that Device predicate applies. An allowlist
@@ -128,8 +186,8 @@ authenticated enrollment and current connection with a signed challenge
 response. Treat `egress_facts` strictly as a **unidirectional fail-closed
 narrowing signal**: it can never grant `egress-ovh` eligibility (eligibility
 comes exclusively from NixOS root-owned `/etc/matrix/placement.toml`), and OVH
-is a runtime-only host with zero direct-native user workspaces. Verify expected
-address and digest from infrastructure, effective `ipv4_only_v1` confinement
+is a runtime-only host with zero direct-native user workspaces. Verify every configured
+address pin and the mandatory digest from infrastructure, effective `ipv4_only_v1` confinement
 probe (global IPv6 route presence on OVH is tolerated only when verified
 process-level `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` is enforced
 and attested, or when IPv6 route remediation is verified), and freshness. Treat
@@ -212,13 +270,24 @@ local deletion as remote logout.
 In `specs/architecture/platform-topology.md`, require legacy pin AND canonical
 Vendor PlacementFloor AND independent Machine policy AND verified IPv4-only
 process confinement for Anthropic. Require exact OVH enrollment, all trusted
-tags and fresh connection-bound egress_facts. Forbid Pi with Anthropic OAuth.
+tags and fresh connection-bound egress_facts. Keep Anthropic exclusive to
+the unique static OVH enrollment. Permit direct-native Antigravity on the
+explicitly tagged host set with legacy pins, independent local Google policy,
+exact enrollment and floor digest, fresh signed evidence and verified IPv4-only
+confinement. Only non-static Antigravity hosts may omit an address pin.
+Forbid Pi with Anthropic OAuth.
 All new vendor effects and credential projections fail closed on missing
 evidence. Preserve stricter rules, narrowing cleanup and active bindings.
 
 - Verified-by: manual:Require the P2 and P3 negative matrix and signed deployment evidence before enabling floor work
 
 ## Verification
+
+Verify Antigravity on OVH, Hawk and Falcon with signed static and LAN
+observations. Refuse unauthorized keys, missing Google rules, wrong digests,
+missing confinement, empty selectors and stale proofs. Reject duplicate OVH
+tags, multi-host Anthropic, missing static pins and changed pinned addresses.
+Verify Anthropic denial on Hawk and Falcon even with valid Google evidence.
 
 Extend anthropic_never_leaves_floor without removing legacy assertions. Flip G3
 at P2 for aliases and synthetic Backend. Flip G2 and G1 at P3 using permissive

@@ -93,6 +93,9 @@ struct Reservation {
     boot_id: uuid::Uuid,
     containment: Option<ContainmentIdentity>,
     systemd_unit: Option<String>,
+    // A collector may own multiple services (including concurrent sidecars).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    helper_units: Vec<(String, String)>,
     #[serde(default)]
     systemd_cgroup: Option<String>,
     state: AdmissionState,
@@ -140,6 +143,7 @@ impl Reservation {
         self.same(other)
             && self.containment == other.containment
             && self.systemd_unit == other.systemd_unit
+            && self.helper_units == other.helper_units
             && self.systemd_cgroup == other.systemd_cgroup
             && self.dispatch_id == other.dispatch_id
             && self.launch_id == other.launch_id
@@ -308,6 +312,7 @@ impl Admissions {
                 boot_id: boot_id.context("account admission boot identity unavailable")?,
                 containment: None,
                 systemd_unit: None,
+                helper_units: Vec::new(),
                 systemd_cgroup: None,
                 state: AdmissionState::Reserved,
                 replacing: false,
@@ -509,6 +514,23 @@ impl Lease {
 
     pub fn cancelled(&self) -> watch::Receiver<bool> {
         self.0.activity.cancel.subscribe()
+    }
+
+    /// Persist the service before any client can submit it. A concurrent
+    /// stop fences spawn_collector through the same dispatch lock.
+    pub(crate) fn bind_helper(&self, unit: &str, cgroup: &str) -> Result<()> {
+        let gate = self.0.admissions.gate(&self.0.key);
+        let _dispatch = gate.dispatch.lock();
+        let _state = gate.state.lock();
+        let mut record = self.current_locked()?;
+        ensure!(
+            !record.replacing && !record.helper_units.iter().any(|(u, _)| u == unit),
+            "helper already bound or fenced"
+        );
+        record
+            .helper_units
+            .push((unit.to_owned(), cgroup.to_owned()));
+        self.0.admissions.persist(&self.0.key, &record)
     }
 
     /// Generic runner and sidecar spawn. A shared operation tree is created

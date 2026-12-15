@@ -431,27 +431,34 @@ response. The supervisor reads that at runtime and decides whether to
 `session/load` on revive. This keeps the registry honest: capability follows the
 adapter, not a hardcoded table.
 
-## Deferred: ephemeral side conversations (`/side`, `/btw`)
+## Ephemeral side conversations (BTW)
 
-Codex itself supports an ephemeral side conversation, but the published
-`@agentclientprotocol/codex-acp` adapter does not currently advertise or expose
-that operation over ACP. Matrix intentionally does **not** approximate it with a
-normal prompt, the main-session queue, or a visible forked session: all three
-would violate the feature's contract by disturbing the active task, polluting
-its transcript, or leaving persistent session state.
+On each ACP session setup, Matrix reads version 1 of
+`agentCapabilities._meta["cowboy/sideQuestion"]` (v2 uses `capabilities`).
+Claude Code, Codex and their DeepSeek variants can advertise the same contract.
+The live session's optional `btw` object reports `supported`, `streaming`,
+`multi_turn`, `cancel` and `promote_native`. An absent capability hides BTW.
+Neither `/side` nor `/btw` belongs in the fallback command list.
 
-TODO: add the Desktop and Mobile BTW affordances when the adapter exposes a
-structured, capability-negotiated ACP operation with these semantics:
+WebSocket `btw_ask` carries the session, request and conversation IDs, a question
+and optional previous question/answer pairs. The worker sends
+`_session/side_question` concurrently with any active turn. It correlates
+`_session/side_question/update` notifications and the final reply with that
+request. `btw_cancel` targets only the side request via
+`_session/side_question/cancel`. `btw_discard` forgets the conversation and
+calls `_session/side_question/discard`. Runtime protocol 13 carries live
+`btw_event` frames outside transcript sequencing and replay. No prompt, queue
+entry, hidden session or busy-state change occurs.
 
-- the active turn continues without interruption;
-- the side exchange is isolated from the main transcript and model context;
-- the side exchange is ephemeral unless the user explicitly promotes it;
-- unsupported providers omit the affordance rather than simulating it;
-- capability detection, not a provider/version string, controls availability.
+Only when the standard capability is absent and initialize reports
+`_meta.grokShell: true`, the worker sends `_x.ai/btw` with the previous
+ephemeral exchanges prepended to the follow-up question. Grok has no streaming
+or cancellation. A method-not-found reply disables the capability.
 
-Until then `/side` and `/btw` must not be added to Matrix's fallback command
-list. A future implementation should consume the adapter-advertised capability
-and keep the shared domain operation separate from the Desktop and Mobile UI.
+Explicit `POST /api/sessions/{id}/btw/promote` accepts `exchanges` and an
+optional `title`. It uses the ordinary native attached fork checks, then saves
+the exchange as one unsent draft in the destination. The response identifies
+the new session and draft. An unsupported source returns HTTP 422.
 
 ## Package-selected behavior profiles
 

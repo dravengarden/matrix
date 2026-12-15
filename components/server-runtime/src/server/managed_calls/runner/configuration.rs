@@ -15,6 +15,39 @@ impl From<&'static str> for Failure {
     }
 }
 
+pub(super) async fn check_resume(
+    state: &AppState,
+    store: &Store,
+    record: &Record,
+    unstarted: Option<&Request>,
+) -> Result<(), Step> {
+    match resume_child(state, record).await {
+        Ok(()) => Ok(()),
+        Err(RETRY) => Err(Step::Wait(POLL)),
+        Err(code) => {
+            if advance(state, store, record, fail(code, None)).await
+                && let Some(request) = unstarted
+            {
+                release_refused_child(state, record, request);
+            }
+            Err(Step::Again)
+        }
+    }
+}
+
+pub(super) async fn delivery_cursor(
+    state: &Arc<AppState>,
+    store: &Store,
+    record: &Record,
+    request: &Request,
+) -> Result<u64, Step> {
+    check_resume(state, store, record, Some(request)).await?;
+    state
+        .hub
+        .last_event_seq(&record.child_session_id)
+        .ok_or(Step::Wait(Duration::from_secs(1)))
+}
+
 pub async fn ready_for_reconfirm(
     state: &AppState,
     store: &Store,
@@ -77,9 +110,7 @@ pub async fn ready(
             .config_preferences(child)
             .ok_or("configuration_unavailable")?,
     };
-    if !crate::server::agents::policy::resume_child(state, record).await {
-        return Err("policy_refused".into());
-    }
+    resume_child(state, record).await?;
     state
         .supervisor
         .start_registered_session_requiring_resume(child, expected_resume)

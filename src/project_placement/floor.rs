@@ -1,5 +1,8 @@
 //! Host-owned placement. No Machine name, hint or hello can supply an enrollment proof.
+mod egress;
+use super::{immutable::immutable_target, observation::valid_address};
 use anyhow::{Result, ensure};
+pub use egress::EgressConnection;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
@@ -72,10 +75,11 @@ pub(super) fn record(
 enum Tag {
     EgressOvh,
     Ipv4Static,
+    AntigravityRuntime,
 }
 const VENDOR_FLOOR_REQUIRED: [(Vendor, &[Tag]); 2] = [
     (Vendor::Anthropic, &[Tag::EgressOvh, Tag::Ipv4Static]),
-    (Vendor::Antigravity, &[Tag::EgressOvh]),
+    (Vendor::Antigravity, &[Tag::AntigravityRuntime]),
 ];
 
 #[derive(Deserialize)]
@@ -89,7 +93,7 @@ struct Policy {
 #[serde(deny_unknown_fields)]
 struct Machine {
     trusted_tags: Vec<Tag>,
-    ipv4_egress: Ipv4Addr,
+    ipv4_egress: Option<Ipv4Addr>,
     floor_file_digest: String,
 }
 #[derive(Deserialize)]
@@ -133,16 +137,12 @@ impl Policy {
         })?;
         ensure!(policy.version == 1, "unsupported placement version");
         for (key, m) in &policy.machines {
-            let ip = m.ipv4_egress;
+            let optional = !m.trusted_tags.contains(&Tag::Ipv4Static);
             ensure!(
                 digest(key)
                     && digest(&m.floor_file_digest)
                     && unique(&m.trusted_tags)
-                    && !(ip.is_unspecified()
-                        || ip.is_multicast()
-                        || ip.is_loopback()
-                        || ip.is_broadcast()
-                        || ip.is_link_local()),
+                    && m.ipv4_egress.map_or(optional, valid_address),
                 "invalid placement enrollment"
             );
         }
@@ -157,16 +157,22 @@ impl Policy {
         );
         for (vendor, minimum) in VENDOR_FLOOR_REQUIRED {
             let rule = policy.rule(vendor);
+            // Preserve the original single-OVH Antigravity selector. Multi-host
+            // rules always need an explicit runtime tag, independent of egress.
+            let legacy = vendor == Vendor::Antigravity
+                && rule.exactly_one_machine
+                && rule.require_all.contains(&Tag::EgressOvh);
             ensure!(
-                rule.exactly_one_machine
+                (vendor == Vendor::Antigravity || rule.exactly_one_machine)
                     && rule.require_network == "ipv4_only_v1"
                     && unique(&rule.require_all)
-                    && minimum.iter().all(|tag| rule.require_all.contains(tag)),
+                    && (legacy || minimum.iter().all(|tag| rule.require_all.contains(tag))),
                 "weak placement rule"
             );
+            let matches = policy.machines.values().filter(|m| rule.matches(m)).count();
             ensure!(
-                policy.machines.values().filter(|m| rule.matches(m)).count() == 1,
-                "placement requires one enrollment"
+                matches > 0 && (!rule.exactly_one_machine || matches == 1),
+                "invalid placement enrollment count"
             );
         }
         Ok(policy)
@@ -189,8 +195,15 @@ impl Policy {
             .machines
             .get(proof.enrollment)
             .ok_or(Refusal::InvalidEvidence)?;
-        if !self.rule(vendor).matches(m)
-            || m.ipv4_egress != proof.address
+        let authorized = match vendor {
+            Vendor::Anthropic => proof.authorized.anthropic,
+            Vendor::Antigravity => proof.authorized.google,
+            Vendor::Other => unreachable!(),
+        };
+        if !authorized
+            || !self.rule(vendor).matches(m)
+            || !valid_address(proof.address)
+            || m.ipv4_egress.is_some_and(|pin| pin != proof.address)
             || m.floor_file_digest != proof.digest
         {
             return Err(Refusal::InvalidEvidence);
@@ -215,11 +228,19 @@ struct VerifiedEgress<'a> {
     address: Ipv4Addr,
     digest: &'a str,
     ipv4_only: bool,
+    authorized: super::observation::Authorization,
 }
 
+enum PolicySource {
+    Host {
+        path: PathBuf,
+        target: PathBuf,
+    },
+    #[cfg(any(test, feature = "test-support"))]
+    Fixture,
+}
 pub(super) struct PlacementFloor {
-    path: PathBuf,
-    target: PathBuf,
+    source: PolicySource,
     policy: Policy,
 }
 impl std::fmt::Debug for PlacementFloor {
@@ -233,70 +254,48 @@ impl PlacementFloor {
         let target = immutable_target(path)?;
         let policy = Policy::parse(&std::fs::read_to_string(&target)?)?;
         Ok(Self {
-            path: path.into(),
-            target,
+            source: PolicySource::Host {
+                path: path.into(),
+                target,
+            },
             policy,
         })
     }
 
-    pub(super) fn check(&self, vendor: Vendor) -> Result<(), Refusal> {
-        // Replacement requires a new launch. Never keep authorizing against a stale file.
-        if !immutable_target(&self.path).is_ok_and(|p| p == self.target)
-            || std::fs::File::open(&self.target).is_err()
-        {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn fixture(text: &str) -> Result<Self> {
+        Ok(Self {
+            source: PolicySource::Fixture,
+            policy: Policy::parse(text)?,
+        })
+    }
+
+    fn current(&self) -> bool {
+        match &self.source {
+            PolicySource::Host { path, target } => {
+                immutable_target(path).is_ok_and(|p| p == *target)
+                    && std::fs::File::open(target).is_ok()
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            PolicySource::Fixture => true,
+        }
+    }
+
+    // For refusal classification only. This never establishes live evidence.
+    pub(super) fn enrolled(&self, vendor: Vendor, key: &str) -> bool {
+        self.current()
+            && super::observation::enrollment(key)
+                .ok()
+                .and_then(|digest| self.policy.machines.get(&digest))
+                .is_some_and(|machine| self.policy.rule(vendor).matches(machine))
+    }
+
+    pub(super) fn check(&self, vendor: Vendor, machine: &str) -> Result<(), Refusal> {
+        if !self.current() {
             return Err(Refusal::MissingPolicy);
         }
-        self.policy.verify(vendor, None)
+        egress::verify(&self.policy, vendor, machine)
     }
-}
-
-// Walk each link, including intermediate directories, before trusting the final store path.
-#[cfg(unix)]
-fn immutable_target(path: &Path) -> Result<PathBuf> {
-    use std::{fs, os::unix::fs::MetadataExt, path::Component};
-    ensure!(path.is_absolute(), "placement path must be absolute");
-    let mut pending = path.to_path_buf();
-    'resolve: for _ in 0..40 {
-        let mut resolved = PathBuf::new();
-        let mut parts = pending.components();
-        while let Some(part) = parts.next() {
-            if part == Component::ParentDir {
-                resolved.pop();
-                continue;
-            }
-            resolved.push(part);
-            let meta = fs::symlink_metadata(&resolved)?;
-            ensure!(meta.uid() == 0, "untrusted placement owner");
-            if meta.is_symlink() {
-                let link = fs::read_link(&resolved)?;
-                resolved.pop();
-                pending = resolved.join(link).join(parts.as_path());
-                continue 'resolve;
-            }
-            // NixOS uses a sticky, group-writable store root. Only root can replace
-            // its root-owned entries. All descendants must be immutable.
-            let store = Path::new("/nix/store");
-            let mode = meta.mode();
-            ensure!(
-                mode & 0o022 == 0 || (resolved == store && mode & 0o1002 == 0o1000),
-                "writable placement path"
-            );
-            if resolved.starts_with(store) && resolved != store {
-                ensure!(mode & 0o222 == 0, "mutable placement target");
-            }
-        }
-        ensure!(
-            resolved.starts_with("/nix/store") && resolved.is_file(),
-            "expected immutable placement store file"
-        );
-        return Ok(resolved);
-    }
-    anyhow::bail!("too many placement links")
-}
-
-#[cfg(not(unix))]
-fn immutable_target(_: &Path) -> Result<PathBuf> {
-    anyhow::bail!("placement ownership unavailable")
 }
 
 // A typed prohibition, never a caller-provided pattern. Pi has exactly one
@@ -352,7 +351,7 @@ pub(crate) fn validate_signed_floor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn fixture() -> String {
+    pub(super) fn fixture() -> String {
         format!(
             r#"version = 1
 [machines."{}"]
@@ -371,6 +370,98 @@ exactly_one_machine = true
             "a".repeat(64),
             "b".repeat(64)
         )
+    }
+
+    pub(super) fn multi_host() -> String {
+        format!(
+            r#"version = 1
+[machines."{}"]
+trusted_tags = ["egress-ovh","ipv4-static","antigravity-runtime"]
+ipv4_egress = "40.160.141.233"
+floor_file_digest = "{}"
+[machines."{}"]
+trusted_tags = ["antigravity-runtime"]
+floor_file_digest = "{}"
+[machines."{}"]
+trusted_tags = ["antigravity-runtime"]
+floor_file_digest = "{}"
+[vendor.anthropic]
+require_all = ["egress-ovh","ipv4-static"]
+require_network = "ipv4_only_v1"
+exactly_one_machine = true
+[vendor.google.runtime.antigravity]
+require_all = ["antigravity-runtime"]
+require_network = "ipv4_only_v1"
+exactly_one_machine = false
+"#,
+            "a".repeat(64),
+            "b".repeat(64),
+            "c".repeat(64),
+            "d".repeat(64),
+            "e".repeat(64),
+            "f".repeat(64)
+        )
+    }
+
+    #[test]
+    fn antigravity_host_set_cannot_relax_anthropic_or_static_pins() {
+        let s = multi_host();
+        Policy::parse(&s).unwrap();
+        for invalid in [
+            s.replace("true", "false"),
+            s.replace("false", "true"),
+            s.replace("ipv4_egress = \"40.160.141.233\"\n", ""),
+            s.replace("40.160.141.233", "127.0.0.1"),
+            s.replace(
+                r#"require_all = ["egress-ovh","ipv4-static"]"#,
+                r#"require_all = ["ipv4-static"]"#,
+            ),
+            s.replace(
+                r#"require_all = ["egress-ovh","ipv4-static"]"#,
+                r#"require_all = ["egress-ovh"]"#,
+            ),
+            s.replace(
+                r#"require_all = ["antigravity-runtime"]"#,
+                r#"require_all = ["egress-ovh"]"#,
+            ),
+            s.replace(
+                r#"trusted_tags = ["antigravity-runtime"]"#,
+                r#"trusted_tags = ["antigravity-runtime","egress-ovh"]"#,
+            ),
+            s.replace(
+                r#"trusted_tags = ["antigravity-runtime"]"#,
+                r#"trusted_tags = ["antigravity-runtime","ipv4-static"]"#,
+            ),
+            s.replace(r#","antigravity-runtime""#, "").replace(
+                r#"trusted_tags = ["antigravity-runtime"]"#,
+                "trusted_tags = []",
+            ),
+            s.replace(
+                "ipv4_only_v1\"\nexactly_one_machine = false",
+                "default\"\nexactly_one_machine = false",
+            ),
+        ] {
+            assert!(Policy::parse(&invalid).is_err(), "{invalid}");
+        }
+        let pinned = s.replacen(
+            r#"trusted_tags = ["antigravity-runtime"]"#,
+            "trusted_tags = [\"antigravity-runtime\"]\nipv4_egress = \"192.168.0.96\"",
+            1,
+        );
+        let policy = Policy::parse(&pinned).unwrap();
+        let mut proof = VerifiedEgress {
+            enrollment: &"c".repeat(64),
+            digest: &"d".repeat(64),
+            address: "192.168.0.96".parse().unwrap(),
+            ipv4_only: true,
+            authorized: super::super::observation::Authorization {
+                anthropic: true,
+                google: true,
+            },
+        };
+        assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_ok());
+        proof.address = "192.168.0.57".parse().unwrap();
+        assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_err());
     }
 
     #[test]
@@ -440,6 +531,10 @@ exactly_one_machine = true
             digest: &"b".repeat(64),
             address: "192.0.2.42".parse().unwrap(),
             ipv4_only: true,
+            authorized: super::super::observation::Authorization {
+                anthropic: true,
+                google: true,
+            },
         };
         for machine in ["ovh", "hawk"] {
             for key in ["a", "c"] {

@@ -11,7 +11,7 @@ pub mod lineage;
 pub mod rollover;
 pub use cancel::cancel;
 pub(crate) use cancel::is_cancellable_handoff_destination;
-pub use fork::{duplicate, duplicate_options, fork};
+pub use fork::{duplicate, duplicate_options, fork, promote_btw};
 pub use lineage::{
     get as lineage_get, history as lineage_history, question_page as lineage_question_page,
     question_pages as lineage_question_pages,

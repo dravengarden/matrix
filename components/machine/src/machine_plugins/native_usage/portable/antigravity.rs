@@ -58,7 +58,7 @@ impl MachinePluginStore {
         ensure!(
             package.manifest.version == request.plugin_version
                 && digest == request.generation_digest
-                && package.manifest.runtime.network
+                && crate::machine_floor::network(&package.manifest)?
                     == Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1)
                 && self
                     .latest_auth_envelope(provider)?
@@ -142,7 +142,7 @@ impl MachinePluginStore {
             home,
             private,
             revision,
-            network: package.manifest.runtime.network,
+            network: crate::machine_floor::network(&package.manifest)?,
         })
     }
 

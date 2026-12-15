@@ -318,7 +318,11 @@ async fn policy_profiles_persistent_local_registration_pins_the_requested_preset
     assert_eq!(policy.input_id(Input::WorkspaceMachine), Some("local"));
     assert!(policy.maximum.permits_tool("skills.list"));
     assert_eq!(policy.maximum.mcp, Some(Vec::new()));
-    assert!(live::machine_floors(state, "local", "hawk").await.is_err());
+    assert!(
+        live::machine_floors(state, "local", "hawk", None)
+            .await
+            .is_err()
+    );
     let child = registration("orchestrated", &account, "local");
     reserve_orchestrated(state, &child, &meta)
         .await
@@ -362,13 +366,13 @@ async fn queued_revocation(state: &AppState, parent: &crate::core::SessionMeta) 
         "child_session_id":"queued-child","state":"queued","revision":1,"created_at_ms":1,"updated_at_ms":1
     }))?;
     let record = store(state)?.admit_managed_call(&record, &request).await?;
-    assert!(resume_child(state, &record).await);
+    assert_eq!(resume_child(state, &record).await, Ok(()));
     agent_tools::store_session(
         &state.hub,
         &parent.id,
         Some(json!({"schema":1,"calls":{"enabled":false},"memory":{}})),
     );
-    assert!(!resume_child(state, &record).await);
+    assert_eq!(resume_child(state, &record).await, Err("policy_refused"));
     Ok(())
 }
 

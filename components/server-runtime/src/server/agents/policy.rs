@@ -15,8 +15,10 @@ tokio::task_local! {
 
 #[cfg(test)]
 mod parity;
+#[cfg(test)]
+mod resume_tests;
 use crate::store::policy_profiles::{EffectivePolicy, Floor, Input};
-pub(in crate::server) use live::{check, resume_child};
+pub(in crate::server) use live::{RESUME_RETRY, check, resume_child};
 
 fn floor(kind: Input, id: &str, revision: u64, policy: EffectivePolicy) -> Floor {
     Floor {
@@ -127,6 +129,17 @@ pub(in crate::server) async fn preview_target(
     .is_ok()
 }
 async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
+    checked_inputs(state, target, None).await
+}
+
+async fn checked_inputs(
+    state: &AppState,
+    target: Target<'_>,
+    mut resume: Option<(
+        &crate::store::policy_profiles::snapshot::Snapshot,
+        &mut live::Resume,
+    )>,
+) -> Result<Vec<Floor>> {
     let Target {
         owner,
         agent,
@@ -153,20 +166,42 @@ async fn inputs(state: &AppState, target: Target<'_>) -> Result<Vec<Floor>> {
         .map_err(anyhow::Error::msg)?;
     let manifest = catalog::manifest(state, &provider)?;
     ensure!(
-        state.supervisor.runtime_allowed(&provider, runtime)
-            && state
-                .project_placement
-                .snapshot()
-                .allows(runtime, execution),
+        state
+            .project_placement
+            .snapshot()
+            .allows(runtime, execution),
         "placement_denied"
     );
+    if !state.supervisor.runtime_allowed(&provider, runtime) {
+        let (_, pending) = resume.as_mut().context("placement_denied")?;
+        let key = db
+            .machine_public_key(runtime)
+            .await?
+            .context("machine_unavailable")?;
+        ensure!(
+            state
+                .supervisor
+                .runtime_can_await_evidence(&provider, runtime, &key),
+            "placement_denied"
+        );
+        // A valid first reply may have arrived during the enrollment read.
+        ensure!(
+            state
+                .machine_control
+                .connection_protocol(runtime)
+                .is_none_or(|(token, _)| token.initial_witness_pending())
+                || state.supervisor.runtime_allowed(&provider, runtime),
+            "placement_denied"
+        );
+        pending.deferred = true;
+    }
     let mut rows = account_floors(
         state, owner, member, &registry, &provider, initiated, credential,
     )
     .await?;
     let global = global_policy(state, &provider);
     let profiles = db.pinned_profiles(owner, agent, revision).await?;
-    rows.extend(live::machine_floors(state, runtime, execution).await?);
+    rows.extend(live::machine_floors(state, runtime, execution, resume).await?);
     let mut legacy = compatible_profile(&profiles, &d)?;
     agent_bounds(&mut legacy, &d, runtime, execution, workspace)?;
     rows.extend(profiles);
@@ -397,7 +432,7 @@ pub(in crate::server) async fn reserve(
     }
     if let Some(id) = parent {
         floors.push(
-            Box::pin(parent_floor(state, owner, id, 1, None))
+            Box::pin(parent_floor(state, owner, id, 1, None, None))
                 .await
                 .map_err(refusal("parent_unavailable"))?,
         );
@@ -480,11 +515,24 @@ async fn reserve_policy(
 }
 
 pub async fn current(state: &AppState, session: &str) -> Result<Option<EffectivePolicy>> {
-    let result = current_at(state, session, 0).await;
+    evaluate(state, session, None).await
+}
+
+// A resume inspection can defer unavailable evidence to finish checking
+// terminal denials. Never publish its partial result as a memory grant.
+async fn evaluate(
+    state: &AppState,
+    session: &str,
+    mut resume: Option<&mut live::Resume>,
+) -> Result<Option<EffectivePolicy>> {
+    let result = current_at(state, session, 0, resume.as_deref_mut()).await;
+    let deferred = resume.is_some_and(|r| r.deferred);
     if let Some(info) = state.hub.session_info(session) {
         match &result {
-            Ok(Some(policy)) => cache_memory(state, session, info.meta.active_agent_no, policy),
-            Err(_) => {
+            Ok(Some(policy)) if !deferred => {
+                cache_memory(state, session, info.meta.active_agent_no, policy)
+            }
+            Ok(Some(_)) | Err(_) => {
                 state
                     .hub
                     .set_memory_ceiling(session, info.meta.active_agent_no, false, false)
@@ -510,13 +558,14 @@ async fn parent_floor(
     id: &str,
     depth: usize,
     generation: Option<u64>,
+    resume: Option<&mut live::Resume>,
 ) -> Result<Floor> {
     let meta = state.hub.session_info(id).context("parent_missing")?.meta;
     ensure!(
         meta.owner_user_id.as_deref() == Some(owner),
         "parent_scope_mismatch"
     );
-    let (revision, mut policy) = match current_at(state, id, depth).await? {
+    let (revision, mut policy) = match current_at(state, id, depth, resume).await? {
         Some(policy) => (1, policy),
         None => {
             let mut legacy = tool_policy(&agent_tools::effective(state, &meta));
@@ -542,6 +591,7 @@ async fn current_at(
     state: &AppState,
     session: &str,
     depth: usize,
+    mut resume: Option<&mut live::Resume>,
 ) -> Result<Option<EffectivePolicy>> {
     ensure!(depth < 64, "invalid_policy_lineage");
     let Some(db) = &state.store else {
@@ -571,7 +621,7 @@ async fn current_at(
                 == Some(execution.as_ref().unwrap_or(&scope.placement).as_str()),
         "policy_target_mismatch"
     );
-    let mut floors = inputs(
+    let mut floors = checked_inputs(
         state,
         Target {
             owner: &scope.owner,
@@ -583,6 +633,7 @@ async fn current_at(
             credential: info.meta.provider_auth_generation,
             workspace: info.meta.workspace_id.as_deref(),
         },
+        resume.as_deref_mut().map(|r| (&snapshot, r)),
     )
     .await?;
     if let Some(parent) = snapshot.input_id(Input::Parent) {
@@ -593,6 +644,7 @@ async fn current_at(
                 parent,
                 depth + 1,
                 snapshot.input_revision(Input::Parent),
+                resume,
             ))
             .await?,
         );

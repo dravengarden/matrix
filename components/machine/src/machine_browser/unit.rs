@@ -103,6 +103,7 @@ pub struct Limits {
 
 /// One unit start. `arguments` follow the launcher executable verbatim.
 pub struct Launch<'a> {
+    pub floor_confined: bool,
     pub unit: &'a str,
     pub instance_id: &'a str,
     pub limits: Limits,
@@ -110,13 +111,9 @@ pub struct Launch<'a> {
     pub arguments: Vec<OsString>,
 }
 
-// No seccomp-backed unit property (`RestrictAddressFamilies`,
-// `SystemCallFilter`, `SystemCallArchitectures`) may appear here: a user
-// manager can install a seccomp filter only by setting `no_new_privs`, and
-// under `no_new_privs` AppArmor refuses the launcher's transition from the
-// bootstrap to the sealed profile. An `ipv4_only_v1` browser is confined by
-// the launcher's sealed profile instead (`host::SEALED_IPV4_PROFILE`).
-
+// Legacy hosts rely on the sealed profile. A floor host must additionally
+// support the bootstrap-to-sealed transition with no_new_privs. Failure
+// is terminal: never retry the browser without the unit restriction.
 /// The `systemd-run` argument vector for `launch`, without the program name.
 #[must_use]
 pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
@@ -153,6 +150,10 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
     .into_iter()
     .map(OsString::from)
     .collect();
+    if launch.floor_confined {
+        arguments.push(crate::machine_floor::PROPERTY.into());
+        arguments.push(crate::machine_floor::UNSET.into());
+    }
     arguments.push(OsString::from("--"));
     arguments.push(launch.launcher.as_os_str().to_owned());
     arguments.extend(launch.arguments.iter().cloned());
@@ -164,6 +165,10 @@ pub fn systemd_run_arguments(launch: &Launch<'_>) -> Vec<OsString> {
 /// # Errors
 /// Returns when a unit of that name still exists or `systemd-run` fails.
 pub async fn start(launch: &Launch<'_>) -> Result<()> {
+    ensure!(
+        !launch.floor_confined,
+        "browser floor incompatible with AppArmor transition"
+    );
     prepare_start(&RuntimeUnit(launch.unit)).await?;
     let output = run_bounded(
         Command::new("systemd-run").args(systemd_run_arguments(launch)),
@@ -869,9 +874,10 @@ mod tests {
         assert!(parse_show("ActiveState=active\n").is_err());
     }
 
-    #[test]
-    fn systemd_run_arguments_carry_every_limit_and_the_runtime_directory() {
-        let launch = Launch {
+    #[tokio::test]
+    async fn systemd_run_arguments_carry_every_limit_and_the_runtime_directory() {
+        let mut launch = Launch {
+            floor_confined: false,
             unit: "cowboy-browser-inst-1",
             instance_id: "inst-1",
             limits: Limits {
@@ -884,6 +890,22 @@ mod tests {
             launcher: Path::new("/state/plugins/x/usr/libexec/cowboy-browser-launcher"),
             arguments: vec!["run".into(), "--display".into(), ":7".into()],
         };
+        launch.floor_confined = true;
+        let restricted = systemd_run_arguments(&launch);
+        assert!(
+            restricted
+                .iter()
+                .any(|a| a == crate::machine_floor::PROPERTY)
+        );
+        assert!(restricted.iter().any(|a| a == crate::machine_floor::UNSET));
+        assert!(
+            start(&launch)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("AppArmor transition")
+        );
+        launch.floor_confined = false;
         let arguments: Vec<String> = systemd_run_arguments(&launch)
             .into_iter()
             .map(|argument| argument.to_string_lossy().into_owned())

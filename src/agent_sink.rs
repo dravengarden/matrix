@@ -6,6 +6,20 @@
 use crate::agent_model::{Event, SessionUsage, Status};
 
 pub trait AgentSink: Send + Sync + 'static {
+    fn btw_capabilities(
+        &self,
+        _session: &str,
+        _caps: Option<crate::runtime_wire::BtwCapabilities>,
+    ) {
+    }
+    fn btw_event(
+        &self,
+        _session: &str,
+        _request: &str,
+        _conversation: &str,
+        _event: crate::runtime_wire::BtwEventPayload,
+    ) {
+    }
     fn delivery_target_is_current(
         &self,
         _session_id: &str,

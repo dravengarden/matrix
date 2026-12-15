@@ -18,6 +18,7 @@ use crate::machine_protocol::execution;
 use crate::managed_calls::lifecycle::{CallError, Record, State};
 use crate::managed_calls::protocol::ChildRound;
 use crate::managed_calls::{Conversation, OutputFormat, Request};
+use crate::server::agents::policy::{RESUME_RETRY as RETRY, resume_child};
 use crate::store::Store;
 
 mod configuration;
@@ -113,6 +114,19 @@ async fn advance(
     previous: &Record,
     change: impl FnOnce(&mut Record),
 ) -> bool {
+    advance_record(state, store, previous, change)
+        .await
+        .is_some()
+}
+
+// Return the committed revision so a last-moment refusal can only settle
+// the Running transition it checked, never a concurrent cancellation.
+async fn advance_record(
+    state: &AppState,
+    store: &Store,
+    previous: &Record,
+    change: impl FnOnce(&mut Record),
+) -> Option<Record> {
     let mut next = previous.clone();
     change(&mut next);
     next.revision = previous.revision + 1;
@@ -192,11 +206,11 @@ async fn advance(
                 }
                 state.managed_calls.notify();
             }
-            advanced
+            advanced.then_some(next)
         }
         Err(error) => {
             tracing::warn!(%error, call = %previous.call_id, "managed call transition refused");
-            false
+            None
         }
     }
 }
@@ -430,6 +444,14 @@ fn output_schema(request: &Request) -> Option<Value> {
     }
 }
 
+fn matching_workspace(existing: &crate::core::SessionInfo, record: &Record) -> Option<String> {
+    child_workspace(&existing.meta)
+        .filter(|(parent, machine, _)| {
+            *parent == record.placement.parent_session_id && *machine == record.placement.machine_id
+        })
+        .map(|(_, _, workspace)| workspace)
+}
+
 async fn prepare_existing_child(
     state: &AppState,
     existing: Option<&crate::core::SessionInfo>,
@@ -437,9 +459,7 @@ async fn prepare_existing_child(
     request: &Request,
     record: &Record,
 ) -> Result<Option<String>, &'static str> {
-    if !crate::server::agents::policy::resume_child(state, record).await {
-        return Err("policy_refused");
-    }
+    resume_child(state, record).await?;
     let Some(existing) = existing else {
         return if matches!(request.conversation, Conversation::Continue { .. }) {
             Err("conversation_unavailable")
@@ -535,14 +555,9 @@ async fn launch(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
     };
     let child = record.child_session_id.as_str();
     let existing = state.hub.session_info(child);
-    let existing_workspace = existing.as_ref().and_then(|existing| {
-        child_workspace(&existing.meta)
-            .filter(|(parent, machine, _)| {
-                *parent == record.placement.parent_session_id
-                    && *machine == record.placement.machine_id
-            })
-            .map(|(_, _, workspace)| workspace)
-    });
+    let existing_workspace = existing
+        .as_ref()
+        .and_then(|info| matching_workspace(info, record));
     let expected_resume = match prepare_existing_child(
         state,
         existing.as_ref(),
@@ -553,6 +568,7 @@ async fn launch(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
     .await
     {
         Ok(expected_resume) => expected_resume,
+        Err(RETRY) => return Step::Wait(POLL),
         Err(code) => {
             advance(state, store, record, fail(code, None)).await;
             return Step::Again;
@@ -642,21 +658,24 @@ async fn launch(state: &Arc<AppState>, store: &Store, record: &Record) -> Step {
         advance(state, store, record, fail(error.code, error.detail)).await;
         return Step::Again;
     }
-    let cursor = match delivery_cursor(state, store, record, &request).await {
+    let cursor = match configuration::delivery_cursor(state, store, record, &request).await {
         Ok(cursor) => cursor,
         Err(step) => return step,
     };
     // Record the cursor before the prompt: recovery then either observes the
     // prompt or resubmits it under the same idempotent message id.
-    if advance(state, store, record, |next| {
+    if let Some(running) = advance_record(state, store, record, |next| {
         next.state = State::Running;
         next.child_cursor = Some(cursor);
         next.input_revision = Some(prepared.input_revision.clone());
         next.input_files.clone_from(&prepared.files);
     })
     .await
-        && crate::server::agents::policy::resume_child(state, record).await
     {
+        if let Err(step) = configuration::check_resume(state, store, &running, Some(&request)).await
+        {
+            return step;
+        }
         state
             .hub
             .submit_managed_prompt(child, &record.call_id, request.prompt());
@@ -881,9 +900,6 @@ fn resolve_preset(
     }
     Ok(Some(values))
 }
-
-/// A transient preparation failure; the same launch is repeated.
-const RETRY: &str = "retry";
 
 /// The parent, execution Machine and snapshot workspace of a managed child,
 /// whether its runtime is that Machine's or another's.
@@ -1373,10 +1389,7 @@ async fn reconfirm(
     record: &Record,
     request: &Request,
 ) -> Result<(), Step> {
-    if !crate::server::agents::policy::resume_child(state, record).await {
-        advance(state, store, record, fail("policy_refused", None)).await;
-        return Err(Step::Again);
-    }
+    configuration::check_resume(state, store, record, None).await?;
     // A retired card's child is settled, never reconfirmed or prompted.
     if let Some(code) = retirement::call_refusal(&state.accounts, &record.child_session_id) {
         advance(state, store, record, fail(code, None)).await;
@@ -1393,12 +1406,7 @@ async fn reconfirm(
                 if current.revision == record.revision
                     && current.cancel_requested_at_ms.is_none() =>
             {
-                if crate::server::agents::policy::resume_child(state, record).await {
-                    Ok(())
-                } else {
-                    advance(state, store, record, fail("policy_refused", None)).await;
-                    Err(Step::Again)
-                }
+                configuration::check_resume(state, store, record, None).await
             }
             Err(_) => Err(Step::Wait(POLL)),
             _ => Err(Step::Again),
@@ -1428,23 +1436,6 @@ fn settle(state: &AppState, record: &Record) {
     if state.supervisor.has_live_worker(&record.child_session_id) {
         let _ = state.supervisor.hibernate_session(&record.child_session_id);
     }
-}
-
-async fn delivery_cursor(
-    state: &Arc<AppState>,
-    store: &Store,
-    record: &Record,
-    request: &Request,
-) -> Result<u64, Step> {
-    if !crate::server::agents::policy::resume_child(state, record).await {
-        release_refused_child(state, record, request);
-        advance(state, store, record, fail("policy_refused", None)).await;
-        return Err(Step::Again);
-    }
-    state
-        .hub
-        .last_event_seq(&record.child_session_id)
-        .ok_or(Step::Wait(Duration::from_secs(1)))
 }
 
 #[cfg(test)]

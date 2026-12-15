@@ -873,15 +873,24 @@ impl MachinePluginStore {
                 )
                 .await;
         }
-        self.install_agent_plugin(
-            &plugin_package,
-            desired,
-            host_bundle.as_ref(),
-            host_bundle_bytes.as_deref(),
-            guard,
-            lifecycle,
-        )
-        .await
+        let manifest = &plugin_package
+            .agent_provider()
+            .context("missing Agent Provider")?
+            .manifest;
+        crate::machine_floor::network(manifest)?;
+        runtime_probe::INSTALL_PROVIDER
+            .scope(
+                (manifest.id.clone(), self.auth_base.clone()),
+                self.install_agent_plugin(
+                    &plugin_package,
+                    desired,
+                    host_bundle.as_ref(),
+                    host_bundle_bytes.as_deref(),
+                    guard,
+                    lifecycle,
+                ),
+            )
+            .await
     }
 
     #[allow(clippy::too_many_lines)] // One fenced non-Agent Plugin install flow.

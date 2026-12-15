@@ -327,3 +327,23 @@ async fn diagnostic_modes_are_exclusive_even_for_programmatic_callers() {
     assert!(run_args(both).await.is_err());
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn machine_floor_is_explicit_and_single_valued() {
+    let root = tempfile::tempdir().unwrap();
+    let path = "/etc/matrix/machine-floor.toml";
+    let parse = |extra: &[&str]| {
+        let mut flags = vec!["--controller-url", "https://controller.invalid"];
+        flags.extend_from_slice(extra);
+        parse_args(root.path(), &flags)
+    };
+    assert!(parse(&[]).unwrap().machine_floor.is_none());
+    assert_eq!(
+        parse(&["--machine-floor", path])
+            .unwrap()
+            .machine_floor
+            .as_deref(),
+        Some(Path::new(path))
+    );
+    assert!(parse(&["--machine-floor", path, "--machine-floor", path]).is_err());
+}

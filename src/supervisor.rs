@@ -653,6 +653,38 @@ impl Supervisor {
         self.send_traced_after_execution_recovery(session_id, command, trace, None, None)
     }
 
+    fn check_delivery_readiness(
+        &self,
+        session_id: &str,
+        command: &AgentCommand,
+        recovering: bool,
+    ) -> Result<(), String> {
+        // A verified target replacement changes the failed restore's execution
+        // conditions. Unchanged targets retain the explicit Reload boundary.
+        if matches!(
+            command,
+            AgentCommand::Prompt(..) | AgentCommand::SetConfigOption { .. }
+        ) && !recovering
+            && self.should_hold_native_restore_failure(session_id)
+        {
+            tracing::info!(
+                session = session_id,
+                "refusing prompt until Reload after native ACP restore timeout"
+            );
+            return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
+        }
+        self.refuse_colocated_launch(session_id)?;
+        self.authorize_prompt_delivery(session_id, command)?;
+        if matches!(command, AgentCommand::Prompt(..))
+            && self
+                .runtime_for_session(session_id)?
+                .hibernation_pending(session_id)
+        {
+            return Err("Waiting for resources: session is finishing hibernation".into());
+        }
+        Ok(())
+    }
+
     fn delivery_admission(
         &self,
         session_id: &str,
@@ -703,28 +735,24 @@ impl Supervisor {
             // repair or runtime admission: neither belongs to a settings edit.
             return Ok(());
         }
-        // A verified target replacement changes the failed restore's execution
-        // conditions. Unchanged targets retain the explicit Reload boundary.
+        self.check_delivery_readiness(session_id, &command, recovery.is_some())?;
         if matches!(
             command,
-            AgentCommand::Prompt(..) | AgentCommand::SetConfigOption { .. }
-        ) && recovery.is_none()
-            && self.should_hold_native_restore_failure(session_id)
-        {
-            tracing::info!(
-                session = session_id,
-                "refusing prompt until Reload after native ACP restore timeout"
-            );
-            return Err(crate::provider_behavior::NATIVE_RESTORE_TIMEOUT_HOLD.to_owned());
-        }
-        self.refuse_colocated_launch(session_id)?;
-        self.authorize_prompt_delivery(session_id, &command)?;
-        if matches!(command, AgentCommand::Prompt(..))
-            && self
+            AgentCommand::BtwAsk { .. }
+                | AgentCommand::BtwCancel { .. }
+                | AgentCommand::BtwDiscard { .. }
+        ) {
+            refuse_trashed(&self.hub, session_id)?;
+            if self.hub.session_is_system(session_id)
+                || self.hub.is_managed_child(session_id)
+                || self.hub.is_automation_run(session_id)
+                || self.hub.is_orchestrated_child(session_id)
+            {
+                return Err("Side questions unavailable in controlled sessions".into());
+            }
+            return self
                 .runtime_for_session(session_id)?
-                .hibernation_pending(session_id)
-        {
-            return Err("Waiting for resources: session is finishing hibernation".into());
+                .btw(session_id, command);
         }
         let _admission = self.delivery_admission(session_id, &command, recovery.is_some())?;
         if let Some(handoff) = recovery {
@@ -734,6 +762,9 @@ impl Supervisor {
         self.refuse_unprepared_workspace(session_id)?;
         let runtime = self.runtime_for_session(session_id)?;
         match command {
+            AgentCommand::BtwAsk { .. }
+            | AgentCommand::BtwCancel { .. }
+            | AgentCommand::BtwDiscard { .. } => unreachable!("BTW requires a live worker"),
             AgentCommand::Prompt(blocks, cmid, completion) => {
                 if let Some(completion) = completion {
                     let _ = completion.send(Err(
@@ -1507,6 +1538,7 @@ mod tests {
             current_turn_id: None,
             supports_current_turn: false,
             delivery_controls: crate::runtime_wire::DeliveryControls::default(),
+            btw: None,
             wrap_up_steering: false,
             supports_subagent_cancel: false,
             last_runtime_seq: 1,

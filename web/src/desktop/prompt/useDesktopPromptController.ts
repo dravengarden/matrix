@@ -1,3 +1,5 @@
+import { btwCommands } from "../../composerCompletions";
+import { useBtwCaps } from "../../btw/useBtwSession";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
 import {
@@ -127,9 +129,10 @@ export function useDesktopPromptController(
   useEffect(() => {
     if (currentTurnAvailable || wrapUpAvailable) prefetchDeliveryOptions(sessionId);
   }, [currentTurnAvailable, wrapUpAvailable, sessionId]);
+  const btwSupported = useBtwCaps(sessionId)?.supported;
   const commands = useMemo(
-    () => mergeCowboySkillCommands(timelineState.availableCommands),
-    [timelineState.availableCommands],
+    () => btwCommands(mergeCowboySkillCommands(timelineState.availableCommands), btwSupported),
+    [timelineState.availableCommands, btwSupported],
   );
   const commandReader = useCallback(() => commands, [commands]);
   const preparing = status === "starting";

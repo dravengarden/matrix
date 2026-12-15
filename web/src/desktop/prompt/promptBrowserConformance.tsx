@@ -1,3 +1,4 @@
+import { runBtwBrowserConformance } from "../../btw/btwBrowserConformance";
 import { Box, CssBaseline } from "@mui/material";
 import { createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -326,6 +327,7 @@ export async function runPromptBrowserConformance(): Promise<string[]> {
     return original.call(globalThis, query);
   };
   try {
+    await runBtwBrowserConformance();
     return [...(await runPromptToolbarConformance()), ...(await runPromptWorkbenchConformance())];
   } finally {
     globalThis.matchMedia = original;

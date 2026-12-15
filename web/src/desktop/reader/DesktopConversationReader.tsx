@@ -1,3 +1,4 @@
+import { DesktopBtwButton, DesktopBtwPanel } from "../../btw/DesktopBtwPanel";
 import {
   ArrowDownwardOutlined,
   AutoStoriesOutlined,
@@ -96,6 +97,13 @@ export interface DesktopConversationReaderProps extends TranscriptProps {
 // a message is focused or the reader is following the live edge.
 const DOCK_CLEARANCE = uiSize(48);
 
+function outsideBtw<E extends React.SyntheticEvent>(handle: (event: E) => void) {
+  return (event: E) => {
+    if (event.target instanceof Element && event.target.closest("[data-btw-panel]")) return;
+    handle(event);
+  };
+}
+
 export function DesktopConversationReader({
   onMessageAction,
   onOpenMessageDocument,
@@ -113,6 +121,7 @@ export function DesktopConversationReader({
     <>
       {props.status === "exited" && <DesktopAsleepIndicator />}
       <FollowBar
+        sessionId={props.sessionId}
         following={reader.following}
         paneId={paneId}
         newCount={reader.newCount}
@@ -142,7 +151,7 @@ export function DesktopConversationReader({
               p: 0,
               minWidth: 0,
               overflow: "hidden",
-              "& > div": { display: "flex", maxWidth: "none", minHeight: 0 },
+              "& > div:not([data-btw-panel])": { display: "flex", maxWidth: "none", minHeight: 0 },
             },
           }}
         >
@@ -159,9 +168,9 @@ export function DesktopConversationReader({
             tabIndex={-1}
             // The hub yields these explicit focus keys after dispatching an
             // armed leader. Inner editors and exclusive popovers still win.
-            onKeyDownCapture={reader.onKeyDown}
-            onClickCapture={reader.onItemClick}
-            onPointerDownCapture={reader.onPointerDown}
+            onKeyDownCapture={outsideBtw(reader.onKeyDown)}
+            onClickCapture={outsideBtw(reader.onItemClick)}
+            onPointerDownCapture={outsideBtw(reader.onPointerDown)}
             onCompositionStart={reader.resetPrefix}
             sx={{
               position: "relative",
@@ -203,6 +212,7 @@ export function DesktopConversationReader({
                 )}
               </DesktopMessageSelectContext.Provider>
             </DesktopMessageDocumentContext.Provider>
+            <DesktopBtwPanel key={props.sessionId} id={props.sessionId} />
             {reader.vim.active && <TranscriptVimCaretOverlay source={reader.vim.active} />}
           </Box>
         </ReaderViewport>
@@ -625,6 +635,7 @@ function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
 }
 
 export function FollowBar({
+  sessionId,
   following,
   newCount,
   onClick,
@@ -657,6 +668,7 @@ export function FollowBar({
   onToggleProjection: () => void;
   onOpenBranches?: (() => void) | undefined;
   lifecycle?: ConversationLifecycle | undefined;
+  sessionId?: string | undefined;
   densityOverride?: DockDensity | undefined;
 }) {
   const [jumpOpen, setJumpOpen] = useState(false);
@@ -726,6 +738,7 @@ export function FollowBar({
         }
       >
         <KeyLayerGate live={!jumpOpen && topLayer === null}>
+          {sessionId && <DesktopBtwButton id={sessionId} />}
           <MessageJumpTrigger
             id={jumpId}
             triggerRef={triggerRef}

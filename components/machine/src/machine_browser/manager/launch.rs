@@ -216,6 +216,7 @@ mod tests {
         }
         // The unit is started with exactly these limits.
         let launch = Launch {
+            floor_confined: false,
             unit: "cowboy-browser-inst",
             instance_id: "inst",
             limits: tight,
