@@ -30,7 +30,9 @@ nor additive network allows confer authority. Reject stateless Pod replacement a
 
 At close collect all additions in `specs/architecture/invocation-admission.md` and register it for
 platform, providers, accounts, execution, model-routing, agent-api, state, observability and web.
-Extend the referenced requirements conjunctively. P10 retires no existing guard.
+Retain both guards. For P10-B, req-v2a102 supersedes the blanket socket requirement in
+chg-qrmhf1 and chg-67vhzn req-v2p903 only for the specified Google workers. Reconcile those
+requirements at close. Until both enforcers support the typed rules retain the stricter floor.
 
 ## Migration / Compatibility
 
@@ -46,7 +48,10 @@ conflicting pin continues to restrict placement. Keep Ultra disabled on incompat
    divergence and negative fixtures before cutover.
 2. **P10-B — enforcement.** Under a restart-safe admission freeze drain affected queued deliveries,
    jobs, launches, tools, probes and credential activity without losing queued intent. Verify independent
-   local denials and lifetime controls first, then enable binding, reservation and Effect gates together.
+   local denials and lifetime controls first. Inventory every protected worker, helper and browser by
+   unit, boot, generation and actual network guarantee. Quarantine unverifiable units, cycle incompatible
+   workers at safe idle boundaries and verify replacements before enabling binding, reservation and
+   Effect gates together. Test legacy resume before reopening.
    Require separately authorized infrastructure and Machine windows for any host change. Preserve
    MachineHello, retained workers, deletion capability and generation pins. Defer incompatible work
    until idle and separately approved maintenance. Reopen by capability only after fresh evidence.
@@ -60,7 +65,7 @@ local denial. Require equivalent enforcement and readers or independently disabl
 including legacy entry points across restart. Otherwise refuse downgrade. Reconcile before reopening.
 Compare Session, incarnation, keeper, worker digest, conversation, Credential generation, MCP plan,
 queue and receipt inventory before and after every transition. Stop on drift. Never rewrite active
-bindings, recycle workers, replay unknown effects or retire pins before P11's approved barrier.
+bindings, recycle active workers for migration, replay unknown effects or retire pins before P11.
 
 ## Delta
 
@@ -88,7 +93,13 @@ Apply the same gates on retries, fallback, fork, switch, duplicate, continuation
 descendants and relay. Deny opaque native fan-out unless every child is mediated or provably confined
 within the same binding, permissions and reserved aggregate bounds.
 
-- Verified-by: manual:Replay the P0 entry inventory with identical facts across preview and dispatch, then revoke each dependency between stages and assert refusal before effect.
+Keep pre-P10 Session bindings immutable on their original P2/P3 and P7 recovery paths. From the
+P10-B cutover, every new effect including queued delivery and relaunch also requires a separate
+P10 admission record and reservation referencing the exact legacy binding, incarnation and effect.
+Intersect its proven maximum with current policy. Never infer new placement or rewrite a snapshot.
+Deny missing binding evidence or protected work without verified local confinement.
+
+- Verified-by: manual:Replay P0 paths across preview and dispatch. Revoke dependencies between stages. Resume old Sessions and compare binding bytes, reservations and refusal receipts.
 
 ### ADDED req-v2a102: Compile protected supply into an unforgeable floor
 
@@ -96,10 +107,28 @@ In Rust crate `matrix-policy-floor`, keep `SafetyFloor` fields and constructors 
 `Deserialize`, public literal, Default, unchecked conversion or override from JSON, DB, MCP, wire or
 descriptors. Only compiled Rust matching a verified
 `(Provider, Runtime, CredentialSchema, CredentialRealm, ContactRealms, Operation)` constructs it.
-Accept opaque verified inputs derived locally from trusted registration, signed installed generation,
-bound custody and actual destinations including auxiliary and transit traffic. For no-credential
-operations require a closed operation mapping or retained browser evidence. Recompute on both sides.
-Serialized digests are comparison inputs only. Unknown or conflicting classification denies.
+Pass raw evidence into the crate independently on Controller and Machine. Inside the crate verify
+registration, signed installed generation, custody record, credential audience, principal provenance
+and actual destination including auxiliary and transit traffic against locally trusted roots. Require
+a closed operation mapping or retained browser proof for credential-free operations. Seal verified
+inputs inside the crate with no public constructors or caller-implemented verification traits.
+Digests alone never authorize. Deny unknown or conflicting classification.
+
+Only `matrix-policy-floor` may issue a linear `EffectPermit<Op>` after local checks. Bind effect ID,
+operation ID and kind, principal, role, destination, generation and lease epoch.
+Make it non-Clone, non-Copy,
+non-Serialize and non-Deserialize. Each protected launch, credential apply or projection, browser
+operation and Provider connector must consume the matching permit by value, rechecking scope,
+freshness and revocation at use. Fence duplicate issuance per local effect ID. Never transport permits
+between processes. Each enforcer verifies anew. Keep raw spawn, projection, browser and connector
+APIs private behind these wrappers.
+
+Compile `PrincipalRequirement::AccountOwnerOnly` into SafetyFloor for every version and alias of claude-code-auth,
+antigravity-auth and pi-google-ai-ultra. Reject non-owner grants at Definition. At Placement and
+Effect both Controller and Machine independently compare the authenticated originating principal
+with the bound Account owner. Require verifiable principal continuity through delegation and
+Automations. A service identity or owner-run worker cannot substitute for the initiator. Only
+schemas explicitly compiled shareable may use a non-owner grant.
 
 Intersect req-pa7k01, req-v2f001, req-v2p903 and req-v2p904 with the following minima. Never infer
 trust from model maker, protocol, display name, descriptor or scheduling metadata.
@@ -108,21 +137,30 @@ trust from model maker, protocol, display name, descriptor or scheduling metadat
 | --- | --- |
 | Official Anthropic, including claude-code aliases and matrix-pi-anthropic | `HostRequirement::Exact(approved_ovh_enrollment)` from the unique infrastructure pin, `NetworkGuarantee::NoInet6Sockets` and `StaticIpv4` matching the pinned address. Claude Code requires machine_native with endpoint overrides cleared. Pi accepts only the exact approved API-key schema and audience. |
 | Pi × Anthropic OAuth | `HostRequirement::Forbidden` for the whole typed family including subscription aliases and future versions, even on OVH. |
-| claude-deepseek | Require signed isolation, separate home, zero Anthropic credentials and verifiable blocking of all Anthropic egress including telemetry. Deny everywhere without proof. Outside OVH require independent verification before enablement. |
-| Antigravity and Pi × Google AI Ultra | Require explicit per-rule enrollment within OVH/Hawk/Falcon, trusted antigravity-runtime tag, applicable pins, exact local digest and lifetime ipv4_only_v1. Ultra requires independent enrollment, schema, credential home, storage and renewal. No Antigravity reuse. Preserve P9 browser, consent and rate constraints. |
+| claude-deepseek | Require signed isolation, separate home, zero Anthropic credentials and verified denial of all Anthropic egress including telemetry. Deny everywhere without proof. Outside OVH keep disabled until the optional egress capability in req-v2a105 is implemented and attested. |
+| Antigravity and Pi × Google AI Ultra | Require explicit per-rule enrollment within OVH/Hawk/Falcon, trusted antigravity-runtime tag, applicable pins and exact local digest. Require NoInet6Sockets on OVH. Allow NoPublicIpv6 on Hawk/Falcon only as specified below. Ultra requires independent enrollment, schema, credential home, storage and renewal. Preserve P9 browser, consent and rate constraints. |
 
-`NoInet6Sockets` forbids AF_INET6 sockets. `NoPublicIpv6` only blocks public IPv6 traffic and cannot
-satisfy the former. Neither proves static IPv4. Keep the stricter socket rule for both Google rows
-until explicitly amended and verified. Preserve P9's ordinary own-credit path and Anthropic BYOK ban.
+Derive `NetworkGuarantee` evidence from the applied property on the exact unit and descendants.
+`NoInet6Sockets` requires a verified kernel prohibition on AF_INET6 sockets, including the P3
+`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` control. `NoPublicIpv6` blocks public IPv6
+egress only. It never satisfies `NoInet6Sockets`. Neither proves `StaticIpv4`. A legacy
+`ipv4_only_v1` label alone proves neither property.
 
-- Verified-by: manual:Compile-fail external construction and deserialization attempts. Run P9 tuple tests including aliases, unknown realms, Ultra home swaps, weaker IPv6 evidence and an ordinary own-credit control.
+Only for explicitly opted-in colocated direct-native Google workers on Hawk/Falcon, accept
+`NoPublicIpv6` under the verified root-managed cgroup v2 IPv6 firewall covering the worker and
+descendants, preserving setuid sudo. Verify membership, effective filtering and live negative probe.
+Otherwise require `NoInet6Sockets`, including on protected browsers. Keep stricter requirements
+and P9's ordinary own-credit path and Anthropic BYOK ban.
+
+- Verified-by: manual:Require trybuild compile failures for forged inputs, floor deserialization, permit cloning, reuse and permitless or wrong-operation sinks. Gate raw API visibility and call sites structurally in just check. Run P9 tuple and principal fixtures.
 
 ### ADDED req-v2a103: Enforce independently at Controller and Machine for the effect lifetime
 
 Controller requires legacy Guard A AND canonical Guard B. Validate root-owned
 `/etc/matrix/placement.toml` per chg-qrmhf1, including uniqueness across offline entries. Match fresh
 authenticated `HostConditions` from resident post-hello egress_facts to enrollment, connection
-challenge, boot, exact expected `floor_file_digest`, address and enforcement probe. Refresh every
+challenge, boot, exact expected `floor_file_digest`, applicable address and typed enforcement probe.
+Distinguish host capability at Placement from actual unit evidence at Effect. Refresh every
 30 seconds, expire at 90 seconds on Controller monotonic time. Reject replay. Invalidate immediately
 on disconnect, route, boot, enrollment, generation or policy change. Evidence can only narrow.
 
@@ -132,32 +170,41 @@ helper launch, credential apply/projection, browser access or reuse, Provider HT
 Hawk and Falcon must deny Anthropic locally even on a forged positive Controller decision. Require
 local custody checks too. Neither file is writable via DB, Portolan, MCP or Device preferences.
 Deny missing policy, disagreement and unsupported enforcers. Bind local permission to the exact
-verified executable, operation, destination, generation and confined process tree. No generic command,
-inherited socket, proxy, browser or tool path may bypass these controls.
+verified executable and process tree. Require `Verified` for every mandatory condition. `Failed`
+and `Unknown` deny. Verify the role's actual controls before connectivity or secrets and throughout
+use. An inherited socket, proxy or helper cannot bypass a protected sink.
 
-Require `Verified` for every mandatory condition. `Failed` and `Unknown` deny. Install and verify
-kernel confinement before secrets or connectivity, including P3's ipv4_only_v1 address-family filter
-on workers, browsers and descendants. Keep it across disconnect and restart. Fence new effects on
-evidence loss. For ongoing access enforce revocation locally through expiring grants and continuous
-confinement. Isolate affected I/O on expiry or drift and stop unsafe processes if isolation cannot be
-maintained. Never relaunch unwrapped. Preserve local stop, hibernate, wipe and tombstone cleanup.
-Remote logout requires fresh admission.
+Distinguish two failure modes.
 
-- Verified-by: manual:Bypass Controller checks in an isolated harness and demand local denial on Hawk and Falcon. Inspect sockets and child confinement before and after disconnect, route drift and resident restart.
+- Controller evidence loss, including disconnect or Controller-only release, immediately blocks new
+  admissions, launches, credential releases and deliveries until fresh authenticated evidence returns.
+  Already-admitted work keeps its existing stream and bounded operations under local confinement.
+  Use a 90-second Machine lease keyed by boot ID and epoch on monotonic CLOCK_BOOTTIME. Revalidate locally
+  every 30 seconds and renew only the same admitted scope while local proof, hard limits and grant
+  validity hold. Cap renewal at any earlier authority expiry. Continuing this lease needs no Controller
+  connection and cannot mint new work. A local watchdog fences I/O at expiry even if the resident dies.
+- A failed confinement probe, pinned address or route drift, local floor change or explicit revocation
+  immediately fences the affected lease and isolates I/O. Stop the process if isolation cannot be
+  maintained. Never wait for Controller expiry or retry unwrapped. Preserve local stop, hibernate,
+  wipe and tombstone cleanup. Remote logout requires fresh admission.
+
+- Verified-by: manual:Bypass Controller guards and require independent Machine refusal. Contrast Controller restart with local drift and watchdog expiry during active turns.
 
 ### ADDED req-v2a104: Schedule against separate specification, status and binding
 
 Keep three independent axes per site. `AgentRuntime` selects agent behavior, `EnvironmentClass`
 describes isolation (HostProcess | HostConfined | GuestVM | Isolate), and `Driver` implements the
-environment (systemd | Firecracker | E2B | CfSandbox). Require a verified compatibility entry per
-combination. Class names imply no ordering or capabilities. Adding a driver requires no Pi or
-Provider manifest change.
+environment (systemd | Firecracker | E2B | CfSandbox). Key compatibility by `(EnvironmentClass, Driver, Role)`.
+Each entry declares required evidence and supported capabilities. Missing entries deny. A new
+driver registers an implementation and entries without changing evaluator logic, Pi or Provider
+manifests. Class names imply no ordering or trust.
 
 | Record | Authority and contents |
 | --- | --- |
 | Spec | Host-owned HostFacts identify enrollment, trusted capabilities, classes, drivers, taints and resource ceilings. PlacementRequirements specify scoped required predicates, preferences, class, driver constraints and resource requests. SafetyFloor is derived independently. |
 | Status | HostStatus reports authenticated HostConditions, supported versions, health, free resources and observation epochs. Never promote observed labels into HostFacts. |
-| Binding | ExecutionBinding pins both sites, enrollment and environment instance IDs, class, driver and release, workspace scope, supply, resolved policy and floor digests, approval references, reservation IDs and fencing epochs under req-v2p703. Keep renewable evidence separate from the immutable maximum. |
+| Binding | Immutable ExecutionBinding pins only per-role enrollment, class, driver kind, exact supply including Runtime generation, policy maximum under req-v2p703 and workspace scope. |
+| Lease | A renewable fenced epoch binds instance ID, boot ID, compatible driver release, current floor digest, evidence, deadline and admission references. Advance the epoch on lifetime change and reject stale messages and permits. Keep approvals and reservations on effect records. |
 
 For each host and resource dimension (CPU, memory, slots), Capacity is verified total. Allocatable
 is Capacity less host/system carve-outs, capped by host policy. Reserved sums outstanding workload
@@ -166,8 +213,9 @@ verified current headroom. Reject unknown required dimensions. Sum colocated dem
 for both sites with budget admission and recheck local capacity before launch. Fence and release
 partial preparations only after proving non-dispatch or termination.
 
-Filter both sites by floor, evidence, compatibility, capacity, taints and all Required predicates
-before Preferred scoring. V1 admits only typed equality, set membership and resource minima over
+Filter each site by its own role's floor and evidence under req-v2a105, compatibility, capacity,
+taints and all Required predicates before Preferred scoring. V1 admits only typed equality,
+set membership and resource minima over
 registered facts. Maximize the sum of matched bounded integer weights, breaking ties by ascending
 runtime then execution enrollment and environment IDs. Preserve Route order. Reject arbitrary tolerations including
 `toleration: "*"`. Derive tolerations solely from trusted workload classification. Require every
@@ -179,20 +227,27 @@ runtime then execution enrollment and environment IDs. Preserve Route order. Rej
 | Reserved | Require the exact host-assigned workload class. |
 | Draining | No new bindings or increased claims. Allow fenced completion and local cleanup under current safety checks. |
 
-Recover only the original binding with fresh proof. Host loss, expired leases or changed release
-cannot trigger eviction, automatic replacement or unpinned recovery. Require explicit new admission
-for replacement after reconciling the prior effect.
+Under req-4p2k7h retry readiness automatically. A fresh authenticated changed boot ID on the same
+enrollment proves prior HostProcess termination. Release its concurrency and capacity claims while
+retaining uncertain spend. Missing boot evidence proves nothing. Require exact termination evidence
+for independent remote lifetimes. Mark lost turns interrupted and never replay uncertain effects.
 
-- Verified-by: manual:Permute candidates, overload a colocated pair and race split claims. Reject forged tolerations, draining targets and substitution after reboot. Verify deterministic ties.
+After proven loss, automatically relaunch on the same binding with fresh admission, reservations
+and epoch only if recomputed floor and policy are equal to or narrower than the pinned maximum.
+Reject incomparable or widening changes. Resume pending explicit sends once. Never evict or substitute
+a site on lease expiry, release change or host loss. Replacement requires separate admission.
+
+- Verified-by: manual:Permute ties, race split claims and overload colocated capacity. Simulate reboot with changed and missing boot IDs. Verify same-binding recovery, old-epoch refusal and retained spend.
 
 ### ADDED req-v2a105: Apply scoped placement and network constraints across topologies
 
 `PlacementScope { runtime, execution, descendants }` separates the Provider client and custody site
-from the workspace/tool site. Descendants carries cumulative constraints on child runtime and
-execution roles. Intersect ancestor descendants with each child's own requirements and propagate
-the result's inherited restrictions transitively. A parent's selected runtime is no implicit child
-pin. Preserve inherited authority, tools, data boundaries, budgets and workspace limits even on fork.
-Require req-pa7k03 split-only bindings to use distinct Machines.
+from workspace tools. Apply predicates to their named role even when colocated. Define
+`InheritedRestrictions` exclusively as cumulative descendants predicates, data and tool limits and
+denials. Never copy a parent's ProviderFloor, required network guarantees, destination permissions or
+selected site. A Claude parent's Codex child can resolve to Hawk. Preserve authority ceilings,
+workspace scope and shared budgets through req-v2p702 and req-v2a107 even on fork. Require distinct
+Machines under req-pa7k03.
 
 | Topology | Permitted flow |
 | --- | --- |
@@ -200,35 +255,49 @@ Require req-pa7k03 split-only bindings to use distinct Machines.
 | Split Execution | A Hawk Codex or eligible Antigravity parent requesting Claude review resolves the child's Runtime to exact OVH and execution to a read-only scoped Hawk workspace. Falcon may similarly host an authorized workspace. Relay only permitted inputs and results over an authenticated binding. Never project Provider credentials or clients to the workspace. A descendants restriction excluding OVH denies. |
 | Cloudflare Durable Object orchestrator + remote environment | DO may coordinate opaque intent and status under the Controller. Require Controller admission, authenticated remote enforcement and fenced receipts. No grant issuance, credential custody, direct Provider effect or implicit trust in the orchestrator. |
 
-At each site and for each helper enforce
-`EffectiveNetwork = HostNetworkCeiling ∩ ProviderFloor ∩ EnvironmentProfile ∩ AccountRestrictions ∩ WorkspaceRestrictions ∩ InheritedRestrictions`.
-Intersect permitted destinations, protocols, address families and egress paths. Union required
-guarantees and denials. Missing mandatory inputs deny. An empty intersection permits no traffic.
-Apply the resolved profile to the actual process, mount namespace and connector. Require a mediated
-connector or equivalent kernel controls where the process can open arbitrary sockets. Deny a driver
-that cannot enforce the entire intersection, including on pre-existing connections.
-Refuse operations requiring unavailable connectivity. Enforce before connect and on reuse including
-DNS, redirects, tunnels and transit under req-v2p904. No additive allow across profiles or sites.
+Compute `EffectiveNetwork[role]` independently, including helpers.
 
-Default-deny Firecracker/KVM, E2B and managed sandboxes including CfSandbox. Require a reviewed driver
-with independent enrollment and host authorization, attested image, boot and instance identity,
-verified network and isolation controls, scoped mounts, short-lived binding-specific access, local
-effect checks, revocation, destruction and reconciliation receipts. Deny unsupported proofs or
-unmediated host bridges. A Firecracker guest on OVH never inherits the physical enrollment or its
-Claude authorization. No remote site may satisfy Exact by proxying through OVH.
+| Role | Intersection and mandatory evidence |
+| --- | --- |
+| Runtime, Custody, Browser | HostNetworkCeiling ∩ own ProviderFloor ∩ EnvironmentProfile ∩ AccountRestrictions ∩ WorkspaceRestrictions ∩ InheritedRestrictions. Require authenticated enrollment, local floor, verified supply and role-specific kernel and network proof. Vendor-hosted sandboxes are permanently forbidden for restricted supply. |
+| Execution | HostNetworkCeiling ∩ EnvironmentProfile ∩ WorkspaceRestrictions ∩ InheritedRestrictions. Always deny Provider credentials, clients and Matrix-issued Provider effects, including access to restricted destinations. A Hawk tool site never needs the Claude Runtime's OVH pin or static IPv4. Re-admit Provider-backed tools separately under their own supply role. |
 
-- Verified-by: manual:Exercise all topology rows with fake drivers. Remove one network restriction source's evidence, inject a proxy, request writes from review and substitute an OVH guest. Assert no denied traffic or projection.
+Require host ceiling, role compatibility evidence, applicable Account and Workspace authority,
+verified ancestry for children and every referenced profile. Missing required evidence denies.
+An absent optional overlay (including an unselected EnvironmentProfile), inapplicable Account or
+Workspace, or root's absent inheritance adds no restriction. Intersect allows, union denials and
+required guarantees. Empty sets allow nothing. Reject unmet guarantees before launch and on reuse.
+
+Ordinary HostProcess shells on Hawk/Falcon retain workspace networking for cargo, nix and git.
+The destination denial here covers Matrix-issued Provider traffic. No claim covers arbitrary shell
+packets. Enforce workspace restrictions or refuse the placement. Keep Provider material, clients
+and privileged relay capabilities out of shell environments and mounts. For protected runtimes,
+browsers and claude-deepseek enforce destinations across all traffic including DNS, redirects,
+proxies and existing sockets under req-v2p904. Require verified mediation or equivalent isolation.
+For claude-deepseek require an attested egress connector or per-unit network namespace enforcing
+the block. This capability is optional in EnvironmentProfile generally and mandatory for that variant.
+
+Default-deny unregistered drivers. A Firecracker guest requires independent image, boot, instance,
+isolation and network proof. It inherits no physical OVH trust. For credential-free E2B or CfSandbox
+Execution, pin the enrolled Matrix driver Machine as second enforcer. It alone holds the sandbox
+API key, verifies local policy, creates and destroys instances, issues short-lived binding- and
+epoch-scoped relay tokens, mediates relay and egress, and records authenticated provider API receipts
+binding instance identity to the epoch. Require scoped mounts, verified isolation, revocation and
+destruction receipts. Reconcile uncertain instances before replacement. Require driver evidence
+instead of guest enrollment for this role. Reject unmediated paths and missing proof.
+
+- Verified-by: manual:Exercise split review in both parent directions, absent optional and missing required profiles, shell builds and forbidden Provider calls. Admit fake remote execution with receipts and reject credential injection, stale tokens, unverified egress and guest trust inheritance.
 
 ### ADDED req-v2a106: Project call policy and Offering visibility from live admission
 
 Use a revisioned Call Policy as typed P7 constraints. Restrict invocation classes, targets, tiers,
 risk, effort, lineage and Offering sets, delegation depth, review rounds, quota windows and conserve
 thresholds. Check resolved values including aliases under req-e1000d, req-cx63ra through req-cx63rc
-and req-v2p905. Preserve explicit human gates and same-family exclusions. Missing required lineage,
-quota or approval denies. At or below a configured remaining-quota threshold exclude the constrained
-candidate. Never silently substitute an explicit choice.
+and req-v2p905. Preserve explicit human gates and same-family exclusions. Missing required lineage
+or approval denies. Apply observed quota gates under req-v2a107. Never silently substitute a choice.
 
-Require a person-issued, revocable Account Grant for non-owner use bound to principal, Account,
+For explicitly shareable schemas such as approved ordinary API keys, require a person-issued,
+revocable Account Grant for non-owner use bound to principal, Account,
 Credential, Entitlement, allowed tasks, Agents, Offerings, scope, limits and expiry. Intersect with
 User ceiling and current owner controls. A member uses their own Agents and receives no access to
 owner secrets, browsers, residency, Sessions or metrics. Preserve agent_initiated_use and the narrow
@@ -252,20 +321,27 @@ tool-only visibility rules. Recheck on submit and reject stale selections withou
 
 Extend P9 tool reservations and req-v2p907's ledger. A shared `BudgetReservation` records operation,
 effect, dimension, window, bound, pricing revision, lease epoch, state and receipt reference.
-Use a durable operation identity scoped by
-owner and bound to canonical intent digest. Allocate distinct child effect IDs for distinct charges
-and attempts under that operation. Replay identical input from receipts. Reject key reuse with changed
-input. In one serializable transaction recheck authority and all limits, reserve worst-case demand,
+Bind durable owner-scoped operation IDs to canonical intent digests. Allocate distinct child effect
+IDs for distinct charges and attempts. Replay identical input from receipts and reject changed input.
+In one serializable transaction recheck authority, observations and limits, reserve hard demand and
 commit binding or effect reference and durable dispatch intent. Fence dispatch once per effect.
-Use the same semantics in PostgreSQL and SQLite. No partial success or check-then-debit.
+Apply owner, User, grant, Account, Entitlement, QuotaPool and ancestor constraints together on both
+stores. Deduplicate identical pool/window dimensions. Preserve cumulative caps across policy edits.
 
-Charge all applicable owner, User, grant, Account, Entitlement, QuotaPool and ancestor constraints
-together. Deduplicate identical pool/window dimensions. Keep subscription units separate from USD.
-Use checked integer USD micros rounded up at pinned prices including tools and maximum outputs.
-Require enforceable bounds for capped work. Reject unknown bounds, overflow and insufficient remaining
-limit after settled charges and open holds. Never infer free usage. Preserve cumulative caps across
-policy edits. Use authoritative window IDs, atomic rate and review slots and fenced concurrency
-leases. Renewal requires live admission. Expiry alone cannot free a still-running slot.
+- **Hard-reservable.** Reserve full enforceable worst case for USD, token caps, review rounds,
+  concurrency slots and tool rate counts. Use checked integer USD micros rounded up at pinned prices
+  including tools and maximum outputs. Reject unknown bounds, overflow and insufficient remaining
+  limit after settled charges and open holds. Use authoritative window IDs and fenced concurrency
+  leases. Expiry alone cannot free a still-running slot.
+- **Observed-window.** For subscription QuotaPool percentages require a fresh matching observation
+  when a conserve rule is configured, plus an atomic concurrency slot. Block if any active window
+  meets or exceeds `defer_above_used_percent` or reaches its remaining-quota floor. A known blocker
+  persists until reset. Block missing, invalid or stale samples, including those marked stale or
+  older than 15 minutes (or a stricter limit). On block defer scheduled work or deny immediate use.
+  Honor stricter failure policy. A legacy stale allow
+  cannot override a required gate. Without a threshold no observation is required for this dimension.
+  Record passive usage only. Unknown percentage consumption creates no cost hold or unknown-bound
+  refusal. Independently applicable hard limits still apply.
 
 On proven non-dispatch cancel the hold. On confirmed dispatch consume applicable rate slots and
 settle each contribution once by matching receipt. Release unused spend only against authoritative
@@ -276,7 +352,7 @@ the full bound once, marking usage Unknown. Never refund on timeout. Freeze furt
 on contradictory receipts or overrun pending reconciliation. Expose settled, reserved, unknown and
 remaining totals to the authorized owner without double counting.
 
-- Verified-by: manual:Race two Accounts sharing the last pool unit and final USD micro. Crash before and after send, duplicate receipts, expire a live lease and roll the window with unknown usage. Compare both stores after copy.
+- Verified-by: manual:Race shared pool slots and the final USD micro. Test threshold equality, stale and absent samples and passive subscription usage without spend holds. Crash before and after send, duplicate receipts, expire a live lease and roll the window with unknown usage. Compare both stores after copy.
 
 ### ADDED req-v2a108: Manage bounded profiles through Portolan and Matrix MCP
 
@@ -288,7 +364,7 @@ No new policy interpreter or writable host config. Preserve req-cf3w93 at both S
 | --- | --- |
 | `placement-profiles/<slug>/placement-profile.json` | PlacementScope, Required, Preferred, resource requests within authorized limits |
 | `call-policies/<slug>/call-policy.json` | Allowed subsets and lower limits from req-v2a106, including conserve and review bounds |
-| `environment-profiles/<slug>/environment-profile.json` | Acceptable classes and drivers, isolation requirements, mount and network restrictions |
+| `environment-profiles/<slug>/environment-profile.json` | Acceptable classes and drivers, isolation requirements, mount and network restrictions, required egress capability |
 
 C (Sovereign, Card-only) holds grants, positive ceilings and approvals. H (Host) owns enrollments,
 trust, taints, enforcement and floor files. S (Secret) holds credentials and custody material.
@@ -322,8 +398,12 @@ boundaries. Every refusal must show zero prohibited effects.
 | Fault injection | Required observation |
 | --- | --- |
 | Wildcard toleration, copied OVH labels, duplicate enrollment, high preference on ineligible site | Reject invalid input or exclude site before scoring. |
-| Missing or changed floor digest, replay, 89s then 90s, lost connection, boot, route or policy change | Valid unchanged evidence may pass at 89s. Expiry or invalidation fences immediately. |
+| Missing or changed floor digest, replay, 89s then 90s, lost connection, boot, route or policy change | Valid unchanged evidence may pass at 89s. Expiry or invalidation fences new admissions immediately. |
 | Flip each Guard A/B and Machine result independently, forge Controller allow, omit manifest network, reuse old browser | Only unanimous verified admission passes. Local denial survives bypass. |
+| Controller-restart-during-active-turn on Claude and Antigravity for longer than 90s | Existing confined turns survive local renewal. No new launches, deliveries or secret releases until fresh proof. Inject local probe failure, route drift, policy change or revocation and require immediate isolation. |
+| P10-B resume-pre-P10-session | Legacy bytes and placement stay fixed. Each new effect gets one linked record and reservation. Unconfined protected resume fails. |
+| Non-owner grant, delegated child or Automation on each owner-only schema | Reject grant creation and forged use at both enforcers. Confirm authorized shareable API control. |
+| Firewall-only unit or legacy label offered as NoInet6Sockets | Deny Anthropic and protected browser use. Verify eligible Google worker sudo and public IPv6 denial on Hawk/Falcon. Require idle cycling receipts for incompatible workers. |
 | Pi OAuth alias, mixed Google homes, IPv6 socket escape, unverified variant, sandbox substitution | Refuse before custody or traffic. Verify confined official OVH and permitted ordinary controls. |
 | Paid fallback, fork or continuation widens scope, approval, lineage or tools | Reject escalation. Preserve original binding, root counters and holds. |
 | Unknown cost at cap, concurrent final slot, duplicate receipt, crash during split preparation | No oversubscription, double settlement, automatic refund or uncertain retry. |
