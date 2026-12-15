@@ -1640,10 +1640,9 @@ mod tests {
             && row.args.is_none()));
         assert!(!detect.iter().any(|row| row.plugin_id == "claude-deepseek"));
         assert!(!detect.iter().any(|row| row.plugin_id == "codex-deepseek"));
-        assert_eq!(
-            occupancy_slots(),
-            ["claude", "codex", "deepseek-harness", "grok"]
-        );
+        // The bundled DeepSeek harness has no package-less npx fallback.
+        assert!(!has_npx_package("deepseek-harness"));
+        assert_eq!(occupancy_slots(), ["claude", "codex", "grok"]);
         // Never probe or launch an unpinned host `antigravity`/`agy-launch`.
         assert!(!detect.iter().any(|row| row.plugin_id == "antigravity"));
         assert_eq!(cli_command_for_slot("claude"), Some("claude"));
