@@ -17,7 +17,8 @@ interface PluginManifest {
     | "review_extension"
     | "memory_backend"
     | "call_profile"
-    | "machine_browser";
+    | "machine_browser"
+    | "mcp_server";
   entrypoint: string;
 }
 
@@ -88,6 +89,7 @@ const PLUGIN_ORDER = [
   "zion",
   "github",
   "vasco",
+  "fleet",
   "machine-browser",
   "better-auth",
   "passkey",
@@ -126,6 +128,11 @@ const PLUGIN_KINDS = {
     label: "Machine browser",
     filterLabel: "Machine browser",
     translation: "browser",
+  },
+  mcp_server: {
+    label: "MCP server",
+    filterLabel: "MCP servers",
+    translation: "mcp",
   },
   authentication_provider: {
     label: "Authentication",
@@ -388,6 +395,29 @@ export async function loadSitePlugins(root: string): Promise<SitePlugin[]> {
           secondaryAccent: "#168B78",
           markViewBox: "0 0 24 24",
           markPath: "M3 3h7v4h4V3h7v7h-4v4h4v7h-7v-4h-4v4H3v-7h4v-4H3Z",
+          markMode: "stroke" as const,
+        };
+      }
+      if (manifest.kind === "mcp_server") {
+        const contract = await readJson<{
+          id: string;
+          version: string;
+          display_name: string;
+          description: string;
+        }>(joinPath(root, sourcePath, manifest.entrypoint));
+        if (contract.id !== manifest.id || contract.version !== manifest.version) {
+          throw new Error(`${manifest.id}: mcp server identity mismatch`);
+        }
+        return {
+          ...shared,
+          name: contract.display_name,
+          vendor: manifest.publisher,
+          summary: contract.description,
+          accentLight: "#1D4ED8",
+          accentDark: "#93C5FD",
+          secondaryAccent: "#168B78",
+          markViewBox: "0 0 24 24",
+          markPath: "M4 6h16M4 12h16M4 18h10",
           markMode: "stroke" as const,
         };
       }
