@@ -96,7 +96,10 @@ within the same binding, permissions and reserved aggregate bounds.
 Keep pre-P10 Session bindings immutable on their original P2/P3 and P7 recovery paths. From the
 P10-B cutover, every new effect including queued delivery and relaunch also requires a separate
 P10 admission record and reservation referencing the exact legacy binding, incarnation and effect.
-Determine the required schema from durable creation and cutover evidence, never from null fields.
+Under req-v2p703 use the authoritative Session creation row to determine the cohort.
+`sessions.required_policy_schema IS NULL` identifies pre-P7 and `sessions.required_policy_schema = 1`
+identifies P7-required. Never infer the cohort from a null `policy_digest` or `policy_snapshot`
+or a missing `session_agents` row.
 
 - Proven pre-P7 rows need no `policy_digest` or `policy_snapshot`. Their absence is expected.
   Derive the maximum from recorded legacy placement, Account, tools and limits intersected with
@@ -276,12 +279,14 @@ Machines under req-pa7k03.
 | Split Execution | A Hawk Codex or eligible Antigravity parent requesting Claude review resolves the child's Runtime to exact OVH and execution to a read-only scoped Hawk workspace. Falcon may similarly host an authorized workspace. Relay only permitted inputs and results over an authenticated binding. Never project Provider credentials or clients to the workspace. A descendants.runtime rule excluding OVH blocks the review. A descendants.execution rule pinning Hawk permits that split. |
 | Cloudflare Durable Object orchestrator + remote environment | DO may coordinate opaque intent and status under the Controller. Require Controller admission, authenticated remote enforcement and fenced receipts. No grant issuance, credential custody, direct Provider effect or implicit trust in the orchestrator. |
 
-Compute `EffectiveNetwork[role]` independently, including helpers.
+Compute `EffectiveNetwork[role]` independently, including helpers. Select `EnvironmentProfile[role]`
+from the `runtime` entry for Runtime, Custody and Browser and the `execution` entry for Execution.
+An execution-only profile adds no restriction to Runtime, Custody or Browser.
 
 | Role | Intersection and mandatory evidence |
 | --- | --- |
-| Runtime, Custody, Browser | HostNetworkCeiling ∩ own ProviderFloor ∩ EnvironmentProfile ∩ AccountRestrictions ∩ WorkspaceRestrictions[role] ∩ InheritedRestrictions[role]. Require authenticated enrollment, local floor, verified supply and role-specific kernel and network proof. Vendor-hosted sandboxes are permanently forbidden for restricted supply. |
-| Execution | HostNetworkCeiling ∩ EnvironmentProfile ∩ WorkspaceRestrictions[Execution] ∩ InheritedRestrictions[Execution]. Deny separate Provider credential or client projection and Matrix-issued Provider effects. A Hawk tool site never needs the Claude Runtime's OVH pin or static IPv4. Re-admit Provider-backed tools separately under their own supply role. |
+| Runtime, Custody, Browser | HostNetworkCeiling ∩ own ProviderFloor ∩ EnvironmentProfile[role] ∩ AccountRestrictions ∩ WorkspaceRestrictions[role] ∩ InheritedRestrictions[role]. Require authenticated enrollment, local floor, verified supply and role-specific kernel and network proof. Vendor-hosted sandboxes are permanently forbidden for restricted supply. |
+| Execution | HostNetworkCeiling ∩ EnvironmentProfile[role] ∩ WorkspaceRestrictions[Execution] ∩ InheritedRestrictions[Execution]. Deny separate Provider credential or client projection and Matrix-issued Provider effects. A Hawk tool site never needs the Claude Runtime's OVH pin or static IPv4. Re-admit Provider-backed tools separately under their own supply role. |
 
 Require host ceiling, role compatibility evidence, applicable Account and Workspace authority,
 verified ancestry for children and every referenced profile. Missing required evidence denies.
@@ -293,10 +298,16 @@ required guarantees. Empty sets allow nothing. Reject unmet guarantees before la
 Google worker with validated direct-native colocation on Hawk/Falcon and verified `NoPublicIpv6`
 under req-v2a102, apply this exception to the isolation and destination rules below. Enforce
 destinations on Matrix-issued Provider operations and launch arguments. Descendant workspace shells
-share the unit's IPv6 firewall and retain workspace networking and sudo. Accept that they can reach
-the Runtime's own projected Account home within that unit. Isolate all other Accounts. Keep
-strict isolation for split execution including OVH, browsers, managed children, Automations, forks,
-swarm and workflow agents, `managed-read-only` and all subagents. Never transfer this exception to a child Session.
+share the unit's IPv6 firewall and retain workspace networking and setuid sudo. Matrix projects,
+mounts and releases credentials only for the bound Account. The Machine refuses any substitution
+of owner, Account or custody home.
+
+Option 2A accepts the residual risk of trusting descendants running under the Machine's UID or
+with sudo as local root on this single-user development host. They can reach other Account homes,
+custody state and the host firewall. Matrix's projection checks provide no filesystem or firewall
+isolation against that authority. All other roles retain strict isolation, including OVH split
+execution, browsers, managed children, Automations, forks, swarm and workflow agents,
+`managed-read-only` and read-only subagents. Never transfer this exception to a child Session.
 
 Ordinary HostProcess shells on Hawk/Falcon retain workspace networking for cargo, nix and git.
 The destination denial here covers Matrix-issued Provider traffic. No claim covers arbitrary shell
@@ -394,7 +405,7 @@ No new policy interpreter or writable host config. Preserve req-cf3w93 at both S
 | --- | --- |
 | `placement-profiles/<slug>/placement-profile.json` | PlacementScope, Required, Preferred, resource requests within authorized limits |
 | `call-policies/<slug>/call-policy.json` | Allowed subsets and lower limits from req-v2a106, including conserve and review bounds |
-| `environment-profiles/<slug>/environment-profile.json` | Acceptable classes and drivers, isolation requirements, mount and network restrictions, required egress capability |
+| `environment-profiles/<slug>/environment-profile.json` | Independent optional `runtime` and `execution` entries, each with acceptable classes and drivers, isolation requirements, mount and network restrictions and required egress capability. No fallback between entries. |
 
 C (Sovereign, Card-only) holds grants, positive ceilings and approvals. H (Host) owns enrollments,
 trust, taints, enforcement and floor files. S (Secret) holds credentials and custody material.
@@ -432,10 +443,10 @@ boundaries. Every refusal must show zero prohibited effects.
 | Flip each Guard A/B and Machine result independently, forge Controller allow, omit manifest network, reuse old browser | Only unanimous verified admission passes. Local denial survives bypass. |
 | Controller-restart-during-active-turn on Claude and Antigravity for longer than 90s | Existing confined turns survive local renewal. No new launches, deliveries or secret releases until fresh proof. Inject local probe failure, route drift, policy change or revocation and require immediate isolation. |
 | Relax policy, reboot with fresh authenticated boot ID | Relaunch automatically on the original binding under its pinned maximum. Verify newly allowed tools remain unavailable and uncertain effects stay fenced. |
-| Colocated interactive Antigravity on Hawk/Falcon | Admit both roles. Run git, nix and sudo under NoPublicIpv6. Verify own-home reachability, cross-account denial and absence of the exception in read-only children. |
-| Hawk Git/package-only workspace and descendants.execution = {Hawk} | Admit read-only Hawk execution with Claude review on OVH. Deny when descendants.runtime excludes OVH or the workspace explicitly prohibits that supply. |
-| P10-B resume-pre-P10-session, proven pre-P7 | Resume without snapshot from recorded limits. Verify one linked admission and reservation per effect, unchanged legacy bytes and placement. Reject ambiguous provenance. |
-| P10-B resume-pre-P10-session, post-P7 | Resume with a valid snapshot and linked admission only. Refuse missing or corrupt snapshots and unconfined protected work in either cohort. |
+| Colocated interactive Antigravity on Hawk/Falcon | Admit both roles. Run git, nix and sudo under NoPublicIpv6. Verify the bound home is reachable. Reject Matrix-issued cross-account projection and swapped owner, Account or home. Verify read-only children receive no exception. |
+| Hawk with descendants.execution = {Hawk} and Git/package-only egress via WorkspaceRestrictions, execution-only EnvironmentProfile or both | Enforce the allowlist on read-only Hawk execution while Claude review succeeds on OVH. Deny when descendants.runtime excludes OVH or the workspace explicitly prohibits that supply. |
+| P10-B resume-pre-P10-session, required_policy_schema IS NULL | Resume without snapshot from recorded limits. Verify one linked admission and reservation per effect, unchanged legacy bytes and placement. Reject ambiguous provenance. |
+| P10-B resume-pre-P10-session, required_policy_schema = 1 | Resume with a valid snapshot and linked admission only. Refuse a missing session_agents row, null digest or missing or corrupt snapshot. Reject unconfined protected work in either cohort. |
 | Non-owner grant, delegated child or Automation on each owner-only schema | Controller rejects non-owner use at each gate. Machine independently rejects swapped owner, Account or custody home. Confirm unattended approved owner runs and reboot recovery, plus a shareable API control. |
 | Firewall-only unit or legacy label offered as NoInet6Sockets | Deny Anthropic and protected browser use. Verify eligible Google worker sudo and public IPv6 denial on Hawk/Falcon. Require idle cycling receipts for incompatible workers. |
 | Pi OAuth alias, mixed Google homes, IPv6 socket escape, unverified variant, sandbox substitution | Refuse before custody or traffic. Verify confined official OVH and permitted ordinary controls. |
