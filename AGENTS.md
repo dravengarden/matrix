@@ -30,9 +30,12 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
   as `CARGO_TARGET_DIR`/`CARGO_BUILD_BUILD_DIR`. Do not use host `cargo` or
   `bun` as a preliminary check; a missing tool or stale Rustup linker wrapper
   is an environment failure, not a product-code failure.
-- On Hawk and Falcon, put disposable gate and build trees on the mounted
-  fast0 filesystem. Use the existing worktree's `just check-compact` for
-  the full gate. When a separate scratch tree is needed, resolve `TMPDIR`
+- Queue heavy builds and gates with `fleet enqueue --repo matrix` (the
+  default `verify` runs `check-compact`) or use `fleet run`. Avoid unbounded
+  parallel local Cargo runs.
+- On Hawk, keep disposable gate and build trees on mounted fast0. On Falcon,
+  use a writable `TMPDIR` (defaults to `/var/tmp`). When a separate scratch
+  tree is needed, resolve `TMPDIR`
   with `bash tools/gate-tmpdir.sh`, allocate with `mktemp -d -p "$scratch"`,
   and register an `EXIT` cleanup trap before populating it.
 - Keep the gate cheap to rerun. A rerun without source changes must not

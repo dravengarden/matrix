@@ -1,5 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { BrowserProductTheme } from "../browserProductTheme";
+import { FleetHandoff } from "../settings/v4/OperationalSections";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import {
   adjacentControlCenterTab,
@@ -212,7 +216,7 @@ test("desktop v4 settings center routes Providers & Account sections and connect
   assertEquals(section5Source.includes("<ProviderAuthenticationManagement"), true);
   assertEquals(section5Source.includes("Inspect in Upgrades &amp; Rollouts"), true);
   assertEquals(operationalSectionsSource.includes("<UpgradesDashboard"), true);
-  assertEquals(operationalSectionsSource.includes("<FleetOpsDashboard"), true);
+  assertEquals(operationalSectionsSource.includes("<FleetHandoff />"), true);
 
   assertEquals(section8Source.includes("<SettingsCard"), true);
   assertEquals(section8Source.includes("<ProductAccountSecurity />"), true);
@@ -229,4 +233,16 @@ test("desktop v4 settings center routes Providers & Account sections and connect
     sessionGuardBridgeSource.includes('sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "A"]'),
     true,
   );
+});
+
+test("Fleet handoff links to standalone Ops and identifies both local tools", () => {
+  const html = renderToStaticMarkup(
+    createElement(BrowserProductTheme, { children: createElement(FleetHandoff) }),
+  );
+  const link = html.match(/<a [^>]+>Fleet CI\/CD Ops/u)?.[0] ?? "";
+  assertEquals(link.includes('href="https://fleet.stormbird.xyz"'), true);
+  assertEquals(link.includes('target="_blank"'), true);
+  assertEquals(link.includes('rel="noopener noreferrer"'), true);
+  assertEquals(html.includes("<code>fleet</code> CLI"), true);
+  assertEquals(html.includes("<code>fleet-mcp</code>"), true);
 });
