@@ -25,9 +25,13 @@ export function SettingsGroup({
   const scope = useContext(SettingsSearchScope);
   if (
     scope &&
-    !matchingSettingsRows(scope.section, scope.query, scope.localOwner).some((key) =>
-      shortcuts.includes(key),
-    )
+    !matchingSettingsRows(
+      scope.section,
+      scope.query,
+      scope.localOwner,
+      undefined,
+      scope.ready,
+    ).some((key) => shortcuts.includes(key))
   ) {
     return null;
   }

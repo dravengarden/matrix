@@ -230,6 +230,12 @@ fn facet_projection(v: &Value, p: &Plan) -> Value {
     }
     out
 }
+fn binding_scope(p: &Plan, scope: &str, rev: &str) -> String {
+    digest(&json!([scope, p.hash, p.refs, rev]))
+}
+pub(super) fn binding_offset(p: &Plan, scope: &str, rev: &str) -> Result<usize> {
+    Ok(resume(p, &binding_scope(p, scope, rev))?.map_or(0, |v| v.0 as usize))
+}
 fn facet(s: &Snapshot, p: &Plan, name: &str, scope: &str) -> Result<Value> {
     let id = &p.refs[0];
     let v = s.cards.get(id).ok_or("not_found")?;
@@ -239,6 +245,17 @@ fn facet(s: &Snapshot, p: &Plan, name: &str, scope: &str) -> Result<Value> {
         .ok_or("source_unavailable")?;
     let mut out =
         json!({"ref":id,"facet":name,"rev":v["facets"][name]["rev"],"view_rev":v["view_rev"]});
+    if name == "bindings" {
+        let rev = out["rev"].as_str().ok_or(INVALID)?;
+        let rows = data.as_array().ok_or(INVALID)?;
+        let next = binding_offset(p, scope, rev)? + rows.len();
+        let count = v["facts"]["bindings"].as_u64().ok_or(INVALID)?;
+        if (next as u64) < count {
+            out["next"] = json!(cursor(&binding_scope(p, scope, rev), next as u64, count));
+        }
+        out["data"] = Value::Array(rows.iter().map(|row| facet_projection(row, p)).collect());
+        return Ok(out);
+    }
     if name != "stream" {
         if p.q.get("cursor").is_some() {
             return Err("invalid_cursor");

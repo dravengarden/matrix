@@ -1,3 +1,4 @@
+import { resources } from "../resourceSections";
 import { useEffect, useState } from "react";
 import { SETTINGS_V4_INDEX, SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
 import {
@@ -15,7 +16,9 @@ import { accountProviderLabel, usageAccountId } from "../../usageLimits";
  * Keys are the same stable mnemonics used by the rendered rows.
  */
 const settingsRows: Readonly<Record<number, Readonly<Record<string, string>>>> = {
-  10: { a: "Skills MCP servers policy profiles bindings integration" },
+  10: {
+    a: "Skills directory configuration Matrix integration review delegation skills MCP servers policy profiles bindings integration",
+  },
   11: { a: "Automations revisions approval state" },
   [SETTINGS_V4_INDEX.appearance]: {
     t: "Mode theme appearance system dark light fixed palette",
@@ -121,10 +124,17 @@ export function matchingSettingsRows(
   query: string,
   localOwner = false,
   accounts?: readonly UsageSearchAccount[],
+  ready = false,
 ): string[] {
   const terms = searchTerms(query);
-  const title = SETTINGS_V4_SECTIONS[section] ?? "";
-  const rows = settingsRows[section] ?? {};
+  const title =
+    (ready ? resources.find((r) => r.index === section)?.label : undefined) ??
+    SETTINGS_V4_SECTIONS[section] ??
+    "";
+  const rows =
+    ready && section === SETTINGS_V4_INDEX.agents
+      ? { ...settingsRows[section], a: "Agent defaults revisions replace routes" }
+      : (settingsRows[section] ?? {});
   const entries =
     localOwner && section === SETTINGS_V4_INDEX.account
       ? Object.entries(rows)
@@ -151,13 +161,19 @@ export function matchingSettingsRows(
   );
 }
 
+export function settingsOrder(ready: boolean) {
+  return ready
+    ? [...resources.map((r) => r.index), 0, 1, 2, 7, 8, 9]
+    : SETTINGS_V4_SECTIONS.map((_, i) => i);
+}
 export function matchingSettingsSections(
   query: string,
   localOwner = false,
   accounts?: readonly UsageSearchAccount[],
+  ready = false,
 ): number[] {
-  return SETTINGS_V4_SECTIONS.flatMap((_, index) =>
-    matchingSettingsRows(index, query, localOwner, accounts).length ? [index] : [],
+  return settingsOrder(ready).flatMap((index) =>
+    matchingSettingsRows(index, query, localOwner, accounts, ready).length ? [index] : [],
   );
 }
 
@@ -176,8 +192,8 @@ export function useSettingsSearch(
     query,
     localOwner,
     accountInventory?.registry.accounts ?? [],
+    ready,
   );
-  if (ready) matches.unshift(...[10, 11].filter((i) => matchingSettingsRows(i, query).length));
   const sectionMatches = matches.includes(section);
   const firstMatch = matches[0];
   useEffect(() => {
@@ -190,8 +206,8 @@ export function useSettingsSearch(
       next,
       localOwner,
       accountInventory?.registry.accounts ?? [],
+      ready,
     );
-    if (ready) sections.unshift(...[10, 11].filter((i) => matchingSettingsRows(i, next).length));
     if (!sections.includes(section) && sections[0] !== undefined) setSection(sections[0]);
   }
   return { query, setQuery, matches, sectionMatches, changeQuery };

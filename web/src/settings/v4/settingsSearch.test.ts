@@ -102,3 +102,13 @@ test("section row mnemonics never shadow the Settings motion grammar", () => {
     );
   }
 });
+
+test("ready mode moves Skills and traverses both additional destinations", () => {
+  assert.deepEqual(matchingSettingsSections("delegation skills", false, [], true), [10]);
+  assert.deepEqual(matchingSettingsSections("delegation skills", false, [], false), [3]);
+  assert.deepEqual(matchingSettingsSections("skills", false, [], true), [10]);
+  const matches = matchingSettingsSections("", false, [], true);
+  assert.equal(nextSettingsMatch(matches, 4, 1), 10);
+  assert.equal(nextSettingsMatch(matches, 0, -1), 11);
+  assert.deepEqual(matchingSettingsSections("automations approval", false, [], true), [11]);
+});

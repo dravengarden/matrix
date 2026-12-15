@@ -572,6 +572,10 @@ device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey =
 device-cache web/src/sessionFoldBrowserConformance.tsx | setItem storageKey = "cowboy:session-children:expanded"
 device-cache web/src/sessionFoldBrowserConformance.tsx | setItem storageKey = "cowboy:session-children:expanded"
 device-cache web/src/sessionPickRequest.ts | key "cowboy:pick-session"
+device-cache web/src/sessions/pendingCreation.ts | getItem owner
+device-cache web/src/sessions/pendingCreation.ts | key "matrix.pending-create."
+device-cache web/src/sessions/pendingCreation.ts | removeItem owner
+device-cache web/src/sessions/pendingCreation.ts | setItem owner
 device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | getItem "cowboy:sidebar-peek"
 device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | key "cowboy:sidebar-peek"
 device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | localStorage

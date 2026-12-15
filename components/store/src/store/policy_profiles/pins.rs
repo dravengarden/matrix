@@ -122,6 +122,32 @@ impl Store {
             StorageBackend::Sqlite(db) => read!(db),
         }
     }
+    pub async fn card_resource(
+        &self,
+        owner: &str,
+        kind: &str,
+        id: &str,
+        revision: i64,
+    ) -> Result<Bound> {
+        let table = crate::store::card_reads::resource_table(kind)?;
+        let query = format!(
+            "SELECT id,revision,CAST(NULL AS TEXT),payload,digest FROM {table} r WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND NOT archived AND schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision)"
+        );
+        macro_rules! read {
+            ($db:expr) => {
+                sql::query_as::<_, Row>(&query)
+                    .bind(owner)
+                    .bind(id)
+                    .bind(revision)
+                    .fetch_one(&$db.pool)
+                    .await?
+            };
+        }
+        decode(match &self.backend {
+            StorageBackend::Postgres(db) => read!(db),
+            StorageBackend::Sqlite(db) => read!(db),
+        })
+    }
     pub async fn resource_heads(&self, owner: &str) -> Result<Vec<Bound>> {
         self.resource_index(owner, None).await
     }

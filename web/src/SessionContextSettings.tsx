@@ -306,6 +306,11 @@ const LinkedSessions = memo(function LinkedSessions({
   );
 });
 
+function targetChanged(observed: SessionContext, snapshot: SessionContext) {
+  return JSON.stringify(observed.next_agent) !== JSON.stringify(snapshot.next_agent) ||
+    observed.delivery?.operation !== snapshot.delivery?.operation;
+}
+
 /** Where the work goes: one target, then either move the work there or keep
  *  both lines live. How history travels follows from the target. */
 function NewSessionForm({
@@ -337,9 +342,7 @@ function NewSessionForm({
 }): React.JSX.Element {
   const [snapshot] = useState(observed);
   // Links are edited beside this form; only what it replaces is a conflict.
-  const changedElsewhere =
-    JSON.stringify(observed.next_agent) !== JSON.stringify(snapshot.next_agent) ||
-    observed.delivery?.operation !== snapshot.delivery?.operation;
+  const changedElsewhere = targetChanged(observed, snapshot);
   // Nothing chosen here yet: follow the change instead of asking for a
   // reopen. Once the form was used, its choices wait for an explicit Reload.
   const touched = useRef(false);
@@ -365,7 +368,7 @@ function NewSessionForm({
   };
   const access = useCardAccess(!forkOnly && !choice.legacy && Boolean(choice.agent));
   const sourcePlacement = useProjectPlacement(true, machines, defaults, undefined, Boolean(choice.agent), access?.mode === "ready");
-  const { placement } = useCreationPlacement(!forkOnly && !choice.legacy && Boolean(choice.agent), "", sourcePlacement, choice, access);
+  const { placement, derived, retry } = useCreationPlacement(!forkOnly && !choice.legacy && Boolean(choice.agent), "", sourcePlacement, choice, access);
   const provider = placement.installation?.provider || defaults.provider;
   const sourceAccount = session.provider_account_id || "default";
   const sameInstallation = provider === defaults.provider &&
@@ -418,6 +421,7 @@ function NewSessionForm({
     provider,
     provider_account_id: account,
     ...choice.selection,
+    ...(derived && choice.agent ? { agent_id: choice.agent.id, agent_revision: choice.agent.revision } : {}),
     machine_id: placement.machineId,
     runtime_machine_id: placement.runtimeMachineId || null,
     cwd: placement.project?.projectId || "",
@@ -475,6 +479,7 @@ function NewSessionForm({
     try {
       await action();
     } catch (cause) {
+      if (derived) retry();
       setError(cause instanceof Error ? cause.message : failure);
     } finally {
       setBusy(false);

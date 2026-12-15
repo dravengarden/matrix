@@ -13,13 +13,44 @@ macro_rules! agent_join {
     ($columns:literal,$ids:literal)=>{concat!($columns,
         " FROM agents a JOIN agent_revisions r ON r.owner_user_id=a.owner_user_id AND r.agent_id=a.id AND r.revision=a.current_revision AND r.schema_version=1 WHERE a.owner_user_id=$1 AND a.id IN (",$ids,")")};
 }
+pub(super) fn resource_table(kind: &str) -> Result<&'static str> {
+    match kind {
+        "skill" => Ok("skills"),
+        "mcp_server" => Ok("mcp_servers"),
+        "policy_profile" => Ok("policy_profiles"),
+        _ => anyhow::bail!("invalid resource"),
+    }
+}
 impl Store {
-    pub async fn card_automations(
+    pub async fn card_resource_keys(
         &self,
         owner: &str,
-    ) -> Result<Vec<(String, String, String, Option<String>, Option<String>)>> {
+        kind: &str,
+    ) -> Result<Vec<(String, i64, i64, i64)>> {
+        let query = if kind == "automation" {
+            "SELECT id,CAST(0 AS BIGINT),CAST(0 AS BIGINT),CAST(0 AS BIGINT) FROM automations WHERE owner_user_id=$1 ORDER BY id LIMIT 301".to_owned()
+        } else {
+            let table = resource_table(kind)?;
+            format!("SELECT r.id,r.revision,COUNT(a.id),CAST(COALESCE(SUM(a.current_revision),0) AS BIGINT)
+            FROM {table} r LEFT JOIN agent_{table} b ON b.owner_user_id=r.owner_user_id AND b.resource_id=r.id
+            LEFT JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision AND NOT a.archived
+            WHERE r.owner_user_id=$1 AND NOT r.archived AND r.schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision)
+            GROUP BY r.id,r.revision ORDER BY r.id LIMIT 301")
+        };
         Ok(both!(self, db, {
-            sql::query_as("SELECT id,title,state,active_revision_id,pending_revision_id FROM automations WHERE owner_user_id=$1 ORDER BY id LIMIT 301").bind(owner).fetch_all(&db.pool).await?
+            sql::query_as(&query)
+                .bind(owner)
+                .fetch_all(&db.pool)
+                .await?
+        }))
+    }
+    pub async fn card_automation(
+        &self,
+        owner: &str,
+        id: &str,
+    ) -> Result<(String, String, Option<String>, Option<String>)> {
+        Ok(both!(self, db, {
+            sql::query_as("SELECT title,state,active_revision_id,pending_revision_id FROM automations WHERE owner_user_id=$1 AND id=$2").bind(owner).bind(id).fetch_one(&db.pool).await?
         }))
     }
     pub async fn card_usage(&self, owner: &str, kind: &str, id: &str) -> Result<(i64, i64)> {
@@ -43,19 +74,20 @@ impl Store {
         &self,
         owner: &str,
         kind: &str,
-    ) -> Result<Vec<(String, i64, String)>> {
-        let table = match kind {
-            "skill" => "agent_skills",
-            "mcp_server" => "agent_mcp_servers",
-            "policy_profile" => "agent_policy_profiles",
-            _ => anyhow::bail!("invalid resource"),
-        };
+        id: &str,
+        offset: i64,
+        take: i64,
+    ) -> Result<Vec<(i64, String)>> {
+        let table = resource_table(kind)?;
         let query = format!(
-            "SELECT b.resource_id,b.resource_revision,b.agent_id FROM {table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND NOT a.archived ORDER BY b.resource_id,b.agent_id LIMIT 301"
+            "SELECT b.resource_revision,b.agent_id FROM agent_{table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND b.resource_id=$2 AND NOT a.archived ORDER BY b.agent_id LIMIT $3 OFFSET $4"
         );
         Ok(both!(self, db, {
             sql::query_as(&query)
                 .bind(owner)
+                .bind(id)
+                .bind(take)
+                .bind(offset)
                 .fetch_all(&db.pool)
                 .await?
         }))
@@ -222,6 +254,34 @@ mod tests {
             .await
             .unwrap();
         db.migrate().await.unwrap();
+        for kind in ["skill", "mcp_server", "policy_profile", "automation"] {
+            assert!(
+                db.card_resource_keys("absent", kind)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let scope = "service/owner/one";
+        assert!(db.claim_creation(scope).await.unwrap());
+        assert!(!db.claim_creation(scope).await.unwrap());
+        assert!(
+            db.creation_receipt("service/other/one")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let receipt = serde_json::json!({"session_id":"single"});
+        db.finish_creation(scope, &receipt).await.unwrap();
+        assert!(db.finish_creation(scope, &receipt).await.is_err());
+        let reopened = Store::connect(&url, dir.path().join("artifacts"))
+            .await
+            .unwrap();
+        assert_eq!(
+            reopened.creation_receipt(scope).await.unwrap(),
+            Some(receipt)
+        );
+        assert!(!reopened.claim_creation(scope).await.unwrap());
         assert_eq!(db.card_event_bounds("absent").await.unwrap(), (None, None));
         assert!(
             db.card_positions("absent", 0, 10, 8)

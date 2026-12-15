@@ -1,7 +1,13 @@
 import type { AgentBinding } from "../api/agents";
 import type { ConfigOption, SessionMeta } from "../protocol";
 import { useEffect, useState } from "react";
-import { agentsApi, type Agent, type AgentOptions, type AgentSelection } from "../api/agents";
+import {
+  AgentAccessDenied,
+  agentsApi,
+  type Agent,
+  type AgentOptions,
+  type AgentSelection,
+} from "../api/agents";
 
 import { productSyncPrincipal } from "../productSyncIdentity";
 import { productSessionSignal } from "../productSessionEnd";
@@ -50,7 +56,7 @@ export function useAgents(enabled = true) {
         (err) => {
           if (ticket === mine) {
             setError(String(err));
-            setCatalog(undefined);
+            if (err instanceof AgentAccessDenied) setCatalog(undefined);
           }
         },
       );
@@ -162,6 +168,36 @@ export function agentPreselection(agents: readonly Agent[], referenceId: string)
   return { agent, reference, id: agent?.id ?? referenceId };
 }
 
+export function equivalentVariant(
+  agent: Agent,
+  reference: Agent,
+  allow: boolean,
+  models?: AgentOptions["backends"][number]["models"],
+) {
+  if (!reference.variant_of) return true;
+  if (
+    !selectable(reference) ||
+    reference.variant_of !== agent.id ||
+    reference.runtime !== agent.runtime ||
+    reference.backend !== agent.backend ||
+    reference.account_id !== agent.account_id ||
+    (reference.runtime_machine_pin ?? null) !== (agent.runtime_machine_pin ?? null)
+  )
+    return false;
+  if (reference.model === agent.model && reference.effort === agent.effort) return true;
+  if (
+    !allow ||
+    (!reference.model && agent.model) ||
+    (!reference.effort && reference.model === agent.model && agent.effort)
+  )
+    return false;
+  return Boolean(
+    models?.some(
+      (m) => m.model === (reference.model ?? "") && m.efforts.includes(reference.effort ?? ""),
+    ),
+  );
+}
+
 export function useAgentChoice(
   enabled: boolean,
   preferred: string | null | undefined,
@@ -249,10 +285,13 @@ export function useAgentChoice(
         : model.efforts[0];
   const customModel = modelId && modelId !== agent?.model;
   const customEffort = effort && effort !== agent?.effort;
+  const invalidVariant = Boolean(
+    agent && reference?.variant_of && !equivalentVariant(agent, reference, allow, available),
+  );
   const selection: AgentSelection | undefined =
-    agent && selectable(agent) && !agent.alias_of && (!agent.variant_of || session)
+    agent && selectable(agent) && !agent.alias_of && !invalidVariant
       ? {
-          agent_id: allow ? id : referenceId,
+          agent_id: id,
           ...(allow && (customModel || customEffort)
             ? {
                 overrides: {
@@ -267,7 +306,8 @@ export function useAgentChoice(
     agents,
     error,
     agent,
-    id,
+    id: invalidVariant ? "" : id,
+    invalidVariant,
     models,
     model,
     effort,

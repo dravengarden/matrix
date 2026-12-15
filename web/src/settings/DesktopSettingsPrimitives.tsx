@@ -77,14 +77,14 @@ export type ProviderSettingsIntent = ProviderSettingsTarget & {
 export const SettingsSearchScope = createContext<{
   section: number;
   query: string;
-  localOwner: boolean;
+  localOwner: boolean; ready?:boolean;
 } | null>(null);
 
 export function useSettingsRowVisible(shortcut: string): boolean {
   const scope = useContext(SettingsSearchScope);
   return (
     !scope ||
-    matchingSettingsRows(scope.section, scope.query, scope.localOwner).includes(
+    matchingSettingsRows(scope.section, scope.query, scope.localOwner,undefined,scope.ready).includes(
       shortcut.toLowerCase(),
     )
   );

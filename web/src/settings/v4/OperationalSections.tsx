@@ -119,7 +119,7 @@ export function UsageQuotas() {
 export function ObservabilityPerformance({ initialTab }: { initialTab: ObservabilityTab }) {
   const scope = useContext(SettingsSearchScope);
   const shortcuts = scope
-    ? matchingSettingsRows(scope.section, scope.query, scope.localOwner)
+    ? matchingSettingsRows(scope.section, scope.query, scope.localOwner, undefined, scope.ready)
     : undefined;
   const match = scope?.query.trim()
     ? OBSERVABILITY_TABS.find(({ shortcut }) => shortcuts?.includes(shortcut))
@@ -137,7 +137,7 @@ export function UpgradesRollouts() {
   const scope = useContext(SettingsSearchScope);
   const [surface, setSurface] = useState<"upgrades" | "fleet-ops">("upgrades");
   const shortcuts = scope
-    ? matchingSettingsRows(scope.section, scope.query, scope.localOwner)
+    ? matchingSettingsRows(scope.section, scope.query, scope.localOwner, undefined, scope.ready)
     : undefined;
   const match = scope?.query.trim()
     ? UPGRADE_TABS.find(({ shortcut }) => shortcuts?.includes(shortcut))

@@ -816,6 +816,11 @@ async fn pinned_and_indexed_agents(state: &std::sync::Arc<super::super::AppState
     }
     assert_eq!(resolved[2]["facts"]["revision"], 2);
     assert_eq!(resolved[2]["facts"]["usable"], false);
+    assert!(
+        resolved[2]["facets"]["usage"]["rev"].is_string(),
+        "{resolved}"
+    );
+    assert!(resolved[2]["facets"]["usage"].get("data").is_none());
     for (filter, total) in [
         (json!({}), 80),
         (json!({"state":"ok"}), 79),
@@ -951,4 +956,121 @@ async fn product_catalog_is_independent_private_and_principal_scoped() {
         }
     }
     panic!("missing per-principal throttle");
+}
+
+#[tokio::test]
+async fn local_owner_without_product_auth_needs_no_synthetic_user_row() {
+    let mut fixture = crate::server::capability_exposure::test_support::Fixture::new(
+        std::sync::Arc::new(super::super::Bridge),
+    )
+    .await;
+    *fixture.state.query_fixture.write() = Profile::ALL;
+    assert!(current_profile(&fixture.state, "local").await.is_none());
+    std::sync::Arc::get_mut(&mut fixture.state)
+        .unwrap()
+        .product_auth_enabled = false;
+    assert_eq!(
+        current_profile(&fixture.state, "local").await,
+        Some(Profile::ALL)
+    );
+    assert!(current_profile(&fixture.state, "other").await.is_none());
+}
+#[test]
+fn binding_pages_are_owner_and_observation_scoped() {
+    let plan = plan::parse(json!({"ref":"skill:demo","facet":"bindings","take":1})).unwrap();
+    let mut s = Snapshot::default();
+    let mut row = card(
+        "skill",
+        "demo",
+        "Demo",
+        "ok",
+        json!({"bindings":17,"revision":2}),
+        vec![],
+    );
+    row["facets"]["bindings"] = json!({"rev":"observation"});
+    s.insert(row);
+    s.facets.insert(
+        ("skill:demo".into(), "bindings".into()),
+        json!([{"agent":"agent:first","revision":1}]),
+    );
+    let first = eval::execute("one", &plan, &[s]).unwrap();
+    assert_eq!(first["data"][0]["revision"], 1);
+    let next =
+        plan::parse(json!({"ref":"skill:demo","facet":"bindings","take":1,"cursor":first["next"]}))
+            .unwrap();
+    assert_eq!(eval::binding_offset(&next, "one", "observation"), Ok(1));
+    assert!(eval::binding_offset(&next, "two", "observation").is_err());
+    assert!(eval::binding_offset(&next, "one", "changed").is_err());
+}
+
+#[tokio::test]
+async fn resource_budget_precedes_payload_and_relationship_pages_include_retained_pins() {
+    use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+    use crate::store::policy_profiles::{EffectivePolicy, registry::Resource};
+    let fixture = Fixture::new(std::sync::Arc::new(super::super::Bridge)).await;
+    let state = &fixture.state;
+    *state.query_fixture.write() = Profile::ALL;
+    state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"owner","grants":[]}),
+    );
+    let db = state.store.as_ref().unwrap();
+    let profile = Resource::Profile(EffectivePolicy::default());
+    let (id, _) = db
+        .append_resource_revision(OWNER_ID, &profile, None, false)
+        .await
+        .unwrap();
+    let definition=serde_json::from_value(json!({
+        "runtime":"codex","backend_id":"codex.openai","account_id":"default","model":null,"effort":null,
+        "override_policy":{},"placement":{},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{},"concurrency":1,"roles":[],"unattended_eligible":false
+    })).unwrap();
+    for i in 0..19 {
+        let agent = db
+            .create_agent(OWNER_ID, &format!("Agent {i}"), &definition, None)
+            .await
+            .unwrap();
+        db.execute_for_test(&format!("INSERT INTO agent_policy_profiles(owner_user_id,agent_id,agent_revision,resource_id,resource_revision) VALUES ('{OWNER_ID}','{agent}',1,'{id}',1)")).await.unwrap();
+    }
+    db.append_resource_revision(OWNER_ID, &profile, Some((&id, 1)), false)
+        .await
+        .unwrap();
+    let budget = Budget::default();
+    let reader = Reader {
+        state,
+        owner: OWNER_ID,
+        meta: None,
+        ledger: None,
+        budget_key: "resource-pages",
+        query_budget: &budget,
+    };
+    let key = format!("policy_profile:{id}");
+    let results = evaluate_batch(
+        &reader,
+        json!({"queries":[{"ref":key},{"ref":key,"facet":"bindings","take":16}]}),
+        "owner",
+    )
+    .await
+    .unwrap();
+    assert_eq!(results[0]["facts"]["revision"], 2, "{results}");
+    assert_eq!(results[0]["facts"]["bindings"], 19);
+    assert_eq!(results[0]["links"].as_array().unwrap().len(), 16);
+    let page = evaluate_batch(
+        &reader,
+        json!({"queries":[{"ref":key,"facet":"bindings","take":16,"cursor":results[1]["next"]}]}),
+        "owner",
+    )
+    .await
+    .unwrap();
+    assert_eq!(page[0]["data"].as_array().unwrap().len(), 3, "{page}");
+    assert_eq!(page[0]["data"][0]["revision"], 1);
+    assert_eq!(page[0]["view_rev"], results[0]["view_rev"]);
+    db.execute_for_test(&format!(
+        "UPDATE policy_profiles SET payload='broken' WHERE id='{id}' AND revision=2"
+    ))
+    .await
+    .unwrap();
+    let mut p = plan::parse(json!({"ref":key})).unwrap();
+    p.pin(&reader).await.unwrap();
+    assert_eq!(p.cost.nodes, 17);
+    assert!(run(&reader, "owner", &p, Profile::ALL).await.is_err());
 }

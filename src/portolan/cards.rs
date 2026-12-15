@@ -33,9 +33,9 @@ pub static KINDS: &[Kind] = &[
     kind!("call",[runtime:string,status:string],&[("session",1)],&[]),
     kind!("runtime",[available:boolean],&[("machine",8)],&[]),
     kind!("model",[family:string,vendor:string],&[],&[]),
-    kind!("skill",[revision:number,bindings:number],&[("agent",8)],&[]),
-    kind!("mcp_server",[revision:number,bindings:number],&[("agent",8)],&[]),
-    kind!("policy_profile",[revision:number,bindings:number,shared:boolean],&[("agent",8)],&[]),
+    kind!("skill",[revision:number,bindings:number],&[("agent",8)],&["bindings"]),
+    kind!("mcp_server",[revision:number,bindings:number],&[("agent",8)],&["bindings"]),
+    kind!("policy_profile",[revision:number,bindings:number,shared:boolean],&[("agent",8)],&["bindings"]),
     kind!("automation",[active_revision:string,pending_revision:string,approval_pending:boolean,status:string],&[],&[]),
     kind!("workspace",[available:boolean],&[("machine",1)],&["placement","projects"]),
 ];

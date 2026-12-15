@@ -250,13 +250,34 @@ impl Store {
         revision: i64,
         inputs: &[Floor],
     ) -> Result<()> {
-        self.policy_bundle(Some(session), owner, agent, revision, inputs)
+        self.policy_bundle(Some(session), owner, agent, revision, inputs, false)
+            .await
+            .map(drop)
+    }
+    /// Fresh interactive selections must still be the head at reservation.
+    /// Continuations intentionally use `reserve_session_policy` with historical pins.
+    pub async fn reserve_head_policy(
+        &self,
+        session: &str,
+        owner: &str,
+        agent: &str,
+        revision: i64,
+        inputs: &[Floor],
+    ) -> Result<()> {
+        self.policy_bundle(Some(session), owner, agent, revision, inputs, true)
             .await
             .map(drop)
     }
     pub async fn destination_policy(&self, scope: Scope, inputs: &[Floor]) -> Result<Snapshot> {
         let (pins, rows) = self
-            .policy_bundle(None, &scope.owner, &scope.agent, scope.revision, inputs)
+            .policy_bundle(
+                None,
+                &scope.owner,
+                &scope.agent,
+                scope.revision,
+                inputs,
+                false,
+            )
             .await?;
         Snapshot::admit(scope, pins, rows)
     }
@@ -267,6 +288,7 @@ impl Store {
         agent: &str,
         revision: i64,
         inputs: &[Floor],
+        current: bool,
     ) -> Result<(std::collections::BTreeSet<super::snapshot::Pin>, Vec<Floor>)> {
         use super::snapshot::{Pin, canonical};
         let definition = self
@@ -287,6 +309,12 @@ impl Store {
         let mut inputs = inputs.to_vec();
         macro_rules! reserve {($db:expr)=>{{
                 let mut tx = sql::begin(&$db.pool).await?;
+                if current {
+                    // A conditional write locks the matching row until commit on
+                    // PostgreSQL and serializes against the SQLite writer too.
+                    let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL").bind(owner).bind(agent).bind(revision).execute(&mut *tx).await?;
+                    ensure!(locked.rows_affected()==1,"agent_conflict");
+                }
                 if session.is_some() && colocated && inputs.iter().any(|f| f.kind==super::Input::RuntimeMachine && f.id=="local"){
                     // The legacy local executor is not an enrolled Machine.
                     // The sessions FK still needs a reserved, offline identity.

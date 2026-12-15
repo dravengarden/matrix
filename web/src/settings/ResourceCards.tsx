@@ -1,60 +1,19 @@
 import { Alert, Button, Stack, Typography } from "@mui/material";
-import { createContext, lazy, Suspense, useContext, useEffect, useState } from "react";
-import { cardQuery, type useCardAccess } from "../useCardAccess";
+import { useCallback, createContext, lazy, Suspense, useContext, useEffect, useState } from "react";
+import { CardDenied, cardQuery, type useCardAccess } from "../useCardAccess";
 import { IdentityChoices } from "../IdentityChoices";
 import { useAboutPreferences } from "../aboutPreferences";
 import { useAgents } from "../agents/useAgents";
 const AgentsPage = lazy(() => import("../agents/AgentsPage"));
-export const resources = [
-  {
-    id: "agent",
-    index: 3,
-    label: "Agents",
-    kinds: ["agent", "route"],
-    description: "Defaults, revisions, Replace Agent and Routes",
-  },
-  {
-    id: "providers",
-    index: 4,
-    label: "Accounts",
-    kinds: ["account", "identity", "entitlement"],
-    description: "Identity groups, credentials and entitlements",
-  },
-  {
-    id: "integration",
-    index: 10,
-    label: "Skills & MCP",
-    kinds: ["skill", "mcp_server", "policy_profile"],
-    description: "Skills, MCP servers, policy profiles and Agent bindings",
-  },
-  {
-    id: "machines",
-    index: 5,
-    label: "Machines & Placement",
-    kinds: ["machine", "workspace"],
-    description: "Availability, workspaces and restrictions",
-  },
-  {
-    id: "usage",
-    index: 6,
-    label: "Usage",
-    kinds: ["account", "agent"],
-    description: "Account and Agent metrics, quota pools and status bar",
-  },
-  {
-    id: "automations",
-    index: 11,
-    label: "Automations",
-    kinds: ["automation"],
-    description: "Definitions, revisions and approval state",
-  },
-] as const;
+import { resources } from "./resourceSections";
+export { resources } from "./resourceSections";
 export const CardAccess = createContext<ReturnType<typeof useCardAccess>>(undefined);
 type Row = {
   ref: string;
   name: string;
   state: string;
   rev: string;
+  view_rev?: string;
   facts?: Record<string, string | number | boolean>;
   links?: string[];
   facets?: Record<string, unknown>;
@@ -83,7 +42,7 @@ export function ResourceCards({ index }: { index: number }) {
   return (
     <Stack spacing={1} sx={{ py: 1 }} key={access.owner + index}>
       {kinds.length === 0 && <Alert severity="info">No access to these resources.</Alert>}
-      {kinds.length > 0 && <Explorer kinds={kinds} usage={index === 6} />}
+      {kinds.length > 0 && <Explorer kinds={kinds} />}
       {index === 3 && <AgentEditor />}
       {index === 6 && <StatusBarChoices />}
     </Stack>
@@ -120,7 +79,7 @@ function StatusBarChoices() {
     </Stack>
   );
 }
-function Explorer({ kinds, usage }: { kinds: string[]; usage: boolean }) {
+function Explorer({ kinds }: { kinds: string[] }) {
   const [kind, setKind] = useState(kinds[0]!);
   return (
     <>
@@ -128,6 +87,7 @@ function Explorer({ kinds, usage }: { kinds: string[]; usage: boolean }) {
         {kinds.map((k) => (
           <Button
             key={k}
+            data-settings-shortcut={k === kinds[0] ? "a" : undefined}
             aria-pressed={kind === k}
             variant={kind === k ? "contained" : "text"}
             sx={{ minHeight: 44 }}
@@ -137,11 +97,11 @@ function Explorer({ kinds, usage }: { kinds: string[]; usage: boolean }) {
           </Button>
         ))}
       </Stack>
-      <ResourceList key={kind} kind={kind} usage={usage} />
+      <ResourceList key={kind} kind={kind} />
     </>
   );
 }
-function ResourceList({ kind, usage }: { kind: string; usage: boolean }) {
+function ResourceList({ kind }: { kind: string }) {
   const [cursor, page] = useState<string>();
   const [data, setData] = useState<Page>();
   const [selected, select] = useState("");
@@ -175,6 +135,11 @@ function ResourceList({ kind, usage }: { kind: string; usage: boolean }) {
       });
     return () => c.abort();
   }, [kind, cursor, epoch]);
+  const denied = useCallback(() => {
+    select("");
+    setData(undefined);
+    fail("Resource access unavailable");
+  }, []);
   function move(next?: string) {
     select("");
     page(next);
@@ -218,38 +183,66 @@ function ResourceList({ kind, usage }: { kind: string; usage: boolean }) {
         {cursor && <Button onClick={() => move()}>First page</Button>}
         {data?.next && <Button onClick={() => move(data.next)}>Next page</Button>}
       </Stack>
-      {selected && <Detail key={selected} id={selected} epoch={epoch} usage={usage} />}
+      {selected && <Detail key={selected} id={selected} epoch={epoch} denied={denied} />}
     </>
   );
 }
-function Detail({ id, epoch, usage }: { id: string; epoch: number; usage: boolean }) {
+function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () => void }) {
   const [facet, setFacet] = useState("");
-  const [card, set] = useState<Row>();
-  const [detail, show] = useState<{ key: string; data: unknown }>();
+  const [cursor, page] = useState<string>();
+  const [current, set] = useState<{ row: Row; epoch: number }>();
+  const [detail, show] = useState<{ key: string; data: unknown; next?: string | undefined }>();
   const [error, fail] = useState("");
   useEffect(() => {
     const c = new AbortController();
-    void cardQuery<Row & { data?: unknown }>({ ref: id, facet: facet || undefined }, c.signal)
-      .then((reply) => {
+    show(undefined);
+    page(undefined);
+    void cardQuery<Row>({ ref: id }, c.signal)
+      .then(({ result }) => {
         if (c.signal.aborted) return;
-        if (!reply) throw new Error("Unavailable");
         fail("");
-        if (facet) show({ key: facet, data: reply.result.data });
-        else set(reply.result);
+        setFacet((f) => (Object.hasOwn(result.facets ?? {}, f) ? f : ""));
+        set({ row: result, epoch });
       })
       .catch((e) => {
-        if (!c.signal.aborted) {
+        if (c.signal.aborted) return;
+        if (e instanceof CardDenied) denied();
+        else {
           set(undefined);
-          show(undefined);
           fail(String(e));
         }
       });
     return () => c.abort();
-  }, [id, epoch, facet]);
+  }, [epoch, id, denied]);
+  const card = current?.row;
+  useEffect(() => {
+    show(undefined);
+    if (!facet || !current || current.epoch !== epoch) return;
+    const c = new AbortController();
+    void cardQuery<{ data: unknown; next?: string; rev: string; view_rev: string }>(
+      { ref: id, facet, cursor },
+      c.signal,
+    )
+      .then(({ result }) => {
+        if (c.signal.aborted) return;
+        const metadata = current.row.facets?.[facet] as { rev?: string } | undefined;
+        if (result.view_rev !== current.row.view_rev || result.rev !== metadata?.rev) {
+          denied();
+          return;
+        }
+        fail("");
+        show({ key: facet, data: result.data, next: result.next });
+      })
+      .catch((e) => {
+        if (c.signal.aborted) return;
+        if (e instanceof CardDenied) denied();
+        else fail(String(e));
+      });
+    return () => c.abort();
+  }, [current, epoch, facet, id, cursor, denied]);
   if (error) return <Alert severity="warning">{error}</Alert>;
   if (!card) return <span role="status">Loading details…</span>;
-  const facets = new Set(Object.keys(card.facets ?? {}));
-  if (usage) facets.add("usage");
+  const facets = Object.keys(card.facets ?? {});
   return (
     <Stack sx={{ overflowWrap: "anywhere" }}>
       <Typography fontWeight={600}>
@@ -264,10 +257,18 @@ function Detail({ id, epoch, usage }: { id: string; epoch: number; usage: boolea
         <Typography key={link}>{link}</Typography>
       ))}
       {Array.from(facets).map((k) => (
-        <Button key={k} onClick={() => setFacet(facet === k ? "" : k)}>
+        <Button
+          key={k}
+          onClick={() => {
+            page(undefined);
+            setFacet(facet === k ? "" : k);
+          }}
+        >
           {k.replaceAll("_", " ")}
         </Button>
       ))}
+      {detail?.next && <Button onClick={() => page(detail.next)}>Next bindings</Button>}
+      {cursor && <Button onClick={() => page(undefined)}>First bindings</Button>}
       {facet &&
       detail?.key === facet &&
       (facet === "usage" || facet === "quota_pools") &&

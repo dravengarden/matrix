@@ -470,7 +470,7 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route(
             "/api/sessions",
             post(api_new_session).layer(middleware::from_fn_with_state(
-                Arc::clone(&state.session_create_replays),
+                Arc::clone(state),
                 session_create_replay::replay,
             )),
         )
@@ -509,7 +509,7 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route(
             "/api/execution-sessions",
             post(execution::sessions::create).layer(middleware::from_fn_with_state(
-                Arc::clone(&state.session_create_replays),
+                Arc::clone(state),
                 session_create_replay::replay,
             )),
         )

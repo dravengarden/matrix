@@ -218,74 +218,118 @@ pub(super) fn agent_rows(
     Ok(())
 }
 
-/// Only public labels, immutable revision numbers and current owner bindings
-/// cross the Card boundary. No transport settings or policy payloads.
+pub(super) fn binding_limit(p: &Plan) -> usize {
+    if p.q["facet"] == "bindings" {
+        p.take
+    } else if p.q["where"]["link"]["rel"] == "agent" {
+        // Relation filters need all matching edges before counting. An
+        // oversized scan is refused by admission instead of undercounting.
+        301
+    } else if p.refs.is_empty() && !p.cost.kinds.contains("agent") {
+        0
+    } else {
+        16
+    }
+}
+
+/// Hydrate only after Budget::extend. Relationships follow the Agent head,
+/// even when it pins an older immutable resource revision.
 pub(super) async fn resources(
     h: &Reader<'_>,
-    kind: &str,
-    inputs: &mut admission::Inputs,
-) -> Result<usize> {
+    p: &Plan,
+    s: &mut Snapshot,
+    scope: &str,
+    profile: Profile,
+) -> Result<()> {
     use crate::store::policy_profiles::registry::Resource;
     let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
-    if kind == "automation" {
-        let rows = bounded(
-            db.card_automations(h.owner)
+    for (&kind, keys) in &p.inputs.resources {
+        for (id, revision, count, epoch) in keys {
+            if kind == "automation" {
+                let (title, status, active, pending) = db
+                    .card_automation(h.owner, id)
+                    .await
+                    .map_err(refusal(UNAVAILABLE))?;
+                let mut row = adapters::card(
+                    kind,
+                    id,
+                    &title,
+                    match status.as_str() {
+                        "active" => "ok",
+                        "archived" => "archived",
+                        _ => "blocked",
+                    },
+                    json!({"status":status,"active_revision":active,"pending_revision":pending,"approval_pending":pending.is_some()}),
+                    vec![],
+                );
+                row["rev"] = json!(adapters::short(&json!([id, active, pending])));
+                s.insert(row);
+                continue;
+            }
+            let row = db
+                .card_resource(h.owner, kind, id, *revision)
                 .await
-                .map_err(refusal(UNAVAILABLE))?,
-        )?;
-        let count = rows.len();
-        for (id, title, status, active, pending) in rows {
-            let mut v = adapters::card(
+                .map_err(refusal(UNAVAILABLE))?;
+            let name = match row.definition {
+                Resource::Skill(s) => s.catalog_id,
+                Resource::Mcp(s) => s.name,
+                Resource::Profile(_) => id.clone(),
+                _ => continue,
+            };
+            let visible = profile.allows("agent");
+            let count = if visible { *count as usize } else { 0 };
+            let observation = adapters::short(&json!([
                 kind,
-                &id,
-                &title,
-                match status.as_str() {
-                    "active" => "ok",
-                    "archived" => "archived",
-                    _ => "blocked",
-                },
-                json!({"status":status,"active_revision":active,"pending_revision":pending,"approval_pending":pending.is_some()}),
-                vec![],
+                id,
+                revision,
+                count,
+                visible.then_some(epoch)
+            ]));
+            let paged = p.q["facet"] == "bindings";
+            let offset = if paged {
+                eval::binding_offset(p, scope, &observation)?
+            } else {
+                0
+            };
+            let limit = binding_limit(p).min(count.saturating_sub(offset));
+            let pins = if limit == 0 {
+                vec![]
+            } else {
+                db.card_bindings(h.owner, kind, id, offset as i64, limit as i64)
+                    .await
+                    .map_err(refusal(UNAVAILABLE))?
+            };
+            if pins.len() != limit {
+                return Err(UNAVAILABLE);
+            }
+            let links = pins
+                .iter()
+                .take(if p.refs.is_empty() { limit } else { 16 })
+                .map(|(_, agent)| format!("agent:{agent}"))
+                .collect();
+            let mut card = adapters::card(
+                kind,
+                id,
+                &name,
+                "ok",
+                json!({"revision":revision,"bindings":count,"shared":count>1}),
+                links,
             );
-            v["rev"] = json!(adapters::short(&json!([id, active, pending])));
-            inputs.resources.push(v);
+            if visible {
+                // Page boundaries do not change the visible relationship set.
+                card["view_rev"] = json!(observation);
+                card["facets"]["bindings"] = json!({"rev":observation,"tokens":count.min(32)*24});
+                if paged {
+                    let rows = pins
+                        .iter()
+                        .map(|(n, agent)| json!({"agent":format!("agent:{agent}"),"revision":n}))
+                        .collect::<Vec<_>>();
+                    s.facets
+                        .insert((format!("{kind}:{id}"), "bindings".into()), json!(rows));
+                }
+            }
+            s.insert(card);
         }
-        return Ok(count);
     }
-    let links = db
-        .card_bindings(h.owner, kind)
-        .await
-        .map_err(refusal(UNAVAILABLE))?;
-    let rows = bounded(
-        db.resource_index(h.owner, Some(kind))
-            .await
-            .map_err(refusal(UNAVAILABLE))?,
-    )?;
-    let count = links.len() + rows.len();
-    if count > 300 {
-        return Err(EXPENSIVE);
-    }
-    for row in rows {
-        let pin = row.selection;
-        let name = match (kind, row.definition) {
-            ("skill", Resource::Skill(s)) => s.catalog_id,
-            ("mcp_server", Resource::Mcp(s)) => s.name,
-            ("policy_profile", Resource::Profile(_)) => pin.id.clone(),
-            _ => continue,
-        };
-        let agents = links
-            .iter()
-            .filter(|(id, n, _)| id == &pin.id && *n == pin.revision)
-            .map(|(_, _, id)| format!("agent:{id}"))
-            .collect::<Vec<_>>();
-        inputs.resources.push(adapters::card(
-            kind,
-            &pin.id,
-            &name,
-            "ok",
-            json!({"revision":pin.revision,"bindings":agents.len(),"shared":agents.len()>1}),
-            agents,
-        ));
-    }
-    Ok(count)
+    Ok(())
 }

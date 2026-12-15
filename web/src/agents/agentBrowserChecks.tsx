@@ -171,11 +171,14 @@ export async function runAgentBrowserChecks() {
   document.body.append(container);
   const root = createRoot(container);
   let legacy = false;
+  let transient = false;
   globalThis.fetch = ((input: RequestInfo | URL) => {
     if (String(input) === "/api/plugins")
       return Promise.resolve(
         Response.json({ providers: [entry], authentications: [], authentication_executors: [] }),
       );
+    if (transient && String(input) === "/api/agents")
+      return Promise.resolve(new Response(null, { status: 503 }));
     if (legacy) return Promise.resolve(new Response(null, { status: 404 }));
     if (String(input) === "/api/agents/options")
       return Promise.resolve(
@@ -291,13 +294,9 @@ export async function runAgentBrowserChecks() {
       "Agent management and migration notice",
     );
     const dialog = document.querySelector('[role="dialog"]')!;
-    const toggle = [...dialog.querySelectorAll("label")].find((label) =>
-      label.textContent?.includes("Show variants"),
-    );
-    if (!toggle || dialog.textContent?.includes(variant.name))
-      throw new Error("Variant visible by default");
-    flushSync(() => toggle.click());
-    await until(() => Boolean(dialog.textContent?.includes(variant.name)), "Show variants");
+    await checkDraft(dialog, until, has, (v) => {
+      transient = v;
+    });
     legacy = true;
     refreshAgents();
     await until(
@@ -310,4 +309,43 @@ export async function runAgentBrowserChecks() {
     resetProviderCatalog();
     globalThis.fetch = original;
   }
+}
+
+async function checkDraft(
+  dialog: Element,
+  until: (check: () => boolean, message: string) => Promise<void>,
+  has: (label: string) => boolean,
+  setTransient: (v: boolean) => void,
+) {
+  const toggle = [...dialog.querySelectorAll("label")].find((label) =>
+    label.textContent?.includes("Show variants"),
+  );
+  if (!toggle || dialog.textContent?.includes(variant.name))
+    throw new Error("Variant visible by default");
+  flushSync(() => toggle.click());
+  await until(() => Boolean(dialog.textContent?.includes(variant.name)), "Show variants");
+  const create = [...dialog.querySelectorAll("button")].find(
+    (b) => b.textContent === "Create Agent",
+  )!;
+  await until(() => !create.disabled, "Editor options");
+  flushSync(() => create.click());
+  const draft = () =>
+    [...document.querySelectorAll<HTMLInputElement>("input")].find(
+      (el) => el.labels?.[0]?.textContent === "Name",
+    );
+  await until(() => Boolean(draft()), "Open Agent draft");
+  const field = draft()!;
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+      field,
+      "Keep this draft",
+    );
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  setTransient(true);
+  refreshAgents();
+  await until(() => has("Could not load Agents"), "Agent refresh did not fail");
+  if (draft() !== field || field.value !== "Keep this draft")
+    throw new Error("Lost draft during background refresh");
+  setTransient(false);
 }

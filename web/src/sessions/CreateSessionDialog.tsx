@@ -65,7 +65,8 @@ import { useProjectPlacement } from "../useProjectPlacement";
 import { newUuid } from "../uuid";
 import { WorkspacePicker } from "../WorkspacePicker";
 
-import { createSessionFailureMessage, postCreateSession, type WorkspaceChoice, type WorkspaceWorkItem } from "./createSessionSubmit";
+import { pendingKey } from "./pendingCreation";
+import { PendingCreation, createSessionFailureMessage, postCreateSession, type WorkspaceChoice, type WorkspaceWorkItem } from "./createSessionSubmit";
 export type { WorkspaceChoice, WorkspaceWorkItem };
 
 export const NO_SESSIONS: readonly SessionMeta[] = [];
@@ -105,7 +106,7 @@ export function CreateDialog({
         () => folderSessionHints(allSessions, sessionDirectories, directory || null),
         [allSessions, sessionDirectories, directory],
     );
-    const access = useCardAccess(open && variant === "session");
+    const access = useCardAccess(open && !folderOnly);
     const choice = useAgentChoice(open && access?.mode !== "denied", directoryDefaults.values.default_agent_id, directory, true, { preset: directoryDefaults.values.preset });
     const sourcePlacement = useProjectPlacement(open && !folderOnly, machines, choice.agent ? { ...directoryDefaults.values, provider: agentProvider(choice.agent) } : directoryDefaults.values, sessionHints, Boolean(choice.agent), variant === "session" && access?.mode !== "legacy");
     const { placement, provider, derived, retry } = useCreationPlacement(open && variant === "session", directory, sourcePlacement, choice, access);
@@ -199,7 +200,7 @@ export function CreateDialog({
         setWorkItemId("");
         setContextSources([]);
         setCreating(false);
-        setCreateError("");
+        setCreateError(pendingKey() ? "Check the previous creation before starting another session." : "");
         const unsubscribeVim = subscribeInputVimMode(() => {
             const active = document.activeElement;
             if (!(active instanceof Element) || !active.closest("[role='dialog']")) return;
@@ -354,7 +355,7 @@ export function CreateDialog({
                 created = true;
                 onClose();
             } catch (error) {
-                if (derived) retry();
+                if (derived && !(error instanceof PendingCreation)) { createKeyRef.current = newUuid(); retry(); }
                 setCreateError(createSessionFailureMessage(error));
             } finally {
                 // A created session keeps the sheet submitted while it closes;
@@ -644,7 +645,7 @@ export function CreateDialog({
     const canCreate = !creating && (editingFolderDefault || (variant === "browser" ? browser.ready && (!folderName.trim() || folderName.trim().length <= 80) :
         variant === "folder" ? normalizeSessionFolderName(folderName) !== null && !folderPresetMismatch
             : (choice.legacy ? subscription.allowed && presetAvailable : Boolean(choice.selection)) && placement.ready && providerAvailable(provider) && Boolean(provider && machineId && cwd)));
-    const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : variant === "browser" ? "Create browser" : choice.legacy ? "Create session" : "Start";
+    const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : variant === "browser" ? "Create browser" : pendingKey() ? "Check creation" : choice.legacy ? "Create session" : "Start";
     const dialogTitle = editingFolderDefault ? FOLDER_DEFAULT_FIELDS[folderDefaultField!] : folderOnly ? "New folder" : "Create";
     // The cover sheet is the touch presentation. A Desktop window below the
     // lg breakpoint is still Desktop: it keeps the dialog whose Esc, Mod+Enter

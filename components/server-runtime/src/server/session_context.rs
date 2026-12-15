@@ -572,6 +572,7 @@ pub async fn set(
         editable(&info, &check, !links_only)?;
         validate_sources(&state, &auth.principal, &edit.sources)?;
         let owner_authorized = matches!(auth.caller, crate::prompt_origin::RequestCaller::Person);
+        session_api::placement::confirm_stage(&state, &auth, edit.next_agent.as_ref()).await?;
         let (next_agent, staged_agent) =
             agents::stage_target(&state, &auth, edit.next_agent).await?;
         if let Some(target) = &next_agent {

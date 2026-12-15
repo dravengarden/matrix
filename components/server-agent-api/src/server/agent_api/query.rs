@@ -43,6 +43,11 @@ impl Reader<'_> {
     }
 }
 pub(super) async fn current_profile(state: &super::AppState, owner: &str) -> Option<Profile> {
+    if !state.product_auth_enabled
+        && owner == crate::product_auth::local_product_principal().user_id
+    {
+        return Some(state.query_release().product(true, true));
+    }
     let user = state.store.as_ref()?.user_by_id(owner).await.ok()??;
     if user.disabled_at_ms.is_some() {
         return None;

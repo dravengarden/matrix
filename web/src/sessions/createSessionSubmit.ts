@@ -1,3 +1,5 @@
+import { creationOwner, pendingKey, remember } from "./pendingCreation";
+import { productSessionSignal } from "../productSessionEnd";
 import type { AgentSelection, AgentBinding } from "../api/agents";
 import { apiFetch, apiFetchJson, apiFetchText } from "../api/httpClient";
 export type WorkspaceWorkItem = {
@@ -40,6 +42,7 @@ export interface CreateSessionResponse extends AgentBinding {
   execution_binding?: unknown;
 }
 
+export class PendingCreation extends Error {}
 /** POST to create a new session (or separate execution session) with idempotency key. */
 export async function postCreateSession({
   separate,
@@ -50,38 +53,80 @@ export async function postCreateSession({
   idempotencyKey: string;
   payload: CreateSessionRequestPayload;
 }): Promise<CreateSessionResponse> {
-  const send = (receiptOnly: boolean) =>
-    apiFetch(separate && !("agent_id" in payload) ? "/api/execution-sessions" : "/api/sessions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "idempotency-key": idempotencyKey,
-        ...(receiptOnly ? { "matrix-receipt-only": "1" } : {}),
-      },
-      body: JSON.stringify({
-        ...payload,
-        folder_id: payload.folder_id || undefined,
-        origin: "web",
-      }),
-    });
   const checked = "agent_revision" in payload && payload.agent_revision !== undefined;
-  let response: Response;
-  try {
-    response = await send(false);
-  } catch (error) {
-    if (!checked || !(error instanceof TypeError)) throw error;
-    response = await send(true);
+  const owner = creationOwner();
+  const pending = pendingKey(owner);
+  const operation = pending ?? idempotencyKey;
+  const signal = productSessionSignal();
+  const send = (receiptOnly: boolean) =>
+    apiFetch(
+      !pending && separate && !("agent_id" in payload)
+        ? "/api/execution-sessions"
+        : "/api/sessions",
+      {
+        method: "POST",
+        signal,
+        headers: {
+          "content-type": "application/json",
+          "idempotency-key": operation,
+          ...(checked || pending ? { "matrix-creation-receipt": "1" } : {}),
+          ...(receiptOnly ? { "matrix-receipt-only": "1" } : {}),
+        },
+        // An older Controller that ignores receipt headers must reject this read.
+        body: receiptOnly
+          ? ""
+          : JSON.stringify({
+              ...payload,
+              folder_id: payload.folder_id || undefined,
+              origin: "web",
+            }),
+      },
+    );
+  if (checked && !pending) remember(owner, operation);
+  let read = Boolean(pending);
+  for (;;) {
+    let response: Response | undefined;
+    let detail = "";
+    try {
+      response = await send(read);
+      if (response.ok && response.status !== 202) {
+        const data = await apiFetchJson<Partial<CreateSessionResponse>>(response);
+        if (typeof data.session_id !== "string" || !data.session_id)
+          throw new Error("Session creation returned no id");
+        signal.throwIfAborted();
+        if (checked || pending) remember(owner);
+        if (operation !== idempotencyKey)
+          throw new RecoveredCreation("Previous creation completed. Open Sessions to view it.");
+        return data as CreateSessionResponse;
+      }
+      if (
+        !response.ok &&
+        ((!checked && !pending) || (response.status < 500 && response.status !== 408)) &&
+        (!read || response.headers.has("matrix-creation-final"))
+      ) {
+        detail =
+          (await apiFetchText(response)).trim() ||
+          "Session creation failed (" + response.status + ")";
+      }
+    } catch (error) {
+      if (error instanceof RecoveredCreation || (!checked && !pending)) throw error;
+      signal.throwIfAborted();
+    }
+    if (detail) {
+      if (checked || pending) remember(owner);
+      if (response?.status === 409 && detail.includes("placement_changed"))
+        throw new Error("Placement changed. Check both Machines and submit again.");
+      throw new Error(detail);
+    }
+    if (!checked && !pending) throw new Error("Session creation failed");
+    if (read)
+      throw new PendingCreation(
+        "Creation outcome pending. Submit again to check the same operation.",
+      );
+    read = true;
   }
-  if (!response.ok) {
-    const detail = (await apiFetchText(response)).trim();
-    if (response.status === 409 && detail.includes("placement_changed"))
-      throw new Error("Placement changed. Check both Machines and submit again.");
-    throw new Error(detail || `Session creation failed (${response.status})`);
-  }
-  const data = (await apiFetchJson(response)) as Partial<CreateSessionResponse>;
-  if (!data.session_id) throw new Error("Session creation returned no id");
-  return data as CreateSessionResponse;
 }
+class RecoveredCreation extends Error {}
 
 /** Why Create failed, in place. Creating a session is live-only
  *  (docs/offline-first-sync.md, class C): a network failure says so instead

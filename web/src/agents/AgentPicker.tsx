@@ -233,7 +233,14 @@ export function AgentFields({
         }}
         disabled={disabled}
       />
-      {placement?.derived && agent && <PlacementSummary placement={placement} />}
+      {choice.invalidVariant && (
+        <Alert severity="warning">
+          The saved model or effort is unavailable. Choose an Agent explicitly.
+        </Alert>
+      )}
+      {placement?.derived && agent && !choice.invalidVariant && (
+        <PlacementSummary placement={placement} />
+      )}
       {agent && !placement?.derived && placement?.installations && (
         <RunsOn agent={agent} placement={placement} disabled={disabled} />
       )}

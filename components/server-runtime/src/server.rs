@@ -1017,7 +1017,7 @@ pub struct SessionPromptRequest {
 /// creation path. It returns a durable `Starting` session before remote
 /// workspace preparation completes, so clients can navigate immediately and
 /// observe the authoritative preparation lifecycle on the destination page.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct NewSessionRequest {
     #[serde(default, alias = "agent")]
     pub agent_id: Option<String>,

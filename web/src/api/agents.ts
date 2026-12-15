@@ -133,6 +133,7 @@ async function confirmEdit<T extends object>(
   if ("publicKey" in result) throw new Error("Confirmation expired");
   return result;
 }
+export class AgentAccessDenied extends Error {}
 export const agentsApi = {
   async list(): Promise<Agent[] | null> {
     const response = await apiFetch("/api/agents", {
@@ -140,6 +141,8 @@ export const agentsApi = {
       signal: productSessionSignal(),
     });
     if (response.status === 404) return null;
+    if (response.status === 401 || response.status === 403)
+      throw new AgentAccessDenied("Agent access denied");
     if (!response.ok) throw new Error(`Could not load Agents (${response.status})`);
     const { agents } = await apiFetchJson<{ agents: Agent[] }>(response);
     if (!Array.isArray(agents)) throw new Error("Invalid Agent list");

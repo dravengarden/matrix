@@ -11,6 +11,7 @@ pub async fn api_auth_status(
         cowboy::config::schema::frontend_performance_scope(&state.service_config);
     if !state.product_auth_enabled {
         return Json(serde_json::json!({
+            "product_capabilities":["cards_query_v1","agent_placement_v1"],
             "registration": crate::admin::RegistrationPublicStatus {
                 enabled: false,
                 mode: crate::admin::RegistrationMode::Disabled,
@@ -43,6 +44,7 @@ pub async fn api_auth_status(
             state.product_authentication.public_host_plugins(&runtime)
         });
     let mut body = serde_json::json!({
+        "product_capabilities":["cards_query_v1","agent_placement_v1"],
         "registration": crate::admin::RegistrationPublicStatus {
             enabled: false,
             mode: crate::admin::RegistrationMode::Disabled,

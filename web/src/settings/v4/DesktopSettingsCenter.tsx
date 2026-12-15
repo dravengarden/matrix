@@ -60,7 +60,7 @@ import type { Mode } from "../../theme";
 import type { ThemeAppearance } from "../../ui/themes/types";
 import type { ProviderSettingsIntent } from "../../SettingsShell";
 import { SettingsSearchScope } from "../DesktopSettingsPrimitives";
-import { matchingSettingsRows, useSettingsSearch } from "./settingsSearch";
+import { matchingSettingsRows, settingsOrder, useSettingsSearch } from "./settingsSearch";
 import { useSettingsKeys } from "./useSettingsKeys";
 import { Appearance } from "./Appearance";
 import { EditorKeys } from "./EditorKeys";
@@ -77,10 +77,7 @@ import { Section5ProvidersAccounts } from "./Section5ProvidersAccounts";
 
 function useSections() {
   const access = useContext(CardAccess);
-  const order =
-    access?.mode === "ready"
-      ? [...resources.map((r) => r.index), 0, 1, 2, 7, 8, 9]
-      : SETTINGS_V4_SECTIONS.map((_, i) => i);
+  const order = settingsOrder(access?.mode === "ready");
   const label = (i: number) =>
     (access?.mode === "ready" ? resources.find((r) => r.index === i)?.label : undefined) ??
     SETTINGS_V4_SECTIONS[i] ??
@@ -277,7 +274,15 @@ function SectionNavigation({
               {label}
             </Text>
             <Text role="mono" tone="muted" tabular sx={{ fontSize: UI_TYPE.xs, flexShrink: 0 }}>
-              {matchingSettingsRows(index, query, localOwner).length}
+              {
+                matchingSettingsRows(
+                  index,
+                  query,
+                  localOwner,
+                  undefined,
+                  sections.order.includes(10),
+                ).length
+              }
             </Text>
             {index < 10 && <Keycap keys={settingsV4SectionShortcutLabel(index)} size="xs" />}
           </ButtonBase>
@@ -303,6 +308,7 @@ function SectionHeader({
   query: string;
   localOwner: boolean;
 }) {
+  const sections = useSections();
   const tokens = useUiTokens();
   return (
     <Box
@@ -320,12 +326,12 @@ function SectionHeader({
       }}
     >
       <Text role="section" truncate>
-        {useSections().label(section)}
+        {sections.label(section)}
         {breadcrumb && ` › ${breadcrumb}`}
       </Text>
       <Text role="micro" tone="muted" truncate sx={{ flex: 1 }}>
         {query
-          ? `${matchingSettingsRows(section, query, localOwner).length} matches`
+          ? `${matchingSettingsRows(section, query, localOwner, undefined, sections.order.includes(10)).length} matches`
           : sectionMeta[section]?.description}
       </Text>
     </Box>
@@ -516,7 +522,9 @@ function SettingsSectionContent({
         query={query}
         localOwner={localOwner}
       />
-      <SettingsSearchScope.Provider value={{ section, query, localOwner }}>
+      <SettingsSearchScope.Provider
+        value={{ section, query, localOwner, ready: access?.mode === "ready" }}
+      >
         <Box key={section} sx={{ pt: uiSize(6), minWidth: 0 }}>
           <ResourceCards index={section} />
           <SettingsPanel {...props} section={section} onInspectUpgrades={onInspectUpgrades} />
@@ -684,6 +692,7 @@ function Center(props: CenterProps) {
   }, [section]);
   useSettingsKeys({
     order: useSections().order,
+    matches,
     root,
     scroll,
     search,

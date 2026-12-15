@@ -4,6 +4,21 @@ import { productSyncPrincipal } from "./productSyncIdentity";
 import { productSessionSignal } from "./productSessionEnd";
 
 const retryAt = new WeakMap<AbortSignal, number>();
+export class CardDenied extends Error {}
+function check(response: Response) {
+  if (response.status === 429) {
+    const raw = response.headers.get("retry-after");
+    const seconds =
+      raw && Number.isFinite(Number(raw))
+        ? Number(raw)
+        : (Date.parse(raw ?? "") - Date.now()) / 1000 || 60;
+    retryAt.set(productSessionSignal(), Date.now() + Math.max(0, seconds) * 1000);
+    throw new Error("Retry in " + Math.ceil(seconds) + " s");
+  }
+  if (response.status >= 400 && response.status < 500)
+    throw new CardDenied("Resource access unavailable");
+  if (!response.ok) throw new Error("Resource service unavailable");
+}
 export async function cardQuery<T>(query: object, signal: AbortSignal) {
   const owner = productSessionSignal();
   const wait = (retryAt.get(owner) ?? 0) - Date.now();
@@ -14,53 +29,69 @@ export async function cardQuery<T>(query: object, signal: AbortSignal) {
     body: JSON.stringify(query),
     signal: AbortSignal.any([signal, owner]),
   });
-  if (response.status === 429) {
-    const seconds = Number(response.headers.get("retry-after")) || 60;
-    retryAt.set(owner, Date.now() + seconds * 1000);
-    throw new Error("Retry in " + seconds + " s");
-  }
-  if (
-    (response.status === 404 || response.status === 405) &&
-    !response.headers.has("matrix-agent-placement")
-  )
-    return null;
-  if (!response.ok) throw new Error("Resource access unavailable");
+  check(response);
   const result = await apiFetchJson<T & { error?: string }>(response);
+  if (result.error === "not_found" || result.error === "permission_denied")
+    throw new CardDenied("Resource unavailable");
   if (result.error) throw new Error(result.error.replaceAll("_", " "));
-  return { result, placement: response.headers.get("matrix-agent-placement") === "1" };
+  return { result };
 }
 
+type Access = { owner: string; mode: "legacy" | "ready" | "denied"; domains: string[] };
+export async function discoverCardAccess(owner: string, signal: AbortSignal): Promise<Access> {
+  // This endpoint predates Cards. An unknown POST may require an admin
+  // cookie on older Controllers, so never probe it to detect support.
+  const response = await apiFetch("/api/auth/status", { signal, cache: "no-store" });
+  check(response);
+  const status = await apiFetchJson<{
+    me?: { user_id?: string; account: string };
+    product_capabilities?: string[];
+  }>(response);
+  if (!status.me || (owner && (status.me.user_id ?? status.me.account) !== owner))
+    throw new CardDenied();
+  const caps = status.product_capabilities;
+  if (caps !== undefined && !Array.isArray(caps)) throw new CardDenied();
+  if (!caps?.includes("cards_query_v1") || !caps.includes("agent_placement_v1"))
+    return { owner, mode: "legacy", domains: [] };
+  const { result } = await cardQuery<string>({ describe: "domains" }, signal);
+  const domains = typeof result === "string" ? result.split(" ") : [];
+  return { owner, domains, mode: domains.includes("agent") ? "ready" : "denied" };
+}
 export function useCardAccess(enabled: boolean, owner = productSyncPrincipal() ?? "") {
-  const [access, set] = useState<{
-    owner: string;
-    mode: "legacy" | "ready" | "denied";
-    domains: string[];
-  }>();
+  const [access, set] = useState<Access>();
   useEffect(() => {
     if (!enabled) {
       set(undefined);
       return;
     }
-    const controller = new AbortController();
-    const clear = () => set({ owner, mode: "denied", domains: [] });
     const lifetime = productSessionSignal();
+    const c = new AbortController();
+    const signal = AbortSignal.any([lifetime, c.signal]);
+    const clear = () => set({ owner, mode: "denied", domains: [] });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function probe() {
+      if (signal.aborted) return;
+      const wait = (retryAt.get(lifetime) ?? 0) - Date.now();
+      if (wait > 0) {
+        timer = setTimeout(probe, wait);
+        return;
+      }
+      void discoverCardAccess(owner, signal).then(
+        (result) => {
+          if (!signal.aborted) set(result);
+        },
+        (error) => {
+          if (signal.aborted) return;
+          if (error instanceof CardDenied) clear();
+          else timer = setTimeout(probe, Math.max(1000, (retryAt.get(lifetime) ?? 0) - Date.now()));
+        },
+      );
+    }
     lifetime.addEventListener("abort", clear);
-    void cardQuery<string>({ describe: "domains" }, controller.signal).then(
-      (reply) => {
-        if (controller.signal.aborted || lifetime.aborted) return;
-        const domains = typeof reply?.result === "string" ? reply.result.split(" ") : [];
-        set({
-          owner,
-          domains,
-          mode: !reply?.placement ? "legacy" : domains.includes("agent") ? "ready" : "denied",
-        });
-      },
-      () => {
-        if (!controller.signal.aborted) clear();
-      },
-    );
+    probe();
     return () => {
-      controller.abort();
+      c.abort();
+      clearTimeout(timer);
       lifetime.removeEventListener("abort", clear);
     };
   }, [enabled, owner]);

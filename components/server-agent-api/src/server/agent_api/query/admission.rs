@@ -8,7 +8,7 @@ const UNAVAILABLE: &str = "source_unavailable";
 pub(super) struct Inputs {
     pub keys: BTreeMap<&'static str, Vec<String>>,
     pub routes: BTreeMap<String, Vec<String>>,
-    pub resources: Vec<Value>,
+    pub resources: BTreeMap<&'static str, Vec<(String, i64, i64, i64)>>,
     pub history: i64,
     pub pins: BTreeMap<String, i64>,
     pub machines: usize,
@@ -26,6 +26,33 @@ impl Plan {
             .map_or(std::slice::from_ref(&self.q["source"]), Vec::as_slice)
     }
 
+    async fn pin_resources(
+        &self,
+        db: &crate::store::Store,
+        owner: &str,
+        name: &'static str,
+        inputs: &mut Inputs,
+    ) -> Result<usize> {
+        let keys = db
+            .card_resource_keys(owner, name)
+            .await
+            .map_err(refusal(UNAVAILABLE))?;
+        if keys.len() > 300 {
+            return Err(EXPENSIVE);
+        }
+        let ids = self.direct(name);
+        let keys = keys
+            .into_iter()
+            .filter(|(id, ..)| ids.as_ref().is_none_or(|keys| keys.contains(id)))
+            .collect::<Vec<_>>();
+        let limit = indexes::binding_limit(self);
+        let reads = keys
+            .iter()
+            .map(|(_, _, count, _)| 1 + limit.min(*count as usize))
+            .sum::<usize>();
+        inputs.resources.insert(name, keys);
+        Ok(reads)
+    }
     pub async fn pin(&mut self, h: &Reader<'_>) -> Result<()> {
         if self.q.get("describe").is_some() || self.q["explain"] == true {
             return Ok(());
@@ -126,7 +153,7 @@ impl Plan {
                             continue;
                         }
                         ("skill" | "mcp_server" | "policy_profile" | "automation", _) => {
-                            reads += indexes::resources(h, name, &mut inputs).await?;
+                            reads += self.pin_resources(db, owner, name, &mut inputs).await?;
                             continue;
                         }
                         ("model", _) => {
@@ -157,6 +184,9 @@ impl Plan {
                     inputs.keys.insert(name, ids);
                 }
             }
+        }
+        if matches!(self.kind.name, "agent" | "account") {
+            reads += self.refs.len();
         }
         self.cost.nodes = self.cost.nodes.max(
             reads

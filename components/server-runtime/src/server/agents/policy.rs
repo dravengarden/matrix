@@ -1,6 +1,9 @@
 //! Registration has already resolved the provider/account and the execution
 //! target. Recheck those decisions before reserving the durable binding.
 use super::*;
+tokio::task_local! {
+ pub(in crate::server) static FRESH_WEB: std::sync::Arc<std::sync::atomic::AtomicBool>;
+}
 mod advance;
 mod eligibility;
 pub use advance::install;
@@ -428,10 +431,34 @@ pub(in crate::server) async fn reserve(
     floors.push(signed);
     let ceiling = EffectivePolicy::resolve(&floors)
         .map_err(|reason| format!("policy_refused: {reason:?}"))?;
+    reserve_policy(db, &registration.id, owner, b, &floors).await?;
     cache_memory(state, &registration.id, 1, &ceiling);
-    db.reserve_session_policy(&registration.id, owner, &b.id, b.revision, &floors)
-        .await
-        .map_err(refusal("policy_refused"))?;
+    Ok(())
+}
+
+async fn reserve_policy(
+    db: &crate::store::Store,
+    session: &str,
+    owner: &str,
+    b: &Binding,
+    floors: &[Floor],
+) -> Result<(), String> {
+    let result = if let Ok(changed) = FRESH_WEB.try_with(Clone::clone) {
+        let result = db
+            .reserve_head_policy(session, owner, &b.id, b.revision, floors)
+            .await;
+        if result
+            .as_ref()
+            .is_err_and(|e| e.to_string() == "agent_conflict")
+        {
+            changed.store(true, std::sync::atomic::Ordering::Release);
+        }
+        result
+    } else {
+        db.reserve_session_policy(session, owner, &b.id, b.revision, floors)
+            .await
+    };
+    result.map_err(refusal("policy_refused"))?;
     Ok(())
 }
 

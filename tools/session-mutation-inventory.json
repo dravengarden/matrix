@@ -2614,7 +2614,8 @@
     "call:insert_session": 1,
     "call:reserve_session_policy": 2,
     "call:rollback_parity": 1,
-    "call:set_memory_ceiling": 2
+    "call:set_memory_ceiling": 2,
+    "call:reserve_head_policy": 1
   },
   "components/server-runtime/src/server/agents/migration.rs": {
     "call:create_agent": 1,
@@ -2646,5 +2647,16 @@
   },
   "components/server-runtime/src/server/session_api/local.rs": {
     "call:set_status": 2
+  },
+  "components/server-runtime/src/server/session_api/placement.rs": {
+    "ordering:sessions": 2
+  },
+  "components/server-runtime/src/server/session_create_replay.rs": {
+    "call:claim_creation": 1,
+    "call:finish_creation": 1
+  },
+  "components/store/src/store/creation_receipts.rs": {
+    "sql:insert_into:settings": 2,
+    "sql:update:settings": 2
   }
 }

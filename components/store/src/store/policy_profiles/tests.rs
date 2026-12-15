@@ -149,7 +149,7 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
         revision: 1,
         policy: policy.clone(),
     });
-    db.reserve_session_policy(&meta.id, "root", &agent, 1, &inputs)
+    db.reserve_head_policy(&meta.id, "root", &agent, 1, &inputs)
         .await?;
     assert!(db.frozen_policy(&meta.id).await.is_err());
     abandoned_registration(&db, &meta.id, &agent, &inputs).await?;
@@ -171,6 +171,7 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    reject_superseded(&db, &agent, &inputs).await;
     assert_eq!(db.profile_cards("root").await?[0].revision, 2);
     assert_eq!(db.frozen_policy(&meta.id).await?.unwrap(), frozen);
     check_adoption(&db, &agent, &d).await?;
@@ -807,4 +808,14 @@ async fn additions(
             .permits_tool("skills.list")
     );
     Ok(())
+}
+
+async fn reject_superseded(db: &crate::store::Store, agent: &str, inputs: &[Floor]) {
+    assert_eq!(
+        db.reserve_head_policy("superseded", "root", agent, 1, inputs)
+            .await
+            .unwrap_err()
+            .to_string(),
+        "agent_conflict"
+    );
 }

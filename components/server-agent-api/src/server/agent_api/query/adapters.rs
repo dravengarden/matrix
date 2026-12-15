@@ -672,10 +672,8 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Re
             ));
         }
     }
-    for row in &p.inputs.resources {
-        s.insert(row.clone());
-    }
-    if p.q["facet"] == "usage" {
+    indexes::resources(h, p, &mut s, scope, profile).await?;
+    if matches!(p.kind.name, "agent" | "account") && !p.refs.is_empty() {
         let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
         for key in &p.refs {
             if let Some(mut row) = s.cards.get(key).cloned() {
@@ -684,13 +682,14 @@ async fn snapshot(h: &Reader<'_>, p: &Plan, scope: &str, profile: Profile) -> Re
                     .card_usage(owner, kind, id)
                     .await
                     .map_err(refusal(UNAVAILABLE))?;
-                attach(
-                    &mut s,
-                    &mut row,
-                    "usage",
-                    json!({"sessions":sessions,"bindings":bindings}),
-                    None,
-                );
+                let data = json!({"sessions":sessions,"bindings":bindings});
+                let rev = short(&data);
+                row["facets"]["usage"] =
+                    json!({"rev":rev,"tokens":data.to_string().len().div_ceil(3)});
+                row["live_rev"] = json!(short(&json!([row["live_rev"], rev])));
+                if p.q["facet"] == "usage" {
+                    s.facets.insert((key.clone(), "usage".into()), data);
+                }
                 s.insert(row);
             }
         }

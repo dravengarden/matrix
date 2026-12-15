@@ -3,8 +3,9 @@
 //!
 //! Creation allocates a fresh session id per request, so a client that submits
 //! twice (a double activation, or a retry after a lost response) would
-//! otherwise own two sessions. Only success is retained: a failed attempt
-//! leaves the key free so the same request can be retried.
+//! otherwise own two sessions. Legacy callers cache successes in memory.
+//! Checked Web operations reserve a durable key before dispatch and seal
+//! successful and refused results. Pending keys never redispatch.
 
 use super::AuthenticatedProductRequest;
 use axum::{
@@ -100,8 +101,18 @@ async fn capture(response: Response) -> Result<Created, Box<Response>> {
     }
 }
 
-pub async fn replay(State(replays): State<Arc<Replays>>, request: Request, next: Next) -> Response {
+pub async fn replay(
+    State(state): State<Arc<super::AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let replays = &state.session_create_replays;
+    let durable = request.headers().contains_key("matrix-creation-receipt");
+    let read = request.headers().contains_key("matrix-receipt-only");
     let Some(key) = request.headers().get(KEY_HEADER) else {
+        if durable || read {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
         return next.run(request).await;
     };
     let key = match key.to_str() {
@@ -121,7 +132,35 @@ pub async fn replay(State(replays): State<Arc<Replays>>, request: Request, next:
         .get::<AuthenticatedProductRequest>()
         .map_or("", |authenticated| authenticated.principal.user_id.as_str());
     let scope = format!("{owner}\n{}\n{key}", request.uri().path());
-    if request.headers().contains_key("matrix-receipt-only") {
+    if durable {
+        if owner.is_empty()
+            || !request
+                .extensions()
+                .get::<AuthenticatedProductRequest>()
+                .is_some_and(AuthenticatedProductRequest::is_person)
+        {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let Some(db) = &state.store else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let operation = format!("{}\n{scope}", state.service_id);
+        if read {
+            return durable_create(db, &operation, true, next.run(request)).await;
+        }
+        // Once admitted, finish recording the result even if the browser
+        // disconnects before receiving the response.
+        let db = db.clone();
+        return tokio::spawn(async move {
+            durable_create(&db, &operation, false, next.run(request)).await
+        })
+        .await
+        .unwrap_or_else(|error| {
+            tracing::error!(%error,"creation interrupted before receipt");
+            pending()
+        });
+    }
+    if read {
         // An uncertain Web create is a read of the original operation. A
         // miss (including a Controller restart) must never run the writer.
         let entries = replays.0.lock();
@@ -141,6 +180,83 @@ pub async fn replay(State(replays): State<Arc<Replays>>, request: Request, next:
             );
     }
     replays.create_once(scope, next.run(request)).await
+}
+
+fn pending() -> Response {
+    (
+        StatusCode::ACCEPTED,
+        [(header::RETRY_AFTER, "2")],
+        "Awaiting creation receipt",
+    )
+        .into_response()
+}
+
+async fn durable_create(
+    db: &crate::store::Store,
+    operation: &str,
+    read: bool,
+    create: impl Future<Output = Response>,
+) -> Response {
+    let claimed = if read {
+        false
+    } else {
+        match db.claim_creation(operation).await {
+            Ok(value) => value,
+            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    };
+    let record = if claimed {
+        let response = create.await;
+        let status = response.status();
+        if !status.is_success() && !status.is_client_error() {
+            return response;
+        }
+        let kind = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("text/plain")
+            .to_owned();
+        let Ok(body) = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES).await else {
+            return pending();
+        };
+        let Ok(text) = std::str::from_utf8(&body) else {
+            return pending();
+        };
+        let record = serde_json::json!({"status":status.as_u16(),"content_type":kind,"body":text});
+        if db.finish_creation(operation, &record).await.is_err() {
+            return pending();
+        }
+        record
+    } else {
+        let Ok(Some(record)) = db.creation_receipt(operation).await else {
+            return pending();
+        };
+        record
+    };
+    let Some(status) = record["status"]
+        .as_u64()
+        .and_then(|n| u16::try_from(n).ok())
+        .and_then(|n| StatusCode::from_u16(n).ok())
+    else {
+        return pending();
+    };
+    let Some(body) = record["body"].as_str() else {
+        return pending();
+    };
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "private, no-store"),
+            (
+                header::CONTENT_TYPE,
+                record["content_type"].as_str().unwrap_or("text/plain"),
+            ),
+        ],
+        [("matrix-creation-final", "1")],
+        body.to_owned(),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -218,6 +334,43 @@ mod tests {
             .create_once("user\n/api/sessions\nkey".into(), created(&calls))
             .await;
         assert_eq!(body(retried).await, r#"{"session_id":"sess-0"}"#);
+    }
+
+    #[tokio::test]
+    async fn durable_replay_does_not_dispatch_pending_or_completed_operations() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let db = fixture.state.store.as_ref().unwrap();
+        let calls = AtomicUsize::new(0);
+        assert_eq!(
+            durable_create(db, "unknown", true, created(&calls))
+                .await
+                .status(),
+            StatusCode::ACCEPTED
+        );
+        assert!(db.claim_creation("in-flight").await.unwrap());
+        assert_eq!(
+            durable_create(db, "in-flight", false, created(&calls))
+                .await
+                .status(),
+            StatusCode::ACCEPTED
+        );
+        for read in [false, true, false] {
+            let response = durable_create(db, "owner", read, created(&calls)).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            assert_eq!(body(response).await, r#"{"session_id":"sess-0"}"#);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let refused = durable_create(db, "changed", false, async {
+            StatusCode::CONFLICT.into_response()
+        })
+        .await;
+        assert_eq!(refused.headers()["matrix-creation-final"], "1");
+        assert_eq!(
+            durable_create(db, "changed", true, created(&calls))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
     }
 
     #[test]

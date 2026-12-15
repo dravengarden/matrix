@@ -740,7 +740,7 @@ fn runtime_inventory(
 ) -> Vec<crate::machine_protocol::PluginInventory> {
     execution::sessions::providers(machine)
 }
-mod placement;
+pub(super) mod placement;
 pub use placement::api_new_session;
 pub(super) use placement::placement_preview;
 

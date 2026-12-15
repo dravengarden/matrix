@@ -8,7 +8,7 @@ import { AutomationStage } from "./AutomationStage";
 import { AgentsView, ReplacementPlan } from "./AgentsPage";
 import { agentOptions, agentsApi, type Agent } from "../api/agents";
 import { managementEntryFixture } from "../providerManagement.fixture";
-import { agentPreselection, agentProvider, initialAgentId } from "./useAgents";
+import { equivalentVariant, agentPreselection, agentProvider, initialAgentId } from "./useAgents";
 import { contextEditPayload } from "../sessionContext";
 import { buildSettingsForkAttempt, submitSettingsFork } from "../ForkPointPicker";
 import { resolveFolderDefaults } from "../folderDefaults";
@@ -32,6 +32,7 @@ function fields(legacy: boolean, overrides: boolean) {
     agents: legacy ? null : [agent],
     agent,
     id: agent.id,
+    invalidVariant: false,
     legacy,
     error: "",
     select: () => {},
@@ -365,6 +366,9 @@ test("Hawk project resolves native first and limits Runs on to allowed installat
     const { agent: primary, id, reference } = agentPreselection(rows, variant.id);
     assert(primary);
     assertEquals(id, variant.variant_of);
+    assert(!equivalentVariant(primary, variant, false));
+    assert(!equivalentVariant(primary, variant, true, [{ model: "b", efforts: ["low"] }]));
+    assert(equivalentVariant(primary, variant, true, [{ model: "b", efforts: ["high"] }]));
     assertEquals([reference?.model, reference?.effort], ["b", "high"]);
     const installation = agentRuntime(installations, id, "hawk", "", "ovh");
     const placement = {

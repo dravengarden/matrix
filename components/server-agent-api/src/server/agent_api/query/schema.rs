@@ -11,6 +11,7 @@ pub(super) fn facets(k: &Kind) -> BTreeSet<&'static str> {
 pub(super) fn facet_leaf(k: &Kind, f: &str, path: &str) -> bool {
     match f {
         "quota_pools" => matches!(path, "ids" | "more"),
+        "bindings" => matches!(path, "agent" | "revision"),
         "usage" => matches!(path, "sessions" | "bindings"),
         "stream" => matches!(path, "position" | "status"),
         "placement" => matches!(path, "agent_mode" | "hosts_projects"),
@@ -120,6 +121,9 @@ pub(super) fn describe(p: &Plan, profile: Profile) -> Result<Value> {
         }
         if f == "quota_pools" {
             tree = json!({"ids":"string[]","more":"boolean"})
+        }
+        if f == "bindings" {
+            tree = json!({"agent":"string","revision":"number"})
         }
         if f == "usage" {
             tree = json!({"sessions":"number","bindings":"number"})

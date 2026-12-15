@@ -182,6 +182,7 @@ function closeDisclosure(active: HTMLElement | null): boolean {
 
 type SettingsKeys = {
   order?: number[];
+  matches?: number[];
   root: RefObject<HTMLDivElement | null>;
   scroll: RefObject<HTMLDivElement | null>;
   search: RefObject<HTMLInputElement | null>;
@@ -242,7 +243,7 @@ function moveMatch(
   else if (index < 0) focusRow(direction === 1 ? rows[0] : rows.at(-1));
   else {
     const nextSection = nextSettingsMatch(
-      matchingSettingsSections(props.query, props.localOwner),
+      props.matches ?? matchingSettingsSections(props.query, props.localOwner),
       props.section,
       direction,
     );

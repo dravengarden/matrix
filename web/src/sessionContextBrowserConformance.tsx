@@ -41,7 +41,6 @@ export async function runSessionContextBrowserConformance(
   observe?: (stage: string) => Promise<void>,
   { createOnly = false }: { createOnly?: boolean } = {},
 ): Promise<string[]> {
-  await runAgentBrowserChecks();
   const realFetch = globalThis.fetch;
   const realSocket = globalThis.WebSocket;
   const checks: string[] = [];
@@ -165,6 +164,7 @@ export async function runSessionContextBrowserConformance(
     // (`?since_seq=`, docs/background-tasks.md); route it by its path.
     const url = String(input).replace(/(\/bootstrap)\?since_seq=\d+$/, "$1");
     if (!url.startsWith("/api/")) return realFetch(input, init);
+    if (url === "/api/auth/status") return Response.json({me:{user_id:"context-fixture",account:"Context"}});
     if (url === "/api/sync/dataset") {
       return Response.json({
         schema: "dravengarden.cowboy.product-sync-dataset/v1",
@@ -1551,6 +1551,7 @@ export async function runSessionContextBrowserConformance(
     globalThis.fetch = realFetch;
     globalThis.WebSocket = realSocket;
   }
+  await runAgentBrowserChecks();
   return checks;
 }
 
@@ -1630,7 +1631,7 @@ async function runDesktopCreateCockpitChecks(
       await tick();
     }
     throw new Error(
-      "Desktop Create timeout: " + message + " · " + (dialog()?.textContent ?? "").slice(0, 1000),
+      "Desktop Create timeout (" + posts.length + " requests): " + message + " · " + (dialog()?.textContent ?? "").slice(0, 1000),
     );
   };
   const press = (code: string, key: string, init: KeyboardEventInit = {}) =>
@@ -1795,6 +1796,7 @@ async function runDesktopCreateCockpitChecks(
       dialog().querySelector("[data-context-picker]")?.textContent?.includes(source.title),
       "context chip survives return",
     );
+    await until(()=>!primary().disabled,"ready after context selection");
     primary().focus();
     check(!press("Enter", "Enter"), "bare Enter on primary is suppressed");
     check(posts.length === 0, "bare Enter never creates");
