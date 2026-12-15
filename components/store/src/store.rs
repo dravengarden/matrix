@@ -48,6 +48,7 @@ pub mod agent_api_operations;
 pub mod agents;
 mod auth_generation_retention;
 pub mod mcp_servers;
+pub mod p10_management;
 pub mod policy_profiles;
 pub mod skills;
 pub mod supply;

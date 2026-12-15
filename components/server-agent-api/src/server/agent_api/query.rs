@@ -49,15 +49,26 @@ pub(super) async fn current_profile(state: &super::AppState, owner: &str) -> Opt
     {
         return Some(state.query_release().product(true, true));
     }
-    let user = state.store.as_ref()?.user_by_id(owner).await.ok()??;
+    let store = state.store.as_ref()?;
+    let user = store.user_by_id(owner).await.ok()??;
     if user.disabled_at_ms.is_some() {
         return None;
     }
     let principal = super::super::product_principal(&state.hub, &user);
-    Some(state.query_release().product(
-        principal.can_reorder(),
-        principal.role == crate::admin::AdminRole::Owner,
-    ))
+    let release = state.query_release();
+    let is_owner = principal.role == crate::admin::AdminRole::Owner;
+    let mut profile = release.product(principal.can_reorder(), is_owner);
+    if !is_owner && release.allows("offering") {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if store
+            .p10_list_grantee_active_grants(owner, now_ms)
+            .await
+            .is_ok_and(|grants| !grants.is_empty())
+        {
+            profile = profile.with_granted_offerings();
+        }
+    }
+    Some(profile)
 }
 use budget::Cost;
 pub(super) use budget::{Budget, analytical};

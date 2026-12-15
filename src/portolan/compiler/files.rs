@@ -15,6 +15,9 @@ pub fn layout(kind: &str) -> Option<(&'static str, Option<&'static str>)> {
         "preferences" => ("preference.json", None),
         "notifications" => ("notification.json", None),
         "defaults" => ("default.json", None),
+        "placement-profiles" => ("placement-profile.json", None),
+        "call-policies" => ("call-policy.json", None),
+        "environment-profiles" => ("environment-profile.json", None),
         _ => return None,
     })
 }

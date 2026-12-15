@@ -324,6 +324,7 @@
     "UnscheduleDraft": "drafts.unschedule"
   },
   "merged_routers": {
+    "admission_api::routes": "admission.profiles",
     "automation_routes": "automations.list",
     "cardea_authorization::routes": "exception:identity \u2014 human authorization ceremonies stay with Cardea; agents cannot grant themselves authority.",
     "code_api::check_routes": "code.checks",

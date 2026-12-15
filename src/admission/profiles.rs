@@ -228,6 +228,210 @@ pub fn environment_profile(
     }
     Ok(record)
 }
+
+/// Pure structural validation for a `PlacementScope` value (used by Portolan B
+/// blueprint compilation and HTTP/MCP writers).
+pub fn validate_placement_scope(
+    v: &PlacementScope,
+    limit: Option<Resources>,
+) -> Result<(), ProfileError> {
+    for req in [
+        &v.runtime,
+        &v.execution,
+        &v.descendants.runtime,
+        &v.descendants.execution,
+    ] {
+        if req.required.as_ref().is_some_and(|s| !names(s))
+            || req.preferred.len() > 64
+            || req
+                .preferred
+                .iter()
+                .any(|p| !valid(&p.enrollment) || p.weight > 100)
+        {
+            return Err(ProfileError::Invalid);
+        }
+        if let Some(ceiling) = limit
+            && !req.resources.fits(ceiling)
+        {
+            return Err(ProfileError::ExceedsCeiling);
+        }
+    }
+    Ok(())
+}
+
+/// Pure structural validation for an `EnvironmentProfile` value.
+pub fn validate_environment_profile(v: &EnvironmentProfile) -> Result<(), ProfileError> {
+    for e in [&v.runtime, &v.execution].into_iter().flatten() {
+        if e.classes.is_empty()
+            || e.drivers.is_empty()
+            || !names(&e.mounts)
+            || !names(&e.network.deny)
+            || e.network.allow.as_ref().is_some_and(|s| !names(s))
+        {
+            return Err(ProfileError::Invalid);
+        }
+    }
+    Ok(())
+}
+
+/// Pure structural validation for a `CallPolicy` value (with optional ceiling check).
+pub fn validate_call_policy(
+    v: &CallPolicy,
+    ceiling: Option<&CallPolicy>,
+) -> Result<(), ProfileError> {
+    for items in [
+        &v.targets,
+        &v.tiers,
+        &v.risks,
+        &v.efforts,
+        &v.lineages,
+        &v.offerings,
+    ] {
+        if !names(items) {
+            return Err(ProfileError::Invalid);
+        }
+    }
+    if v.max_age_seconds.is_some_and(|s| s == 0 || s > 900)
+        || [v.defer_above_used_percent, v.remaining_floor_percent]
+            .into_iter()
+            .flatten()
+            .any(|p| p > 100)
+    {
+        return Err(ProfileError::Invalid);
+    }
+    if let Some(max) = ceiling {
+        for (items, cap) in [
+            (&v.targets, &max.targets),
+            (&v.tiers, &max.tiers),
+            (&v.risks, &max.risks),
+            (&v.efforts, &max.efforts),
+            (&v.lineages, &max.lineages),
+            (&v.offerings, &max.offerings),
+        ] {
+            if !items.is_subset(cap) {
+                return Err(ProfileError::ExceedsCeiling);
+            }
+        }
+        if !v.classes.is_subset(&max.classes)
+            || v.max_depth > max.max_depth
+            || v.design_rounds > max.design_rounds
+            || v.implementation_rounds > max.implementation_rounds
+            || v.defer_above_used_percent.unwrap_or(101)
+                > max.defer_above_used_percent.unwrap_or(101)
+            || v.remaining_floor_percent.unwrap_or(0) < max.remaining_floor_percent.unwrap_or(0)
+            || v.max_age_seconds.unwrap_or(900) > max.max_age_seconds.unwrap_or(900)
+        {
+            return Err(ProfileError::ExceedsCeiling);
+        }
+    }
+    Ok(())
+}
+
+/// Semantic comparison of a candidate P10 Portolan B profile against its previous
+/// head revision and optional authorized ceiling (`req-v2a108`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileComparison {
+    NarrowingOrEqual,
+    WideningOrIncomparable,
+    OutOfBounds,
+}
+
+fn req_narrows(before: &PlacementRequirements, after: &PlacementRequirements) -> bool {
+    let required_ok = match (&before.required, &after.required) {
+        (None, None) | (None, Some(_)) => true,
+        (Some(_), None) => false,
+        (Some(prev), Some(next)) => next.is_subset(prev),
+    };
+    let resources_ok = after.resources.fits(before.resources);
+    let preferred_ok = after.preferred == before.preferred
+        || after.preferred.iter().all(|next_p| {
+            before.preferred.iter().any(|prev_p| {
+                prev_p.enrollment == next_p.enrollment && next_p.weight <= prev_p.weight
+            })
+        });
+    required_ok && resources_ok && preferred_ok
+}
+
+pub fn compare_placement_scope(
+    before: Option<&PlacementScope>,
+    after: &PlacementScope,
+    ceiling: Option<Resources>,
+) -> ProfileComparison {
+    if validate_placement_scope(after, ceiling).is_err() {
+        return ProfileComparison::OutOfBounds;
+    }
+    let Some(prev) = before else {
+        return ProfileComparison::WideningOrIncomparable;
+    };
+    if req_narrows(&prev.runtime, &after.runtime)
+        && req_narrows(&prev.execution, &after.execution)
+        && req_narrows(&prev.descendants.runtime, &after.descendants.runtime)
+        && req_narrows(&prev.descendants.execution, &after.descendants.execution)
+    {
+        ProfileComparison::NarrowingOrEqual
+    } else {
+        ProfileComparison::WideningOrIncomparable
+    }
+}
+
+pub fn compare_call_policy(
+    before: Option<&CallPolicy>,
+    after: &CallPolicy,
+    ceiling: Option<&CallPolicy>,
+) -> ProfileComparison {
+    if validate_call_policy(after, ceiling).is_err() {
+        return ProfileComparison::OutOfBounds;
+    }
+    let Some(prev) = before else {
+        return ProfileComparison::WideningOrIncomparable;
+    };
+    if validate_call_policy(after, Some(prev)).is_ok() {
+        ProfileComparison::NarrowingOrEqual
+    } else {
+        ProfileComparison::WideningOrIncomparable
+    }
+}
+
+fn env_entry_narrows(before: &Option<EnvironmentEntry>, after: &Option<EnvironmentEntry>) -> bool {
+    match (before, after) {
+        (None, None) | (None, Some(_)) => true,
+        (Some(_), None) => false,
+        (Some(prev), Some(next)) => {
+            let allow_ok = match (&prev.network.allow, &next.network.allow) {
+                (None, None) | (None, Some(_)) => true,
+                (Some(_), None) => false,
+                (Some(p), Some(n)) => n.is_subset(p),
+            };
+            next.classes.is_subset(&prev.classes)
+                && next.drivers.is_subset(&prev.drivers)
+                && next.mounts.is_subset(&prev.mounts)
+                && (!prev.isolated || next.isolated)
+                && (!prev.mediated_egress || next.mediated_egress)
+                && allow_ok
+                && prev.network.deny.is_subset(&next.network.deny)
+                && prev.network.require.is_subset(&next.network.require)
+        }
+    }
+}
+
+pub fn compare_environment_profile(
+    before: Option<&EnvironmentProfile>,
+    after: &EnvironmentProfile,
+) -> ProfileComparison {
+    if validate_environment_profile(after).is_err() {
+        return ProfileComparison::OutOfBounds;
+    }
+    let Some(prev) = before else {
+        return ProfileComparison::WideningOrIncomparable;
+    };
+    if env_entry_narrows(&prev.runtime, &after.runtime)
+        && env_entry_narrows(&prev.execution, &after.execution)
+    {
+        ProfileComparison::NarrowingOrEqual
+    } else {
+        ProfileComparison::WideningOrIncomparable
+    }
+}
 pub fn call_policy(
     bytes: &[u8],
     owner: &str,

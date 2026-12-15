@@ -1094,3 +1094,1071 @@ async fn resource_budget_precedes_payload_and_relationship_pages_include_retaine
     assert_eq!(p.cost.nodes, 17);
     assert!(run(&reader, "owner", &p, Profile::ALL).await.is_err());
 }
+
+#[tokio::test]
+async fn p10c_card_facets_enforce_redaction_visibility_budget_and_ui_mcp_parity() {
+    use super::super::{Bridge, Grant, Host, Ledger};
+    use crate::store::admission_ledger::{
+        NewP10Reservation, P10HardKind, P10ReservationKey, P10ReservationTransition,
+    };
+    use crate::store::p10_management::{
+        P10AccountGrantLimits, P10AccountGrantScope, P10GranteeGrantView, P10ProfileKind,
+        PutP10ManagementProfile,
+    };
+    use crate::store::supply::{Card as SupplyCard, Pin as SupplyPin, Protocol, Task};
+    use crate::{core::Hub, server::capability_exposure::test_support::Fixture};
+    use std::{sync::Arc, time::Duration};
+
+    // 1. Redaction helper rejects raw IPv4/IPv6 literals and secret patterns.
+    assert!(adapters::p10_facets::is_redacted_token("ovh-prod"));
+    assert!(!adapters::p10_facets::is_redacted_token("192.0.2.15"));
+    assert!(!adapters::p10_facets::is_redacted_token("2001:db8::1"));
+    assert!(!adapters::p10_facets::is_redacted_token("Bearer secret"));
+    assert!(!adapters::p10_facets::is_redacted_token("host-10.0.0.1"));
+
+    // 2. Unauthorized supply is filtered BEFORE listing/counting/searching/caching.
+    let make_offering = |id: &str| {
+        (
+            SupplyPin {
+                id: id.into(),
+                revision: 1,
+            },
+            SupplyCard::Offering {
+                provider: SupplyPin {
+                    id: "prv-1".into(),
+                    revision: 1,
+                },
+                model: SupplyPin {
+                    id: "mdl-1".into(),
+                    revision: 1,
+                },
+                remote_id: "gpt-test".into(),
+                endpoint: "https://api.example.org".into(),
+                protocol: Protocol::OpenaiChat,
+                pricing_revision: 1,
+                context_window: 128_000,
+                data_policy: "zdr".into(),
+                capabilities: Default::default(),
+                task: Task::Agentic,
+                serving_hosts: vec![],
+            },
+        )
+    };
+    let all_supply = vec![make_offering("off-allowed"), make_offering("off-hidden")];
+    let grantee_grant = P10GranteeGrantView {
+        grant_id: "grt-1".into(),
+        account_id: "acct-1".into(),
+        entitlement_id: "ent-1".into(),
+        credential_schema: "ordinary-api-key-v1".into(),
+        allowed_tasks: vec!["agentic".into()],
+        allowed_agents: vec!["agent-1".into()],
+        allowed_offerings: vec!["off-allowed".into()],
+        scope: P10AccountGrantScope::default(),
+        limits: P10AccountGrantLimits::default(),
+        expires_at_ms: 9_999_999_999_999,
+        revision: 1,
+    };
+    let filtered = adapters::p10_facets::filter_authorized_supply(
+        all_supply.clone(),
+        false,
+        std::slice::from_ref(&grantee_grant),
+    );
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].0.id, "off-allowed");
+    assert!(adapters::p10_facets::filter_authorized_supply(all_supply, false, &[]).is_empty());
+
+    // 3. Eligibility states (#9, R2 #3, R2 #4):
+    //    - empty call_policy.offerings = DENY (never wildcard allow)
+    //    - missing/corrupt bound call_policy or ambiguous multi-agent offering = UNRESOLVED
+    //    - active freezes apply to grantees without owner metrics
+    //    - unrelated freeze scopes and past-window/unrelated-pool exhaustion do NOT falsely block
+    use adapters::p10_facets::{CallPolicyGate, resolve_call_policy_gate};
+    let unresolved = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        CallPolicyGate::Unbound,
+        &[],
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(unresolved["state"], "unresolved");
+    assert_eq!(unresolved["selectable"], false);
+
+    let eligible = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        CallPolicyGate::Unbound,
+        &[],
+        None,
+        &["hawk".into()],
+        &[],
+        &[],
+    );
+    assert_eq!(eligible["state"], "eligible");
+    assert_eq!(eligible["selectable"], true);
+
+    // Empty call_policy.offerings must DENY (matching AdmissionEvaluator).
+    let empty_offerings_policy = crate::store::p10_management::P10ManagementProfileRecord {
+        owner_user_id: "owner-1".into(),
+        kind: P10ProfileKind::CallPolicy,
+        slug: "deny-all".into(),
+        revision: 1,
+        payload_json: json!({
+            "classes": ["interactive"],
+            "targets": ["codex"],
+            "tiers": ["routine"],
+            "risks": ["routine"],
+            "efforts": ["medium"],
+            "lineages": ["openai"],
+            "offerings": [],
+            "max_depth": 1,
+            "design_rounds": 1,
+            "implementation_rounds": 1,
+            "defer_above_used_percent": 80,
+            "remaining_floor_percent": 20,
+            "max_age_seconds": 300
+        })
+        .to_string(),
+        dependencies: vec![],
+        payload_digest: "a".repeat(64),
+        archived: false,
+        actor_id: "person:owner-1".into(),
+        created_at_ms: 1_000,
+        operation_id: "op-empty-off".into(),
+    };
+    let allow_offerings_policy = crate::store::p10_management::P10ManagementProfileRecord {
+        payload_json: json!({
+            "classes": ["interactive"],
+            "targets": ["codex"],
+            "tiers": ["routine"],
+            "risks": ["routine"],
+            "efforts": ["medium"],
+            "lineages": ["openai"],
+            "offerings": ["off-allowed"],
+            "max_depth": 1,
+            "design_rounds": 1,
+            "implementation_rounds": 1,
+            "defer_above_used_percent": 80,
+            "remaining_floor_percent": 20,
+            "max_age_seconds": 300
+        })
+        .to_string(),
+        slug: "allow-one".into(),
+        ..empty_offerings_policy.clone()
+    };
+    let mk_binding =
+        |agent_id: &str,
+         slug: &str,
+         profile: Option<crate::store::p10_management::P10ManagementProfileRecord>| {
+            crate::store::p10_management::P10CurrentTargetBinding {
+                binding: crate::store::p10_management::P10ProfileBindingRecord {
+                    owner_user_id: "owner-1".into(),
+                    target_kind: crate::store::p10_management::P10BindingTargetKind::Agent,
+                    target_id: agent_id.into(),
+                    target_revision: 1,
+                    profile_kind: P10ProfileKind::CallPolicy,
+                    profile_slug: slug.into(),
+                    profile_revision: 1,
+                    payload_digest: "a".repeat(64),
+                    created_at_ms: 1_000,
+                },
+                profile,
+                head_archived: false,
+            }
+        };
+    let deny_gate = resolve_call_policy_gate(
+        "offering",
+        "off-allowed",
+        Some(1),
+        &["agent:ag-deny".into()],
+        &[mk_binding(
+            "ag-deny",
+            "deny-all",
+            Some(empty_offerings_policy.clone()),
+        )],
+    );
+    assert_eq!(deny_gate, CallPolicyGate::Denied { revision: 1 });
+    let denied_empty_policy = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        deny_gate,
+        &[],
+        None,
+        &["hawk".into()],
+        &[],
+        &[],
+    );
+    assert_eq!(denied_empty_policy["state"], "blocked");
+    assert_eq!(denied_empty_policy["selectable"], false);
+    assert!(
+        denied_empty_policy["unmet_gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g == "call_policy")
+    );
+
+    // R2 #3: Missing bound profile -> `Unresolved` (NEVER skipped to eligible!).
+    let missing_gate = resolve_call_policy_gate(
+        "offering",
+        "off-allowed",
+        Some(1),
+        &["agent:ag-broken".into()],
+        &[mk_binding("ag-broken", "missing-slug", None)],
+    );
+    assert_eq!(missing_gate, CallPolicyGate::Unresolved);
+    let unresolved_missing = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        missing_gate,
+        &[],
+        None,
+        &["hawk".into()],
+        &[],
+        &[],
+    );
+    assert_eq!(unresolved_missing["state"], "unresolved");
+    assert_eq!(unresolved_missing["selectable"], false);
+
+    // R2 #3: Offering linked to 2 Agents whose current bindings disagree -> `Unresolved`!
+    let ambiguous_gate = resolve_call_policy_gate(
+        "offering",
+        "off-allowed",
+        Some(1),
+        &["agent:ag-allow".into(), "agent:ag-deny".into()],
+        &[
+            mk_binding("ag-allow", "allow-one", Some(allow_offerings_policy)),
+            mk_binding("ag-deny", "deny-all", Some(empty_offerings_policy)),
+        ],
+    );
+    assert_eq!(ambiguous_gate, CallPolicyGate::Unresolved);
+    let unresolved_ambig = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        ambiguous_gate,
+        &[],
+        None,
+        &["hawk".into()],
+        &[],
+        &[],
+    );
+    assert_eq!(unresolved_ambig["state"], "unresolved");
+    assert_eq!(unresolved_ambig["selectable"], false);
+
+    // Unrelated freeze scope + past-window / unrelated-pool exhaustion do NOT block `off-allowed`.
+    let unrelated_metrics = crate::store::p10_management::P10OwnerAdmissionMetrics {
+        owner_user_id: "owner-1".into(),
+        pools: vec![
+            crate::store::p10_management::P10BudgetPoolSummary {
+                pool: "pool-other-provider".into(),
+                window_id: "2026-12-15".into(),
+                kind: "usd_micros".into(),
+                limit_amount: 10_000,
+                settled_amount: 10_000,
+                reserved_amount: 0,
+                unknown_amount: 0,
+                remaining_amount: 0,
+                is_current_window: true,
+            },
+            crate::store::p10_management::P10BudgetPoolSummary {
+                pool: "global".into(),
+                window_id: "2026-12-14".into(),
+                kind: "usd_micros".into(),
+                limit_amount: 10_000,
+                settled_amount: 10_000,
+                reserved_amount: 0,
+                unknown_amount: 0,
+                remaining_amount: 0,
+                is_current_window: false,
+            },
+        ],
+        total_settled_usd_micros: 20_000,
+        total_reserved_usd_micros: 0,
+        total_unknown_usd_micros: 0,
+        total_remaining_usd_micros: Some(0),
+        tightest_remaining_usd_micros: Some(0),
+        admitted_count: 1,
+        denied_count: 0,
+        deferred_count: 0,
+        active_freezes: 1,
+        active_freeze_scopes: vec![("other-scope".into(), "image".into())],
+        live_cutover_enabled: false,
+    };
+    let still_eligible = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-allowed",
+        "ok",
+        Some(Task::Agentic),
+        true,
+        &[],
+        CallPolicyGate::Unbound,
+        &unrelated_metrics.active_freeze_scopes,
+        Some(&unrelated_metrics),
+        &["hawk".into()],
+        &[],
+        &[],
+    );
+    assert_eq!(still_eligible["state"], "eligible");
+    assert_eq!(still_eligible["selectable"], true);
+
+    let blocked_tool = adapters::p10_facets::evaluate_eligibility_facet(
+        "offering",
+        "off-hidden",
+        "ok",
+        Some(Task::Embed),
+        false,
+        &[grantee_grant],
+        CallPolicyGate::Unbound,
+        &[],
+        None,
+        &["hawk".into()],
+        &[],
+        &[],
+    );
+    assert_eq!(blocked_tool["state"], "blocked");
+    assert_eq!(blocked_tool["selectable"], false);
+    assert_eq!(blocked_tool["tool_only"], true);
+    assert!(
+        blocked_tool["unmet_gates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|g| g == "principal_grant")
+    );
+
+    // 4. End-to-end UI (`catalog_query`) and MCP (`query.batch`) redacted parity on
+    //    bound `placement` (resolved via `p10_profile_bindings`, not alphabetical) and
+    //    `budget` facets, within 8192-byte bound, no raw IPs, no double counting.
+    let f = Fixture::with_hub_url(Arc::new(Bridge), Hub::new(), "p10c-cards", None, None).await;
+    let meta = f.add("p10c-parent", "codex", false).await;
+    let state = &f.state;
+    *state.query_fixture.write() = Profile::ALL;
+    state.hub.set_setting(
+        crate::admin::PERMISSIONS_SETTING.into(),
+        json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+    );
+    let store = state.store.as_ref().unwrap();
+    let owner = meta.owner_user_id.as_deref().unwrap();
+    store
+        .execute_for_test(&format!(
+            "UPDATE users SET username='owner' WHERE id='{owner}'"
+        ))
+        .await
+        .unwrap();
+
+    // Seed an Agent rev 1 and bind `site-policy` (while an alphabetically earlier `aaa-other` profile exists!).
+    let acct_id = "11111111-1111-4111-8111-111111111111";
+    for stmt in [
+        format!(
+            r#"INSERT INTO provider_account_registries VALUES ('{owner}',1,'{{"revision":1,"accounts":[{{"id":"{acct_id}","provider_id":"matrix-pi","label":"OpenRouter","enabled":true}}],"defaults":{{}}}}')"#
+        ),
+        format!(
+            "INSERT INTO account_metadata VALUES ('{owner}','{acct_id}','openrouter','api_key','ordinary-api-key-v1','portable','ready',1,'matrix-pi',NULL,'allow')"
+        ),
+        format!(
+            "INSERT INTO identities VALUES ('{owner}','idn-card-1','openrouter',NULL,'OpenRouter','{acct_id}',1)"
+        ),
+        format!(
+            "INSERT INTO entitlements VALUES ('{owner}','ent-card-1','idn-card-1','openrouter','api_key','{acct_id}',1)"
+        ),
+        format!("INSERT INTO provider_accounts VALUES ('{owner}','{acct_id}','ent-card-1')"),
+        format!(
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('{owner}','ag-bound','Bound Agent',FALSE,1,NULL)"
+        ),
+        format!(
+            r#"INSERT INTO agent_revisions VALUES ('{owner}','ag-bound',1,1,'{{"runtime":"codex","backend_id":"codex.openai","account_id":"{acct_id}","model":null,"effort":null,"override_policy":{{}},"placement":{{}},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{{}},"concurrency":1,"roles":["review"],"unattended_eligible":true}}')"#
+        ),
+    ] {
+        store.execute_for_test(&stmt).await.unwrap();
+    }
+
+    let decoy_payload = r#"{"runtime":{"required":["decoy-site"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"execution":{"required":["decoy-site"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"descendants":{"runtime":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}},"execution":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}}}}"#;
+    let decoy_digest =
+        crate::store::p10_management::compute_profile_payload_digest(decoy_payload, &[]).unwrap();
+    store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: owner.into(),
+                kind: P10ProfileKind::PlacementProfile,
+                slug: "aaa-decoy".into(),
+                expected_revision: 0,
+                payload_json: decoy_payload.into(),
+                dependencies: vec![],
+                payload_digest: decoy_digest,
+                archived: false,
+                actor_id: format!("person:{owner}"),
+                operation_id: "op-card-decoy-1".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 999,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    let placement_payload = r#"{"runtime":{"required":["ovh","192.0.2.9"],"preferred":[{"enrollment":"ovh","weight":90},{"enrollment":"2001:db8::9","weight":50}],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"execution":{"required":["hawk"],"preferred":[],"resources":{"cpu_millis":1000,"memory_mib":512,"slots":1}},"descendants":{"runtime":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}},"execution":{"required":null,"preferred":[],"resources":{"cpu_millis":0,"memory_mib":0,"slots":0}}}}"#;
+    let placement_digest =
+        crate::store::p10_management::compute_profile_payload_digest(placement_payload, &[])
+            .unwrap();
+    store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: owner.into(),
+                kind: P10ProfileKind::PlacementProfile,
+                slug: "site-policy".into(),
+                expected_revision: 0,
+                payload_json: placement_payload.into(),
+                dependencies: vec![],
+                payload_digest: placement_digest.clone(),
+                archived: false,
+                actor_id: format!("person:{owner}"),
+                operation_id: "op-card-place-1".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: 1_000,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO p10_profile_bindings \
+             (owner_user_id,target_kind,target_id,target_revision,\
+              profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
+             VALUES ('{owner}','agent','ag-bound',1,'placement_profile','site-policy',1,'{placement_digest}',1001)"
+        ))
+        .await
+        .unwrap();
+
+    let today_win = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    store
+        .p10_hold_bound(
+            &["global"],
+            &["launch"],
+            &NewP10Reservation {
+                owner_user_id: owner.into(),
+                operation_id: "op-card-b1".into(),
+                effect_id: "eff-card-b1".into(),
+                pool: "pool-main".into(),
+                window_id: today_win.clone(),
+                kind: P10HardKind::UsdMicros,
+                intent_digest: "e".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                limit_amount: 40_000,
+                bound_amount: Some(15_000),
+                admission_id: None,
+                now_ms: 1_000,
+            },
+        )
+        .await
+        .unwrap();
+    let card_res_key = P10ReservationKey {
+        owner_user_id: owner.into(),
+        operation_id: "op-card-b1".into(),
+        effect_id: "eff-card-b1".into(),
+        pool: "pool-main".into(),
+        window_id: today_win,
+        kind: P10HardKind::UsdMicros,
+    };
+    store
+        .p10_transition_reservation(
+            &card_res_key,
+            &P10ReservationTransition::MarkDispatched,
+            1_001,
+        )
+        .await
+        .unwrap();
+    store
+        .p10_transition_reservation(
+            &card_res_key,
+            &P10ReservationTransition::SettleFinal {
+                charged_amount: 10_000,
+                receipt_ref: "rcpt-card-1".into(),
+            },
+            1_002,
+        )
+        .await
+        .unwrap();
+
+    let grant = Grant {
+        grant_id: "grant-p10c".into(),
+        parent_session_id: meta.id.clone(),
+        agent_api: true,
+        agent_actions: false,
+        mcp: false,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = state
+        .machine_control
+        .install("hawk".into(), "epoch".into(), true, 70, tx);
+    let ledger = Ledger::for_parent(store.clone(), &state.service_id, &meta).unwrap();
+    let host = SessionHost {
+        state,
+        connection: &connection,
+        grant: &grant,
+        meta: &meta,
+        ledger: &ledger,
+        query_budget: Default::default(),
+        exposure: crate::agent_api::HelpExposure::ALL,
+        observed_ops: Default::default(),
+        observed_skills: Default::default(),
+        observed_help_topic: Default::default(),
+        observed_paginated: Default::default(),
+        reserved_relays: Default::default(),
+        unresolved_notice_settlements: Default::default(),
+    };
+    let budget_q = json!({"ref": "service:controller", "facet": "budget"});
+    let mcp_res = host
+        .call(
+            "query.batch",
+            json!({"queries": [budget_q.clone(), {"ref": "agent:ag-bound", "facet": "placement"}]}),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_res[0]["data"]["settled"], 10_000, "{mcp_res}");
+    assert_eq!(mcp_res[0]["data"]["reserved"], 0);
+    assert_eq!(mcp_res[0]["data"]["unknown"], 0);
+    assert_eq!(mcp_res[0]["data"]["remaining"], 30_000);
+    assert!(mcp_res[0].to_string().len() <= 8192);
+
+    // Placement facet on `agent:ag-bound` resolves its bound `site-policy` (NOT `aaa-decoy`!)
+    // and strips raw IPv4 and IPv6 literals!
+    let placement_str = mcp_res[1].to_string();
+    assert!(placement_str.contains("site-policy"), "{placement_str}");
+    assert!(!placement_str.contains("decoy-site"), "{placement_str}");
+    assert!(placement_str.contains("ovh"), "{placement_str}");
+    assert!(!placement_str.contains("192.0.2.9"), "{placement_str}");
+    assert!(!placement_str.contains("2001:db8::9"), "{placement_str}");
+    assert!(placement_str.len() <= 8192);
+
+    // UI `catalog_query` returns exact parity with MCP `query.batch`.
+    let auth = crate::server::AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: owner.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let ui_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(auth.clone()),
+        budget_q.to_string().into(),
+    )
+    .await;
+    assert_eq!(ui_resp.status(), axum::http::StatusCode::OK);
+    let ui_bytes = axum::body::to_bytes(ui_resp.into_body(), 8192)
+        .await
+        .unwrap();
+    let ui_json: Value = serde_json::from_slice(&ui_bytes).unwrap();
+    assert_eq!(ui_json["data"], mcp_res[0]["data"]);
+
+    // 5. End-to-end non-owner grantee Offering visibility & eligibility (#10):
+    //    Seed owner's two offerings (`off-granted` and `off-secret`), create non-owner
+    //    `member-bob`, verify hidden without grant, then grant ONLY `off-granted` and
+    //    verify `member-bob` sees ONLY `off-granted` (redacted) AND reaches `eligible`!
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let bob_id = "b".repeat(32);
+    store
+        .insert_user(&crate::store::ProductUser {
+            id: bob_id.clone(),
+            username: "member-bob".into(),
+            password_algo: "fixture".into(),
+            password_hash: "unused".into(),
+            created_at_ms: now_ms,
+            updated_at_ms: now_ms,
+            disabled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let digest = "a".repeat(64);
+    let prv_payload = json!({
+        "kind": "provider",
+        "provider_key": "openrouter",
+        "descriptor_digest": digest,
+        "label": "OpenRouter",
+        "endpoint": "https://openrouter.ai/api/v1"
+    })
+    .to_string();
+    let mdl_payload = json!({
+        "kind": "model",
+        "canonical_id": "openai/gpt-4o",
+        "maker": "openai",
+        "lineage": "exact"
+    })
+    .to_string();
+    let off_payload = |remote: &str| {
+        json!({
+            "kind": "offering",
+            "provider": {"id": "prv-1", "revision": 1},
+            "model": {"id": "mdl-1", "revision": 1},
+            "remote_id": remote,
+            "endpoint": "https://secret-internal.example/v1",
+            "protocol": "openai_chat",
+            "pricing_revision": 1,
+            "context_window": 128000,
+            "data_policy": "zdr",
+            "capabilities": {},
+            "task": "agentic",
+            "serving_hosts": []
+        })
+        .to_string()
+    };
+    for stmt in [
+        format!(
+            "INSERT INTO providers VALUES ('{owner}','prv-1',1,'openrouter','{digest}','{prv_payload}')"
+        ),
+        format!("INSERT INTO models VALUES ('{owner}','mdl-1',1,'{mdl_payload}')"),
+        format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-granted',1,'prv-1',1,'mdl-1',1,'{}')",
+            off_payload("gpt-granted")
+        ),
+        format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-secret',1,'prv-1',1,'mdl-1',1,'{}')",
+            off_payload("gpt-secret")
+        ),
+    ] {
+        store.execute_for_test(&stmt).await.unwrap();
+    }
+
+    let bob_auth = crate::server::AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: bob_id.clone(),
+            username: "member-bob".into(),
+            role: crate::admin::AdminRole::Operator,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    // Without active grant, non-owner cannot see `offering` kind.
+    let no_grant_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(bob_auth.clone()),
+        json!({"from": "offering"}).to_string().into(),
+    )
+    .await;
+    let no_grant_bytes = axum::body::to_bytes(no_grant_resp.into_body(), 8192)
+        .await
+        .unwrap();
+    let no_grant_json: Value = serde_json::from_slice(&no_grant_bytes).unwrap();
+    assert_eq!(no_grant_json["error"], "not_found", "{no_grant_json}");
+
+    // Issue active non-revoked non-expired Account Grant for ONLY `off-granted`.
+    store
+        .p10_issue_account_grant(&crate::store::p10_management::NewP10AccountGrant {
+            owner_user_id: owner.into(),
+            grant_id: Some("grt-bob-1".into()),
+            grantee_principal: bob_id,
+            account_id: acct_id.into(),
+            credential_id: "cred-secret-owner".into(),
+            entitlement_id: "ent-card-1".into(),
+            credential_schema: "ordinary-api-key-v1".into(),
+            allowed_tasks: vec!["agentic".into()],
+            allowed_agents: vec!["ag-bound".into()],
+            allowed_offerings: vec!["off-granted".into()],
+            scope: P10AccountGrantScope {
+                runtime: Some("pi".into()),
+                provider: Some("openrouter".into()),
+                credential_realm: Some("ordinary".into()),
+                workspace_ids: vec![],
+                allow_agent_initiated: false,
+            },
+            limits: P10AccountGrantLimits::default(),
+            expires_at_ms: now_ms + 3_600_000,
+            now_ms,
+        })
+        .await
+        .unwrap();
+
+    // Enroll & connect the `ovh` machine runtime so live freshness resolves.
+    let key_dir = tempfile::tempdir().unwrap();
+    let machine_key = crate::machine_auth::MachineIdentity::load_or_create(key_dir.path())
+        .unwrap()
+        .public_key()
+        .to_owned();
+    store
+        .execute_for_test(&format!(
+            "UPDATE machines SET public_key='{machine_key}', status='online' WHERE id='ovh'"
+        ))
+        .await
+        .unwrap();
+    let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![]);
+    runtime.connect_for_test();
+    state.runtime_router.install("ovh".into(), runtime);
+    state.machine_snapshots.publish().await;
+
+    // Non-owner queries `from: "offering"` -> sees ONLY `off-granted`, zero `off-secret` / secrets / provider IDs!
+    let list_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(bob_auth.clone()),
+        json!({"from": "offering"}).to_string().into(),
+    )
+    .await;
+    assert_eq!(list_resp.status(), axum::http::StatusCode::OK);
+    let list_bytes = axum::body::to_bytes(list_resp.into_body(), 8192)
+        .await
+        .unwrap();
+    let list_text = String::from_utf8(list_bytes.to_vec()).unwrap();
+    let list_json: Value = serde_json::from_str(&list_text).unwrap();
+    let items = list_json["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{list_json}");
+    assert_eq!(items[0]["ref"], "offering:off-granted");
+    assert!(!list_text.contains("off-secret"));
+    assert!(!list_text.contains("cred-secret-owner"));
+    assert!(!list_text.contains("prv-1"));
+    assert!(!list_text.contains("secret-internal.example"));
+
+    // Non-owner queries eligibility facet on `offering:off-granted` -> reaches `eligible` & `selectable: true`!
+    let elig_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(bob_auth.clone()),
+        json!({"ref": "offering:off-granted", "facet": "eligibility"})
+            .to_string()
+            .into(),
+    )
+    .await;
+    assert_eq!(elig_resp.status(), axum::http::StatusCode::OK);
+    let elig_bytes = axum::body::to_bytes(elig_resp.into_body(), 8192)
+        .await
+        .unwrap();
+    let elig_json: Value = serde_json::from_slice(&elig_bytes).unwrap();
+    assert_eq!(elig_json["data"]["state"], "eligible", "{elig_json}");
+    assert_eq!(elig_json["data"]["selectable"], true);
+
+    // R2 #6: Even if a cross-provider Offering (`off-anth`, provider `anthropic`) is forcibly
+    // inserted into an OpenRouter grant's `allowed_offerings_json`, `pin_grantee_offerings`
+    // MUST refuse to project it!
+    let digest_an = "b".repeat(64);
+    let prv_an_payload = json!({
+        "kind": "provider",
+        "provider_key": "anthropic",
+        "descriptor_digest": digest_an,
+        "label": "Anthropic",
+        "endpoint": "https://api.anthropic.com"
+    })
+    .to_string();
+    let off_anth_payload = json!({
+        "kind": "offering",
+        "provider": {"id": "prv-an", "revision": 1},
+        "model": {"id": "mdl-1", "revision": 1},
+        "remote_id": "claude-opus",
+        "endpoint": "https://api.anthropic.com/v1",
+        "protocol": "anthropic_messages",
+        "pricing_revision": 1,
+        "context_window": 200_000,
+        "data_policy": "zdr",
+        "capabilities": {},
+        "task": "agentic",
+        "serving_hosts": []
+    })
+    .to_string();
+    for stmt in [
+        format!(
+            "INSERT INTO providers VALUES ('{owner}','prv-an',1,'anthropic','{digest_an}','{prv_an_payload}')"
+        ),
+        format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-anth',1,'prv-an',1,'mdl-1',1,'{off_anth_payload}')"
+        ),
+        format!(
+            r#"UPDATE p10_account_grants SET allowed_offerings_json='["off-granted","off-anth"]' WHERE owner_user_id='{owner}' AND grant_id='grt-bob-1'"#
+        ),
+    ] {
+        store.execute_for_test(&stmt).await.unwrap();
+    }
+    let filtered_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(bob_auth.clone()),
+        json!({"from": "offering"}).to_string().into(),
+    )
+    .await;
+    assert_eq!(filtered_resp.status(), axum::http::StatusCode::OK);
+    let filtered_text = String::from_utf8(
+        axum::body::to_bytes(filtered_resp.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let filtered_json: Value = serde_json::from_str(&filtered_text).unwrap();
+    assert_eq!(
+        filtered_json["items"].as_array().unwrap().len(),
+        1,
+        "{filtered_json}"
+    );
+    assert_eq!(filtered_json["items"][0]["ref"], "offering:off-granted");
+    assert!(!filtered_text.contains("off-anth"));
+
+    // R3 #2: Active `provider:prv-1` freeze MUST block non-owner grantee eligibility
+    // server-side even though Card display links are redacted (zero `prv-1` leakage!).
+    store
+        .p10_freeze_admission(&crate::store::admission_ledger::P10FreezeRequest {
+            scope: "provider:prv-1".into(),
+            capability: "launch".into(),
+            reason: "r3-provider-freeze".into(),
+            in_flight_drained: false,
+            min_reader_schema: 1,
+            now_ms: now_ms + 5,
+        })
+        .await
+        .unwrap();
+    let prv_frozen_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(bob_auth.clone()),
+        json!({"ref": "offering:off-granted", "facet": "eligibility"})
+            .to_string()
+            .into(),
+    )
+    .await;
+    assert_eq!(prv_frozen_resp.status(), axum::http::StatusCode::OK);
+    let prv_frozen_text = String::from_utf8(
+        axum::body::to_bytes(prv_frozen_resp.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let prv_frozen_json: Value = serde_json::from_str(&prv_frozen_text).unwrap();
+    assert_eq!(
+        prv_frozen_json["data"]["state"], "blocked",
+        "{prv_frozen_json}"
+    );
+    assert_eq!(prv_frozen_json["data"]["selectable"], false);
+    assert_eq!(prv_frozen_json["data"]["live_facts"]["frozen"], true);
+    assert!(
+        prv_frozen_json["data"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "frozen")
+    );
+    assert!(!prv_frozen_text.contains("prv-1"));
+    assert!(!prv_frozen_text.contains("pool-main"));
+    store
+        .execute_for_test("DELETE FROM p10_admission_freezes WHERE scope='provider:prv-1'")
+        .await
+        .unwrap();
+
+    // R2 #4: Active `global`/`launch` freeze MUST block non-owner grantee eligibility
+    // with `selectable: false` and `live_facts.frozen: true` (zero owner metrics leaked!).
+    store
+        .p10_freeze_admission(&crate::store::admission_ledger::P10FreezeRequest {
+            scope: "global".into(),
+            capability: "launch".into(),
+            reason: "r2-freeze-test".into(),
+            in_flight_drained: false,
+            min_reader_schema: 1,
+            now_ms: now_ms + 10,
+        })
+        .await
+        .unwrap();
+    let frozen_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(bob_auth),
+        json!({"ref": "offering:off-granted", "facet": "eligibility"})
+            .to_string()
+            .into(),
+    )
+    .await;
+    assert_eq!(frozen_resp.status(), axum::http::StatusCode::OK);
+    let frozen_text = String::from_utf8(
+        axum::body::to_bytes(frozen_resp.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let frozen_json: Value = serde_json::from_str(&frozen_text).unwrap();
+    assert_eq!(frozen_json["data"]["state"], "blocked", "{frozen_json}");
+    assert_eq!(frozen_json["data"]["selectable"], false);
+    assert_eq!(frozen_json["data"]["live_facts"]["frozen"], true);
+    assert!(
+        frozen_json["data"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "frozen")
+    );
+    assert!(!frozen_text.contains("pool-main"));
+    assert!(!frozen_text.contains("40000"));
+    store
+        .execute_for_test("DELETE FROM p10_admission_freezes WHERE scope='global'")
+        .await
+        .unwrap();
+
+    // R2 #3: >64 historical bindings MUST NOT drop the active current-revision Call Policy binding!
+    let deny_cp = json!({
+        "classes": ["interactive"],
+        "targets": ["codex"],
+        "tiers": ["routine"],
+        "risks": ["routine"],
+        "efforts": ["medium"],
+        "lineages": ["openai"],
+        "offerings": [],
+        "max_depth": 1,
+        "design_rounds": 1,
+        "implementation_rounds": 1,
+        "defer_above_used_percent": 80,
+        "remaining_floor_percent": 20,
+        "max_age_seconds": 300
+    })
+    .to_string();
+    let deny_cp_digest =
+        crate::store::p10_management::compute_profile_payload_digest(&deny_cp, &[]).unwrap();
+    store
+        .p10_put_management_profile(
+            &PutP10ManagementProfile {
+                owner_user_id: owner.into(),
+                kind: P10ProfileKind::CallPolicy,
+                slug: "strict-deny".into(),
+                expected_revision: 0,
+                payload_json: deny_cp,
+                dependencies: vec![],
+                payload_digest: deny_cp_digest.clone(),
+                archived: false,
+                actor_id: format!("person:{owner}"),
+                operation_id: "op-cp-strict-deny".into(),
+                agent_session: None,
+                portolan_base: None,
+                portolan_digest: None,
+                privileged: false,
+                now_ms: now_ms + 20,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('{owner}','ag-many','Many Revs',FALSE,71,NULL)"
+        ))
+        .await
+        .unwrap();
+    for rev in 1..=71 {
+        store
+            .execute_for_test(&format!(
+                r#"INSERT INTO agent_revisions VALUES ('{owner}','ag-many',{rev},1,'{{"runtime":"codex","backend_id":"codex.openai","account_id":"{acct_id}","model":null,"effort":null,"override_policy":{{}},"placement":{{}},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{{}},"concurrency":1,"roles":["review"],"unattended_eligible":true}}')"#
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO p10_profile_bindings \
+                 (owner_user_id,target_kind,target_id,target_revision,\
+                  profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
+                 VALUES ('{owner}','agent','ag-many',{rev},'call_policy','strict-deny',1,'{deny_cp_digest}',{})",
+                now_ms + 20 + rev
+            ))
+            .await
+            .unwrap();
+    }
+    let current_bindings = store
+        .p10_list_current_target_bindings_with_profiles(owner)
+        .await
+        .unwrap();
+    let gate_71 = adapters::p10_facets::resolve_call_policy_gate(
+        "offering",
+        "off-granted",
+        Some(1),
+        &["agent:ag-many".into()],
+        &current_bindings,
+    );
+    assert_eq!(
+        gate_71,
+        adapters::p10_facets::CallPolicyGate::Denied { revision: 1 }
+    );
+
+    // R3 #1: 9 linked Agents on `off-nine` where ONLY the 9th Agent (`ag-n9`) has a denying
+    // current Call Policy binding. Display `row["links"]` is truncated to 8 by `bound_links`,
+    // so `attach_for_plan` MUST read untruncated `p.inputs.supply_links["off-nine"]` and
+    // report `unresolved` / `selectable: false` (never skipping the 9th Agent!).
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-nine',1,'prv-1',1,'mdl-1',1,'{}')",
+            off_payload("gpt-nine")
+        ))
+        .await
+        .unwrap();
+    for idx in 1..=9 {
+        let aid = format!("ag-n{idx}");
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('{owner}','{aid}','Agent N{idx}',FALSE,1,NULL)"
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                r#"INSERT INTO agent_revisions VALUES ('{owner}','{aid}',1,1,'{{"runtime":"codex","backend_id":"codex.openai","account_id":"{acct_id}","model":null,"effort":null,"override_policy":{{}},"placement":{{}},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{{}},"concurrency":1,"roles":["review"],"unattended_eligible":true}}')"#
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO agent_offering_shortlists(owner_user_id,agent_id,agent_revision,offering_id,offering_revision,is_default) VALUES ('{owner}','{aid}',1,'off-nine',1,FALSE)"
+            ))
+            .await
+            .unwrap();
+    }
+    // Bind ONLY the 9th Agent (`ag-n9`) to `strict-deny`.
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO p10_profile_bindings \
+             (owner_user_id,target_kind,target_id,target_revision,\
+              profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
+             VALUES ('{owner}','agent','ag-n9',1,'call_policy','strict-deny',1,'{deny_cp_digest}',{})",
+            now_ms + 200
+        ))
+        .await
+        .unwrap();
+    let nine_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(auth),
+        json!({"ref": "offering:off-nine", "facet": "eligibility"})
+            .to_string()
+            .into(),
+    )
+    .await;
+    assert_eq!(nine_resp.status(), axum::http::StatusCode::OK);
+    let nine_bytes = axum::body::to_bytes(nine_resp.into_body(), 8192)
+        .await
+        .unwrap();
+    let nine_json: Value = serde_json::from_slice(&nine_bytes).unwrap();
+    assert_eq!(nine_json["data"]["state"], "unresolved", "{nine_json}");
+    assert_eq!(nine_json["data"]["selectable"], false);
+}

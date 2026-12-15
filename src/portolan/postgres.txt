@@ -88,8 +88,11 @@ notification_deliveries
 notification_intents
 offerings
 oidc_logout_jtis
+p10_account_grants
 p10_admission_freezes
 p10_admission_records
+p10_management_profiles
+p10_profile_bindings
 p10_reservation_ledger
 passive_spend_ledger
 peer_notices

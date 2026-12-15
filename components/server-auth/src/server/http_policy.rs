@@ -545,7 +545,32 @@ fn classify_automation_route(path: &str, method: &Method) -> Option<RouteAuth> {
 }
 
 fn classify_scoped_product_route(path: &str, method: &Method) -> Option<RouteAuth> {
-    classify_automation_route(path, method).or_else(|| classify_supply_route(path, method))
+    classify_automation_route(path, method)
+        .or_else(|| classify_supply_route(path, method))
+        .or_else(|| classify_admission_route(path, method))
+}
+
+/// Closed route classification for P10-C Admission Management endpoints
+/// (`/api/admission/...`, `req-v2a106`, `req-v2a108`).
+/// Unknown subpaths fall through to default-deny `AdminOperator`.
+/// Owner-only endpoints additionally enforce `AdminRole::Owner` (and
+/// `is_person()` / Cardea step-up for sovereign or widening actions) inside handlers.
+fn classify_admission_route(path: &str, method: &Method) -> Option<RouteAuth> {
+    let rest = path.strip_prefix("/api/admission/")?;
+    let segs: Vec<&str> = rest.split('/').collect();
+    if segs.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    match (method.as_str(), segs.as_slice()) {
+        ("GET" | "HEAD", ["grants", "visible"]) => Some(RouteAuth::Product),
+        ("GET" | "HEAD", ["grants" | "profiles" | "metrics"])
+        | ("GET" | "HEAD", ["profiles", _, _]) => Some(RouteAuth::ProductOperator),
+        ("POST", ["grants"])
+        | ("POST", ["grants", _, "revoke"])
+        | ("PUT", ["profiles", _, _])
+        | ("POST", ["profiles", _, _, "archive" | "bind"]) => Some(RouteAuth::ProductOperator),
+        _ => None,
+    }
 }
 
 /// Closed owner-only route classification for Model Supply endpoints (`/api/supply/...`).

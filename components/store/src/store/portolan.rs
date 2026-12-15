@@ -287,6 +287,32 @@ macro_rules! journal {
                     for provider in providers{self.shadow_defaults(&mut tx,owner,provider).await?;}
                 }
                 documents.extend(baseline::defaults(settings,defaults_owner)?);
+                let p10_profiles: Vec<(String, String, String, String, String)> = sql::query_as(
+                    "SELECT p.owner_user_id, p.kind, p.slug, p.payload_json, p.dependencies_json \
+                     FROM p10_management_profiles p \
+                     WHERE NOT p.archived \
+                       AND NOT EXISTS ( \
+                         SELECT 1 FROM p10_management_profiles n \
+                         WHERE n.owner_user_id = p.owner_user_id AND n.kind = p.kind \
+                           AND n.slug = p.slug AND n.revision > p.revision \
+                       ) \
+                     ORDER BY p.owner_user_id, p.kind, p.slug",
+                )
+                .fetch_all(&mut *tx)
+                .await?;
+                for (owner, kind_str, slug, payload_json, deps_json) in p10_profiles {
+                    let kind = super::p10_management::P10ProfileKind::parse(&kind_str)?;
+                    let deps: Vec<super::p10_management::P10ProfileDependency> =
+                        serde_json::from_str(&deps_json)?;
+                    let doc = super::p10_management::portolan_profile_projection(
+                        kind,
+                        &slug,
+                        &payload_json,
+                        &deps,
+                        false,
+                    )?;
+                    documents.push((owner, doc));
+                }
                 for (owner,projection) in baseline::changes(history,documents,&derived,inserted.rows_affected()==1 || reconcile)? {
                     let digest=hex_sha256(projection.as_bytes());
                     self.append_portolan(&mut tx,Edit{
