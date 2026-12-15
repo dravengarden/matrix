@@ -1147,7 +1147,7 @@ mod tests {
         };
         for statement in [
             "ALTER TABLE p10_reservation_ledger ADD CONSTRAINT p10_durable_sync CHECK(current_setting('synchronous_commit')='on')",
-            "INSERT INTO p10_admission_records VALUES ('o','adm-00000001','s',0,'eff-00000001','op-p10-1',repeat('c',64),'pre_p7',NULL,NULL,'{}','Ovh','Hawk','g1',repeat('d',64),1,'admitted',NULL,1000)",
+            "INSERT INTO p10_admission_records VALUES ('o','adm-00000001','s',0,'eff-00000001','op-p10-1',repeat('e',64),1,1,'[[\"global\",\"launch\"]]',repeat('c',64),'pre_p7',NULL,NULL,'{}','Ovh','Hawk','g1',repeat('d',64),1,'admitted',NULL,1000)",
         ] {
             source.execute_for_test(statement).await.unwrap();
         }
@@ -1213,6 +1213,13 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(adm.session_id, "s");
+        assert_eq!(adm.intent_digest, "e".repeat(64));
+        assert_eq!(adm.policy_revision, 1);
+        assert_eq!(adm.pricing_revision, 1);
+        assert_eq!(
+            adm.freeze_keys,
+            vec![("global".to_owned(), "launch".to_owned())]
+        );
         let res = target.load_p10_reservation(key).await.unwrap().unwrap();
         assert_eq!(res.state, P10ReservationState::Unknown);
         assert_eq!(res.bound_amount, 25_000);

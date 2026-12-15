@@ -83,6 +83,10 @@ pub struct P10AdmissionRecord {
     pub incarnation: i64,
     pub effect_id: String,
     pub operation_id: String,
+    pub intent_digest: String,
+    pub policy_revision: i64,
+    pub pricing_revision: i64,
+    pub freeze_keys: Vec<(String, String)>,
     pub legacy_binding_digest: String,
     pub cohort: P10AdmissionCohort,
     pub required_policy_schema: Option<i64>,
@@ -107,6 +111,9 @@ pub struct NewP10AdmissionRecord {
     pub incarnation: i64,
     pub effect_id: String,
     pub operation_id: String,
+    pub intent_digest: String,
+    pub policy_revision: i64,
+    pub pricing_revision: i64,
     pub legacy_binding_digest: String,
     pub cohort: P10AdmissionCohort,
     pub required_policy_schema: Option<i64>,
@@ -329,6 +336,10 @@ pub(super) struct AdmissionRow {
     pub incarnation: i64,
     pub effect_id: String,
     pub operation_id: String,
+    pub intent_digest: String,
+    pub policy_revision: i64,
+    pub pricing_revision: i64,
+    pub freeze_keys_json: String,
     pub legacy_binding_digest: String,
     pub cohort: String,
     pub required_policy_schema: Option<i64>,
@@ -353,6 +364,10 @@ impl AdmissionRow {
             incarnation: self.incarnation,
             effect_id: self.effect_id,
             operation_id: self.operation_id,
+            intent_digest: self.intent_digest,
+            policy_revision: self.policy_revision,
+            pricing_revision: self.pricing_revision,
+            freeze_keys: decode_freeze_pairs(&self.freeze_keys_json)?,
             legacy_binding_digest: self.legacy_binding_digest,
             cohort: P10AdmissionCohort::parse(&self.cohort)?,
             required_policy_schema: self.required_policy_schema,
@@ -425,9 +440,10 @@ pub(super) const FREEZE_COLS: &str = "scope, capability, state, enforcement_enab
     freeze_epoch, evidence_digest, evidence_observed_at_ms, frozen_at_ms, updated_at_ms, \
     unfrozen_at_ms, queued_intent_preserved, in_flight_drained, min_reader_schema";
 pub(super) const ADMISSION_COLS: &str = "owner_user_id, admission_id, session_id, incarnation, \
-    effect_id, operation_id, legacy_binding_digest, cohort, required_policy_schema, policy_digest, \
-    derived_maximum_json, runtime_enrollment, execution_enrollment, supply_generation, \
-    floor_digest, lease_epoch, decision, refusal_code, created_at_ms";
+    effect_id, operation_id, intent_digest, policy_revision, pricing_revision, freeze_keys_json, \
+    legacy_binding_digest, cohort, required_policy_schema, policy_digest, derived_maximum_json, \
+    runtime_enrollment, execution_enrollment, supply_generation, floor_digest, lease_epoch, \
+    decision, refusal_code, created_at_ms";
 pub(super) const RESERVATION_COLS: &str = "owner_user_id, operation_id, effect_id, pool, \
     window_id, kind, intent_digest, policy_revision, pricing_revision, lease_epoch, limit_amount, \
     bound_amount, charged_amount, state, dispatched, receipt_ref, admission_id, freeze_keys_json, \
@@ -622,6 +638,9 @@ pub(super) fn validate_admission_input(req: &NewP10AdmissionRecord) -> Result<()
             && req.incarnation >= 0
             && valid_text(&req.effect_id)
             && valid_text(&req.operation_id)
+            && is_lower_hex64(&req.intent_digest)
+            && req.policy_revision > 0
+            && req.pricing_revision > 0
             && is_lower_hex64(&req.legacy_binding_digest)
             && !req.derived_maximum_json.is_empty()
             && valid_text(&req.runtime_enrollment)

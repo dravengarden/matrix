@@ -532,14 +532,20 @@ impl Store {
             .is_some_and(|r| r.state == P10FreezeState::Open && r.enforcement_enabled))
     }
 
-    /// Persist a durable P10 admission record linked to a legacy or native session
-    /// without mutating `sessions` or `session_agents`.
+    /// Persist a non-admitted (`denied` / `deferred`) P10 admission audit record
+    /// without mutating `sessions` or `session_agents`. `admitted` effects MUST
+    /// be recorded atomically with reservations via [`Self::p10_admit_legacy_and_hold`].
     pub async fn p10_append_admission(
         &self,
         req: &NewP10AdmissionRecord,
     ) -> Result<P10AdmissionRecord> {
+        ensure!(
+            req.decision != P10AdmissionDecision::Admitted,
+            "admitted effects must be recorded atomically with reservations via p10_admit_legacy_and_hold"
+        );
         validate_admission_input(req)?;
         let freeze_pairs = collect_freeze_pairs(&req.freeze_scopes, &req.freeze_capabilities)?;
+        let freeze_keys_json = encode_freeze_pairs(&freeze_pairs)?;
         let freeze_locks = freeze_lock_keys(&freeze_pairs);
         let lock_key = format!("matrix:p10:ledger:{}", req.owner_user_id);
         let row: AdmissionRow = write_backend!(self, "p10_admission_ledger::record", tx, is_pg, {
@@ -555,10 +561,11 @@ impl Store {
             sql::query(
                 "INSERT INTO p10_admission_records \
                  (owner_user_id,admission_id,session_id,incarnation,effect_id,operation_id,\
+                  intent_digest,policy_revision,pricing_revision,freeze_keys_json,\
                   legacy_binding_digest,cohort,required_policy_schema,policy_digest,\
                   derived_maximum_json,runtime_enrollment,execution_enrollment,supply_generation,\
                   floor_digest,lease_epoch,decision,refusal_code,created_at_ms) \
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)",
             )
             .bind(&req.owner_user_id)
             .bind(&req.admission_id)
@@ -566,6 +573,10 @@ impl Store {
             .bind(req.incarnation)
             .bind(&req.effect_id)
             .bind(&req.operation_id)
+            .bind(&req.intent_digest)
+            .bind(req.policy_revision)
+            .bind(req.pricing_revision)
+            .bind(&freeze_keys_json)
             .bind(&req.legacy_binding_digest)
             .bind(req.cohort.as_str())
             .bind(req.required_policy_schema)
@@ -880,12 +891,18 @@ impl Store {
             )
             .fetch_one(&mut *tx)
             .await?;
-            let raw_keys: Vec<String> =
+            let res_keys: Vec<String> =
                 sql::query_scalar("SELECT DISTINCT freeze_keys_json FROM p10_reservation_ledger")
                     .fetch_all(&mut *tx)
                     .await?;
+            let adm_keys: Vec<String> = sql::query_scalar(
+                "SELECT DISTINCT freeze_keys_json FROM p10_admission_records \
+                 WHERE decision = 'admitted'",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
             let mut affected_freeze_pairs = BTreeSet::new();
-            for raw in raw_keys {
+            for raw in res_keys.into_iter().chain(adm_keys) {
                 for pair in decode_freeze_pairs(&raw)? {
                     affected_freeze_pairs.insert(pair);
                 }

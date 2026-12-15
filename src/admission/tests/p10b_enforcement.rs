@@ -505,7 +505,13 @@ async fn legacy_pre_p7_and_p7_sessions_resume_on_immutable_bindings_with_separat
             floor_digest: &"b".repeat(64),
             current_floors: &widened_floors,
             recorded_pre_p7_legacy_maximum: None,
-            budget_limits: &[],
+            budget_limits: &[(
+                "pool-p7".into(),
+                "w-1".into(),
+                HardKind::UsdMicros,
+                500_000,
+                Some(40_000),
+            )],
             freeze_scopes: &["global"],
             freeze_capabilities: &["launch"],
             now_ms: 200_200,
@@ -1277,12 +1283,115 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
 
     // Finding 8 on PostgreSQL: direct SQL insert with cohort='p7_schema_v1' and NULL required_policy_schema is rejected.
     let null_p7_sql = format!(
-        "INSERT INTO p10_admission_records VALUES ('{OWNER_ALICE}','adm-bad-pg','{p7_id}',1,'eff-bad','op-bad','{}','p7_schema_v1',NULL,'{}','{{}}','Ovh','Hawk','g1','{}',1,'admitted',NULL,500350)",
+        "INSERT INTO p10_admission_records VALUES ('{OWNER_ALICE}','adm-bad-pg','{p7_id}',1,'eff-bad','op-bad','{}',1,1,'[[\"global\",\"launch\"]]','{}','p7_schema_v1',NULL,'{}','{{}}','Ovh','Hawk','g1','{}',1,'admitted',NULL,500350)",
+        "4".repeat(64),
         "1".repeat(64),
         "2".repeat(64),
         "3".repeat(64),
     );
     assert!(store.execute_for_test(&null_p7_sql).await.is_err());
+
+    // R2 Finding on PostgreSQL:
+    // (a) Uncapped empty-budget admission attempt is refused with zero stranded rows.
+    let uncapped_floors = p7_floors(500_000)
+        .into_iter()
+        .map(|mut f| {
+            f.policy.spend_micros = None;
+            f.policy.concurrency = None;
+            f
+        })
+        .collect::<Vec<_>>();
+    let uncapped_legacy = EffectivePolicy::default();
+    assert!(
+        admit_and_reserve_legacy_session_effect(
+            &store,
+            &LegacyEffectResumeRequest {
+                owner_user_id: OWNER_ALICE,
+                admission_id: "adm-pg-empty-budget",
+                session_id: &pre_p7_id,
+                effect_id: "eff-pg-empty",
+                operation_id: "op-pg-empty",
+                intent_digest: &"9".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                runtime_enrollment: "Hawk",
+                execution_enrollment: "Hawk",
+                supply_generation: "g1",
+                floor_digest: &"c".repeat(64),
+                current_floors: &uncapped_floors,
+                recorded_pre_p7_legacy_maximum: Some(&uncapped_legacy),
+                budget_limits: &[],
+                freeze_scopes: &["global"],
+                freeze_capabilities: &["launch"],
+                now_ms: 500_360,
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        store
+            .load_p10_admission(OWNER_ALICE, "adm-pg-empty-budget")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // (b) Replaying adm-pg-pre-1 with changed intent_digest, policy_revision, pricing_revision,
+    // or freeze_keys is refused on PostgreSQL.
+    for (bad_intent, bad_pol, bad_price, bad_caps) in [
+        ("f".repeat(64), 1, 1, &["launch"][..]),
+        ("a".repeat(64), 2, 1, &["launch"][..]),
+        ("a".repeat(64), 1, 2, &["launch"][..]),
+        ("a".repeat(64), 1, 1, &["deliver"][..]),
+    ] {
+        assert!(
+            admit_and_reserve_legacy_session_effect(
+                &store,
+                &LegacyEffectResumeRequest {
+                    owner_user_id: OWNER_ALICE,
+                    admission_id: "adm-pg-pre-1",
+                    session_id: &pre_p7_id,
+                    effect_id: "eff-pg-1",
+                    operation_id: "op-pg-1",
+                    intent_digest: &bad_intent,
+                    policy_revision: bad_pol,
+                    pricing_revision: bad_price,
+                    lease_epoch: 1,
+                    runtime_enrollment: "Hawk",
+                    execution_enrollment: "Hawk",
+                    supply_generation: "g1",
+                    floor_digest: &"c".repeat(64),
+                    current_floors: &floors,
+                    recorded_pre_p7_legacy_maximum: Some(&legacy_max),
+                    budget_limits: &[(
+                        "pool-pg".into(),
+                        "w-pg".into(),
+                        HardKind::UsdMicros,
+                        200_000,
+                        Some(50_000),
+                    )],
+                    freeze_scopes: &["global"],
+                    freeze_capabilities: bad_caps,
+                    now_ms: 500_000,
+                },
+            )
+            .await
+            .is_err()
+        );
+    }
+
+    // (c) Direct admitted row carrying extra freeze pair ("global","deliver") blocks downgrade on
+    // PostgreSQL until ("global","deliver") is also frozen (proving p10_admission_records.freeze_keys_json
+    // is included in evaluate_class_b_downgrade's affected_freeze_pairs).
+    let extra_adm_sql = format!(
+        "INSERT INTO p10_admission_records VALUES ('{OWNER_ALICE}','adm-pg-extra-freeze','{pre_p7_id}',1700000001000,'eff-pg-extra','op-pg-extra','{}',1,1,'[[\"global\",\"deliver\"]]','{}','pre_p7',NULL,NULL,'{{}}','Hawk','Hawk','g1','{}',1,'admitted',NULL,500370)",
+        "5".repeat(64),
+        "6".repeat(64),
+        "7".repeat(64),
+    );
+    store.execute_for_test(&extra_adm_sql).await.unwrap();
 
     // Finding 5 on PostgreSQL: freezing with in_flight_drained=true is refused while op-pg-1 is still prepared.
     assert!(
@@ -1364,6 +1473,28 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
         .await
         .unwrap();
 
+    // Downgrade MUST STILL BE REFUSED because adm-pg-extra-freeze references unfrozen ("global","deliver")!
+    let unfrozen_adm_pair = check_class_b_rollback(&store, &pg_target).await.unwrap();
+    assert!(!unfrozen_adm_pair.allowed);
+    assert!(
+        unfrozen_adm_pair
+            .refusals
+            .contains(&ClassBDowngradeRefusal::FreezeNotPersisted)
+    );
+
+    // Freeze ("global","deliver") too -> now all reservation & admission freeze pairs are frozen and drained!
+    store
+        .p10_freeze_admission(&P10FreezeRequest {
+            scope: "global".into(),
+            capability: "deliver".into(),
+            reason: "pg-copy-check-deliver".into(),
+            in_flight_drained: true,
+            min_reader_schema: 1,
+            now_ms: 500_470,
+        })
+        .await
+        .unwrap();
+
     // Copy PostgreSQL -> SQLite and verify exact parity across all P10-B tables.
     let copy_url = format!("sqlite://{}", dir.path().join("pg-copy.sqlite").display());
     crate::store::postgres_to_sqlite(&pg_url, &copy_url, artifacts.clone())
@@ -1384,7 +1515,7 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
             .await
             .unwrap()
             .len(),
-        1
+        2
     );
     assert_eq!(
         copied
@@ -1393,6 +1524,18 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
             .unwrap()
             .len(),
         1
+    );
+    let copied_pre = copied
+        .load_p10_admission(OWNER_ALICE, "adm-pg-pre-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(copied_pre.intent_digest, "a".repeat(64));
+    assert_eq!(copied_pre.policy_revision, 1);
+    assert_eq!(copied_pre.pricing_revision, 1);
+    assert_eq!(
+        copied_pre.freeze_keys,
+        vec![("global".to_owned(), "launch".to_owned())]
     );
     let copied_exp = copied
         .p10_pool_exposure(
@@ -1410,7 +1553,7 @@ async fn postgres_p10b_ledger_freeze_legacy_resume_and_copy_parity() {
 
     let copied_rollback = check_class_b_rollback(&copied, &pg_target).await.unwrap();
     assert!(copied_rollback.allowed);
-    assert_eq!(copied_rollback.preserved_admission_rows, 2);
+    assert_eq!(copied_rollback.preserved_admission_rows, 3);
     assert_eq!(copied_rollback.preserved_reservation_rows, 2);
     assert_eq!(copied_rollback.preserved_uncertain_holds, 1);
 

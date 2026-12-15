@@ -176,6 +176,10 @@ pub(super) use read_shadow_session_tx;
 
 fn validate_atomic_request(req: &P10AtomicLegacyAdmissionRequest<'_>) -> Result<()> {
     ensure!(
+        !req.budget_limits.is_empty(),
+        "admitted effect requires at least one reservation dimension"
+    );
+    ensure!(
         valid_text(req.owner_user_id)
             && valid_text(req.admission_id)
             && valid_text(req.session_id)
@@ -247,6 +251,10 @@ fn verify_idempotent_replay(
             && existing_adm.incarnation == expected_adm.incarnation
             && existing_adm.effect_id == expected_adm.effect_id
             && existing_adm.operation_id == expected_adm.operation_id
+            && existing_adm.intent_digest == expected_adm.intent_digest
+            && existing_adm.policy_revision == expected_adm.policy_revision
+            && existing_adm.pricing_revision == expected_adm.pricing_revision
+            && existing_adm.freeze_keys == expected_freeze_pairs
             && existing_adm.legacy_binding_digest == expected_adm.legacy_binding_digest
             && existing_adm.cohort == expected_adm.cohort
             && existing_adm.required_policy_schema == expected_adm.required_policy_schema
@@ -316,6 +324,9 @@ fn build_expected_admission(
         incarnation: shadow.incarnation,
         effect_id: req.effect_id.to_owned(),
         operation_id: req.operation_id.to_owned(),
+        intent_digest: req.intent_digest.to_owned(),
+        policy_revision: req.policy_revision,
+        pricing_revision: req.pricing_revision,
         legacy_binding_digest,
         cohort,
         required_policy_schema,
@@ -340,14 +351,15 @@ fn build_expected_admission(
 }
 
 macro_rules! insert_admission_tx {
-    ($tx:expr, $adm:expr) => {{
+    ($tx:expr, $adm:expr, $freeze_keys_json:expr) => {{
         sql::query(
             "INSERT INTO p10_admission_records \
              (owner_user_id,admission_id,session_id,incarnation,effect_id,operation_id,\
+              intent_digest,policy_revision,pricing_revision,freeze_keys_json,\
               legacy_binding_digest,cohort,required_policy_schema,policy_digest,\
               derived_maximum_json,runtime_enrollment,execution_enrollment,supply_generation,\
               floor_digest,lease_epoch,decision,refusal_code,created_at_ms) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)",
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)",
         )
         .bind(&$adm.owner_user_id)
         .bind(&$adm.admission_id)
@@ -355,6 +367,10 @@ macro_rules! insert_admission_tx {
         .bind($adm.incarnation)
         .bind(&$adm.effect_id)
         .bind(&$adm.operation_id)
+        .bind(&$adm.intent_digest)
+        .bind($adm.policy_revision)
+        .bind($adm.pricing_revision)
+        .bind($freeze_keys_json)
         .bind(&$adm.legacy_binding_digest)
         .bind($adm.cohort.as_str())
         .bind($adm.required_policy_schema)
@@ -481,14 +497,10 @@ impl Store {
             let shadow = read_shadow_session_tx!(tx, is_pg, req.owner_user_id, req.session_id)
                 .context("legacy session not found")?;
             let (expected_adm, clamped, derived_maximum) = prepare_atomic_plan(req, &shadow)?;
-            let batch = if clamped.is_empty() {
-                Vec::new()
-            } else {
-                prepare_reservation_batch(req.owner_user_id, &clamped)?
-            };
+            let batch = prepare_reservation_batch(req.owner_user_id, &clamped)?;
             let existing_rows = load_existing_admissions_tx!(tx, &expected_adm);
             if existing_rows.is_empty() {
-                let admission = insert_admission_tx!(tx, &expected_adm);
+                let admission = insert_admission_tx!(tx, &expected_adm, &freeze_keys_json);
                 let mut reservations = Vec::with_capacity(batch.len());
                 for (res_req, bound) in &batch {
                     let row = reserve_one_tx!(tx, res_req, *bound, &freeze_keys_json);

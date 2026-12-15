@@ -28,6 +28,10 @@ CREATE TABLE p10_admission_records (
     incarnation BIGINT NOT NULL CHECK (incarnation >= 0),
     effect_id TEXT NOT NULL CHECK (length(effect_id) > 0),
     operation_id TEXT NOT NULL CHECK (length(operation_id) > 0),
+    intent_digest TEXT NOT NULL CHECK (length(intent_digest) = 64),
+    policy_revision BIGINT NOT NULL CHECK (policy_revision > 0),
+    pricing_revision BIGINT NOT NULL CHECK (pricing_revision > 0),
+    freeze_keys_json TEXT NOT NULL CHECK (length(freeze_keys_json) > 2 AND freeze_keys_json <> '[]'),
     legacy_binding_digest TEXT NOT NULL CHECK (length(legacy_binding_digest) = 64),
     cohort TEXT NOT NULL CHECK (cohort IN ('pre_p7', 'p7_schema_v1', 'p10_native')),
     required_policy_schema BIGINT CHECK (

@@ -2,9 +2,10 @@ use super::p10b_enforcement::{OWNER_ALICE, p7_floors, seed_pre_p7_and_p7_session
 use super::*;
 use crate::store::Store;
 use crate::store::admission_ledger::{
-    ClassBDowngradeRefusal, DowngradePathDisable, EnforcementGuardSupport, NewP10Reservation,
-    P10FreezeRequest, P10HardKind, P10ReservationKey, P10ReservationState,
-    P10ReservationTransition, P10UnfreezeRequest, TargetReaderCapabilities,
+    ClassBDowngradeRefusal, DowngradePathDisable, EnforcementGuardSupport, NewP10AdmissionRecord,
+    NewP10Reservation, P10AdmissionCohort, P10AdmissionDecision, P10FreezeRequest, P10HardKind,
+    P10ReservationKey, P10ReservationState, P10ReservationTransition, P10UnfreezeRequest,
+    TargetReaderCapabilities, compute_legacy_binding_digest,
 };
 use crate::store::policy_profiles::EffectivePolicy;
 
@@ -931,7 +932,8 @@ async fn r1_sql_check_rejects_null_required_policy_schema_for_p7_cohort() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_sqlite_store(&dir, "r1-check.sqlite").await;
     let sql = format!(
-        "INSERT INTO p10_admission_records VALUES ('{OWNER_ALICE}','adm-null-p7','sess-1',1,'eff-1','op-1','{}','p7_schema_v1',NULL,'{}','{{}}','Ovh','Hawk','g1','{}',1,'admitted',NULL,60000)",
+        "INSERT INTO p10_admission_records VALUES ('{OWNER_ALICE}','adm-null-p7','sess-1',1,'eff-1','op-1','{}',1,1,'[[\"global\",\"launch\"]]','{}','p7_schema_v1',NULL,'{}','{{}}','Ovh','Hawk','g1','{}',1,'admitted',NULL,60000)",
+        "4".repeat(64),
         "1".repeat(64),
         "2".repeat(64),
         "3".repeat(64),
@@ -940,5 +942,269 @@ async fn r1_sql_check_rejects_null_required_policy_schema_for_p7_cohort() {
         store.execute_for_test(&sql).await.is_err(),
         "DB CHECK constraint must reject cohort='p7_schema_v1' with required_policy_schema IS NULL"
     );
+    store.close_for_test().await;
+}
+
+/// R2 Finding:
+/// (a) Uncapped empty-budget admission attempt is refused rather than creating an
+///     untracked reservation-less admitted row (and standalone `p10_append_admission`
+///     refuses `Admitted` while still allowing `Denied` audit rows with all 4 fields).
+/// (b) Replaying an admission with changed `intent_digest`, `policy_revision`,
+///     `pricing_revision`, or `freeze_keys_json` (`freeze_scopes`/`freeze_capabilities`)
+///     is refused.
+/// (c) `evaluate_class_b_downgrade` includes `p10_admission_records.freeze_keys_json`
+///     and refuses downgrade if any admitted freeze pair is unfrozen.
+#[tokio::test]
+async fn r2_uncapped_empty_budget_refused_replay_checks_all_fields_and_downgrade_checks_admitted_freezes()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_sqlite_store(&dir, "r2-admission-invariants.sqlite").await;
+    let (pre_p7_id, _, _, _) = seed_pre_p7_and_p7_sessions(&store).await;
+    let uncapped_floors = p7_floors(500_000)
+        .into_iter()
+        .map(|mut f| {
+            f.policy.spend_micros = None;
+            f.policy.concurrency = None;
+            f
+        })
+        .collect::<Vec<_>>();
+    let uncapped_max = EffectivePolicy::default();
+
+    // (a1) Uncapped legacy session with empty budget_limits MUST be refused.
+    assert!(
+        admit_and_reserve_legacy_session_effect(
+            &store,
+            &LegacyEffectResumeRequest {
+                owner_user_id: OWNER_ALICE,
+                admission_id: "adm-r2-empty",
+                session_id: &pre_p7_id,
+                effect_id: "eff-r2-empty",
+                operation_id: "op-r2-empty",
+                intent_digest: &"1".repeat(64),
+                policy_revision: 1,
+                pricing_revision: 1,
+                lease_epoch: 1,
+                runtime_enrollment: "Hawk",
+                execution_enrollment: "Hawk",
+                supply_generation: "g1",
+                floor_digest: &"a".repeat(64),
+                current_floors: &uncapped_floors,
+                recorded_pre_p7_legacy_maximum: Some(&uncapped_max),
+                budget_limits: &[],
+                freeze_scopes: &["global"],
+                freeze_capabilities: &["launch"],
+                now_ms: 70_000,
+            },
+        )
+        .await
+        .is_err(),
+        "uncapped empty-budget admission must be refused"
+    );
+    assert!(
+        store
+            .load_p10_admission(OWNER_ALICE, "adm-r2-empty")
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // (a2) Standalone p10_append_admission refuses Admitted (cannot create orphan admitted row),
+    //      while recording a Denied audit row persists all 4 fields cleanly.
+    let shadow = store
+        .read_shadow_session(OWNER_ALICE, &pre_p7_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let legacy_digest = compute_legacy_binding_digest(&shadow).unwrap();
+    let orphan_admitted = NewP10AdmissionRecord {
+        owner_user_id: OWNER_ALICE.into(),
+        admission_id: "adm-r2-orphan".into(),
+        session_id: pre_p7_id.clone(),
+        incarnation: shadow.incarnation,
+        effect_id: "eff-r2-orphan".into(),
+        operation_id: "op-r2-orphan".into(),
+        intent_digest: "2".repeat(64),
+        policy_revision: 3,
+        pricing_revision: 4,
+        legacy_binding_digest: legacy_digest.clone(),
+        cohort: P10AdmissionCohort::PreP7,
+        required_policy_schema: None,
+        policy_digest: None,
+        derived_maximum_json: "{}".into(),
+        runtime_enrollment: "Hawk".into(),
+        execution_enrollment: "Hawk".into(),
+        supply_generation: "g1".into(),
+        floor_digest: "a".repeat(64),
+        lease_epoch: 1,
+        decision: P10AdmissionDecision::Admitted,
+        refusal_code: None,
+        verify_legacy_session: true,
+        freeze_scopes: vec!["global".into()],
+        freeze_capabilities: vec!["launch".into()],
+        now_ms: 70_050,
+    };
+    assert!(store.p10_append_admission(&orphan_admitted).await.is_err());
+
+    let mut denied_audit = orphan_admitted;
+    denied_audit.admission_id = "adm-r2-denied".into();
+    denied_audit.effect_id = "eff-r2-denied".into();
+    denied_audit.decision = P10AdmissionDecision::Denied;
+    denied_audit.refusal_code = Some("budget".into());
+    let denied_row = store.p10_append_admission(&denied_audit).await.unwrap();
+    assert_eq!(denied_row.intent_digest, "2".repeat(64));
+    assert_eq!(denied_row.policy_revision, 3);
+    assert_eq!(denied_row.pricing_revision, 4);
+    assert_eq!(
+        denied_row.freeze_keys,
+        vec![("global".to_owned(), "launch".to_owned())]
+    );
+
+    // (b) Admit with valid reservation, then verify changed intent_digest, policy_revision,
+    //     pricing_revision, or freeze_scopes/freeze_capabilities are ALL refused on replay.
+    let base_req = LegacyEffectResumeRequest {
+        owner_user_id: OWNER_ALICE,
+        admission_id: "adm-r2-ok",
+        session_id: &pre_p7_id,
+        effect_id: "eff-r2-ok",
+        operation_id: "op-r2-ok",
+        intent_digest: &"3".repeat(64),
+        policy_revision: 5,
+        pricing_revision: 7,
+        lease_epoch: 1,
+        runtime_enrollment: "Hawk",
+        execution_enrollment: "Hawk",
+        supply_generation: "g1",
+        floor_digest: &"a".repeat(64),
+        current_floors: &uncapped_floors,
+        recorded_pre_p7_legacy_maximum: Some(&uncapped_max),
+        budget_limits: &[(
+            "pool-r2".into(),
+            "w-r2".into(),
+            HardKind::Concurrency,
+            4,
+            Some(1),
+        )],
+        freeze_scopes: &["global"],
+        freeze_capabilities: &["launch"],
+        now_ms: 70_100,
+    };
+    let admitted = admit_and_reserve_legacy_session_effect(&store, &base_req)
+        .await
+        .unwrap();
+    assert_eq!(admitted.admission.intent_digest, "3".repeat(64));
+    assert_eq!(admitted.admission.policy_revision, 5);
+    assert_eq!(admitted.admission.pricing_revision, 7);
+    assert_eq!(
+        admitted.admission.freeze_keys,
+        vec![("global".to_owned(), "launch".to_owned())]
+    );
+    // Identical replay succeeds.
+    assert_eq!(
+        admit_and_reserve_legacy_session_effect(&store, &base_req)
+            .await
+            .unwrap(),
+        admitted
+    );
+    // Changed intent_digest, policy_revision, pricing_revision, freeze_scopes, or freeze_capabilities fail closed.
+    let bad_intent = "4".repeat(64);
+    for bad_req in [
+        LegacyEffectResumeRequest {
+            intent_digest: &bad_intent,
+            ..base_req
+        },
+        LegacyEffectResumeRequest {
+            policy_revision: 6,
+            ..base_req
+        },
+        LegacyEffectResumeRequest {
+            pricing_revision: 8,
+            ..base_req
+        },
+        LegacyEffectResumeRequest {
+            freeze_scopes: &["tenant-x"],
+            ..base_req
+        },
+        LegacyEffectResumeRequest {
+            freeze_capabilities: &["deliver"],
+            ..base_req
+        },
+    ] {
+        assert!(
+            admit_and_reserve_legacy_session_effect(&store, &bad_req)
+                .await
+                .is_err(),
+            "changed replay fields must be refused"
+        );
+    }
+
+    // (c) Drain the reservation, freeze ("global","launch"), and insert an admitted record
+    //     whose freeze_keys_json includes an unfrozen pair ("global","deliver"):
+    //     evaluate_class_b_downgrade MUST refuse with FreezeNotPersisted until ("global","deliver")
+    //     is also frozen!
+    let k_ok = P10ReservationKey {
+        owner_user_id: OWNER_ALICE.into(),
+        operation_id: "op-r2-ok".into(),
+        effect_id: "eff-r2-ok".into(),
+        pool: "pool-r2".into(),
+        window_id: "w-r2".into(),
+        kind: P10HardKind::Concurrency,
+    };
+    store
+        .p10_transition_reservation(
+            &k_ok,
+            &P10ReservationTransition::MarkNonDispatch {
+                receipt_ref: "rcpt-r2-nd".into(),
+            },
+            70_150,
+        )
+        .await
+        .unwrap();
+    store
+        .p10_freeze_admission(&P10FreezeRequest {
+            scope: "global".into(),
+            capability: "launch".into(),
+            reason: "r2-downgrade".into(),
+            in_flight_drained: true,
+            min_reader_schema: 1,
+            now_ms: 70_200,
+        })
+        .await
+        .unwrap();
+    let extra_adm_sql = format!(
+        "INSERT INTO p10_admission_records VALUES ('{OWNER_ALICE}','adm-r2-extra','{pre_p7_id}',{},'eff-r2-extra','op-r2-extra','{}',1,1,'[[\"global\",\"deliver\"]]','{legacy_digest}','pre_p7',NULL,NULL,'{{}}','Hawk','Hawk','g1','{}',1,'admitted',NULL,70210)",
+        shadow.incarnation,
+        "8".repeat(64),
+        "a".repeat(64),
+    );
+    store.execute_for_test(&extra_adm_sql).await.unwrap();
+
+    let refused = check_class_b_rollback(&store, &compatible_target())
+        .await
+        .unwrap();
+    assert!(!refused.allowed);
+    assert!(
+        refused
+            .refusals
+            .contains(&ClassBDowngradeRefusal::FreezeNotPersisted),
+        "unfrozen freeze_keys_json on p10_admission_records must block Class B downgrade"
+    );
+
+    store
+        .p10_freeze_admission(&P10FreezeRequest {
+            scope: "global".into(),
+            capability: "deliver".into(),
+            reason: "r2-downgrade-deliver".into(),
+            in_flight_drained: true,
+            min_reader_schema: 1,
+            now_ms: 70_250,
+        })
+        .await
+        .unwrap();
+    let allowed = check_class_b_rollback(&store, &compatible_target())
+        .await
+        .unwrap();
+    assert!(allowed.allowed);
+    assert!(allowed.refusals.is_empty());
+
     store.close_for_test().await;
 }
