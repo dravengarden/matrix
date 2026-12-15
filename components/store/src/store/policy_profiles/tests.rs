@@ -163,6 +163,8 @@ async fn projection_contract(url: &str) -> anyhow::Result<()> {
             .is_err()
     );
     db.insert_session(&meta).await?;
+    check_creation_recovery(&db, &meta.id, &agent).await?;
+    check_local_creation(&db, &d).await?;
     let frozen = db.frozen_policy(&meta.id).await?.unwrap();
     db.revise_agent("root", &agent, 1, "Next", &d, false)
         .await?;
@@ -811,6 +813,22 @@ async fn additions(
 }
 
 async fn reject_superseded(db: &crate::store::Store, agent: &str, inputs: &[Floor]) {
+    let key = "session_context:stage-test";
+    let saved = db.get_setting(key).await.unwrap().unwrap();
+    assert!(
+        !db.stage_context_at_head(
+            key,
+            Some(&saved),
+            &serde_json::json!({"revision":2}),
+            "root",
+            agent,
+            1
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(db.get_setting(key).await.unwrap(), Some(saved));
+    assert!(db.registration_intent("superseded", "root").await.is_err());
     assert_eq!(
         db.reserve_head_policy("superseded", "root", agent, 1, inputs)
             .await
@@ -818,4 +836,71 @@ async fn reject_superseded(db: &crate::store::Store, agent: &str, inputs: &[Floo
             .to_string(),
         "agent_conflict"
     );
+}
+
+async fn check_creation_recovery(
+    db: &crate::store::Store,
+    id: &str,
+    agent: &str,
+) -> anyhow::Result<()> {
+    let claim = serde_json::json!({"owner":"root","session_id":id,"pending":true});
+    db.claim_creation("lost", &claim).await?;
+    let conflict = serde_json::json!({"status":409,"body":"finalize failed"});
+    assert_eq!(
+        db.resolve_creation(&claim, Some(conflict)).await?["status"],
+        201
+    );
+    db.recover_creations().await?;
+    let result = db.creation_receipt("lost").await?.unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(result["body"].as_str().unwrap())?["session_id"],
+        id
+    );
+    let key = "session_context:stage-test";
+    let context = serde_json::json!({"revision":1});
+    assert!(
+        db.stage_context_at_head(key, None, &context, "root", agent, 1)
+            .await?
+    );
+    assert!(
+        !db.stage_context_at_head(key, None, &context, "root", agent, 1)
+            .await?
+    );
+    assert!(
+        !db.stage_context_at_head(key, Some(&context), &context, "root", agent, 2)
+            .await?
+    );
+    Ok(())
+}
+
+async fn check_local_creation(
+    db: &crate::store::Store,
+    d: &crate::store::reader_floor::AgentRevision,
+) -> anyhow::Result<()> {
+    let mut meta = crate::store::fixtures::session("local-policy-session");
+    meta.owner_user_id = Some("local".into());
+    let agent = db.create_agent("local", "Local", d, None).await?;
+    db.index_agent_resources().await?;
+    let mut inputs = floors();
+    let card = db.profile_cards("local").await?.pop().unwrap();
+    let registry::Resource::Profile(profile) = card.resource else {
+        unreachable!()
+    };
+    inputs.retain(|f| f.kind != Input::Profile);
+    inputs.push(Floor {
+        kind: Input::Profile,
+        id: card.id,
+        revision: 1,
+        policy: profile,
+    });
+    db.reserve_head_policy(&meta.id, "local", &agent, 1, &inputs)
+        .await?;
+    db.insert_session(&meta).await?;
+    db.bind_session_agent("local", &meta.id, &agent, 1, &meta.provider)
+        .await?;
+    assert_eq!(
+        db.frozen_policy(&meta.id).await?.unwrap().scope().owner,
+        "local"
+    );
+    Ok(())
 }

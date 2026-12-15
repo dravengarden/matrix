@@ -66,6 +66,12 @@ export async function runResourceChecks() {
           () => document.body.innerText.includes("Fixture skill"),
           "legacy integration link",
         );
+      if (
+        desktop &&
+        !document.querySelector('button[data-settings-shortcut="x"][aria-pressed="true"]')
+      )
+        throw new Error("Missing resource shortcut");
+      state.throttle = desktop ? "detail" : "facet";
       buttons()
         .find((el) => el.textContent?.includes("Automations"))!
         .click();
@@ -73,6 +79,7 @@ export async function runResourceChecks() {
       Array.from(document.querySelectorAll("button"))
         .find((b) => b.textContent?.includes("Fixture automation"))!
         .click();
+      if (desktop) await wait(() => document.body.innerText.includes("Retry in"), "detail retry");
       await wait(
         () => document.body.innerText.includes("revision · 4"),
         "read selected definition",
@@ -80,6 +87,7 @@ export async function runResourceChecks() {
       Array.from(document.querySelectorAll("button"))
         .find((b) => b.textContent === "bindings")!
         .click();
+      if (!desktop) await wait(() => document.body.innerText.includes("Retry in"), "facet retry");
       await wait(() => document.body.innerText.includes("observation-4"), "open facet");
       state.revision = 5;
       globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
@@ -154,7 +162,7 @@ function checkLabels(root: ReturnType<typeof createRoot>, host: HTMLElement) {
 function installFixture() {
   const keys: string[] = [];
 
-  const state = { revision: 4, hidden: false, lost: false, keys };
+  const state = { revision: 4, throttle: "", hidden: false, lost: false, keys };
   let deadline = 0;
   let throttled = false;
   globalThis.fetch = async (input, init) => {
@@ -178,7 +186,11 @@ function installFixture() {
       });
     if (path === "/api/cards/query") {
       const query = JSON.parse(String(init?.body));
-      if (query.describe && !throttled) {
+      if (
+        (query.describe && !throttled) ||
+        (query.ref && state.throttle === (query.facet ? "facet" : "detail"))
+      ) {
+        state.throttle = "";
         throttled = true;
         deadline = Date.now() + 1000;
         return new Response(null, { status: 429, headers: { "retry-after": "1" } });

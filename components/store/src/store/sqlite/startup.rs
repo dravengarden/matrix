@@ -147,7 +147,7 @@ impl SqliteStorage {
              execution_binding, cwd, title, origin, status, agent_session_id, \
              system, next_seq, queue, drafts, \
              config_options, config_preferences, mobile_review_state, folder_id, trashed_at_ms, last_usage, \
-             owner_user_id, \
+             COALESCE(owner_user_id, CASE WHEN required_policy_schema=1 THEN 'local' END) AS owner_user_id, \
              (SELECT username FROM users WHERE users.id = sessions.owner_user_id) AS owner_username, \
              (SELECT ts_ms FROM events INDEXED BY events_session_activity_idx \
               WHERE session_id = sessions.id AND {activity_predicate} \

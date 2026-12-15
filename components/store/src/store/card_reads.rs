@@ -26,12 +26,12 @@ impl Store {
         &self,
         owner: &str,
         kind: &str,
-    ) -> Result<Vec<(String, i64, i64, i64)>> {
+    ) -> Result<Vec<(String, i64, i64)>> {
         let query = if kind == "automation" {
-            "SELECT id,CAST(0 AS BIGINT),CAST(0 AS BIGINT),CAST(0 AS BIGINT) FROM automations WHERE owner_user_id=$1 ORDER BY id LIMIT 301".to_owned()
+            "SELECT id,CAST(0 AS BIGINT),CAST(0 AS BIGINT) FROM automations WHERE owner_user_id=$1 ORDER BY id LIMIT 301".to_owned()
         } else {
             let table = resource_table(kind)?;
-            format!("SELECT r.id,r.revision,COUNT(a.id),CAST(COALESCE(SUM(a.current_revision),0) AS BIGINT)
+            format!("SELECT r.id,r.revision,COUNT(a.id)
             FROM {table} r LEFT JOIN agent_{table} b ON b.owner_user_id=r.owner_user_id AND b.resource_id=r.id
             LEFT JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision AND NOT a.archived
             WHERE r.owner_user_id=$1 AND NOT r.archived AND r.schema_version=1 AND NOT EXISTS(SELECT 1 FROM {table} h WHERE h.owner_user_id=r.owner_user_id AND h.id=r.id AND h.revision>r.revision)
@@ -60,7 +60,7 @@ impl Store {
             _ => anyhow::bail!("invalid usage kind"),
         };
         let query = format!(
-            "SELECT COUNT(DISTINCT a.session_id),COUNT(*) FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE s.owner_user_id=$1 AND NOT s.system AND {field}=$2"
+            "SELECT COUNT(DISTINCT a.session_id),COUNT(*) FROM session_agents a JOIN sessions s ON s.id=a.session_id WHERE COALESCE(s.owner_user_id,CASE WHEN s.required_policy_schema=1 THEN 'local' END)=$1 AND NOT s.system AND {field}=$2"
         );
         Ok(both!(self, db, {
             sql::query_as(&query)
@@ -75,21 +75,35 @@ impl Store {
         owner: &str,
         kind: &str,
         id: &str,
-        offset: i64,
-        take: i64,
-    ) -> Result<Vec<(i64, String)>> {
+        offset: usize,
+        take: usize,
+    ) -> Result<(String, usize, Vec<(i64, String)>)> {
+        use futures::TryStreamExt;
+        use sha2::{Digest, Sha256};
         let table = resource_table(kind)?;
         let query = format!(
-            "SELECT b.resource_revision,b.agent_id FROM agent_{table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND b.resource_id=$2 AND NOT a.archived ORDER BY b.agent_id LIMIT $3 OFFSET $4"
+            "SELECT b.resource_revision,b.agent_id FROM agent_{table} b JOIN agents a ON a.owner_user_id=b.owner_user_id AND a.id=b.agent_id AND a.current_revision=b.agent_revision WHERE b.owner_user_id=$1 AND b.resource_id=$2 AND NOT a.archived ORDER BY b.agent_id,b.resource_revision"
         );
+        // One statement snapshot for both the digest and page. Keep only the
+        // admitted window, even for a resource shared across many Agents.
         Ok(both!(self, db, {
-            sql::query_as(&query)
+            let mut stream = sql::query_as::<_, (i64, String)>(&query)
                 .bind(owner)
                 .bind(id)
-                .bind(take)
-                .bind(offset)
-                .fetch_all(&db.pool)
-                .await?
+                .fetch(&db.pool);
+            let mut digest = Sha256::new();
+            let mut count = 0;
+            let mut page = Vec::new();
+            while let Some((rev, agent)) = stream.try_next().await? {
+                digest.update((agent.len() as u64).to_be_bytes());
+                digest.update(agent.as_bytes());
+                digest.update(rev.to_be_bytes());
+                if count >= offset && page.len() < take {
+                    page.push((rev, agent));
+                }
+                count += 1;
+            }
+            (format!("{:x}", digest.finalize()), count, page)
         }))
     }
     /// Project keys only. The Controller applies the same picker filter
@@ -263,8 +277,15 @@ mod tests {
             );
         }
         let scope = "service/owner/one";
-        assert!(db.claim_creation(scope).await.unwrap());
-        assert!(!db.claim_creation(scope).await.unwrap());
+        let claim = serde_json::json!({"pending":true,"session_id":"single","owner":"owner"});
+        assert!(db.claim_creation("interrupted", &claim).await.unwrap());
+        db.recover_creations().await.unwrap();
+        assert_eq!(
+            db.creation_receipt("interrupted").await.unwrap().unwrap()["status"],
+            409
+        );
+        assert!(db.claim_creation(scope, &claim).await.unwrap());
+        assert!(!db.claim_creation(scope, &claim).await.unwrap());
         assert!(
             db.creation_receipt("service/other/one")
                 .await
@@ -272,8 +293,8 @@ mod tests {
                 .is_none()
         );
         let receipt = serde_json::json!({"session_id":"single"});
-        db.finish_creation(scope, &receipt).await.unwrap();
-        assert!(db.finish_creation(scope, &receipt).await.is_err());
+        db.finish_creation(scope, &claim, &receipt).await.unwrap();
+        assert!(db.finish_creation(scope, &claim, &receipt).await.is_err());
         let reopened = Store::connect(&url, dir.path().join("artifacts"))
             .await
             .unwrap();
@@ -281,7 +302,7 @@ mod tests {
             reopened.creation_receipt(scope).await.unwrap(),
             Some(receipt)
         );
-        assert!(!reopened.claim_creation(scope).await.unwrap());
+        assert!(!reopened.claim_creation(scope, &claim).await.unwrap());
         assert_eq!(db.card_event_bounds("absent").await.unwrap(), (None, None));
         assert!(
             db.card_positions("absent", 0, 10, 8)

@@ -128,8 +128,9 @@ export function initialAgentId(
     .sort((a, b) => Number(Boolean(a.variant_of)) - Number(Boolean(b.variant_of)));
   const explicit = usable.find((a) => a.id === preferred);
   if (explicit) return explicit.id;
-  if (preferred && !session) return preferred;
+  if (preferred) return preferred;
   const bound = usable.find((a) => a.id === binding);
+  if (session && binding && !bound) return binding;
   if (session) {
     const same = usable.filter(
       (a) =>

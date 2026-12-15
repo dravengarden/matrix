@@ -273,6 +273,20 @@ export function CreateDialog({
             onClose();
             return;
         }
+        const pending = pendingKey();
+        if (pending) {
+            creatingRef.current = true;
+            setCreating(true);
+            void postCreateSession({ separate: false, idempotencyKey: pending }).then(
+                ({ session_id }) => setCreateError(`Creation completed. Open ${session_id} in Sessions.`),
+                (error) => setCreateError(createSessionFailureMessage(error)),
+            ).finally(() => {
+                if (!pendingKey()) createKeyRef.current = newUuid();
+                creatingRef.current = false;
+                setCreating(false);
+            });
+            return;
+        }
         if (creating || !placement.ready || !providerAvailable(provider) || !(choice.legacy ? presetAvailable : choice.selection) || !machineId || !cwd) return;
         if (directory && !sessionDirectories.folders.some((folder) => folder.id === directory)) {
             setCreateError("The Sessions directory was removed. Choose another directory or Global.");
@@ -644,7 +658,7 @@ export function CreateDialog({
     );
     const canCreate = !creating && (editingFolderDefault || (variant === "browser" ? browser.ready && (!folderName.trim() || folderName.trim().length <= 80) :
         variant === "folder" ? normalizeSessionFolderName(folderName) !== null && !folderPresetMismatch
-            : (choice.legacy ? subscription.allowed && presetAvailable : Boolean(choice.selection)) && placement.ready && providerAvailable(provider) && Boolean(provider && machineId && cwd)));
+            : Boolean(pendingKey()) || (choice.legacy ? subscription.allowed && presetAvailable : Boolean(choice.selection)) && placement.ready && providerAvailable(provider) && Boolean(provider && machineId && cwd)));
     const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : variant === "browser" ? "Create browser" : pendingKey() ? "Check creation" : choice.legacy ? "Create session" : "Start";
     const dialogTitle = editingFolderDefault ? FOLDER_DEFAULT_FIELDS[folderDefaultField!] : folderOnly ? "New folder" : "Create";
     // The cover sheet is the touch presentation. A Desktop window below the

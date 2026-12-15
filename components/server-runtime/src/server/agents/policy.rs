@@ -298,6 +298,12 @@ async fn reserve_orchestrated(
     .await
 }
 
+// Split placement must be fenced before the runtime returns its private cwd.
+type CreationDirectory<'a> = (
+    &'a crate::product_auth::ProductPrincipal,
+    Option<&'a str>,
+    Option<&'a str>,
+);
 pub(in crate::server) async fn reserve(
     state: &AppState,
     registration: &crate::core::SessionRegistration,
@@ -305,7 +311,7 @@ pub(in crate::server) async fn reserve(
     preset: Option<&str>,
     lineage: Option<(&str, bool)>,
     caller: CallerKind,
-    directory: Option<(&crate::product_auth::ProductPrincipal, Option<&str>)>,
+    directory: Option<CreationDirectory<'_>>,
 ) -> Result<(), String> {
     if state.store.is_none() && !state.product_auth_enabled && binding.is_none() {
         return Ok(());
@@ -339,12 +345,16 @@ pub(in crate::server) async fn reserve(
         return Err("policy_target_mismatch".into());
     }
     let runtime = &registration.machine_id;
-    let execution = registration.execution_binding.as_ref().and_then(|v| {
-        v.decode()
-            .ok()
-            .map(|b| b.environment.machine_id)
-            .or_else(|| v.preparation().map(|p| p.machine_id))
-    });
+    let execution = directory
+        .and_then(|(_, _, machine)| machine.map(str::to_owned))
+        .or_else(|| {
+            registration.execution_binding.as_ref().and_then(|v| {
+                v.decode()
+                    .ok()
+                    .map(|b| b.environment.machine_id)
+                    .or_else(|| v.preparation().map(|p| p.machine_id))
+            })
+        });
     let mut floors = inputs(
         state,
         Target {
@@ -392,14 +402,14 @@ pub(in crate::server) async fn reserve(
                 .map_err(refusal("parent_unavailable"))?,
         );
     }
-    let (bindings, required) = if let Some((principal, folder)) = directory {
+    let (bindings, required) = if let Some((principal, folder, split)) = directory {
         mcp_bindings::defaults::selection(
             state,
             execution.as_ref().unwrap_or(runtime),
             principal,
             folder,
             parent.filter(|_| inherit_mcp),
-            registration.execution_binding.is_some() && !registration.system,
+            (split.is_some() || registration.execution_binding.is_some()) && !registration.system,
         )
         .await?
     } else {

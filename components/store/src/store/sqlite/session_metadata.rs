@@ -255,7 +255,9 @@ impl SqliteStorage {
         .bind(origin_to_str(meta.origin))
         .bind(status_to_str(meta.status))
         .bind(meta.system)
-        .bind(meta.owner_user_id.as_deref())
+        // The synthetic local principal has no users row. Its identity is
+        // recorded by the policy intent and verified snapshot instead.
+        .bind(meta.owner_user_id.as_deref().filter(|id| *id!="local"))
         .bind(meta.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(meta.provider_account_id.as_str())
         .bind(meta.created_at_ms)
@@ -271,7 +273,7 @@ impl SqliteStorage {
             return Ok(assignments);
         }
         let existing: Option<crate::store::session_metadata::CreationIdentityRow> = sql::query_as(
-            "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
+            "SELECT provider, machine_id, cwd, origin, system, COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END), \
              execution_binding, provider_account_id FROM sessions WHERE id = ?1",
         )
         .bind(&meta.id)

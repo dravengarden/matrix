@@ -836,7 +836,9 @@ impl PostgresStorage {
         .bind(origin_to_str(m.origin))
         .bind(status_to_str(m.status))
         .bind(m.system)
-        .bind(m.owner_user_id.as_deref())
+        // The synthetic local principal has no users row. Its identity is
+        // recorded by the policy intent and verified snapshot instead.
+        .bind(m.owner_user_id.as_deref().filter(|id| *id!="local"))
         .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(m.provider_account_id.as_str())
         .bind(m.created_at_ms)
@@ -851,7 +853,7 @@ impl PostgresStorage {
             return Ok(assignments);
         }
         let existing: Option<CreationIdentityRow> = sql::query_as(
-            "SELECT provider, machine_id, cwd, origin, system, owner_user_id, \
+            "SELECT provider, machine_id, cwd, origin, system, COALESCE(owner_user_id,CASE WHEN required_policy_schema=1 THEN 'local' END), \
              execution_binding, provider_account_id FROM sessions WHERE id = $1",
         )
         .bind(&m.id)

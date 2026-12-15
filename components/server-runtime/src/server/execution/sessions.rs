@@ -346,7 +346,7 @@ async fn create_colocated(
     }
     let session_id = request
         .reserved_id
-        .unwrap_or_else(|| state.supervisor.reserve_session_id());
+        .unwrap_or_else(|| crate::server::session_create_replay::session_id(state));
     let initial_prompt_id = request
         .initial_prompt
         .as_ref()
@@ -427,13 +427,7 @@ impl CreateRequest {
     }
 }
 
-async fn create_checked(
-    state: &Arc<AppState>,
-    authenticated: &AuthenticatedProductRequest,
-    request: CreateRequest,
-    provider_account_id: crate::provider_account::ProviderAccountId,
-    inheritance: Option<&SessionCreationInheritance>,
-) -> Result<crate::core::SessionMeta, String> {
+fn validate_pair(state: &AppState, request: &CreateRequest) -> Result<(), String> {
     if !state
         .supervisor
         .runtime_allowed(&request.provider, &request.runtime_machine_id)
@@ -453,6 +447,16 @@ async fn create_checked(
     {
         return Err("Select distinct enrolled runtime and execution Machines".into());
     }
+    Ok(())
+}
+async fn create_checked(
+    state: &Arc<AppState>,
+    authenticated: &AuthenticatedProductRequest,
+    request: CreateRequest,
+    provider_account_id: crate::provider_account::ProviderAccountId,
+    inheritance: Option<&SessionCreationInheritance>,
+) -> Result<crate::core::SessionMeta, String> {
+    validate_pair(state, &request)?;
     let store = state.store.as_ref().ok_or("Machine registry unavailable")?;
     let machines = store
         .list_machines()
@@ -517,26 +521,17 @@ async fn create_checked(
     }
     let session_id = request
         .reserved_id
-        .unwrap_or_else(|| state.supervisor.reserve_session_id());
-    let (intent, binding) = prepare_runtime_binding(
-        state,
-        &session_id,
-        &runtime.id,
-        &target.id,
-        workspace,
-        executor.digest,
-    )
-    .await?;
-    let registration = state.supervisor.prepare_session_on_with_id(
+        .unwrap_or_else(|| crate::server::session_create_replay::session_id(state));
+    let mut registration = state.supervisor.prepare_session_on_with_id(
         &session_id,
         &request.provider,
-        Some(intent.runtime.cwd.clone()),
+        None,
         request.origin,
         false,
         crate::supervisor::SessionPlacement {
             machine_id: &runtime.id,
             workspace: Some(workspace),
-            execution_binding: Some(&binding),
+            execution_binding: None,
         },
         crate::supervisor::ProviderGeneration {
             account_id: Some(&provider_account_id),
@@ -545,21 +540,11 @@ async fn create_checked(
             auth_generation: generation.auth_generation,
             behavior: Some(&generation.behavior),
         },
-        product_session_owner(state.product_auth_enabled, &authenticated.principal),
+        product_session_owner(
+            state.product_auth_enabled || request.binding.is_some(),
+            &authenticated.principal,
+        ),
     )?;
-    super::super::session_context::initialize_with_prompt(
-        state,
-        &authenticated.principal,
-        &session_id,
-        request.context_sources,
-        request
-            .initial_prompt
-            .as_ref()
-            .filter(|text| !text.trim().is_empty())
-            .map(|_| format!("execution-initial:{session_id}")),
-        request.initial_prompt.as_deref(),
-    )
-    .await?;
     let preparing = InheritancePreparation::hold_required(
         &state.execution_preparations,
         &session_id,
@@ -573,7 +558,36 @@ async fn create_checked(
         request.preset.as_deref(),
         inheritance.map(|i| (i.source_session_id.as_str(), i.delegated)),
         crate::server::agents::CallerKind::of(authenticated),
-        Some((&authenticated.principal, request.folder_id.as_deref())),
+        Some((
+            &authenticated.principal,
+            request.folder_id.as_deref(),
+            Some(target.id.as_str()),
+        )),
+    )
+    .await?;
+    let (intent, binding) = prepare_runtime_binding(
+        state,
+        &session_id,
+        &runtime.id,
+        &target.id,
+        workspace,
+        executor.digest,
+    )
+    .await?;
+    registration.cwd = intent.runtime.cwd;
+    registration.title = format!("{} · {}", registration.provider, registration.cwd);
+    registration.execution_binding = Some(binding);
+    super::super::session_context::initialize_with_prompt(
+        state,
+        &authenticated.principal,
+        &session_id,
+        request.context_sources,
+        request
+            .initial_prompt
+            .as_ref()
+            .filter(|text| !text.trim().is_empty())
+            .map(|_| format!("execution-initial:{session_id}")),
+        request.initial_prompt.as_deref(),
     )
     .await?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)

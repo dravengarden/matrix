@@ -42,3 +42,16 @@ export const resources = [
     description: "Definitions, revisions and approval state",
   },
 ] as const;
+
+export function resourceRows(section: number) {
+  const destination = resources.find((r) => r.index === section);
+  return (
+    destination?.kinds.map((kind, index) => ({
+      kind,
+      shortcut: "xyz"[index]!,
+      text:
+        kind.replaceAll("_", " ") +
+        (kind === "automation" ? " definitions revisions approval state" : ""),
+    })) ?? []
+  );
+}

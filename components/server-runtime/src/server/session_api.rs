@@ -948,7 +948,7 @@ async fn create_new_session(
     let session_id = req
         .reserved_id
         .take()
-        .unwrap_or_else(|| state.supervisor.reserve_session_id());
+        .unwrap_or_else(|| crate::server::session_create_replay::session_id(&state));
     if web_session_is_missing_machine(&req.machine_id, &req.origin) {
         return (
             StatusCode::CONFLICT,
@@ -1159,18 +1159,6 @@ pub(super) async fn create_machine_session(
         .execution_binding
         .as_ref()
         .and_then(|binding| binding.colocated_pending());
-    if let Err(error) = session_context::initialize_with_prompt(
-        state,
-        principal,
-        &session_id,
-        req.context_sources,
-        creation_prompt_id(&session_id, req.initial_prompt.as_deref()),
-        req.initial_prompt.as_deref(),
-    )
-    .await
-    {
-        return (StatusCode::CONFLICT, error).into_response();
-    }
     let preparing = match InheritancePreparation::hold_required(
         &state.workspace_preparations,
         &session_id,
@@ -1187,7 +1175,19 @@ pub(super) async fn create_machine_session(
         req.preset.as_deref(),
         inheritance.map(|i| (i.source_session_id.as_str(), i.delegated)),
         agents::CallerKind::of(authenticated),
-        Some((principal, req.folder_id.as_deref())),
+        Some((principal, req.folder_id.as_deref(), None)),
+    )
+    .await
+    {
+        return (StatusCode::CONFLICT, error).into_response();
+    }
+    if let Err(error) = session_context::initialize_with_prompt(
+        state,
+        principal,
+        &session_id,
+        req.context_sources,
+        creation_prompt_id(&session_id, req.initial_prompt.as_deref()),
+        req.initial_prompt.as_deref(),
     )
     .await
     {

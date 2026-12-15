@@ -112,3 +112,14 @@ test("ready mode moves Skills and traverses both additional destinations", () =>
   assert.equal(nextSettingsMatch(matches, 0, -1), 11);
   assert.deepEqual(matchingSettingsSections("automations approval", false, [], true), [11]);
 });
+
+test("Card selectors share the search index without shadowing disclosures or motions", () => {
+  for (const section of [3, 4, 5, 6, 10, 11]) {
+    const keys = matchingSettingsRows(section, "", false, [], true);
+    assert.equal(new Set(keys).size, keys.length);
+    assert.ok(keys.includes("x"));
+    assert.ok(!keys.some((key) => "ghjklnu".includes(key)));
+  }
+  assert.ok(matchingSettingsRows(10, "policy profile", false, [], true).includes("z"));
+  assert.ok(matchingSettingsRows(4, "identity", false, [], true).includes("y"));
+});

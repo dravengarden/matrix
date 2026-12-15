@@ -168,15 +168,44 @@ fn delivered_links(state: &AppState, sources: &[Source]) -> Vec<Link> {
 }
 
 async fn save(state: &AppState, id: &str, context: &Context) -> Result<(), String> {
+    save_edit(state, id, context, None).await
+}
+async fn save_edit(
+    state: &AppState,
+    id: &str,
+    context: &Context,
+    fresh_owner: Option<&str>,
+) -> Result<(), String> {
     let store = state.store.as_ref().ok_or("Context storage unavailable")?;
     let key = crate::session_context::key(id);
     let expected = state.hub.setting(&key);
     let value = serde_json::to_value(context).expect("context serializes");
-    if !store
-        .compare_and_put_setting(&key, expected.as_ref(), &value)
-        .await
-        .map_err(|_| "Context storage unavailable")?
-    {
+    let stored = if let (Some(owner), Some(agent)) = (fresh_owner, &context.staged_agent) {
+        if expected
+            .as_ref()
+            .and_then(|v| v["revision"].as_u64())
+            .unwrap_or(0)
+            .checked_add(1)
+            != Some(context.revision)
+        {
+            return Err("Context changed; refresh before trying again".into());
+        }
+        store
+            .stage_context_at_head(
+                &key,
+                expected.as_ref(),
+                &value,
+                owner,
+                &agent.id,
+                agent.revision,
+            )
+            .await
+    } else {
+        store
+            .compare_and_put_setting(&key, expected.as_ref(), &value)
+            .await
+    };
+    if !stored.map_err(|_| "Context storage unavailable")? {
         return Err("Context changed; refresh before trying again".into());
     }
     state.hub.load_settings(vec![(key, value)]);
@@ -663,8 +692,9 @@ pub async fn set(
         } else {
             serde_json::Value::Null
         };
+        let fresh_owner = auth.is_person().then_some(auth.principal.user_id.as_str());
+        save_edit(&state, &id, &saved, fresh_owner).await?;
         state.hub.set_setting(paid_consent_key(&id), consent_value);
-        save(&state, &id, &saved).await?;
         Ok::<serde_json::Value, SetError>(view(&state, &auth.principal, &id)?)
     })
     .await;

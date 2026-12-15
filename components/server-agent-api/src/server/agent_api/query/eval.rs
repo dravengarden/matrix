@@ -233,6 +233,18 @@ fn facet_projection(v: &Value, p: &Plan) -> Value {
 fn binding_scope(p: &Plan, scope: &str, rev: &str) -> String {
     digest(&json!([scope, p.hash, p.refs, rev]))
 }
+// Used only to bound the page buffer. The MAC is checked against the
+// same statement's relationship digest before the buffer is observable.
+pub(super) fn binding_hint(p: &Plan) -> Result<usize> {
+    let Some(raw) = p.q["cursor"].as_str() else {
+        return Ok(0);
+    };
+    let data = B64.decode(raw).map_err(refusal("invalid_cursor"))?;
+    if data.len() != 48 {
+        return Err("invalid_cursor");
+    }
+    Ok(u64::from_be_bytes(data[..8].try_into().unwrap()) as usize)
+}
 pub(super) fn binding_offset(p: &Plan, scope: &str, rev: &str) -> Result<usize> {
     Ok(resume(p, &binding_scope(p, scope, rev))?.map_or(0, |v| v.0 as usize))
 }

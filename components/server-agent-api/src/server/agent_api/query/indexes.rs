@@ -244,7 +244,7 @@ pub(super) async fn resources(
     use crate::store::policy_profiles::registry::Resource;
     let db = h.state.store.as_ref().ok_or(UNAVAILABLE)?;
     for (&kind, keys) in &p.inputs.resources {
-        for (id, revision, count, epoch) in keys {
+        for (id, revision, count) in keys {
             if kind == "automation" {
                 let (title, status, active, pending) = db
                     .card_automation(h.owner, id)
@@ -278,28 +278,21 @@ pub(super) async fn resources(
             };
             let visible = profile.allows("agent");
             let count = if visible { *count as usize } else { 0 };
-            let observation = adapters::short(&json!([
-                kind,
-                id,
-                revision,
-                count,
-                visible.then_some(epoch)
-            ]));
             let paged = p.q["facet"] == "bindings";
-            let offset = if paged {
-                eval::binding_offset(p, scope, &observation)?
-            } else {
-                0
-            };
+            let offset = if paged { eval::binding_hint(p)? } else { 0 };
             let limit = binding_limit(p).min(count.saturating_sub(offset));
-            let pins = if limit == 0 {
-                vec![]
-            } else {
-                db.card_bindings(h.owner, kind, id, offset as i64, limit as i64)
+            let (epoch, actual, pins) = if visible && (paged || limit > 0) {
+                db.card_bindings(h.owner, kind, id, offset, limit)
                     .await
                     .map_err(refusal(UNAVAILABLE))?
+            } else {
+                (String::new(), count, vec![])
             };
-            if pins.len() != limit {
+            let observation = digest(&json!([kind, id, revision, count, epoch]));
+            if paged {
+                eval::binding_offset(p, scope, &observation)?;
+            }
+            if actual != count || pins.len() != limit {
                 return Err(UNAVAILABLE);
             }
             let links = pins

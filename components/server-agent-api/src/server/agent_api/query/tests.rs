@@ -1064,6 +1064,26 @@ async fn resource_budget_precedes_payload_and_relationship_pages_include_retaine
     assert_eq!(page[0]["data"].as_array().unwrap().len(), 3, "{page}");
     assert_eq!(page[0]["data"][0]["revision"], 1);
     assert_eq!(page[0]["view_rev"], results[0]["view_rev"]);
+    let other = db
+        .create_agent(OWNER_ID, "Replacement", &definition, None)
+        .await
+        .unwrap();
+    db.execute_for_test(&format!("UPDATE agent_policy_profiles SET agent_id='{other}' WHERE resource_id='{id}' AND agent_id=(SELECT MIN(agent_id) FROM agent_policy_profiles WHERE resource_id='{id}')")).await.unwrap();
+    // Use a fresh rate window to isolate cursor validation from the
+    // independent per-principal repeated-page budget.
+    let budget = Budget::default();
+    let reader = Reader {
+        query_budget: &budget,
+        ..reader
+    };
+    let changed = evaluate_batch(
+        &reader,
+        json!({"queries":[{"ref":key,"facet":"bindings","take":16,"cursor":results[1]["next"]}]}),
+        "owner",
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed[0]["error"], "invalid_cursor", "{changed}");
     db.execute_for_test(&format!(
         "UPDATE policy_profiles SET payload='broken' WHERE id='{id}' AND revision=2"
     ))

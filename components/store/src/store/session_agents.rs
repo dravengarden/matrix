@@ -14,7 +14,7 @@ macro_rules! projection_queries {
             Box::pin(async {
             let intent = sql::query_as::<_,super::policy_profiles::fence::Intent>(concat!(
                 "SELECT i.owner_user_id AS owner,i.agent_id AS agent,i.agent_revision AS revision,i.inputs,s.provider,s.provider_account_id AS account,s.machine_id AS placement,r.payload,",$created,
-                " AS incarnation FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id AND s.owner_user_id=i.owner_user_id JOIN agent_revisions r ON r.owner_user_id=i.owner_user_id AND r.agent_id=i.agent_id AND r.revision=i.agent_revision WHERE i.session_id=$1 AND s.required_policy_schema=1 AND r.schema_version=1"
+                " AS incarnation FROM session_policy_intents i JOIN sessions s ON s.id=i.session_id AND COALESCE(s.owner_user_id,'local')=i.owner_user_id JOIN agent_revisions r ON r.owner_user_id=i.owner_user_id AND r.agent_id=i.agent_id AND r.revision=i.agent_revision WHERE i.session_id=$1 AND s.required_policy_schema=1 AND r.schema_version=1"
             )).bind(session).fetch_optional(&mut **tx).await?;
             super::policy_profiles::Reservation::verify(session,intent.as_ref())?;
             if intent.is_none(){
@@ -50,7 +50,7 @@ macro_rules! projection_queries {
             let inserted = sql::query(concat!(
                 "INSERT INTO session_agents(session_id, agent_no, state, provider, provider_account_id, provider_version, provider_generation_digest, provider_auth_generation, provider_behavior, config_preferences, execution_binding, agent_session_id, created_at_ms) ",
                 "SELECT s.id, 1, 'active', s.provider, s.provider_account_id, s.provider_version, s.provider_generation_digest, s.provider_auth_generation, s.provider_behavior, s.config_preferences, s.execution_binding, s.agent_session_id, ", $created,
-                " FROM sessions s WHERE (s.required_policy_schema IS NULL OR EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id=s.id AND i.owner_user_id=s.owner_user_id)) AND (CAST($1 AS TEXT) IS NULL OR s.id = $1) AND NOT EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id = s.id) ON CONFLICT DO NOTHING"
+                " FROM sessions s WHERE (s.required_policy_schema IS NULL OR EXISTS(SELECT 1 FROM session_policy_intents i WHERE i.session_id=s.id AND i.owner_user_id=COALESCE(s.owner_user_id,'local'))) AND (CAST($1 AS TEXT) IS NULL OR s.id = $1) AND NOT EXISTS (SELECT 1 FROM session_agents a WHERE a.session_id = s.id) ON CONFLICT DO NOTHING"
             )).bind(session).execute(&mut **tx).await?.rows_affected();
             let segments = sql::query(
                 "INSERT INTO session_agent_segments(session_id, start_seq, agent_no) SELECT a.session_id, 0, 1 FROM session_agents a WHERE a.agent_no=1 AND (CAST($1 AS TEXT) IS NULL OR a.session_id=$1) ON CONFLICT DO NOTHING"
@@ -81,6 +81,7 @@ projection_queries!(
 
 impl Store {
     pub(super) async fn reconcile_session_agents(&self) -> Result<()> {
+        self.recover_creations().await?;
         self.discard_abandoned_intents().await?;
         let repaired = match &self.backend {
             StorageBackend::Postgres(db) => {

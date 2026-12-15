@@ -5,6 +5,9 @@ import { productSessionSignal } from "./productSessionEnd";
 
 const retryAt = new WeakMap<AbortSignal, number>();
 export class CardDenied extends Error {}
+export function cardRetryDelay() {
+  return Math.max(0, (retryAt.get(productSessionSignal()) ?? 0) - Date.now());
+}
 function check(response: Response) {
   if (response.status === 429) {
     const raw = response.headers.get("retry-after");

@@ -67,7 +67,15 @@ test("decode and gateway failures stay on the same receipt through pending and r
           },
         });
       await assert.rejects(submit(), PendingCreation);
-      assert.equal((await submit()).session_id, "created");
+      // Placement and project have disappeared since the write.
+      assert.equal(
+        (await postCreateSession({ separate: false, idempotencyKey: "first" })).session_id,
+        "created",
+      );
+      await assert.rejects(
+        postCreateSession({ separate: false, idempotencyKey: "first" }),
+        /No pending creation/,
+      );
       assert.deepEqual(calls, ["first:false", "first:true", "first:true"]);
     }
   } finally {

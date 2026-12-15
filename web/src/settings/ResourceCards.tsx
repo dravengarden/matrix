@@ -1,11 +1,13 @@
 import { Alert, Button, Stack, Typography } from "@mui/material";
 import { useCallback, createContext, lazy, Suspense, useContext, useEffect, useState } from "react";
-import { CardDenied, cardQuery, type useCardAccess } from "../useCardAccess";
+import { CardDenied, cardRetryDelay, cardQuery, type useCardAccess } from "../useCardAccess";
 import { IdentityChoices } from "../IdentityChoices";
 import { useAboutPreferences } from "../aboutPreferences";
 import { useAgents } from "../agents/useAgents";
 const AgentsPage = lazy(() => import("../agents/AgentsPage"));
-import { resources } from "./resourceSections";
+import { SettingsSearchScope, useSettingsRowVisible } from "./DesktopSettingsPrimitives";
+import { matchingSettingsRows } from "./v4/settingsSearch";
+import { resources, resourceRows } from "./resourceSections";
 export { resources } from "./resourceSections";
 export const CardAccess = createContext<ReturnType<typeof useCardAccess>>(undefined);
 type Row = {
@@ -22,9 +24,14 @@ type Page = { items: Row[]; next?: string };
 function AgentEditor() {
   const [open, setOpen] = useState(false);
   const { agents, error } = useAgents(open);
+  const visible = useSettingsRowVisible("a");
   return (
     <>
-      <Button onClick={() => setOpen(true)}>Edit or replace Agents</Button>
+      {visible && (
+        <Button data-settings-shortcut="a" data-settings-row="" onClick={() => setOpen(true)}>
+          Edit or replace Agents
+        </Button>
+      )}
       {open && error && <Alert severity="error">{error}</Alert>}
       {open && agents && (
         <Suspense fallback="Opening editor…">
@@ -38,7 +45,7 @@ export function ResourceCards({ index }: { index: number }) {
   const access = useContext(CardAccess);
   const destination = resources.find((r) => r.index === index);
   if (!destination || access?.mode !== "ready") return null;
-  const kinds = destination.kinds.filter((k) => access.domains.includes(k));
+  const kinds = resourceRows(index).filter((row) => access.domains.includes(row.kind));
   return (
     <Stack spacing={1} sx={{ py: 1 }} key={access.owner + index}>
       {kinds.length === 0 && <Alert severity="info">No access to these resources.</Alert>}
@@ -79,15 +86,23 @@ function StatusBarChoices() {
     </Stack>
   );
 }
-function Explorer({ kinds }: { kinds: string[] }) {
-  const [kind, setKind] = useState(kinds[0]!);
+function Explorer({ kinds }: { kinds: ReturnType<typeof resourceRows> }) {
+  const scope = useContext(SettingsSearchScope);
+  const matches =
+    scope &&
+    matchingSettingsRows(scope.section, scope.query, scope.localOwner, undefined, scope.ready);
+  const visible = kinds.filter((row) => !matches || matches.includes(row.shortcut));
+  const [selected, setKind] = useState(kinds[0]!.kind);
+  const kind = visible.find((row) => row.kind === selected)?.kind ?? visible[0]?.kind;
+  if (!kind) return null;
   return (
     <>
       <Stack direction="row" flexWrap="wrap">
-        {kinds.map((k) => (
+        {visible.map(({ kind: k, shortcut }) => (
           <Button
             key={k}
-            data-settings-shortcut={k === kinds[0] ? "a" : undefined}
+            data-settings-row=""
+            data-settings-shortcut={shortcut}
             aria-pressed={kind === k}
             variant={kind === k ? "contained" : "text"}
             sx={{ minHeight: 44 }}
@@ -188,9 +203,10 @@ function ResourceList({ kind }: { kind: string }) {
   );
 }
 function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () => void }) {
+  const [attempt, retry] = useState(0);
   const [facet, setFacet] = useState("");
   const [cursor, page] = useState<string>();
-  const [current, set] = useState<{ row: Row; epoch: number }>();
+  const [current, set] = useState<{ row: Row; epoch: number; attempt: number }>();
   const [detail, show] = useState<{ key: string; data: unknown; next?: string | undefined }>();
   const [error, fail] = useState("");
   useEffect(() => {
@@ -202,7 +218,7 @@ function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () =
         if (c.signal.aborted) return;
         fail("");
         setFacet((f) => (Object.hasOwn(result.facets ?? {}, f) ? f : ""));
-        set({ row: result, epoch });
+        set({ row: result, epoch, attempt });
       })
       .catch((e) => {
         if (c.signal.aborted) return;
@@ -213,11 +229,11 @@ function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () =
         }
       });
     return () => c.abort();
-  }, [epoch, id, denied]);
+  }, [epoch, id, denied, attempt]);
   const card = current?.row;
   useEffect(() => {
     show(undefined);
-    if (!facet || !current || current.epoch !== epoch) return;
+    if (!facet || !current || current.epoch !== epoch || current.attempt !== attempt) return;
     const c = new AbortController();
     void cardQuery<{ data: unknown; next?: string; rev: string; view_rev: string }>(
       { ref: id, facet, cursor },
@@ -239,8 +255,30 @@ function Detail({ id, epoch, denied }: { id: string; epoch: number; denied: () =
         else fail(String(e));
       });
     return () => c.abort();
-  }, [current, epoch, facet, id, cursor, denied]);
-  if (error) return <Alert severity="warning">{error}</Alert>;
+  }, [current, epoch, facet, id, cursor, denied, attempt]);
+  const refresh = useCallback(() => {
+    fail("");
+    retry((v) => v + 1);
+  }, []);
+  useEffect(() => {
+    const wait = cardRetryDelay();
+    if (!error || !wait) return;
+    const timer = setTimeout(refresh, wait);
+    return () => clearTimeout(timer);
+  }, [error, refresh]);
+  if (error)
+    return (
+      <Alert
+        severity="warning"
+        action={
+          <Button disabled={cardRetryDelay() > 0} onClick={refresh}>
+            Retry
+          </Button>
+        }
+      >
+        {error}
+      </Alert>
+    );
   if (!card) return <span role="status">Loading details…</span>;
   const facets = Object.keys(card.facets ?? {});
   return (

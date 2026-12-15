@@ -581,7 +581,9 @@ export function UsageQuotasSection() {
   const { accounts, usage, issues, retryReads } = useInfoContentController();
   const scope = useContext(SettingsSearchScope);
   const registry = accounts.data?.registry.accounts ?? [];
-  const visible = new Set(matchingSettingsRows(6, scope?.query ?? "", scope?.localOwner, registry));
+  const visible = new Set(
+    matchingSettingsRows(6, scope?.query ?? "", scope?.localOwner, registry, scope?.ready),
+  );
   const cards = new Map(
     registeredUsageAccounts(
       usage.snapshot,
@@ -624,7 +626,7 @@ export function UsageQuotasSection() {
             " Check the reported usage before requesting another refresh."}
         </Notice>
       )}
-      {usageSettingsAccountRows(registry)
+      {usageSettingsAccountRows(registry, scope?.ready)
         .filter((entry) => visible.has(entry.key))
         .map((entry) => {
           const account = cards.get(entry.accountId);

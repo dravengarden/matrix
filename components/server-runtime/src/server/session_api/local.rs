@@ -34,18 +34,6 @@ pub(in crate::server) async fn create_local_session(
         Ok(r) => r,
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
-    if let Err(error) = session_context::initialize_with_prompt(
-        state,
-        principal,
-        &session_id,
-        req.context_sources,
-        creation_prompt_id(&session_id, req.initial_prompt.as_deref()),
-        req.initial_prompt.as_deref(),
-    )
-    .await
-    {
-        return (StatusCode::CONFLICT, error).into_response();
-    }
     let initial_prompt_id = creation_prompt_id(&session_id, req.initial_prompt.as_deref());
 
     if let Err(error) = Box::pin(agents::policy::reserve(
@@ -55,8 +43,20 @@ pub(in crate::server) async fn create_local_session(
         req.preset.as_deref(),
         inheritance.map(|i| (i.source_session_id.as_str(), i.delegated)),
         agents::CallerKind::of(authenticated),
-        Some((principal, req.folder_id.as_deref())),
+        Some((principal, req.folder_id.as_deref(), None)),
     ))
+    .await
+    {
+        return (StatusCode::CONFLICT, error).into_response();
+    }
+    if let Err(error) = session_context::initialize_with_prompt(
+        state,
+        principal,
+        &session_id,
+        req.context_sources,
+        creation_prompt_id(&session_id, req.initial_prompt.as_deref()),
+        req.initial_prompt.as_deref(),
+    )
     .await
     {
         return (StatusCode::CONFLICT, error).into_response();
@@ -173,7 +173,10 @@ fn prepare(
                 auth_generation: None,
                 behavior: None,
             },
-            product_session_owner(state.product_auth_enabled, principal),
+            product_session_owner(
+                state.product_auth_enabled || req.binding.is_some(),
+                principal,
+            ),
         );
     }
     // A named local registration is durable context, never an authorization

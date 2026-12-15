@@ -869,6 +869,7 @@
     "call:set_handoff_resumed": 2,
     "call:set_owner_config_preference": 1,
     "call:set_setting": 1,
+    "call:stage_context_at_head": 1,
     "call:submit_context": 1,
     "setting:SESSION_CONTEXT_PAID_CONSENT_PREFIX": 1
   },
@@ -1603,14 +1604,17 @@
     "call:rollback_parity": 1
   },
   "components/store/src/store/policy_profiles/fence.rs": {
+    "setting:SESSION_CONTEXT_PREFIX": 1,
     "sql:delete_from:session_policy_intents": 2,
-    "sql:insert_into:session_policy_intents": 1
+    "sql:insert_into:session_policy_intents": 1,
+    "sql:insert_into:settings": 2
   },
   "components/store/src/store/session_agents.rs": {
+    "call:recover_creations": 1,
+    "sql:delete_from:session_policy_intents": 1,
     "sql:insert_into:session_agent_segments": 1,
     "sql:insert_into:session_agents": 1,
-    "sql:update:session_agents": 2,
-    "sql:delete_from:session_policy_intents": 1
+    "sql:update:session_agents": 2
   },
   "components/store/src/store/session_agents/advance.rs": {
     "sql:insert_into:events": 1,
@@ -2656,6 +2660,7 @@
     "call:finish_creation": 1
   },
   "components/store/src/store/creation_receipts.rs": {
+    "call:cancel_session_policy": 1,
     "sql:insert_into:settings": 2,
     "sql:update:settings": 2
   }

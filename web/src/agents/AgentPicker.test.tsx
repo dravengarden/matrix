@@ -284,7 +284,9 @@ test("preselection honors folder, binding and live Provider/account/preset befor
     exact.id,
   );
   assertEquals(initialAgentId(agents, disabled.id), disabled.id);
-  assertEquals(initialAgentId(agents, "gone", undefined, { provider: "grok" }), other.id);
+  assertEquals(initialAgentId(agents, "gone", undefined, { provider: "grok" }), "gone");
+  assertEquals(initialAgentId(agents, disabled.id, other.id, session), disabled.id);
+  assertEquals(initialAgentId(agents, undefined, "retired", session), "retired");
 });
 
 test("selected Agent uses Provider preset text and resolved Machine, including the Anthropic pin", () => {

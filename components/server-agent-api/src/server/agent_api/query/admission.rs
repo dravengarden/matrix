@@ -8,7 +8,7 @@ const UNAVAILABLE: &str = "source_unavailable";
 pub(super) struct Inputs {
     pub keys: BTreeMap<&'static str, Vec<String>>,
     pub routes: BTreeMap<String, Vec<String>>,
-    pub resources: BTreeMap<&'static str, Vec<(String, i64, i64, i64)>>,
+    pub resources: BTreeMap<&'static str, Vec<(String, i64, i64)>>,
     pub history: i64,
     pub pins: BTreeMap<String, i64>,
     pub machines: usize,
@@ -48,7 +48,7 @@ impl Plan {
         let limit = indexes::binding_limit(self);
         let reads = keys
             .iter()
-            .map(|(_, _, count, _)| 1 + limit.min(*count as usize))
+            .map(|(_, _, count)| 1 + limit.min(*count as usize))
             .sum::<usize>();
         inputs.resources.insert(name, keys);
         Ok(reads)

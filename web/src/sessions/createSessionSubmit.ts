@@ -51,16 +51,17 @@ export async function postCreateSession({
 }: {
   separate: boolean;
   idempotencyKey: string;
-  payload: CreateSessionRequestPayload;
+  payload?: CreateSessionRequestPayload;
 }): Promise<CreateSessionResponse> {
-  const checked = "agent_revision" in payload && payload.agent_revision !== undefined;
+  const checked = payload && "agent_revision" in payload && payload.agent_revision !== undefined;
   const owner = creationOwner();
   const pending = pendingKey(owner);
+  if (!payload && !pending) throw new Error("No pending creation");
   const operation = pending ?? idempotencyKey;
   const signal = productSessionSignal();
   const send = (receiptOnly: boolean) =>
     apiFetch(
-      !pending && separate && !("agent_id" in payload)
+      !pending && separate && payload && !("agent_id" in payload)
         ? "/api/execution-sessions"
         : "/api/sessions",
       {
@@ -73,13 +74,14 @@ export async function postCreateSession({
           ...(receiptOnly ? { "matrix-receipt-only": "1" } : {}),
         },
         // An older Controller that ignores receipt headers must reject this read.
-        body: receiptOnly
-          ? ""
-          : JSON.stringify({
-              ...payload,
-              folder_id: payload.folder_id || undefined,
-              origin: "web",
-            }),
+        body:
+          receiptOnly || !payload
+            ? ""
+            : JSON.stringify({
+                ...payload,
+                folder_id: payload.folder_id || undefined,
+                origin: "web",
+              }),
       },
     );
   if (checked && !pending) remember(owner, operation);

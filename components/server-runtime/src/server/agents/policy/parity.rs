@@ -285,3 +285,67 @@ async fn queued_revocation(state: &AppState, parent: &crate::core::SessionMeta) 
     assert!(!resume_child(state, &record).await);
     Ok(())
 }
+
+#[tokio::test]
+async fn fresh_head_conflict_precedes_even_attempted_link_capture() -> Result<()> {
+    use crate::server::capability_exposure::test_support::OWNER_ID;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    let db = store(state)?;
+    let (_, account) = tests_support::seed(state, "codex").await?;
+    tests_support::identity(state).await?;
+    let definition = tests_support::signed_default(state, &account, true)?;
+    let agent = db
+        .create_agent(OWNER_ID, "Fresh", &definition, None)
+        .await?;
+    let auth = AuthenticatedProductRequest {
+        principal: crate::product_auth::ProductPrincipal {
+            user_id: OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        },
+        caller: crate::prompt_origin::RequestCaller::Person,
+        cookie_session: None,
+        device_identity: None,
+        permissions: None,
+    };
+    let mut req: crate::server::NewSessionRequest = serde_json::from_value(
+        json!({"agent_id":agent,"agent_revision":1,"machine_id":"local","context_sources":["missing-link"]}),
+    )?;
+    super::super::prepare_session(state, &auth, &mut req)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    db.revise_agent(OWNER_ID, &agent, 1, "Updated", &definition, false)
+        .await?;
+    let changed = std::sync::Arc::new(AtomicBool::new(false));
+    let id = "stale-create";
+    let response = FRESH_WEB
+        .scope(
+            changed.clone(),
+            Box::pin(crate::server::session_api::create_local_session(
+                state,
+                &auth,
+                req,
+                id.into(),
+                Some("/tmp".into()),
+                account.parse().unwrap(),
+                None,
+            )),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(
+        changed.load(Ordering::Acquire),
+        "{:?}",
+        axum::body::to_bytes(response.into_body(), 4096).await?
+    );
+    assert!(db.registration_intent(id, OWNER_ID).await.is_err());
+    assert!(
+        db.get_setting(&crate::session_context::key(id))
+            .await?
+            .is_none()
+    );
+    assert!(state.hub.session_info(id).is_none());
+    Ok(())
+}

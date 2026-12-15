@@ -1,4 +1,4 @@
-import { resources } from "../resourceSections";
+import { resources, resourceRows } from "../resourceSections";
 import { useEffect, useState } from "react";
 import { SETTINGS_V4_INDEX, SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
 import {
@@ -97,8 +97,8 @@ type UsageSearchAccount = Pick<SubscriptionAccount, "id" | "label" | "provider_i
  * Refresh (R) and former Logs (O) mnemonics reserved so account shortcuts
  * stay stable. Extra accounts remain ordinary j/k + Enter motion stops after
  * the alphabet is exhausted. */
-export function usageSettingsAccountRows(accounts: readonly UsageSearchAccount[]) {
-  const used = new Set("ghjklnuro");
+export function usageSettingsAccountRows(accounts: readonly UsageSearchAccount[], ready = false) {
+  const used = new Set(ready ? "ghjklnuroxyz" : "ghjklnuro");
   return accounts
     .filter((account) => !account.revoking)
     .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
@@ -134,7 +134,9 @@ export function matchingSettingsRows(
   const rows =
     ready && section === SETTINGS_V4_INDEX.agents
       ? { ...settingsRows[section], a: "Agent defaults revisions replace routes" }
-      : (settingsRows[section] ?? {});
+      : ready && section === 11
+        ? {}
+        : (settingsRows[section] ?? {});
   const entries =
     localOwner && section === SETTINGS_V4_INDEX.account
       ? Object.entries(rows)
@@ -152,11 +154,15 @@ export function matchingSettingsRows(
         ? [
             ...usageSettingsAccountRows(
               accounts ?? peekSubscriptionAccounts()?.registry.accounts ?? [],
+              ready,
             ).map(({ key, text }) => [key, text] as const),
             ...Object.entries(rows),
           ]
         : Object.entries(rows);
-  return entries.flatMap(([key, text]) =>
+  const selectors = ready
+    ? resourceRows(section).map((row) => [row.shortcut, row.text] as const)
+    : [];
+  return [...selectors, ...entries].flatMap(([key, text]) =>
     terms.every((term) => `${title} ${text}`.toLowerCase().includes(term)) ? [key] : [],
   );
 }

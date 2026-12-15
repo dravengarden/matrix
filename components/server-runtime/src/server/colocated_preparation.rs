@@ -165,7 +165,10 @@ pub(super) async fn registration(
             auth_generation: generation.auth_generation,
             behavior: Some(&generation.behavior),
         },
-        super::product_session_owner(state.product_auth_enabled, principal),
+        super::product_session_owner(
+            state.product_auth_enabled || req.binding.is_some(),
+            principal,
+        ),
     )
 }
 

@@ -50,18 +50,26 @@ impl Created {
     }
 }
 
+#[derive(Default)]
+struct Slot {
+    active: tokio::sync::Mutex<()>,
+    created: OnceCell<Created>,
+}
 struct Entry {
     claimed: Instant,
-    created: Arc<OnceCell<Created>>,
+    created: Arc<Slot>,
 }
 
 #[derive(Default)]
 pub struct Replays(parking_lot::Mutex<HashMap<String, Entry>>);
 
 impl Replays {
-    fn claim(&self, scope: String, now: Instant) -> Arc<OnceCell<Created>> {
+    fn claim(&self, scope: String, now: Instant) -> Arc<Slot> {
         let mut entries = self.0.lock();
-        entries.retain(|_, entry| now.duration_since(entry.claimed) < RETENTION);
+        entries.retain(|_, entry| {
+            Arc::strong_count(&entry.created) > 1
+                || now.saturating_duration_since(entry.claimed) < RETENTION
+        });
         Arc::clone(
             &entries
                 .entry(scope)
@@ -75,7 +83,8 @@ impl Replays {
 
     /// Concurrent callers of one scope wait for the first; later ones replay it.
     async fn create_once(&self, scope: String, create: impl Future<Output = Response>) -> Response {
-        let created = self.claim(scope, Instant::now());
+        let slot = self.claim(scope, Instant::now());
+        let created = &slot.created;
         match created
             .get_or_try_init(|| async { capture(create.await).await })
             .await
@@ -145,14 +154,24 @@ pub async fn replay(
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         };
         let operation = format!("{}\n{scope}", state.service_id);
-        if read {
-            return durable_create(db, &operation, true, next.run(request)).await;
-        }
-        // Once admitted, finish recording the result even if the browser
-        // disconnects before receiving the response.
+        let owner = owner.to_owned();
         let db = db.clone();
+        // A read and a delayed original dispatch race on the same durable
+        // claim. A read that wins writes a tombstone before returning failure.
+        let state = state.clone();
         return tokio::spawn(async move {
-            durable_create(&db, &operation, false, next.run(request)).await
+            let guard = state
+                .session_create_replays
+                .claim(operation.clone(), Instant::now());
+            let Ok(_held) = guard.active.try_lock() else {
+                return pending();
+            };
+            let id = if read {
+                String::new()
+            } else {
+                state.supervisor.reserve_session_id()
+            };
+            durable_create(&db, &operation, &owner, &id, read, next.run(request)).await
         })
         .await
         .unwrap_or_else(|error| {
@@ -167,7 +186,7 @@ pub async fn replay(
         return entries
             .get(&scope)
             .filter(|e| e.claimed.elapsed() < RETENTION)
-            .and_then(|e| e.created.get())
+            .and_then(|e| e.created.created.get())
             .map_or_else(
                 || {
                     (
@@ -191,47 +210,65 @@ fn pending() -> Response {
         .into_response()
 }
 
+tokio::task_local! {static RESERVED: String;}
+pub(super) fn session_id(state: &super::AppState) -> String {
+    RESERVED
+        .try_with(Clone::clone)
+        .unwrap_or_else(|_| state.supervisor.reserve_session_id())
+}
 async fn durable_create(
     db: &crate::store::Store,
     operation: &str,
+    owner: &str,
+    id: &str,
     read: bool,
     create: impl Future<Output = Response>,
 ) -> Response {
-    let claimed = if read {
-        false
+    let claim = if read {
+        crate::store::Store::creation_not_started()
     } else {
-        match db.claim_creation(operation).await {
-            Ok(value) => value,
-            Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        }
+        serde_json::json!({"pending":true,"session_id":id,"owner":owner})
     };
-    let record = if claimed {
-        let response = create.await;
-        let status = response.status();
-        if !status.is_success() && !status.is_client_error() {
-            return response;
-        }
-        let kind = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("text/plain")
-            .to_owned();
-        let Ok(body) = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES).await else {
-            return pending();
-        };
-        let Ok(text) = std::str::from_utf8(&body) else {
-            return pending();
-        };
-        let record = serde_json::json!({"status":status.as_u16(),"content_type":kind,"body":text});
-        if db.finish_creation(operation, &record).await.is_err() {
-            return pending();
-        }
-        record
+    let Ok(first) = db.claim_creation(operation, &claim).await else {
+        return pending();
+    };
+    let record = if first {
+        claim
     } else {
-        let Ok(Some(record)) = db.creation_receipt(operation).await else {
+        let Ok(Some(value)) = db.creation_receipt(operation).await else {
             return pending();
         };
+        value
+    };
+    let record = if record["pending"] == true {
+        let response = if first && !read {
+            let response = RESERVED.scope(id.to_owned(), create).await;
+            let status = response.status();
+            let kind = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("text/plain")
+                .to_owned();
+            let bytes = axum::body::to_bytes(response.into_body(), MAX_BODY_BYTES)
+                .await
+                .ok();
+            bytes.as_deref().and_then(|b|std::str::from_utf8(b).ok()).filter(|_|status.is_success() || status.is_client_error()).map(|body|serde_json::json!({"status":status.as_u16(),"content_type":kind,"body":body}))
+        } else {
+            None
+        };
+        let Ok(result) = db.resolve_creation(&record, response).await else {
+            return pending();
+        };
+        if db
+            .finish_creation(operation, &record, &result)
+            .await
+            .is_err()
+        {
+            return pending();
+        }
+        result
+    } else {
         record
     };
     let Some(status) = record["status"]
@@ -342,31 +379,39 @@ mod tests {
         let db = fixture.state.store.as_ref().unwrap();
         let calls = AtomicUsize::new(0);
         assert_eq!(
-            durable_create(db, "unknown", true, created(&calls))
+            durable_create(db, "unknown", "owner", "sess-0", true, created(&calls))
                 .await
                 .status(),
-            StatusCode::ACCEPTED
+            StatusCode::CONFLICT
         );
-        assert!(db.claim_creation("in-flight").await.unwrap());
+        assert!(
+            db.claim_creation(
+                "in-flight",
+                &serde_json::json!({"owner":"owner","session_id":"interrupted","pending":true})
+            )
+            .await
+            .unwrap()
+        );
         assert_eq!(
-            durable_create(db, "in-flight", false, created(&calls))
+            durable_create(db, "in-flight", "owner", "sess-0", false, created(&calls))
                 .await
                 .status(),
-            StatusCode::ACCEPTED
+            StatusCode::CONFLICT
         );
         for read in [false, true, false] {
-            let response = durable_create(db, "owner", read, created(&calls)).await;
+            let response =
+                durable_create(db, "owner", "owner", "sess-0", read, created(&calls)).await;
             assert_eq!(response.status(), StatusCode::CREATED);
             assert_eq!(body(response).await, r#"{"session_id":"sess-0"}"#);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let refused = durable_create(db, "changed", false, async {
+        let refused = durable_create(db, "changed", "owner", "sess-0", false, async {
             StatusCode::CONFLICT.into_response()
         })
         .await;
         assert_eq!(refused.headers()["matrix-creation-final"], "1");
         assert_eq!(
-            durable_create(db, "changed", true, created(&calls))
+            durable_create(db, "changed", "owner", "sess-0", true, created(&calls))
                 .await
                 .status(),
             StatusCode::CONFLICT
@@ -378,9 +423,18 @@ mod tests {
         let replays = Replays::default();
         let start = Instant::now();
         let first = replays.claim("scope".into(), start);
+        let held = first.active.try_lock().unwrap();
         let kept = replays.claim("scope".into(), start + RETENTION - Duration::from_secs(1));
         assert!(Arc::ptr_eq(&first, &kept));
+        assert!(Arc::ptr_eq(
+            &first,
+            &replays.claim("scope".into(), start + RETENTION)
+        ));
+        drop(held);
+        let expired = Arc::downgrade(&first);
+        drop(first);
+        drop(kept);
         let fresh = replays.claim("scope".into(), start + RETENTION);
-        assert!(!Arc::ptr_eq(&first, &fresh));
+        assert!(!expired.ptr_eq(&Arc::downgrade(&fresh)));
     }
 }

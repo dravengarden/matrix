@@ -25,7 +25,9 @@ impl Evidence {
         ensure!(self.schema == 1, "unsupported policy schema");
         Snapshot::verify(
             &Scope {
-                owner: self.owner.context("missing policy owner")?,
+                // Only a snapshot signed for the synthetic local owner can
+                // validate a NULL users FK. Deleted users fail scope verification.
+                owner: self.owner.unwrap_or_else(|| "local".to_owned()),
                 session: self.session,
                 placement: self.placement,
                 incarnation: self.incarnation,
@@ -479,4 +481,42 @@ fn same_reservation(previous: Option<&str>, candidate: &str) -> Result<bool> {
         return Ok(previous == (pins, rows));
     }
     Ok(previous == (pins, rows))
+}
+
+impl Store {
+    /// The context CAS and Agent edit contend on the same head row as creation.
+    pub async fn stage_context_at_head(
+        &self,
+        key: &str,
+        expected: Option<&serde_json::Value>,
+        value: &serde_json::Value,
+        owner: &str,
+        agent: &str,
+        revision: i64,
+    ) -> Result<bool> {
+        ensure!(
+            key.starts_with(crate::model::settings_keys::SESSION_CONTEXT_PREFIX),
+            "invalid context key"
+        );
+        macro_rules! stage {($db:expr,$statement:literal,$stamp:expr)=>{{
+            let mut tx=sql::begin(&$db.pool).await?;
+            let locked=sql::query("UPDATE agents SET current_revision=current_revision WHERE owner_user_id=$1 AND id=$2 AND current_revision=$3 AND NOT archived AND alias_of IS NULL").bind(owner).bind(agent).bind(revision).execute(&mut *tx).await?;
+            if locked.rows_affected()!=1 {return Ok(false)}
+            let saved=sql::query($statement).bind(key).bind(value).bind($stamp).bind(expected).execute(&mut *tx).await?.rows_affected()==1;
+            tx.commit().await?;
+            saved
+        }}}
+        Ok(match &self.backend {
+            StorageBackend::Postgres(db) => stage!(
+                db,
+                "INSERT INTO settings(key,value,updated_at) SELECT $1,$2,$3 WHERE $4::jsonb IS NULL OR EXISTS(SELECT 1 FROM settings WHERE key=$1) ON CONFLICT(key) DO UPDATE SET revision=settings.revision+1,value=excluded.value,updated_at=excluded.updated_at WHERE settings.value=$4",
+                chrono::Utc::now()
+            ),
+            StorageBackend::Sqlite(db) => stage!(
+                db,
+                "INSERT INTO settings(key,value,updated_at_ms) SELECT ?1,?2,?3 WHERE ?4 IS NULL OR EXISTS(SELECT 1 FROM settings WHERE key=?1) ON CONFLICT(key) DO UPDATE SET revision=settings.revision+1,value=excluded.value,updated_at_ms=excluded.updated_at_ms WHERE settings.value=?4",
+                chrono::Utc::now().timestamp_millis()
+            ),
+        })
+    }
 }
