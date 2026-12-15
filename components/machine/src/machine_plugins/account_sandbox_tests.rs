@@ -1490,3 +1490,129 @@ fn phase3b_named_claude_account_fences_enforce_stop_and_admit_without_legacy_san
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn machine_floor_wrapped_entrypoint_keeps_home_until_service_exit() {
+    use crate::machine_floor::{TEST_ADMITTED_VENDOR, process::TEST_RUNNER};
+    use crate::machine_plugins::runtime_probe::{INSTALL_PROVIDER, probe_provider_runtime};
+    for residual in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (store, _, _, cgroups) = clean_store(root.path());
+        let runner = root.path().join("systemd-run");
+        let launcher = root.path().join("probe");
+        let report = root.path().join("home");
+        let slice = cgroups.join("user.slice/user-1000.slice/user@1000.service/app.slice");
+        // Simulate the user manager. The client exits successfully in both cases.
+        fs::write(&runner,format!(r#"#!/bin/sh
+set -eu
+test "$1" = --same-dir
+shift
+unit=$(echo "$1" | cut -d= -f2)
+if {residual}; then
+  mkdir -p '{slice}'/"$unit"
+  echo 'populated 1' > '{slice}'/"$unit"/cgroup.events
+fi
+while [ "$1" != -- ]; do shift; done
+test "$3" = __matrix-floor-exec
+case "$4" in *HOME*XDG_CACHE_HOME*XDG_CONFIG_HOME*XDG_DATA_HOME*XDG_STATE_HOME*) ;; *) exit 2 ;; esac
+shift 4
+exec "$@"
+"#,slice=slice.display())).unwrap();
+        fs::write(
+            &launcher,
+            format!(
+                r#"#!/bin/sh
+set -eu
+test "$1" = --version
+test "$PWD" = "$HOME"
+test "$TMPDIR" = "$HOME"
+test "$XDG_CONFIG_HOME" = "$HOME/.config"
+test "$XDG_CACHE_HOME" = "$HOME/.cache"
+test "$XDG_DATA_HOME" = "$HOME/.local/share"
+test "$XDG_STATE_HOME" = "$HOME/.local/state"
+test "$(stat -c %a "$HOME")" = 700
+printf %s "$HOME" > '{}'
+"#,
+                report.display()
+            ),
+        )
+        .unwrap();
+        for executable in [&runner, &launcher] {
+            fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let runtime = package(include_str!(
+            "../../../../plugins/antigravity/provider.json"
+        ))
+        .manifest
+        .runtime;
+        let probe = probe_provider_runtime(&runtime, &launcher);
+        let probe = INSTALL_PROVIDER.scope(("antigravity".into(), store.auth_base.clone()), probe);
+        let probe = TEST_ADMITTED_VENDOR.scope("antigravity", probe);
+        let probe = TEST_RUNNER.scope(runner.to_string_lossy().into_owned(), probe);
+        let result = TEST_FLOOR_ENV
+            .scope((*store.legacy_sandbox).clone(), probe)
+            .await;
+        let home = PathBuf::from(fs::read_to_string(report).unwrap());
+        assert_eq!(home.parent(), Some(store.auth_base.as_path()));
+        if residual {
+            assert!(result.unwrap_err().to_string().contains("still populated"));
+            assert!(home.exists());
+            fs::remove_dir_all(slice).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while home.exists() {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .unwrap();
+        } else {
+            result.unwrap();
+            assert!(!home.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn machine_floor_cancelled_probe_retains_home_while_stop_is_unconfirmed() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _, _, _) = clean_store(root.path());
+    let mut env = (*store.legacy_sandbox).clone();
+    let systemctl = env.systemctl.take().unwrap();
+    let blocked = root.path().join("blocked");
+    let attempted = root.path().join("queried");
+    fs::write(&blocked, "").unwrap();
+    let (flag, notice) = (blocked.clone(), attempted.clone());
+    env.systemctl = Some(std::sync::Arc::new(move |args| {
+        if args.contains(&"show")
+            && args.last() != Some(&systemd::DIRECT_USER_UNIT_SLICE)
+            && flag.exists()
+        {
+            fs::write(&notice, "")?;
+            anyhow::bail!("service exit unavailable");
+        }
+        systemctl(args)
+    }));
+    let home = store.auth_base.join("cancelled-probe");
+    fs::create_dir(&home).unwrap();
+    let unit = FloorUnit::prepare_in("cowboy-auth-floor-cancel.service".into(), env)
+        .unwrap()
+        .retain_home(std::sync::Arc::new(StagedProbeHome(home.clone())));
+    let task = tokio::spawn(async move {
+        let _guard = unit;
+        std::future::pending::<()>().await;
+    });
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while !attempted.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(home.exists());
+        fs::remove_file(blocked).unwrap();
+        while home.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

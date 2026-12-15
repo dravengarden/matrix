@@ -298,6 +298,7 @@ impl MachinePluginStore {
             package.manifest.version == spec.provider_version && digest == spec.generation_digest,
             "native login installation changed"
         );
+        let network = self.floor_network(&package)?;
         if let Some(detail) = Self::account_sandbox_unavailable(&package) {
             anyhow::bail!("{detail}");
         }
@@ -313,15 +314,8 @@ impl MachinePluginStore {
             auth.native_identity.is_some(),
             "native identity verification unavailable"
         );
-        ensure!(
-            matches!(
-                auth.executor,
-                cowboy_provider_sdk::AuthExecutor::CommandV1 { .. }
-            ),
-            "native command login required"
-        );
         let cowboy_provider_sdk::AuthExecutor::CommandV1 { component, .. } = &auth.executor else {
-            unreachable!("validated command executor")
+            anyhow::bail!("native command login required")
         };
         let payload = matching_payload(&package, &self.platform, &self.architecture)?;
         let requirement = payload
@@ -382,7 +376,7 @@ impl MachinePluginStore {
             home,
             command,
             method: auth.clone(),
-            network: package.manifest.runtime.network,
+            network,
         })
     }
 

@@ -80,6 +80,15 @@ fn refused(reason: impl Into<String>) -> Outcome {
 
 impl Broker {
     pub(super) fn verify_agent_declaration(&self, session: &mut StartSession) -> Result<()> {
+        if crate::machine_floor::required(&session.provider) {
+            ensure!(
+                !session.provider_generation_digest.is_empty(),
+                "machine_floor_missing_generation"
+            );
+            self.args
+                .provider_store
+                .require_custody(&session.provider)?;
+        }
         let journal = self
             .args
             .provider_store

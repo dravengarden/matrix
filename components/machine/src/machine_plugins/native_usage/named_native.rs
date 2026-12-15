@@ -469,7 +469,7 @@ fn direct_named_native_usage_command(
             "--property=RuntimeMaxSec=30s",
             "--property=TimeoutStopSec=5s",
             "--property=RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK",
-            "--property=UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy FTP_PROXY ftp_proxy CLAUDE_CODE_HTTP_PROXY CLAUDE_CODE_HTTPS_PROXY ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS NODE_TLS_REJECT_UNAUTHORIZED",
+            crate::machine_floor::UNSET,
             "--slice=app.slice",
             &format!("--unit={unit}"),
             &format!("--working-directory={}", home.display()),

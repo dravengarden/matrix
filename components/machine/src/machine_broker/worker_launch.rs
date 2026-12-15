@@ -786,10 +786,23 @@ pub(super) fn snapshot_matches_retained_launch(
     incoming: Option<&StartSession>,
 ) -> bool {
     incoming.map_or_else(
-        || !super::mcp_launch::requires_launch(previous) && previous.delegation_launch.is_none(),
+        || {
+            !crate::machine_floor::required(&previous.provider)
+                && !super::mcp_launch::requires_launch(previous)
+                && previous.delegation_launch.is_none()
+        },
         |launch| {
             previous.agent_no.unwrap_or(1) == launch.agent_no.unwrap_or(1)
                 && previous.provider == launch.provider
+                && (!crate::machine_floor::required(&previous.provider)
+                    || (previous.provider_generation_digest == launch.provider_generation_digest
+                        && previous.provider_version == launch.provider_version
+                        && previous.account_scope == launch.account_scope
+                        && previous.provider_auth_generation == launch.provider_auth_generation
+                        && previous.provider_credential_auth_generation
+                            == launch.provider_credential_auth_generation
+                        && (previous.provider_behavior.is_none()
+                            || previous.provider_behavior == launch.provider_behavior)))
                 && previous.provider_account_id == launch.provider_account_id
                 && super::mcp_launch::binding_matches(previous, launch)
                 && previous.delegation_launch == launch.delegation_launch
@@ -2016,5 +2029,169 @@ async fn retained_worker_requires_backend_flag_and_scope_reader() {
         std::fs::write(&worker,format!("#!/bin/sh\nif [ \"$1\" = --help ]; then echo {flag}; exit 0; fi\n[ \"$2\" = backend-launch-v1 ] || exit 1\nexit {code}\n")).unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(ensure_backend_worker(&worker).await.is_ok(), index == 2);
+    }
+}
+
+impl Broker {
+    pub(super) fn worker_network(
+        &self,
+        session: &StartSession,
+        provider: Option<&ProviderLaunchContext>,
+    ) -> Result<Option<cowboy_provider_sdk::RuntimeNetworkPolicy>> {
+        let network = provider.and_then(|p| p.network);
+        if crate::machine_floor::required(&session.provider) {
+            self.args
+                .provider_store
+                .require_custody(&session.provider)?;
+            anyhow::ensure!(network.is_some(), "missing signed floor generation");
+        }
+        if network.is_some() && self.args.spawn_mode != SpawnMode::SystemdUser {
+            anyhow::bail!("Provider network policy requires the systemd user spawn mode");
+        }
+        Ok(network)
+    }
+    pub(super) async fn apply_worker_network(
+        &self,
+        command: &mut Command,
+        session: &StartSession,
+        network: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+    ) {
+        if crate::machine_floor::required(&session.provider) {
+            command.args([crate::machine_floor::PROPERTY, crate::machine_floor::UNSET]);
+        } else if let Some(property) = resolve_worker_network_property(
+            session,
+            network,
+            self.args.host_ipv4_only_egress.as_ref(),
+        )
+        .await
+        {
+            command.arg(property);
+        }
+    }
+}
+
+impl Broker {
+    // Observe all peers before Welcome, including workers predating a restart.
+    // A failed check still permits registration for local drain and cleanup.
+    pub(super) async fn observe_worker_floor(&self, id: &str, connection: u64, pid: Option<u32>) {
+        self.attach_worker_peer_pid(id, connection, pid);
+        if !crate::machine_floor::configured() {
+            return;
+        }
+        let unit = format!("{}.service", worker_unit_name(&self.args.socket, id));
+        if crate::machine_floor::process::verify_unit(&unit, pid)
+            .await
+            .is_ok()
+            && let Some(peer) = self
+                .workers
+                .lock()
+                .get_mut(id)
+                .filter(|p| p.connection_id == connection)
+        {
+            peer.floor_confined = true;
+        }
+    }
+    pub(super) fn floor_prompt_allowed(&self, peer: &WorkerPeer) -> bool {
+        if !crate::machine_floor::configured() {
+            return true;
+        }
+        let Some(launch) = peer.snapshot.launch.as_ref() else {
+            return false;
+        };
+        !crate::machine_floor::required(&launch.provider)
+            || (peer.floor_confined
+                && peer.floor_binding.as_ref().is_some_and(|(id, digest)| {
+                    id == &launch.provider && digest == &launch.provider_generation_digest
+                })
+                && self
+                    .args
+                    .provider_store
+                    .require_custody(&launch.provider)
+                    .is_ok())
+    }
+}
+
+impl Broker {
+    /// Deliver only to the exact live turn, never queue for a future worker.
+    /// Validate and enqueue under the worker-map lock: rollout admission also
+    /// takes workers before replacing, which records an actual Stop.
+    pub(super) fn route_current_turn(&self, session_id: &str, command: WorkerCommand) -> bool {
+        let workers = self.workers.lock();
+        let Some(worker) = workers.get(session_id) else {
+            return false;
+        };
+        let snapshot = &worker.snapshot;
+        if worker.crashed_drain_fenced
+            || !snapshot.draining_current_turn_supported()
+            || matches!(snapshot.state, WorkerState::Exited | WorkerState::Crashed)
+            || self.replacing.lock().contains_key(session_id)
+        {
+            return false;
+        }
+        let eligible = match &command {
+            WorkerCommand::CancelTurn { target, .. } => {
+                snapshot.delivery_controls.version > 0
+                    && snapshot.worker_epoch == target.worker_epoch
+                    && snapshot.current_turn_id.as_deref() == Some(target.turn_id.as_str())
+            }
+            WorkerCommand::Steer {
+                worker_epoch,
+                turn_id,
+                next_checkpoint,
+                ..
+            } => {
+                self.floor_prompt_allowed(worker)
+                    && snapshot.worker_epoch == *worker_epoch
+                    && snapshot.delivery_turn_id() == Some(turn_id.as_str())
+                    && snapshot.supports_current_turn
+                    && (!*next_checkpoint || snapshot.delivery_controls.next_checkpoint)
+            }
+            _ => unreachable!("not a current-turn command"),
+        };
+        eligible
+            && worker
+                .tx
+                .send(Frame::WorkerCommand {
+                    session_id: session_id.to_owned(),
+                    command,
+                })
+                .is_ok()
+    }
+
+    pub(super) fn verify_floor_snapshot(
+        &self,
+        snapshot: &WorkerSnapshot,
+        connection: u64,
+    ) -> Option<(String, String)> {
+        let launch = snapshot.launch.as_ref()?;
+        if !crate::machine_floor::required(&launch.provider) {
+            return None;
+        }
+        {
+            let workers = self.workers.lock();
+            let peer = workers.get(&snapshot.session_id)?;
+            if peer.connection_id != connection
+                || !peer.floor_confined
+                || peer.floor_binding.is_some()
+            {
+                return None;
+            }
+        }
+        self.args
+            .provider_store
+            .verify_worker_contract(launch)
+            .ok()?;
+        Some((
+            launch.provider.clone(),
+            launch.provider_generation_digest.clone(),
+        ))
+    }
+    pub(super) fn awaiting_launch(peer: &WorkerPeer) -> bool {
+        crate::machine_floor::configured() && peer.snapshot.launch.is_none()
+    }
+    pub(super) fn floor_refusal(&self, worker: Option<&WorkerPeer>) -> Option<String> {
+        worker
+            .filter(|w| !Self::awaiting_launch(w) && !self.floor_prompt_allowed(w))
+            .map(|_| "unhanded: machine floor refused".into())
     }
 }

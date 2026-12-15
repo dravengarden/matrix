@@ -4,7 +4,8 @@
 use super::*;
 
 struct RefreshProbe {
-    directory: StagedProbeHome,
+    confined: bool,
+    directory: std::sync::Arc<StagedProbeHome>,
     command: PathBuf,
     arguments: Vec<String>,
     environment: BTreeMap<String, String>,
@@ -196,7 +197,7 @@ impl MachinePluginStore {
         else {
             return Ok(None);
         };
-        let root = std::env::temp_dir().join(format!(
+        let root = self.auth_base.join(format!(
             "cowboy-auth-identity-{:032x}",
             rand::random::<u128>()
         ));
@@ -229,7 +230,12 @@ impl RefreshProbe {
             .env("XDG_CONFIG_HOME", home.join(".config"))
             .env("XDG_DATA_HOME", home.join(".local/share"))
             .env("XDG_CACHE_HOME", home.join(".cache"))
-            .current_dir(&home)
+            .current_dir(&home);
+        let unit = self
+            .confined
+            .then(|| FloorUnit::helper(&mut command).map(|u| u.retain_home(self.directory.clone())))
+            .transpose()?;
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -247,6 +253,7 @@ impl RefreshProbe {
         })
         .await
         .context("credential refresh probe timed out")??;
+        FloorUnit::finish_optional(unit).await?;
         ensure!(
             status.success(),
             "changed credentials failed the Plugin authentication probe"
@@ -267,6 +274,11 @@ impl MachinePluginStore {
         &self,
         candidate: &ProviderAuthRefreshCandidate,
     ) -> Result<Option<RefreshProbe>> {
+        if crate::machine_floor::configured() {
+            let (package, _) =
+                self.package_for_generation(&candidate.provider_id, &candidate.generation_digest)?;
+            self.floor_network(&package)?;
+        }
         let content = self
             .plugin_root(&candidate.provider_id)
             .join("generations")
@@ -326,12 +338,12 @@ impl MachinePluginStore {
         } else {
             (runtime_command(&path, &native.command)?, spec.cli_auth_argv)
         };
-        let root = std::env::temp_dir().join(format!(
+        let root = self.auth_base.join(format!(
             "cowboy-auth-refresh-{:032x}",
             rand::random::<u128>()
         ));
         fs::DirBuilder::new().mode(0o700).create(&root)?;
-        let directory = StagedProbeHome(root);
+        let directory = std::sync::Arc::new(StagedProbeHome(root));
         restore_projected_bundle(auth, &directory.0, &candidate.bundle)?;
         let mut environment: BTreeMap<String, String> =
             serde_json::from_slice(&fs::read(directory.0.join("environment.json"))?)?;
@@ -347,6 +359,7 @@ impl MachinePluginStore {
             }
         }
         Ok(Some(RefreshProbe {
+            confined: crate::machine_floor::required(&candidate.provider_id),
             directory,
             command,
             arguments,
@@ -444,7 +457,8 @@ mod tests {
         let config = root.path().join("home/.claude");
         fs::create_dir_all(&config).unwrap();
         let probe = RefreshProbe {
-            directory: StagedProbeHome(root.path().to_path_buf()),
+            confined: false,
+            directory: std::sync::Arc::new(StagedProbeHome(root.path().to_path_buf())),
             command: std::env::var_os("COWBOY_TEST_AUTH_PROBE_CLI")
                 .expect("explicit native CLI")
                 .into(),
@@ -503,7 +517,8 @@ mod tests {
         let home = root.path().join("home");
         fs::create_dir(&home).unwrap();
         let probe = RefreshProbe {
-            directory: StagedProbeHome(root.path().to_path_buf()),
+            confined:false,
+            directory: std::sync::Arc::new(StagedProbeHome(root.path().to_path_buf())),
             command: PathBuf::from("/bin/sh"),
             arguments: vec!["-c".to_owned(), "test -z \"${ANTHROPIC_API_KEY:-}\" && test -z \"${CLAUDE_CONFIG_DIR:-}\" && read -r value < \"$HOME/credential\" && test \"$value\" = valid".to_owned()],
             environment: BTreeMap::new(),
@@ -527,7 +542,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join("home")).unwrap();
         let probe = RefreshProbe {
-            directory: StagedProbeHome(root.path().to_path_buf()),
+            confined: false,
+            directory: std::sync::Arc::new(StagedProbeHome(root.path().to_path_buf())),
             command: PathBuf::from("/bin/sh"),
             arguments: vec!["-c".to_owned(), "while :; do :; done".to_owned()],
             environment: BTreeMap::new(),
@@ -560,7 +576,8 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         restore_projected_bundle(&auth, root.path(), &bundle).unwrap();
         let probe = RefreshProbe {
-            directory: StagedProbeHome(root.path().to_path_buf()),
+            confined: false,
+            directory: std::sync::Arc::new(StagedProbeHome(root.path().to_path_buf())),
             command: PathBuf::from("/bin/sh"),
             arguments: vec![
                 "-c".into(),

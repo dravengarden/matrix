@@ -515,7 +515,7 @@ impl MachinePluginStore {
                 replica.auth_generation == generation && replica.action == ProviderAuthAction::Apply
             })
             .context("portable_usage_replica_pending")?;
-        let PreparedProviderAuth::Apply(bundle) =
+        let PreparedProviderAuth::Apply(bundle, _) =
             self.prepare_auth_inner(&envelope, Some(&package))?
         else {
             anyhow::bail!("portable_usage_replica_pending");

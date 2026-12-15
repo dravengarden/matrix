@@ -117,8 +117,9 @@ impl MachinePluginStore {
         let (package, digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
+        let network = self.floor_network(&package)?;
         sign_in_method(&self.account_id, &package, method_id)
-            .map(|(method, _)| (method, package.manifest.runtime.network, digest))
+            .map(|(method, _)| (method, network, digest))
     }
 
     pub fn authentication_component_command(
@@ -130,6 +131,7 @@ impl MachinePluginStore {
         let (package, digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
+        self.floor_network(&package)?;
         ensure!(
             digest == expected_generation,
             "Provider release changed before authentication"
@@ -164,6 +166,7 @@ impl MachinePluginStore {
         let (package, generation_digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
+        self.floor_network(&package)?;
         let (method, portable_method) = sign_in_method(&self.account_id, &package, method_id)?;
         ensure_within(&self.auth_candidate_root(provider_id), &home)?;
         ensure!(
@@ -206,6 +209,7 @@ impl MachinePluginStore {
         let (package, generation_digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
+        self.floor_network(&package)?;
         let method = package
             .manifest
             .authentication
@@ -246,8 +250,10 @@ impl MachinePluginStore {
     ) -> Result<PathBuf> {
         crate::provider_account::portable_credentials_allowed(&self.account_id, provider_id)
             .map_err(anyhow::Error::msg)?;
-        self.active_package(provider_id)?
+        let (package, _) = self
+            .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
+        self.floor_network(&package)?;
         self.create_auth_candidate_home(provider_id, request_id)
     }
 }
@@ -323,6 +329,7 @@ impl MachinePluginStore {
                 && package.manifest.version == request.provider_version,
             "native_promotion_release_changed"
         );
+        self.floor_network(&package)?;
         let (original, _) = self.package_for_generation(provider, &profile.generation_digest)?;
         ensure!(
             original.manifest.version == profile.provider_version,

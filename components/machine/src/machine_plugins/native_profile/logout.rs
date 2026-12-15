@@ -170,6 +170,7 @@ impl MachinePluginStore {
             !account_sandbox::sandboxed(&package),
             "retired account_sandbox_v1 package cannot be executed directly for logout"
         );
+        let network = self.floor_network(&package)?;
         let mut method = package
             .manifest
             .authentication
@@ -223,7 +224,7 @@ impl MachinePluginStore {
             home,
             command,
             method,
-            network: package.manifest.runtime.network,
+            network,
         })))
     }
 

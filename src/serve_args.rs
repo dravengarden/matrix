@@ -235,7 +235,7 @@ pub struct ServeArgs {
     pub execution_runtime_machine: Option<String>,
 
     /// Immutable host placement policy. Enabling it requires verified resident evidence.
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, visible_alias = "placement-floor", value_name = "PATH")]
     pub placement_policy: Option<PathBuf>,
 
     /// Restrict a Provider's sessions, login executor and usage commands to an
@@ -552,11 +552,12 @@ mod tests {
 
     #[test]
     fn placement_policy_is_host_only_and_missing_file_refuses_startup() {
-        let args =
-            ServeOnly::try_parse_from(["cowboy", "--placement-policy", "/missing/placement.toml"])
+        for flag in ["--placement-policy", "--placement-floor"] {
+            let args = ServeOnly::try_parse_from(["cowboy", flag, "/missing/placement.toml"])
                 .unwrap()
                 .args;
-        assert!(args.runtime_restrictions().is_err());
+            assert!(args.runtime_restrictions().is_err());
+        }
         assert!(
             ServeOnly::try_parse_from(["cowboy"])
                 .unwrap()

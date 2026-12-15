@@ -34,6 +34,7 @@ impl Admissions {
             if record.state == AdmissionState::Reserved
                 && !record.replacing
                 && record.unbound()
+                && record.helper_units.is_empty()
                 && !predecessor_active
             {
                 self.remove(key)?;
@@ -165,6 +166,7 @@ impl Lease {
         *self.0.group.lock() = None;
         current.containment = None;
         current.systemd_unit = None;
+        current.helper_units.clear();
         current.systemd_cgroup = None;
         current.launch_id = None;
         current.dispatch_id = None;
@@ -188,21 +190,29 @@ pub(super) async fn prove_exit(
     }
     // A reserved record with no binding could not dispatch: binding is
     // persisted and fsynced before every synchronous spawn.
-    if record.unbound() {
+    if record.unbound() && record.helper_units.is_empty() {
         ensure!(
             record.state != AdmissionState::Spawned,
             "missing dispatch identity"
         );
         return Ok(());
     }
-    let containment = record
-        .containment
-        .as_ref()
-        .context("account process ownership unconfirmed")?;
-    if stop {
-        containment.terminate().await?;
+    if let Some(containment) = record.containment.as_ref() {
+        if stop {
+            containment.terminate().await?;
+        } else {
+            containment.confirm_empty()?;
+        }
     } else {
-        containment.confirm_empty()?;
+        ensure!(
+            record.unbound() && record.state != AdmissionState::Spawned,
+            "account process ownership unconfirmed"
+        );
+    }
+    // The client tree has stopped submitting jobs. Verify every named
+    // service and its pinned cgroup before ownership can be released.
+    for (unit, cgroup) in &record.helper_units {
+        providers.confirm_unit(unit, Some(cgroup), stop).await?;
     }
     if let Some(unit) = &record.systemd_unit {
         if record.holder_kind == HolderKind::Worker {

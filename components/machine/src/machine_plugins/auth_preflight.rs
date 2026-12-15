@@ -29,6 +29,13 @@ impl MachinePluginStore {
         Ok(replica)
     }
 
+    pub(super) fn prepared_identity(
+        package: &ProviderPackage,
+        envelope: &SealedProviderAuth,
+    ) -> Result<[u8; 32]> {
+        Ok(Sha256::digest(serde_json::to_vec(&(package, envelope))?).into())
+    }
+
     pub(super) fn prepare_auth_inner(
         &self,
         envelope: &SealedProviderAuth,
@@ -45,6 +52,10 @@ impl MachinePluginStore {
         )
         .map_err(anyhow::Error::msg)?;
         let Some(package) = package else {
+            ensure!(
+                !crate::machine_floor::required(&envelope.provider_id),
+                "machine_floor_missing_generation"
+            );
             return Ok(PreparedProviderAuth::NotInstalled);
         };
         ensure!(
@@ -59,11 +70,15 @@ impl MachinePluginStore {
             package.manifest.authentication.projection_schema == envelope.projection_schema,
             "installed Provider projection schema does not match the Service generation"
         );
+        self.floor_network(package)?;
         let plaintext = self.encryption.open(envelope)?;
         let bundle: PortableCredentialBundle =
             serde_json::from_slice(&plaintext).context("decoding portable credential bundle")?;
         verify_replica(package, envelope, &bundle)?;
-        Ok(PreparedProviderAuth::Apply(bundle))
+        Ok(PreparedProviderAuth::Apply(
+            bundle,
+            Self::prepared_identity(package, envelope)?,
+        ))
     }
 
     fn offline_contract(&self, envelope: &SealedProviderAuth) -> Result<ProviderPackage> {
@@ -142,6 +157,12 @@ impl MachinePluginStore {
             );
             return Ok(PreparedProviderAuth::Wipe);
         }
+        ensure!(
+            active.is_some()
+                || envelope.action == ProviderAuthAction::Wipe
+                || !crate::machine_floor::required(provider),
+            "machine_floor_missing_generation"
+        );
         let offline;
         let package = if let Some(active) = active {
             active
@@ -175,7 +196,7 @@ impl MachinePluginStore {
         }
         let prepared = self.prepare_auth_inner(envelope, Some(package))?;
         Ok(
-            if active.is_none() && matches!(prepared, PreparedProviderAuth::Apply(_)) {
+            if active.is_none() && matches!(prepared, PreparedProviderAuth::Apply(..)) {
                 PreparedProviderAuth::NotInstalled
             } else {
                 prepared

@@ -414,3 +414,49 @@ async fn account_admission_usage_and_reset_wait_for_background_tree() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn machine_floor_helper_ownership_survives_client_exit_until_confirmed() {
+    struct Evidence(bool);
+    impl ExitEvidence for Evidence {
+        async fn confirm_unit(&self, unit: &str, cgroup: Option<&str>, stop: bool) -> Result<()> {
+            assert_eq!(unit, "cowboy-auth-floor-fixture.service");
+            assert_eq!(cgroup, Some("/app.slice/cowboy-auth-floor-fixture.service"));
+            assert!(stop);
+            ensure!(self.0, "still populated");
+            Ok(())
+        }
+        async fn reconcile_usage(&self, _: &ProviderAccountId) -> Result<()> {
+            unreachable!()
+        }
+        async fn expected_unit_cgroup(&self, _: &str) -> Result<Option<String>> {
+            unreachable!()
+        }
+        async fn settle_worker_exit(&self, _: WorkerEvidence<'_>) -> Result<()> {
+            unreachable!()
+        }
+    }
+    let f = Fixture::new();
+    let lease = f.reserve(HolderKind::Usage, "owned-helper");
+    lease
+        .bind_helper(
+            "cowboy-auth-floor-fixture.service",
+            "/app.slice/cowboy-auth-floor-fixture.service",
+        )
+        .unwrap();
+    assert_eq!(f.record().helper_units.len(), 1);
+    assert!(lease.finish(&Evidence(false)).await.is_err());
+    assert!(
+        f.admissions()
+            .query("fixture", &f.account)
+            .unwrap()
+            .is_some()
+    );
+    lease.finish(&Evidence(true)).await.unwrap();
+    assert!(
+        f.admissions()
+            .query("fixture", &f.account)
+            .unwrap()
+            .is_none()
+    );
+}
