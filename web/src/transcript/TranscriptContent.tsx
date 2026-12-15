@@ -216,7 +216,7 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
       {showTrailingDots && (
         <Box
           data-transcript-tail-row="activity"
-          sx={{ py: 0.25, display: "flex", flexDirection: "column" }}
+          sx={{ pt: 1.5, pb: 0.625, display: "flex", flexDirection: "column" }}
         >
           <ThinkingIndicator
             provider={provider}

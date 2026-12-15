@@ -28,7 +28,7 @@ test("thinking activity renders the exact Provider loading surface", () => {
   assert(component.includes("waitingActivityLabel"));
   assert(component.includes("data-agent-waiting-label"));
   assert(transcriptSource.includes('data-transcript-tail-row="activity"'));
-  assert(/data-transcript-tail-row="activity"\s+sx=\{\{\s*py: 0\.25/.test(transcriptSource));
+  assert(/data-transcript-tail-row="activity"\s+sx=\{\{\s*pt: 1\.5, pb: 0\.625/.test(transcriptSource));
 });
 
 test("thinking activity has no Provider identity branches", () => {
