@@ -743,6 +743,71 @@ fn applicable_identifiers(card_links: &[String]) -> (Vec<String>, Vec<String>) {
     (scopes, pools)
 }
 
+fn effective_policy_links(
+    kind: &str,
+    id: &str,
+    display_links: &[String],
+    inputs: &Inputs,
+) -> Vec<String> {
+    if kind != "offering" {
+        return display_links.to_vec();
+    }
+    let mut merged: BTreeSet<String> = display_links.iter().cloned().collect();
+    if let Some(raw_links) = inputs.supply_links.get(id) {
+        merged.extend(raw_links.iter().cloned());
+    }
+    merged.into_iter().collect()
+}
+
+fn server_freeze_and_pool_identifiers(
+    kind: &str,
+    id: &str,
+    policy_links: &[String],
+    inputs: &Inputs,
+) -> (Vec<String>, Vec<String>) {
+    let (mut scopes, mut pools) = applicable_identifiers(policy_links);
+    if kind == "offering" {
+        if let Some((
+            _,
+            Card::Offering {
+                provider, model, ..
+            },
+        )) = inputs.supply.iter().find(|(pin, _)| pin.id == id)
+        {
+            for (prefix, target_id) in [("provider", &provider.id), ("model", &model.id)] {
+                let qualified = format!("{prefix}:{target_id}");
+                if !scopes.contains(&qualified) {
+                    scopes.push(qualified);
+                }
+                if !scopes.contains(target_id) {
+                    scopes.push(target_id.clone());
+                }
+                if !pools.contains(target_id) {
+                    pools.push(target_id.clone());
+                }
+                let pool_prefixed = format!("pool-{target_id}");
+                if !pools.contains(&pool_prefixed) {
+                    pools.push(pool_prefixed);
+                }
+            }
+        }
+        if !inputs.p10_is_owner {
+            for grant in &inputs.p10_grantee_grants {
+                if grant.allowed_offerings.iter().any(|o| o == id) {
+                    let qualified = format!("account:{}", grant.account_id);
+                    if !scopes.contains(&qualified) {
+                        scopes.push(qualified);
+                    }
+                    if !scopes.contains(&grant.account_id) {
+                        scopes.push(grant.account_id.clone());
+                    }
+                }
+            }
+        }
+    }
+    (scopes, pools)
+}
+
 /// Attach requested P10-C facets (`placement`, `eligibility`, `budget`) onto
 /// materialized Cards in `Snapshot`.
 pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
@@ -764,7 +829,8 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
         let Some((kind, id)) = key.split_once(':') else {
             continue;
         };
-        let links = card_link_list(&row);
+        let display_links = card_link_list(&row);
+        let policy_links = effective_policy_links(kind, id, &display_links, &p.inputs);
         let card_revision = row["facts"]["revision"].as_i64();
         match facet {
             "placement" => {
@@ -772,14 +838,14 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
                 let machine_hint = if kind == "machine" {
                     Some(id)
                 } else {
-                    links.iter().find_map(|l| l.strip_prefix("machine:"))
+                    policy_links.iter().find_map(|l| l.strip_prefix("machine:"))
                 };
                 let bound_placement = match resolve_bound_profile(
                     P10ProfileKind::PlacementProfile,
                     kind,
                     id,
                     card_revision,
-                    &links,
+                    &policy_links,
                     &p.inputs.p10_current_bindings,
                 ) {
                     BoundProfileLookup::Resolved(rec) => Some(rec),
@@ -802,10 +868,11 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
                     kind,
                     id,
                     card_revision,
-                    &links,
+                    &policy_links,
                     &p.inputs.p10_current_bindings,
                 );
-                let (scopes, pools) = applicable_identifiers(&links);
+                let (scopes, pools) =
+                    server_freeze_and_pool_identifiers(kind, id, &policy_links, &p.inputs);
                 let data = evaluate_eligibility_facet(
                     kind,
                     id,
@@ -835,7 +902,7 @@ pub(crate) fn attach_for_plan(p: &Plan, s: &mut Snapshot) {
                         kind,
                         id,
                         card_revision,
-                        &links,
+                        &policy_links,
                         &p.inputs.p10_current_bindings,
                     ) {
                         BoundProfileLookup::Resolved(rec) => Some(rec),

@@ -1676,7 +1676,7 @@ async fn p10c_card_facets_enforce_redaction_visibility_budget_and_ui_mcp_parity(
     };
     let ui_resp = catalog_query(
         axum::extract::State(state.clone()),
-        axum::extract::Extension(auth),
+        axum::extract::Extension(auth.clone()),
         budget_q.to_string().into(),
     )
     .await;
@@ -1924,6 +1924,56 @@ async fn p10c_card_facets_enforce_redaction_visibility_budget_and_ui_mcp_parity(
     assert_eq!(filtered_json["items"][0]["ref"], "offering:off-granted");
     assert!(!filtered_text.contains("off-anth"));
 
+    // R3 #2: Active `provider:prv-1` freeze MUST block non-owner grantee eligibility
+    // server-side even though Card display links are redacted (zero `prv-1` leakage!).
+    store
+        .p10_freeze_admission(&crate::store::admission_ledger::P10FreezeRequest {
+            scope: "provider:prv-1".into(),
+            capability: "launch".into(),
+            reason: "r3-provider-freeze".into(),
+            in_flight_drained: false,
+            min_reader_schema: 1,
+            now_ms: now_ms + 5,
+        })
+        .await
+        .unwrap();
+    let prv_frozen_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(bob_auth.clone()),
+        json!({"ref": "offering:off-granted", "facet": "eligibility"})
+            .to_string()
+            .into(),
+    )
+    .await;
+    assert_eq!(prv_frozen_resp.status(), axum::http::StatusCode::OK);
+    let prv_frozen_text = String::from_utf8(
+        axum::body::to_bytes(prv_frozen_resp.into_body(), 8192)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let prv_frozen_json: Value = serde_json::from_str(&prv_frozen_text).unwrap();
+    assert_eq!(
+        prv_frozen_json["data"]["state"], "blocked",
+        "{prv_frozen_json}"
+    );
+    assert_eq!(prv_frozen_json["data"]["selectable"], false);
+    assert_eq!(prv_frozen_json["data"]["live_facts"]["frozen"], true);
+    assert!(
+        prv_frozen_json["data"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "frozen")
+    );
+    assert!(!prv_frozen_text.contains("prv-1"));
+    assert!(!prv_frozen_text.contains("pool-main"));
+    store
+        .execute_for_test("DELETE FROM p10_admission_freezes WHERE scope='provider:prv-1'")
+        .await
+        .unwrap();
+
     // R2 #4: Active `global`/`launch` freeze MUST block non-owner grantee eligibility
     // with `selectable: false` and `live_facts.frozen: true` (zero owner metrics leaked!).
     store
@@ -1966,6 +2016,10 @@ async fn p10c_card_facets_enforce_redaction_visibility_budget_and_ui_mcp_parity(
     );
     assert!(!frozen_text.contains("pool-main"));
     assert!(!frozen_text.contains("40000"));
+    store
+        .execute_for_test("DELETE FROM p10_admission_freezes WHERE scope='global'")
+        .await
+        .unwrap();
 
     // R2 #3: >64 historical bindings MUST NOT drop the active current-revision Call Policy binding!
     let deny_cp = json!({
@@ -2048,4 +2102,63 @@ async fn p10c_card_facets_enforce_redaction_visibility_budget_and_ui_mcp_parity(
         gate_71,
         adapters::p10_facets::CallPolicyGate::Denied { revision: 1 }
     );
+
+    // R3 #1: 9 linked Agents on `off-nine` where ONLY the 9th Agent (`ag-n9`) has a denying
+    // current Call Policy binding. Display `row["links"]` is truncated to 8 by `bound_links`,
+    // so `attach_for_plan` MUST read untruncated `p.inputs.supply_links["off-nine"]` and
+    // report `unresolved` / `selectable: false` (never skipping the 9th Agent!).
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO offerings VALUES ('{owner}','off-nine',1,'prv-1',1,'mdl-1',1,'{}')",
+            off_payload("gpt-nine")
+        ))
+        .await
+        .unwrap();
+    for idx in 1..=9 {
+        let aid = format!("ag-n{idx}");
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO agents(owner_user_id,id,name,archived,current_revision,generation_key) VALUES ('{owner}','{aid}','Agent N{idx}',FALSE,1,NULL)"
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                r#"INSERT INTO agent_revisions VALUES ('{owner}','{aid}',1,1,'{{"runtime":"codex","backend_id":"codex.openai","account_id":"{acct_id}","model":null,"effort":null,"override_policy":{{}},"placement":{{}},"tools":[],"mcp_bindings":[],"skills":[],"budgets":{{}},"concurrency":1,"roles":["review"],"unattended_eligible":true}}')"#
+            ))
+            .await
+            .unwrap();
+        store
+            .execute_for_test(&format!(
+                "INSERT INTO agent_offering_shortlists(owner_user_id,agent_id,agent_revision,offering_id,offering_revision,is_default) VALUES ('{owner}','{aid}',1,'off-nine',1,FALSE)"
+            ))
+            .await
+            .unwrap();
+    }
+    // Bind ONLY the 9th Agent (`ag-n9`) to `strict-deny`.
+    store
+        .execute_for_test(&format!(
+            "INSERT INTO p10_profile_bindings \
+             (owner_user_id,target_kind,target_id,target_revision,\
+              profile_kind,profile_slug,profile_revision,payload_digest,created_at_ms) \
+             VALUES ('{owner}','agent','ag-n9',1,'call_policy','strict-deny',1,'{deny_cp_digest}',{})",
+            now_ms + 200
+        ))
+        .await
+        .unwrap();
+    let nine_resp = catalog_query(
+        axum::extract::State(state.clone()),
+        axum::extract::Extension(auth),
+        json!({"ref": "offering:off-nine", "facet": "eligibility"})
+            .to_string()
+            .into(),
+    )
+    .await;
+    assert_eq!(nine_resp.status(), axum::http::StatusCode::OK);
+    let nine_bytes = axum::body::to_bytes(nine_resp.into_body(), 8192)
+        .await
+        .unwrap();
+    let nine_json: Value = serde_json::from_slice(&nine_bytes).unwrap();
+    assert_eq!(nine_json["data"]["state"], "unresolved", "{nine_json}");
+    assert_eq!(nine_json["data"]["selectable"], false);
 }
