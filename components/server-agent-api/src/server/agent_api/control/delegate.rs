@@ -526,6 +526,7 @@ async fn refuse_denied_account(
     use super::super::super::provider_accounts;
     let owner = &auth.principal.user_id;
     let named = match account {
+        None if web::agents::initiated::interactive_only(provider) => Some(Default::default()),
         Some(account) => Some(account.clone()),
         None => provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
             .await
@@ -791,6 +792,9 @@ async fn first_runnable_standard<F: std::future::Future<Output = Option<String>>
     mut probe: impl FnMut(crate::store::preferences::skills::Candidate) -> F,
 ) -> Option<String> {
     for row in &config.executors.standard {
+        if web::agents::initiated::interactive_only(&row.provider) {
+            continue;
+        }
         if let Some(preset) = probe(row.clone()).await {
             return Some(preset);
         }
@@ -1751,7 +1755,10 @@ mod tests {
 
     #[tokio::test]
     async fn omitted_preset_uses_first_runnable_standard_executor() {
-        let config = crate::store::preferences::skills::DelegationSkillConfig::default();
+        let mut config = crate::store::preferences::skills::DelegationSkillConfig::default();
+        let mut pi = config.executors.standard[0].clone();
+        pi.provider = "matrix-pi-gemini".into();
+        config.executors.standard.insert(0, pi);
         let mut tried = Vec::new();
         let preset = first_runnable_standard(&config, |row| {
             tried.push(row.provider.clone());

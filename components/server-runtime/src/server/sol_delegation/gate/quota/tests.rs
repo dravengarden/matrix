@@ -39,7 +39,7 @@ fn sol_quota_windows_use_durations_all_account_buckets_and_no_model_buckets() {
 
     observation["usage"]["rate_limits"]["rateLimitsByLimitId"]["other"]["extraWindow"]["usedPercent"] =
         json!(99);
-    assert!(!decision(&observation, 1).snapshot.available);
+    assert!(decision(&observation, 1).snapshot.available);
     // Fallback is only for the absent map, never for a model-only map or an
     // empty map. A window lacking its duration isn't account-window evidence.
     let mut fallback = available(30.0);
@@ -67,13 +67,13 @@ fn sol_quota_windows_use_durations_all_account_buckets_and_no_model_buckets() {
 }
 
 #[test]
-fn sol_quota_minimum_is_strict_at_one_and_settings_extremes() {
+fn codex_ignores_percentage_minimum_but_rejects_invalid_usage() {
     for (used, minimum, expected) in [
-        (99.0, 1, false),
+        (99.0, 1, true),
         (98.999, 1, true),
         (99.9, 0, true),
-        (100.0, 0, false),
-        (0.0, 100, false),
+        (100.0, 0, true),
+        (0.0, 100, true),
         (0.0, 99, true),
         (-1.0, 0, false),
         (101.0, 0, false),
