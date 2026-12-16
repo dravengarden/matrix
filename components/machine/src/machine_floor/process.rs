@@ -135,6 +135,31 @@ pub fn helper(command: &mut tokio::process::Command) -> Result<String> {
     Ok(unit)
 }
 
+fn main_pid_matches(text: &str, pid: Option<u32>) -> bool {
+    pid.is_some_and(|p| p > 0 && text.lines().any(|s| s == format!("MainPID={p}")))
+}
+
+fn verify_unit_pid_output(status_success: bool, text: &str, pid: Option<u32>) -> Result<()> {
+    ensure!(
+        status_success && main_pid_matches(text, pid),
+        "machine_floor_failed_confinement"
+    );
+    Ok(())
+}
+
+pub async fn verify_unit_pid(unit: &str, pid: Option<u32>) -> Result<()> {
+    let output = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::process::Command::new("systemctl")
+            .args(["--user", "show", "--property=MainPID", "--", unit])
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    let text = std::str::from_utf8(&output.stdout)?;
+    verify_unit_pid_output(output.status.success(), text, pid)
+}
+
 pub async fn verify_unit(unit: &str, pid: Option<u32>) -> Result<()> {
     let output = tokio::time::timeout(
         Duration::from_secs(3),
@@ -161,7 +186,7 @@ pub async fn verify_unit(unit: &str, pid: Option<u32>) -> Result<()> {
                 .split_whitespace()
                 .collect::<std::collections::BTreeSet<_>>()
                 == ["AF_INET", "AF_UNIX", "AF_NETLINK"].into_iter().collect()
-            && pid.is_some_and(|p| p > 0 && text.lines().any(|s| s == format!("MainPID={p}"))),
+            && main_pid_matches(text, pid),
         "machine_floor_failed_confinement"
     );
     Ok(())
@@ -182,4 +207,19 @@ fn anthropic_never_leaves_floor_machine_floor_helper_argv() {
         assert!(!env.contains_key("https_proxy"));
         assert!(!args.join(" ").contains("-value"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn verify_unit_pid_output_requires_success_and_nonzero_exact_main_pid() {
+    assert!(verify_unit_pid_output(true, "MainPID=4242\n", Some(4242)).is_ok());
+    assert!(verify_unit_pid_output(true, "ActiveState=active\nMainPID=4242\n", Some(4242)).is_ok());
+    assert!(verify_unit_pid_output(true, "MainPID=9999\n", Some(4242)).is_err());
+    assert!(verify_unit_pid_output(true, "MainPID=42420\n", Some(4242)).is_err());
+    assert!(verify_unit_pid_output(true, "MainPID=0\n", Some(0)).is_err());
+    assert!(verify_unit_pid_output(true, "MainPID=0\n", Some(4242)).is_err());
+    assert!(verify_unit_pid_output(true, "ActiveState=active\n", Some(4242)).is_err());
+    assert!(verify_unit_pid_output(true, "", Some(4242)).is_err());
+    assert!(verify_unit_pid_output(true, "MainPID=4242\n", None).is_err());
+    assert!(verify_unit_pid_output(false, "MainPID=4242\n", Some(4242)).is_err());
 }

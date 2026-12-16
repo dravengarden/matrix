@@ -198,6 +198,9 @@ fn vendor(id: &str) -> Option<Vendor> {
 pub fn required(id: &str) -> bool {
     configured() && vendor(id).is_some()
 }
+pub fn allows_host_cgroup_confinement(id: &str) -> bool {
+    matches!(vendor(id), Some(Vendor::Google))
+}
 pub(crate) fn current_floor_digest() -> Option<String> {
     #[cfg(test)]
     if let Ok(v) = TEST_ADMITTED_VENDOR.try_with(|v| *v) {
@@ -426,6 +429,17 @@ require_network = "ipv4_only_v1"
         );
         assert!(vendor("claude-deepseek").is_none());
         assert!(vendor("claude-code.anthropic.subscription") == Some(Vendor::Anthropic));
+        assert!(allows_host_cgroup_confinement("antigravity"));
+        assert!(allows_host_cgroup_confinement("antigravity.google"));
+        assert!(!allows_host_cgroup_confinement("claude-code"));
+        assert!(!allows_host_cgroup_confinement("claude-code.anthropic"));
+        assert!(!allows_host_cgroup_confinement(
+            "claude-code.anthropic.subscription"
+        ));
+        assert!(!allows_host_cgroup_confinement("matrix-pi-anthropic"));
+        assert!(!allows_host_cgroup_confinement("matrix-pi.anthropic"));
+        assert!(!allows_host_cgroup_confinement("codex"));
+        assert!(!allows_host_cgroup_confinement("claude-deepseek"));
     }
     #[test]
     fn machine_floor_signed_pi_denies_subscription_and_unmapped_backend() {

@@ -5943,6 +5943,37 @@ mod tests {
             .install_floor_worker_fixture(&mut launch);
         let id = "sess-r3-restart-cgroup";
         launch.session_id = id.into();
+        launch.provider_account_id = "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap();
+        launch.provider_auth_generation = Some(1);
+        launch.cwd = format!("/worktrees/{id}");
+        let pending: crate::execution_environment::ColocatedPendingV1 =
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "phase": "colocated_pending_v1",
+                "preparation_id": "prepare-r3",
+                "session_id": id,
+                "machine_id": "hawk",
+                "workspace_id": "repo",
+                "source_path": "/source/repo",
+                "account_id": "5f5f8e08-c104-4982-be58-717f0be79f01"
+            }))
+            .unwrap();
+        let binding = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "repo".into(),
+                    worktree_id: id.into(),
+                    source_path: "/source/repo".into(),
+                    cwd: launch.cwd.clone(),
+                },
+                "incarnation-r3".into(),
+            )
+            .unwrap();
+        launch.execution_binding =
+            Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(binding).unwrap(),
+            ));
+        assert!(worker_launch::colocated_launch(&launch).is_some());
         let mut snapshot = broker.workers.lock().remove("sess-1").unwrap().snapshot;
         snapshot.session_id = id.into();
         snapshot.launch = Some(launch);
