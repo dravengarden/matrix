@@ -620,7 +620,7 @@ export function appendComposerDraft(
     setDraft(sessionId, { ...draft, attachments: [...draft.attachments, ...attachments] });
     announceDraft(sessionId);
   }
-  appendDraftText(sessionId, text);
+  if (text) appendDraftText(sessionId, text);
 }
 
 export function subscribeDraftAppend(

@@ -168,6 +168,32 @@ impl Store {
         )
     }
 
+    /// Atomically update `from`'s and `to`'s persisted `queue` and `drafts` in a
+    /// single database transaction so a crash can never strand or lose pending
+    /// drafts, schedules, attachments, or queued prompts across Replace or
+    /// idempotent cancel replay.
+    pub async fn transfer_session_pending_atomic(
+        &self,
+        from_session_id: &str,
+        from_queue: &[crate::model::QueuedMessage],
+        from_drafts: &[crate::model::QueuedMessage],
+        to_session_id: &str,
+        to_queue: &[crate::model::QueuedMessage],
+        to_drafts: &[crate::model::QueuedMessage],
+    ) -> Result<()> {
+        dispatch!(
+            self,
+            transfer_session_pending_atomic(
+                from_session_id,
+                from_queue,
+                from_drafts,
+                to_session_id,
+                to_queue,
+                to_drafts,
+            )
+        )
+    }
+
     /// Atomically CAS-clear the cancelled handoff destination's persisted queue
     /// (requiring exact match with `expected_queue`), record the cancelled
     /// destination receipt setting (requiring it is not already cancelled), and
@@ -185,6 +211,40 @@ impl Store {
             commit_handoff_cancellation(
                 destination_session_id,
                 expected_queue,
+                setting_key,
+                setting_value,
+            )
+        )
+    }
+
+    /// Atomically CAS-cancel a handoff destination AND restore its carried
+    /// drafts and carried queued rows back onto `source_session_id` in one
+    /// database transaction. Returns `Ok(false)` if destination's durable
+    /// queue/drafts or receipt changed concurrently, or if `source_session_id`
+    /// no longer exists.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn commit_handoff_cancellation_with_restore(
+        &self,
+        destination_session_id: &str,
+        expected_dest_queue: &[crate::model::QueuedMessage],
+        expected_dest_drafts: &[crate::model::QueuedMessage],
+        dest_next_drafts: &[crate::model::QueuedMessage],
+        source_session_id: &str,
+        source_next_queue: &[crate::model::QueuedMessage],
+        source_next_drafts: &[crate::model::QueuedMessage],
+        setting_key: &str,
+        setting_value: &serde_json::Value,
+    ) -> Result<bool> {
+        dispatch!(
+            self,
+            commit_handoff_cancellation_with_restore(
+                destination_session_id,
+                expected_dest_queue,
+                expected_dest_drafts,
+                dest_next_drafts,
+                source_session_id,
+                source_next_queue,
+                source_next_drafts,
                 setting_key,
                 setting_value,
             )
@@ -490,6 +550,50 @@ impl PostgresStorage {
         Ok(())
     }
 
+    pub(super) async fn transfer_session_pending_atomic(
+        &self,
+        from_session_id: &str,
+        from_queue: &[crate::model::QueuedMessage],
+        from_drafts: &[crate::model::QueuedMessage],
+        to_session_id: &str,
+        to_queue: &[crate::model::QueuedMessage],
+        to_drafts: &[crate::model::QueuedMessage],
+    ) -> Result<()> {
+        let from_q = serde_json::to_value(from_queue).context("serialize PG from queue")?;
+        let from_d = serde_json::to_value(from_drafts).context("serialize PG from drafts")?;
+        let to_q = serde_json::to_value(to_queue).context("serialize PG to queue")?;
+        let to_d = serde_json::to_value(to_drafts).context("serialize PG to drafts")?;
+        let mut tx = sql::begin(&self.pool).await?;
+        let dst_updated = sql::query(
+            "UPDATE sessions SET queue = $2::jsonb, drafts = $3::jsonb, updated_at = now()              WHERE id = $1",
+        )
+        .bind(to_session_id)
+        .bind(&to_q)
+        .bind(&to_d)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("update PG destination pending {to_session_id}"))?;
+        if dst_updated.rows_affected() != 1 {
+            sql::rollback(tx).await?;
+            anyhow::bail!("destination session {to_session_id} missing during pending transfer");
+        }
+        let src_updated = sql::query(
+            "UPDATE sessions SET queue = $2::jsonb, drafts = $3::jsonb, updated_at = now()              WHERE id = $1",
+        )
+        .bind(from_session_id)
+        .bind(&from_q)
+        .bind(&from_d)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("update PG source pending {from_session_id}"))?;
+        if src_updated.rows_affected() != 1 {
+            sql::rollback(tx).await?;
+            anyhow::bail!("source session {from_session_id} missing during pending transfer");
+        }
+        sql::commit(tx).await?;
+        Ok(())
+    }
+
     pub(super) async fn commit_handoff_cancellation(
         &self,
         destination_session_id: &str,
@@ -522,6 +626,99 @@ impl PostgresStorage {
         .await
         .with_context(|| format!("check PG handoff receipt {setting_key}"))?;
         if existing_state.flatten().as_deref() == Some("cancelled") {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        sql::query(
+            "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+        )
+        .bind(setting_key)
+        .bind(setting_value)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("save PG cancelled handoff receipt {setting_key}"))?;
+        sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = $1")
+            .bind(destination_session_id)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| {
+                format!("delete PG cancelled handoff lineage {destination_session_id}")
+            })?;
+        let continued_key = format!(
+            "{}{destination_session_id}",
+            crate::model::settings_keys::SESSION_CONTINUED_FROM_PREFIX
+        );
+        sql::query("DELETE FROM settings WHERE key = $1")
+            .bind(&continued_key)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("delete PG cancelled continuation mark {continued_key}"))?;
+        sql::commit(tx).await?;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn commit_handoff_cancellation_with_restore(
+        &self,
+        destination_session_id: &str,
+        expected_dest_queue: &[crate::model::QueuedMessage],
+        expected_dest_drafts: &[crate::model::QueuedMessage],
+        dest_next_drafts: &[crate::model::QueuedMessage],
+        source_session_id: &str,
+        source_next_queue: &[crate::model::QueuedMessage],
+        source_next_drafts: &[crate::model::QueuedMessage],
+        setting_key: &str,
+        setting_value: &serde_json::Value,
+    ) -> Result<bool> {
+        let expected_q =
+            serde_json::to_value(expected_dest_queue).context("serialize PG expected queue")?;
+        let expected_d =
+            serde_json::to_value(expected_dest_drafts).context("serialize PG expected drafts")?;
+        let dest_d =
+            serde_json::to_value(dest_next_drafts).context("serialize PG destination drafts")?;
+        let src_q = serde_json::to_value(source_next_queue).context("serialize PG source queue")?;
+        let src_d =
+            serde_json::to_value(source_next_drafts).context("serialize PG source drafts")?;
+        let mut tx = sql::begin(&self.pool).await?;
+        let updated = sql::query(
+            "UPDATE sessions SET queue = '[]'::jsonb, drafts = $4::jsonb, updated_at = now()              WHERE id = $1 AND queue = $2::jsonb AND drafts = $3::jsonb",
+        )
+        .bind(destination_session_id)
+        .bind(&expected_q)
+        .bind(&expected_d)
+        .bind(&dest_d)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| {
+            format!("CAS clear PG queue/drafts for cancelled handoff {destination_session_id}")
+        })?;
+        if updated.rows_affected() != 1 {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let existing_state: Option<Option<String>> = sql::query_scalar(
+            "SELECT value->'delivery'->>'state' FROM settings WHERE key = $1 FOR UPDATE",
+        )
+        .bind(setting_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .with_context(|| format!("check PG handoff receipt {setting_key}"))?;
+        if existing_state.flatten().as_deref() == Some("cancelled") {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let restored = sql::query(
+            "UPDATE sessions SET queue = $2::jsonb, drafts = $3::jsonb, updated_at = now()              WHERE id = $1",
+        )
+        .bind(source_session_id)
+        .bind(&src_q)
+        .bind(&src_d)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| {
+            format!("restore PG source queue/drafts for cancelled handoff {source_session_id}")
+        })?;
+        if restored.rows_affected() != 1 {
             sql::rollback(tx).await?;
             return Ok(false);
         }
@@ -838,6 +1035,57 @@ impl SqliteStorage {
         Ok(())
     }
 
+    pub(super) async fn transfer_session_pending_atomic(
+        &self,
+        from_session_id: &str,
+        from_queue: &[crate::model::QueuedMessage],
+        from_drafts: &[crate::model::QueuedMessage],
+        to_session_id: &str,
+        to_queue: &[crate::model::QueuedMessage],
+        to_drafts: &[crate::model::QueuedMessage],
+    ) -> Result<()> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let from_q = serde_json::to_string(from_queue).context("serialize SQLite from queue")?;
+        let from_d = serde_json::to_string(from_drafts).context("serialize SQLite from drafts")?;
+        let to_q = serde_json::to_string(to_queue).context("serialize SQLite to queue")?;
+        let to_d = serde_json::to_string(to_drafts).context("serialize SQLite to drafts")?;
+        let mut tx = sql::immediate(
+            &self.pool,
+            "session_lineage::transfer_session_pending_atomic",
+        )
+        .await?;
+        let dst_updated = sql::query(
+            "UPDATE sessions SET queue = ?2, drafts = ?3, updated_at_ms = ?4 WHERE id = ?1",
+        )
+        .bind(to_session_id)
+        .bind(&to_q)
+        .bind(&to_d)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("update SQLite destination pending {to_session_id}"))?;
+        if dst_updated.rows_affected() != 1 {
+            sql::rollback(tx).await?;
+            anyhow::bail!("destination session {to_session_id} missing during pending transfer");
+        }
+        let src_updated = sql::query(
+            "UPDATE sessions SET queue = ?2, drafts = ?3, updated_at_ms = ?4 WHERE id = ?1",
+        )
+        .bind(from_session_id)
+        .bind(&from_q)
+        .bind(&from_d)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("update SQLite source pending {from_session_id}"))?;
+        if src_updated.rows_affected() != 1 {
+            sql::rollback(tx).await?;
+            anyhow::bail!("source session {from_session_id} missing during pending transfer");
+        }
+        sql::commit(tx).await?;
+        Ok(())
+    }
+
     pub(super) async fn commit_handoff_cancellation(
         &self,
         destination_session_id: &str,
@@ -875,6 +1123,112 @@ impl SqliteStorage {
         .await
         .with_context(|| format!("check SQLite handoff receipt {setting_key}"))?;
         if existing_state.flatten().as_deref() == Some("cancelled") {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        sql::query(
+            "INSERT INTO settings (key, value, updated_at_ms) VALUES (?1, ?2, ?3)              ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at_ms = excluded.updated_at_ms",
+        )
+        .bind(setting_key)
+        .bind(&value_json)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| format!("save SQLite cancelled handoff receipt {setting_key}"))?;
+        sql::query("DELETE FROM session_lineage_edges WHERE child_session_id = ?1")
+            .bind(destination_session_id)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| {
+                format!("delete SQLite cancelled handoff lineage {destination_session_id}")
+            })?;
+        let continued_key = format!(
+            "{}{destination_session_id}",
+            crate::model::settings_keys::SESSION_CONTINUED_FROM_PREFIX
+        );
+        sql::query("DELETE FROM settings WHERE key = ?1")
+            .bind(&continued_key)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| {
+                format!("delete SQLite cancelled continuation mark {continued_key}")
+            })?;
+        sql::commit(tx).await?;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn commit_handoff_cancellation_with_restore(
+        &self,
+        destination_session_id: &str,
+        expected_dest_queue: &[crate::model::QueuedMessage],
+        expected_dest_drafts: &[crate::model::QueuedMessage],
+        dest_next_drafts: &[crate::model::QueuedMessage],
+        source_session_id: &str,
+        source_next_queue: &[crate::model::QueuedMessage],
+        source_next_drafts: &[crate::model::QueuedMessage],
+        setting_key: &str,
+        setting_value: &serde_json::Value,
+    ) -> Result<bool> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let expected_q = serde_json::to_string(expected_dest_queue)
+            .context("serialize SQLite expected queue")?;
+        let expected_d = serde_json::to_string(expected_dest_drafts)
+            .context("serialize SQLite expected drafts")?;
+        let dest_d =
+            serde_json::to_string(dest_next_drafts).context("serialize SQLite dest drafts")?;
+        let src_q =
+            serde_json::to_string(source_next_queue).context("serialize SQLite source queue")?;
+        let src_d =
+            serde_json::to_string(source_next_drafts).context("serialize SQLite source drafts")?;
+        let value_json =
+            serde_json::to_string(setting_value).context("serialize cancelled setting")?;
+        let mut tx = sql::immediate(
+            &self.pool,
+            "session_lineage::commit_handoff_cancellation_with_restore",
+        )
+        .await?;
+        let updated = sql::query(
+            "UPDATE sessions SET queue = '[]', drafts = ?5, updated_at_ms = ?2              WHERE id = ?1 AND queue = ?3 AND drafts = ?4",
+        )
+        .bind(destination_session_id)
+        .bind(now_ms)
+        .bind(&expected_q)
+        .bind(&expected_d)
+        .bind(&dest_d)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| {
+            format!("CAS clear SQLite queue/drafts for cancelled handoff {destination_session_id}")
+        })?;
+        if updated.rows_affected() != 1 {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let existing_state: Option<Option<String>> = sql::query_scalar(
+            "SELECT json_extract(value, '$.delivery.state') FROM settings WHERE key = ?1",
+        )
+        .bind(setting_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .with_context(|| format!("check SQLite handoff receipt {setting_key}"))?;
+        if existing_state.flatten().as_deref() == Some("cancelled") {
+            sql::rollback(tx).await?;
+            return Ok(false);
+        }
+        let restored = sql::query(
+            "UPDATE sessions SET queue = ?2, drafts = ?3, updated_at_ms = ?4 WHERE id = ?1",
+        )
+        .bind(source_session_id)
+        .bind(&src_q)
+        .bind(&src_d)
+        .bind(now_ms)
+        .execute(&mut *tx)
+        .await
+        .with_context(|| {
+            format!("restore SQLite source queue/drafts for cancelled handoff {source_session_id}")
+        })?;
+        if restored.rows_affected() != 1 {
             sql::rollback(tx).await?;
             return Ok(false);
         }

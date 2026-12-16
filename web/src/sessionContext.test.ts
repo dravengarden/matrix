@@ -5,6 +5,7 @@ import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { derive } from "./derive";
 import { composerDraftIsEmpty, getDraft, setDraft } from "./draftStore";
 import { NextAgentCue } from "./NextAgentCue";
+import { restoreCancelledHandoffDrafts } from "./SessionHandoffCancel";
 import { isSessionRemoved } from "./removedSessionFence";
 import {
   announceContext,
@@ -453,10 +454,59 @@ test("openContextDestination preserves unsent Composer draft on Replace without 
     );
     expect(getDraft(existingDst).text).toBe("destination text");
     expect(getDraft(src).text).toBe("source text");
+
+    // Never carry Composer draft for non-accepted receipts (failed, preparing, unknown).
+    for (const state of ["failed", "preparing", "unknown"] as const) {
+      const target = `draft-carry-${state}`;
+      setDraft(src, { text: "keep on source", attachments: [] });
+      setDraft(target, { text: "", attachments: [] });
+      openContextDestination({ operation: `op-${state}`, session_id: target, state }, src);
+      expect(getDraft(src).text).toBe("keep on source");
+      expect(composerDraftIsEmpty(target)).toBe(true);
+    }
+
+    // Never carry Composer draft when source has handoff_resumed.
+    const resumedTarget = "draft-carry-resumed";
+    setDraft(src, { text: "written for original agent", attachments: [] });
+    setDraft(resumedTarget, { text: "", attachments: [] });
+    openContextDestination(
+      { operation: "op-resumed", session_id: resumedTarget, state: "accepted" },
+      src,
+      { sourceHandoffResumed: true },
+    );
+    expect(getDraft(src).text).toBe("written for original agent");
+    expect(composerDraftIsEmpty(resumedTarget)).toBe(true);
+
+    // Carry-followed-by-cancel restores both the cancelled bootstrap prompt and
+    // the carried destination Composer draft (with attachments) back to source.
+    setDraft(src, { text: "unsent follow-up", attachments: [attachment] });
+    setDraft(dst, { text: "", attachments: [] });
+    openContextDestination(
+      { operation: "op-carry-cancel", session_id: dst, state: "accepted" },
+      src,
+    );
+    expect(getDraft(dst)).toEqual({ text: "unsent follow-up", attachments: [attachment] });
+    expect(composerDraftIsEmpty(src)).toBe(true);
+    restoreCancelledHandoffDrafts(dst, {
+      source_session_id: src,
+      text: "bootstrap prompt",
+      content: [],
+    });
+    expect(getDraft(src).text).toBe("bootstrap prompt\n\nunsent follow-up");
+    expect(getDraft(src).attachments).toEqual([attachment]);
+    expect(composerDraftIsEmpty(dst)).toBe(true);
   } finally {
     setDraft(src, { text: "", attachments: [] });
     setDraft(dst, { text: "", attachments: [] });
     setDraft(existingDst, { text: "", attachments: [] });
+    for (const id of [
+      "draft-carry-failed",
+      "draft-carry-preparing",
+      "draft-carry-unknown",
+      "draft-carry-resumed",
+    ]) {
+      setDraft(id, { text: "", attachments: [] });
+    }
   }
 });
 

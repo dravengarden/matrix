@@ -117,8 +117,8 @@ from Trash, the destination loses its continuation mark and goes to Trash (a
 worker still launching is hibernated once it is up), both receipts become
 `cancelled`, and the sending device puts the message back in the original's
 Composer and opens it. Selected sources and the staged target are not
-restored. Once the agent has the message, or other messages are queued behind
-it, Cancel is refused; Stop applies to the running turn instead. A continuation opens with one link, "Continued from SOURCE · OLD → NEW" (also in
+restored. Once the agent has the message, or genuinely new messages are queued behind
+it, Cancel is refused; Stop applies to the running turn instead. Queued messages carried over from the source during Replace remain eligible for Cancel Switch and return to the source's queue alongside any carried drafts. A continuation opens with one link, "Continued from SOURCE · OLD → NEW" (also in
 its empty and preparing state), with `+N` for its other links.
 
 The links list in Session Settings starts folded under "N links" and has one row per link: "Forked from",
@@ -143,10 +143,22 @@ multiselect. Both show selected sessions with account labels, enforce the
 32-source limit and let users remove unavailable sources.
 
 The next explicit send checks the saved revision and current authorization. A
-fresh-agent transition requires the source to be idle with no queued prompts or
-native background work. Session Settings disables Replace, and a native Fork, while
-the live queue is non-empty, disables Replace while the prompt carrying this
-session's context runs, and says why instead of waiting for a refusal. It creates a separate Matrix session through ordinary
+fresh-agent transition (Replace) requires only that no foreground turn is running
+(`busy`, `starting`, or `in_flight`): idle, exited, crashed, or interrupted
+sources with queued prompts can stage and execute Replace. When Replace commits,
+all non-reserved user drafts (including scheduled drafts, timers, and attachments)
+and remaining non-in-flight user queued prompts transfer atomically to the
+destination behind the bootstrap prompt. Optional `consume_queued_id` consumes
+that exact queued row as the bootstrap prompt without duplication (preserving it
+as a destination draft if edited concurrently during preparation). Held queue rows
+from a paused source land in the destination's drafts rather than its live queue
+so they never auto-dispatch behind the bootstrap turn; runtime ledger completion
+notices stay on the source so their notice ledgers remain intact. Links-only sends
+on the same session still require an empty source queue. Session Settings keeps
+Replace enabled while the live queue is non-empty, disables Replace while the
+prompt carrying this session's context runs, disables native Fork while the live
+queue is non-empty, and surfaces explicit disabled reasons instead of waiting for
+a refusal. Replace creates a separate Matrix session through ordinary
 account and placement admission, then sends the message once and opens that
 destination. The original conversation, native identity, account binding and
 files remain available. Linking context alone does not replace an agent.
@@ -175,8 +187,8 @@ destination's ordinary family restrictions without introducing new targets;
 the destination Provider's call limits still apply. If no explicit target remains
 compatible, Calls are disabled until reconfigured. Disabling inheritance keeps
 the destination's defaults while retaining title, folder and adjacent placement.
-Queue contents, Pause, one-shot approvals, pending operations, native identities
-and credentials are never copied. Later source edits do not change the new agent.
+Pause, runtime ledger completion notices, one-shot approvals, pending operations, native identities
+and credentials are never copied (non-reserved user drafts and remaining user queued prompts transfer atomically on Replace, with a paused source's held queue landing in destination drafts). Later source edits do not change the new agent.
 
 Compatibility and folder access are checked before a destination or worktree is
 created, then checked again against its actual admitted generation. A concurrent

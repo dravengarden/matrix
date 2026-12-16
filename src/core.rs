@@ -31,7 +31,7 @@ mod mcp_launch;
 mod review_defaults;
 pub use review_defaults::LanguageServerTrust;
 mod btw;
-mod session_continuation;
+pub mod session_continuation;
 mod session_fork;
 mod session_ids;
 mod session_lineage;

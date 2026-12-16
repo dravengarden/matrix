@@ -3,9 +3,9 @@ import { Button, Stack, Typography } from "@mui/material";
 
 import { useState } from "react";
 import { blocksToAttachments } from "./attachments";
-import { appendComposerDraft } from "./draftStore";
+import { appendComposerDraft, composerDraftIsEmpty, getDraft, setDraft } from "./draftStore";
 import { notifyLineageChanged } from "./ancestorHistory";
-import { cancelHandoff } from "./sessionContext";
+import { type CancelledHandoff, cancelHandoff } from "./sessionContext";
 import { requestPickSession } from "./sessionPickRequest";
 
 /** The queued first message of a continuation carries its send operation. */
@@ -13,6 +13,30 @@ const BOOTSTRAP_PREFIX = "context-";
 
 export function handoffOperation(cmid: string | undefined): string | undefined {
   return cmid?.startsWith(BOOTSTRAP_PREFIX) ? cmid.slice(BOOTSTRAP_PREFIX.length) : undefined;
+}
+
+/** Return both the cancelled bootstrap prompt and any unsent local Composer
+ *  draft on `destinationSessionId` back to `cancelled.source_session_id`,
+ *  clearing the destination draft only after the restore succeeds. */
+export function restoreCancelledHandoffDrafts(
+  destinationSessionId: string,
+  cancelled: Pick<CancelledHandoff, "source_session_id" | "text" | "content">,
+): void {
+  appendComposerDraft(cancelled.source_session_id, {
+    text: cancelled.text,
+    attachments: blocksToAttachments(cancelled.content, cancelled.text),
+  });
+  if (
+    destinationSessionId !== cancelled.source_session_id &&
+    !composerDraftIsEmpty(destinationSessionId)
+  ) {
+    const carried = getDraft(destinationSessionId);
+    appendComposerDraft(cancelled.source_session_id, {
+      text: carried.text,
+      attachments: [...carried.attachments],
+    });
+    setDraft(destinationSessionId, { text: "", attachments: [] });
+  }
 }
 
 /** While a continuation's first message still waits for its agent, undo the
@@ -28,10 +52,7 @@ export function SessionHandoffCancel(
     setFailure("");
     void cancelHandoff(sessionId, operation)
       .then((cancelled) => {
-        appendComposerDraft(cancelled.source_session_id, {
-          text: cancelled.text,
-          attachments: blocksToAttachments(cancelled.content, cancelled.text),
-        });
+        restoreCancelledHandoffDrafts(sessionId, cancelled);
         notifyLineageChanged(sessionId);
         requestPickSession(cancelled.source_session_id, cancelled.session ?? undefined);
       })

@@ -297,6 +297,11 @@ pub struct Context {
     /// The latest context renewal; its self-link carries the renewal preamble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollover: Option<crate::context_rollover::Rollover>,
+    /// Queued row IDs carried from the source session on Replace; Cancel Switch
+    /// may undo the handoff while only the bootstrap prompt and a subset of
+    /// these carried rows remain queued.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_queue_ids: Vec<String>,
 }
 
 impl Context {

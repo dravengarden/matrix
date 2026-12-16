@@ -50,9 +50,7 @@ pub(crate) fn is_cancellable_handoff_destination(
     };
     state
         .hub
-        .session_info(&meta.id)
-        .is_some_and(|info| info.queue_count == 1)
-        && state.hub.has_queued_cmid(&meta.id, cmid)
+        .handoff_queue_cancellable(&meta.id, cmid, &ctx.carried_queue_ids)
 }
 
 fn replayed(state: &AppState, returned: &crate::session_context::Returned) -> Cancelled {
@@ -92,6 +90,99 @@ fn restore_source_if_trashed(
     Ok(())
 }
 
+async fn finish_cancelled_draft_restore_if_needed(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    destination: &str,
+    source: &str,
+) -> Result<(), String> {
+    if !state.hub.has_movable_drafts(destination) {
+        return Ok(());
+    }
+    restore_source_if_trashed(state, &auth.principal, source)?;
+    let _locks = lock_pending_pair(&state.hub, source, destination).await;
+    lineage::flush_store_barrier(state).await?;
+    let Some(plan) =
+        state
+            .hub
+            .begin_restore_drafts_on_cancel_replay(destination, source, &auth.caller)
+    else {
+        return Ok(());
+    };
+    if let Some(store) = state.store.as_ref() {
+        store
+            .transfer_session_pending_atomic(
+                &plan.from,
+                &plan.from_durable_queue,
+                &plan.from_drafts,
+                &plan.to,
+                &plan.to_durable_queue,
+                &plan.to_drafts,
+            )
+            .await
+            .map_err(|error| format!("Could not restore drafts on cancel ({error})"))?;
+    }
+    state.hub.commit_transfer_pending_memory(plan);
+    Ok(())
+}
+
+async fn replay_cancelled_with_restore(
+    state: &Arc<AppState>,
+    auth: &AuthenticatedProductRequest,
+    id: &str,
+    operation: &str,
+    cancelled: Cancelled,
+) -> Result<Cancelled, String> {
+    if !state.hub.has_movable_drafts(id) {
+        return Ok(cancelled);
+    }
+    let source = cancelled.source_session_id.clone();
+    let source_lock = write_lock(&source);
+    let _source_guard = source_lock.lock().await;
+    let lock = write_lock(id);
+    let _guard = lock.lock().await;
+    owned(state, &auth.principal, &source)?;
+    finish_cancelled_draft_restore_if_needed(state, auth, id, &source).await?;
+    let refreshed = crate::session_context::read(&state.hub, id)?;
+    Ok(replay_cancelled(state, &refreshed, operation).unwrap_or(cancelled))
+}
+
+async fn finish_cancelled_retire_and_source(
+    state: &Arc<AppState>,
+    principal: &ProductPrincipal,
+    id: &str,
+    source: &str,
+    context: &mut crate::session_context::Context,
+) -> Option<String> {
+    let note = if state.hub.session_is_trashed(id) {
+        None
+    } else {
+        super::super::session_trash::retire(state, principal, id)
+            .await
+            .err()
+            .map(|reason| {
+                tracing::info!(session = %id, %reason, "cancelled continuation stayed out of Trash");
+                format!("The new session stayed open: {reason}")
+            })
+    };
+    if note.is_none() {
+        release_launching_worker(state, id);
+    }
+    // Best effort: the destination's receipt already records the outcome.
+    if let Some(delivery) = context.delivery.as_mut() {
+        delivery.state = CANCELLED.into();
+        delivery.source_trashed = false;
+    }
+    let saved = match advance_applied(context) {
+        Ok(()) => save(state, source, context).await,
+        Err(error) => Err(error),
+    };
+    if let Err(reason) = saved {
+        tracing::warn!(session = %source, %reason, "cancelled handoff source receipt not recorded");
+    }
+    note
+}
+
 async fn take_back(
     state: Arc<AppState>,
     auth: AuthenticatedProductRequest,
@@ -100,14 +191,14 @@ async fn take_back(
 ) -> Result<Cancelled, String> {
     current_authority(&state, &auth)?;
     let destination = owned(&state, &auth.principal, &id)?.meta;
+    let initial_context = crate::session_context::read(&state.hub, &id)?;
     // A lost reply is replayed from the destination's receipt, which keeps
-    // the message once it left the queue.
-    if let Some(cancelled) = replay_cancelled(
-        &state,
-        &crate::session_context::read(&state.hub, &id)?,
-        &request.operation,
-    ) {
-        return Ok(cancelled);
+    // the message once it left the queue. If drafts somehow remained on the
+    // destination (e.g. a legacy pre-atomic cancel), finish restoring them
+    // under the write locks before returning.
+    if let Some(cancelled) = replay_cancelled(&state, &initial_context, &request.operation) {
+        return replay_cancelled_with_restore(&state, &auth, &id, &request.operation, cancelled)
+            .await;
     }
     let source = destination
         .continued_from
@@ -120,6 +211,8 @@ async fn take_back(
     owned(&state, &auth.principal, &source)?;
     let mut target = crate::session_context::read(&state.hub, &id)?;
     if let Some(cancelled) = replay_cancelled(&state, &target, &request.operation) {
+        finish_cancelled_draft_restore_if_needed(&state, &auth, &id, &cancelled.source_session_id)
+            .await?;
         return Ok(cancelled);
     }
     let cmid = target
@@ -142,24 +235,32 @@ async fn take_back(
         return Err("The original session has moved on since this handoff".into());
     }
     let refused = "The new agent already has this message; stop it instead, or remove other queued messages first";
-    if state
+    if !state
         .hub
-        .session_info(&id)
-        .is_none_or(|info| info.queue_count != 1)
-        || !state.hub.has_queued_cmid(&id, &cmid)
+        .handoff_queue_cancellable(&id, &cmid, &target.carried_queue_ids)
     {
         return Err(refused.into());
     }
     restore_source_if_trashed(&state, &auth.principal, &source)?;
+    let _pending_locks = lock_pending_pair(&state.hub, &source, &id).await;
     // Flush any queued bootstrap UpdatePending to durable storage before
-    // taking the pending-commit fence and CAS-committing cancellation.
+    // taking the pending-commit fences and CAS-committing cancellation.
     lineage::flush_store_barrier(&state).await?;
-    // Fence dispatch and write-behind queue flushes without emptying the queue
-    // yet, then CAS-commit empty queue, cancelled receipt, and lineage edge
+    // Fence dispatch and write-behind queue flushes on both sessions without
+    // mutating memory yet, then CAS-commit cleared destination queue/drafts,
+    // restored source queue/drafts, cancelled receipt, and lineage edge
     // deletion in one database transaction.
-    let (taken, expected_queue, cancel_guard) =
-        state.hub.begin_cancel_handoff(&id, &cmid).ok_or(refused)?;
-    let (text, content) = (taken.text, taken.content);
+    let plan = state
+        .hub
+        .begin_cancel_handoff_with_restore(
+            &id,
+            &source,
+            &cmid,
+            &target.carried_queue_ids,
+            &auth.caller,
+        )
+        .ok_or(refused)?;
+    let (text, content) = (plan.taken.text.clone(), plan.taken.content.clone());
     if let Some(delivery) = target.delivery.as_mut() {
         delivery.state = CANCELLED.into();
         delivery.returned = Some(crate::session_context::Returned {
@@ -169,12 +270,23 @@ async fn take_back(
         });
     }
     target.injection = None;
+    target.carried_queue_ids.clear();
     advance_applied(&mut target)?;
     let target_key = crate::session_context::key(&id);
     let target_value = serde_json::to_value(&target).expect("session context serializes");
     if let Some(store) = state.store.as_ref() {
         let committed = store
-            .commit_handoff_cancellation(&id, &expected_queue, &target_key, &target_value)
+            .commit_handoff_cancellation_with_restore(
+                &id,
+                &plan.expected_dest_queue,
+                &plan.expected_dest_drafts,
+                &plan.dest_next_drafts,
+                &source,
+                &plan.source_durable_next_queue,
+                &plan.source_next_drafts,
+                &target_key,
+                &target_value,
+            )
             .await
             .map_err(|error| format!("Could not cancel switch ({error})"))?;
         if !committed {
@@ -183,32 +295,11 @@ async fn take_back(
     }
     state
         .hub
-        .commit_cancel_handoff_memory(&id, &cmid, target_key, target_value, cancel_guard);
-    state
-        .hub
-        .restore_drafts_on_cancel_handoff(&id, &source, &auth.caller);
-    let note = super::super::session_trash::retire(&state, &auth.principal, &id)
-        .await
-        .err()
-        .map(|reason| {
-            tracing::info!(session = %id, %reason, "cancelled continuation stayed out of Trash");
-            format!("The new session stayed open: {reason}")
-        });
-    if note.is_none() {
-        release_launching_worker(&state, &id);
-    }
-    // Best effort: the destination's receipt already records the outcome.
-    if let Some(delivery) = context.delivery.as_mut() {
-        delivery.state = CANCELLED.into();
-        delivery.source_trashed = false;
-    }
-    let saved = match advance_applied(&mut context) {
-        Ok(()) => save(&state, &source, &context).await,
-        Err(error) => Err(error),
-    };
-    if let Err(reason) = saved {
-        tracing::warn!(session = %source, %reason, "cancelled handoff source receipt not recorded");
-    }
+        .commit_cancel_handoff_memory_with_restore(plan, target_key, target_value);
+    drop(_pending_locks);
+    let note =
+        finish_cancelled_retire_and_source(&state, &auth.principal, &id, &source, &mut context)
+            .await;
     Ok(Cancelled {
         session: state
             .hub

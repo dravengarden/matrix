@@ -681,6 +681,7 @@ pub async fn set(
             workspace_base: current.workspace_base,
             workspace_include_uncommitted: current.workspace_include_uncommitted,
             rollover: current.rollover,
+            carried_queue_ids: current.carried_queue_ids,
         };
         current_authority(&state, &auth)?;
         owned(&state, &auth.principal, &id)?;
@@ -971,16 +972,26 @@ fn continuation_blocked(in_flight: bool, status: Status) -> bool {
     in_flight || matches!(status, Status::Busy | Status::Starting)
 }
 
+#[allow(clippy::type_complexity)]
 fn resolve_send_payload(
     state: &AppState,
     id: &str,
     context: &Context,
     request: &Send,
-) -> Result<(String, Vec<serde_json::Value>, Vec<serde_json::Value>), String> {
+) -> Result<
+    (
+        String,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+        Option<crate::core::session_continuation::AdmittedQueuedConsume>,
+    ),
+    String,
+> {
     if !crate::managed_calls::valid_id(&request.operation) {
         return Err("A nonempty message and a stable operation id are required".into());
     }
-    let (text, content) = if let Some(qid) = request.consume_queued_id.as_deref() {
+    let (text, content, admitted_consumed) = if let Some(qid) = request.consume_queued_id.as_deref()
+    {
         if context.next_agent.is_none() {
             return Err("Consuming a queued message requires a fresh agent".into());
         }
@@ -988,13 +999,35 @@ fn resolve_send_payload(
             .hub
             .queued_message(id, qid)
             .ok_or_else(|| "That queued message is no longer in the queue".to_owned())?;
+        let admitted = crate::core::session_continuation::AdmittedQueuedConsume {
+            id: row.id.clone(),
+            text: row.text.clone(),
+            content: row.content.clone(),
+        };
         if request.text.trim().is_empty() && request.content.is_empty() {
-            (row.text, row.content)
+            (row.text, row.content, Some(admitted))
         } else {
-            (request.text.clone(), request.content.clone())
+            let row_blocks = build_prompt_blocks(&row.text, &row.content);
+            let req_blocks = build_prompt_blocks(&request.text, &request.content);
+            let same = match (row_blocks, req_blocks) {
+                (Some(a), Some(b)) => {
+                    serde_json::to_value(&a).ok() == serde_json::to_value(&b).ok()
+                }
+                _ => false,
+            };
+            if !same {
+                return Err(
+                    "That queued message changed before sending; refresh and try again".into(),
+                );
+            }
+            (
+                request.text.clone(),
+                request.content.clone(),
+                Some(admitted),
+            )
         }
     } else {
-        (request.text.clone(), request.content.clone())
+        (request.text.clone(), request.content.clone(), None)
     };
     let Some(built_blocks) = build_prompt_blocks(&text, &content) else {
         return Err("A nonempty message and a stable operation id are required".into());
@@ -1009,7 +1042,60 @@ fn resolve_send_payload(
     if crate::wrap_up::is_compaction_prompt_blocks(&json_blocks) {
         return Err("Compaction cannot carry pending context changes; send a normal message or cancel pending context changes.".into());
     }
-    Ok((text, content, json_blocks))
+    Ok((text, content, json_blocks, admitted_consumed))
+}
+
+async fn lock_pending_pair(
+    hub: &crate::core::Hub,
+    a: &str,
+    b: &str,
+) -> (
+    tokio::sync::OwnedMutexGuard<()>,
+    tokio::sync::OwnedMutexGuard<()>,
+) {
+    if a <= b {
+        let first = hub.pending_commit_lock(a).await;
+        let second = hub.pending_commit_lock(b).await;
+        (first, second)
+    } else {
+        let first = hub.pending_commit_lock(b).await;
+        let second = hub.pending_commit_lock(a).await;
+        (first, second)
+    }
+}
+
+async fn transfer_pending_durably(
+    state: &Arc<AppState>,
+    source: &str,
+    destination: &str,
+    admitted_consumed: Option<&crate::core::session_continuation::AdmittedQueuedConsume>,
+    caller: &crate::prompt_origin::RequestCaller,
+) -> Result<Vec<String>, String> {
+    let _locks = lock_pending_pair(&state.hub, source, destination).await;
+    lineage::flush_store_barrier(state).await?;
+    let Some(plan) =
+        state
+            .hub
+            .begin_transfer_pending_on_replace(source, destination, admitted_consumed, caller)
+    else {
+        return Ok(Vec::new());
+    };
+    if let Some(store) = state.store.as_ref() {
+        store
+            .transfer_session_pending_atomic(
+                &plan.from,
+                &plan.from_durable_queue,
+                &plan.from_drafts,
+                &plan.to,
+                &plan.to_durable_queue,
+                &plan.to_drafts,
+            )
+            .await
+            .map_err(|error| format!("Could not transfer drafts and queue ({error})"))?;
+    }
+    let carried = plan.carried_queue_ids.clone();
+    state.hub.commit_transfer_pending_memory(plan);
+    Ok(carried)
 }
 
 async fn deliver(
@@ -1026,7 +1112,8 @@ async fn deliver(
     if let Some(previous) = replay(&context, &request)? {
         return Ok(previous);
     }
-    let (text, content, _json_blocks) = resolve_send_payload(&state, &id, &context, &request)?;
+    let (text, content, _json_blocks, admitted_consumed) =
+        resolve_send_payload(&state, &id, &context, &request)?;
     // Sending names its own carrier, for callers that want a receipt.
     let links_waiting = context.next_agent.is_none() && !context.waiting.is_empty();
     if request.revision != context.revision
@@ -1135,7 +1222,7 @@ async fn deliver(
         delivery,
         text,
         content,
-        request.consume_queued_id,
+        admitted_consumed,
         cmid,
     )
     .await
@@ -1154,7 +1241,7 @@ async fn dispatch_prepared_context(
     mut delivery: Delivery,
     text: String,
     content: Vec<serde_json::Value>,
-    consume_queued_id: Option<String>,
+    admitted_consumed: Option<crate::core::session_continuation::AdmittedQueuedConsume>,
     cmid: String,
 ) -> Result<Delivery, String> {
     // No retry ever reaches this dispatch twice: the durable intent above is
@@ -1183,7 +1270,7 @@ async fn dispatch_prepared_context(
         target_context,
         links,
         delivery,
-        consume_queued_id.as_deref(),
+        admitted_consumed.as_ref(),
     )
     .await
 }
@@ -1199,17 +1286,15 @@ async fn finalize_delivery_contexts(
     mut target_context: Context,
     links: Vec<Link>,
     mut delivery: Delivery,
-    consume_queued_id: Option<&str>,
+    admitted_consumed: Option<&crate::core::session_continuation::AdmittedQueuedConsume>,
 ) -> Result<Delivery, String> {
     delivery.state = "accepted".into();
     target_context.remember_links(links);
     if target_id != id {
-        // Carry over source's drafts and remaining queued rows before `save(id)`
-        // lifts the source's context-dispatch fence and before `retire_source`
-        // moves `id` to Trash.
-        state
-            .hub
-            .transfer_pending_on_replace(id, target_id, consume_queued_id, caller);
+        // Atomically persist transferred drafts & remaining user queue rows to
+        // SQL BEFORE recording `accepted` or lifting source's dispatch fence.
+        target_context.carried_queue_ids =
+            transfer_pending_durably(state, id, target_id, admitted_consumed, caller).await?;
         target_context.delivery = Some(delivery.clone());
         save(state, target_id, &target_context).await?;
     }
@@ -1254,6 +1339,8 @@ async fn retire_source(
         .is_some_and(|source| source.meta.background_tasks > 0)
     {
         "Background work was still running, so it stayed out of Trash.".to_owned()
+    } else if state.hub.has_runtime_ledger_notice_queued(id) {
+        "Runtime completion notices were still queued, so it stayed out of Trash.".to_owned()
     } else {
         match super::session_trash::retire(state, principal, id).await {
             Ok(()) => String::new(),
@@ -1400,7 +1487,7 @@ mod tests {
             delivery,
             request.text,
             request.content,
-            request.consume_queued_id,
+            None,
             "context-ctx-race".into(),
         )
         .await
@@ -2161,10 +2248,28 @@ mod tests {
             content: vec![],
             consume_queued_id: Some(q1_id.clone()),
         };
-        let (resolved_text, resolved_content, _) =
+        let (resolved_text, resolved_content, _, admitted_consumed) =
             resolve_send_payload(state, "src-replace", &staged_ctx, &empty_req).unwrap();
         assert_eq!(resolved_text, "queued bootstrap");
         assert_eq!(resolved_content, img);
+        assert_eq!(
+            admitted_consumed.as_ref().map(|a| a.id.as_str()),
+            Some(q1_id.as_str())
+        );
+
+        // Client-supplied non-empty text/content that disagrees with consume_queued_id is rejected upfront.
+        let mismatched_req = Send {
+            revision: 1,
+            operation: "op-mismatch".into(),
+            text: "different text".into(),
+            content: vec![],
+            consume_queued_id: Some(q1_id.clone()),
+        };
+        assert!(
+            resolve_send_payload(state, "src-replace", &staged_ctx, &mismatched_req)
+                .unwrap_err()
+                .contains("changed before sending")
+        );
 
         let missing_req = Send {
             revision: 1,
@@ -2219,13 +2324,42 @@ mod tests {
             delivery,
             resolved_text,
             resolved_content,
-            Some(q1_id),
+            admitted_consumed,
             "context-op-replace".into(),
         )
         .await
         .unwrap();
         assert_eq!(receipt.state, "accepted");
         assert!(state.hub.session_is_trashed("src-replace"));
+
+        // Verify atomic SQL persistence directly in Store (no write-behind loop in unit fixture).
+        let persisted = state.store.as_ref().unwrap().load_all().await.unwrap();
+        let persisted_src = persisted
+            .iter()
+            .find(|s| s.meta.id == "src-replace")
+            .unwrap();
+        let persisted_dst = persisted
+            .iter()
+            .find(|s| s.meta.id == "dst-replace")
+            .unwrap();
+        assert!(persisted_src.queue.is_empty());
+        assert!(persisted_src.drafts.is_empty());
+        assert_eq!(
+            persisted_dst
+                .queue
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["queued bootstrap", "queued followup"]
+        );
+        assert_eq!(
+            persisted_dst
+                .drafts
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["keep plain draft", "keep scheduled draft"]
+        );
 
         let (src_q_after, src_d_after) =
             state.hub.queue_and_drafts("src-replace", |_| true).unwrap();
@@ -2270,18 +2404,12 @@ mod tests {
             ] if s1 == "src-replace" && d1 == &sched_id && s2 == "dst-replace" && d2 == &sched_id && *f == fire_at
         ));
 
-        // Remove the extra queued message so dst-replace has only its bootstrap prompt,
-        // flush its persisted pending row (the unit fixture has no write-behind loop),
-        // then invoke Cancel Switch and verify both drafts restore back to src-replace.
-        assert!(state.hub.remove_queued("dst-replace", &dst_q_after[1].id));
-        let (dst_q_boot, dst_d_boot) = state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
-        state
-            .store
-            .as_ref()
-            .unwrap()
-            .update_pending("dst-replace", &dst_q_boot, &dst_d_boot)
+        // Cancel Switch MUST succeed WITHOUT removing the carried queued row
+        // `queued followup`, even if dst-replace is ALREADY in Trash!
+        super::session_trash::retire(state, &principal, "dst-replace")
             .await
             .unwrap();
+        assert!(state.hub.session_is_trashed("dst-replace"));
         let auth = AuthenticatedProductRequest {
             principal: principal.clone(),
             cookie_session: None,
@@ -2291,7 +2419,7 @@ mod tests {
         };
         let cancel_resp = cancel::cancel(
             State(state.clone()),
-            Extension(auth),
+            Extension(auth.clone()),
             Path("dst-replace".into()),
             Json(cancel::CancelRequest {
                 operation: "op-replace".into(),
@@ -2301,9 +2429,19 @@ mod tests {
         assert_eq!(cancel_resp.status(), StatusCode::OK);
         assert!(!state.hub.session_is_trashed("src-replace"));
         assert!(state.hub.session_is_trashed("dst-replace"));
-        let (_, src_d_restored) = state.hub.queue_and_drafts("src-replace", |_| true).unwrap();
-        let (_, dst_d_restored) = state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
+        let (src_q_restored, src_d_restored) =
+            state.hub.queue_and_drafts("src-replace", |_| true).unwrap();
+        let (dst_q_restored, dst_d_restored) =
+            state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
+        assert!(dst_q_restored.is_empty());
         assert!(dst_d_restored.is_empty());
+        assert_eq!(
+            src_q_restored
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["queued followup"]
+        );
         assert_eq!(
             src_d_restored
                 .iter()
@@ -2315,6 +2453,129 @@ mod tests {
             src_d_restored[1].schedule.as_ref().unwrap().fire_at_ms,
             fire_at
         );
+
+        // Verify SQL store also reflects atomic cancel restoration!
+        let persisted_after_cancel = state.store.as_ref().unwrap().load_all().await.unwrap();
+        let sql_src = persisted_after_cancel
+            .iter()
+            .find(|s| s.meta.id == "src-replace")
+            .unwrap();
+        let sql_dst = persisted_after_cancel
+            .iter()
+            .find(|s| s.meta.id == "dst-replace")
+            .unwrap();
+        assert!(sql_dst.queue.is_empty());
+        assert!(sql_dst.drafts.is_empty());
+        assert_eq!(
+            sql_src
+                .queue
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["queued followup"]
+        );
+        assert_eq!(
+            sql_src
+                .drafts
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["keep plain draft", "keep scheduled draft"]
+        );
+
+        // Simulate a crash-before-restore replay: a legacy/partial cancelled
+        // destination that still has an un-restored draft in Trash.
+        // Replaying Cancel Switch MUST idempotently restore it to src-replace.
+        super::session_trash::restore(state, &principal, &[], &["dst-replace".into()]).unwrap();
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .set_sessions_trashed_with_cascade(&["dst-replace".into()], None, &[])
+            .await
+            .unwrap();
+        state.hub.add_draft(
+            "dst-replace",
+            "stranded draft".into(),
+            vec![],
+            Some("d-strand".into()),
+            &caller,
+        );
+        let (_, dst_strand_d) = state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .update_pending("dst-replace", &[], &dst_strand_d)
+            .await
+            .unwrap();
+        super::session_trash::retire(state, &principal, "dst-replace")
+            .await
+            .unwrap();
+        let replay_resp = cancel::cancel(
+            State(state.clone()),
+            Extension(auth),
+            Path("dst-replace".into()),
+            Json(cancel::CancelRequest {
+                operation: "op-replace".into(),
+            }),
+        )
+        .await;
+        assert_eq!(replay_resp.status(), StatusCode::OK);
+        let (_, dst_d_replayed) = state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
+        let (_, src_d_replayed) = state.hub.queue_and_drafts("src-replace", |_| true).unwrap();
+        assert!(dst_d_replayed.is_empty());
+        assert!(src_d_replayed.iter().any(|d| d.text == "stranded draft"));
+        let persisted_after_replay = state.store.as_ref().unwrap().load_all().await.unwrap();
+        assert!(
+            persisted_after_replay
+                .iter()
+                .find(|s| s.meta.id == "dst-replace")
+                .unwrap()
+                .drafts
+                .is_empty()
+        );
+        assert!(
+            persisted_after_replay
+                .iter()
+                .find(|s| s.meta.id == "src-replace")
+                .unwrap()
+                .drafts
+                .iter()
+                .any(|d| d.text == "stranded draft")
+        );
+    }
+
+    #[tokio::test]
+    async fn retire_source_keeps_session_out_of_trash_when_runtime_notice_is_queued() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        fixture.add("notice-src", "codex", false).await;
+        assert!(
+            state
+                .hub
+                .submit_peer_notice("notice-src", "peer-1", "[Matrix] peer done".into())
+        );
+        let principal = ProductPrincipal {
+            user_id: super::super::capability_exposure::test_support::OWNER_ID.into(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let mut context = Context::default();
+        let mut delivery = Delivery {
+            session_id: "new-dst".into(),
+            state: "accepted".into(),
+            ..Delivery::default()
+        };
+        retire_source(state, &principal, "notice-src", &mut context, &mut delivery).await;
+        assert!(!delivery.source_trashed);
+        assert!(
+            delivery
+                .source_kept
+                .as_deref()
+                .is_some_and(|msg| msg.contains("Runtime completion notices"))
+        );
+        assert!(!state.hub.session_is_trashed("notice-src"));
     }
 
     #[tokio::test]

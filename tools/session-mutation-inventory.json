@@ -866,19 +866,24 @@
   },
   "components/server-runtime/src/server/session_context.rs": {
     "call:begin_context_edit": 1,
+    "call:begin_transfer_pending_on_replace": 1,
+    "call:commit_transfer_pending_memory": 1,
     "call:set_handoff_resumed": 2,
     "call:set_owner_config_preference": 1,
     "call:set_setting": 1,
     "call:stage_context_at_head": 1,
     "call:submit_context": 1,
-    "call:transfer_pending_on_replace": 1,
+    "call:transfer_session_pending_atomic": 1,
+    "ordering:pending_commit_lock": 4,
     "setting:SESSION_CONTEXT_PAID_CONSENT_PREFIX": 1
   },
   "components/server-runtime/src/server/session_context/cancel.rs": {
-    "call:begin_cancel_handoff": 1,
-    "call:commit_cancel_handoff_memory": 1,
-    "call:commit_handoff_cancellation": 1,
-    "call:restore_drafts_on_cancel_handoff": 1
+    "call:begin_cancel_handoff_with_restore": 1,
+    "call:begin_restore_drafts_on_cancel_replay": 1,
+    "call:commit_cancel_handoff_memory_with_restore": 1,
+    "call:commit_handoff_cancellation_with_restore": 1,
+    "call:commit_transfer_pending_memory": 1,
+    "call:transfer_session_pending_atomic": 1
   },
   "components/server-runtime/src/server/session_context/fork.rs": {
     "call:activate_native_fork": 1,
@@ -1653,15 +1658,15 @@
     "sql:delete_from:prompt_dispatches": 1
   },
   "components/store/src/store/session_lineage/turns_and_receipts.rs": {
-    "setting:SESSION_CONTINUED_FROM_PREFIX": 2,
+    "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
     "sql:delete_from:session_duplicate_receipts": 2,
-    "sql:delete_from:session_lineage_edges": 2,
-    "sql:delete_from:settings": 2,
+    "sql:delete_from:session_lineage_edges": 4,
+    "sql:delete_from:settings": 4,
     "sql:insert_into:session_duplicate_receipts": 2,
     "sql:insert_into:session_turn_completions": 2,
-    "sql:insert_into:settings": 2,
+    "sql:insert_into:settings": 4,
     "sql:update:session_duplicate_receipts": 4,
-    "sql:update:sessions": 2
+    "sql:update:sessions": 10
   },
   "components/store/src/store/session_metadata.rs": {
     "call:apply_session_metadata_batch": 2,
@@ -2285,22 +2290,21 @@
     "ordering:sessions": 9
   },
   "src/core/session_continuation.rs": {
-    "call:arm_draft_timer": 1,
-    "call:cancel_draft_timer": 1,
-    "call:emit_pending": 3,
-    "call:finish_in_flight_pending_commit": 2,
+    "call:arm_draft_timer": 2,
+    "call:cancel_draft_timer": 2,
+    "call:emit_pending": 1,
+    "call:finish_in_flight_pending_commit": 8,
     "call:project_handoff_resumed": 2,
-    "call:publish_transferred_pending": 2,
-    "call:remove_auth_parent": 1,
+    "call:remove_auth_parent": 2,
     "call:restore_sidebar_parents": 1,
     "call:set_continued_from": 3,
     "call:set_setting": 6,
     "call:sync_apply_as_locked": 4,
     "call:sync_value": 1,
     "ordering:folders": 3,
-    "ordering:sessions": 11,
-    "ordering:settings": 1,
-    "setting:SESSION_CONTINUED_FROM_PREFIX": 3,
+    "ordering:sessions": 18,
+    "ordering:settings": 2,
+    "setting:SESSION_CONTINUED_FROM_PREFIX": 4,
     "setting:SESSION_HANDOFF_RESUMED_PREFIX": 1,
     "setting:SESSION_SPAWNED_FROM_PREFIX": 2
   },

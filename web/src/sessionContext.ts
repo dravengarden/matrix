@@ -535,8 +535,15 @@ export class ContextNavigationNotice extends Error {
 export function openContextDestination(
   receipt: ContextDelivery,
   sourceSessionId?: string,
+  options?: { sourceHandoffResumed?: boolean },
 ): void {
+  const sourceResumed =
+    options?.sourceHandoffResumed === true ||
+    (sourceSessionId !== undefined &&
+      cachedContexts.get(sourceSessionId)?.data.handoff_resumed === true);
   if (
+    receipt.state === "accepted" &&
+    !sourceResumed &&
     sourceSessionId &&
     sourceSessionId !== receipt.session_id &&
     !composerDraftIsEmpty(sourceSessionId) &&
@@ -643,7 +650,7 @@ export async function sendWithContext(
     context.delivery.session_id !== id && !context.handoff_resumed &&
     !observedHandoffs.has(context.delivery.operation)
   ) {
-    openContextDestination(context.delivery, id);
+    openContextDestination(context.delivery, id, { sourceHandoffResumed: false });
     offerHandoffUndo(id, context.delivery);
     throw new ContextNavigationNotice(context.delivery.session_id);
   }

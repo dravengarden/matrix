@@ -95,7 +95,7 @@ export function SessionContextCue(
     : {
       label: "Open",
       run: () => {
-        if (context.delivery) openContextDestination(context.delivery, sessionId);
+        if (context.delivery) openContextDestination(context.delivery, sessionId, { sourceHandoffResumed: Boolean(context.handoff_resumed || session?.handoff_resumed) });
       },
     };
   const hibernate = (): void => {
