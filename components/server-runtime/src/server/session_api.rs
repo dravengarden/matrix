@@ -1944,6 +1944,57 @@ mod tests {
     }
 
     #[test]
+    fn select_runtime_skips_colocated_ovh_for_matrix_pi_gemini() {
+        for provider in ["matrix-pi-gemini", "matrix-pi.google"] {
+            let preferred = [format!("{provider}=ovh"), format!("{provider}=hawk")];
+            let preferred_refs: Vec<&str> = preferred.iter().map(String::as_str).collect();
+            let supervisor = supervisor_with_runtime_policy(&preferred_refs, &preferred_refs);
+            let defaults = ResolvedDefaults::default();
+            let policy = project_policy(None);
+            let machines = [
+                runtime_machine("ovh", provider),
+                runtime_machine("hawk", provider),
+            ];
+            let live = CandidateLiveness {
+                connected: &|_: &str| true,
+                fenced: &|_: &str| false,
+                full: &|_: &MachineRecord| false,
+            };
+            let ovh_target: super::NewSessionRequest =
+                serde_json::from_value(json!({"provider": provider, "machine_id": "ovh"})).unwrap();
+            assert_eq!(
+                select_runtime(
+                    &ovh_target,
+                    &defaults,
+                    Some("ovh"),
+                    &supervisor,
+                    &policy,
+                    &machines,
+                    &live,
+                )
+                .as_deref(),
+                Some("hawk")
+            );
+            let hawk_target: super::NewSessionRequest =
+                serde_json::from_value(json!({"provider": provider, "machine_id": "hawk"}))
+                    .unwrap();
+            assert_eq!(
+                select_runtime(
+                    &hawk_target,
+                    &defaults,
+                    Some("ovh"),
+                    &supervisor,
+                    &policy,
+                    &machines,
+                    &live,
+                )
+                .as_deref(),
+                Some("ovh")
+            );
+        }
+    }
+
+    #[test]
     fn ensure_positive_u64_preserves_positive_numbers_and_replaces_invalid_values() {
         let mut obj = serde_json::Map::new();
         obj.insert("valid".to_owned(), serde_json::json!(42));

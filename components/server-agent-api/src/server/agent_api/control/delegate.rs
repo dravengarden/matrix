@@ -699,6 +699,11 @@ fn runtime_presets(
         .manifest
         .runtime
         .check_execution_target(runtime, Some(target))?;
+    if runtime == target
+        && web::colocated_preparation::refuses_colocated_provider(provider, runtime)
+    {
+        return Err("execution_target_required");
+    }
     Ok(package
         .manifest
         .configuration
@@ -1203,6 +1208,65 @@ mod tests {
                 .await
                 .unwrap_err(),
             refuse("execution_target_required")
+        );
+    }
+
+    #[tokio::test]
+    async fn ovh_colocated_matrix_pi_gemini_skips_ovh_and_selects_hawk() {
+        let source: provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+            "../../../../../../plugins/matrix-pi-gemini/provider.json"
+        ))
+        .unwrap();
+        let package = provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let preset = Some("matrix-pi-gemini/gemini-neon-high");
+        for provider in ["matrix-pi-gemini", "matrix-pi.google"] {
+            let probe_ovh_target = |runtime| {
+                std::future::ready(runtime_presets(&package, provider, runtime, "ovh", None))
+            };
+            let target_preset = format!("{provider}/gemini-neon-high");
+            assert_eq!(
+                select_runtime(
+                    ["ovh", "hawk"].into_iter(),
+                    Some(target_preset.as_str()),
+                    probe_ovh_target,
+                    |_| false,
+                )
+                .await
+                .unwrap(),
+                "hawk"
+            );
+            assert_eq!(
+                select_runtime(
+                    ["ovh"].into_iter(),
+                    Some(target_preset.as_str()),
+                    probe_ovh_target,
+                    |_| false,
+                )
+                .await
+                .unwrap_err(),
+                refuse("execution_target_required")
+            );
+        }
+        // Split execution on OVH targeting Hawk stays eligible.
+        let probe_hawk_target = |runtime| {
+            std::future::ready(runtime_presets(
+                &package,
+                "matrix-pi-gemini",
+                runtime,
+                "hawk",
+                None,
+            ))
+        };
+        assert_eq!(
+            select_runtime(
+                ["ovh", "hawk"].into_iter(),
+                preset,
+                probe_hawk_target,
+                |_| false
+            )
+            .await
+            .unwrap(),
+            "ovh"
         );
     }
 

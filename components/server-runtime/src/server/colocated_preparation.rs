@@ -27,7 +27,7 @@ fn permits_colocation(machine: &str) -> bool {
 
 /// Scoped-egress Google runtimes on OVH must execute remotely via split
 /// execution so project workspaces and tools never enter the WARP netns.
-pub(super) fn refuses_colocated_provider(provider: &str, machine: &str) -> bool {
+pub fn refuses_colocated_provider(provider: &str, machine: &str) -> bool {
     !permits_colocation(machine) && matches!(provider, "matrix-pi-gemini" | "matrix-pi.google")
 }
 

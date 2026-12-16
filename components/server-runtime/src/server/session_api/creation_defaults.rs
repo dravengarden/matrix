@@ -119,6 +119,13 @@ pub(super) fn select_runtime(
                 Some("restricted")
             } else if !policy.allows(candidate, &req.machine_id) {
                 Some("placement_policy")
+            } else if *candidate == req.machine_id
+                && super::super::colocated_preparation::refuses_colocated_provider(
+                    &req.provider,
+                    candidate,
+                )
+            {
+                Some("execution_target_required")
             } else if let Some(reason) = machines
                 .iter()
                 .find(|machine| machine.id == *candidate)

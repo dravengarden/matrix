@@ -24,6 +24,8 @@ use super::super::{
     folder_defaults,
     session_api::{apply_creation_settings, finalize_creation},
 };
+#[cfg(test)]
+use cowboy_provider_sdk::ExecutionBehavior;
 
 /// Recovery scans the same preparation set as the explicit scheduler. Hold
 /// its slot while creating an inherited session so no recovery task can
@@ -104,6 +106,48 @@ pub struct AvailabilityQuery {
     machine_id: Option<String>,
 }
 
+fn provider_compatible_with_pair(
+    state: &AppState,
+    provider: &str,
+    generation: &super::super::ResolvedProviderGeneration,
+    runtime: &str,
+    target: &str,
+    executor: Option<&ExecutorInventory>,
+) -> bool {
+    if state
+        .provider_catalog
+        .package(provider, &generation.version, &generation.digest)
+        .is_some_and(|pkg| {
+            pkg.manifest
+                .runtime
+                .check_execution_target(runtime, Some(target))
+                .is_err()
+        })
+    {
+        return false;
+    }
+    if runtime == target
+        && super::super::colocated_preparation::requires_split(
+            state,
+            provider,
+            runtime,
+            Some((&generation.version, &generation.digest)),
+        )
+    {
+        return false;
+    }
+    if super::super::colocated_preparation::direct_native(provider, runtime, target) {
+        super::super::colocated_preparation::supports_generation(
+            state,
+            runtime,
+            &generation.version,
+            &generation.digest,
+        )
+    } else {
+        executor.is_some_and(|executor| accepts(&generation.behavior, executor))
+    }
+}
+
 pub async fn availability(
     State(state): State<Arc<AppState>>,
     Query(query): Query<AvailabilityQuery>,
@@ -149,42 +193,15 @@ pub async fn availability(
                 &inventory,
                 &installed.plugin_id,
                 SchedulingAuthentication::Discovery,
+            ) && provider_compatible_with_pair(
+                &state,
+                &installed.plugin_id,
+                &generation,
+                runtime,
+                target,
+                executor.as_ref(),
             ) {
-                if state
-                    .provider_catalog
-                    .package(
-                        &installed.plugin_id,
-                        &generation.version,
-                        &generation.digest,
-                    )
-                    .is_some_and(|pkg| {
-                        pkg.manifest
-                            .runtime
-                            .check_execution_target(runtime, Some(target))
-                            .is_err()
-                    })
-                {
-                    continue;
-                }
-                let compatible_profile = if super::super::colocated_preparation::direct_native(
-                    &installed.plugin_id,
-                    runtime,
-                    target,
-                ) {
-                    super::super::colocated_preparation::supports_generation(
-                        &state,
-                        runtime,
-                        &generation.version,
-                        &generation.digest,
-                    )
-                } else {
-                    executor
-                        .as_ref()
-                        .is_some_and(|executor| accepts(&generation.behavior, executor))
-                };
-                if compatible_profile {
-                    compatible.push(installed.plugin_id.clone());
-                }
+                compatible.push(installed.plugin_id.clone());
             }
         }
     }
@@ -1541,6 +1558,65 @@ mod preparation_tests {
         let unexpected = prepared_response("session", "target", Response::Closed).unwrap_err();
         assert!(unexpected.message.contains("unexpected") && !unexpected.retryable);
     }
+
+    #[tokio::test]
+    async fn availability_skips_ovh_colocated_matrix_pi_gemini() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let digest = format!("sha256:{}", "b".repeat(64));
+        let mut behavior = crate::provider_behavior::legacy_behavior("matrix-pi-gemini");
+        behavior.execution = Some(ExecutionBehavior::JsonrpcV1 {
+            executor_digests: std::collections::BTreeSet::from([digest.clone()]),
+        });
+        let generation = super::super::super::ResolvedProviderGeneration {
+            version: "0.1.16".into(),
+            digest: "sha256:test".into(),
+            auth_generation: None,
+            named_carry: None,
+            service_lineage: false,
+            retention_minimum: 0,
+            behavior,
+        };
+        let executor = ExecutorInventory {
+            protocol: 1,
+            digest,
+            version: "1.0.0".into(),
+        };
+        for provider in ["matrix-pi-gemini", "matrix-pi.google"] {
+            assert!(!provider_compatible_with_pair(
+                state,
+                provider,
+                &generation,
+                "ovh",
+                "ovh",
+                Some(&executor),
+            ));
+            assert!(provider_compatible_with_pair(
+                state,
+                provider,
+                &generation,
+                "hawk",
+                "ovh",
+                Some(&executor),
+            ));
+            assert!(provider_compatible_with_pair(
+                state,
+                provider,
+                &generation,
+                "ovh",
+                "hawk",
+                Some(&executor),
+            ));
+            assert!(provider_compatible_with_pair(
+                state,
+                provider,
+                &generation,
+                "hawk",
+                "hawk",
+                Some(&executor),
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1568,7 +1644,7 @@ fn split_binding_survives_agent_advance_and_close_stays_deletion_only() {
     });
     meta.execution_binding = Some(ExecutionBinding::from_record(binding.clone()));
     let mut behavior = crate::provider_behavior::legacy_behavior("claude-code");
-    behavior.execution = Some(cowboy_provider_sdk::ExecutionBehavior::JsonrpcV1 {
+    behavior.execution = Some(ExecutionBehavior::JsonrpcV1 {
         executor_digests: std::collections::BTreeSet::from([digest]),
     });
     let mut target = Target {
