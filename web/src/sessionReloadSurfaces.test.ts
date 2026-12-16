@@ -1,11 +1,21 @@
 import { readFile } from "node:fs/promises";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { readAppSource, readComposerSource } from "./appSource.test.ts";
+import { BrowserProductTheme } from "./browserProductTheme.tsx";
+import { FollowBar } from "./desktop/reader/DesktopConversationReader.tsx";
+import { SessionStatusBarView } from "./SessionStatusBarView.tsx";
 
 const appSource = await readAppSource();
 const composerSource = await readComposerSource();
 const dialogSource = await readFile(new URL("./SessionReloadDialog.tsx", import.meta.url), "utf8");
+const statusBarSource = await readFile(new URL("./SessionStatusBar.tsx", import.meta.url), "utf8");
+const workStageSource = await readFile(
+  new URL("./desktop/tiling/DesktopTilingWorkStage.tsx", import.meta.url),
+  "utf8",
+);
 
 test("desktop session dialog exposes confirmed runtime reload", () => {
   assert(appSource.includes('data-session-shortcut="l"'));
@@ -63,4 +73,144 @@ test("mobile Provider update is badged on Options and offered in the session she
 
 test("session rows show a passive Provider update badge beside placement", () => {
   assert(appSource.includes("<SessionUpdateBadge session={s} />"));
+});
+
+test("crashed status bar offers confirmed Reload only for non-recoverable crashes", () => {
+  const noop = (): void => {};
+  const render = (props: Parameters<typeof SessionStatusBarView>[0]): string =>
+    renderToStaticMarkup(
+      createElement(BrowserProductTheme, null, createElement(SessionStatusBarView, props)),
+    );
+
+  const genericCrash = render({
+    status: "crashed",
+    desktop: true,
+    crashDetail: null,
+    crashKey: null,
+    onReload: noop,
+  });
+  assert(genericCrash.includes("data-session-crash-reload"));
+  assert(genericCrash.includes("Agent stopped unexpectedly — reload or send a message to restart it."));
+  assert(genericCrash.includes("Reload"));
+
+  const detailedCrash = render({
+    status: "crashed",
+    desktop: false,
+    crashDetail: "worker exited with code 1",
+    crashKey: "k1",
+    onReload: noop,
+  });
+  assert(detailedCrash.includes("data-session-crash-reload"));
+
+  const readOnlyCrash = render({
+    status: "crashed",
+    desktop: true,
+    crashDetail: null,
+    crashKey: null,
+    recoveryEnabled: false,
+    onReload: noop,
+  });
+  assertEquals(readOnlyCrash.includes("data-session-crash-reload"), false);
+  assert(readOnlyCrash.includes("Agent stopped unexpectedly — send a message to restart it."));
+
+  const refusedDetail =
+    "antigravity_prompt_rejected:image_answer: " +
+    JSON.stringify({
+      message: "Antigravity is waiting.",
+      cowboy: {
+        prompt_rejected: "image_answer",
+        antigravity_backend: {
+          class: "not_dispatched",
+          successes: 0,
+          barrier: true,
+          prompts: 1,
+          dispatches: 0,
+          transient: 0,
+          refusals: [],
+        },
+      },
+    });
+  const refusedCrash = render({
+    status: "crashed",
+    desktop: true,
+    crashDetail: refusedDetail,
+    crashKey: "k2",
+    onReload: noop,
+  });
+  assertEquals(refusedCrash.includes("data-session-crash-reload"), false);
+
+  const recoverableDetail =
+    "antigravity_step_failed:not_found_404: " +
+    JSON.stringify({
+      message: "Antigravity backend error (NOT_FOUND, HTTP 404).",
+      errorKind: "provider_step_failed",
+      cowboy: {
+        antigravity_backend: { class: "ok", successes: 2, refusals: [] },
+        antigravity_step_failure: { status: "NOT_FOUND", code: 404 },
+      },
+    });
+  const recoverableCrash = render({
+    status: "crashed",
+    desktop: true,
+    crashDetail: recoverableDetail,
+    crashKey: "k3",
+    recoverableLiveWorker: true,
+    onContinue: noop,
+    onReload: noop,
+  });
+  assert(recoverableCrash.includes("data-turn-failure-continue"));
+  assertEquals(recoverableCrash.includes("data-session-crash-reload"), false);
+
+  const interrupted = render({
+    status: "interrupted",
+    desktop: true,
+    crashDetail: null,
+    crashKey: null,
+    onReload: noop,
+  });
+  assertEquals(interrupted.includes("data-session-crash-reload"), false);
+
+  // SessionStatusBar always routes crash reload through SessionReloadDialog confirmation.
+  assert(statusBarSource.includes("<SessionReloadDialog"));
+  assertEquals(statusBarSource.includes("reloadSession("), false);
+});
+
+test("reader dock exposes Reload with ␣TL only when the Prompt pane is folded", () => {
+  const noop = (): void => {};
+  const renderDock = (withReload: boolean): string =>
+    renderToStaticMarkup(
+      createElement(
+        BrowserProductTheme,
+        null,
+        createElement(FollowBar, {
+          following: true,
+          newCount: 0,
+          onClick: noop,
+          cursor: null,
+          messages: [],
+          onMessageAction: noop,
+          onClearCursor: noop,
+          onJump: noop,
+          projection: "history",
+          onToggleProjection: noop,
+          lifecycle: {
+            stop: { busy: false, open: noop },
+            ...(withReload && { reload: { open: noop, inScope: true } }),
+          },
+        }),
+      ),
+    );
+
+  const foldedHtml = renderDock(true);
+  assert(foldedHtml.includes('data-dock-action="reload"'));
+  assert(foldedHtml.includes("Reload session runtime"));
+  assert(foldedHtml.includes("␣TL"));
+
+  const openPromptHtml = renderDock(false);
+  assertEquals(openPromptHtml.includes('data-dock-action="reload"'), false);
+
+  // StageReaderLifecycle passes reload only while the Prompt pane is hidden, and uses stage.reloadPane (which opens SessionReloadDialog).
+  assert(workStageSource.includes("const promptVisible = stage.hasPrompt && stage.geometry.promptW > 0;"));
+  assert(workStageSource.includes("...(!promptVisible && {"));
+  assert(workStageSource.includes("open: () => stage.reloadPane(paneId),"));
 });

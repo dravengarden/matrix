@@ -1,5 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
-import { Bedtime, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
+import { Bedtime, ErrorOutline, Refresh, WarningAmberRounded } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
 
 import { type ReactNode } from "react";
@@ -20,6 +20,7 @@ export interface SessionStatusBarViewProps {
   recoveryEnabled?: boolean;
   continuing?: boolean;
   onContinue?: () => void;
+  onReload?: (() => void) | undefined;
   putBackAction?: ReactNode;
 }
 
@@ -33,8 +34,17 @@ export function SessionStatusBarView({
   recoveryEnabled = true,
   continuing = false,
   onContinue,
+  onReload,
   putBackAction,
 }: SessionStatusBarViewProps): React.JSX.Element | null {
+  const recoverableLiveTurn =
+    status === "crashed" && recoverableLiveWorker && isRecoverableLiveTurnFailure(crashDetail);
+  const canReloadCrash =
+    status === "crashed" &&
+    recoveryEnabled &&
+    onReload !== undefined &&
+    !isRefusedInput(crashDetail) &&
+    !recoverableLiveTurn;
   let tone: "warning" | "error" | "neutral";
   let icon: React.JSX.Element;
   let text: string;
@@ -47,7 +57,9 @@ export function SessionStatusBarView({
     icon = <ErrorOutline fontSize="small" />;
     text = crashDetail
       ? prettifyCrashDetail(crashDetail)
-      : "Agent stopped unexpectedly — send a message to restart it.";
+      : canReloadCrash
+        ? "Agent stopped unexpectedly — reload or send a message to restart it."
+        : "Agent stopped unexpectedly — send a message to restart it.";
   } else if (status === "exited") {
     if (desktop) return null;
     tone = "neutral";
@@ -56,8 +68,6 @@ export function SessionStatusBarView({
   } else {
     return null; // running / busy / starting → live
   }
-  const recoverableLiveTurn =
-    status === "crashed" && recoverableLiveWorker && isRecoverableLiveTurnFailure(crashDetail);
   return (
     <Stack
       role="status"
@@ -84,7 +94,7 @@ export function SessionStatusBarView({
       }}
     >
       <Box sx={{ display: "flex", flexShrink: 0 }}>{icon}</Box>
-      <Box sx={{ minWidth: 0 }}>
+      <Box sx={{ minWidth: 0, flex: 1 }}>
         <Typography variant="caption" sx={{ fontWeight: 600, lineHeight: 1.3 }}>
           {text}
         </Typography>
@@ -126,6 +136,26 @@ export function SessionStatusBarView({
           <ErrorDetails detail={crashDetail} />
         )}
       </Box>
+      {canReloadCrash && (
+        <Button
+          size="small"
+          variant="outlined"
+          color="inherit"
+          startIcon={<Refresh fontSize="small" />}
+          data-session-crash-reload
+          data-desktop-transcript-stop="action"
+          onClick={onReload}
+          sx={{
+            minHeight: desktop ? 28 : 34,
+            py: 0.1,
+            px: 1,
+            flexShrink: 0,
+            textTransform: "none",
+          }}
+        >
+          Reload
+        </Button>
+      )}
     </Stack>
   );
 }

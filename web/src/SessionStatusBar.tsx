@@ -1,7 +1,8 @@
-import { useContext, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import type { Status } from "./protocol";
 import { ComposerRecovery, PutBackButton } from "./PutBackButton";
-import { submitPrompt, useRecoverableLiveWorker } from "./useSessionMetaStore";
+import { SessionReloadDialog } from "./SessionReloadDialog";
+import { submitPrompt, useRecoverableLiveWorker, useSessionById } from "./useSessionMetaStore";
 import { TURN_CONTINUATION_PROMPT } from "./turnRecovery";
 
 export function SessionStatusBar({
@@ -20,27 +21,44 @@ export function SessionStatusBar({
 }): React.JSX.Element | null {
   const recoveryEnabled = useContext(ComposerRecovery);
   const recoverableLiveWorker = useRecoverableLiveWorker(sessionId);
+  const session = useSessionById(sessionId);
   const [continuing, setContinuing] = useState(false);
+  const [reloadOpen, setReloadOpen] = useState(false);
+  useEffect(() => {
+    setReloadOpen(false);
+  }, [sessionId]);
+  const canReload =
+    recoveryEnabled &&
+    session !== undefined &&
+    !session.system &&
+    !session.closing &&
+    session.trashed_at_ms === undefined;
 
   return (
-    <SessionStatusBarView
-      status={status}
-      desktop={desktop}
-      crashDetail={crashDetail}
-      crashKey={crashKey}
-      recoverableLiveWorker={recoverableLiveWorker}
-      recoveryEnabled={recoveryEnabled}
-      continuing={continuing}
-      onContinue={(): void => {
-        setContinuing(true);
-        void submitPrompt(sessionId, TURN_CONTINUATION_PROMPT).finally(() => setContinuing(false));
-      }}
-      putBackAction={
-        crashKey !== null ? (
-          <PutBackButton sessionId={sessionId} failureKey={crashKey} primary />
-        ) : null
-      }
-    />
+    <>
+      <SessionStatusBarView
+        status={status}
+        desktop={desktop}
+        crashDetail={crashDetail}
+        crashKey={crashKey}
+        recoverableLiveWorker={recoverableLiveWorker}
+        recoveryEnabled={recoveryEnabled}
+        continuing={continuing}
+        onContinue={(): void => {
+          setContinuing(true);
+          void submitPrompt(sessionId, TURN_CONTINUATION_PROMPT).finally(() => setContinuing(false));
+        }}
+        onReload={canReload ? (): void => setReloadOpen(true) : undefined}
+        putBackAction={
+          crashKey !== null ? (
+            <PutBackButton sessionId={sessionId} failureKey={crashKey} primary />
+          ) : null
+        }
+      />
+      {reloadOpen && canReload && (
+        <SessionReloadDialog session={session} onClose={(): void => setReloadOpen(false)} />
+      )}
+    </>
   );
 }
 

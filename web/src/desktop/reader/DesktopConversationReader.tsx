@@ -12,6 +12,7 @@ import {
   HistoryOutlined,
   OpenInNewOutlined,
   PushPinOutlined,
+  Refresh,
   ScheduleOutlined,
   Stop,
   UpgradeOutlined,
@@ -77,6 +78,7 @@ export interface ConversationLifecycle {
   stop: { busy: boolean; open: () => void; inScope?: boolean };
   clear?: { open: () => void; inScope?: boolean };
   compact?: NonNullable<DesktopSessionActions["compact"]> & { inScope?: boolean };
+  reload?: { open: () => void; inScope?: boolean };
   providerUpdate?: {
     version: string;
     scheduled: boolean;
@@ -338,6 +340,18 @@ function LifecycleControls({
         />
       </Box>
       <ContextManagementControls lifecycle={lifecycle} inScope={inScope} />
+      {lifecycle?.reload && (
+        <Box data-dock-action="reload" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
+          <DockAction
+            icon={<Refresh />}
+            label="Reload session runtime"
+            shortcut="␣TL"
+            scope="global"
+            inScope={lifecycle.reload.inScope ?? inScope}
+            onClick={() => lifecycle.reload?.open()}
+          />
+        </Box>
+      )}
       {lifecycle?.providerUpdate && (
         <Box
           data-dock-action="provider-update"
