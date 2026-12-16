@@ -49,7 +49,24 @@ pub(super) fn address() -> Result<Ipv4Addr> {
         _ => anyhow::bail!("unknown route"),
     }
 }
-fn routes() -> Result<(Ipv4Addr, bool, String)> {
+type RouteSnapshot = (Ipv4Addr, bool, String);
+
+/// Decide whether a netlink line (or EOF/error) from `ip monitor` represents
+/// real route/floor drift and/or requires invalidating the current egress proof.
+/// Harmless IPv6 RA lifetime renewals emit netlink address lines without changing
+/// the observed IPv4 egress, global IPv6 route presence, boot ID, or floor file;
+/// ignoring those avoids periodic invalidation blackouts while still failing
+/// closed on monitor exit/error or any unreadable/changed route state.
+fn monitor_event_outcome(
+    monitor_alive: bool,
+    previous: Option<&RouteSnapshot>,
+    current: Option<&RouteSnapshot>,
+) -> (bool, bool) {
+    let drifted = previous.is_none() || current != previous;
+    (drifted, !monitor_alive || drifted)
+}
+
+fn routes() -> Result<RouteSnapshot> {
     Floor::current()?;
     let v6 = fs::read_to_string("/proc/net/ipv6_route")?;
     let global = v6.lines().any(|line| {
@@ -205,8 +222,12 @@ async fn serve(
                 tokio::select! {
                     biased;
                     _ = tx.closed() => return,
-                    _ = events.next_line() => {
-                        if previous != routes().ok() {
+                    line = events.next_line() => {
+                        let monitor_alive = matches!(line, Ok(Some(_)));
+                        let current = routes().ok();
+                        let (drifted, invalidate) =
+                            monitor_event_outcome(monitor_alive, previous.as_ref(), current.as_ref());
+                        if drifted {
                             let current_ip = address().ok();
                             let current_digest = super::current_floor_digest();
                             super::p10_runtime::on_local_drift_or_probe_failure(
@@ -215,10 +236,15 @@ async fn serve(
                                 current_digest.as_deref(),
                             );
                         }
-                        break None;
+                        if invalidate {
+                            break None;
+                        }
                     }
                     _ = changes.tick() => {
-                        if previous != routes().ok() {
+                        let current = routes().ok();
+                        let (drifted, _) =
+                            monitor_event_outcome(true, previous.as_ref(), current.as_ref());
+                        if drifted {
                             let current_ip = address().ok();
                             let current_digest = super::current_floor_digest();
                             super::p10_runtime::on_local_drift_or_probe_failure(
@@ -292,4 +318,25 @@ fn witness_lifetime_and_monitor_fence_dispatch() {
     *ACTIVE.lock() = Arc::downgrade(&permit);
     drop(witness);
     assert!(ACTIVE.lock().upgrade().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn monitor_event_ignores_noop_ra_churn_but_fails_closed_on_drift_or_eof() {
+    let base: RouteSnapshot = ("192.168.0.96".parse().unwrap(), true, "boot-1".into());
+    let same: RouteSnapshot = ("192.168.0.96".parse().unwrap(), true, "boot-1".into());
+    let new_ip: RouteSnapshot = ("192.168.0.97".parse().unwrap(), true, "boot-1".into());
+    let v6_change: RouteSnapshot = ("192.168.0.96".parse().unwrap(), false, "boot-1".into());
+
+    // Live monitor with identical route/floor snapshot (e.g. IPv6 RA valid_lft renewal).
+    assert_eq!(monitor_event_outcome(true, Some(&base), Some(&same)), (false, false));
+    // Real IPv4 egress or global IPv6 route change drifts and invalidates.
+    assert_eq!(monitor_event_outcome(true, Some(&base), Some(&new_ip)), (true, true));
+    assert_eq!(monitor_event_outcome(true, Some(&base), Some(&v6_change)), (true, true));
+    // Unreadable current or missing baseline fails closed.
+    assert_eq!(monitor_event_outcome(true, Some(&base), None), (true, true));
+    assert_eq!(monitor_event_outcome(true, None, Some(&same)), (true, true));
+    assert_eq!(monitor_event_outcome(true, None, None), (true, true));
+    // Monitor EOF/error invalidates without falsely claiming route drift when snapshot matches.
+    assert_eq!(monitor_event_outcome(false, Some(&base), Some(&same)), (false, true));
 }
