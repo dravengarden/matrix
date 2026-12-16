@@ -334,6 +334,21 @@ export async function surfacesFlow(
   );
   results.push("␣C returns to the same transcript and keeps the Code tab in the working set");
 
+  // The Sessions row of the current session is the pointer route back to Main.
+  const currentRow = "[data-desktop-session-row][data-desktop-current='true']";
+  await key(" ");
+  await key("v");
+  await until(reviewShown, "␣V shows Review again");
+  await click(`${currentRow} [data-desktop-row-facts]`);
+  await until(`!${reviewShown}`, "clicking the current session's row leaves Review");
+  await until(
+    `document.querySelector("[data-desktop-region='conversation.transcript']")`,
+    "the current session's row shows its conversation",
+  );
+  await shot("surfaces-5-row-returns-main");
+  results.push("Sessions: clicking the current session's row returns the stage to Main");
+  await click("[data-desktop-region='conversation.transcript']");
+
   await checkFoldGroupFlow(driver, focusIn);
 }
 

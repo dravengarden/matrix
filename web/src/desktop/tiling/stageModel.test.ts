@@ -33,6 +33,7 @@ import {
   projectPromptTargets,
   restoreStageLocation,
   sessionTab,
+  showMainTab,
   showWorkTab,
   stageLocation,
   stageSessionTab,
@@ -277,4 +278,24 @@ test("attention jumps use the resolved Replace parent, not the old fork or creat
   const child = session("child", { forked_from: "old", sidebar_parent_id: "new" });
   assert.equal(childKeyOf(stageSessionTab(state, child, "new")), "session:child");
   assert.equal(childKeyOf(stageSessionTab(state, child, "old")), null);
+});
+
+test("picking the current session returns to Main without closing or duplicating tabs", () => {
+  const child = sessionTab("child", "root");
+  const doc: WorkPaneTab = { id: "doc", surface: { kind: "doc", itemId: "doc", sessionId: "root" } };
+  const main = initializeStage(createTilingState(), "root");
+  assert.equal(showMainTab(main, "root"), main);
+
+  const onChild = showWorkTab(main, 1, child);
+  const back = showMainTab(onChild, "root");
+  assert.equal(activeTab(back)?.id, "main");
+  assert.deepEqual(back.slots[0]!.tabs.map((tab) => tab.id), ["main", child.id]);
+
+  // Main sits behind a child in pane 1 while pane 2 shows a document.
+  const split = showWorkTab(setTilingPreset(onChild, "1x2"), 2, doc);
+  const returned = showMainTab(split, "root");
+  assert.equal(returned.focusedPaneId, 1);
+  assert.equal(activeTab(returned, 1)?.id, "main");
+  assert.equal(activeTab(returned, 2)?.id, "doc");
+  assert.deepEqual(returned.slots[1]!.tabs.map((tab) => tab.id), ["doc"]);
 });

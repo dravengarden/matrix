@@ -35,6 +35,7 @@ import {
   rootedStageLocation,
   revealSlot,
   sessionAvailable,
+  showMainTab,
   showWorkTab,
   stageLocation,
   stageSessionTab,
@@ -139,7 +140,10 @@ export function useStageNavigation(options: StageNavigationOptions) {
   function pick(key: string, forceRoute = false, mode?: ReadingMode) {
     const current = live.current;
     cancelPending();
-    if (key === current.rootKey) return;
+    if (key === current.rootKey) {
+      if (!standaloneStageKey(key)) manualUpdate((state) => showMainTab(state, key));
+      return;
+    }
     if (!current.snapshotPrompt()) {
       documentNotice("Finish composing before changing sessions.");
       return;

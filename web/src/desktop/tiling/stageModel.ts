@@ -98,6 +98,15 @@ export function showWorkTab(state: TilingState, paneId: PaneSlotId, tab: WorkPan
   return focusStagePane(openPaneTab(state, destination, tab), destination);
 }
 
+/** Picking the session that already owns the stage returns to its Main tab,
+ * in the visible pane that holds it, or in the focused pane otherwise. Other
+ * tabs stay open. */
+export function showMainTab(state: TilingState, rootId: string): TilingState {
+  if (activeTab(state)?.id === MAIN_TAB) return state;
+  const home = visiblePaneSlots(state).find((slot) => slot.tabs.some((tab) => tab.id === MAIN_TAB));
+  return showWorkTab(state, home?.id ?? state.focusedPaneId, mainTab(rootId));
+}
+
 /** Opening a review from any visible session puts its conversation at the
  * left and the selected document at the right, without closing other tabs.
  * Pin identity, not a path or snapshot revision, owns the persistent tab. */
