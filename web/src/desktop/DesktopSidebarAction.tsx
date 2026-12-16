@@ -14,7 +14,7 @@ export function sidebarSlotFitSx(fitRem: number) {
   return {
     containerType: "inline-size",
     [`@container (max-width: ${String(fitRem)}rem)`]: {
-      "& .cowboy-sidebar-slot": { display: "none !important" },
+      "& .matrix-sidebar-slot": { display: "none !important" },
     },
   } as const;
 }
@@ -125,7 +125,7 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
           {/* A host too narrow for every slot at a large font size hides the
               slots (SIDEBAR_SLOT_FIT) rather than clip its entries; the
               tooltip, which-key and the palette still name every key. */}
-          <span className="cowboy-sidebar-slot" style={{ display: "inline-flex" }}>
+          <span className="matrix-sidebar-slot" style={{ display: "inline-flex" }}>
             <Keycap
               keys={desktopLeaderLabel(leaderPath(shortcut))}
               size="xs"

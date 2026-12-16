@@ -6,7 +6,7 @@ pagination, restart recovery. Persistence is optional and selected by
 implement the same stable `Store` API. With no URL the daemon runs fully
 in-memory and forgets on restart. The deployed Hawk service continues to use
 its service-private PostgreSQL database. The legacy `--postgres-url` and
-`COWBOY_POSTGRES_URL` spellings remain accepted for deployment compatibility.
+`MATRIX_POSTGRES_URL` spellings remain accepted for deployment compatibility.
 
 Regenerable Code review data is intentionally separate from durable product
 state. Saved files and lazy directory pages use the bounded Hawk-local

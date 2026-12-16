@@ -155,7 +155,7 @@ export function CodeView({
         // CodeView owns one copy action in its toolbar. Suppress the Markdown
         // fence's floating copy action so no independent overlay competes with
         // the fold control or obscures code.
-        "& .cowboy-copy-btn": { display: "none" },
+        "& .matrix-copy-btn": { display: "none" },
       }}
     >
       <Collapsible

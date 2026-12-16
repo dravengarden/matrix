@@ -17,7 +17,7 @@ configurable Matrix MCP Skills surfaced under `Settings → Matrix Integration`.
 | # | Severity | Finding summary | Resolution |
 | --- | --- | --- | --- |
 | R3-1 | high | Legacy Sol gate not bound to native context lifetime (Clear/fork/unconfirmed off) | D7/Plan `t1a`: treat any session with persisted `session_sol_delegation:<id>.enabled == true` OR surviving un-cleared legacy delivery state as transition-gated; inherit that marker on native forks; clear both the delivery state AND transition gate on Clear (`src/core/clear_conversation.rs`) and rollover; add `clear_conversation.rs` to `t1a` ownership |
-| R3-2 | high | Machine milestone omitted Hawk active deletion-writer host release | §5 Milestone 2: separate accepting `.#cowboy-machine-release` (advancing `cowboy-workers` pin) from Hawk activation; on Hawk with an active schema-1 deletion writer, deploy `.#cowboy-machine-writer-host-release` pinned to that accepted worker generation |
+| R3-2 | high | Machine milestone omitted Hawk active deletion-writer host release | §5 Milestone 2: separate accepting `.#matrix-machine-release` (advancing `cowboy-workers` pin) from Hawk activation; on Hawk with an active schema-1 deletion writer, deploy `.#matrix-machine-writer-host-release` pinned to that accepted worker generation |
 | R3-3 | high | Fail-closed policy loading vs hard security guardrails | D2/D3: **clean architectural separation** — existing Controller hard guardrails (`astra_gate`, `fable_gate`, `agent_tools`, `managed_calls/runner.rs`, `selection/rounds.rs`) remain untouched and authoritative; `skills` Config strictly defines **defaults and priority order** within those hard guardrails (never replacing or relaxing them). On DB storage/decode error for `skills`, reject automatic `skills`-based routing cleanly (`preferences_unavailable`) rather than substituting permissive defaults |
 | R3-4 | high | General owner-intent scanner risked false-positive authorization on arbitrary `explicit_only` | D3: do NOT invent a new arbitrary Controller authorization gate; `explicit_only` in `skills.review` & `skills.delegation` is strictly an **auto-selection exclusion preference** (skipped by automatic tier ranking and skill auto-picking), while Controller's existing `astra_gate` (`codex/astra:max`) and `fable_gate` (`claude-code/fable:*`) remain unchanged and authoritative for hard model gating |
 | R3-5 | high | `explicit_only` vs custom Tools analysis options & continuations | D3: resolved by R3-4 — hard Controller guardrails are untouched; `skills.review` affects automatic preset ranking only, preserving existing analysis custom Tools options, native defaults, and continuation binding intact |
@@ -84,7 +84,7 @@ configurable Matrix MCP Skills surfaced under `Settings → Matrix Integration`.
 | --- | --- | --- | --- |
 | **Claude Code** (`anthropic-claude-code` `2.1.333`, `claude-agent-acp` `0.114.0`) | CLI supports SEP-2640 beta since `2.1.331`. | `plugins/claude-code/runtime/launch.mjs:1039-1049` `nativeCommand()` returns `undefined` for colon-qualified names. | **Milestone 1**: transparent non-slash Composer expansion (`matrix.skills.load`). **Milestone 2+3**: native SEP-2640 once accepted worker pin + `launch.mjs` update pass live conformance (including memory-enabled sessions). |
 | **Codex** (`openai-codex` `0.173.0`, `codex-acp` `2.13.0`) | Not yet (`planned` in `ext-skills` host matrix). | Supports `tools/list`, `resources/list`, `prompts/list`, `read_mcp_resource`. | **Milestone 1**: transparent non-slash Composer expansion → 1-call `matrix.skills.load("<id>")`. |
-| **Antigravity** (`google-antigravity-cli` `1.5.22`, Remote `antigravity-acp` & Native) | Not yet. | Frozen Remote façade (`facade.mjs:4437-4496`) advertises `tools` only; Native connects directly to `cowboy mcp`. | **Milestone 1**: transparent non-slash Composer expansion → 1-call `matrix.skills.load("<id>")` (permanent for frozen Remote). |
+| **Antigravity** (`google-antigravity-cli` `1.5.22`, Remote `antigravity-acp` & Native) | Not yet. | Frozen Remote façade (`facade.mjs:4437-4496`) advertises `tools` only; Native connects directly to `matrix mcp`. | **Milestone 1**: transparent non-slash Composer expansion → 1-call `matrix.skills.load("<id>")` (permanent for frozen Remote). |
 
 ---
 
@@ -527,7 +527,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
 
 ## 5. Rollout Milestones & Release Boundaries
 
-- **Milestone 1 — Controller + Web release (`.#cowboy-controller-release`, `.#cowboy-web-release`)**:
+- **Milestone 1 — Controller + Web release (`.#matrix-controller-release`, `.#matrix-web-release`)**:
   Ships Waves 1–3 (`t1a`, `t1b`, `t2`, `t3`). Zero active session recycling.
   - Removes Sol delegation UI & new injection while keeping legacy-session
     transition gates active until Clear/rollover; removes old Review Settings
@@ -535,12 +535,12 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
     `/cowboy:<skill>` across Claude Code, Codex, and Antigravity via
     transparent non-slash Composer expansion.
 - **Milestone 2 — Machine / Worker pin acceptance & Hawk writer-safe activation**:
-  1. Build and accept `.#cowboy-machine-release` (advancing `cowboy-workers`
-     pin so the bundled `cowboy` CLI includes `t4` `src/agent_mcp.rs` SEP-2640
+  1. Build and accept `.#matrix-machine-release` (advancing `cowboy-workers`
+     pin so the bundled `matrix` CLI includes `t4` `src/agent_mcp.rs` SEP-2640
      + MCP Prompts; zero `components/wire/src` changes).
   2. On Hawk (which has an active schema-1 deletion writer), activate
-     `.#cowboy-machine-writer-host-release` pinned to that accepted worker
-     generation (never activating reader-only `.#cowboy-machine-release`
+     `.#matrix-machine-writer-host-release` pinned to that accepted worker
+     generation (never activating reader-only `.#matrix-machine-release`
      directly over the active deletion writer).
 - **Milestone 3 — Signed Plugin Maintenance release**:
   Neutralizes legacy `AGENT_CALLS_PROMPT` fallback strings in

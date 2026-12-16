@@ -1,7 +1,7 @@
 import { isBtwCommand } from "./btw/btwActions";
 import { btwCommands } from "./composerCompletions";
 import { useBtwCaps } from "./btw/useBtwSession";
-import { mergeCowboySkillCommands } from "./integration/cowboySkillExpansion";
+import { mergeMatrixSkillCommands } from "./integration/cowboySkillExpansion";
 import { useComposerStoreSlices } from "./composer/useComposerStoreSlices";
 import { Box } from "@mui/material";
 import type React from "react";
@@ -395,7 +395,7 @@ export function ComposerWorkspace({
   // agent-advertised `/` commands through a thunk; `@` files come from the
   // daemon's `/api/sessions/{id}/files` search.
   const btwSupported = useBtwCaps(sessionId)?.supported;
-  const availableCommands = btwCommands(mergeCowboySkillCommands(timelineState.availableCommands), btwSupported);
+  const availableCommands = btwCommands(mergeMatrixSkillCommands(timelineState.availableCommands), btwSupported);
 
   // Session-lifecycle one-tap actions (Compact / Clear). Resolved per agent from
   // the agent's advertised command list + a provider default (see

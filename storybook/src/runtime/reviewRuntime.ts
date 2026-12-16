@@ -11,7 +11,7 @@ import {
 } from "@columbus/storybook-addon-apple-device/review";
 import { activateScenario, isLiveScenario, LIVE_SCENARIOS } from "./activateScenario";
 import type { LiveScenarioId } from "./mockCowboyFixtures";
-import { mockCowboyServer } from "./mockCowboyServer";
+import { mockMatrixServer } from "./mockCowboyServer";
 
 /** "scenario" keeps the value the active scenario seeds. */
 const SEEDED = "scenario";
@@ -110,16 +110,16 @@ function applySessionSetting(key: (typeof SESSION_KEYS)[number], value: string):
   if (value === SEEDED) return;
   switch (key) {
     case "queued":
-      mockCowboyServer.setQueuedCount(Number(value));
+      mockMatrixServer.setQueuedCount(Number(value));
       return;
     case "drafts":
-      mockCowboyServer.setDraftCount(Number(value));
+      mockMatrixServer.setDraftCount(Number(value));
       return;
     case "planSteps":
-      mockCowboyServer.setPlanSteps(Number(value));
+      mockMatrixServer.setPlanSteps(Number(value));
       return;
     case "runState":
-      mockCowboyServer.setRunState(value as RunState);
+      mockMatrixServer.setRunState(value as RunState);
       return;
   }
 }
@@ -129,7 +129,7 @@ function applySessionSetting(key: (typeof SESSION_KEYS)[number], value: string):
  * owned by the story arg: the setting writes that arg through the bridge's
  * args path, and the story activates it.
  */
-export function registerCowboyReviewRuntime(currentScenario: () => LiveScenarioId): () => void {
+export function registerMatrixReviewRuntime(currentScenario: () => LiveScenarioId): () => void {
   const settings: ReviewSettings = {
     scenario: currentScenario(),
     runState: SEEDED,
@@ -145,7 +145,7 @@ export function registerCowboyReviewRuntime(currentScenario: () => LiveScenarioI
   };
 
   // A scenario activation resets the mock; keep the reviewer's choices on it.
-  const stopListening = mockCowboyServer.onScenarioActivated(() => {
+  const stopListening = mockMatrixServer.onScenarioActivated(() => {
     queueMicrotask(reapplySessionSettings);
   });
 
@@ -156,12 +156,12 @@ export function registerCowboyReviewRuntime(currentScenario: () => LiveScenarioI
       const connection = oneOf(CONNECTIONS, patch.connection);
       if (connection) {
         settings.connection = connection;
-        mockCowboyServer.setConnection(connection);
+        mockMatrixServer.setConnection(connection);
       }
       const speed = oneOf(SPEEDS, patch.streamSpeed);
       if (speed) {
         settings.streamSpeed = speed;
-        mockCowboyServer.setStreamSpeed(speed);
+        mockMatrixServer.setStreamSpeed(speed);
       }
 
       const scenario =
@@ -194,28 +194,28 @@ export function registerCowboyReviewRuntime(currentScenario: () => LiveScenarioI
     runAction(action) {
       switch (action) {
         case "play":
-          mockCowboyServer.streamPlay();
+          mockMatrixServer.streamPlay();
           return;
         case "pause":
-          mockCowboyServer.streamPause();
+          mockMatrixServer.streamPause();
           return;
         case "step":
-          mockCowboyServer.streamStep();
+          mockMatrixServer.streamStep();
           return;
         case "approval":
-          mockCowboyServer.injectApproval();
+          mockMatrixServer.injectApproval();
           return;
         case "toolCall":
-          mockCowboyServer.injectToolCall(false);
+          mockMatrixServer.injectToolCall(false);
           return;
         case "toolError":
-          mockCowboyServer.injectToolCall(true);
+          mockMatrixServer.injectToolCall(true);
           return;
         case "turnError":
-          mockCowboyServer.injectTurnError();
+          mockMatrixServer.injectTurnError();
           return;
         case "disconnect":
-          mockCowboyServer.disconnectClients();
+          mockMatrixServer.disconnectClients();
           return;
         default:
           throw new Error(`unknown review action: ${action}`);
@@ -226,8 +226,8 @@ export function registerCowboyReviewRuntime(currentScenario: () => LiveScenarioI
   return () => {
     unregister();
     stopListening();
-    mockCowboyServer.setConnection("online");
-    mockCowboyServer.setStreamSpeed("normal");
-    mockCowboyServer.stream.play();
+    mockMatrixServer.setConnection("online");
+    mockMatrixServer.setStreamSpeed("normal");
+    mockMatrixServer.stream.play();
   };
 }

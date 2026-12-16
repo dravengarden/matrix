@@ -1,6 +1,8 @@
 import { persisted, useStore } from "@cowboy/state-store";
+import { createDualKeyStorage } from "./storageCompat";
 
-const composerDebug = persisted("cowboy:debug", false, {
+const composerDebug = persisted("matrix:debug", false, {
+  ...createDualKeyStorage("matrix:debug", "cowboy:debug"),
   serialize: (on) => (on ? "1" : "0"),
   deserialize: (s) => s === "1",
 });

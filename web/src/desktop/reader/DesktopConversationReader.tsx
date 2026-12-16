@@ -115,7 +115,7 @@ export function DesktopConversationReader({
   const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenMessageDocument);
   const layerLive = useContext(DesktopExclusiveLayerContext) === null;
   const ownsEscape = reader.cursor !== null && reader.inScope && layerLive;
-  const clearance = `var(--cowboy-dock-clearance, ${DOCK_CLEARANCE})`;
+  const clearance = `var(--matrix-dock-clearance, ${DOCK_CLEARANCE})`;
   const bottomInset = props.bottomInset ? `max(${props.bottomInset}, ${clearance})` : clearance;
   const viewportOverlay = (
     <>
@@ -617,8 +617,8 @@ function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
       );
       if (height === previous) return;
       previous = height;
-      host.style.setProperty("--cowboy-pane-dock-overlay-bottom", `${height + 6}px`);
-      reader.style.setProperty("--cowboy-dock-clearance", `${height + 8}px`);
+      host.style.setProperty("--matrix-pane-dock-overlay-bottom", `${height + 6}px`);
+      reader.style.setProperty("--matrix-dock-clearance", `${height + 8}px`);
     };
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
@@ -629,7 +629,7 @@ function useDockClearance(hostRef: React.RefObject<HTMLDivElement | null>) {
     return () => {
       if (frame) cancelAnimationFrame(frame);
       observer.disconnect();
-      reader.style.removeProperty("--cowboy-dock-clearance");
+      reader.style.removeProperty("--matrix-dock-clearance");
     };
   }, [hostRef]);
 }

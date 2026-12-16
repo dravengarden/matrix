@@ -126,15 +126,15 @@ function SessionFolderRowTrailing({
   return (
     <Box
       data-menu-open={ctx.folderMenu?.folder.id === f.id ? "true" : undefined}
-      className="cowboy-folder-trailing"
+      className="matrix-folder-trailing"
       sx={desktop ? undefined : { display: "contents" }}
     >
       <FolderActivityBadges activity={row.activity} total={row.sessionCount} />
-      <Box className="cowboy-row-actions" sx={desktop ? undefined : { display: "contents" }}>
+      <Box className="matrix-row-actions" sx={desktop ? undefined : { display: "contents" }}>
         <HintTooltip title="" placement="left" enterDelay={600} enterNextDelay={600}>
           <IconButton
             disableRipple={desktop}
-            className="cowboy-session-actions"
+            className="matrix-session-actions"
             aria-label={`folder actions ${f.name}`}
             data-menu-open={ctx.folderMenu?.folder.id === f.id ? "true" : undefined}
             onClick={(e): void => {
@@ -333,7 +333,7 @@ function FolderRowIdentity({ row, ctx, live }: Pick<FolderContentProps, "row" | 
   return (
     <>
       <Box
-        className="cowboy-session-grip cowboy-folder-chevron"
+        className="matrix-session-grip matrix-folder-chevron"
         aria-hidden={!ctx.movePicking}
         sx={{
           width: desktop ? MOVE_CHEVRON_WIDTH : desktopSize(44),

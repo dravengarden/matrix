@@ -5,7 +5,7 @@ import {
   UI_FONT_FAMILY,
   UI_ICON,
   UI_RADIUS,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   type UiTone,
   uiHitSlop,
   uiSize,
@@ -109,7 +109,7 @@ function useAvailableTabWidth(
 const isCountBadge = (badge: string | undefined): badge is string =>
   Boolean(badge && /^\d+$/.test(badge));
 
-function TabCount({ count, tokens }: { count: string; tokens: CowboyUiTokens }): React.JSX.Element {
+function TabCount({ count, tokens }: { count: string; tokens: MatrixUiTokens }): React.JSX.Element {
   return (
     <Box
       component="span"
@@ -143,7 +143,7 @@ function TabStripTab({
   isT1: boolean;
   compact: boolean;
   allocatedWidth: number;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onSelect: (id: string) => void;
   onClose: ((id: string) => void) | undefined;
   onDragStart: ((id: string, event: React.DragEvent) => void) | undefined;
@@ -248,7 +248,7 @@ function TabOverflowMenu({
   anchorEl: HTMLElement | null;
   items: readonly TabStripItem[];
   activeId: string;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onSelect: (id: string) => void;
   onCloseTab: ((id: string) => void) | undefined;
   onDismiss: () => void;
@@ -400,7 +400,7 @@ function TabOverflowButton({
   totalItems: number;
   shortcut?: string | undefined;
   open: boolean;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }): React.JSX.Element {
   return (
@@ -625,7 +625,7 @@ function TabLabel({
 }: {
   item: TabStripItem;
   active: boolean;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
 }) {
   const word =
     item.badge && !isCountBadge(item.badge) ? glyphStatusFromWord(item.badge) : undefined;

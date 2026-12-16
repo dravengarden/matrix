@@ -24,7 +24,13 @@ import {
   imageSourceRevealed,
   setVimImageMode,
 } from "./inlineImageSourceReveal";
-import { type Attachment, isLoadablePreviewUrl } from "./attachments";
+import {
+  type Attachment,
+  ATTACHMENT_TOKEN_SCHEME,
+  containsAttachmentToken,
+  isLoadablePreviewUrl,
+  LEGACY_ATTACHMENT_TOKEN_SCHEME,
+} from "./attachments";
 import { openLightbox } from "./ResourceLightbox";
 import { finishPendingImageUrl } from "./pendingImageUrls";
 import { setProtectedImageSource } from "./imageSources";
@@ -259,8 +265,8 @@ class InlineImageWidget extends WidgetType {
 // died. Keep the token on a real `.cm-line` and replace only the token with
 // an inline widget, the same class as `@` chips. Never show cowboy-att
 // markdown in the chat composer.
-const LONE_TOKEN_RE = /^\s*!\[([^\]]*)\]\(cowboy-att:([^)]+)\)\s*$/;
-const IMG_TOKEN_RE = /!\[([^\]]*)\]\(cowboy-att:([^)]+)\)/g;
+const LONE_TOKEN_RE = /^\s*!\[([^\]]*)\]\((?:matrix-att:|cowboy-att:)([^)]+)\)\s*$/;
+const IMG_TOKEN_RE = /!\[([^\]]*)\]\((?:matrix-att:|cowboy-att:)([^)]+)\)/g;
 
 interface ImageDecorations {
   readonly all: DecorationSet;
@@ -272,13 +278,12 @@ interface ImageDecorations {
 // Identity means even the prefix is absent. A partial token must keep
 // rebuilding when subsequent edits complete the Markdown around it.
 const NO_IMAGES: ImageDecorations = { all: Decoration.none, atomic: Decoration.none, attachments: new Map() };
-const IMAGE_PREFIX = "cowboy-att:";
 
 function buildImageDecorations(
   state: EditorState,
   available?: ReadonlyMap<string, ImageAttachmentCell>,
 ): ImageDecorations {
-  if (!state.doc.toString().includes(IMAGE_PREFIX)) return NO_IMAGES;
+  if (!containsAttachmentToken(state.doc.toString())) return NO_IMAGES;
   const all: Range<Decoration>[] = [];
   const atomic: Range<Decoration>[] = [];
   const attachments = new Map<string, ImageAttachmentCell>();
@@ -334,8 +339,10 @@ export const inlineImageField = StateField.define<ImageDecorations>({
       // A deletion can join two halves. Check both seams in the new text.
       let found = false;
       tr.changes.iterChangedRanges((_a, _b, from, to) => {
-        const overlap = IMAGE_PREFIX.length - 1;
-        found ||= tr.newDoc.sliceString(Math.max(0, from - overlap), Math.min(tr.newDoc.length, to + overlap)).includes(IMAGE_PREFIX);
+        const overlap = Math.max(ATTACHMENT_TOKEN_SCHEME.length, LEGACY_ATTACHMENT_TOKEN_SCHEME.length) - 1;
+        found ||= containsAttachmentToken(
+          tr.newDoc.sliceString(Math.max(0, from - overlap), Math.min(tr.newDoc.length, to + overlap)),
+        );
       });
       if (!found) return value;
     }
@@ -491,7 +498,7 @@ export function removeImageTokenById(view: EditorView, id: string): void {
 }
 
 // `\n?` token `\n?` — a whole image block line (token + its surrounding newlines).
-const IMG_BLOCK_RE = /\n?!\[[^\]]*\]\(cowboy-att:([^)]+)\)\n?$/;
+const IMG_BLOCK_RE = /\n?!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)([^)]+)\)\n?$/;
 
 /// TWO-STAGE Backspace for inline images, so a stray keypress can't wipe a picture:
 ///   • caret right after an image block → SELECT it (don't delete) + ring it;
@@ -506,7 +513,7 @@ export function deleteImageTokenBackward(view: EditorView): boolean {
   // Stage 2: an image block is the current selection → delete it.
   if (!range.empty) {
     const sel = state.sliceDoc(range.from, range.to);
-    const m = /^\n?!\[[^\]]*\]\(cowboy-att:([^)]+)\)\n?$/.exec(sel);
+    const m = /^\n?!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)([^)]+)\)\n?$/.exec(sel);
     if (m === null) return false; // a normal selection → default Backspace
     view.dispatch({
       changes: { from: range.from, to: range.to },

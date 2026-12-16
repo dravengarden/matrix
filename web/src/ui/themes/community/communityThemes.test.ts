@@ -378,8 +378,8 @@ describe("theme definitions", () => {
   });
 
   test("every Desktop modal has a theme-owned translucent scrim and physical blur token", () => {
-    expect(cssPropertyName("surface.backdropBlur")).toBe("--cowboy-surface-backdrop-blur");
-    expect(tokenVar("surface.backdropBlur")).toContain("var(--cowboy-surface-backdrop-blur");
+    expect(cssPropertyName("surface.backdropBlur")).toBe("--matrix-surface-backdrop-blur");
+    expect(tokenVar("surface.backdropBlur")).toContain("var(--matrix-surface-backdrop-blur");
     for (const theme of THEMES) {
       expect(theme.backdropBlur, theme.id).toBe("blur(4px)");
       const scrim = resolveTheme(theme).nested.surface.scrim;

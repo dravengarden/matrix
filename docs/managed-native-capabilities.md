@@ -51,7 +51,7 @@ This uses native Codex turns through ACP, not another image API client or hidden
 agent CLI. Claude is adapter-backed through the shared Calls/MCP contract. If
 the target cannot provide the capability, report it as unavailable; do not
 silently switch credentials or manufacture a successful artifact. The residual
-Cowboy-owned gap is authenticated cross-Provider routing and cross-machine
+Matrix-owned gap is authenticated cross-Provider routing and cross-machine
 delivery. Replace this adapter glue when the native/ACP surface provides those
 same scoped capabilities and delivery guarantees.
 

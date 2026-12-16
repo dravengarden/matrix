@@ -100,7 +100,7 @@ import {
 } from "./field.ts";
 
 test("readQuotaSnapshots anonymizes windows and computeQuotaBurn correlates calls", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cowboy-quota-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "matrix-quota-test-"));
   try {
     const usagePath = join(dir, "usage-named.json");
     const nowMs = Date.parse("2026-11-23T12:00:00Z");
@@ -159,9 +159,9 @@ test("readQuotaSnapshots anonymizes windows and computeQuotaBurn correlates call
 });
 
 test("readDeepSeekGatewayStats aggregates DeepSeek requests and cache hit ratio", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cowboy-ds-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "matrix-ds-test-"));
   try {
-    const dbPath = join(dir, "cowboy.sqlite3");
+    const dbPath = join(dir, "matrix.sqlite3");
     const db = new Database(dbPath);
     db.exec(`CREATE TABLE provider_usage_events (
       provider TEXT, agent TEXT, model_family TEXT, occurred_at_ms INTEGER,
@@ -188,7 +188,7 @@ test("readDeepSeekGatewayStats aggregates DeepSeek requests and cache hit ratio"
 });
 
 test("pruneOlderSnapshots removes older dated snapshots and keeps latest and non-dated files", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cowboy-prune-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "matrix-prune-test-"));
   try {
     writeFileSync(join(dir, "2026-11-21.json"), "{}");
     writeFileSync(join(dir, "2026-11-23.json"), "{}");
@@ -259,9 +259,9 @@ test("summarizeCacheTelemetryRows detects version-cohort cache & cache-write dro
 });
 
 test("readCacheTelemetryAudit falls back to events when backfill is incomplete and never treats a human steer as opener", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cowboy-cache-audit-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "matrix-cache-audit-test-"));
   try {
-    const dbPath = join(dir, "cowboy.sqlite3");
+    const dbPath = join(dir, "matrix.sqlite3");
     const db = new Database(dbPath);
     db.exec(`CREATE TABLE turn_cache_facts (
       session_id TEXT, turn_end_seq INTEGER, occurred_at_ms INTEGER,
@@ -379,9 +379,9 @@ test("summarizeCacheTelemetryRows orders overlapping rolling upgrades by semver 
 });
 
 test("readCacheTelemetryAudit fallback uses predecessor outside window, honors context_cleared, and leaves historical model unknown", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cowboy-cache-fallback-bounds-"));
+  const dir = mkdtempSync(join(tmpdir(), "matrix-cache-fallback-bounds-"));
   try {
-    const dbPath = join(dir, "cowboy.sqlite3");
+    const dbPath = join(dir, "matrix.sqlite3");
     const db = new Database(dbPath);
     db.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, provider_version TEXT, last_usage TEXT, config_preferences TEXT);
@@ -464,9 +464,9 @@ test("summarizeCacheTelemetryRows orders numeric SemVer prereleases rc.2 < rc.10
 });
 
 test("readCacheTelemetryAudit detects unprojected rollback turns despite stale completed_at_ms and honors context_cleared before rollover", () => {
-  const dir = mkdtempSync(join(tmpdir(), "cowboy-cache-r3-"));
+  const dir = mkdtempSync(join(tmpdir(), "matrix-cache-r3-"));
   try {
-    const dbPath = join(dir, "cowboy.sqlite3");
+    const dbPath = join(dir, "matrix.sqlite3");
     const db = new Database(dbPath);
     db.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, provider_version TEXT, created_at_ms INTEGER, last_usage TEXT, config_preferences TEXT);

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" role="img" aria-labelledby="title desc">
-  <title id="title">Cowboy control and execution boundaries</title>
-  <desc id="desc">Desktop and Mobile clients connect to one self-hosted Cowboy Hub. The Hub persists authoritative state and routes sessions over secure connections to three Machine-owned runtimes, each with its own worktree, detached ACP worker, and exact Plugin generation.</desc>
+  <title id="title">Matrix control and execution boundaries</title>
+  <desc id="desc">Desktop and Mobile clients connect to one self-hosted Matrix Hub. The Hub persists authoritative state and routes sessions over secure connections to three Machine-owned runtimes, each with its own worktree, detached ACP worker, and exact Plugin generation.</desc>
   <defs>
     <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
       <path class="grid-line" d="M24 0H0V24" fill="none"/>
@@ -129,13 +129,13 @@
   <rect class="wire-label-bg" x="495" y="186" width="210" height="26" rx="13"/>
   <text class="mono" x="600" y="203" text-anchor="middle">HTTP + WebSocket</text>
 
-  <g aria-label="Self-hosted Cowboy control plane">
+  <g aria-label="Self-hosted Matrix control plane">
     <rect class="control-zone" x="250" y="220" width="700" height="190" rx="24"/>
     <text class="section-label" x="278" y="248">YOUR SELF-HOSTED CONTROL PLANE</text>
 
     <rect x="286" y="266" width="436" height="106" rx="20" fill="url(#hub-gradient)"/>
     <rect class="status" x="314" y="291" width="10" height="10" rx="3"/>
-    <text class="hub-title" x="338" y="306">Cowboy Hub</text>
+    <text class="hub-title" x="338" y="306">Matrix Hub</text>
     <text class="hub-body" x="314" y="335">sequence · state · route · replay</text>
     <text class="hub-body" x="314" y="357">permissions · snapshots · fan-out</text>
 
@@ -164,7 +164,7 @@
     <rect class="status" x="142" y="501" width="10" height="10" rx="3"/>
     <text class="section-label" x="160" y="510">MACHINE 01</text>
     <text class="title" x="142" y="536" style="font-size:17px">macOS · laptop</text>
-    <text class="mono" x="70" y="570">cowboy-machine</text>
+    <text class="mono" x="70" y="570">matrix-machine</text>
     <text class="body" x="70" y="592">isolated worktree · detached ACP worker</text>
     <g transform="translate(70 610)">
       <rect class="chip" width="104" height="28" rx="9"/>
@@ -183,7 +183,7 @@
     <rect class="status" x="526" y="501" width="10" height="10" rx="3"/>
     <text class="section-label" x="544" y="510">MACHINE 02</text>
     <text class="title" x="526" y="536" style="font-size:17px">Linux · workstation</text>
-    <text class="mono" x="454" y="570">cowboy-machine</text>
+    <text class="mono" x="454" y="570">matrix-machine</text>
     <text class="body" x="454" y="592">isolated worktree · detached ACP worker</text>
     <g transform="translate(454 610)">
       <rect class="chip" width="108" height="28" rx="9"/>
@@ -202,7 +202,7 @@
     <rect class="status" x="910" y="501" width="10" height="10" rx="3"/>
     <text class="section-label" x="928" y="510">MACHINE 03</text>
     <text class="title" x="910" y="536" style="font-size:17px">Linux · server</text>
-    <text class="mono" x="838" y="570">cowboy-machine</text>
+    <text class="mono" x="838" y="570">matrix-machine</text>
     <text class="body" x="838" y="592">isolated worktree · detached ACP worker</text>
     <g transform="translate(838 610)">
       <rect class="chip" width="92" height="28" rx="9"/>

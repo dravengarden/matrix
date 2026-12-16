@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { setSessionSidebarDetached } from "../api/sessionDetachApi";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 
-const KEY = "cowboy:session-children:expanded";
+const KEY = "matrix:session-children:expanded";
+const LEGACY_KEY = "cowboy:session-children:expanded";
 
 function initialExpanded(): Set<string> {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+    const value: unknown = JSON.parse(readDualStorage(KEY, LEGACY_KEY) ?? "[]");
     return new Set(Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : []);
   } catch {
     return new Set();
@@ -27,11 +29,7 @@ export function useSessionChildFold(parentOf: ReadonlyMap<string, string>, activ
     if (activeParent) setExpanded((ids) => ids.has(activeParent) ? ids : new Set([...ids, activeParent]));
   }, [activeParent]);
   useEffect(() => {
-    try {
-      localStorage.setItem(KEY, JSON.stringify([...expandedParentIds]));
-    } catch {
-      // Storage can be unavailable in private browsing.
-    }
+    writeDualStorage(KEY, JSON.stringify([...expandedParentIds]));
   }, [expandedParentIds]);
   const toggleExpanded = useCallback((id: string) => setExpanded((ids) => toggle(ids, id)), []);
   const toggleShowAll = useCallback((id: string) => setShowAll((ids) => toggle(ids, id)), []);

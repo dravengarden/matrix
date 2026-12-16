@@ -17,7 +17,7 @@ import {
   Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
-  resolveCowboyUiTokens,
+  resolveMatrixUiTokens,
   useUiTokens,
 } from "@cowboy/web/ui";
 
@@ -32,7 +32,7 @@ function DesignTokensBoard() {
   const selectedMeta =
     CURATED_ACCENT_THEMES.find((t) => t.id === previewId) ?? CURATED_ACCENT_THEMES[0]!;
   const previewPalette = appearancePalette(selectedMeta.id, isDark);
-  const previewTokens = resolveCowboyUiTokens({
+  const previewTokens = resolveMatrixUiTokens({
     mode: previewPalette.mode,
     canvas: previewPalette.background.default,
     paper: previewPalette.background.paper,
@@ -102,8 +102,8 @@ function DesignTokensBoard() {
               borderRadius: `${String(UI_RADIUS.control)}px`,
               border: `1px dashed ${tokens.border.strong}`,
               bgcolor: tokens.surface.subtle,
-              fontFamily: "var(--cowboy-reading-font, inherit)",
-              lineHeight: "var(--cowboy-reading-line-height, 1.6)",
+              fontFamily: "var(--matrix-reading-font, var(--cowboy-reading-font, inherit))",
+              lineHeight: "var(--matrix-reading-line-height, var(--cowboy-reading-line-height, 1.6))",
               fontSize: "1rem",
               color: tokens.text.primary,
             }}

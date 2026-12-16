@@ -118,7 +118,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
         // The MUI-outline shell owns the padding (see ComposerEditor).
         padding: "0",
         caretColor: accent,
-        lineHeight: "var(--cowboy-reading-line-height, 1.5)",
+        lineHeight: "var(--matrix-reading-line-height, var(--cowboy-reading-line-height, 1.5))",
         // `min-height: 100%` makes the contenteditable FILL the scroller, so the
         // empty area below the text is part of `.cm-content` — a long-press there
         // lands on the editable element, iOS resolves a caret (doc end), and the
@@ -136,7 +136,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       ".cm-scroller": {
         fontFamily: editorFont,
         fontSize: editorFontSize,
-        lineHeight: "var(--cowboy-reading-line-height, 1.5)",
+        lineHeight: "var(--matrix-reading-line-height, var(--cowboy-reading-line-height, 1.5))",
         // Deliberately no compositing layer. The current normal-flow editor has
         // no fixed-body repaint bug, and the retired translateZ workaround
         // interfered with iOS native text interaction. See mdlive/PITFALLS.md.

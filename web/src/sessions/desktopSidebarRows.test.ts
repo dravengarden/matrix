@@ -631,14 +631,14 @@ test("both child glyphs distinguish a failed launch from a running-turn crash", 
 test("Desktop leading status and grip visibility is controlled only by Order mode", () => {
   for (const pinned of [false, true]) {
     const sx = desktopSidebarListSx(pinned);
-    const grip = "& .cowboy-session-grip:not(.cowboy-folder-chevron)";
+    const grip = "& .matrix-session-grip:not(.matrix-folder-chevron)";
     const status = "& [data-desktop-row-leading] [data-desktop-row-status]";
     assertEquals((sx[grip] as Record<string, unknown>).opacity, pinned ? 1 : 0);
     assertEquals((sx[grip] as Record<string, unknown>).pointerEvents, pinned ? "auto" : "none");
     assertEquals((sx[status] as Record<string, unknown>).opacity, pinned ? 0 : 1);
     for (const selector of Object.keys(sx)) {
       if (selector.includes(":hover") || selector.includes(":focus")) {
-        assert(!selector.includes("cowboy-session-grip"));
+        assert(!selector.includes("matrix-session-grip"));
         assert(!selector.includes("data-desktop-row-status"));
       }
     }

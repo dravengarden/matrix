@@ -1,6 +1,11 @@
 import type { UiTelemetryClient, SignalDataset } from "./uiTelemetry";
 import type { BoundSpool } from "./uiSignalSpool";
-import { SIGNAL_SPOOL_EPOCH_KEY, type SignalPageFence } from "./uiSignalFence";
+import {
+  LEGACY_SIGNAL_SPOOL_EPOCH_KEY,
+  SIGNAL_SPOOL_EPOCH_KEY,
+  type SignalPageFence,
+} from "./uiSignalFence";
+import { openDualBroadcastChannel, type DualBroadcastChannel } from "./storageCompat";
 import { productSyncPrincipal } from "./productSyncIdentity";
 import { productSessionSignal, ProductSessionEndEvent } from "./productSessionEnd";
 import { PRODUCT_AUTH_VERIFIED_EVENT } from "./productAuthEvents";
@@ -84,6 +89,9 @@ function verifiedPrincipal(event: Event): string | undefined {
   return typeof owner === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(owner) ? owner : undefined;
 }
 
+export const SIGNAL_SPOOL_CHANNEL_NAME = "matrix:signal-spool-lifetime";
+export const LEGACY_SIGNAL_SPOOL_CHANNEL_NAME = "cowboy:signal-spool-lifetime";
+
 export function installSignalLifecycle(client: UiTelemetryClient, fence: SignalPageFence): void {
   if (typeof globalThis.window === "undefined") return;
   const sealPeer = () => {
@@ -93,19 +101,23 @@ export function installSignalLifecycle(client: UiTelemetryClient, fence: SignalP
     sealPeer();
     return;
   }
-  let channel: BroadcastChannel | undefined;
+  let channel: DualBroadcastChannel | undefined;
   try {
-    if (typeof BroadcastChannel !== "undefined") {
-      channel = new BroadcastChannel("cowboy:signal-spool-lifetime");
-      channel.addEventListener("message", (event) => {
+    channel = openDualBroadcastChannel(
+      SIGNAL_SPOOL_CHANNEL_NAME,
+      LEGACY_SIGNAL_SPOOL_CHANNEL_NAME,
+      (event) => {
         if (event.data === "sign-out") sealPeer();
-      });
-    }
+      },
+    );
   } catch (error) {
     discardSignal("expected_absence", error);
   }
   globalThis.addEventListener("storage", (event) => {
-    if ((event as StorageEvent).key === SIGNAL_SPOOL_EPOCH_KEY && !fence.current()) sealPeer();
+    const key = (event as StorageEvent).key;
+    if ((key === SIGNAL_SPOOL_EPOCH_KEY || key === LEGACY_SIGNAL_SPOOL_EPOCH_KEY) && !fence.current()) {
+      sealPeer();
+    }
   });
   client.start();
   globalThis.addEventListener("cowboy:product-sign-out", (event) => {

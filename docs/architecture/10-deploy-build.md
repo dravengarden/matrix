@@ -72,7 +72,7 @@ version.
 
 ## CLI / daemon flags
 
-`cowboy serve` is the daemon. The flags that shape a deployment:
+`matrix serve` is the daemon. The flags that shape a deployment:
 
 | Flag | Default | Purpose |
 |---|---|---|
@@ -92,15 +92,15 @@ browser-approved client authorization ahead of first use), and `try-agent`
 instance. Register one Zed External Agent entry per provider:
 
 ```text
-cowboy serve-acp --provider codex
-cowboy serve-acp --provider claude-code
-cowboy serve-acp --provider grok
+matrix serve-acp --provider codex
+matrix serve-acp --provider claude-code
+matrix serve-acp --provider grok
 ```
 
 No copied API token is required. The first authenticated connection opens the
 server's normal Cardea/password login and explicit device-approval page, then
 stores a sender-constrained rotating credential locally. Use
-`cowboy login https://cowboy.example` to pre-authorize a computer. A remote
+`matrix login https://matrix.example` to pre-authorize a computer. A remote
 origin must use HTTPS; an explicitly auth-off local Service remains anonymous
 local-owner by policy.
 
@@ -135,9 +135,9 @@ Ordinary application changes do not update its lock. From a clean committed
 Matrix task worktree, build the narrowest affected project-owned release:
 
 ```bash
-nix build .#cowboy-web-release --out-link result-web
-nix build .#cowboy-controller-release --out-link result-controller
-nix build .#cowboy-machine-release --out-link result-machine
+nix build .#matrix-web-release --out-link result-web
+nix build .#matrix-controller-release --out-link result-controller
+nix build .#matrix-machine-release --out-link result-machine
 ```
 
 The target's machine-owned activator moves a stable Nix profile, verifies the
@@ -149,7 +149,7 @@ pushed, but the deploying task still owns publication or a descendant revert.
 Machine success additionally requires the controller's Machine inventory to
 report the release's active worker generation; process liveness alone is not a
 release boundary.
-The additional `cowboy-machine-bootstrap-release` output is recovery-only: Nix
+The additional `matrix-machine-bootstrap-release` output is recovery-only: Nix
 uses it to initialize an absent profile without silently authorizing a resident
 Machine restart, and the component activator refuses it as an ordinary release.
 
@@ -193,7 +193,7 @@ Columbus checkout on the build host:
 
 ```bash
 cd "$TASK_WORKTREE"
-nix build .#cowboy-web-release --out-link result-web
+nix build .#matrix-web-release --out-link result-web
 nix develop "$COLUMBUS_ROOT/machines" -c \
   just --justfile "$COLUMBUS_ROOT/machines/justfile" \
   cowboy-web-activate "$(readlink -f result-web)"

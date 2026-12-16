@@ -1,7 +1,9 @@
 import { persisted } from "@cowboy/state-store";
+import { createDualKeyStorage } from "../storageCompat";
 
 /** A Desktop presentation preference, never part of session or folder state. */
-export const sidebarPeekMode = persisted("cowboy:sidebar-peek", false, {
+export const sidebarPeekMode = persisted("matrix:sidebar-peek", false, {
+  ...createDualKeyStorage("matrix:sidebar-peek", "cowboy:sidebar-peek"),
   serialize: (on) => (on ? "1" : "0"),
   deserialize: (value) => value === "1",
 });

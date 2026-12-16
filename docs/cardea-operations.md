@@ -38,7 +38,7 @@ using that ID and the current catalog revision (zero only for a new catalog):
 
 ```bash
 cowboy cardea catalog --application cowboy-production \
-  --origin https://cowboy.example --change-id SAVED_CHANGE_ID \
+  --origin https://matrix.example --change-id SAVED_CHANGE_ID \
   --expected-revision CURRENT_REVISION > cowboy-catalog.json
 cardea --agent --profile cowboy change propose --input-file cowboy-catalog.json
 ```

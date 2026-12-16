@@ -17,7 +17,7 @@ test("ObsidianSheet reference-counts dimmed status bar and cleans up dismiss tim
 
 test("MobileConnectionBanner stays below open sheets/dialogs and provides 0px clearance fallback", async () => {
   const src = await readSrc("./MobileConnectionBanner.tsx");
-  assert(src.includes('pt: "calc(var(--cowboy-system-top-clearance, 0px) + 6px)"'));
+  assert(src.includes('pt: "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px)) + 6px)"'));
   assert(src.includes("zIndex: theme.zIndex.appBar + 2"));
   assertEquals(src.includes("theme.zIndex.tooltip + 1"), false);
 });

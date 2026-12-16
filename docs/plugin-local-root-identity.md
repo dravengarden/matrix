@@ -129,7 +129,7 @@ A peer-address check cannot separate the two cases, because the public origin
 is reverse-proxied to loopback and every proxied Machine therefore looks local.
 The declaration is now treated as a *request* and an explicit operator
 permission decides: `colocated = declared local && named in
-COWBOY_COLOCATED_MACHINES`. Both halves are required and neither is
+MATRIX_COLOCATED_MACHINES`. Both halves are required and neither is
 sufficient — naming a Machine never converts a remote connection into a local
 one, and declaring local mode never reaches this host's filesystem without the
 permission. With nothing named, no Machine may be read here.

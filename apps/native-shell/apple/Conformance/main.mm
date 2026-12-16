@@ -49,8 +49,8 @@
     self.webView.navigationDelegate = self;
     [controller.view addSubview:self.webView];
     [self.window makeKeyAndVisible];
-    [self.webView loadHTMLString:@"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'><title>Cowboy Plugin Conformance</title>"
-                         baseURL:[NSURL URLWithString:@"https://cowboy-conformance.invalid/"]];
+    [self.webView loadHTMLString:@"<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'><title>Matrix Plugin Conformance</title>"
+                         baseURL:[NSURL URLWithString:@"https://matrix-conformance.invalid/"]];
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(__unused WKNavigation *)navigation {
@@ -79,32 +79,34 @@
     BOOL childScrolls = child.contentOffset.y == 335;
     NSString *script =
         @"(async()=>{const tests=[];const check=(name,value)=>{if(!value)throw Error(name);tests.push(name)};"
-         @"try{const host=window.__COWBOY_NATIVE_PLUGIN_HOST;"
-         @"check('versioned immutable native ABI',host?.version==='1.0.0'&&Object.isFrozen(host));"
+         @"try{const host=window.__MATRIX_NATIVE_PLUGIN_HOST;"
+         @"check('versioned immutable native ABI',host?.version==='1.0.0'&&Object.isFrozen(host)&&window.__COWBOY_NATIVE_PLUGIN_HOST===host);"
          @"check('native root rejects focus reveal while child scrollers retain offsets',window.__nativeRootScrollChecks===true);"
-         @"check('native tweaks coexist with Passkey swizzle',window.__cowboyNativeShell===true&&typeof window.__cowboySelectionHaptic==='function'&&window.__cowboyAuthenticationBrowserBridgeVersion===2);"
-         @"let clipboardDenied=false;try{await window.__cowboyReadClipboard()}catch{clipboardDenied=true}"
+         @"check('native tweaks coexist with Passkey swizzle',window.__matrixNativeShell===true&&window.__cowboyNativeShell===true&&typeof window.__matrixSelectionHaptic==='function'&&window.__cowboySelectionHaptic===window.__matrixSelectionHaptic&&typeof window.__matrixHaptic==='function'&&typeof window.__matrixPrepareSelectionHaptic==='function'&&window.__matrixAuthenticationBrowserBridgeVersion===2&&window.__cowboyAuthenticationBrowserBridgeVersion===2&&typeof window.__matrixOpenAuthenticationBrowser==='function'&&typeof window.__matrixCloseAuthenticationBrowser==='function');"
+         @"check('clipboard bridge aliases share implementation',typeof window.__matrixReadClipboard==='function'&&window.__cowboyReadClipboard===window.__matrixReadClipboard&&typeof window.__matrixClipboardImageStatus==='function'&&typeof window.__matrixReadClipboardImages==='function');"
+         @"let clipboardDenied=false;try{await window.__matrixReadClipboard()}catch{clipboardDenied=true}"
          @"check('foreign origin cannot read clipboard',clipboardDenied);"
-         @"check('app icon bridge coexists',typeof window.__cowboyAppIcon==='function');"
-         @"check('installed bundle version beats compile-time version',window.__cowboyNativeApp?.version==='9.8.7'&&window.__cowboyNativeApp?.build==='987'&&Object.isFrozen(window.__cowboyNativeApp));"
-         @"const iconState=await window.__cowboyAppIcon({action:'state'});"
+         @"check('app icon bridge coexists',typeof window.__matrixAppIcon==='function'&&window.__cowboyAppIcon===window.__matrixAppIcon);"
+         @"check('installed bundle version beats compile-time version',window.__matrixNativeApp?.version==='9.8.7'&&window.__matrixNativeApp?.build==='987'&&Object.isFrozen(window.__matrixNativeApp)&&window.__cowboyNativeApp===window.__matrixNativeApp);"
+         @"const iconState=await window.__matrixAppIcon({action:'state'});"
          @"check('foreign origin cannot read app icon state',iconState.ok===false);"
          @"const iconSet=await window.__cowboyAppIcon({action:'set',id:'palette-054'});"
          @"check('foreign origin cannot change app icon',iconSet.ok===false);"
          @"check('closed immutable capabilities',Object.isFrozen(host.capabilities)&&JSON.stringify(host.capabilities)==='[\"webauthn\"]');"
          @"let denied=false;try{await host.invoke('shell',{})}catch{denied=true}"
          @"check('unknown capability rejected',denied);"
-         @"const capabilities=await host.invoke('webauthn',{action:'capabilities',rp_id:'cowboy-conformance.invalid'});"
+         @"const capabilities=await host.invoke('webauthn',{action:'capabilities',rp_id:'matrix-conformance.invalid'});"
          @"check('unentitled app does not claim direct passkeys',capabilities.ok===true&&capabilities.available===false);"
-         @"const assertion=await host.invoke('webauthn',{action:'assert',rp_id:'cowboy-conformance.invalid'});"
+         @"const assertion=await host.invoke('webauthn',{action:'assert',rp_id:'matrix-conformance.invalid'});"
          @"check('unconfigured assertion fails closed',assertion.ok===false&&assertion.error.code==='not_configured');"
          @"const malformed=await host.invoke('webauthn',null);"
          @"check('malformed native request rejected',malformed.ok===false&&malformed.error.code==='invalid_request');"
-         @"const browser=await window.__cowboyOpenPasskeyBrowser('https://foreign.invalid/');"
+         @"check('passkey bridge canonical and legacy globals coexist',window.__matrixNativePasskeyBridgeVersion===1&&typeof window.__matrixNativePasskey==='function'&&window.__matrixPasskeyBrowserBridgeVersion===1&&window.__cowboyOpenPasskeyBrowser===window.__matrixOpenPasskeyBrowser&&window.__cowboyClosePasskeyBrowser===window.__matrixClosePasskeyBrowser);"
+         @"const browser=await window.__matrixOpenPasskeyBrowser('https://foreign.invalid/');"
          @"check('foreign authentication browser URL rejected',browser.ok===false&&browser.error.code==='invalid_request');"
-         @"const closed=await window.__cowboyClosePasskeyBrowser();"
+         @"const closed=await window.__matrixClosePasskeyBrowser();"
          @"check('closing absent browser is idempotent',closed.ok===true);"
-         @"check('widget apps sandbox capability reported',window.__cowboyAppsSandbox?.v===1&&typeof window.__cowboyAppsSandbox.os==='string'&&Object.isFrozen(window.__cowboyAppsSandbox));"
+         @"check('widget apps sandbox capability reported',window.__matrixAppsSandbox?.v===1&&typeof window.__matrixAppsSandbox.os==='string'&&Object.isFrozen(window.__matrixAppsSandbox)&&window.__cowboyAppsSandbox===window.__matrixAppsSandbox);"
          @"const post=n=>`<script>for(const h of ['frameProbe','ipc'])window.webkit.messageHandlers[h].postMessage('${n}')<\\/script>`;"
          @"for(const h of ['frameProbe','ipc'])window.webkit.messageHandlers[h].postMessage('main');"
          @"const sandboxed=document.createElement('iframe');sandboxed.setAttribute('sandbox','allow-scripts');sandboxed.srcdoc=post('sandboxed');document.body.append(sandboxed);"

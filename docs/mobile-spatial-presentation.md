@@ -160,7 +160,7 @@ Release: a flick (≥ 0.3 px/ms) wins, otherwise the nearer rest state
 scale.
 
 The Sessions rail keeps an 11 px slop so a row tap is not a close. That
-slop is Cowboy-specific.
+slop is Matrix-specific.
 
 Do not restore the old global 4–12 px lock plus 1.15 axis ratio plus 34/66
 magnetic thresholds. The 10 px scroll-layer exception protects native pan;
@@ -502,6 +502,6 @@ because those surfaces *contain* the blur.
 `web/src/transcriptScrollWatch.ts` reports `transcript_scroll_stalled` when a
 vertical swipe that started on the Transcript moved nothing although it had
 room. It is read-only and passive, and measures only after such a gesture. Read
-it with `cowboy logs query --event transcript_scroll_stalled`: `hit_inside`,
+it with `matrix logs query --event transcript_scroll_stalled`: `hit_inside`,
 `pointer_events`, `drawer_open` and `prevented` separate a covered scroller, a
 stale drawer state and a claimed gesture from a WebKit scrolling-node fault.

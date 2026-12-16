@@ -66,7 +66,7 @@ failing digest. See
 without `automatic` stays a per-component action in Machines settings.
 
 The platform bootstrap bundle contains `cowboy`, `cowboy-machine`,
-`cowboy-machine-install`, `cowboy-code-adapter`, and `cowboy-acp-worker`.
+`cowboy-machine-install`, `cowboy-code-adapter`, and `matrix-acp-worker`.
 Build all five from the repository root with
 `just build-machine-bootstrap`; release packaging must keep them together.
 The `cowboy` bootstrap binary exposes only `register` and `identity`, while the
@@ -108,7 +108,7 @@ rather than guessing that the Machine is healthy or offline.
 The process-owned task model keeps an active install or dependency update
 independent from any window. Installation persists a bounded non-secret
 activity history and marks a task left running across process termination as
-interrupted. It invokes the bundled `cowboy register` command with structured
+interrupted. It invokes the bundled `matrix register` command with structured
 `Process` arguments and passes `/dev/fd/0` as `--token-file` over an anonymous
 pipe; the one-time enrollment code is never placed in process arguments,
 settings, activity history, or a disk file.
@@ -161,17 +161,17 @@ user to sign in again. Copy a signed production build to `/Applications` before
 enabling Launch at Login. No certificate or signing credential belongs in this
 repository.
 
-On the device, prefer `cowboy register`. Create a one-time code in the UI
+On the device, prefer `matrix register`. Create a one-time code in the UI
 first, copy the command, then paste the token when the CLI asks. Matrix
 assigns the machine id. Interactive input is TTY-masked; after entry the CLI
 confirms only the final four characters. The token stays off the command line
 and out of shell history:
 
 ```sh
-cowboy register https://cowboy.example
+matrix register https://matrix.example
 ```
 
-`cowboy register` requires `https://` except loopback HTTP. Workspace
+`matrix register` requires `https://` except loopback HTTP. Workspace
 defaults to `home=$HOME`. It creates an Ed25519 identity under
 `~/.local/state/cowboy-machine/services/<service-id>/identity_ed25519`
 (directory `0700`, key
@@ -181,7 +181,7 @@ pressing Ctrl-C takes the computer offline. Keep the Machine online across
 logins by choosing background mode during enrollment:
 
 ```sh
-cowboy register https://cowboy.example --background
+matrix register https://matrix.example --background
 ```
 
 Background mode installs and starts a Service-scoped per-user systemd unit on
@@ -208,7 +208,7 @@ The lower-level installer remains:
 
 ```sh
 cowboy-machine-install \
-  --controller-url https://cowboy.example \
+  --controller-url https://matrix.example \
   --service-id svc-0123456789abcdef0123456789abcdef \
   --machine-id macbook-air \
   --display-name 'MacBook Air' \
@@ -236,7 +236,7 @@ operations; it remains disabled when omitted.
 ```sh
 cowboy-machine-install \
   --refresh --no-start \
-  --controller-url https://cowboy.example \
+  --controller-url https://matrix.example \
   --service-id svc-0123456789abcdef0123456789abcdef \
   --state-dir "$HOME/.local/state/cowboy-machine" \
   --workspace cowboy=/path/to/cowboy \
@@ -259,26 +259,26 @@ replicas, worktrees, sockets, caches, launcher, and background unit. Registering
 the same computer with another Service must never reuse or overwrite them.
 
 ```text
-COWBOY_MACHINE_SERVICE_ID=svc-0123456789abcdef0123456789abcdef
+MATRIX_MACHINE_SERVICE_ID=svc-0123456789abcdef0123456789abcdef
 ```
 
 The remaining host options are:
 
 ```text
-COWBOY_MACHINE_CONTROLLER_URL=https://cowboy.example
-COWBOY_MACHINE_ID=macbook-air
-COWBOY_MACHINE_DISPLAY_NAME=MacBook Air
-COWBOY_MACHINE_STATE_DIR=/absolute/private/state/root
-COWBOY_MACHINE_WORKSPACES=cowboy=/path/to/cowboy,columbus=/path/to/columbus
-COWBOY_MACHINE_ARTIFACT_PUBLIC_KEY=/path/to/component-publisher.pub
-COWBOY_MACHINE_ZED_ADAPTER_SOCKET=/path/to/cowboy-managed/zed-adapter.sock
-COWBOY_MACHINE_CODE_ADAPTER_SOCKET=/path/to/cowboy-managed/code-adapter.sock
-COWBOY_MACHINE_MAX_SESSIONS=8
-COWBOY_MACHINE_DRAINING=false
+MATRIX_MACHINE_CONTROLLER_URL=https://matrix.example
+MATRIX_MACHINE_ID=macbook-air
+MATRIX_MACHINE_DISPLAY_NAME=MacBook Air
+MATRIX_MACHINE_STATE_DIR=/absolute/private/state/root
+MATRIX_MACHINE_WORKSPACES=cowboy=/path/to/cowboy,columbus=/path/to/columbus
+MATRIX_MACHINE_ARTIFACT_PUBLIC_KEY=/path/to/component-publisher.pub
+MATRIX_MACHINE_ZED_ADAPTER_SOCKET=/path/to/cowboy-managed/zed-adapter.sock
+MATRIX_MACHINE_CODE_ADAPTER_SOCKET=/path/to/cowboy-managed/code-adapter.sock
+MATRIX_MACHINE_MAX_SESSIONS=8
+MATRIX_MACHINE_DRAINING=false
 PATH=/absolute/state/root/components/commands:/usr/local/bin:/usr/bin:/bin
 ```
 
-Prefer `COWBOY_MACHINE_ENROLLMENT_TOKEN_FILE`; it is consumed and removed.
+Prefer `MATRIX_MACHINE_ENROLLMENT_TOKEN_FILE`; it is consumed and removed.
 The generated Ed25519 private key stays mode 0600 under the
 Machine state root. Remote HTTP is rejected; loopback HTTP exists only for
 hermetic tests.
@@ -290,7 +290,7 @@ An operator may copy the exact public runtime blobs from an approved signed
 release to the target, then import them through the native Machine CLI:
 
 ```bash
-cowboy-machine --cache-runtime-artifact /path/to/public-runtime.tar.gz \
+matrix-machine --cache-runtime-artifact /path/to/public-runtime.tar.gz \
   --artifact-sha256 sha256:<runtime-artifact-digest> \
   --state-dir /absolute/default/Service/state
 ```
@@ -327,7 +327,7 @@ the durable provider-usage outbox. Run it as the Machine service user against
 the same state root:
 
 ```bash
-COWBOY_MACHINE_STATE_DIR="$HOME/.local/state/cowboy-machine" \
+MATRIX_MACHINE_STATE_DIR="$HOME/.local/state/cowboy-machine" \
   /nix/var/nix/profiles/columbus-components/cowboy-machine/bin/cowboy-machine \
   --provider-usage-status | jq .
 ```
@@ -389,7 +389,7 @@ not forwarded to the controller; this lets the outbox drain without reviving
 the deleted session.
 
 For emergency containment, unload the exact LaunchAgent first and verify that
-no `cowboy-machine`, `cowboy-acp-worker`, or `cowboy-code-adapter` process
+no `cowboy-machine`, `matrix-acp-worker`, or `cowboy-code-adapter` process
 remains. `lsof +L1` must show no deleted Matrix log held open before the agent is
 started again. Do not delete Machine state, session worktrees, or enrollment
 identity as part of this containment.
@@ -553,7 +553,7 @@ for (1 .. $argc) {
     $rest =~ s/^([^\0]*)\0// or refuse("arguments of $pid truncated");
     push @argv, $1;
 }
-$argv[0] =~ m{(^|/)cowboy-acp-worker$} or refuse("process $pid runs $argv[0]");
+$argv[0] =~ m{(^|/)matrix-acp-worker$} or refuse("process $pid runs $argv[0]");
 my %seen;
 for my $i (1 .. $#argv - 1) {
     push @{ $seen{$argv[$i]} }, $argv[$i + 1]
@@ -632,7 +632,7 @@ must declare a safe relative entrypoint; absolute paths, parent traversal, and
 archive links are rejected. Existing ACP workers and Zed worktrees keep leases
 on their old executable; unrelated slots are not restarted.
 
-The Machine supervises the active Code Adapter and the selected Cowboy-managed
+The Machine supervises the active Code Adapter and the selected Matrix-managed
 Zed adapter/server pair. A Zed adapter and server are paired only when their
 component slots share the same compatibility key (normally the exact Zed
 version); independently active but mismatched payloads are never launched.
@@ -666,7 +666,7 @@ and materialization health, never login/logout or credential entry.
 
 ## Ownership
 
-Cowboy-managed Zed payloads and state live under the Machine root. Native Zed
+Matrix-managed Zed payloads and state live under the Machine root. Native Zed
 continues to own `~/.zed_server` and its SSH bootstrap chain. The stable tunnel
 carries Matrix adapter JSON, never Zed protobuf. Provider credential plaintext
 is Service-owned; Machines hold only sealed replicas and the active Provider's

@@ -15,7 +15,7 @@ import { useContext, useState } from "react";
 import { Action, Text } from "../../ui/primitives";
 import { AgentToolsSettings } from "../../AgentToolsPanel";
 import { NotificationSettingsContent } from "../../NotificationSettings";
-import { CowboyIntegrationSettings } from "../../integration/CowboyIntegrationSettings";
+import { MatrixIntegrationSettings } from "../../integration/CowboyIntegrationSettings";
 import { MachinesContent } from "../SettingsMachinesPanel";
 import { ExperimentsPanel } from "../../ExperimentsPanel";
 import { SessionMaintenancePanel } from "../../SessionMaintenancePanel";
@@ -66,7 +66,7 @@ export function AgentsSkills({ section }: { section?: "agents" | "skills" | unde
           icon={<AutoAwesomeOutlined />}
           initiallyOpen
         >
-          <CowboyIntegrationSettings />
+          <MatrixIntegrationSettings />
         </SettingsCard>
       )}
       {section !== "skills" && (

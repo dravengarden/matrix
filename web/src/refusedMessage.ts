@@ -12,7 +12,12 @@ import { apiFetch, apiReadBody, apiAcceptStatus } from "./api/httpClient";
 // where the owner edits it and sends it again. Nothing is resent
 // automatically, and anything it cannot rebuild exactly is reported.
 
-import { type Attachment, nextAttachmentId } from "./attachments";
+import {
+  type Attachment,
+  containsAttachmentToken,
+  formatAttachmentToken,
+  nextAttachmentId,
+} from "./attachments";
 import { checkComposerAvailable, composePendingPrompt } from "./contextPendingPrompt";
 import type { Draft } from "./draftStore";
 import { isHumanPrompt, resolvePromptOrigin, stripLinkedSessionContext } from "./promptOrigin";
@@ -166,7 +171,7 @@ export function sentPromptBefore(
     // A literal attachment marker in the text would be parsed as a token and
     // dropped on resend: the prompt cannot round-trip, so it is not rebuilt.
     const literal = blocks.some((block) =>
-      block.type === "text" && String(block.text ?? "").includes("cowboy-att:")
+      block.type === "text" && containsAttachmentToken(String(block.text ?? ""))
     );
     if (literal || endsWithRepeat(blocks)) return { unavailable: "unidentified" };
     // A separated untagged run must repeat this delivery, or it was a prompt
@@ -296,7 +301,7 @@ export async function draftFromBlocks(
       previewUrl: `data:${image.mimeType};base64,${image.data}`,
       block: { type: "image", data: image.data, mimeType: image.mimeType },
     });
-    text += `![image](cowboy-att:${id})`;
+    text += formatAttachmentToken("image", id);
   }
   return { draft: { text, attachments }, missing };
 }

@@ -141,7 +141,7 @@ and the preference write, so A, B and D share one validation.
 
 ## Compatibility and rollout
 
-- Controller-only release (`.#cowboy-controller-release`); no Machine,
+- Controller-only release (`.#matrix-controller-release`); no Machine,
   worker, wire protocol or ledger migration. Review identity schema 2 is a
   digest input change only. Rolling back the Controller is safe: no record
   gains a field, and the old Controller treats a held prompt as ordinary

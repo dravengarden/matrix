@@ -7,6 +7,7 @@
 import type { Attachment } from "./attachments";
 import { PRODUCT_SESSION_END_EVENT } from "./productSessionEnd";
 import { productSyncPrincipal } from "./productSyncIdentity";
+import { clearDualStorage, readDualStorage, writeDualStorage } from "./storageCompat";
 
 /** Every transient notice, undoable or not, shows for the same time. */
 export const UNDO_NOTICE_MS = 3_000;
@@ -15,7 +16,8 @@ export const UNDO_TTL_MS = 24 * 60 * 60 * 1000;
 export const UNDO_MAX_ENTRIES = 100;
 /** Entries whose steps exceed this keep them only in memory. */
 const PERSISTED_STEPS_LIMIT = 256 * 1024;
-const STORAGE_KEY = "cowboy.undoHistory.v1";
+const STORAGE_KEY = "matrix.undoHistory.v1";
+const LEGACY_STORAGE_KEY = "cowboy.undoHistory.v1";
 
 export type UndoStep =
   | { kind: "restore_trash"; sessions?: string[]; folders?: string[] }
@@ -200,14 +202,6 @@ const listeners = new Set<() => void>();
 let snapshot: readonly UndoEntry[] = [];
 let snapshotOwner: string | null | undefined;
 
-function storage(): Storage | undefined {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
 function principal(): string | null {
   return productSyncPrincipal() ?? null;
 }
@@ -223,15 +217,11 @@ function publish(): void {
 }
 
 function persist(): void {
-  try {
-    storage()?.setItem(STORAGE_KEY, serializeUndoEntries(entries));
-  } catch {
-    // A full or blocked store keeps this tab's history in memory only.
-  }
+  writeDualStorage(STORAGE_KEY, serializeUndoEntries(entries));
 }
 
 function load(): void {
-  const stored = parseUndoEntries(storage()?.getItem(STORAGE_KEY) ?? null);
+  const stored = parseUndoEntries(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY));
   entries = pruneUndoEntries(
     stored.map((entry) => {
       const steps = entry.steps ?? memorySteps.get(entry.id) ?? null;
@@ -246,9 +236,9 @@ function ensureLoaded(): void {
   loaded = true;
   load();
   globalThis.addEventListener?.("storage", (event: StorageEvent) => {
-    if (event.key !== STORAGE_KEY) return;
+    if (event.key !== STORAGE_KEY && event.key !== LEGACY_STORAGE_KEY) return;
     entries = pruneUndoEntries(
-      parseUndoEntries(event.newValue).map((entry) => ({
+      parseUndoEntries(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY)).map((entry) => ({
         ...entry,
         steps: entry.steps ?? memorySteps.get(entry.id) ?? null,
       })),
@@ -260,11 +250,7 @@ function ensureLoaded(): void {
   globalThis.addEventListener?.(PRODUCT_SESSION_END_EVENT, () => {
     entries = [];
     memorySteps.clear();
-    try {
-      storage()?.removeItem(STORAGE_KEY);
-    } catch {
-      // Nothing else to clear.
-    }
+    clearDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY);
     publish();
   });
   globalThis.setInterval?.(pruneUndoHistory, 10 * 60 * 1000);

@@ -43,7 +43,7 @@ read again, exactly as native Claude refuses it.
    copy is rehashed on load; a corrupt or missing copy reads the target
    instead.
 3. **Apply.** The session runs the target's
-   `cowboy-execution-host file apply` through the executor's ordinary
+   `matrix-execution-host file apply` through the executor's ordinary
    `process/start`, so it adds no new RPC and grants no new authority. The
    request carries:
    - `base`: the copy's digest, or `absent` for a new file;
@@ -145,7 +145,7 @@ is never mistaken for a stale one.
 
 ## Configuration
 
-All settings are Device settings in `cowboy-device.toml` and apply live.
+All settings are Device settings in `matrix-device.toml` and apply live.
 The Machine writes them to `<state>/file-buffers.json`, the worker names that
 file in the session's execution descriptor, and the session re-reads it when
 it changes. An older Machine names no file, and the session uses the defaults.

@@ -18,7 +18,7 @@ test("inline image paste replaces forward or backward selections and lands after
   const expected = {
     from: 6,
     to: 10,
-    insert: "\n![shot.png](cowboy-att:image-1)\n \n",
+    insert: "\n![shot.png](matrix-att:image-1)\n \n",
     caret: 40,
   };
   assertEquals(
@@ -54,7 +54,7 @@ test("a later paste does not replace an already placed image token", () => {
   assertEquals(edit.to, tokenEnd);
   const next = first.slice(0, edit.from) + edit.insert + first.slice(edit.to);
   assertEquals(next.includes("cowboy-att:image-1"), true);
-  assertEquals(next.includes("cowboy-att:image-2"), true);
+  assertEquals(next.includes("matrix-att:image-2"), true);
 });
 
 test("a batch paste fills one image row instead of one row per picture", () => {
@@ -64,7 +64,7 @@ test("a batch paste fills one image row instead of one row per picture", () => {
   ]);
   assertEquals(
     edit.insert,
-    "![one.png](cowboy-att:image-1)![two.png](cowboy-att:image-2)\n ",
+    "![one.png](matrix-att:image-1)![two.png](matrix-att:image-2)\n ",
   );
 });
 
@@ -77,7 +77,7 @@ test("a second paste joins the existing image row and reuses its landing line", 
   const next = first.slice(0, edit.from) + edit.insert + first.slice(edit.to);
   assertEquals(
     next,
-    "![one.png](cowboy-att:image-1)![two.png](cowboy-att:image-2)\n ",
+    "![one.png](cowboy-att:image-1)![two.png](matrix-att:image-2)\n ",
   );
   assertEquals(edit.caret, next.length);
 });
@@ -90,7 +90,7 @@ test("an image row still gains a landing line when it has none", () => {
   const next = row.slice(0, edit.from) + edit.insert + row.slice(edit.to);
   assertEquals(
     next,
-    "![one.png](cowboy-att:image-1)![two.png](cowboy-att:image-2)\n ",
+    "![one.png](cowboy-att:image-1)![two.png](matrix-att:image-2)\n ",
   );
   assertEquals(edit.caret, next.length);
 });
@@ -99,7 +99,7 @@ test("a paste onto prose still opens its own image row", () => {
   const edit = inlineImageInsertion("notes", 5, 5, [
     { id: "image-1", name: "one.png" },
   ]);
-  assertEquals(edit.insert, "\n![one.png](cowboy-att:image-1)\n ");
+  assertEquals(edit.insert, "\n![one.png](matrix-att:image-1)\n ");
 });
 
 test("an image row is every line that holds only image tokens", () => {

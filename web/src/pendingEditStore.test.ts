@@ -163,8 +163,8 @@ test("discardPendingEdits removes only the target session from memory and localS
     });
     flushPendingEdits();
     // Also seed a mirror written by another tab that is not in this tab's memory map.
-    const otherTabKey = `cowboy:pending-edit:${JSON.stringify([gone, "queued", "from-other-tab"])}`;
-    const keptKey = `cowboy:pending-edit:${JSON.stringify([kept, "queued", "q1"])}`;
+    const otherTabKey = `matrix:pending-edit:${JSON.stringify([gone, "queued", "from-other-tab"])}`;
+    const keptKey = `matrix:pending-edit:${JSON.stringify([kept, "queued", "q1"])}`;
     fakeStorage.setItem(
       otherTabKey,
       JSON.stringify({
@@ -198,9 +198,9 @@ test("discardPendingEdits removes only the target session from memory and localS
       baseText: "before",
       baseAttachments: [],
     });
-    fakeStorage.setItem("cowboy:removed-sessions", JSON.stringify([gone, gonePeer]));
+    fakeStorage.setItem("matrix:removed-sessions", JSON.stringify([gone, gonePeer]));
     flushPendingEdits();
-    const gonePeerKey = `cowboy:pending-edit:${JSON.stringify([gonePeer, "draft", "d-peer"])}`;
+    const gonePeerKey = `matrix:pending-edit:${JSON.stringify([gonePeer, "draft", "d-peer"])}`;
     assertEquals(fakeStorage.getItem(gonePeerKey), null);
 
     clearPendingEdit(kept, "queued", "q1");

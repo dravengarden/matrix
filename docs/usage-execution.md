@@ -271,14 +271,14 @@ Use a CLI matching the Controller release through its authorized local Operator
 socket. Read configuration and current eligibility:
 
 ```sh
-cowboy operator usage-executor
+matrix operator usage-executor
 ```
 
 Set one account, then request a fresh sample:
 
 ```sh
-cowboy operator usage-executor --provider anthropic --machine ovh
-cowboy operator usage --refresh anthropic
+matrix operator usage-executor --provider anthropic --machine ovh
+matrix operator usage --refresh anthropic
 ```
 
 Use `--machine automatic` to remove an explicit selection. Account keys come
@@ -425,7 +425,7 @@ details collapsed inside the account's card.
 
 `plugins.disabled = ["<plugin-id>"]` in the Service configuration excludes those exact
 Plugin IDs from Catalog and Provider discovery, login/session admission and
-host activation, including bootstrap fallback. Validate through `cowboy config
+host activation, including bootstrap fallback. Validate through `matrix config
 check`; this setting takes effect on Controller restart. Configuration schema
 and edits are exposed by the existing CLI/MCP configuration surfaces.
 

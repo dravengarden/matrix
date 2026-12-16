@@ -352,7 +352,7 @@ function ReviewAppShell(props: ReviewAppShellProps): React.JSX.Element {
           minWidth: 0,
           bgcolor: "background.default",
           color: "text.primary",
-          pt: "var(--cowboy-system-top-clearance)",
+          pt: "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))",
         }}
       >
         <ReviewAppShellDocument

@@ -34,7 +34,7 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
      - Replace interactive `callGuidance` with a concise unattended `EXECUTOR_ROLE_PROMPT`, and in split-execution mode omit `ROOT_DELEGATION` and `ROUTING_TAIL` (and keep `workflowsEnabled = false`) so the system prompt contains no instructions contradicting `EXECUTOR_CONTRACT_V3`.
      - Preserve `~/AGENTS.md`, distinct `~/.gemini/GEMINI.md`, and `nativeSkills` for host invariant parity.
 3. **Update Antigravity's default and recommended `context_rollover` idle threshold from `120` to `60` minutes** across store logic, API/preferences tests, and docs.
-4. **Complete plugin manifest & schema-3 component release closure** (bumping `cowboy.provider-runtime`, `cowboy-antigravity-acp`, `cowboy-antigravity-launch`, affected `agent_provider` plugins, appending the next component release to `components/registry.json`, regenerating `components/worker-registry-input.json`, and documenting the release in `docs/plugin-components.md`), passing both `nix develop -c just check-compact` (exit `0`) and `nix build --dry-run .#cowboy-machine-host-release .#cowboy-machine-writer-host-release`.
+4. **Complete plugin manifest & schema-3 component release closure** (bumping `cowboy.provider-runtime`, `cowboy-antigravity-acp`, `cowboy-antigravity-launch`, affected `agent_provider` plugins, appending the next component release to `components/registry.json`, regenerating `components/worker-registry-input.json`, and documenting the release in `docs/plugin-components.md`), passing both `nix develop -c just check-compact` (exit `0`) and `nix build --dry-run .#matrix-machine-host-release .#matrix-machine-writer-host-release`.
 
 ### Non-Goals
 - **No `components/wire/src/`, `components/provider-sdk/`, or `cowboy-workers` pin changes**: the pinned retained worker (`2e66fa443`) already implements `DELEGATION_LAUNCH_PROTOCOL_VERSION = 12`, `DelegationLaunchSpec`, `prepare_delegation`, and `select_colocated_profile`. Avoiding wire changes preserves `retained-worker-interface-compatible` and avoids draining/replacing live Hawk workers.
@@ -103,7 +103,7 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
 - **Zero `components/wire/src/` and zero `components/provider-sdk/` edits**:
   - `DelegationRuntimeProfile::ExecutorV1` and `RuntimeContract.delegation_profiles` already exist in `cowboy-provider-sdk 3.9.0`, and `plugins/antigravity/provider.json` already declares `"sdk_version": "3.9.0"`.
   - `DELEGATION_LAUNCH_PROTOCOL_VERSION = 12` and `PROTOCOL_VERSION = 12` stay untouched in `components/wire/src/runtime_wire.rs`. The retained worker binary (`cowboy-workers @ 2e66fa443`) already accepts `--delegation-launch` for `antigravity` (`codex: None`) and runs `select_colocated_profile`.
-  - Because `components/wire/src/` is untouched, `flake.nix`'s `retained-worker-interface-compatible` stays `true`, and `.#cowboy-machine-host-release` + `.#cowboy-machine-writer-host-release` build cleanly without advancing `cowboy-workers` or replacing live Hawk workers.
+  - Because `components/wire/src/` is untouched, `flake.nix`'s `retained-worker-interface-compatible` stays `true`, and `.#matrix-machine-host-release` + `.#matrix-machine-writer-host-release` build cleanly without advancing `cowboy-workers` or replacing live Hawk workers.
 - **Creation-time Machine protocol check (`src/remote_runtime.rs`, `components/server-runtime/src/server/session_api/delegation_creation.rs`)**:
   - Add `pub fn protocol(&self) -> u16 { self.shared.protocol.load(Ordering::Acquire) }` on `RemoteRuntime` (`src/remote_runtime.rs`).
   - In `apply_agent_creation_settings` (`delegation_creation.rs`), compute:
@@ -152,7 +152,7 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
   3. Bump the 7 `agent_provider` plugins that depend on `cowboy.provider-runtime` (`antigravity`, `claude-code`, `claude-deepseek`, `codex-deepseek`, `codex`, `deepseek-harness`, `grok`) by `+1` patch in both `plugin.json` and `provider.json` (and update their `cowboy.provider-runtime` dependency pin in `plugin.json`).
   4. Append the next minor component release (`3.<next>.0`) to `components/registry.json`, regenerate `components/worker-registry-input.json` (`bun tools/worker-registry-input.ts`), and document the release in `docs/plugin-components.md`.
 - **Production rollout sequence (post-integration, outside task execution)**:
-  1. Upgrade Hawk's resident-only `cowboy-machine-writer-host-release` (no live worker drain/replacement, updates `worker_launch.rs:948` on Hawk — the only existing protocol-12 colocated Machine) and deploy `cowboy-controller-release`. Because `antigravity` `0.2.85` has no `delegation_profiles`, existing Antigravity delegations continue running seamlessly during binary rollout, and Falcon/OVH (currently `< protocol 12`) automatically omit `delegation_launch` via D3's runtime-protocol check.
+  1. Upgrade Hawk's resident-only `matrix-machine-writer-host-release` (no live worker drain/replacement, updates `worker_launch.rs:948` on Hawk — the only existing protocol-12 colocated Machine) and deploy `matrix-controller-release`. Because `antigravity` `0.2.85` has no `delegation_profiles`, existing Antigravity delegations continue running seamlessly during binary rollout, and Falcon/OVH (currently `< protocol 12`) automatically omit `delegation_launch` via D3's runtime-protocol check.
   2. Publish and converge the new `antigravity` plugin release once Hawk's resident-only Machine release is active. (When Falcon/OVH later upgrade their Machine binaries to `>= protocol 12`, they receive the `worker_launch.rs:948` fix simultaneously with protocol 12.)
 
 ---
@@ -212,7 +212,7 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
   - `nix develop -c just test-rust-filter delegation`
   - `nix develop -c just test-rust-filter colocated`
   - `nix develop -c just check-compact` (must exit `0`)
-  - `nix build --dry-run .#cowboy-machine-host-release .#cowboy-machine-writer-host-release` (proves `retained-worker-interface-compatible` remains `true`)
+  - `nix build --dry-run .#matrix-machine-host-release .#matrix-machine-writer-host-release` (proves `retained-worker-interface-compatible` remains `true`)
 - **Stop only if**: an unexpected crate boundary or test outside `owns` blocks `check-compact`.
 
 #### Task `T3`: `agy-runtime-cache-and-executor`
@@ -290,14 +290,14 @@ Clean 14-day Hawk telemetry (2026-11-25 through 2026-12-06, excluding the 2026-1
   - `nix develop -c bun components/provider-runtime/check.ts`
   - `nix develop -c bun tools/check-plugin-components.ts`
   - `nix develop -c just check-compact` (must exit `0`)
-  - `nix build --dry-run .#cowboy-machine-host-release .#cowboy-machine-writer-host-release` (must exit `0`, confirming `retained-worker-interface-compatible` stays `true`)
+  - `nix build --dry-run .#matrix-machine-host-release .#matrix-machine-writer-host-release` (must exit `0`, confirming `retained-worker-interface-compatible` stays `true`)
 - **Stop only if**: `just check-compact` reports a failure in code owned by Wave 1 tasks (`T1`/`T2`/`T3`) that cannot be fixed within `T4`'s owned files.
 
 ## 5. Verification & Acceptance Criteria
 
 1. All 4 tasks (`T1`–`T4`) integrated cleanly onto the integration branch (`codex/agy-cache-opt`) on top of latest `origin/main`.
 2. `nix develop -c just check-compact` exits `0` on the final integrated commit.
-3. `nix build --dry-run .#cowboy-machine-host-release .#cowboy-machine-writer-host-release` exits `0` (proving zero wire/SDK drift against the retained `cowboy-workers` pin).
+3. `nix build --dry-run .#matrix-machine-host-release .#matrix-machine-writer-host-release` exits `0` (proving zero wire/SDK drift against the retained `cowboy-workers` pin).
 4. Targeted checks confirm:
    - Split-execution `buildProjection` output is byte-identical across git branch and `git status --short` changes for the same session `fence`, and omits `calls.start`, `review.start`, and `mcp_matrix_Subagent` when `executor === true`.
    - Antigravity `executor-v1` direct-native launch omits ambient `~/.claude.json` / `~/.gemini/.../mcp_config.json` / `<cwd>/.mcp.json` servers, disables prompt-time `memory_recall`, and replaces `callGuidance` with `EXECUTOR_ROLE_PROMPT` while retaining explicit MCP bindings, `matrix` MCP, `zion` MCP tools, `~/AGENTS.md`, and `nativeSkills`.

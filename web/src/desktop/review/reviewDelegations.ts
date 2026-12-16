@@ -4,6 +4,7 @@
 // so a finding can be drawn only while its file is unchanged since then.
 
 import { useSyncExternalStore } from "react";
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
 
 export interface DelegatedFile {
   readonly path: string;
@@ -22,7 +23,8 @@ export interface ReviewDelegation {
   readonly context?: string | undefined;
 }
 
-const STORAGE_KEY = "cowboy.desktop.reviewDelegations.v1";
+const STORAGE_KEY = "matrix.desktop.reviewDelegations.v1";
+const LEGACY_STORAGE_KEY = "cowboy.desktop.reviewDelegations.v1";
 export const DELEGATION_LIMIT = 20;
 const SOURCE_LIMIT = 50;
 
@@ -61,7 +63,7 @@ const listeners = new Set<() => void>();
 function current(): Store {
   if (cache) return cache;
   try {
-    cache = parseDelegations(JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "{}"));
+    cache = parseDelegations(JSON.parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "{}"));
   } catch {
     cache = {};
   }
@@ -70,11 +72,7 @@ function current(): Store {
 
 export function recordDelegation(source: string, delegation: ReviewDelegation): void {
   cache = withDelegation(current(), source, delegation);
-  try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(cache));
-  } catch {
-    // The delegation then lasts for this page only.
-  }
+  writeDualStorage(STORAGE_KEY, JSON.stringify(cache));
   for (const listener of listeners) listener();
 }
 

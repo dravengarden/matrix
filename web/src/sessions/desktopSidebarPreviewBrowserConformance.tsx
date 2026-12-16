@@ -179,7 +179,7 @@ export async function renderDesktopSidebarPreview(movePick = false, peekExample 
     html.style.setProperty("--cowboy-ui-unit", `${16 * scale}px`);
     html.style.setProperty(
       "--cowboy-desktop-size-unit",
-      desktop ? "var(--cowboy-ui-unit)" : "16px",
+      desktop ? "var(--matrix-ui-unit, var(--cowboy-ui-unit))" : "16px",
     );
     flushSync(() =>
       root.render(

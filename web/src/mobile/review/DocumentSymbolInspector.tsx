@@ -54,7 +54,7 @@ function DesktopCandidateSwitcher({
           flex: "0 0 auto",
           height: 32,
           borderRadius: 1.75,
-          fontFamily: "var(--cowboy-font-mono)",
+          fontFamily: "var(--matrix-font-mono)",
           fontWeight: selected ? 700 : 500,
         }}
       />
@@ -155,7 +155,7 @@ function MobileCandidateGrid({
                       noWrap
                       sx={{
                         minWidth: 0,
-                        fontFamily: "var(--cowboy-font-mono)",
+                        fontFamily: "var(--matrix-font-mono)",
                         fontSize: "0.8125rem",
                         fontWeight: selected ? 700 : 550,
                       }}
@@ -250,7 +250,7 @@ function MobileCandidateSelector({
                 sx={{
                   mt: 0.25,
                   color: "primary.main",
-                  fontFamily: "var(--cowboy-font-mono)",
+                  fontFamily: "var(--matrix-font-mono)",
                   fontSize: "0.875rem",
                   fontWeight: 700,
                 }}
@@ -319,7 +319,7 @@ function SymbolHoverBlockView({
                     borderRadius: 1,
                     boxShadow: "inset 0 1px 0 color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
                   },
-                  "& .cowboy-copy-btn": {
+                  "& .matrix-copy-btn": {
                     borderRadius: 1,
                   },
                   "& hr": {
@@ -342,7 +342,7 @@ function SymbolHoverBlockView({
                   overflowX: "auto",
                   borderRadius: 1,
                   bgcolor: "action.hover",
-                  fontFamily: "var(--cowboy-font-mono)",
+                  fontFamily: "var(--matrix-font-mono)",
                   whiteSpace: "pre-wrap",
                 }}
               >
@@ -540,7 +540,7 @@ function DesktopSymbolPopover({
                     sx={{
                       display: "block",
                       mt: 0.25,
-                      fontFamily: "var(--cowboy-font-mono)",
+                      fontFamily: "var(--matrix-font-mono)",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",

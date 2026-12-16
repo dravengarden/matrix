@@ -89,7 +89,7 @@ Example server configuration:
       "artifact_digest": "sha256:<exact signed release digest>",
       "oidc": {
         "client_id": "<registered client id>",
-        "redirect_uri": "https://cowboy.example/api/auth/providers/google/callback",
+        "redirect_uri": "https://matrix.example/api/auth/providers/google/callback",
         "subject": "<exact Google sub, never an email address>",
         "account": "owner",
         "admin_account": "owner",
@@ -103,8 +103,8 @@ Example server configuration:
 }
 ```
 
-Set `COWBOY_AUTH_CONFIG` to this protected file. The legacy
-`COWBOY_CARDEA_OIDC_CONFIG` remains accepted and is projected as provider ID
+Set `MATRIX_AUTH_CONFIG` to this protected file. The legacy
+`MATRIX_CARDEA_OIDC_CONFIG` remains accepted and is projected as provider ID
 `cardea`; it can coexist during migration but does not override a signed
 `cardea` selection.
 
@@ -306,7 +306,7 @@ Controller enforces the earliest deadline for REST and WebSocket access and
 pushes per-cookie deadline snapshots over the authenticated product socket.
 The client records real input at most once per minute, updates a single local
 timer, and performs no session-policy polling. The responsive warning and lock
-surfaces are Cowboy-owned: mobile respects safe areas and avoids automatic
+surfaces are Matrix-owned: mobile respects safe areas and avoids automatic
 keyboard focus, while Desktop uses a compact dialog and direct password focus.
 At expiry the product view is blurred and locked, but agents continue and local
 drafts plus queued prompts remain intact until verification succeeds or the

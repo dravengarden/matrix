@@ -169,8 +169,8 @@ the context is smaller.
 | `cowboy.context_ask.answered` | a context ask's answer is annotated | `cowboy.call.id`, `cowboy.provider.id`, `cowboy.call.preset`, `cowboy.ask.scopes`, `cowboy.ask.stop_reason`, `cowboy.ask.answer_bytes`, input/cached/output tokens, `cowboy.ask.citations.checked`/`verified`, `cowboy.duration_ms` (call start → answer) |
 
 ```bash
-cowboy logs --directory /var/lib/cowboy/logs query --from 7d --event cowboy.context_rollover.first_turn --limit 500
-cowboy logs --directory /var/lib/cowboy/logs metrics --from 7d   # duration histograms per event
+matrix logs --directory /var/lib/cowboy/logs query --from 7d --event cowboy.context_rollover.first_turn --limit 500
+matrix logs --directory /var/lib/cowboy/logs metrics --from 7d   # duration histograms per event
 ```
 
 Check the reported `coverage` before treating a window as complete. Questions
@@ -185,8 +185,8 @@ cost and citation accuracy justify it over direct reads. The log carries
 counts and identifiers only, never prompt or transcript text.
 
 ```bash
-cowboy logs --directory /var/lib/cowboy/logs query --from 7d --event cowboy.context_rollover.history_read --limit 1000
-cowboy logs --directory /var/lib/cowboy/logs query --from 7d --event cowboy.context_ask.answered --limit 200
+matrix logs --directory /var/lib/cowboy/logs query --from 7d --event cowboy.context_rollover.history_read --limit 1000
+matrix logs --directory /var/lib/cowboy/logs query --from 7d --event cowboy.context_ask.answered --limit 200
 ```
 
 ## Limits

@@ -91,7 +91,7 @@ test("message jump has an exclusive, keyboard-addressable floating list with one
   assert.match(html, /PersonOutlineIcon/);
   assert.match(html, /SmartToyOutlinedIcon/);
   assert.match(html, /position:absolute/);
-  assert.match(html, /var\(--cowboy-pane-dock-overlay-bottom\)/);
+  assert.match(html, /var\(--matrix-pane-dock-overlay-bottom\)/);
   assert.match(html, /data-input-picker-search=""/);
   assert.match(html, /data-input-picker-footer=""/);
   assert.match(html, /<kbd[^>]*>⌃J\/K<\/kbd>/);

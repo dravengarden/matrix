@@ -1,6 +1,6 @@
 import AppKit
 
-enum CowboyOpener {
+enum MatrixOpener {
     private static let desktopBundleIdentifiers = ["xyz.stormbird.matrix"]
 
     static func open(controllerURL: URL?) {

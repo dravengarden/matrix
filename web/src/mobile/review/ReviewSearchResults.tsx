@@ -121,7 +121,7 @@ function splitPath(path: string): [string, string | undefined] {
 
 const mono = {
   noWrap: true,
-  fontFamily: "var(--cowboy-font-mono)",
+  fontFamily: "var(--matrix-font-mono)",
   fontSize: "0.875rem",
 };
 

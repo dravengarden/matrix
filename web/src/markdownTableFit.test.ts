@@ -115,5 +115,5 @@ test("transcript prose scrolls wide code and tables instead of fitting them", as
   assert(markdownImpl.includes("maxWidth: MARKDOWN_TABLE_CELL_MEASURE"));
   assert(markdownImpl.includes('borderCollapse: "separate"'));
   assert(markdownImpl.includes("borderSpacing: 0"));
-  assert(markdownImpl.includes("var(--cowboy-table-cell-vw, 80vw)"));
+  assert(markdownImpl.includes("var(--matrix-table-cell-vw, 80vw)"));
 });

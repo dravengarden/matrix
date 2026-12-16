@@ -324,7 +324,7 @@ export function ReviewChanges({
           alignItems="center"
           sx={{
             px: 2,
-            pt: drawer ? "calc(var(--cowboy-system-top-clearance) + 18px)" : 1,
+            pt: drawer ? "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) + 18px)" : 1,
             pb: 1,
           }}
         >

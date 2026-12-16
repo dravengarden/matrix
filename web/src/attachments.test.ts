@@ -1,12 +1,17 @@
 import { test } from "bun:test";
 import { assertEquals, assertStrictEquals } from "../../tools/test-assert.ts";
 import {
+  ATTACHMENT_TOKEN_SCHEME,
   attachmentDisplayParts,
   type Attachment,
   blocksToAttachments,
   clipboardFiles,
+  containsAttachmentToken,
   fileToAttachment,
+  formatAttachmentToken,
   imageBlockPreviewUrl,
+  isAttachmentTokenUrl,
+  LEGACY_ATTACHMENT_TOKEN_SCHEME,
   pendingClipboardImageAttachment,
   IMG_TOKEN_RE,
   isLoadablePreviewUrl,
@@ -240,7 +245,7 @@ test("legacy unplaced images regain deterministic inline positions", () => {
       [placed, legacy, file],
     ),
     "before\n![placed.png](cowboy-att:placed)\nafter\n" +
-      "![legacy.png](cowboy-att:legacy)\n",
+      "![legacy.png](matrix-att:legacy)\n",
   );
 });
 
@@ -328,4 +333,52 @@ test("local attachment-only messages render the attachment, not fallback text", 
   assertEquals(attachmentDisplayParts("", [image]), [
     { type: "attachment", attachment: image },
   ]);
+});
+
+test("canonical matrix-att and legacy attachment markers both parse, strip, clean, and render while new markers emit matrix-att", () => {
+  const canonicalUrl = `${ATTACHMENT_TOKEN_SCHEME}a1`;
+  const legacyUrl = `${LEGACY_ATTACHMENT_TOKEN_SCHEME}a2`;
+  const canonicalToken = formatAttachmentToken("first.png", "a1");
+  const legacyToken = `![second.png](${legacyUrl})`;
+
+  assertEquals(canonicalToken, "![first.png](matrix-att:a1)");
+  assertEquals(isAttachmentTokenUrl(canonicalUrl), true);
+  assertEquals(isAttachmentTokenUrl(legacyUrl), true);
+  assertEquals(isAttachmentTokenUrl("https://example.com/a.png"), false);
+  assertEquals(isLoadablePreviewUrl(canonicalUrl), false);
+  assertEquals(isLoadablePreviewUrl(legacyUrl), false);
+  assertEquals(containsAttachmentToken(`before ${canonicalToken}`), true);
+  assertEquals(containsAttachmentToken(`before ${legacyToken}`), true);
+  assertEquals(containsAttachmentToken("plain text"), false);
+
+  const mixed = `top\n${canonicalToken}\nmid\n${legacyToken}\nend`;
+  assertEquals(stripImageTokens(mixed), "top\n\nmid\n\nend");
+  assertEquals(
+    dropOrphanImageTokens(mixed, new Set(["a1"])),
+    `top\n${canonicalToken}\nmid\n\nend`,
+  );
+  assertEquals(
+    dropOrphanImageTokens(mixed, new Set(["a2"])),
+    `top\n\nmid\n${legacyToken}\nend`,
+  );
+
+  const first = attachment("a1", true);
+  const second = attachment("a2", true);
+  assertEquals(attachmentDisplayParts(mixed, [first, second]), [
+    { type: "text", text: "top\n" },
+    { type: "attachment", attachment: first },
+    { type: "text", text: "\nmid\n" },
+    { type: "attachment", attachment: second },
+    { type: "text", text: "\nend" },
+  ]);
+  assertEquals(
+    reconcileDeletedInlineImages(mixed, `top\n${canonicalToken}\nmid\n\nend`, [first, second]).map(
+      (a) => a.id,
+    ),
+    ["a1"],
+  );
+  assertEquals(
+    promoteUnplacedImageTokens("note", [first]),
+    "note\n![a1.png](matrix-att:a1)\n",
+  );
 });

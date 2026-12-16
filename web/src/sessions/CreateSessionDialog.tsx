@@ -494,7 +494,7 @@ export function CreateDialog({
                         // "name" and raises the AutoFill Contact bar
                         // (FolderNameShell, physical iPad 2026-09-17).
                         autoComplete={variant === "session" ? undefined : "off"}
-                        name={variant === "folder" ? "cowboy-session-folder" : undefined}
+                        name={variant === "folder" ? "matrix-session-folder" : undefined}
                         disabled={creating}
                         inputRef={titleRef}
                         autoFocus
@@ -535,7 +535,8 @@ export function CreateDialog({
                             cockpit={desktop}
                             label="Inside folder (optional)"
                             clearable
-                            hierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
+                            hierarchyPreferenceKey="matrix.sessionDirectoryHierarchy"
+                            legacyHierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
                             entries={directoryChoices}
                             value={directory}
                             onChange={setDirectory}
@@ -549,7 +550,8 @@ export function CreateDialog({
                                     cockpit={desktop}
                                     label="Directory (optional)"
                                     clearable
-                                    hierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
+                                    hierarchyPreferenceKey="matrix.sessionDirectoryHierarchy"
+                            legacyHierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
                                     entries={directoryChoices}
                                     value={directory}
                                     onChange={(next): void => { setDirectory(next); choice.reset(); setPresetOverride(undefined); }}

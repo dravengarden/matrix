@@ -64,7 +64,7 @@ function SymbolGlyph({
     <Box
       component="span"
       sx={{
-        fontFamily: "var(--cowboy-font-mono)",
+        fontFamily: "var(--matrix-font-mono)",
         fontSize,
         fontWeight: 750,
         lineHeight: 1,
@@ -410,7 +410,7 @@ export function ReviewOutline({
                       <Box sx={{ minWidth: 0, flex: 1 }}>
                         <Typography
                           variant="body2"
-                          fontFamily="var(--cowboy-font-mono)"
+                          fontFamily="var(--matrix-font-mono)"
                           noWrap
                           fontWeight={selected ? 700 : 500}
                         >

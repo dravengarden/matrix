@@ -7,7 +7,7 @@ struct InstalledStatusDetectorTests {
     func detectsTheLegacyMacInstallationAndControllerOrigin() throws {
         let fileManager = FileManager.default
         let home = fileManager.temporaryDirectory
-            .appendingPathComponent("CowboyInstalledStatusTests.\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("MatrixInstalledStatusTests.\(UUID().uuidString)", isDirectory: true)
         defer { try? fileManager.removeItem(at: home) }
         let state = home.appendingPathComponent(".local/state/cowboy-machine", isDirectory: true)
         let bootstrap = state.appendingPathComponent("bootstrap/cowboy-machine")
@@ -32,7 +32,7 @@ struct InstalledStatusDetectorTests {
             atomically: true,
             encoding: .utf8
         )
-        try "exec machine '--controller-url' 'https://cowboy.example' '--state-dir' '\(state.path)'\n"
+        try "exec machine '--controller-url' 'https://matrix.example' '--state-dir' '\(state.path)'\n"
             .write(to: launcher, atomically: true, encoding: .utf8)
         let plistText = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -52,7 +52,7 @@ struct InstalledStatusDetectorTests {
 
         #expect(status.isInstalled)
         #expect(status.location == state.path)
-        #expect(status.serviceOrigin == "https://cowboy.example")
+        #expect(status.serviceOrigin == "https://matrix.example")
         #expect(status.machineID == "macbook-air")
         #expect(status.launchAgentLabel == "xyz.stormbird.cowboy-machine")
         #expect(status.launchAgentPath == plist.path)

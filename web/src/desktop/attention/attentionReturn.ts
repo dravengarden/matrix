@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
 import { createStageStore, stageStorage } from "../stage/deviceLocalStore";
 
 export type AttentionReturn = "return" | "stay";
@@ -7,14 +8,13 @@ export const ATTENTION_RETURN_OPTIONS = [
   { id: "stay", label: "Stay" },
 ] as const;
 
-const RETURN_KEY = "cowboy:attention-return";
+const RETURN_KEY = "matrix:attention-return";
+const LEGACY_RETURN_KEY = "cowboy:attention-return";
 
 function initialReturn(): AttentionReturn {
-  try {
-    return stageStorage()?.getItem(RETURN_KEY) === "stay" ? "stay" : "return";
-  } catch {
-    return "return";
-  }
+  return readDualStorage(RETURN_KEY, LEGACY_RETURN_KEY, stageStorage()) === "stay"
+    ? "stay"
+    : "return";
 }
 
 const preference = createStageStore<AttentionReturn>(initialReturn());
@@ -24,11 +24,7 @@ export const getAttentionReturn = preference.get;
 /** Device-local Editor & Keys preference. Works without localStorage too. */
 export function setAttentionReturn(value: AttentionReturn): void {
   preference.update(() => value);
-  try {
-    stageStorage()?.setItem(RETURN_KEY, value);
-  } catch {
-    // The preference remains live for this window.
-  }
+  writeDualStorage(RETURN_KEY, value, stageStorage());
 }
 
 export function useAttentionReturn(): AttentionReturn {

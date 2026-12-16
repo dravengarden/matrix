@@ -19,7 +19,7 @@ import {
 
 /** The same floating-dock clearance as a Call's conversation on a phone. */
 const MOBILE_FOOTER_CLEARANCE =
-  "var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px)))";
+  "var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px))))";
 /** Poll interval while the subagent works. */
 const LIVE_POLL_MS = 1500;
 /** Transcripts kept for an instant reopen. */

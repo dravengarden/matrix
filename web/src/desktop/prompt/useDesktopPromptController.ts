@@ -10,7 +10,7 @@ import { useComposerStoreSlices } from "../../composer/useComposerStoreSlices";
 import { useComposerFileDrop } from "../../composer/composerFileDrop";
 import { attachmentTrayForSurface } from "../../composer/attachmentPresentation";
 import { getDraft } from "../../draftStore";
-import { mergeCowboySkillCommands } from "../../integration/cowboySkillExpansion";
+import { mergeMatrixSkillCommands } from "../../integration/cowboySkillExpansion";
 import { prefetchDeliveryOptions } from "../../deliveryPolicy";
 import { isCurrentContextReady, pendingAgentSwitch } from "../../sessionContext";
 import { useAnnouncedSessionContext } from "../../SessionContextCue";
@@ -131,7 +131,7 @@ export function useDesktopPromptController(
   }, [currentTurnAvailable, wrapUpAvailable, sessionId]);
   const btwSupported = useBtwCaps(sessionId)?.supported;
   const commands = useMemo(
-    () => btwCommands(mergeCowboySkillCommands(timelineState.availableCommands), btwSupported),
+    () => btwCommands(mergeMatrixSkillCommands(timelineState.availableCommands), btwSupported),
     [timelineState.availableCommands, btwSupported],
   );
   const commandReader = useCallback(() => commands, [commands]);

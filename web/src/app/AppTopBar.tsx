@@ -465,7 +465,7 @@ export function AppTopBar(props: AppTopBarProps): React.JSX.Element {
           order: navbarAtBottom ? 2 : 0,
           // Agent and Review share the established bottom navigation
           // baseline. Landscape side insets clear the rounded corners.
-          pt: navbarAtBottom ? 0 : "var(--cowboy-system-top-clearance)",
+          pt: navbarAtBottom ? 0 : "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))",
           pb: navbarAtBottom ? BOTTOM_NAV_PADDING : 0,
           pl: navbarAtBottom ? "env(safe-area-inset-left, 0px)" : 0,
           pr: navbarAtBottom ? "env(safe-area-inset-right, 0px)" : 0,

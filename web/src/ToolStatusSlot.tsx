@@ -47,7 +47,7 @@ export const TOOL_SPINNER_MOBILE_SX = {
     animationPlayState: "inherit",
   },
   "& .MuiCircularProgress-circle": {
-    animation: "cowboy-loading-dash 600ms linear infinite",
+    animation: "matrix-loading-dash 600ms linear infinite",
     animationPlayState: "inherit",
   },
   "@media (prefers-reduced-motion: reduce)": {

@@ -14,7 +14,7 @@ import androidx.webkit.WebViewFeature
 // tauri-plugin-haptics plays every impact as a 40-60 ms raw vibrator waveform
 // (and notifications as multi-pulse patterns of about a quarter second) behind
 // an asynchronous IPC hop, which feels like a buzzing motor rather than a tap.
-// The page instead calls `__cowboyNativeHaptic(kind)`
+// The page instead calls `__matrixNativeHaptic(kind)` (with legacy alias)
 // (components/app-shell/haptics.ts), which this bridge maps to
 // View.performHapticFeedback: the short, tuned click and tick effects the system
 // keyboard and launcher use, honouring the user's touch-feedback setting and
@@ -63,12 +63,12 @@ internal class NativeHaptics(private val origins: Set<String>) {
   }
 
   private companion object {
-    const val BRIDGE = "cowboyAndroidHaptics"
+    const val BRIDGE = "matrixAndroidHaptics"
     val SCRIPT = """
       (() => {
         const bridge = globalThis.$BRIDGE;
         if (!bridge) return;
-        globalThis.__cowboyNativeHaptic = (kind) => {
+        const triggerHaptic = (kind) => {
           try {
             bridge.postMessage(String(kind));
             return true;
@@ -76,6 +76,8 @@ internal class NativeHaptics(private val origins: Set<String>) {
             return false;
           }
         };
+        globalThis.__matrixNativeHaptic = triggerHaptic;
+        globalThis.__cowboyNativeHaptic = triggerHaptic;
       })();
     """.trimIndent()
   }

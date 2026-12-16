@@ -145,13 +145,13 @@ export function useThemeMode(): ThemeControls {
     };
   }, [resolved, palette, preview]);
 
-  const theme = useMemo(() => createCowboyTheme(resolved), [resolved]);
+  const theme = useMemo(() => createMatrixTheme(resolved), [resolved]);
   return { theme, mode, setMode: setThemeMode, cycle: cycleThemeMode };
 }
 
 // Static styling stays shared across theme rebuilds; pointer-dependent defaults
-// are refreshed by createCowboyTheme.
-const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
+// are refreshed by createMatrixTheme.
+const matrixComponents: NonNullable<ThemeOptions["components"]> = {
   MuiCircularProgress: loadingProgress,
   MuiSkeleton: {
     styleOverrides: {
@@ -393,7 +393,7 @@ function backdropComponents(
   return {
     MuiCssBaseline: {
       styleOverrides: {
-        ...(cowboyComponents.MuiCssBaseline?.styleOverrides as Record<string, unknown>),
+        ...(matrixComponents.MuiCssBaseline?.styleOverrides as Record<string, unknown>),
         // A physical effect is defined alongside the theme's scrim, but is
         // not a colour to be passed through the palette/contrast resolver.
         ":root": {
@@ -468,21 +468,115 @@ const desktopIconComponents: NonNullable<ThemeOptions["components"]> = {
     },
   },
   MuiIconButton: {
-    ...cowboyComponents.MuiIconButton,
+    ...matrixComponents.MuiIconButton,
     defaultProps: { disableFocusRipple: false },
     styleOverrides: {
       root: {
-        ...(cowboyComponents.MuiIconButton?.styleOverrides?.root as Record<string, unknown>),
+        ...(matrixComponents.MuiIconButton?.styleOverrides?.root as Record<string, unknown>),
         "& .MuiSvgIcon-root": { fontSize: UI_ICON.lg },
       },
     },
   },
 };
 
+function buildDesktopThemeTypography(coarse: boolean) {
+  if (coarse) return {};
+  return {
+    h3: { fontSize: UI_TYPE.display },
+    h4: { fontSize: UI_TYPE["3xl"] },
+    h5: { fontSize: UI_TYPE["2xl"] },
+    h6: { fontSize: UI_TYPE.xl },
+    subtitle1: { fontSize: UI_TYPE.lg },
+    subtitle2: { fontSize: UI_TYPE.base },
+    body1: { fontSize: UI_TYPE.base },
+    body2: { fontSize: UI_TYPE.md },
+    button: { fontSize: UI_TYPE.md },
+    caption: { fontSize: UI_TYPE.sm },
+    overline: { fontSize: UI_TYPE.xs },
+  };
+}
+
+function buildDesktopThemeComponents(coarse: boolean): NonNullable<ThemeOptions["components"]> {
+  if (coarse) return {};
+  return {
+    ...desktopIconComponents,
+    MuiButton: {
+      styleOverrides: {
+        root: {
+          ...(matrixComponents.MuiButton?.styleOverrides?.root as Record<string, unknown>),
+          fontSize: UI_TYPE.md,
+        },
+        sizeSmall: {
+          ...(matrixComponents.MuiButton?.styleOverrides?.sizeSmall as Record<string, unknown>),
+          fontSize: UI_TYPE.sm,
+        },
+      },
+    },
+    MuiMenuItem: {
+      styleOverrides: {
+        root: ({ theme }) => ({
+          fontSize: UI_TYPE.md,
+          "@media (hover: hover) and (pointer: fine)": {
+            "&:focus-visible, &.Mui-focusVisible": {
+              ...uiFocusItemSx(true),
+              backgroundColor: theme.palette.action.focus,
+            },
+          },
+        }),
+      },
+    },
+    MuiListItemText: {
+      styleOverrides: {
+        primary: { fontSize: UI_TYPE.md },
+        secondary: { fontSize: UI_TYPE.sm },
+      },
+    },
+    MuiInputBase: {
+      styleOverrides: {
+        root: { fontSize: UI_TYPE.base },
+        sizeSmall: { fontSize: UI_TYPE.md },
+      },
+    },
+    MuiFormHelperText: {
+      styleOverrides: {
+        root: { fontSize: UI_TYPE.sm },
+      },
+    },
+    MatrixQuotaStrip: { defaultProps: { tooltip: QuotaMetricTooltip } },
+    MuiChip: {
+      styleOverrides: {
+        root: {
+          height: uiSize(24),
+          borderRadius: uiSize(12),
+          fontSize: UI_TYPE.sm,
+          "& .MuiChip-icon": { fontSize: uiSize(16) },
+          "& .MuiChip-deleteIcon": { fontSize: uiSize(15) },
+        },
+        sizeSmall: {
+          height: uiSize(20),
+          fontSize: UI_TYPE.xs,
+          "& .MuiChip-icon": { fontSize: uiSize(13.5) },
+          "& .MuiChip-deleteIcon": { fontSize: uiSize(13) },
+        },
+      },
+    },
+    MuiTab: {
+      styleOverrides: {
+        root: { fontSize: UI_TYPE.md },
+      },
+    },
+    MuiTableCell: {
+      styleOverrides: {
+        root: { fontSize: UI_TYPE.md },
+      },
+    },
+  };
+}
+
 /** Matrix's MUI theme for one resolved appearance palette. `useThemeMode`
  *  builds it from the persisted choice; scenes and fixtures build it for a
- *  fixed mode through `CowboyThemeProvider`. */
-export function createCowboyTheme(
+ *  fixed mode through `MatrixThemeProvider`. */
+export function createMatrixTheme(
   resolved: ResolvedTheme,
   baseFontSize: number = OS_BASE_FONT_SIZE,
 ): Theme {
@@ -501,120 +595,30 @@ export function createCowboyTheme(
   // and authors all v4 primitives against UI_TYPE (root-relative rem). Align MUI's typography
   // and core control slots to the same UI_TYPE steps on Desktop so every MUI Typography, Button,
   // Menu, Input, Tooltip, and Chip shares one unified scale and tracks global font size together.
-  const desktopTypography = !coarse
-    ? {
-        h3: { fontSize: UI_TYPE.display },
-        h4: { fontSize: UI_TYPE["3xl"] },
-        h5: { fontSize: UI_TYPE["2xl"] },
-        h6: { fontSize: UI_TYPE.xl },
-        subtitle1: { fontSize: UI_TYPE.lg },
-        subtitle2: { fontSize: UI_TYPE.base },
-        body1: { fontSize: UI_TYPE.base },
-        body2: { fontSize: UI_TYPE.md },
-        button: { fontSize: UI_TYPE.md },
-        caption: { fontSize: UI_TYPE.sm },
-        overline: { fontSize: UI_TYPE.xs },
-      }
-    : {};
-  const desktopComponents: NonNullable<ThemeOptions["components"]> = !coarse
-    ? {
-        ...desktopIconComponents,
-        MuiButton: {
-          styleOverrides: {
-            root: {
-              ...(cowboyComponents.MuiButton?.styleOverrides?.root as Record<string, unknown>),
-              fontSize: UI_TYPE.md,
-            },
-            sizeSmall: {
-              ...(cowboyComponents.MuiButton?.styleOverrides?.sizeSmall as Record<string, unknown>),
-              fontSize: UI_TYPE.sm,
-            },
-          },
-        },
-        MuiMenuItem: {
-          styleOverrides: {
-            root: ({ theme }) => ({
-              fontSize: UI_TYPE.md,
-              "@media (hover: hover) and (pointer: fine)": {
-                "&:focus-visible, &.Mui-focusVisible": {
-                  ...uiFocusItemSx(true),
-                  backgroundColor: theme.palette.action.focus,
-                },
-              },
-            }),
-          },
-        },
-        MuiListItemText: {
-          styleOverrides: {
-            primary: { fontSize: UI_TYPE.md },
-            secondary: { fontSize: UI_TYPE.sm },
-          },
-        },
-        MuiInputBase: {
-          styleOverrides: {
-            root: { fontSize: UI_TYPE.base },
-            sizeSmall: { fontSize: UI_TYPE.md },
-          },
-        },
-        MuiFormHelperText: {
-          styleOverrides: {
-            root: { fontSize: UI_TYPE.sm },
-          },
-        },
-        CowboyQuotaStrip: { defaultProps: { tooltip: QuotaMetricTooltip } },
-        MuiChip: {
-          styleOverrides: {
-            root: {
-              height: uiSize(24),
-              borderRadius: uiSize(12),
-              fontSize: UI_TYPE.sm,
-              "& .MuiChip-icon": { fontSize: uiSize(16) },
-              "& .MuiChip-deleteIcon": { fontSize: uiSize(15) },
-            },
-            sizeSmall: {
-              height: uiSize(20),
-              fontSize: UI_TYPE.xs,
-              "& .MuiChip-icon": { fontSize: uiSize(13.5) },
-              "& .MuiChip-deleteIcon": { fontSize: uiSize(13) },
-            },
-          },
-        },
-        MuiTab: {
-          styleOverrides: {
-            root: { fontSize: UI_TYPE.md },
-          },
-        },
-        MuiTableCell: {
-          styleOverrides: {
-            root: { fontSize: UI_TYPE.md },
-          },
-        },
-      }
-    : {};
   const theme = createTheme({
     cssVariables: { disableCssColorScheme: true },
     shadows,
     typography: {
       fontFamily: UI_FONT_FAMILY.ui,
       fontSize: baseFontSize,
-      ...desktopTypography,
+      ...buildDesktopThemeTypography(coarse),
     },
     components: {
-      ...cowboyComponents,
+      ...matrixComponents,
       ...backdropComponents(resolved, coarse),
       MuiButtonBase: {
-        ...cowboyComponents.MuiButtonBase,
+        ...matrixComponents.MuiButtonBase,
         defaultProps: {
           disableRipple: prefersCoarsePointer(),
           disableTouchRipple: prefersCoarsePointer(),
         },
       },
       MuiIconButton: {
-        ...cowboyComponents.MuiIconButton,
+        ...matrixComponents.MuiIconButton,
         defaultProps: { disableFocusRipple: prefersCoarsePointer() },
       },
       MuiTooltip: {
-        ...cowboyComponents.MuiTooltip,
+        ...matrixComponents.MuiTooltip,
         defaultProps: {
           ...browserTooltipListenerPolicy(),
           disableInteractive: true,
@@ -626,11 +630,11 @@ export function createCowboyTheme(
           PopperProps: { popperOptions: { modifiers: tooltipViewportModifiers() } },
         },
       },
-      ...desktopComponents,
+      ...buildDesktopThemeComponents(coarse),
     },
     palette,
     shape: { borderRadius: THEME_SHAPE_RADIUS_PX },
   });
-  theme.cowboyThemeId = resolved.id;
+  theme.matrixThemeId = resolved.id;
   return theme;
 }

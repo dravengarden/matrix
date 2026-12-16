@@ -30,7 +30,7 @@ First-run uses a Portainer-style host setup code, not a calendar-expiring
 invite:
 
 1. With no product users, the controller writes a one-time `cow_setup_…`
-   token to `$COWBOY_DATA_DIR/admin-setup.token` (`0600`) and logs it once.
+   token to `$MATRIX_DATA_DIR/admin-setup.token` (`0600`) and logs it once.
    The HTTP API never returns the secret. The file stays until the only
    user is created; there is no wall-clock expiry.
 2. `POST /api/auth/setup` proves the code, rate-limits failures, and sets
@@ -122,7 +122,7 @@ Hardening:
   proxy (`X-Forwarded-Proto: https`). Direct non-loopback HTTP is refused.
   Loopback without forwarded headers stays allowed for `just dev`.
 - First start with no product user writes a one-time `cow_setup_…` token to
-  `$COWBOY_DATA_DIR/admin-setup.token` (`0600`) and logs `admin_setup_token`
+  `$MATRIX_DATA_DIR/admin-setup.token` (`0600`) and logs `admin_setup_token`
   once. The HTTP API never returns the secret. The file has no calendar
   expiry; after the only user is created the file is deleted.
 - `POST /api/admin/auth/setup` and `POST /api/admin/auth/bootstrap` are

@@ -43,7 +43,7 @@ own output tokens). This action makes those steps deterministic.
    The runtime search tries the planner's runtime first, even across Providers,
    then the Controller's ordered per-Provider preferences
    (`--provider-preferred-runtime-machine` or
-   `COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then the selected execution
+   `MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then the selected execution
    Machine, the Service default from
    `project-placement.json`, and remaining enrolled Machines in ID order.
    Candidates must still satisfy hard `--provider-runtime-machine` restrictions,

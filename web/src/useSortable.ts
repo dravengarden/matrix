@@ -654,7 +654,7 @@ function startRowDrag(
   const control =
     e.target instanceof Element &&
     e.target.closest(
-      "button, a, input, textarea, select, [role='button'], [data-session-child-fold], [data-desktop-row-actions], [data-ui-context-dock], .cowboy-session-grip",
+      "button, a, input, textarea, select, [role='button'], [data-session-child-fold], [data-desktop-row-actions], [data-ui-context-dock], .matrix-session-grip",
     );
   if (control && control !== row) return;
   pending.current?.();

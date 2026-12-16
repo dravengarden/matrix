@@ -27,7 +27,7 @@ export function MobileBrowserRoute() {
           display: "flex",
           flex: 1,
           minHeight: 0,
-          pt: "var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))",
+          pt: "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px)))",
         }}
       >
         <Suspense fallback={null}>

@@ -53,7 +53,7 @@ export function SpatialHintOverlayView({ reading }: { reading: SpatialHintReadin
         inset: 0,
         pointerEvents: "none",
         zIndex: (theme) =>
-          `calc(max(${theme.zIndex.tooltip}, var(--cowboy-desktop-layer-top-z, 0)) + 20)`,
+          `calc(max(${theme.zIndex.tooltip}, var(--matrix-desktop-layer-top-z, 0)) + 20)`,
         "& [data-hint-veil]": {
           position: "absolute",
           inset: 0,

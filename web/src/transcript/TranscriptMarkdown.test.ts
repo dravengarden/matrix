@@ -18,8 +18,8 @@ test("frame sizing measures committed layout synchronously and skips unchanged o
   const box = { offsetWidth: 200, offsetHeight: 100 };
   const inner = box as HTMLElement;
   syncFrameSize(outer, inner, true, 0.65);
-  assertEquals(values.get("--cowboy-transcript-frame-height"), "65px");
-  assertEquals(values.get("--cowboy-transcript-frame-width"), "130px");
+  assertEquals(values.get("--matrix-transcript-frame-height"), "65px");
+  assertEquals(values.get("--matrix-transcript-frame-width"), "130px");
   syncFrameSize(outer, inner, true, 0.65);
   box.offsetHeight = 120;
   syncFrameSize(outer, inner, true, 0.65);

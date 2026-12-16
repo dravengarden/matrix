@@ -211,7 +211,7 @@ test("ExperimentsPanelView renders empty state with CLI/MCP instructions", () =>
     }),
   );
   assert(html.includes("data-experiments-empty"));
-  assert(html.includes("cowboy experiments apply spec.toml"));
+  assert(html.includes("matrix experiments apply spec.toml"));
   assert(html.includes("control.experiments.create"));
 });
 

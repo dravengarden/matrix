@@ -3,7 +3,7 @@ import { Box, InputBase, type InputBaseProps, type SxProps, type Theme } from "@
 import { createContext, type ReactNode, type RefObject, useRef } from "react";
 import { Keycap } from "../primitives/Keycap";
 import { useUiTokens } from "../primitives/useUiTokens";
-import { type CowboyUiTokens, UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../tokens/designTokens";
+import { type MatrixUiTokens, UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../tokens/designTokens";
 
 /** The generic workbench stays below the Desktop command router. Product
  * callers inject its keyboard port; an isolated workbench needs no router. */
@@ -131,7 +131,7 @@ export function useStandaloneInputPickerKeymap(inputRef: RefObject<HTMLInputElem
 }
 
 /** Also usable by a legacy tree whose controlled field already owns its input. */
-export function inputPickerSearchBarSx(tokens: CowboyUiTokens) {
+export function inputPickerSearchBarSx(tokens: MatrixUiTokens) {
   return {
     display: "flex",
     alignItems: "center",
@@ -225,7 +225,7 @@ export function InputPickerFooter({
 }
 
 /** An inset border keeps the active row crisp without moving any of its neighbors. */
-export function inputPickerRowSx(tokens: CowboyUiTokens, active: boolean) {
+export function inputPickerRowSx(tokens: MatrixUiTokens, active: boolean) {
   const bgcolor = active ? tokens.accent.softBg : "transparent";
   return {
     minHeight: uiSize(32),

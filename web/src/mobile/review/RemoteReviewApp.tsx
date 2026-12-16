@@ -477,7 +477,7 @@ export function RemoteReviewApp(
         minHeight: 0,
         minWidth: 0,
         bgcolor: "background.default",
-        pt: "var(--cowboy-system-top-clearance)",
+        pt: "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))",
       }}
     >
       <Box

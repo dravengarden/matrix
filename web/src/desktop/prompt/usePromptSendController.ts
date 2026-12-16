@@ -418,7 +418,7 @@ export function usePromptSendController(
     if (request.mode !== "save_draft" && interceptBtw(sessionId, text, atts.length > 0, live.clear)) return true;
     // Restored image tokens are not sendable until all their bytes arrive.
     if (
-      text.includes("cowboy-att:") &&
+      (text.includes("matrix-att:") || text.includes("cowboy-att:")) &&
       imageTokensInText(text).some(
         (token) => !atts.some((att) => att.id === token.id && !att.pending),
       )

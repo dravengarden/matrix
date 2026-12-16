@@ -398,7 +398,7 @@ test("PaneControlDock is a single out-of-flow row with a bounded overlay anchor"
     'flexDirection: "column"',
     'alignItems: "center"',
     'justifyContent: "flex-end"',
-    "--cowboy-pane-dock-overlay-bottom",
+    "--matrix-pane-dock-overlay-bottom",
   ]) {
     assert(geometry.includes(property), `Dock requires ${property}`);
   }

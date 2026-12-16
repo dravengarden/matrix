@@ -19,7 +19,7 @@ tasks are dispatched per §9.
 | F2 | high | `managed_calls::lifecycle::Record` is `deny_unknown_fields`; a persisted `repair_attempts` would make the row undecodable by a predecessor Controller, and `active_managed_calls` collects rows fallibly, so one such row stops recovery of every active call after a rollback. | No `Record` field is added anywhere in this plan. |
 | F3 | high | Revision 1 stored the per-session override inside `SessionTools` (`deny_unknown_fields`). A predecessor Controller fails to parse it and `hub_session_override` silently falls back to an empty override, re-widening that session's calls/memory switches; `tools.session_set` also replaces the whole document, losing the new field. | D4: separate settings key `session_capabilities:<id>` with its own CAS revision and control operations. `SessionTools` is unchanged. |
 | F4 | high | `auto/off/all` choices cannot express the owner's Provider × run-mode axis, nor enable one combination (for example `codex:remote`). | D3: each Service key is a list of `<provider>:<mode>` selectors. |
-| F5 | high | Revision 1's release activated `.#cowboy-machine-release`, which advances the worker generation (owner confirmation required), and edited `src/agent_mcp.rs`, which ships only with workers. `main` already differs from the pinned `cowboy-workers` interface (`components/wire/src/machine_protocol.rs`, `managed_calls/protocol.rs`), so `.#cowboy-machine-host-release` cannot be built until the pin advances. | §7: every owner-mandated default ships in a Controller release plus Plugin releases (R1). Machine-side items (preflight, Codex background guard) are merged dormant and activated only in the owner-confirmed Machine release (R2). `src/agent_mcp.rs` is not changed: it already maps absent status keys to `false`. |
+| F5 | high | Revision 1's release activated `.#matrix-machine-release`, which advances the worker generation (owner confirmation required), and edited `src/agent_mcp.rs`, which ships only with workers. `main` already differs from the pinned `cowboy-workers` interface (`components/wire/src/machine_protocol.rs`, `managed_calls/protocol.rs`), so `.#matrix-machine-host-release` cannot be built until the pin advances. | §7: every owner-mandated default ships in a Controller release plus Plugin releases (R1). Machine-side items (preflight, Codex background guard) are merged dormant and activated only in the owner-confirmed Machine release (R2). `src/agent_mcp.rs` is not changed: it already maps absent status keys to `false`. |
 | F6 | high | The new logical `delivery:"steer"` with atomic fallback would compose an asynchronous steer outcome (reported by the worker) with a durable re-queue inside one operation; a crash between them risks duplicate delivery. It saves one in-turn tool call in a rare scenario. | D20: no new delivery mode; the scenario table uses the existing modes and the `not_delivered` receipt. |
 | F7 | high | Drain-time coalescing rewrites the Phase 2A notice ledger (multi-claim, SQL echo projection) and its default 2 s debounce adds latency, against the hard standard. Its motivating incident (three stale `bg-command-notice` wakes) is already removed: Codex/Claude no longer start Matrix commands, and reading a terminal command already withdraws its notice. | Deferred. D21 adds a record-only drain metric so the remaining opportunity can be measured first. |
 | F8 | medium | Revision 1 D22 already exists: `background_commands.rs:614` and `subagents.rs:1083/1125` withdraw notices on terminal reads; `peer_notices.rs:444` withdraws reminders when a watch settles. | Removed. |
@@ -202,7 +202,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
 
   Post-edit default: `Inject` if `post_edit_inject` matches, else `Shadow` if
   `post_edit_observe` matches, else `Off`. *Reason:* fleet-wide operator
-  switches enforced by the Controller belong in `cowboy-service.toml`
+  switches enforced by the Controller belong in `matrix-service.toml`
   (`docs/configuration.md` "Where a setting belongs"); a selector list is the
   Provider × run-mode axis (F4).
 - **D4 — Per-session override.** Settings key `session_capabilities:<session_id>`
@@ -578,7 +578,7 @@ frozen). `queue.options` reports each target's exact controls.
 - **R1 — standing authorization (routine merge/deploy).**
   1. After T1–T4 are integrated, merged with the latest `origin/main`, and
      `nix develop -c just check-compact` passes on that exact commit: push to
-     `origin/main`, build `.#cowboy-controller-release` from the clean commit,
+     `origin/main`, build `.#matrix-controller-release` from the clean commit,
      activate it through the machine-owned Matrix component activator, and
      verify the component receipt, `/healthz`, `/version` and Machine presence.
      Then verify from sessions: `matrix_status` omits

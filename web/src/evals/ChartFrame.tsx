@@ -84,7 +84,7 @@ export function QueryJson({ source }: { source: FrameSource }) {
         maxHeight: uiSize(260),
         overflow: "auto",
         fontSize: UI_TYPE.sm,
-        fontFamily: "var(--cowboy-font-mono, ui-monospace, monospace)",
+        fontFamily: "var(--matrix-font-mono, ui-monospace, monospace)",
         bgcolor: tokens.surface.inset,
         border: `1px solid ${tokens.border.subtle}`,
         borderRadius: `${UI_RADIUS.control}px`,

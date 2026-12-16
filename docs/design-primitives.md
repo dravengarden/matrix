@@ -3,7 +3,7 @@
 This document distills Matrix's actual product contracts, frontend codebase
 (`web/src/`, `components/app-shell/`, `components/provider-ui/`, `plugins/*`),
 and UX specifications into concrete **Matrix Design Primitives**, a complete
-**Cowboy-level vs. Provider-level component inventory**, and the **Storybook 11**
+**Matrix-level vs. Provider-level component inventory**, and the **Storybook 11**
 architecture used for rapid visual testing, real-component prototyping, and
 executable design artifacts.
 
@@ -43,7 +43,7 @@ down for passive beginners.
   one-size-fits-all responsive layout.
 - **Infinite extensibility without sacrificing coherence**: New AI Providers,
   MCP/DOM widgets, editor plugins, machines, and accounts plug into bounded
-  Cowboy-owned slots and declarative contracts while Matrix guarantees layout,
+  Matrix-owned slots and declarative contracts while Matrix guarantees layout,
   accessibility, motion, theming, and security invariants.
 
 ---
@@ -215,7 +215,7 @@ down for passive beginners.
 
 ### 2.5 Infinite Extensibility: Cowboy-Level vs. Provider-Level Boundary
 
-Matrix enforces a **hard architectural wall** between Cowboy-owned UI and
+Matrix enforces a **hard architectural wall** between Matrix-owned UI and
 Provider-owned presentation:
 
 | Dimension | Cowboy-Level (`@cowboy/app-shell` + `web/src/`) | Provider-Level (`@cowboy/provider-ui` + `plugins/*/provider.json`) |

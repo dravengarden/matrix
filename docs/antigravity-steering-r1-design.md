@@ -9,11 +9,11 @@ Status: design, revision 10 (2026-11-24; rebased onto origin/main fe5171504 wher
 - **`agy` 1.5.14 (`google-antigravity-cli`) has no native mid-turn steering RPC.** It accepts user-role input only via `session/prompt`; tool results carry no owner authority. Any steering mechanism on `agy` 1.5.14 must wait for the active `session/prompt` to finish before dispatching the follow-up `session/prompt`.
 - **Queue-Backed Wrap-Up Steering:**
   1. **Authoritative delivery reuses Matrix's exact existing C-auth front-of-queue `sessions.queue` admission** (`front = true`, `DeliveryOrigin::Owner`, same write-behind queue persistence, `cmid` deduplication while queued/dispatched/echoed, multi-block echoes, `Edit`/`Delete`/`Clear`/`Retry`, and `UndeliveredPrompt` semantics as existing `Inbound::Submit { front: true }` and HTTP `front: true`). Zero new database tables, zero custom persistence transactions, zero parallel receipt state machines, and zero WebSocket-loop blocking.
-  2. **Stateless, payload-free, target-fenced `WrapUpHint`:** when an Owner front-queues a substantive wrap-up steer with an explicit captured target against a live, non-paused, non-editing, non-compacting Antigravity turn, the Controller attempts a best-effort, **zero-owner-text** `WrapUpHint` over dedicated bounded, reliable-first channels at every hop (bypassing shared FIFOs), targeted to exact `(worker_epoch, turn_id)` -> `attemptNonce`. The proxy attaches at most one fixed Cowboy-authored advisory note to the next root facade tool result asking the model to finish its current step briefly.
+  2. **Stateless, payload-free, target-fenced `WrapUpHint`:** when an Owner front-queues a substantive wrap-up steer with an explicit captured target against a live, non-paused, non-editing, non-compacting Antigravity turn, the Controller attempts a best-effort, **zero-owner-text** `WrapUpHint` over dedicated bounded, reliable-first channels at every hop (bypassing shared FIFOs), targeted to exact `(worker_epoch, turn_id)` -> `attemptNonce`. The proxy attaches at most one fixed Matrix-authored advisory note to the next root facade tool result asking the model to finish its current step briefly.
   3. **Normal clean turn boundary:** when turn 1 finishes, Matrix runs ordinary `Ledger::finish_turn`, `Facade.endTurn`, and `Subagents.finish` cleanly, then `Hub::try_drain` immediately dispatches the front-queued Owner prompt as turn 2.
   4. **Proxy-local root Stop latency fix:** bundled into P2 `proxy.mjs` so root `session/cancel` bypasses `this.queue` synchronously, cancels unwritten reservations in a separate `reservedTurns` map (without unsealing managed output or mutating compaction state), immediately forwards `session/cancel` to `agy`, and shares one per-attempt cleanup barrier with prompt completion that preserves the full 60-second root command-stop confirmation window.
 - **Trust domains:**
-  - **Trusted:** Controller, Machine broker (`cowboy-machine`), runtime worker (`cowboy-acp-worker`), and target execution keeper (`cowboy-execution-host`). C-auth (`6be003ec6`) establishes `RequestCaller` (`Person` / `Automation` / `Agent` / `Matrix`) from verified credentials and persists authoritative `DeliveryOrigin` in `prompt_dispatches`.
+  - **Trusted:** Controller, Machine broker (`cowboy-machine`), runtime worker (`matrix-acp-worker`), and target execution keeper (`matrix-execution-host`). C-auth (`6be003ec6`) establishes `RequestCaller` (`Person` / `Automation` / `Agent` / `Matrix`) from verified credentials and persists authoritative `DeliveryOrigin` in `prompt_dispatches`.
   - **Untrusted:** `agy` and `agy-proxy` (`cowboy-antigravity-acp`, running inside `account_sandbox_v1` as `cga-<key>`), tool output, agent text, delegated Agent API peers, and legacy components below Machine protocol 53 / runtime protocol 8. Because `WrapUpHint` carries zero owner text and never controls queue admission or transcript echoes, an untrusted proxy can neither forge delivery nor inject Owner text.
   - **Out of scope:** Same-UID local processes on Controller/Machine hosts (existing C-auth boundary), C-budget (`session_owner_turns`), Plan Mode (`R3`), queued-row Steer for Antigravity (§5), and Controller/broker `RemoteRuntime::send_pending` / `reset_admission` changes.
 
@@ -55,11 +55,11 @@ Zero database migrations. `cowboy-wire` remains a leaf crate with zero dependenc
 - **Signed launch binding:** P2 ships on the existing signed manifest surface as Antigravity Plugin **`version = "0.2.35"`** (`cowboy-antigravity-acp` `1.0.27`). Every signed Antigravity release `>= 0.2.35` MUST preserve dual metadata stripping below. At worker launch, the broker verifies the signed installed release and supplies authoritative `launch.provider`, `launch.provider_version`, and `launch.provider_generation_digest` to the worker.
 - **Single ACP `initialize` metadata location & dual vendor-flag stripping:**
   - `src/acp.rs` reads top-level `init.meta` (`result._meta`, matching `src/acp.rs:3837`), NOT `agentCapabilities._meta`.
-  - P2 `proxy.mjs` always deletes **both** upstream `result._meta.steering` AND upstream `result._meta["cowboy.dev/wrapUpSteering"]` before stamping (only when `!this.managed`):
+  - P2 `proxy.mjs` always deletes **both** upstream `result._meta.steering` AND upstream `result._meta["matrix.dev/wrapUpSteering"]` before stamping (only when `!this.managed`):
     ```json
     "result": {
       "_meta": {
-        "cowboy.dev/wrapUpSteering": {
+        "matrix.dev/wrapUpSteering": {
           "v": 1,
           "adapter": "cowboy-antigravity-acp"
         }
@@ -73,7 +73,7 @@ Zero database migrations. `cowboy-wire` remains a leaf crate with zero dependenc
        - `launch.provider == "antigravity"`
        - `!state.sink.session_is_managed_read_only(&session_id)`
        - Broker-verified signed `launch.provider_version` parses as semver `>= 0.2.35` AND `launch.provider_generation_digest` is present (non-empty)
-       - Top-level `init.meta["cowboy.dev/wrapUpSteering"]` has `v == 1` and `adapter == "cowboy-antigravity-acp"`.
+       - Top-level `init.meta["matrix.dev/wrapUpSteering"]` has `v == 1` and `adapter == "cowboy-antigravity-acp"`.
     3. Compute `effective_wrap_up_steering = raw_wrap_up_eligible && peer_protocol.load() >= 8`.
   - `worker.rs` stores `raw_wrap_up_eligible` on `Shared` and recomputes `effective_wrap_up_steering` on every `Frame::Welcome` and reconnect, emitting refreshed `Frame::Snapshot` + `CURRENT_TURN_CAPABILITIES_UPDATE` (`"currentTurn": false`, `"nextCheckpoint": false`, `"wrapUpSteering": bool`).
 
@@ -158,10 +158,10 @@ Controller attempts `supervisor.send_wrap_up_hint(&session_id, target)` **only w
 Across hops:
 1. **P2-gated Worker prompt nonce & exact `turn_id` (`src/worker.rs:992,:1086`, `src/acp.rs`):**
    - `worker.rs` carries the exact runtime `turn_id` published in `TurnStarted` inside `AgentCommand::Prompt` into `ActivePrompt { turn_id, attempt_nonce: Option<String>, compacting, ... }`.
-   - **Pre-P2 isolation:** `src/acp.rs` generates a fresh random 128-bit hex `attempt_nonce` and injects `params._meta["cowboy.dev/attemptNonce"]` **ONLY when `raw_wrap_up_eligible == true`** (verified signed launch `>= 0.2.35` AND live P2 `initialize` handshake). On pre-P2 Antigravity launches, `attempt_nonce` is `None` and zero private metadata is injected.
+   - **Pre-P2 isolation:** `src/acp.rs` generates a fresh random 128-bit hex `attempt_nonce` and injects `params._meta["matrix.dev/attemptNonce"]` **ONLY when `raw_wrap_up_eligible == true`** (verified signed launch `>= 0.2.35` AND live P2 `initialize` handshake). On pre-P2 Antigravity launches, `attempt_nonce` is `None` and zero private metadata is injected.
    - On coalesced `pending_wrap_up_hint` wakeup: `src/acp.rs` verifies `effective_wrap_up_steering`, `!managed_read_only`, `worker_epoch == target.worker_epoch`, `active_prompt.turn_id == target.turn_id`, `!active_prompt.compacting`, `!cancelled`, AND `let Some(nonce) = active_prompt.attempt_nonce.as_deref()`, then sends payload-free `cowboy/wrapUpHint { sessionId: acp_id, attemptNonce: nonce }`.
 2. **Proxy nonce stripping & ambiguous-boundary hint suppression (`proxy.mjs`, `facade.mjs:193,:299`):**
-   - In `proxy.mjs:fromClient` on `session/prompt`: **synchronously** copies `params?._meta?.["cowboy.dev/attemptNonce"]` into the `reservedTurns` entry (`reserved.attemptNonce`) BEFORE any `await`, and **strips `params._meta["cowboy.dev/attemptNonce"]`** (deleting `_meta` if empty) BEFORE forwarding `session/prompt` to `agy`.
+   - In `proxy.mjs:fromClient` on `session/prompt`: **synchronously** copies `params?._meta?.["matrix.dev/attemptNonce"]` into the `reservedTurns` entry (`reserved.attemptNonce`) BEFORE any `await`, and **strips `params._meta["matrix.dev/attemptNonce"]`** (deleting `_meta` if empty) BEFORE forwarding `session/prompt` to `agy`.
    - Creates ONE shared `wrapUp = { pending: false, delivered: false }` latch inside the reservation and passes it into `runtime.facade.beginTurn(sessionId, { wrapUp })` when promoted to `ACTIVE`.
    - `cowboy/wrapUpHint` bypasses `this.queue` synchronously; looks up `this.turns.get(sessionId) ?? this.reservedTurns.get(sessionId)` and is accepted ONLY when `typeof attemptNonce === "string" && entry.attemptNonce === attemptNonce`, `!this.managed`, `!this.subagents.owns(sessionId)`, `!entry.compacting`, `!entry.cancelled`, `!entry.structured`, and `!entry.wrapUp.delivered` -> sets `entry.wrapUp.pending = true`.
    - **Relay-scoped ambiguous-boundary suppression against delayed MCP requests (handles delayed calls even across an intervening clean zero-MCP turn!):**
@@ -240,7 +240,7 @@ Across hops:
        4. `--default-reader-release`: separate default-reader startup test input (**kept strictly separate from rollback selection**)
        *(Record all 4 immutable store roots and a fresh conformance receipt before cutover.)*
      - **OVH Machine (1 artifact, `tools/ovh-machine-host-release.sh:36-39`):**
-       5. Plain `.#cowboy-machine-release` deployed via `tools/ovh-machine-host-release.sh --workers`.
+       5. Plain `.#matrix-machine-release` deployed via `tools/ovh-machine-host-release.sh --workers`.
    - **Maintenance Gate:** Pause for explicit Owner go-ahead before executing live Hawk Machine and OVH Machine worker pin cutover.
 2. **Slice P2 (`cowboy-antigravity-acp` `1.0.27` + 7-plugin closure + Antigravity Plugin `0.2.35`, zero unknown manifest fields):**
    - Verified to install and launch on both pre-53 rollback Machines and protocol 53/8 Machines.
@@ -266,7 +266,7 @@ Across hops:
 ## 7. Verification Plan
 
 - **Crate graph & schema compatibility:** `cargo check --workspace`, `just check-module-layers`, `just structure-check`; verify `DeliveryTarget` in `cowboy-wire` creates zero crate cycles; test P2 `0.2.35` install/launch on pre-R1 `PluginManifest` / `ProviderPackage` decoders.
-- **Mixed-version, outer/inner protocol & pre-P2 nonce isolation:** cover all rows of §3.3 (including surviving retained workers across Controller rollback, `Machine 52 + Runtime 8`, `Machine 53 + Runtime 7`, and exact wire bytes received by `agy` under a pre-P2 adapter proving ZERO `cowboy.dev/attemptNonce` leaks), explicit `(outer_machine_protocol, runtime_protocol)` passing during `Frame::Welcome` adoption, `WorkerPeer.negotiated_protocol` retention, `delivery_controls.next_checkpoint == false` clamping, missing `launch.provider` fail-closed at broker, and config-reload recomputation from raw observations.
+- **Mixed-version, outer/inner protocol & pre-P2 nonce isolation:** cover all rows of §3.3 (including surviving retained workers across Controller rollback, `Machine 52 + Runtime 8`, `Machine 53 + Runtime 7`, and exact wire bytes received by `agy` under a pre-P2 adapter proving ZERO `matrix.dev/attemptNonce` leaks), explicit `(outer_machine_protocol, runtime_protocol)` passing during `Frame::Welcome` adoption, `WorkerPeer.negotiated_protocol` retention, `delivery_controls.next_checkpoint == false` clamping, missing `launch.provider` fail-closed at broker, and config-reload recomputation from raw observations.
 - **Queue-backed admission & caller routing:**
   - `FrontSubmitOutcome`: unit tests covering all 5 variants (`Refused`, `Duplicate`, `DispatchedImmediately`, `QueuedFront`, and `QueuedFallback` on BOTH `TrySendError::Full` AND `TrySendError::Closed`) confirming `QueuedFallback` returns `queued` with `hinted: false` and `Refused` returns `404`/`409` or `cmid`-addressed WS error.
   - Substantive content validation: empty/whitespace-only text blocks (`[{"type":"text","text":""}]`) rejected on BOTH HTTP `delivery: "wrap_up"` (`400`) and WS `Inbound::Submit { wrap_up: true }` (`cmid`-addressed refusal, no queue insert, no hint).

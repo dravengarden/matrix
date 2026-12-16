@@ -1,3 +1,5 @@
+import { formatAttachmentToken } from "./attachments";
+
 interface InlineImageInsertionAttachment {
   id: string;
   name: string;
@@ -16,7 +18,7 @@ export interface InlineImageInsertion {
  * the left edge and turned a two-image composer into a ~290px mostly-blank
  * card. Consecutive images share one image row and flow across it instead. */
 const IMAGE_ONLY_LINE_RE =
-  /^\s*(?:!\[[^\]]*\]\(cowboy-att:[^)]+\)\s*)+$/;
+  /^\s*(?:!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)[^)]+\)\s*)+$/;
 
 export function isImageOnlyLine(text: string): boolean {
   return IMAGE_ONLY_LINE_RE.test(text);
@@ -32,7 +34,7 @@ export function inlineImageTokenSpans(
   value: string,
 ): { from: number; to: number }[] {
   const tokens: { from: number; to: number }[] = [];
-  const pattern = /!\[[^\]]*\]\(cowboy-att:[^)]+\)/g;
+  const pattern = /!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)[^)]+\)/g;
   for (const match of value.matchAll(pattern)) {
     tokens.push({ from: match.index, to: match.index + match[0].length });
   }
@@ -94,10 +96,9 @@ export function inlineImageInsertion(
   const lead = from !== lineStart ? "\n" : "";
   // One image row, not one row per picture: the tokens sit side by side and the
   // row wraps like text once it runs out of width.
-  const body = attachments.map((attachment) => {
-    const label = attachment.name.replaceAll("]", "");
-    return `![${label}](cowboy-att:${attachment.id})`;
-  }).join("");
+  const body = attachments
+    .map((attachment) => formatAttachmentToken(attachment.name, attachment.id))
+    .join("");
 
   // Physical v1265: a space on the image line made the caret as tall as
   // the thumbnail and Return still wrote <br> into that 88px line. Keep the

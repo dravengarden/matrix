@@ -9,7 +9,8 @@ export function isModuleLoadError(error: Error): boolean {
 }
 
 export function isBundleRecoveryUrl(currentUrl: string): boolean {
-  return new URL(currentUrl).searchParams.has("cowboy-recover");
+  const params = new URL(currentUrl).searchParams;
+  return params.has("matrix-recover") || params.has("cowboy-recover");
 }
 
 export function forcedBundleRecoveryUrl(

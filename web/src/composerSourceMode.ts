@@ -1,5 +1,6 @@
 import { persisted, useStore } from "@cowboy/state-store";
 import { reportRichTextSourceModeToggle } from "./composer/richtextTelemetry";
+import { createDualKeyStorage } from "./storageCompat";
 
 // Obsidian's "Source mode" for the composer. The DOCUMENT never changes — it is
 // literal GFM either way — only whether mdlive renders it inline. In source mode
@@ -12,7 +13,8 @@ import { reportRichTextSourceModeToggle } from "./composer/richtextTelemetry";
 // preference, and the compact composer, the fullscreen editor, and the
 // queue/draft editors must never disagree about how the same markdown is shown.
 // Per device (localStorage), stored as "1"/"0" like the other composer prefs.
-const sourceMode = persisted("cowboy:source-mode", false, {
+const sourceMode = persisted("matrix:source-mode", false, {
+  ...createDualKeyStorage("matrix:source-mode", "cowboy:source-mode"),
   serialize: (on) => (on ? "1" : "0"),
   deserialize: (s) => s === "1",
 });

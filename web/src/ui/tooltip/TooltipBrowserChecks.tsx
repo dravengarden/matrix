@@ -454,7 +454,7 @@ export async function runTooltipBrowserChecks() {
   const host = document.createElement("div");
   document.body.append(host);
   document.documentElement.style.setProperty("--cowboy-ui-unit", "10.4px");
-  document.documentElement.style.setProperty("--cowboy-desktop-status-clearance", "48px");
+  document.documentElement.style.setProperty("--matrix-desktop-status-clearance", "48px");
   const root = createRoot(host);
   let suppressed = false;
   let controlled = false;

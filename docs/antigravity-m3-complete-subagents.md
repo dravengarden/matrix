@@ -2,7 +2,7 @@
 
 **Status**: Design Revision 4 (finalized pre-implementation spec; closes all Round 1, Round 2, and Round 3 findings from `call-90a712939d6264f82a00fc7f`, `call-a8fc40446f91ac51f495ef27`, and `call-45232be04d514641fb456b63`)
 **Scope**: Stage 2 (`feat/m3-complete-subagents`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, release `3.174.0`, Machine protocol 57).
-**Out of scope**: Stage 3 (Cowboy-hosted Swarm) and Stage 4 (Target-hosted `run_workflow`).
+**Out of scope**: Stage 3 (Matrix-hosted Swarm) and Stage 4 (Target-hosted `run_workflow`).
 
 ---
 
@@ -20,7 +20,7 @@ That baseline leaves four concrete gaps:
 **Goals of M3**:
 - Expose a unified, backward-compatible 5-tool Antigravity surface: `Subagent`, `SendSubagentMessage`, `ManageSubagents`, `DefineSubagent`, and `StopSubagent`.
 - Preserve **100% of Matrix's execution `Ledger` invariants** — never admitting Target Machine requests outside an active turn.
-- Require **zero target-execution protocol or `executorDigest` bump** (`cowboy-execution-host` is untouched; reuses existing `Action::Prepare` with `base_session_id` + `include_uncommitted` from protocol 54, existing `PreparationV1` creation-intent lifecycle, and existing `ExecutionBinding` keepers). Adds one fail-closed runtime-broker launch-policy gate (`SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION = 58` on `MACHINE_PROTOCOL_VERSION`) so Tier B `subagent_policy` always travels through trusted launch input (`StartSession` -> worker `--subagent-policy` -> 0600 execution `descriptor`), never optional Matrix MCP.
+- Require **zero target-execution protocol or `executorDigest` bump** (`matrix-execution-host` is untouched; reuses existing `Action::Prepare` with `base_session_id` + `include_uncommitted` from protocol 54, existing `PreparationV1` creation-intent lifecycle, and existing `ExecutionBinding` keepers). Adds one fail-closed runtime-broker launch-policy gate (`SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION = 58` on `MACHINE_PROTOCOL_VERSION`) so Tier B `subagent_policy` always travels through trusted launch input (`StartSession` -> worker `--subagent-policy` -> 0600 execution `descriptor`), never optional Matrix MCP.
 - Reuse Matrix's **durable completion-notice engine** with dedicated `subagent_turns` + `subagent_notices` tables and a prefix-dispatched `NoticeKind` enum across all notice/recovery/origin paths.
 - Reuse Matrix's **native `SUBAGENT_UPDATE` (`cowboy_subagent`)** UI rows with Controller-owned Stop routing (`sessions.cancel_subagent`) so Tier B rows work seamlessly even when the parent is hibernated.
 
@@ -33,7 +33,7 @@ M3 separates subagent execution into two clean, honest tiers behind one unified 
 | Dimension | Tier A — Fast In-Turn Proxy Subagent | Tier B — Durable Cross-Turn & Isolated-Worktree Subagent |
 |---|---|---|
 | **Selection trigger** | `workspace: "inherit"` AND `background: false` (default) | `workspace: "share"` OR `workspace: "branch"` (required when `background: true`; Tier B has **no** `inherit` mode) |
-| **Runtime host** | Native child `agy` session inside parent's OVH `agy` process (`subagents.mjs`) | First-class Matrix child Session (`system: false`, tagged `subagent_parent_id: Some(parent)`) with its own `cowboy-execution-host` keeper & `Ledger` |
+| **Runtime host** | Native child `agy` session inside parent's OVH `agy` process (`subagents.mjs`) | First-class Matrix child Session (`system: false`, tagged `subagent_parent_id: Some(parent)`) with its own `matrix-execution-host` keeper & `Ledger` |
 | **Startup & RAM** | ~1 s, ~10 MB incremental RAM | Normal Antigravity session (~320 MB active on OVH); because `system: false`, **eligible for normal OVH capacity/memory hibernation when idle** (prioritized ahead of ordinary user sessions) |
 | **Target workspace** | Parent's canonical workspace root (`inherit`) | Always an isolated Git worktree prepared by `execution/sessions.rs` via `Action::Prepare { base_session_id: Some(parent_session_id), include_uncommitted: Some(false for share \| true for branch) }`; fails closed unless `WorkspaceLocation::is_isolated_for(child_id)` holds (`worktree_id == child_id && cwd != source_path && !path_is_descendant(cwd, source_path)`) |
 | **Read-only enforcement (`enable_write_tools: false`)** | Facade-enforced at both `tools/list` and `tools/call` (zero shell / write tools exposed on that child channel) | **Trusted-launch-input defense-in-depth** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 execution `descriptor.subagent_policy`, NEVER optional Matrix MCP!): (1) trusted Rust `worker_execution` mutation socket refuses mutating `fs/*`, `process/write`, and all `process/start` except fixed-shape read-only `SearchFiles` `rg` and startup readiness probe; (2) `antigravity-acp` `launch.mjs`/`facade.mjs` fail closed on missing/malformed policy and omit/refuse write/command/subagent tools; (3) isolated `share`/`branch` worktree never touches parent's working tree. **Still distinct from target-keeper enforcement** — for target-keeper-enforced read-only cross-turn analysis over a snapshot, use `matrix_execute calls.start` (`ManagedChildV1` / `read-only-v1`). |
@@ -47,7 +47,7 @@ M3 separates subagent execution into two clean, honest tiers behind one unified 
 
 ## 3. Tool Surface & Schemas (`antigravity-acp`)
 
-All five tools stay inside the closed `mcp_cowboy_*` facade namespace. Existing `Subagent` and `StopSubagent` signatures remain 100% backward-compatible.
+All five tools stay inside the closed `mcp_matrix_*` facade namespace. Existing `Subagent` and `StopSubagent` signatures remain 100% backward-compatible.
 
 ### 3.1 `DefineSubagent`
 
@@ -244,7 +244,7 @@ Tier B child sessions are created with **`system: false`** and a dedicated **`su
     - **Tool & lifecycle gates**: refuse `subagents.*`, `commands.*`, `calls.*`, `review.*`, `sessions.create/duplicate/delete`, `queue.submit`, `matrix_execute` mutations, `wrap_up`, `rollover`, `superagent` coordination, and direct user Trash (parent Kill / Delete owns lifecycle).
     - **Folder MCP defaults gate**: in `mcp_bindings::defaults::apply` (`execution/sessions.rs:494`) and `mcp_bindings::defaults::execution_machine` (`defaults.rs:93`), skip applying folder MCP defaults whenever `meta.subagent_parent_id.is_some()` AND `!meta.subagent_policy.map(|p| p.enable_mcp_tools).unwrap_or(false)` (fail-closed if policy missing!).
   - **Trusted launch-input delivery of `subagent_policy` (NEVER via optional Matrix MCP!)**:
-    - Add additive `#[serde(default, skip_serializing_if = "Option::is_none")] pub subagent_policy: Option<SubagentLaunchPolicy>` on `StartSession` (`components/wire/src/runtime_wire.rs`), gated by `SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION = 58` (`MACHINE_PROTOCOL_VERSION = 58`; target `cowboy-execution-host` protocol and `executorDigest` remain untouched).
+    - Add additive `#[serde(default, skip_serializing_if = "Option::is_none")] pub subagent_policy: Option<SubagentLaunchPolicy>` on `StartSession` (`components/wire/src/runtime_wire.rs`), gated by `SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION = 58` (`MACHINE_PROTOCOL_VERSION = 58`; target `matrix-execution-host` protocol and `executorDigest` remain untouched).
     - Controller populates `StartSession.subagent_policy` from persisted `meta.subagent_policy` for every session with `subagent_parent_id.is_some()`. **Fail-closed**: if `subagent_parent_id.is_some()` lacks a valid persisted `subagent_policy` OR the runtime Machine's negotiated protocol `< 58`, Controller refuses to launch the child (never defaults to writable or MCP-enabled!).
     - Machine broker (`components/machine/src/machine_broker/worker_launch.rs`) verifies the selected worker binary supports `--subagent-policy` (`ensure_worker_accepts_subagent_policy`, failing closed if absent) and passes `--subagent-policy <json>` to `cowboy worker`.
     - `cowboy worker` (`WorkerArgs.subagent_policy`):
@@ -365,10 +365,10 @@ Every Tier B `subagents.start` follows Matrix's single-driver preparation archit
 
 ### Rollout Order (Explicitly Accounting for `extension_broker.rs` Worker Pin & Protocol 58!)
 1. **Step 1 — Publish & Converge `3.175.0` Plugins (`antigravity 0.2.55` + companion Providers)**: Tier A upgrades (`DefineSubagent`, `research` read-only, multi-turn `SendSubagentMessage`, `ManageSubagents`, strict child MCP allowlist) go live immediately; Tier B (`background`, `share`/`branch`) stays cleanly hidden until Steps 2–3.
-2. **Step 2 — Deploy Controller (`cowboy-controller-release`) on Hawk**: Applies additive migrations `0105`/`0080`, enables `subagents.*` Agent API, `subagent_notices`, UI Stop routing, external prompt gate, and `agent_api::status` capability reporting (stays `worktrees: false` until runtime Machine reaches protocol 58!).
+2. **Step 2 — Deploy Controller (`matrix-controller-release`) on Hawk**: Applies additive migrations `0105`/`0080`, enables `subagents.*` Agent API, `subagent_notices`, UI Stop routing, external prompt gate, and `agent_api::status` capability reporting (stays `worktrees: false` until runtime Machine reaches protocol 58!).
 3. **Step 3 — `cowboy-workers` Pin Promotion & Machine Worker-Bundle Rollout (`extension_broker.rs` + protocol 58)**:
-   - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `execution-keeper-conformance` (12/12) — `cowboy-execution-host` is unchanged.
-   - Advance `inputs.cowboy-workers` to the pushed `origin/main` commit, build & activate **`cowboy-machine-writer-host-release`** on Hawk (and OVH Machine maintenance so OVH broker reaches protocol 58, passes `--subagent-policy`, and OVH workers forward `durableSubagents`/`subagentWorktrees` and enforce `channelKind: "subagent"`).
+   - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `execution-keeper-conformance` (12/12) — `matrix-execution-host` is unchanged.
+   - Advance `inputs.cowboy-workers` to the pushed `origin/main` commit, build & activate **`matrix-machine-writer-host-release`** on Hawk (and OVH Machine maintenance so OVH broker reaches protocol 58, passes `--subagent-policy`, and OVH workers forward `durableSubagents`/`subagentWorktrees` and enforce `channelKind: "subagent"`).
    - Note: `extension_broker.rs` also forwards the bounded `experimental` capability map, eliminating worker-pin dependency for Stage 3/4 capability flags!
 4. **Step 4 — Live Production Acceptance**: Verify Tier A (`DefineSubagent` + `research` read-only including `SearchFiles` + multi-turn `SendSubagentMessage` across parent turns) and Tier B (`workspace: "share"` + `background: true` -> parent idle -> `[Matrix]` durable wakeup notice -> `ManageSubagents(kill)` verified target keeper stopped & child `deleted_at` committed, plus read-only Tier B `research` proving `SearchFiles` succeeds while `RunCommand`/`WriteFile` fail closed).
 

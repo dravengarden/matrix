@@ -1,6 +1,7 @@
 import { apiFetchStatus } from "./api/httpClient";
 import { persisted, useStore } from "@cowboy/state-store";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createDualKeyStorage } from "./storageCompat";
 import type { TaskSummary } from "./backgroundTaskSummaries";
 import type { ManagedCallSummary } from "./managedCalls";
 import type { Subagent } from "./subagents";
@@ -40,7 +41,8 @@ export function subagentMarker(subagent: Subagent): string {
 // Device-local presentation state
 
 // The local cache makes acknowledgement immediate; bootstrap merges account state.
-const acknowledgements = persisted<string[]>("cowboy:background-tasks:ack", [], {
+const acknowledgements = persisted<string[]>("matrix:background-tasks:ack", [], {
+  ...createDualKeyStorage("matrix:background-tasks:ack", "cowboy:background-tasks:ack"),
   serialize: (value) => JSON.stringify(value.slice(-500)),
   deserialize: (raw) => {
     try {

@@ -5,7 +5,7 @@ import {
   UI_RADIUS,
   UI_TYPE,
   UI_WEIGHT,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   type UiTone,
   uiSize,
 } from "../tokens/designTokens";
@@ -235,7 +235,7 @@ const DEFAULT_SCOPES: readonly FuzzyPickerScope[] = [
   { id: "commands", label: "Commands" },
 ];
 
-function fuzzyPickerRootSx(tokens: CowboyUiTokens, sx: SxProps<Theme> | undefined): SxProps<Theme> {
+function fuzzyPickerRootSx(tokens: MatrixUiTokens, sx: SxProps<Theme> | undefined): SxProps<Theme> {
   return [
     {
       display: "flex",
@@ -276,7 +276,7 @@ function PickerHeader({
   scope: string;
   scopes: readonly FuzzyPickerScope[];
   state: PickerSearchState<FuzzyPickerItem>;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onFocusInput: () => void;
   onBlurInput: (next: Element | null) => void;

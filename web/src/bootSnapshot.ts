@@ -1,3 +1,4 @@
+import { readNativeGlobal } from "./nativeBridge";
 import { isStallActivityBusy } from "./stallContext";
 import { isUiTelemetryBusy } from "./uiTelemetry";
 
@@ -120,7 +121,7 @@ export function scopedSelector(selector: string): string {
  * scale (every `rem` depends on it), the canvas colour, and Matrix's own
  * custom properties. Mirrors the allow-list in `index.html`. */
 export function restorableHtmlStyle(name: string): boolean {
-  return /^(font-size|background-color|--(cowboy|vv|kb|cb)-[\w-]+)$/.test(name);
+  return /^(font-size|background-color|--(matrix|cowboy|vv|kb|cb)-[\w-]+)$/.test(name);
 }
 
 /** Attributes that must not survive into a static copy. `id` stays: the shadow
@@ -476,7 +477,7 @@ interface BootHandle {
 /** The live app has painted what the user came for: let the overlay go. Two
  * frames later, so that paint is on screen before the cross-fade starts. */
 export function signalBootReady(): void {
-  const boot = (globalThis as { __cowboyBoot?: BootHandle }).__cowboyBoot;
+  const boot = readNativeGlobal<BootHandle>("__matrixBoot", "__cowboyBoot");
   if (boot === undefined || boot.done) return;
   const frame = globalThis.requestAnimationFrame ?? ((run: () => void) => setTimeout(run, 16));
   frame(() => frame(() => boot.ready()));

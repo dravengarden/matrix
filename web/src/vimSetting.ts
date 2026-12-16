@@ -1,5 +1,6 @@
 import { type KvStorage, type StorageChanges, persisted, useStore } from "@cowboy/state-store";
 import { DEFAULT_VIM_CONFIG_SOURCE } from "./desktop/vim/vimConfig";
+import { createDualKeyStorage } from "./storageCompat";
 
 // Vim-mode preference, persisted + reactive across the app (the composer reads
 // it; the Settings toggle writes it) without prop-drilling. Vim itself is
@@ -9,10 +10,12 @@ import { DEFAULT_VIM_CONFIG_SOURCE } from "./desktop/vim/vimConfig";
 // survive the state-store migration).
 export const VIM_DEFAULT = true;
 
+export const VIM_STORAGE_KEY = "matrix:vim";
+export const LEGACY_VIM_STORAGE_KEY = "cowboy:vim";
+
 export function createVimStore(storage?: KvStorage, changes?: StorageChanges) {
-  return persisted<boolean>("cowboy:vim", VIM_DEFAULT, {
-    ...(storage && { storage }),
-    ...(changes && { changes }),
+  return persisted<boolean>(VIM_STORAGE_KEY, VIM_DEFAULT, {
+    ...createDualKeyStorage(VIM_STORAGE_KEY, LEGACY_VIM_STORAGE_KEY, storage, changes),
     serialize: (on) => (on ? "1" : "0"),
     deserialize: (s) => (s === "0" ? false : s === "1" ? true : VIM_DEFAULT),
   });
@@ -34,7 +37,8 @@ export function setVimSetting(on: boolean): void {
 
 // The user's Vim configuration (a vimrc subset, see desktop/vim/vimConfig.ts),
 // kept beside the on/off intent on this device.
-const vimConfig = persisted("cowboy:vim-config", DEFAULT_VIM_CONFIG_SOURCE, {
+const vimConfig = persisted("matrix:vim-config", DEFAULT_VIM_CONFIG_SOURCE, {
+  ...createDualKeyStorage("matrix:vim-config", "cowboy:vim-config"),
   serialize: (text) => text,
   deserialize: (text) => text,
 });

@@ -3,8 +3,8 @@
 // Provider-level views from here so accepted prototypes ship with zero drift.
 
 // Foundations & Theme
-export { CowboyThemeProvider } from "../CowboyThemeProvider";
-export type { CowboyThemeProviderProps } from "../CowboyThemeProvider";
+export { CowboyThemeProvider, MatrixThemeProvider } from "../CowboyThemeProvider";
+export type { CowboyThemeProviderProps, MatrixThemeProviderProps } from "../CowboyThemeProvider";
 
 // Tier 0 — App Shell Primitives
 export {

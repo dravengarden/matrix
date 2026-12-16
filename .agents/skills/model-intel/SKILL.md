@@ -1,11 +1,11 @@
 ---
 name: model-intel
-description: Compile objective, provenance-tracked evidence on which model and reasoning effort fits each task type at what cost (Claude, GPT/Codex, Gemini, Grok, DeepSeek and others), derive flagship/strong/workhorse/value tiers per Cowboy Provider, and propose Recommended preset and review-selection changes. Use when refreshing the model catalog, when a Provider upgrade adds or retires models, or when asked which model or effort a task should use.
+description: Compile objective, provenance-tracked evidence on which model and reasoning effort fits each task type at what cost (Claude, GPT/Codex, Gemini, Grok, DeepSeek and others), derive flagship/strong/workhorse/value tiers per Matrix Provider, and propose Recommended preset and review-selection changes. Use when refreshing the model catalog, when a Provider upgrade adds or retires models, or when asked which model or effort a task should use.
 ---
 
 # Model intel
 
-Keep this skill canonical in the Cowboy repository. It owns the evidence in
+Keep this skill canonical in the Matrix repository. It owns the evidence in
 `models/`; executable presets stay in signed `plugins/<id>/provider.json` and
 are changed only through `/matrix:upgrade` (see `docs/upgrades/agent-provider-upgrades.md`).
 
@@ -24,7 +24,8 @@ are changed only through `/matrix:upgrade` (see `docs/upgrades/agent-provider-up
 | `models/cache-and-telemetry.json` | advisory inventory | per-Provider telemetry coverage and observed prompt-cache TTL notes; never grants runtime capability |
 
 Reference-only measurements (sources whose terms forbid redistribution) stay
-in `$XDG_STATE_HOME/cowboy/model-intel/observations/`. The scorer rejects them
+in `$XDG_STATE_HOME/matrix/model-intel/observations/` (falling back to
+`$XDG_STATE_HOME/cowboy/model-intel/observations/`). The scorer rejects them
 in `models/observations/`; `catalog.json` records the count and digest of
 both input sets so a later audit can tell whether its inputs are complete. Read
 [sources](references/sources.md) for the source registry and rights.
@@ -41,21 +42,21 @@ both input sets so a later audit can tell whether its inputs are complete. Read
    provisional window, a catalog older than 30 days, a Provider release that
    adds/retires/retargets a model, or a material new run. Otherwise answer
    from `models/summary.md`.
-2. **Inventory executable targets.** Read `cowboy call capabilities` and the
+2. **Inventory executable targets.** Read `matrix call capabilities` and the
    signed `configuration_presets`. Refresh model facts from the signed preset details, preserving explicit unknowns and aliases. Run `just model-intel-audit` to validate references; pruning warnings are advisory. Every evaluated executable target in
    `models/targets.toml` must carry the exact preset `values`; the audit
    rejects mismatches. Add a market-research-only target (no `provider`) for a
-   model Cowboy cannot call; it is reported but never recommended.
+   model Matrix cannot call; it is reported but never recommended.
 3. **Collect observations** following [methodology](references/methodology.md):
    primary sources only, one observation per (target, benchmark, harness,
    metric, date), with lineage, provenance, sample size and rights. Aggregator
    sites are discovery aids, never observations.
-4. **Add internal evidence.** Paired Cowboy pilots on identical review inputs
+4. **Add internal evidence.** Paired Matrix pilots on identical review inputs
    are the most relevant evidence for `review` and `design_review`. Record them
    as `provenance = "internal"`, benchmark `cowboy-review-pilot`, with
    `validity = "unverified"` until every reference finding has been checked
    against the code; unverified rows are reported but never scored.
-   **Field data.** Refresh Cowboy's own cost feedback with
+   **Field data.** Refresh Matrix's own cost feedback with
    `nix develop -c bun .agents/skills/model-intel/scripts/field.ts --days 14
    --out models/field/<date>.json` on the Controller host (read-only ledger
    read, aggregates only; older dated snapshots in `models/field/` are pruned
@@ -77,7 +78,7 @@ both input sets so a later audit can tell whether its inputs are complete. Read
    design review before its catalog is committed. A data-only refresh needs a
    normal review of the catalog and report diff.
 8. **Deliver.** Commit `models/`. Agents read `models/summary.md` on demand
-   through Cowboy MCP (`cowboy_read({help:"models"})`); the Controller embeds
+   through Matrix MCP (`matrix_read({help:"models"})`); the Controller embeds
    it, so the refresh reaches agents with the next Controller release. If the recommendations differ from the
    signed presets, apply the proposed order/default through
    `/matrix:upgrade` (see `docs/upgrades/agent-provider-upgrades.md`) (preserving preset IDs; fewer than four distinct

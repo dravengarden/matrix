@@ -14,7 +14,7 @@ generation changes.
 
 Publish affected signed Plugins and pass `provider-release-coverage` first.
 Build the narrowest Nix release from the verified commit:
-`nix build .#cowboy-controller-release` and/or `nix build .#cowboy-web-release`.
+`nix build .#matrix-controller-release` and/or `nix build .#matrix-web-release`.
 Hand the immutable outputs to the machine-owned component activator using
 its documented command. For both, activate Controller before Web.
 Controller restarts only cowboy.service; the independent root activator
@@ -27,16 +27,16 @@ durable state and reporting the observed receipt.
 
 ## S6: Machine and components
 
-- Resident-only maintenance: `nix build .#cowboy-machine-host-release`
+- Resident-only maintenance: `nix build .#matrix-machine-host-release`
   retains the accepted worker/Code/Zed bundle and native execution runtime
   from the cowboy-workers input. Verify retained-worker-source.json and
   saved executor digests. Do not silently advance the worker pin.
 - Where a schema-one Session deletion writer is active, use
-  `.#cowboy-machine-writer-host-release` instead; require fixed root
+  `.#matrix-machine-writer-host-release` instead; require fixed root
   selection, exact native build and existing accepted reader floor. Normal
   read-only artifacts are explicit recovery targets, not writer activation.
 - Mandatory new Machine arguments require advancing the cold recovery input
-  using `.#cowboy-machine-host-bootstrap-release` (read-only).
+  using `.#matrix-machine-host-bootstrap-release` (read-only).
 - OVH host-only maintenance: follow `tools/ovh-machine-host-release.sh`
   and its documented acceptance options; preserve accepted worker generation,
   deployment receipt and remote execution readiness. See
@@ -44,14 +44,14 @@ durable state and reporting the observed receipt.
   for the sequence, not fixed version or target selection.
 - Worker pin advancement is separate maintenance. Update cowboy-workers only
   to an explicitly accepted worker/Code/Zed generation, rerun the complete
-  integrated gate, build `.#cowboy-machine-release` and activate through
+  integrated gate, build `.#matrix-machine-release` and activate through
   the Machine-owned path. Never recycle Busy workers. Compare original and
   active ACP generation, pending rollouts and per-session worker/executor pins
   via `/api/machines/{id}/deployment-health`; verify reconnect, readiness,
   retained session recovery and exact generation receipts before progressing.
 - For non-automatic components use
-  `cowboy operator component reconcile --machine <id> --kind <kind> [--slot <slot>]`
-  or `cowboy operator component update-npm --machine <id> --kind <kind> [--slot <slot>]`
+  `matrix operator component reconcile --machine <id> --kind <kind> [--slot <slot>]`
+  or `matrix operator component update-npm --machine <id> --kind <kind> [--slot <slot>]`
   on the authorized Controller host. Discover actual command availability and
   target eligibility first (older Controllers may not implement it); inspect
   correlated receipt and postflight, never substitute direct state edits.
@@ -60,7 +60,7 @@ An empty manual Machine cannot run an Agent to install its first Provider.
 Break glass through the authorized host CLI on the Controller host, as the
 Service owner with explicitly enabled host delegation: inspect Catalog and
 Machine admission, select exact Plugin ID/version/digest, dry-run, then use
-`cowboy operator install` (see --help). Keep the same operation ID and verify
+`matrix operator install` (see --help). Keep the same operation ID and verify
 terminal receipt, installed generation and health. If the grant or target
 is absent, stop for the operator to arrange it. No browser cookies, credential
 mutation or direct install-pointer changes.
@@ -70,7 +70,7 @@ mutation or direct install-pointer changes.
 Follow the [stable index](README.md) sequence. After Machine upgrades, audit
 again and re-converge previously SDK-incompatible/no-admission-target Machines.
 Discover sessions.reload_plan and sessions.reload in Matrix MCP, or
-`cowboy operator session-update --help`. Apply only authorized eligible reloads;
+`matrix operator session-update --help`. Apply only authorized eligible reloads;
 use --when-idle for Busy workers and dormant re-pin for exited sessions.
 Check exact generation, saved executor compatibility, session readiness and
 receipts; report outstanding drift instead of forcing a worker to stop.

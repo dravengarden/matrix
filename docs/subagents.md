@@ -276,7 +276,7 @@ unchanged.
 | Child model/usage, `reporting`, per-model usage totals | worker generation (Machine release) |
 | `CancelSubagent` routing, protocol 40 | Machine |
 | Durable row coalescing, `cancel_subagent` inbound and MCP action, protocol gate | Controller |
-| Bridge forwarding (`cowboy serve-acp`) | the `cowboy` CLI the ACP client starts |
+| Bridge forwarding (`matrix serve-acp`) | the `matrix` CLI the ACP client starts |
 | Row, activity, Stop confirmation and key, request attribution, not reporting, model breakdown | Web |
 | Observed child updates (`observe_subagent`, `observe_subagents` prompt flag) | worker generation and Machine (wire field) |
 | Retiring observations for a protocol-6 Controller | Machine (runtime protocol 7) |
@@ -294,7 +294,7 @@ updates; the Web then keeps the snapshot details.
 
 ## ACP bridge clients
 
-`cowboy serve-acp` (`src/acp_bridge_subagents.rs`) projects each
+`matrix serve-acp` (`src/acp_bridge_subagents.rs`) projects each
 `cowboy_subagent` snapshot for its client. A client whose `initialize`
 declared `clientCapabilities.subagents` gets the standard form: a
 `subagent_update` on the parent (or on the child that launched it) with the

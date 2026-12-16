@@ -309,7 +309,7 @@ function ChildRowTrailingControls({
       >
         <IconButton
           disableRipple={desktop}
-          className="cowboy-session-actions"
+          className="matrix-session-actions"
           data-rename-yield={desktop ? "" : undefined}
           data-desktop-claims={desktop ? "Enter" : undefined}
           data-desktop-session-more={desktop ? "true" : undefined}
@@ -693,7 +693,7 @@ export function SessionRowTrailingControls({
         >
           <IconButton
             disableRipple={desktop}
-            className="cowboy-session-actions"
+            className="matrix-session-actions"
             aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
             disabled={deleting}
             data-menu-open={ctx.menuAnchor?.row.id === s.id ? "true" : undefined}

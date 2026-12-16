@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { assertEquals, assertMatch, assertStringIncludes } from "../../tools/test-assert.ts";
 import { ItemView, OptimisticUserBubble } from "./TranscriptItems";
 import { TranscriptScaleContext } from "./transcript/TranscriptMarkdown";
-import { createCowboyTheme } from "./theme";
+import { createMatrixTheme } from "./theme";
 import { resolvedTheme, themeForAppearance } from "./ui/themes/registry";
 
 function source(file: string): string {
@@ -25,7 +25,7 @@ test("the reader owns the body font independently of completed-message actions",
 });
 
 function render(element: ReactElement): string {
-  const theme = createCowboyTheme(resolvedTheme(themeForAppearance("light")));
+  const theme = createMatrixTheme(resolvedTheme(themeForAppearance("light")));
   return renderToStaticMarkup(createElement(ThemeProvider, { theme }, element));
 }
 
@@ -77,7 +77,7 @@ test("streaming, settled and optimistic chunks use concrete scaling without CSS-
             "--cowboy-ui-unit:",
             "--cowboy-font-scale:",
             "--cowboy-desktop-size-unit:",
-            "--cowboy-table-cell-vw:",
+            "--matrix-table-cell-vw:",
             "width:153.8462%",
           ]) {
             assertEquals(content.includes(forbidden), false);
@@ -86,12 +86,13 @@ test("streaming, settled and optimistic chunks use concrete scaling without CSS-
         }
         assertStringIncludes(
           message,
-          "--cowboy-ui-unit:var(--cowboy-transcript-layout-unit, 1rem)",
+          "--cowboy-ui-unit:var(--matrix-transcript-layout-unit, 1rem)",
         );
+        assertEquals(message.includes("var(--matrix-transcript-zoom"), false);
         assertEquals(message.includes("var(--cowboy-transcript-zoom"), false);
         const scaled = mode === "zoom" ? "zoom:0.65" : "transform:scale(0.65)";
         assertStringIncludes(message, scaled);
-        assertStringIncludes(message, "--cowboy-table-cell-vw:123.0769vw");
+        assertStringIncludes(message, "--matrix-table-cell-vw:123.0769vw");
         if (mode === "transform" && role === "assistant") {
           assertStringIncludes(message, "width:153.8462%");
         }
@@ -123,7 +124,7 @@ test("streaming, settled and optimistic chunks use concrete scaling without CSS-
       );
       assertEquals(unscaled.includes("transform:scale"), false);
       assertEquals(unscaled.includes("overflow:clip"), false);
-      assertEquals(unscaled.includes("--cowboy-table-cell-vw"), false);
+      assertEquals(unscaled.includes("--matrix-table-cell-vw"), false);
       const optimistic = scoped(
         createElement(OptimisticUserBubble, {
           sessionId: "fixture",

@@ -177,11 +177,14 @@ export function queryChips(query: FuzzyQuery): readonly FuzzyTerm[] {
   return query.terms.filter((t) => t.kind !== "or" && t.value.length > 0);
 }
 
-const FRECENCY_KEY = "cowboy:picker-frecency";
+const FRECENCY_KEY = "matrix:picker-frecency";
+const LEGACY_FRECENCY_KEY = "cowboy:picker-frecency";
 
 export function loadFrecency(): FrecencyStore {
   try {
-    const raw = globalThis.localStorage?.getItem(FRECENCY_KEY);
+    const raw =
+      globalThis.localStorage?.getItem(FRECENCY_KEY) ??
+      globalThis.localStorage?.getItem(LEGACY_FRECENCY_KEY);
     return raw ? (JSON.parse(raw) as FrecencyStore) : {};
   } catch {
     return {};

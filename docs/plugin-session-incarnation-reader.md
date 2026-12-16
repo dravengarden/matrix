@@ -70,8 +70,8 @@ valid record is accepted and untouched by the previous writer; corrupt,
 foreign-owner and shared-lineage records refuse before binding) has **not been
 run against built artifacts**. Main now contains the independent commit
 `22de6bbf` (host resources and idle hibernation), which changes the Machine
-runtime wire files. `cowboy-machine-host-release` and
-`cowboy-machine-writer-host-release` refuse that change by design
+runtime wire files. `matrix-machine-host-release` and
+`matrix-machine-writer-host-release` refuse that change by design
 (`retained-worker-interface-compatible`), so no resident-only release can be
 built from main. Activating it needs the separate worker-pin/full-release
 maintenance acceptance, which is not authorized by this work and was not

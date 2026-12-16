@@ -565,7 +565,7 @@ async function checkReviewLoading(): Promise<string> {
     check(
       getComputedStyle(reviewSpinnerSvg).animationName === "none" &&
         getComputedStyle(reviewSpinnerSvg).transform === "none" &&
-        getComputedStyle(reviewSpinnerCircle).animationName === (reducedMotion ? "none" : "cowboy-loading-dash"),
+        getComputedStyle(reviewSpinnerCircle).animationName === (reducedMotion ? "none" : "matrix-loading-dash"),
       "Cold Review loading spinner must stay paint-only inside the mobile pager",
     );
     const back = loading.querySelector("button")!;

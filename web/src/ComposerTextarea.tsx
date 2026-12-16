@@ -759,7 +759,7 @@ export const ComposerTextarea = forwardRef<
           fontFamily: "inherit",
           fontSize: "1rem",
           fontWeight: "inherit",
-          lineHeight: "var(--cowboy-reading-line-height, 1.5)",
+          lineHeight: "var(--matrix-reading-line-height, var(--cowboy-reading-line-height, 1.5))",
           // A tab is Obsidian's list indent; render it like CM6's tabSize.
           tabSize: 4,
           overflowX: "hidden",

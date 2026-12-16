@@ -4,7 +4,7 @@ import {
   UI_FONT_FAMILY,
   UI_MOTION,
   UI_RADIUS,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   uiSize,
   UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
@@ -31,7 +31,7 @@ function SplitterReadoutPill({
   isVertical: boolean;
   active: boolean;
   valueLabel?: string | undefined;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
 }): React.JSX.Element {
   return (
     <Box

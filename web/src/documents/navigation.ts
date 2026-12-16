@@ -1,33 +1,35 @@
 import { productSyncPrincipal } from "../productSyncIdentity";
+import { readDualStorage, removeDualStorage, writeDualStorage } from "../storageCompat";
 import { useSyncExternalStore } from "react";
 
 let restoredFor: string | undefined;
-function selectionKey(): string | undefined {
+function selectionKeys(): { canonical: string; legacy: string } | undefined {
   const principal = productSyncPrincipal();
-  return principal ? `cowboy.workspaceDocument.${principal}` : undefined;
+  return principal
+    ? {
+        canonical: `matrix.workspaceDocument.${principal}`,
+        legacy: `cowboy.workspaceDocument.${principal}`,
+      }
+    : undefined;
 }
 function remember(id: string | null): void {
-  const key = selectionKey();
-  if (!key) return;
-  try {
-    if (id) localStorage.setItem(key, id);
-    else localStorage.removeItem(key);
-  } catch { /* Navigation remains available without browser storage. */ }
+  const keys = selectionKeys();
+  if (!keys) return;
+  if (id) writeDualStorage(keys.canonical, id);
+  else removeDualStorage(keys.canonical);
 }
 function restoreSelection(): void {
-  const key = selectionKey();
-  if (!key || restoredFor === key) return;
-  restoredFor = key;
+  const keys = selectionKeys();
+  if (!keys || restoredFor === keys.canonical) return;
+  restoredFor = keys.canonical;
   if (
     globalThis.location.hash ||
     new URLSearchParams(globalThis.location.search).has("session")
   ) return;
-  try {
-    const id = localStorage.getItem(key);
-    if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
-      globalThis.location.hash = `drafts/${id}`;
-    }
-  } catch { /* No stored selection. */ }
+  const id = readDualStorage(keys.canonical, keys.legacy);
+  if (id && /^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    globalThis.location.hash = `drafts/${id}`;
+  }
 }
 
 function subscribe(listener: () => void): () => void {

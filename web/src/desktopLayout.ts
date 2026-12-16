@@ -1,4 +1,5 @@
 import { persisted, useStore } from "@cowboy/state-store";
+import { createDualKeyStorage } from "./storageCompat";
 
 // Width (px) of the composer column in split mode — persisted, clamped. Global
 // (like the session sidebar width), not per-session.
@@ -17,9 +18,10 @@ function clampColWidth(px: number): number {
 // (seed from `.get`, persist on pointerup via `.set`) — per-pixel `.set` during a
 // drag would thrash localStorage, so the drag keeps a local value and commits once.
 export const composerColWidthStore = persisted<number>(
-  "cowboy:composer-col-width",
+  "matrix:composer-col-width",
   COMPOSER_COL_DEFAULT,
   {
+    ...createDualKeyStorage("matrix:composer-col-width", "cowboy:composer-col-width"),
     serialize: (n) => String(Math.round(n)),
     deserialize: (s) => {
       const n = Number(s);
@@ -170,9 +172,10 @@ export function parseCollapsedPanes(raw: string): DesktopCollapsedPanes {
 }
 
 export const desktopCollapsedPanesStore = persisted<DesktopCollapsedPanes>(
-  "cowboy:desktop-collapsed-panes",
+  "matrix:desktop-collapsed-panes",
   DESKTOP_PANES_EXPANDED,
   {
+    ...createDualKeyStorage("matrix:desktop-collapsed-panes", "cowboy:desktop-collapsed-panes"),
     serialize: (panes) => JSON.stringify(normalizeCollapsedPanes(panes)),
     deserialize: parseCollapsedPanes,
   },
@@ -209,9 +212,13 @@ export function clampPromptRatio(ratio: number): number {
 }
 
 export const collapsedSessionsPromptRatioStore = persisted<number>(
-  "cowboy:desktop-prompt-ratio-sessions-collapsed",
+  "matrix:desktop-prompt-ratio-sessions-collapsed",
   0.5,
   {
+    ...createDualKeyStorage(
+      "matrix:desktop-prompt-ratio-sessions-collapsed",
+      "cowboy:desktop-prompt-ratio-sessions-collapsed",
+    ),
     serialize: (ratio) => clampPromptRatio(ratio).toFixed(4),
     deserialize: (raw) => {
       const ratio = Number(raw);

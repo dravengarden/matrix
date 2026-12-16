@@ -330,7 +330,7 @@ function measureScale(scroller: HTMLElement, percent: number) {
   return {
     percent,
     rootFont: getComputedStyle(root).fontSize,
-    uiUnit: lengthProbe(document.body, "var(--cowboy-ui-unit,1rem)"),
+    uiUnit: lengthProbe(document.body, "var(--matrix-ui-unit, var(--cowboy-ui-unit,1rem))"),
     zoom: getComputedStyle(content).zoom,
     transform: getComputedStyle(content).transform,
     scaleMode: content.parentElement?.getAttribute("data-transcript-markdown-frame"),
@@ -341,7 +341,7 @@ function measureScale(scroller: HTMLElement, percent: number) {
     copyIconWidth: copyIcon.getBoundingClientRect().width,
     // Explicitly unit-sized descendant (the same sizing algebra as glyphSize
     // and nested MUI icon slots), not just an em-sized copy icon.
-    nestedTokenWidth: lengthProbe(md, "calc(1.125 * var(--cowboy-ui-unit,1rem))"),
+    nestedTokenWidth: lengthProbe(md, "calc(1.125 * var(--matrix-ui-unit, var(--cowboy-ui-unit,1rem)))"),
     userInteriorWidth: user.getBoundingClientRect().width - userInsets,
     overflow: measureBoxes(scroller),
   };
@@ -480,7 +480,7 @@ async function verifyStandaloneRemFallback(scroller: HTMLElement): Promise<strin
     "--cowboy-font-scale",
     "--cowboy-ui-unit",
     "--cowboy-transcript-zoom",
-    "--cowboy-transcript-layout-unit",
+    "--matrix-transcript-layout-unit",
   ];
   const previous = names.map((name) => root.style.getPropertyValue(name));
   const previousFont = root.style.fontSize;

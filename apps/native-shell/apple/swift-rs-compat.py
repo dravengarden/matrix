@@ -96,7 +96,7 @@ def repair(arguments, target_root, objcopy, consumer="cowboy_app_lib"):
 def main():
     compiler, *arguments = sys.argv[1:]
     # Export before tauri bundles libTauri.a in its rlib; doing it at the final
-    # Cowboy link is too late. Then verify every plugin copy at the final crate.
+    # Matrix link is too late. Then verify every plugin copy at the final crate.
     consumer = arguments[arguments.index("--crate-name") + 1] if "--crate-name" in arguments else ""
     if consumer in ("tauri", "cowboy_app_lib"):
         target = arguments[arguments.index("--target") + 1] if "--target" in arguments else ""

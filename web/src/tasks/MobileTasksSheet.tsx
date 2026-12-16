@@ -260,7 +260,7 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
         />
       )}
     >
-      <Box data-background-tasks-inspector={sessionId} data-mobile-task-level={nav.level} sx={{ color: "text.primary", typography: "body2", ...(isPeek ? { pb: 1 } : { flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", pt: "var(--cowboy-reader-top-inset, 0px)" }) }}>
+      <Box data-background-tasks-inspector={sessionId} data-mobile-task-level={nav.level} sx={{ color: "text.primary", typography: "body2", ...(isPeek ? { pb: 1 } : { flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", pt: "var(--matrix-reader-top-inset, var(--cowboy-reader-top-inset, 0px))" }) }}>
         {isPeek
           ? (
             <Stack spacing={1.25} data-mobile-triage-peek>
@@ -299,7 +299,7 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
             </Stack>
           )
           : (
-            <TaskResultReader sessionId={sessionId} task={nav.selected!} background={background} subagentTranscript={subagentTranscript} desktop={false} mode={effectiveMode} onModeChange={(next): void => { if (next === "info") nav.toggleInfo(); else nav.setContentMode(next); }} onAnswerApproval={(): void => answerApproval(nav.selected!)} onOpenOriginTool={onOpenTool ? (toolKey): void => { nav.close(); onOpenTool(toolKey); } : undefined} onOpenChildSession={nav.openChildSession} onQuoteRequest={quoteSelected} onQuoted={nav.close} bottomInset="var(--cowboy-sheet-dock-clearance, 108px)" />
+            <TaskResultReader sessionId={sessionId} task={nav.selected!} background={background} subagentTranscript={subagentTranscript} desktop={false} mode={effectiveMode} onModeChange={(next): void => { if (next === "info") nav.toggleInfo(); else nav.setContentMode(next); }} onAnswerApproval={(): void => answerApproval(nav.selected!)} onOpenOriginTool={onOpenTool ? (toolKey): void => { nav.close(); onOpenTool(toolKey); } : undefined} onOpenChildSession={nav.openChildSession} onQuoteRequest={quoteSelected} onQuoted={nav.close} bottomInset="var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, 108px))" />
           )}
       </Box>
     </Sheet>

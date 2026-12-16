@@ -1,3 +1,4 @@
+import { readDualStorage } from "../../storageCompat";
 import type { DesktopCommand } from "./DesktopCommandProvider";
 
 export interface PaletteCommandEntry {
@@ -7,7 +8,8 @@ export interface PaletteCommandEntry {
 }
 
 export const PALETTE_RECENT_LIMIT = 5;
-const PALETTE_RECENT_STORAGE_KEY = "cowboy:desktop-palette-recent-v1";
+const PALETTE_RECENT_STORAGE_KEY = "matrix:desktop-palette-recent-v1";
+const LEGACY_PALETTE_RECENT_STORAGE_KEY = "cowboy:desktop-palette-recent-v1";
 
 /** Return an updated MRU list with `id` moved to the front, capped at `limit`. */
 export function recordRecentPaletteCommand(
@@ -24,7 +26,11 @@ export function loadRecentPaletteCommands(
   storage: Pick<Storage, "getItem"> | null | undefined = globalThis.localStorage,
 ): string[] {
   try {
-    const raw = storage?.getItem(PALETTE_RECENT_STORAGE_KEY);
+    const raw = readDualStorage(
+      PALETTE_RECENT_STORAGE_KEY,
+      LEGACY_PALETTE_RECENT_STORAGE_KEY,
+      storage,
+    );
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];

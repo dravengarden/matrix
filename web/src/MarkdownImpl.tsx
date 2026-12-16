@@ -95,9 +95,9 @@ export function MarkdownTable({ children }: { children?: ReactNode }): React.JSX
 // (the table is `max-content`); a prose cell wraps at the measure. On a phone
 // `80vw` wins, so one long cell never needs more than a screen of panning.
 // Inside a scaled transcript (`zoom` or `transform: scale()`), TranscriptMarkdown
-// supplies `--cowboy-table-cell-vw` pre-divided by the active scale so `80vw`
+// supplies `--matrix-table-cell-vw` pre-divided by the active scale so `80vw`
 // remains 80% of the visual viewport rather than shrinking with font scale.
-const MARKDOWN_TABLE_CELL_MEASURE = "min(36em, var(--cowboy-table-cell-vw, 80vw))";
+const MARKDOWN_TABLE_CELL_MEASURE = "min(36em, var(--matrix-table-cell-vw, 80vw))";
 
 function MarkdownTableHead({ children }: { children?: ReactNode }): React.JSX.Element {
   return (
@@ -235,7 +235,7 @@ const CodeBlock = memo(function CodeBlock({
   }, [highlightedCode, syntaxLanguage, wrapOnTouch, pending]);
   const copyControl = (
     <IconButton
-      className="cowboy-copy-btn"
+      className="matrix-copy-btn"
       onClick={onCopy}
       disabled={pending && !copied}
       aria-label={copied ? "Copied" : pending ? "Copy available when output finishes" : "Copy code"}
@@ -579,7 +579,7 @@ const MarkdownImpl = memo(function MarkdownImpl({
       const url = typeof src === "string" ? src : "";
       // Composer placement tokens are not HTTP resources. Rendering them as
       // `<img src="cowboy-att:…">` is the blank rounded box in a user bubble.
-      if (!url || url.startsWith("cowboy-att:")) return null;
+      if (!url || url.startsWith("matrix-att:") || url.startsWith("cowboy-att:")) return null;
       return (
         <MarkdownImage
           src={url}

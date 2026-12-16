@@ -4,7 +4,7 @@ import { UI_DEFAULT_ROOT_PX } from "../tokens/designTokens";
 /**
  * The global font scale (L50) as a factor of the design scale. Use it where a
  * component compares measured CSS px against design-px thresholds (`uiSize`
- * covers styles, not JS maths). Read the same scale as --cowboy-ui-unit
+ * Read the same scale as --matrix-ui-unit
  * instead of the root font size, which the browser may clamp to its minimum.
  *
  * The root font size changes through `<html>` style/class (the scale setting)
@@ -15,9 +15,10 @@ export function readScale(): number {
   if (typeof document === "undefined") return 1;
   const root = document.documentElement;
   const computed = getComputedStyle(root);
-  const readNumber = (name: string): number =>
-    Number(root.style.getPropertyValue(name).trim() || computed.getPropertyValue(name));
-  const fontScale = readNumber("--cowboy-font-scale");
+  const readProp = (name: string): string =>
+    root.style.getPropertyValue(name).trim() || computed.getPropertyValue(name).trim();
+  const readNumber = (name: string): number => Number(readProp(name));
+  const fontScale = Number(readProp("--matrix-font-scale") || readProp("--cowboy-font-scale"));
   if (Number.isFinite(fontScale) && fontScale > 0) {
     const dynamicType = readNumber("--apple-dynamic-type-scale");
     const dynamicScale = Number.isFinite(dynamicType) && dynamicType > 0 ? dynamicType : 1;
@@ -44,7 +45,8 @@ export function scaleMutationHandler(root: HTMLElement, update: () => void): () 
   const inputs = () => [
     root.className,
     root.style.fontSize,
-    root.style.getPropertyValue("--cowboy-font-scale"),
+    root.style.getPropertyValue("--matrix-font-scale") ||
+      root.style.getPropertyValue("--cowboy-font-scale"),
     root.style.getPropertyValue("--apple-dynamic-type-scale"),
   ];
   let previous = inputs();

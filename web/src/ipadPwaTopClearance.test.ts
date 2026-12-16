@@ -72,18 +72,18 @@ test("only the iPad PWA floor paints a synthetic status strip", () => {
   assert(html.includes("--cowboy-mobile-status-material-height: env(safe-area-inset-top, 0px);"));
   assertEquals(html.includes("cowboy-phone-standalone"), false);
   assertEquals(themeSource.includes("PhoneStandalone"), false);
-  assertEquals(appSource.match(/var\(--cowboy-mobile-status-material-height\)/g)?.length, 2);
-  assert(appSource.includes('readerTopEdge(theme, "var(--cowboy-system-top-clearance, 0px)")'));
-  assert(reviewSource.includes('pt: "var(--cowboy-system-top-clearance)"'));
-  assert(repositorySource.includes('pt: embedded ? 0 : "var(--cowboy-system-top-clearance)"'));
-  assert(fileTreeSource.includes("calc(var(--cowboy-system-top-clearance) + 18px)"));
-  assert(changesSource.includes("calc(var(--cowboy-system-top-clearance) + 18px)"));
+  assertEquals(appSource.match(/var\(--matrix-mobile-status-material-height, var\(--cowboy-mobile-status-material-height\)\)/g)?.length, 2);
+  assert(appSource.includes('readerTopEdge(theme, "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px))")'));
+  assert(reviewSource.includes('pt: "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))"'));
+  assert(repositorySource.includes('pt: embedded ? 0 : "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))"'));
+  assert(fileTreeSource.includes("calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) + 18px)"));
+  assert(changesSource.includes("calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) + 18px)"));
   assert(appSource.includes("frostedStatusChrome(t)"));
   assert(appSource.includes("data-mobile-status-strip-material={"));
 });
 
 test("transient Explore glass clears rather than overlaps iPad system chrome", () => {
-  assert(exploreSource.includes('top: "calc(var(--cowboy-system-top-clearance) + 8px)"'));
+  assert(exploreSource.includes('top: "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) + 8px)"'));
 });
 
 test("cover sheets and shared chrome consume the iPad top-clearance contract", () => {
@@ -119,7 +119,7 @@ test("cover sheets and shared chrome consume the iPad top-clearance contract", (
 
 test("the mobile Draft page clears the iPad status bar", () => {
   assert(
-    /data-mobile-drawer-surface=\{mobile \? "true" : undefined\}[\s\S]*?pt: mobile && navbarAtBottom \? "var\(--cowboy-system-top-clearance\)" : 0/u.test(
+    /data-mobile-drawer-surface=\{mobile \? "true" : undefined\}[\s\S]*?pt: mobile && navbarAtBottom \? "var\(--matrix-system-top-clearance, var\(--cowboy-system-top-clearance\)\)" : 0/u.test(
       appSource,
     ),
   );

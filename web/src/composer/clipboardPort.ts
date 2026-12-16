@@ -7,6 +7,7 @@
 // Status on web cannot see the pasteboard. Offering Paste means the API
 // exists; emptiness is discovered on the tap.
 
+import { readNativeFunction } from "../nativeBridge";
 import {
   nativeClipboardImageStatus,
   nativeClipboardPasteAvailable,
@@ -39,18 +40,20 @@ export interface ClipboardPort {
 
 export function hasNativeClipboardBridge(
   root: {
+    __matrixReadClipboard?: unknown;
+    __matrixClipboardImageStatus?: unknown;
+    __matrixReadClipboardImages?: unknown;
     __cowboyReadClipboard?: unknown;
     __cowboyClipboardImageStatus?: unknown;
     __cowboyReadClipboardImages?: unknown;
-  } = globalThis as typeof globalThis & {
-    __cowboyReadClipboard?: unknown;
-    __cowboyClipboardImageStatus?: unknown;
-    __cowboyReadClipboardImages?: unknown;
-  },
+  } = globalThis as Record<string, unknown>,
 ): boolean {
-  return typeof root.__cowboyReadClipboard === "function" ||
-    (typeof root.__cowboyClipboardImageStatus === "function" &&
-      typeof root.__cowboyReadClipboardImages === "function");
+  const host = root as Record<string, unknown>;
+  return readNativeFunction("__matrixReadClipboard", "__cowboyReadClipboard", host) !== undefined ||
+    (readNativeFunction("__matrixClipboardImageStatus", "__cowboyClipboardImageStatus", host) !==
+        undefined &&
+      readNativeFunction("__matrixReadClipboardImages", "__cowboyReadClipboardImages", host) !==
+        undefined);
 }
 
 export function createClipboardPort(): ClipboardPort {

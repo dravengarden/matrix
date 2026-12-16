@@ -77,7 +77,7 @@ struct DeviceProofTests {
     func plaintextAPIRequestsFailBeforeEnrollment() async throws {
         let session = session()
         defer { session.invalidateAndCancel() }
-        await #expect(throws: CowboyServiceClientError.invalidControllerURL) {
+        await #expect(throws: MatrixServiceClientError.invalidControllerURL) {
             try await DeviceProof().sign(URLRequest(url: URL(string: "http://127.0.0.1/api/auth/login")!), session: session)
         }
     }

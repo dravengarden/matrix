@@ -54,7 +54,7 @@ requires reading the registry before another edit; clients do not retry effects.
 Machines advertise `workspace_owner` together with the revision. Host deployment
 health verifies Matrix's registry observation after adoption, and the exact Nix
 bootstrap roots before it. Updating host configuration does not replace a
-Cowboy-owned registry. An explicit `project-adopt` operation can transfer the
+Matrix-owned registry. An explicit `project-adopt` operation can transfer the
 unchanged bootstrap inventory, including an empty registry, to Matrix.
 
 Removing a project removes admission for new sessions. It does not delete source
@@ -84,7 +84,7 @@ Machine can offer projects, run AI locally, remotely, in either mode, or disable
 new AI placement. Remote policy may restrict target Machines. One Machine can
 be preferred for AI; this is a preference among compatible installations, never
 a fallback around a denied policy. An explicitly selected installation in the
-picker does not fall back if unavailable. `COWBOY_EXECUTION_RUNTIME_MACHINE` is only a
+picker does not fall back if unavailable. `MATRIX_EXECUTION_RUNTIME_MACHINE` is only a
 bootstrap preference until a policy is saved, no longer the feature switch.
 
 Both enrolled-Machine creation endpoints enforce policy independently from the
@@ -92,7 +92,7 @@ picker. Existing sessions retain their original bindings when policy changes.
 The legacy caller-owned local API workspace contract remains unchanged.
 
 The Controller host can additionally restrict exact Provider IDs with repeated
-`cowboy serve --provider-runtime-machine PROVIDER=MACHINE` arguments. For
+`matrix serve --provider-runtime-machine PROVIDER=MACHINE` arguments. For
 example, `--provider-runtime-machine codex=ovh --provider-runtime-machine
 claude-code=ovh` permits those Providers only on OVH, including after other
 Machines enroll. Provider variants retain independent identities and policies.
@@ -103,7 +103,7 @@ For automatic placement the Controller host can also supply ordered,
 Provider-specific hints with repeated
 `--provider-preferred-runtime-machine PROVIDER=MACHINE` arguments (for example
 `codex=ovh` then `codex=hawk`), or the comma-separated environment variable
-`COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=ovh,antigravity=hawk`.
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES=codex=ovh,antigravity=hawk`.
 The first occurrence of each Provider/Machine pair determines its order.
 These are preferences, not an allowlist: both `--provider-runtime-machine`
 and `project-placement.json` still govern admission. Managed calls and
@@ -215,13 +215,13 @@ Examples on a Controller with host delegation already enabled (set
 `COLUMBUS_ROOT` to the absolute Columbus checkout path on Hawk):
 
 ```sh
-cowboy operator machines
-cowboy operator projects --machine hawk
-cowboy operator project-discover --machine hawk --root "$COLUMBUS_ROOT"
-cowboy operator project-register --machine hawk --revision <observed-revision> \
+matrix operator machines
+matrix operator projects --machine hawk
+matrix operator project-discover --machine hawk --root "$COLUMBUS_ROOT"
+matrix operator project-register --machine hawk --revision <observed-revision> \
   --id cowboy --name columbus/cowboy --path "$COLUMBUS_ROOT/projects/cowboy"
-cowboy operator project-policies
-cowboy operator set-project-policy --machine ovh --file ovh-policy.json
+matrix operator project-policies
+matrix operator set-project-policy --machine ovh --file ovh-policy.json
 ```
 
 The policy update file includes `expected_revision`, `preferred: true`, and

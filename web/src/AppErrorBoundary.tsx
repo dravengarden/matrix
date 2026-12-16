@@ -124,7 +124,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
           bgcolor: "error.main",
           color: "error.contrastText",
           // Owns the notch (it's a full-screen takeover).
-          pt: "calc(var(--cowboy-system-top-clearance) + 24px)",
+          pt: "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) + 24px)",
         }}
       >
         <Typography variant="h6" fontWeight={600}>

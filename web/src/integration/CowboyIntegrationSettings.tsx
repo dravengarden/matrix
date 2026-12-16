@@ -5,7 +5,7 @@ import { useState } from "react";
 import { ReviewSkillConfigEditor } from "./ReviewSkillConfigEditor";
 import { DelegationSkillConfigEditor } from "./DelegationSkillConfigEditor";
 import type { SkillDirectory, SkillConfigs } from "./cowboySkillsModel";
-import { useCowboySkills } from "./useCowboySkills";
+import { useMatrixSkills } from "./useCowboySkills";
 
 function Directory({ data }: { data: SkillDirectory }) {
   return (
@@ -125,8 +125,8 @@ function ConfigEditors({
   );
 }
 
-export function CowboyIntegrationSettings() {
-  const { data, busy, pending, error, save, reload } = useCowboySkills();
+export function MatrixIntegrationSettings() {
+  const { data, busy, pending, error, save, reload } = useMatrixSkills();
   return (
     <Stack spacing={2}>
       <Typography color="text.secondary">

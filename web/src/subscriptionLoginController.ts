@@ -1,4 +1,5 @@
 import { apiFetchJson } from "./api/httpClient";
+import { clearDualStorage, readDualStorage } from "./storageCompat";
 import { eventsFrom, type ProviderLoginEvent } from "./providerAuthenticationOwner";
 
 export interface LoginScope { owner: string; dataset: string; account: string; provider: string }
@@ -116,15 +117,12 @@ export function subscriptionLogin(scope: LoginScope, ports: {
   changed: (view: LoginView) => void;
   operation: () => string;
 }) {
-  const key = `cowboy:subscription-login:${scope.owner}:${scope.account}`;
+  const key = `matrix:subscription-login:${scope.owner}:${scope.account}`, legacyKey = `cowboy:subscription-login:${scope.owner}:${scope.account}`;
   let state: LoginView = { events: [], busy: false, error: "" };
   let ready = false;
-  const publish = (patch: Partial<LoginView>) => {
-    state = { ...state, ...patch };
-    if (ports.current()) ports.changed(state);
-  };
+  const publish = (patch: Partial<LoginView>) => { state = { ...state, ...patch }; if (ports.current()) ports.changed(state); };
   const saved = () => {
-    const raw = ports.storage.getItem(key);
+    const raw = readDualStorage(key, legacyKey, ports.storage);
     return raw ? restore(JSON.parse(raw), scope) : undefined;
   };
   const save = (pending: Pending) => {
@@ -139,7 +137,7 @@ export function subscriptionLogin(scope: LoginScope, ports: {
   };
   const forget = (pending: Pending) => {
     const previous = saved();
-    if (previous && sameAttempt(previous, pending)) ports.storage.removeItem(key);
+    if (previous && sameAttempt(previous, pending)) clearDualStorage(key, legacyKey, ports.storage);
   };
   async function request(path: string, init?: RequestInit, reply: "json" | "accepted" = "json"): Promise<unknown> {
     if (!ports.current()) throw new Error("Account changed. Reopen subscriptions.");

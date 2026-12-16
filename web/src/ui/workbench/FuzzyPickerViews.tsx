@@ -4,7 +4,7 @@ import {
   UI_FONT_FAMILY,
   UI_MOTION,
   UI_RADIUS,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   uiSize,
   UI_TYPE,
   UI_WEIGHT,
@@ -108,7 +108,7 @@ function ResultRow({
   selected: boolean;
   fuzzy: boolean;
   now: number;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onHover: (idx: number) => void;
   onSelect: (item: FuzzyPickerItem) => void;
   /** Bare digit caps only fire in Normal mode (L70/L74). */
@@ -272,7 +272,7 @@ export function FuzzyPickerResultsList({
   query: string;
   fuzzy: boolean;
   now: number;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onHover: (idx: number) => void;
   onSelect: (item: FuzzyPickerItem) => void;
   normalKeysLive: boolean;

@@ -220,9 +220,9 @@ test("removedSessionFence scopes entries by dataset and clears live sessions wit
     expect(isSessionRemoved("sess-shared-id")).toBe(true);
 
     // Evicting an old entry at capacity does not republish it on a later write.
-    fakeStorage.setItem("cowboy:removed-sessions:dataset-old", JSON.stringify(["sess-peer-id"]));
+    fakeStorage.setItem("matrix:removed-sessions:dataset-old", JSON.stringify(["sess-peer-id"]));
     markSessionRemoved("sess-local-second");
-    const stored = JSON.parse(fakeStorage.getItem("cowboy:removed-sessions:dataset-old") ?? "[]") as string[];
+    const stored = JSON.parse(fakeStorage.getItem("matrix:removed-sessions:dataset-old") ?? "[]") as string[];
     expect(stored).toEqual(["sess-peer-id", "sess-local-second"]);
   } finally {
     setRemovalFenceDataset(undefined);

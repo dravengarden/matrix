@@ -66,7 +66,7 @@ test("ci-count: dialog open, Agent popup, dismissal and submit do not flush comp
   let reads = 0;
   const notify = scaleMutationHandler(root as unknown as HTMLElement, () => reads++);
   for (const z of ["1401", "1402", "1401", ""]) {
-    properties.set("--cowboy-desktop-layer-top-z", z);
+    properties.set("--matrix-desktop-layer-top-z", z);
     notify();
   }
   expect(reads).toBe(0);

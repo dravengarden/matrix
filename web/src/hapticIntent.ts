@@ -1,14 +1,14 @@
-export type CowboyHapticIntent =
+export type MatrixHapticIntent =
   | "navigation"
   | "magnetic"
   | "confirmation"
   | "important";
 
-export type CowboyHapticStyle = "selection" | "light" | "heavy";
+export type MatrixHapticStyle = "selection" | "light" | "heavy";
 
 export function hapticStyleForIntent(
-  intent: CowboyHapticIntent,
-): CowboyHapticStyle {
+  intent: MatrixHapticIntent,
+): MatrixHapticStyle {
   // Strength follows consequence, not the widget.
   // Browse / spatial cues stay on UISelectionFeedbackGenerator.
   // Ordinary commits use a light impact. Only destructive confirmations

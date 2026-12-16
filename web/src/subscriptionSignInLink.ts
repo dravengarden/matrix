@@ -1,3 +1,5 @@
+import { clearDualStorage, readDualStorage } from "./storageCompat";
+
 /** References only. Product authentication and the server's owner/account checks
  * remain authoritative; opening this route can never start a native login. */
 export function subscriptionSignInLink(hash: string): { account: string; request: string } | undefined {
@@ -5,7 +7,8 @@ export function subscriptionSignInLink(hash: string): { account: string; request
   return match ? { account: match[1]!, request: match[2]! } : undefined;
 }
 
-export const SUBSCRIPTION_SIGN_IN_RETURN = "cowboy:subscription-sign-in-return";
+export const SUBSCRIPTION_SIGN_IN_RETURN = "matrix:subscription-sign-in-return";
+export const LEGACY_SUBSCRIPTION_SIGN_IN_RETURN = "cowboy:subscription-sign-in-return";
 
 /** Retain only the validated reference across a full-page product sign-in. */
 export function rememberSubscriptionSignIn(hash = location.hash, storage?: Pick<Storage, "setItem">): void {
@@ -20,8 +23,9 @@ export function restoreSubscriptionSignIn(
   storage?: Pick<Storage, "getItem" | "removeItem">,
 ): void {
   try {
-    const saved = (storage ?? sessionStorage).getItem(SUBSCRIPTION_SIGN_IN_RETURN);
-    (storage ?? sessionStorage).removeItem(SUBSCRIPTION_SIGN_IN_RETURN);
+    const target = storage ?? sessionStorage;
+    const saved = readDualStorage(SUBSCRIPTION_SIGN_IN_RETURN, LEGACY_SUBSCRIPTION_SIGN_IN_RETURN, target);
+    clearDualStorage(SUBSCRIPTION_SIGN_IN_RETURN, LEGACY_SUBSCRIPTION_SIGN_IN_RETURN, target);
     if (current.pathname === "/" && !current.hash && saved && subscriptionSignInLink(saved)) {
       navigation.replaceState(navigation.state, "", current.pathname + current.search + saved);
     }
@@ -35,7 +39,9 @@ export function subscribeSignInLocation(changed: () => void): () => void {
 }
 
 export function closeSubscriptionSignIn(): void {
-  try { sessionStorage.removeItem(SUBSCRIPTION_SIGN_IN_RETURN); } catch { /* Reference only. */ }
+  try {
+    clearDualStorage(SUBSCRIPTION_SIGN_IN_RETURN, LEGACY_SUBSCRIPTION_SIGN_IN_RETURN, sessionStorage);
+  } catch { /* Reference only. */ }
   history.replaceState(history.state, "", location.pathname + location.search);
   window.dispatchEvent(new Event("hashchange"));
 }

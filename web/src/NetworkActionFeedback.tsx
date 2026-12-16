@@ -144,16 +144,16 @@ export function DelayedNetworkProgress(
       color={color}
       sx={{
         opacity: 0,
-        animation: `cowboy-network-progress-in ${UI_MOTION.fast} ${
+        animation: `matrix-network-progress-in ${UI_MOTION.fast} ${
           String(NETWORK_PROGRESS_DELAY_MS)
         }ms forwards`,
-        "@keyframes cowboy-network-progress-in": {
+        "@keyframes matrix-network-progress-in": {
           from: { opacity: 0, transform: "scale(0.82)" },
           to: { opacity: 1, transform: "scale(1)" },
         },
         "@media (prefers-reduced-motion: reduce)": {
-          animation: `cowboy-network-progress-still 0ms ${NETWORK_PROGRESS_DELAY_MS}ms forwards`,
-          "@keyframes cowboy-network-progress-still": { to: { opacity: 1 } },
+          animation: `matrix-network-progress-still 0ms ${NETWORK_PROGRESS_DELAY_MS}ms forwards`,
+          "@keyframes matrix-network-progress-still": { to: { opacity: 1 } },
         },
       }}
     />

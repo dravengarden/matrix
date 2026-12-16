@@ -27,7 +27,7 @@ const note = (overrides: Partial<ReviewNote> = {}): ReviewNote => ({
 test("v2 key follows session and document, not a revision", () => {
   assert.equal(
     annotationKey("sess-a", "specs/test.md"),
-    "cowboy:doc-review:v2:sess-a:specs/test.md",
+    "matrix:doc-review:v2:sess-a:specs/test.md",
   );
   assert.notEqual(annotationKey("sess-a", "spec.md"), annotationKey("sess-b", "spec.md"));
   assert.notEqual(annotationKey("sess-a", "spec.md"), annotationKey("sess-a", "other.md"));

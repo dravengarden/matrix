@@ -31,7 +31,7 @@ existing installations need a rebuilt app, as well as current Web assets.
 ## Source boundary
 
 - `tauri/`: independent Rust workspace and Cargo.lock, pinned Tauri dependencies,
-  capabilities, platform configuration and current Cowboy icons.
+  capabilities, platform configuration and current Matrix icons.
 - `loader/`: bundled offline-first connection page; no npm or Web build needed.
 - `apple/`: handwritten iOS keyboard, clipboard, haptic, Safari and Passkey
   bridges, launch resources, icons and the XcodeGen project specification.
@@ -44,7 +44,7 @@ existing installations need a rebuilt app, as well as current Web assets.
 The shell sources were recovered selectively from this same repository's
 `tauri-shell` revision `627e63288fee0cdfdacebfcd04f1180d62f5e356`, not by merging
 its old Controller/Web history. Mainline's newer Passkey/native-Plugin ABI and
-Cowboy 1703 assets remain authoritative. The predecessor lock omitted opener and
+Matrix assets remain authoritative. The predecessor lock omitted opener and
 haptics; the independent lock is now reconciled with their exact version pins.
 The root Cargo workspace/lock and backend Nix source closure are unchanged.
 
@@ -112,10 +112,10 @@ The build handles them as follows:
    `SwiftRs.o` is embedded in `libTauri.a`, `libtauri-plugin-haptics.a` and
    `libtauri-plugin-opener.a` alike, and promoting it in each produces duplicate
    globals that crash Xcode 27's `ld` with "malformed atom files with duplicate
-   names". Cowboy's `apple/swift-rs-compat.py` Cargo compiler wrapper exports
+   names". Matrix's `apple/swift-rs-compat.py` Cargo compiler wrapper exports
    exactly those three functions from `SwiftRs.o` in the build's `libTauri.a`
    before rustc embeds that archive into Tauri's rlib. A second check runs
-   before compiling Cowboy's native staticlib/cdylib.
+   before compiling Matrix's native staticlib/cdylib.
    Haptics and opener copies remain local. Missing or ambiguous symbols,
    duplicate global runtime owners, borrowed archives and failed promotion
    abort the build instead of falling back to an old artifact.
@@ -128,7 +128,7 @@ decision.
 
 The adapter changes only artifacts inside this invocation's fresh target
 directory, never Cargo registry sources or the dependency lock. It runs only
-for Tauri and Cowboy's iOS libraries under Xcode 27 or newer. Build-local Cargo
+for Tauri and Matrix's iOS libraries under Xcode 27 or newer. Build-local Cargo
 configuration keeps the adapter active in Xcode's child build. The receipt records the
 owner archive, its before/after hashes, exact exports and other archive paths
 under `swift_rs_compat`. Remove the adapter when a checksummed upstream release
@@ -136,7 +136,7 @@ exports one shared runtime correctly and passes the device and simulator builds.
 Source checks alone do not establish a shippable release; require a successful
 exact-revision IPA receipt and the publisher's complete source validation.
 
-Fetch the Cowboy task commit on the Mac and create a session-owned Git worktree.
+Fetch the Matrix task commit on the Mac and create a session-owned Git worktree.
 Do not copy a working source tree over SCP or build from a stable checkout,
 personal plugin cache, or an unversioned shell directory. From the clean worktree
 root:
@@ -219,8 +219,8 @@ Sideload signing is its own step and accepts only an exact release receipt:
 ```sh
 nix develop .#native-android -c bash -c '
   export ANDROID_HOME=$HOME/Android/Sdk
-  export COWBOY_ANDROID_KEYSTORE=$HOME/.local/share/cowboy-android-signing/release.jks
-  export COWBOY_ANDROID_KEYSTORE_PASSWORD_FILE=$HOME/.local/share/cowboy-android-signing/release.password
+  export MATRIX_ANDROID_KEYSTORE=$HOME/.local/share/cowboy-android-signing/release.jks
+  export MATRIX_ANDROID_KEYSTORE_PASSWORD_FILE=$HOME/.local/share/cowboy-android-signing/release.password
   bash tools/sign-android-apk.sh /absolute/dist/native-shell/android-<rev>.<nonce>/receipt.json'
 ```
 
@@ -238,19 +238,21 @@ under the status bar and the keyboard covers the Composer. Emulator smoke
 checks run on Hawk with the SDK emulator through `android-fhs`.
 
 `AuthenticationBrowser.kt` installs the iOS shell's page contract for Provider
-sign-in (`__cowboyOpenAuthenticationBrowser`, bridge version 2) through an
+sign-in (`__matrixOpenAuthenticationBrowser` with legacy alias
+`__cowboyOpenAuthenticationBrowser`, bridge version 2) through an
 origin-scoped `WebMessageListener`. Cardea and Provider pages open in a Custom
-Tab inside Cowboy's task while the WebView keeps waiting on the PKCE-bound
+Tab inside Matrix's task while the WebView keeps waiting on the PKCE-bound
 handoff; completion relaunches the `singleTask` activity to dismiss the tab.
-The tab is a partial bottom sheet so Cowboy stays visible: behind a full-screen
+The tab is a partial bottom sheet so Matrix stays visible: behind a full-screen
 tab Android's cached-app freezer stops the app and its WebView renderer, and
 the page never sees the ready handoff. For the same reason the WebView, which
 Tauri pauses with the activity, is resumed while the sheet covers a visible
-Cowboy. Only the tab finishing (its activity
+Matrix. Only the tab finishing (its activity
 result) is a user close; minimizing the tab is not. Without this bridge the
 remote UI would navigate the only WebView to the Provider with no busy state.
 
-`NativeHaptics.kt` gives the remote UI `__cowboyNativeHaptic(kind)` and maps
+`NativeHaptics.kt` gives the remote UI `__matrixNativeHaptic(kind)` (with
+legacy alias `__cowboyNativeHaptic`) and maps
 selection, impact and notification haptics to `View.performHapticFeedback`
 (tick, click, confirm and reject effects that follow the system touch-feedback
 setting). The Tauri haptics plugin's Android side plays 40-60 ms raw vibrator
@@ -274,7 +276,7 @@ the eval listener's access boundary, then deletes the Simulator and copy. No
 existing App, browser, keychain or device is used; real login is not exercised.
 
 The simulator eval listener is compiled only for Debug Simulator builds and
-requires `COWBOY_SIM_BRIDGE=1` at launch. It binds 127.0.0.1, requires the exact
+requires `MATRIX_SIM_BRIDGE=1` (or legacy `COWBOY_SIM_BRIDGE=1`) at launch. It binds 127.0.0.1, requires the exact
 Simulator identity header, rejects browser-origin requests, and exposes no CORS
 allowance. Release builds and physical devices contain no eval listener.
 

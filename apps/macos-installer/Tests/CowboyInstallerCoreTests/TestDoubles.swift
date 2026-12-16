@@ -91,7 +91,7 @@ final class MockMachineServiceController: MachineServiceControlling, @unchecked 
     }
 }
 
-final class MockCowboyServiceClient: CowboyServiceClient, @unchecked Sendable {
+final class MockMatrixServiceClient: MatrixServiceClient, @unchecked Sendable {
     var status = AccountStatus(
         phase: .localOwner,
         account: "local",
@@ -149,7 +149,7 @@ final class MockCowboyServiceClient: CowboyServiceClient, @unchecked Sendable {
         if let error { throw error }
         return OidcAuthorizationRequest(
             providerID: provider.id,
-            launchURL: URL(string: "https://cowboy.example/api/auth/providers/\(provider.id)/start")!,
+            launchURL: URL(string: "https://matrix.example/api/auth/providers/\(provider.id)/start")!,
             codeVerifier: String(repeating: "a", count: 43)
         )
     }
@@ -185,7 +185,7 @@ final class MockCowboyServiceClient: CowboyServiceClient, @unchecked Sendable {
     func machine(controllerURL _: String, machineID: String) async throws -> ManagedMachineSummary {
         if let error { throw error }
         guard machineSummary.id == machineID else {
-            throw CowboyServiceClientError.machineNotFound(machineID)
+            throw MatrixServiceClientError.machineNotFound(machineID)
         }
         return machineSummary
     }
@@ -248,7 +248,7 @@ struct TestFailure: LocalizedError {
 
 func testRequest(token: String = "secret") -> InstallRequest {
     InstallRequest(
-        controllerURL: "https://cowboy.example",
+        controllerURL: "https://matrix.example",
         enrollmentToken: token,
         workspaceDirectory: FileManager.default.homeDirectoryForCurrentUser.path,
         stateDirectory: "/state",
@@ -263,7 +263,7 @@ func makeModel(
     detector: StubStatusDetector = StubStatusDetector(),
     notifier: StubNotifier = StubNotifier(),
     machineService: MockMachineServiceController = MockMachineServiceController(),
-    serviceClient: MockCowboyServiceClient = MockCowboyServiceClient(),
+    serviceClient: MockMatrixServiceClient = MockMatrixServiceClient(),
     credentialStore: MemoryServiceCredentialStore = MemoryServiceCredentialStore()
 ) -> AppModel {
     AppModel(

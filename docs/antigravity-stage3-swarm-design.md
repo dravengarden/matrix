@@ -1,4 +1,4 @@
-# Stage 3: Cowboy-Hosted Swarm — Durable Multi-Agent Board, Owner-Paced Wakeup, Worktree Roster & Trusted Launch Policy
+# Stage 3: Matrix-Hosted Swarm — Durable Multi-Agent Board, Owner-Paced Wakeup, Worktree Roster & Trusted Launch Policy
 
 **Status**: Design Revision 5 (finalized pre-implementation spec; closes all findings across 3 high-risk design reviews: `call-62588e2aab73521c2b5d19ca`, `call-b4676434d7e5171307eaa238`, and `call-ba1e8a3b72a1a5d2ddbc661b`)
 **Scope**: Stage 3 (`feat/stage3-cowboy-swarm`) following Stage 1 (`docs/antigravity-d3-background-commands.md`, Machine protocol 57) and Stage 2 (`docs/antigravity-m3-complete-subagents.md`, Machine protocol 58, live-accepted on `antigravity 0.2.56`).
@@ -16,8 +16,8 @@ Native Antigravity (`agy`) exposes a built-in Swarm surface (`swarm`, `post_mess
 4. **No safety or resource-cap enforcement**: Unbounded worker spawning, recursive helpers, or peer `@mention` ping-pong loops would exhaust OVH memory and consumer account quotas.
 
 **Goals of Stage 3**:
-- Deliver **Cowboy-Hosted Swarm** as a Controller-owned, durable multi-agent orchestration layer over Matrix's existing execution, worktree (`Action::Prepare`), and durable notice-delivery primitives.
-- **Zero `cowboy-execution-host` or `executorDigest` changes**: Reuse existing Target Machine `Action::Prepare` (protocol 54 `base_session_id` + `include_uncommitted`) and `Action::Close`. Add one additive trusted worker launch gate (`SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` on `MACHINE_PROTOCOL_VERSION`) so Swarm worker permissions, read-only enforcement, depth limits, and extension allowlists travel through trusted launch input (`StartSession.swarm_policy` -> `--swarm-policy` -> 0600 execution `descriptor`), never optional Matrix MCP.
+- Deliver **Matrix-Hosted Swarm** as a Controller-owned, durable multi-agent orchestration layer over Matrix's existing execution, worktree (`Action::Prepare`), and durable notice-delivery primitives.
+- **Zero `matrix-execution-host` or `executorDigest` changes**: Reuse existing Target Machine `Action::Prepare` (protocol 54 `base_session_id` + `include_uncommitted`) and `Action::Close`. Add one additive trusted worker launch gate (`SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` on `MACHINE_PROTOCOL_VERSION`) so Swarm worker permissions, read-only enforcement, depth limits, and extension allowlists travel through trusted launch input (`StartSession.swarm_policy` -> `--swarm-policy` -> 0600 execution `descriptor`), never optional Matrix MCP.
 - **Eliminate blocking `swarm_wait` turns and LLM monitor crons**: Replace blocking waits with **Owner-Paced Async Wakeup** (capacity-gated `NoticeKind::Swarm` notices tracked by per-channel `delivered_seq` so digests are never re-delivered), and replace the native 3-minute `swarm_monitor` LLM worker with a **zero-token deterministic Controller Stall Watchdog**.
 - **Fit cleanly inside `agy`'s 64 KiB MCP tool budget**: Expose a tight **2-tool MCP facade** (`Swarm` + `SwarmBoard`, ~2.2 KiB total schema) gated dynamically via `matrix_status` / `capabilities.experimental.cowboySwarm`.
 - **Full SQLite + PostgreSQL parity**, crash-safe single-driver `PreparationV1`, non-circular confirmed cleanup, unified machine-wide child capacity caps (shared atomically with Stage 2 Tier B subagents under one global lock order), and first-class Web/Desktop Swarm Pane UI (Overview + Roster + Live Board + Owner steering).
@@ -30,7 +30,7 @@ Native Antigravity (`agy`) exposes a built-in Swarm surface (`swarm`, `post_mess
 
 Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration layers that share Matrix's underlying session, worktree, capacity-cap, child-isolation, and notice infrastructure without conflating their semantics:
 
-| Dimension | Stage 2 — Durable Subagents (`M3`) | Stage 3 — Cowboy-Hosted Swarm |
+| Dimension | Stage 2 — Durable Subagents (`M3`) | Stage 3 — Matrix-Hosted Swarm |
 |---|---|---|
 | **Topology** | Strictly star-shaped depth-1 (Parent <-> Child) | Coordinator (`depth=0`) + named workers (`depth=1`) + helpers (`depth=2`) over a shared durable Message Board |
 | **Communication** | Direct `SendSubagentMessage` + 1:1 completion notice to parent | Append-only `#seq` Message Board with channels, per-channel `(last_read_seq, delivered_seq, pending_wake_seq)` cursors (`swarm_read_cursors`), `@mention` / `@all` routing, task queue (`claim_next`), and capacity-gated multi-member async wakeups |
@@ -52,16 +52,16 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
 3. **Agent API (`components/server-agent-api/src/server/agent_api/swarm_actions.rs`)**:
    - Read-only `matrix_read` helpers (`cowboy.swarm.status()`, `cowboy.swarm.board(...)`, `cowboy.swarm.models()`).
    - Mutating `matrix_execute` actions (`swarm.add`, `swarm.post`, `swarm.read`, `swarm.claim`, `swarm.complete_task`, `swarm.model`, `swarm.kill`, `swarm.title`, `swarm.plan`, `swarm.close`) with strict server-side role/depth/immutable-ID ownership enforcement and idempotent `operation_id` replay.
-   - Advertises `"swarm": { "enabled", "worktrees", "max_workers", "max_depth" }` in `agent_api::status` and `capabilities.experimental.cowboySwarm` in `cowboy mcp initialize`.
+   - Advertises `"swarm": { "enabled", "worktrees", "max_workers", "max_depth" }` in `agent_api::status` and `capabilities.experimental.cowboySwarm` in `matrix mcp initialize`.
 4. **Wire & Machine (`components/wire`, `components/machine`, `src/worker_execution/`, `src/remote_runtime.rs`)**:
    - Additive `StartSession.swarm_policy: Option<SwarmLaunchPolicy>` gated by `SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` (`MACHINE_PROTOCOL_VERSION = 59`).
    - Exhaustive `remote_runtime.rs` gate covering `CoreCommand::EnsureSession`, `CoreCommand::RecoverExecutionSession`, and `CoreCommand::ReadmitAccountSession`.
    - Machine broker verifies worker binary supports `--swarm-policy` (`ensure_worker_accepts_swarm_policy`) and passes it at spawn.
-   - `cowboy-acp-worker` writes `descriptor.swarm_policy`, enforces `read_only_gate` when `!enable_write_tools`, and enforces the strict Swarm Worker extension allowlist in `extension_broker.rs`.
+   - `matrix-acp-worker` writes `descriptor.swarm_policy`, enforces `read_only_gate` when `!enable_write_tools`, and enforces the strict Swarm Worker extension allowlist in `extension_broker.rs`.
 5. **Antigravity ACP Proxy (`components/provider-runtime/packages/antigravity-acp/`)**:
    - Compact 2-tool facade (`Swarm`, `SwarmBoard`) in `facade-tools.mjs` + `swarm-durable.mjs`.
    - `launch.mjs` parses `descriptor.swarm_policy` fail-closed before `initialize` (mutually exclusive with `descriptor.subagent_policy`).
-   - `projection.mjs` & `hook.mjs` route `/swarm` and denied native swarm built-ins to `mcp_cowboy_Swarm` / `mcp_cowboy_SwarmBoard`, and remove the "swarm is unavailable" note when `swarm.enabled === true`.
+   - `projection.mjs` & `hook.mjs` route `/swarm` and denied native swarm built-ins to `mcp_matrix_Swarm` / `mcp_matrix_SwarmBoard`, and remove the "swarm is unavailable" note when `swarm.enabled === true`.
 6. **Web & Desktop UI (`web/src/`)**:
    - Server-side `session_broadcast.rs` + Web/iOS sidebar filter hide `swarm_member_id != null` / `is_orchestrated_child` sessions from top-level session lists.
    - Surfaces a **Swarm** section inside Desktop/Mobile Tasks View (Overview Plan + Screenshot Timeline, Member Roster with Transcript / non-destructive Stop & Resume / destructive Kill controls keyed on immutable `member_id`, and Live Channel Board with Owner Compose Box).
@@ -107,9 +107,9 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
 
 ### 3.3 Workspace Modes (`inherit` | `share` | `branch`) — Zero Target-Executor Changes
 
-Matrix's `cowboy-execution-host` isolates every session in its own Git worktree via `Action::Prepare` (protocol 54), and `Action::Close` tears down that session's keeper and worktree. Sharing one mutable directory across concurrent sessions would violate `Ledger` isolation, `git index.lock` safety, and `Action::Close` ownership.
+Matrix's `matrix-execution-host` isolates every session in its own Git worktree via `Action::Prepare` (protocol 54), and `Action::Close` tears down that session's keeper and worktree. Sharing one mutable directory across concurrent sessions would violate `Ledger` isolation, `git index.lock` safety, and `Action::Close` ownership.
 
-Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing `Action::Prepare` with **zero `cowboy-execution-host` or `executorDigest` changes**:
+Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing `Action::Prepare` with **zero `matrix-execution-host` or `executorDigest` changes**:
 
 | `workspace` | `Action::Prepare` parameters | Default `enable_write_tools` | Intended Role & Guarantees |
 |---|---|---|---|
@@ -308,8 +308,8 @@ Never rely on optional Matrix MCP to tell a Swarm worker its role or restriction
    - **Exhaustive `src/remote_runtime.rs` protocol-59 gate**: Extract an exhaustive helper `command_start_session(command: &CoreCommand) -> Option<&StartSession>` matching ALL `CoreCommand` variants carrying `StartSession` — **`CoreCommand::EnsureSession`, `CoreCommand::RecoverExecutionSession`, and `CoreCommand::ReadmitAccountSession`** (matching `src/remote_runtime.rs:2044-2048` with no wildcard bypass on launch variants!) — and refuse any launch where `session.swarm_policy.is_some() && machine_protocol < SWARM_LAUNCH_POLICY_PROTOCOL_VERSION (59)`. Because `StartSession` is forward-compatible without `deny_unknown_fields`, this Controller gate guarantees a protocol-58 Machine NEVER receives (and silently drops) `swarm_policy` on start, reconnect, or recovery!
    - Include `launch.swarm_policy != session.swarm_policy` in `remote_runtime.rs` retained-worker drift comparison so a worker with stale/missing policy is never reused.
 3. **Machine Broker & Worker (`components/machine/`, `src/worker_execution/`)**:
-   - `worker_launch.rs` verifies `ensure_worker_accepts_swarm_policy(&worker)` before spawning and passes `--swarm-policy <json>` to `cowboy-acp-worker`.
-   - `cowboy-acp-worker` validates and embeds `"swarm_policy"` into the 0600 execution `descriptor`.
+   - `worker_launch.rs` verifies `ensure_worker_accepts_swarm_policy(&worker)` before spawning and passes `--swarm-policy <json>` to `matrix-acp-worker`.
+   - `matrix-acp-worker` validates and embeds `"swarm_policy"` into the 0600 execution `descriptor`.
    - **Read-only Rust Gate**: When `swarm_policy.enable_write_tools == false`, `src/worker_execution.rs` enforces the exact same `read_only_gate::check_read_only_unit_request` as Stage 2 (refusing all mutating `fs/*`, `process/write`, and arbitrary `process/start`, while permitting `SearchFiles` `rg` and the exact readiness probe).
    - **Extension Broker Allowlist (`src/worker_execution/extension_broker.rs` + `read_only_gate.rs`)**:
      - Always connects the `cowboy` MCP server for Swarm workers (required for board communication even when `enable_mcp_tools == false`; `agent_mcp.rs` `resources/list` / `resources/read` serves only the static `cowboy://sdk/v1` SDK doc with zero cross-session state), while skipping folder/user MCP bindings and Zion memory when `enable_mcp_tools == false`.
@@ -516,9 +516,9 @@ To preserve ample headroom inside `AGY_MCP_TOOL_BUDGET_BYTES = 52_000` (`applyAg
 
 - **`launch.mjs`**: Parses `descriptor.swarm_policy` strictly fail-closed before `initialize` (rejects malformed JSON or coexistence with `subagent_policy`). Sets worker facade mode (`rootReadOnly = !enable_write_tools`, `swarmRole = { swarmId, memberId, memberName, depth, allowMcp: enable_mcp_tools }`), hiding `Subagent*` tools and exposing `SwarmBoard` (+ `Swarm` if `depth == 1`).
 - **`projection.mjs`**:
-  - On Coordinator when `swarm.enabled === true`: drops `swarm` from `UNAVAILABLE_SKILLS_NOTE` (keeping `schedule`, `browser`, `run-workflow`, `learn` unavailable) and adds a 2-line Swarm routing note directing `/swarm` and multi-agent board coordination to `mcp_cowboy_Swarm` + `mcp_cowboy_SwarmBoard`, emphasizing turn-end async wakeup (no `swarm_wait`).
+  - On Coordinator when `swarm.enabled === true`: drops `swarm` from `UNAVAILABLE_SKILLS_NOTE` (keeping `schedule`, `browser`, `run-workflow`, `learn` unavailable) and adds a 2-line Swarm routing note directing `/swarm` and multi-agent board coordination to `mcp_matrix_Swarm` + `mcp_matrix_SwarmBoard`, emphasizing turn-end async wakeup (no `swarm_wait`).
   - On Swarm workers (`swarmRole` present): injects a concise `<cowboy_swarm_member>` block naming `member_name`, `depth`, `spawned_by`, `workspace_path`, `branch`, and the board/turn-end wakeup contract (omitting `ROOT_DELEGATION`).
-- **`hook.mjs`**: Updates `DELEGATION_REASON` for native `swarm`, `post_message`, `read_board`, `swarm_wait`, `claim_next` to point directly to `mcp_cowboy_Swarm` and `mcp_cowboy_SwarmBoard` (explaining that `swarm_wait` is replaced by ending the turn for automatic Controller wakeup).
+- **`hook.mjs`**: Updates `DELEGATION_REASON` for native `swarm`, `post_message`, `read_board`, `swarm_wait`, `claim_next` to point directly to `mcp_matrix_Swarm` and `mcp_matrix_SwarmBoard` (explaining that `swarm_wait` is replaced by ending the turn for automatic Controller wakeup).
 
 ---
 
@@ -550,8 +550,8 @@ Stage 3 extends Matrix's existing Tasks pane (`DesktopTasksView` / `MobileTasksS
 1. **Step 1 — Plugin (`antigravity-acp`)**: Ship backward-compatible `Swarm` / `SwarmBoard` facade (hidden until `capabilities.experimental.cowboySwarm.enabled` / `matrix_status.swarm.enabled` is true) + `descriptor.swarm_policy` reader. Older Controllers/Machines see zero behavior change.
 2. **Step 2 — Controller (`cowboy-server`)**: Deploy additive migrations `0106_swarms.sql` / `0081_swarms.sql`, shared `child_capacity.rs` helper (with unified global lock order), Swarm coordinator/reconciler/watchdog, `NoticeKind::Swarm`, `swarm.*` Agent API, REST/WS endpoints, and Web UI. `agent_api::status.swarm.enabled` stays `false` until runtime Machine reaches protocol 59!
 3. **Step 3 — `cowboy-workers` Pin Promotion & Machine Rollout (Protocol 59)**:
-   - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `just execution-keeper-conformance` (12/12) — `cowboy-execution-host` is untouched.
-   - Advance `inputs.cowboy-workers`, deploy Hawk (`cowboy-machine-writer-host-release`) and OVH (`tools/ovh-machine-host-release.sh --workers`) so runtime Machine reaches protocol 59 and workers support `--swarm-policy` + Swarm extension allowlist.
+   - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `just execution-keeper-conformance` (12/12) — `matrix-execution-host` is untouched.
+   - Advance `inputs.cowboy-workers`, deploy Hawk (`matrix-machine-writer-host-release`) and OVH (`tools/ovh-machine-host-release.sh --workers`) so runtime Machine reaches protocol 59 and workers support `--swarm-policy` + Swarm extension allowlist.
    - `swarm.enabled` flips to `true` automatically with zero manual feature-flag toggles.
 4. **Step 4 — Live OVH + Hawk Acceptance**: End-to-end production acceptance on real `antigravity` session (see §9.2).
 

@@ -35,7 +35,7 @@ replay and capacity contract is in
 The default local backend is indexed OTel protobuf in SQLite segments under the
 Controller's private data directory. The shared interface also supports the
 existing rotating JSON-lines directory under `/tmp`, selected with
-`COWBOY_TELEMETRY_LOCAL_BACKEND=jsonl` (or `both`). See
+`MATRIX_TELEMETRY_LOCAL_BACKEND=jsonl` (or `both`). See
 [host-local observability](local-observability.md) for defaults, retention,
 remote Machine storage and AI diagnostic commands. JSONL rotation must cap both segment size and retained segment count,
 reject symlinks and competing writers, and preserve complete UTF-8 records.
@@ -69,14 +69,14 @@ from Plugin publication; implementation gates are not production receipts.
 
 | Setting | Default | Bounds |
 | --- | --- | --- |
-| `COWBOY_TELEMETRY_LOCAL_BACKEND` | `sqlite` | `sqlite`, `jsonl`, `both` |
-| `COWBOY_LOGS_DIR` | `<data-dir>/logs` | Private local SQLite store; `cowboy logs configure` owns retention policy |
-| `COWBOY_TELEMETRY_RETAIN_SECONDS` | 604800 (7 days) | 60–7776000; idle JSONL cleanup every 30 seconds |
-| `COWBOY_TELEMETRY_DIR` / `--telemetry-dir` | `/tmp/cowboy-telemetry-<instance hash>` | Absolute private child directory |
-| `COWBOY_TELEMETRY_SEGMENT_BYTES` | 8388608 (8 MiB) | 65536–67108864 |
-| `COWBOY_TELEMETRY_RETAINED_FILES` | 8, including current | 2–32 |
-| `COWBOY_TELEMETRY_PLUGIN_CONFIG` | absent, local only | Exact Controller selection file |
-| `COWBOY_TELEMETRY_MANAGED_EXPORT_POLICY` | absent | Explicit exact-binding OTLP policy; mutually exclusive with legacy selection |
+| `MATRIX_TELEMETRY_LOCAL_BACKEND` | `sqlite` | `sqlite`, `jsonl`, `both` |
+| `MATRIX_LOGS_DIR` | `<data-dir>/logs` | Private local SQLite store; `matrix logs configure` owns retention policy |
+| `MATRIX_TELEMETRY_RETAIN_SECONDS` | 604800 (7 days) | 60–7776000; idle JSONL cleanup every 30 seconds |
+| `MATRIX_TELEMETRY_DIR` / `--telemetry-dir` | `/tmp/cowboy-telemetry-<instance hash>` | Absolute private child directory |
+| `MATRIX_TELEMETRY_SEGMENT_BYTES` | 8388608 (8 MiB) | 65536–67108864 |
+| `MATRIX_TELEMETRY_RETAINED_FILES` | 8, including current | 2–32 |
+| `MATRIX_TELEMETRY_PLUGIN_CONFIG` | absent, local only | Exact Controller selection file |
+| `MATRIX_TELEMETRY_MANAGED_EXPORT_POLICY` | absent | Explicit exact-binding OTLP policy; mutually exclusive with legacy selection |
 
 For the optional JSONL sink, instance directory identity includes effective UID and data directory. The
 writer owns mode-0700 directory, mode-0600 files, and an exclusive writer lock.

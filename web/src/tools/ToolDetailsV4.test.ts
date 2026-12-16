@@ -4,7 +4,7 @@ import { createElement as h, createRef, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import type { RenderItem } from "../derive";
-import { createCowboyTheme } from "../theme";
+import { createMatrixTheme } from "../theme";
 import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui";
 import { resolvedTheme, themeForAppearance } from "../ui/themes/registry";
 import { CollapsibleLayout } from "./Collapsible";
@@ -48,7 +48,7 @@ const render = (element: ReactElement, mode: "light" | "dark" = "light"): string
   renderToStaticMarkup(
     h(
       ThemeProvider,
-      { theme: createCowboyTheme(resolvedTheme(themeForAppearance(mode))) },
+      { theme: createMatrixTheme(resolvedTheme(themeForAppearance(mode))) },
       element,
     ),
   );
@@ -213,7 +213,7 @@ test("the v4 canvas is Desktop-only; Mobile retains its existing view selector a
 });
 
 test("Desktop inspector keeps Scroll and Wrap visible even on a touch-capable display, without changing Mobile", () => {
-  const theme = createCowboyTheme(resolvedTheme(themeForAppearance("light")));
+  const theme = createMatrixTheme(resolvedTheme(themeForAppearance("light")));
   theme.components = {
     ...theme.components,
     MuiUseMediaQuery: { defaultProps: { ssrMatchMedia: () => ({ matches: true }) } },

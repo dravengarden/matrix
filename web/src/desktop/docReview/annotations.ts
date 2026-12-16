@@ -1,3 +1,4 @@
+import { readDualPrefixedEntries, readDualStorage } from "../../storageCompat";
 import type { DocumentBlock } from "./blockSegmenter";
 
 export type ReadingMode = "en" | "bilingual" | "zh";
@@ -22,10 +23,16 @@ export interface AnchoredReviewNote extends ReviewNote {
   orphaned: boolean;
 }
 
-export const ANNOTATIONS_CHANGED = "cowboy:doc-review:changed";
-const prefix = (sessionId: string) => `cowboy:doc-review:v2:${sessionId}:`;
+export const ANNOTATIONS_CHANGED = "matrix:doc-review:changed";
+const prefix = (sessionId: string) => `matrix:doc-review:v2:${sessionId}:`;
+const legacyPrefix = (sessionId: string) => `cowboy:doc-review:v2:${sessionId}:`;
 export const annotationKey = (sessionId: string, docPath: string, docId?: string) =>
-  docId ? `cowboy:doc-review:v3:doc:${docId}` : prefix(sessionId) + docPath;
+  docId ? `matrix:doc-review:v3:doc:${docId}` : prefix(sessionId) + docPath;
+function legacyAnnotationKey(key: string): string {
+  return key.startsWith("matrix:doc-review:")
+    ? `cowboy:doc-review:${key.slice("matrix:doc-review:".length)}`
+    : key;
+}
 
 function isNote(n: unknown): n is ReviewNote {
   if (!n || typeof n !== "object") return false;
@@ -100,7 +107,7 @@ function migrateLegacy(sessionId: string, docPath: string): ReviewNote[] {
 
 export function readAnnotations(key: string): ReviewNote[] {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
+    const value: unknown = JSON.parse(readDualStorage(key, legacyAnnotationKey(key)) ?? "[]");
     return Array.isArray(value) ? value.filter(isNote) : [];
   } catch {
     return [];
@@ -115,7 +122,7 @@ export function readDocumentNotes(
   const key = annotationKey(sessionId, docPath, docId);
   try {
     // A pinned document never falls back to a possibly unrelated path.
-    if (docId || localStorage.getItem(key) !== null) return readAnnotations(key);
+    if (docId || readDualStorage(key, legacyAnnotationKey(key)) !== null) return readAnnotations(key);
     return migrateLegacy(sessionId, docPath);
   } catch {
     return [];
@@ -162,17 +169,16 @@ export function migrateAnnotationsToDocId(sessionId: string, docPath: string, do
 
 export function readSessionNotes(sessionId: string): Record<string, ReviewNote[]> {
   const start = prefix(sessionId);
+  const legacyStart = legacyPrefix(sessionId);
   const notes: Record<string, ReviewNote[]> = Object.create(null);
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key?.startsWith(start)) {
-        const pending = readAnnotations(key);
-        if (pending.length) notes[key.slice(start.length)] = pending;
-      }
+  for (const [docPath, raw] of readDualPrefixedEntries(start, legacyStart)) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      const pending = Array.isArray(parsed) ? parsed.filter(isNote) : [];
+      if (pending.length) notes[docPath] = pending;
+    } catch {
+      /* Storage unavailable or malformed. */
     }
-  } catch {
-    /* Storage unavailable. */
   }
   return notes;
 }

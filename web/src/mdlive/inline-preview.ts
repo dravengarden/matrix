@@ -500,6 +500,7 @@ function buildInlineDecorations(view: EditorView): DecorationSet {
         // blank hole, because the tray also refuses token-backed images.
         if (
           !activeLines.has(lineNum) &&
+          !imageText.includes('matrix-att:') &&
           !imageText.includes('cowboy-att:')
         ) {
           // Hide the raw `![alt](url)` on inactive lines so only the

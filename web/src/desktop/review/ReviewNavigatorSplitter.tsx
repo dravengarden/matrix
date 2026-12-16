@@ -1,10 +1,12 @@
 import { Box } from "@mui/material";
 import { useCallback, useEffect, useState } from "react";
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
 import { DESKTOP_SPLITTER_ADJUST_EVENT, splitterAdjustment } from "../desktopSplitterKeyboard";
 import { DesktopSplitterHint } from "../DesktopSplitterHint";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 
-const STORAGE_KEY = "cowboy.desktop.reviewNavigatorWidth.v1";
+const STORAGE_KEY = "matrix.desktop.reviewNavigatorWidth.v1";
+const LEGACY_STORAGE_KEY = "cowboy.desktop.reviewNavigatorWidth.v1";
 export const REVIEW_NAVIGATOR_MIN = 220;
 const NAVIGATOR_MAX = 560;
 const NAVIGATOR_DEFAULT = 300;
@@ -18,12 +20,8 @@ export function clampNavigatorWidth(width: number, available: number): number {
 }
 
 function stored(): number {
-  try {
-    const value = Number(globalThis.localStorage?.getItem(STORAGE_KEY));
-    return Number.isFinite(value) && value > 0 ? value : NAVIGATOR_DEFAULT;
-  } catch {
-    return NAVIGATOR_DEFAULT;
-  }
+  const value = Number(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY));
+  return Number.isFinite(value) && value > 0 ? value : NAVIGATOR_DEFAULT;
 }
 
 /** The Navigator's persisted width, resized by dragging or Resize mode. */
@@ -31,11 +29,7 @@ export function useNavigatorWidth(available: number): [number, (width: number) =
   const [width, setWidth] = useState(stored);
   const set = useCallback((next: number): void => {
     setWidth(next);
-    try {
-      globalThis.localStorage?.setItem(STORAGE_KEY, String(Math.round(next)));
-    } catch {
-      // The width then lasts for this page only.
-    }
+    writeDualStorage(STORAGE_KEY, String(Math.round(next)));
   }, []);
   useEffect(() => {
     const onKeyboard = (event: Event): void => {

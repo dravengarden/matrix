@@ -172,9 +172,9 @@ export function muiPalette(theme: ResolvedTheme): MuiPaletteOptions & {
 // not a second palette or a CSSOM read, for concrete-colour renderers.
 declare module "@mui/material/styles" {
   interface Theme {
-    cowboyThemeId?: string;
+    matrixThemeId?: string;
   }
   interface ThemeOptions {
-    cowboyThemeId?: string;
+    matrixThemeId?: string;
   }
 }

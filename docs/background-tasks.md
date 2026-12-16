@@ -251,7 +251,7 @@ transcript_anchors(session_id REFERENCES sessions ON DELETE CASCADE,
   anchor has none, because the decision is not stored with the ledger. Metadata updates come from the
   ledger, never add a row. `origin` is `{kind:"mcp", action, operation}` for
   `matrix_execute` `calls.start` / `review.start`, `{kind:"gateway"}` for the
-  private gateway (`cowboy call` / `cowboy review` in a shell), `{kind:"repaired"}`
+  private gateway (`matrix call` / `matrix review` in a shell), `{kind:"repaired"}`
   after repair. The Web links only a tool card whose structured `rawInput`
   carries that operation; output text is never parsed.
 - **Timestamps** Call durations come from ledger times; subagents expose only
@@ -512,7 +512,7 @@ evidence reports `ended (exit status unknown)` with freshness `unreported`.
 | Question | Decision |
 |---|---|
 | Ended vs Done | "Ended: outcome unreported" when cessation was observed without an outcome; observation loss stays "Not reporting" |
-| Call transcript position | One idempotent anchor at admission, linked to the originating tool only through structured MCP identity; Bash `cowboy review` is not linked |
+| Call transcript position | One idempotent anchor at admission, linked to the originating tool only through structured MCP identity; Bash `matrix review` is not linked |
 | Shell/monitor rows | Bar/list only (P3); existing tool rows open the same details |
 | Seen state | Per-account acknowledgement (P2); device-local interim in Phase 1 |
 | Push defaults | Actionable input + unresolved failure on, completion opt-in (P2) |

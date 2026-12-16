@@ -1,3 +1,4 @@
+import { readDualStorage, removeDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
 import type { FreezeAnchor } from "./transcriptScrollAnchor";
 
 export type TranscriptViewportMode = "history" | "page";
@@ -20,7 +21,8 @@ export interface TranscriptViewport {
 
 const TTL_MS = 24 * 60 * 60 * 1_000;
 const MAX_ENTRIES = 32;
-const STORAGE_KEY = "cowboy:transcript-viewports:v1";
+const STORAGE_KEY = "matrix:transcript-viewports:v1";
+const LEGACY_STORAGE_KEY = "cowboy:transcript-viewports:v1";
 const entries = new Map<string, TranscriptViewport>();
 
 function key(sessionId: string, mode: TranscriptViewportMode): string {
@@ -28,21 +30,16 @@ function key(sessionId: string, mode: TranscriptViewportMode): string {
 }
 
 function persist(): void {
-  if (typeof sessionStorage === "undefined") return;
-  try {
-    sessionStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify([...entries.values()]),
-    );
-  } catch {
-    // Reading continuity is best-effort and must never block the transcript.
-  }
+  writeDualStorage(STORAGE_KEY, JSON.stringify([...entries.values()]), safeSessionStorage());
 }
 
 function restore(): void {
-  if (typeof sessionStorage === "undefined") return;
+  const session = safeSessionStorage();
+  if (!session) return;
   try {
-    const stored = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]") as TranscriptViewport[];
+    const stored = JSON.parse(
+      readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY, session) ?? "[]",
+    ) as TranscriptViewport[];
     for (const entry of stored) {
       if (
         entry &&
@@ -55,7 +52,7 @@ function restore(): void {
       }
     }
   } catch {
-    sessionStorage.removeItem(STORAGE_KEY);
+    removeDualStorage(STORAGE_KEY, session);
   }
 }
 

@@ -48,7 +48,7 @@ Goals, in the order of the UX principles (efficiency first):
 1. The review loop — open the next change, read it, send a precise remark to
    the agent, mark it reviewed — is keyboard-complete and never leaves the
    session page.
-2. A user with basic Vim knowledge is productive without Cowboy-specific
+2. A user with basic Vim knowledge is productive without Matrix-specific
    memory: the document is a read-only Vim buffer, the lists speak Matrix's
    list grammar, everything else is `␣V` + one key, drawn on the controls.
 3. Review uses the whole work column and adapts its inner columns to the

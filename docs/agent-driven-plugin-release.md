@@ -50,17 +50,17 @@ them; do not retry under a new operation identity.
 
 ## Enable once, then operate
 
-Use a Controller binary that includes `cowboy operator`. Run these commands on
+Use a Controller binary that includes `matrix operator`. Run these commands on
 the Controller host **as its Service account** (on Hawk, `draven`). The default
 data directory is `/var/lib/cowboy`; use `--data-dir` for another instance.
 
 ```sh
-cowboy operator enable
-cowboy operator status
-cowboy operator refresh-catalog
-cowboy operator catalog
-cowboy operator inspect --machine hawk
-cowboy operator operations --machine hawk --plugin claude-code
+matrix operator enable
+matrix operator status
+matrix operator refresh-catalog
+matrix operator catalog
+matrix operator inspect --machine hawk
+matrix operator operations --machine hawk --plugin claude-code
 ```
 
 `enable` installs a new host delegation generation. It is an explicit local
@@ -71,13 +71,13 @@ survives Controller restarts; captured in-flight approvals do not.
 Review the exact signed release and installed target before submitting:
 
 ```sh
-cowboy operator install \
+matrix operator install \
   --machine hawk --plugin claude-code --version 3.1.25 \
   --digest sha256:88e7b0d1a832102e09fc1d2cc3f968a831046c357a89d7d59b1977792204d1f9 \
   --operation-id hawk-claude-code-3-1-25-reviewed-upgrade
-cowboy operator operations --machine hawk --plugin claude-code
-cowboy operator inspect --machine hawk
-cowboy operator usage --refresh anthropic
+matrix operator operations --machine hawk --plugin claude-code
+matrix operator inspect --machine hawk
+matrix operator usage --refresh anthropic
 ```
 
 ## Converging instead of typing digests
@@ -86,8 +86,8 @@ One Plugin at a time is the exact-release path above. To bring whole Machines
 up to the Catalog's newest ready releases without authoring a digest:
 
 ```sh
-cowboy operator converge --machine hawk --machine falcon
-cowboy operator converge --machine hawk --machine falcon --apply
+matrix operator converge --machine hawk --machine falcon
+matrix operator converge --machine hawk --machine falcon --apply
 ```
 
 The first form is a dry run and prints the plan. The `--machine` order is the
@@ -121,7 +121,7 @@ Catalog resolution and the same host delegation as a single upgrade. It is not
 a second installer, and it cannot install a release the Controller would refuse
 by hand.
 
-`cowboy operator freeze --reason "..."` stops it, together with the
+`matrix operator freeze --reason "..."` stops it, together with the
 Controller's own component convergence; `unfreeze` resumes. A frozen Service
 refuses `--apply` and still allows a dry run. Freezing cannot undo an effect
 that already happened — dispatched work finishes under its own transaction.
@@ -140,7 +140,7 @@ is not a recovery mechanism.
 To revoke host delegation, including future effect checkpoints:
 
 ```sh
-cowboy operator disable
+matrix operator disable
 ```
 
 Already dispatched Machine work can finish under its existing finite lease.
@@ -203,7 +203,7 @@ client uses reqwest's
    Controller restart is separate from Machine maintenance.
 3. With upgrade authorization and host delegation, inspect Catalog, Machine
    inventory and any outstanding operation. Submit an exact release with one
-   saved operation ID through `cowboy operator install`.
+   saved operation ID through `matrix operator install`.
 4. Inspect the durable result, installed version/digest and account usage.
    Preserve running sessions bound to earlier generations. Report those
    sessions separately from the Machine's newly installed default.

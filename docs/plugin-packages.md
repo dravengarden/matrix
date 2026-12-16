@@ -172,7 +172,7 @@ and publish through the same generic Plugin lifecycle afterward.
 
 Matrix publishes a versioned Provider UI component library as part of the
 Provider SDK. It is a contract and authoring library, not a second copy of the
-Matrix application. Provider authors compose typed primitives and Cowboy-owned
+Matrix application. Provider authors compose typed primitives and Matrix-owned
 shell slots for cards, setup, settings, information, empty, loading, error, and
 session surfaces. Provider packages supply their own content-addressed logo,
 icon, illustration, and loading assets through typed asset references. UI
@@ -198,7 +198,7 @@ contains no Provider-ID authentication branch. Unavailable actions are omitted
 rather than shown as disabled clutter, while status, version, and the valid
 action share a stable footer slot.
 
-The activity node separates Provider-authored identity from Cowboy-owned motion
+The activity node separates Provider-authored identity from Matrix-owned motion
 mechanics. Its indicator is one of `progress_ring`, `glyph_cycle`,
 `terminal_prompt`, `asset_signal`, `asset_pulse`, or `asset_levitate`; its label is typed text or
 a bounded phrase cycle with a `none`, `fade`, or `shimmer` effect. Assets,
@@ -220,7 +220,7 @@ the canonical conversation timeline. Host integration schema v2 requires
 Transcript presentation schema v1. Its thought profile selects exactly one of
 four Matrix component-library variants:
 
-| Variant | Cowboy-owned presentation | Intended use |
+| Variant | Matrix-owned presentation | Intended use |
 |---|---|---|
 | `timeline` | Small status dots and connected steps | Long, conversational reasoning streams |
 | `workcell` | Lightbulb steps, workcell header, and dual-accent live text | Coding-agent execution plans |
@@ -244,7 +244,7 @@ without allowing executable UI code.
 
 `host.tool_presentations` applies the same rule to bespoke tool bodies. A
 Provider may associate an exact upstream tool name with one closed,
-Cowboy-owned renderer such as `todo_list_v1`. Unknown renderers, duplicate
+Matrix-owned renderer such as `todo_list_v1`. Unknown renderers, duplicate
 names, and oversized or non-printable-ASCII names are rejected. The shared
 normalized-kind and generic raw/result renderers remain the safe fallback.
 
@@ -471,7 +471,7 @@ executable delivery:
   bundle, target matrix, and every runtime binding. The single Ed25519 release
   signature covers that composite identity.
 
-`cowboy-plugin-pack build` is the independent package builder. It intentionally
+`matrix-plugin-pack build` is the independent package builder. It intentionally
 creates an unsigned release envelope and, when `host.json` exists, writes and
 binds the adjacent host bundle in the same SDK-only invocation before signing.
 The builder and Catalog both deserialize the versioned
@@ -875,7 +875,7 @@ Update the owning committed machine policy through its normal activation
 boundary; do not add a runtime drop-in or bypass that generator. A Controller
 component restart is not permission for a separate NixOS policy activation.
 
-`--plugin-host-config` / `COWBOY_PLUGIN_HOST_CONFIG` names an absolute, private
+`--plugin-host-config` / `MATRIX_PLUGIN_HOST_CONFIG` names an absolute, private
 regular JSON file (0600, no symlink, at most 128 KiB). It is Controller policy,
 not a package field or a second release/install lifecycle. For example:
 
@@ -909,7 +909,7 @@ Before restarting, run the candidate Controller binary with the intended
 Service user, environment, and `serve` arguments, adding `--check-plugin-hosts`:
 
 ```bash
-cowboy serve --check-plugin-hosts
+matrix serve --check-plugin-hosts
 ```
 
 This short example assumes the actual Service configuration is already in the
@@ -971,7 +971,7 @@ check runs before connecting/migrating the core database, staging host
 generations, or running Plugin migrations. Legacy non-Plugin OIDC configuration
 must be migrated first; hostless OIDC is only a bootstrap compatibility path.
 
-Exact OIDC driver selections from `COWBOY_AUTH_CONFIG` are automatically merged
+Exact OIDC driver selections from `MATRIX_AUTH_CONFIG` are automatically merged
 into the host policy. A conflicting explicit host selection fails startup; the
 login driver and its public renderer cannot come from different releases.
 Password/Passkey enablement, account mapping, secrets, session and capacity

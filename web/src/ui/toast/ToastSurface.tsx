@@ -13,7 +13,7 @@ import type { KeycapState } from "../primitives/Keycap";
 import type { KeyScopeKind } from "../primitives/KeyScope";
 import { useUiTokens } from "../primitives/useUiTokens";
 import {
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   UI_FONT_FAMILY,
   UI_ICON,
   UI_RADIUS,
@@ -70,7 +70,7 @@ export interface ToastSurfaceProps {
   sx?: SxProps<Theme> | undefined;
 }
 
-export function toastTone(variant: ToastVariant, tokens: CowboyUiTokens) {
+export function toastTone(variant: ToastVariant, tokens: MatrixUiTokens) {
   switch (variant) {
     case "error":
     case "warning":
@@ -97,7 +97,7 @@ function ToastIcon({ variant }: { variant: ToastVariant }) {
   }
 }
 
-export function toastWashOpacity(mode: CowboyUiTokens["mode"]): number {
+export function toastWashOpacity(mode: MatrixUiTokens["mode"]): number {
   return mode === "dark" ? 0.14 : 0.08;
 }
 
@@ -265,7 +265,7 @@ function ToastProgress({ progress, variant }: { progress: number; variant: Toast
 }
 
 function toastSurfaceSx(
-  tokens: CowboyUiTokens,
+  tokens: MatrixUiTokens,
   tone: ReturnType<typeof toastTone>,
   isRich: boolean,
   downloading: boolean,

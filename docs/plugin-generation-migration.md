@@ -1,6 +1,6 @@
 # Broken Plugin generation migration preparation
 
-Status: migration preparation with Cowboy-side guards and isolated diagnostics,
+Status: migration preparation with Matrix-side guards and isolated diagnostics,
 not a release-policy waiver or authorization to modify a live Catalog, Machine,
 credential or session.
 The user requested continued work after rebasing onto remote main on 2026-09-07.
@@ -53,7 +53,7 @@ has a distinct schema, `release_accepted: false` and coexistence `not_proven`.
 No exception text, logs, credentials, private configuration or model prompts
 enter that receipt. Normal coexistence acceptance remains unchanged.
 
-## Cowboy-side transition checks
+## Matrix-side transition checks
 
 Continued review found and reproduced two gaps in the existing reload path:
 unacknowledged old-release setting commands could survive a cross-version reset,

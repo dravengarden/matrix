@@ -703,7 +703,7 @@ Preserve ordinary argument text after whitespace normalization: no fixed
 100-character (or similar width-independent) display ellipsis. Bound pathological
 fields at 2,000 characters and keep parsing bounded; only CSS or the bounded
 shell preview decides what fits the current pane. The inspector and copy
-surfaces keep their original payloads. Matrix/Cowboy read programs summarize
+surfaces keep their original payloads. Matrix read programs summarize
 literal SDK call names, primary literal context and repeated call occurrences
 without executing the program; an unrecognized program shows collapsed code.
 Execute actions and help topics belong to the arguments, not the tool title.

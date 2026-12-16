@@ -81,7 +81,7 @@ export function ProductSyncDataNotice(): React.JSX.Element | null {
       );
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `cowboy-retained-record-${selected + 1}.json`;
+      anchor.download = `matrix-retained-record-${selected + 1}.json`;
       anchor.click();
       setResult({
         kind: "info",

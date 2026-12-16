@@ -9,7 +9,7 @@ import { DraftFormatStrip } from "./DraftFormatStrip";
 import { DraftKeyboardToggle } from "./DraftKeyboardToggle";
 
 const DRAFT_MOBILE_BAR_CLEARANCE =
-  "calc(var(--cowboy-keyboard-inset, 0px) + max(10px, env(safe-area-inset-bottom)))";
+  "calc(var(--matrix-keyboard-inset, 0px) + max(10px, env(safe-area-inset-bottom)))";
 
 export function toolbarGroup(id: string): string {
   if (["undo", "redo"].includes(id)) return "history";

@@ -278,7 +278,7 @@ export function ReaderViewport({
             maxWidth: marginRail ? "none" : uiSize(1120),
             mx: marginRail ? 0 : "auto",
             fontFamily: UI_FONT_FAMILY.reading,
-            lineHeight: "var(--cowboy-reading-line-height, 1.6)",
+            lineHeight: "var(--matrix-reading-line-height, var(--cowboy-reading-line-height, 1.6))",
           }}
         >
           {children}

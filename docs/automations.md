@@ -19,7 +19,7 @@ Owner decisions incorporated:
 
 ## 1. Scope, Non-Goals, and Disambiguation
 
-- **Goals**: Cowboy-owned recurring and on-demand autonomous tasks across enrolled Machines and unattended-eligible Providers (`codex`, `claude-code`), with deterministic 0-token preflight gating, immutable verified execution inputs, two-phase CoW state checkpoints, dual-Machine launch-ledger admission, structured outcome triage (`quiet` / `completed` / `needs_attention` / `failed`), Web Push notifications, and interactive handoff.
+- **Goals**: Matrix-owned recurring and on-demand autonomous tasks across enrolled Machines and unattended-eligible Providers (`codex`, `claude-code`), with deterministic 0-token preflight gating, immutable verified execution inputs, two-phase CoW state checkpoints, dual-Machine launch-ledger admission, structured outcome triage (`quiet` / `completed` / `needs_attention` / `failed`), Web Push notifications, and interactive handoff.
 - **Non-Goals (v1)**:
   - No TypeScript durable workflow runtime; no live filesystem watcher auto-activating edits.
   - **No Antigravity**: [the Antigravity admission contract](../specs/domains/accounts/provider-account-admission-and-acceptance.md#req-9d9b13-antigravity-work-remains-owner-scoped-and-bounded-by-admission) excludes Antigravity from unattended background jobs and auto-continue loops; fail closed at `check`, `stage`, `apply`, dispatch, and child-call delegation.
@@ -35,9 +35,9 @@ Owner decisions incorporated:
 
 ## 2. Identity, Host Wiring, Immutable Closure & Two-Phase Checkpoints
 
-### 2.1 Identity & Storage Wiring (No Paths in `cowboy-device.toml`)
+### 2.1 Identity & Storage Wiring (No Paths in `matrix-device.toml`)
 - **Identity**: Opaque PK `id = auto_<ulid>`, owned by `owner_user_id`, with owner-local `UNIQUE(owner_user_id, slug)` (`^[a-z0-9][a-z0-9-]{0,62}$`).
-- **Host Wiring (`docs/configuration.md`)**: Derived from Device `--state-dir` (`COWBOY_MACHINE_STATE_DIR`) + optional CLI/env host wiring `--automations-root` / `COWBOY_MACHINE_AUTOMATIONS_ROOT` (never stored in `cowboy-device.toml`):
+- **Host Wiring (`docs/configuration.md`)**: Derived from Device `--state-dir` (`MATRIX_MACHINE_STATE_DIR`) + optional CLI/env host wiring `--automations-root` / `COWBOY_MACHINE_AUTOMATIONS_ROOT` (never stored in `matrix-device.toml`):
   - Optional managed drafts: `<automations_root>/<owner_user_id>/<automation_id>/` (or validated relative subdir inside an enrolled workspace).
   - Protected immutable staging root (owned by `cowboy-machine` core user / dedicated non-execution UID, never writable by execution or preflight UID): `<state-dir>/automations-staged/<automation_id>/<revision_id>/` (`0550`/`0440`, bind-mounted `MS_RDONLY | MS_NOSUID | MS_NODEV`).
   - Versioned state root: `<state-dir>/automations-state/<automation_id>/{versions/v<n>/, current -> versions/v<n>, staging/<run_id>/}` (per-automation cap: 64 MiB, 1,000 files).
@@ -157,7 +157,7 @@ Every unlisted combination is rejected. `read_only_snapshot` is read-only at bot
 - Materialize `read_only_snapshot` directly from raw Git objects under Machine-owned isolated Git config (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`, `-c core.attributesfile=/dev/null`, zero hooks/filters/process filters/lazy fetches), exporting regular files only (zero symlinks, FIFOs, or Unix sockets).
 
 ### 4.4 Signed Profiles, Parentless `automation_run` Binding, Delivery Fence & Child Calls
-- **Downgrade-Safe Manifest Extension (Step 0)**: Add optional `automation_profiles` map to `RuntimeContract` in `cowboy-provider-sdk` (omitted when empty to preserve historical package fingerprints; leaves closed `managed_profiles` intact). Gate publication on active, recovery, and cold rollback readers plus `cowboy config check` against every retained rollback binary.
+- **Downgrade-Safe Manifest Extension (Step 0)**: Add optional `automation_profiles` map to `RuntimeContract` in `cowboy-provider-sdk` (omitted when empty to preserve historical package fingerprints; leaves closed `managed_profiles` intact). Gate publication on active, recovery, and cold rollback readers plus `matrix config check` against every retained rollback binary.
 - **Parentless Binding (`ExecutionBinding.phase = "automation_run"`, Step 0)**: Decoded by `ExecutionBinding::automation_run(&self)` while `decode()` and `managed_child()` fail closed on it so predecessor Controllers/brokers never grant ordinary Agent API access. Persist the full binding, `prepared_commit_sha`, `provider_generation_digest`, and `target_executor_digest` on `automation_runs` before preflight and verify exact equality at worker handoff.
 - **Runner-Authenticated Delivery**: Controller-issued opaque `runner_delivery_token` bound to `(run_id, command_id, turn_id, worker_epoch, prompt_content_sha256)` checked across HTTP/WS/MCP/drafts/retries/`ScheduleWakeup`/supervisor and consumed atomically at native ACP handoff (disabling ACP implicit error retries and refusing current-turn steering).
 - **Closed `automation_run` Grant Matrix**: Default-deny at `coordinator.rs`, every nested `matrix_read` op/resource, action dispatcher, receipt lookup, and MCP relay; inherited extension MCP suppressed; revalidated on every op. Baseline (MCP profiles): `matrix_status`, `automations.report_outcome` (own `run_id`+`turn_id`), `matrix_receipt(domain="automations")` (own `run_id`). `cowboy_read_scopes`: `"session"` -> own `session.{info,usage,events,history}`; `"models"` -> `api.help("models")`; `"usage"` -> own pinned `accounts.usage`; `"machines"` -> own execution/runtime summary. Phase 1B `allow_calls` constrains `root`/`sessions`/`child_session_id`, propagates `unattended_origin=true` (blocking Antigravity) & parent `read_confinement`, and preregisters all descendants in `automation_run_descendants` requiring confirmed cleanup on every terminal path.

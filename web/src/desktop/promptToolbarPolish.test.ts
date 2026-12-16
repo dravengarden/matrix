@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { ThemeProvider } from "@mui/material";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createCowboyTheme } from "../theme";
+import { createMatrixTheme } from "../theme";
 import { resolvedTheme, themeForAppearance } from "../ui/themes/registry";
 import { uiSize, uiTokenReferences } from "../ui/tokens/designTokens";
 import { PromptChip, type PromptChipSpec } from "./prompt/PromptChip";
@@ -12,7 +12,7 @@ for (const mode of ["light", "dark"] as const) {
     return renderToStaticMarkup(
       createElement(
         ThemeProvider,
-        { theme: createCowboyTheme(resolvedTheme(themeForAppearance(mode))) },
+        { theme: createMatrixTheme(resolvedTheme(themeForAppearance(mode))) },
         createElement(PromptChip, {
           spec: {
             id: "send",

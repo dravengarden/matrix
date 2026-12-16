@@ -14,7 +14,7 @@ import { TRANSCRIPT_LEADING } from "./transcript/transcriptRowChrome";
  *  or status strip never re-injects duplicate keyframe rules (which can reset
  *  running animations in WebKit/Blink). */
 export const thoughtLensGlobals = {
-  "@keyframes cowboy-thought-sweep": {
+  "@keyframes matrix-thought-sweep": {
     "0%": { backgroundPosition: "100% 100%" },
     "100%": { backgroundPosition: "0% 100%" },
   },
@@ -55,7 +55,7 @@ export function bottomEdgeLoadingSx(
     backgroundImage: `${beam}, ${bloom}`,
     backgroundRepeat: "no-repeat, no-repeat",
     backgroundSize: "340% 2px, 340% 100%",
-    animation: "cowboy-thought-sweep 2.4s linear infinite",
+    animation: "matrix-thought-sweep 2.4s linear infinite",
     animationPlayState: "inherit",
     "@media (prefers-reduced-motion: reduce)": {
       animation: "none",

@@ -62,7 +62,7 @@ export function mountSessionActionWaitPreview(mobile = false) {
   applyDocumentFontScale(document.documentElement, FONT_SCALE_DEFAULT, LINE_HEIGHT_DEFAULT);
   document.documentElement.style.setProperty(
     "--cowboy-desktop-size-unit",
-    mobile ? "16px" : "var(--cowboy-ui-unit, 1rem)",
+    mobile ? "16px" : "var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem))",
   );
   const profile = classifySurface({
     finePointer: !mobile,

@@ -12,7 +12,7 @@ boundary: the Service already commands Machines to run agents and already
 stores plaintext transcripts.
 
 Accounts and device proofs are required on `/` and protected product APIs.
-`COWBOY_PRODUCT_AUTH_ENABLED` defaults to `true`; `false` is rejected at startup.
+`MATRIX_PRODUCT_AUTH_ENABLED` defaults to `true`; `false` is rejected at startup.
 The published HTTPS origin in the URL bar is the Web trust source.
 See [mandatory transport security](../device-transport-security.md) for device
 keys, enrollment, TLS termination and upgrade behavior.
@@ -58,7 +58,7 @@ setup/bootstrap/login. See
 
 Local Matrix password login is enabled by default and may be disabled only
 when a configured provider remains available. When the legacy
-`COWBOY_CARDEA_OIDC_CONFIG` points to a protected consumer profile,
+`MATRIX_CARDEA_OIDC_CONFIG` points to a protected consumer profile,
 `GET /api/auth/status` advertises Cardea as an additional sign-in choice.
 Matrix uses Authorization Code flow with two independent PKCE boundaries:
 
@@ -80,7 +80,7 @@ Matrix uses Authorization Code flow with two independent PKCE boundaries:
   Cardea token or client private key.
 - The native Matrix shells never navigate their sole WebView to Cardea. iOS
   opens the provider in a system Safari sheet and Android in a Custom Tab, both
-  through the same page bridge (`__cowboyOpenAuthenticationBrowser`, version 2),
+  through the same page bridge (`__matrixOpenAuthenticationBrowser`, version 2),
   with independent S256 code and handoff challenges. The system browser owns
   only the five-minute OIDC transaction cookie; after approval the callback
   marks the bounded handoff ready and redirects to a fixed, no-store completion
@@ -148,7 +148,7 @@ not the security boundary. A per-cookie `AuthSession` WebSocket message pushes
 new deadlines immediately after activity or verification, so the UI uses one
 local timeout rather than network polling. During the warning window Matrix
 shows a responsive top reminder. Once due it blurs and locks the product view
-inside Cowboy-owned chrome while running agents, drafts, and queued prompts
+inside Matrix-owned chrome while running agents, drafts, and queued prompts
 continue in the background. Mobile uses a safe-area bottom sheet without
 automatic keyboard focus; Desktop uses a compact dialog and focuses the
 password field when password login is selected.
@@ -289,7 +289,7 @@ file. A loopback API connection uses the configured `COWBOY_PUBLIC_ORIGIN` for
 the browser approval page; clients accept that cross-origin handoff only when
 the page is HTTPS, while non-loopback API connections remain same-origin. A
 refresh replay revokes the whole device. `--token` /
-`COWBOY_USER_TOKEN` remain hidden migration inputs only. When auth is enabled,
+`MATRIX_USER_TOKEN` remain hidden migration inputs only. When auth is enabled,
 there is no anonymous loopback product bypass; when the explicit auth-off flag
 is deployed, `/api/auth/status` authoritatively preserves synthetic local-owner
 access.
@@ -307,7 +307,7 @@ Admin routes are listed in [Admin](14-admin.md). Settings redaction is
 ## PWA gate
 
 Product login and sender-constrained requests are mandatory. The historical
-`--product-auth-enabled` / `COWBOY_PRODUCT_AUTH_ENABLED` setting accepts `true`
+`--product-auth-enabled` / `MATRIX_PRODUCT_AUTH_ENABLED` setting accepts `true`
 only when starting the Controller. There is no production authentication-off
 fallback. Deploy Web and Controller together; an existing unbound browser
 session must log in again to register its local key. The login gate remains
@@ -350,14 +350,14 @@ activate and the operator has read this list. The first login-required
 controller activate is a **planned outage** of `/` and Zed.
 
 1. Read the one-time `cow_setup_…` token from the journal (`admin_setup_token`)
-   or `$COWBOY_DATA_DIR/admin-setup.token`. Open `/`, enter the code, then
+   or `$MATRIX_DATA_DIR/admin-setup.token`. Open `/`, enter the code, then
    create the only user. Prefer a Chrome or Apple generated password
    (15+ characters). Write it down. `/admin` login uses the same account.
 2. Activate **web + controller together** so `GET /api/auth/status` is 200
    and the PWA serves `ProductAuthGate`. Do not pair a new gate with an old
    controller, or a new controller with old `store.ts`.
 3. Sign in on `/`. `/admin` is login-only after first-run.
-4. Start each `agent_servers.cowboy-*` bridge (or run `cowboy login` once),
+4. Start each `agent_servers.cowboy-*` bridge (or run `matrix login` once),
    compare the full `SHA256:` fingerprint, and approve the client in the normal
    Matrix login. Do not create or copy a personal token.
 5. Hard-reload the PWA (`sw.js` VERSION + `/version`). A WS reconnect keeps

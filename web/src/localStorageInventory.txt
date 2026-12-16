@@ -37,793 +37,6 @@ device-cache components/state-store/store.ts | access globalThis.localStorage
 device-cache components/state-store/store.ts | getItem key
 device-cache components/state-store/store.ts | localStorage
 device-cache components/state-store/store.ts | setItem key
-device-cache web/src/AppErrorBoundary.tsx | access globalThis.localStorage
-device-cache web/src/AppErrorBoundary.tsx | localStorage
-device-cache web/src/SessionFolderUi.tsx | access globalThis.localStorage
-device-cache web/src/SessionFolderUi.tsx | access globalThis.localStorage
-device-cache web/src/SessionFolderUi.tsx | getItem COLLAPSED_KEY = "cowboy:session-folders:collapsed"
-device-cache web/src/SessionFolderUi.tsx | key "cowboy-session-folder"
-device-cache web/src/SessionFolderUi.tsx | key "cowboy:session-folder-created"
-device-cache web/src/SessionFolderUi.tsx | key "cowboy:session-folders:collapsed"
-device-cache web/src/SessionFolderUi.tsx | localStorage
-device-cache web/src/SessionFolderUi.tsx | localStorage
-device-cache web/src/SessionFolderUi.tsx | setItem COLLAPSED_KEY = "cowboy:session-folders:collapsed"
-device-cache web/src/SessionTrash.tsx | access globalThis.localStorage
-device-cache web/src/SessionTrash.tsx | access globalThis.localStorage
-device-cache web/src/SessionTrash.tsx | getItem EXPANDED_KEY = "cowboy:sessions-trash:expanded"
-device-cache web/src/SessionTrash.tsx | key "cowboy-session-actions"
-device-cache web/src/SessionTrash.tsx | key "cowboy-session-actions"
-device-cache web/src/SessionTrash.tsx | key "cowboy-session-grip cowboy-folder-chevron"
-device-cache web/src/SessionTrash.tsx | key "cowboy-session-grip cowboy-folder-chevron"
-device-cache web/src/SessionTrash.tsx | key "cowboy:sessions-trash:expanded"
-device-cache web/src/SessionTrash.tsx | localStorage
-device-cache web/src/SessionTrash.tsx | localStorage
-device-cache web/src/SessionTrash.tsx | setItem EXPANDED_KEY = "cowboy:sessions-trash:expanded"
-device-cache web/src/TriggerSessions.tsx | access globalThis.localStorage
-device-cache web/src/TriggerSessions.tsx | access globalThis.localStorage
-device-cache web/src/TriggerSessions.tsx | getItem EXPANDED_KEY = "cowboy:sessions-triggers:expanded"
-device-cache web/src/TriggerSessions.tsx | key "cowboy-session-actions"
-device-cache web/src/TriggerSessions.tsx | key "cowboy-session-actions"
-device-cache web/src/TriggerSessions.tsx | key "cowboy-session-grip cowboy-folder-chevron"
-device-cache web/src/TriggerSessions.tsx | key "cowboy-session-grip"
-device-cache web/src/TriggerSessions.tsx | key "cowboy-session-grip-slot"
-device-cache web/src/TriggerSessions.tsx | key "cowboy:sessions-triggers:expanded"
-device-cache web/src/TriggerSessions.tsx | localStorage
-device-cache web/src/TriggerSessions.tsx | localStorage
-device-cache web/src/TriggerSessions.tsx | setItem EXPANDED_KEY = "cowboy:sessions-triggers:expanded"
-device-cache web/src/WorkspacePicker.tsx | getItem preferenceKey = hierarchyPreferenceKey ?? (label === "Project" ? "cowboy.projectHierarchy" : "cowboy.workspaceHierarchy")
-device-cache web/src/WorkspacePicker.tsx | key "cowboy.projectHierarchy"
-device-cache web/src/WorkspacePicker.tsx | key "cowboy.workspaceHierarchy"
-device-cache web/src/WorkspacePicker.tsx | localStorage
-device-cache web/src/WorkspacePicker.tsx | localStorage
-device-cache web/src/WorkspacePicker.tsx | setItem preferenceKey = hierarchyPreferenceKey ?? (label === "Project" ? "cowboy.projectHierarchy" : "cowboy.workspaceHierarchy")
-durable-local web/src/admin/main.tsx | useThemeMode
-device-cache web/src/app/AppWorkspacePrimitives.tsx | access globalThis.localStorage
-device-cache web/src/app/AppWorkspacePrimitives.tsx | localStorage
-device-cache web/src/app/useAppWorkspaceState.ts | key "cowboy:transcript-save-viewport"
-device-cache web/src/attachments.ts | key "cowboy-att:"
-device-cache web/src/auth/ProductAuthGate.tsx | access globalThis.localStorage
-device-cache web/src/auth/ProductAuthGate.tsx | access globalThis.localStorage
-device-cache web/src/auth/ProductAuthGate.tsx | getItem dismissalKey = `cowboy-passkey-setup-dismissed:${me.account}`
-device-cache web/src/auth/ProductAuthGate.tsx | key `cowboy-passkey-setup-dismissed:${me.account}`
-device-cache web/src/auth/ProductAuthGate.tsx | localStorage
-device-cache web/src/auth/ProductAuthGate.tsx | localStorage
-device-cache web/src/auth/ProductAuthGate.tsx | setItem dismissalKey = `cowboy-passkey-setup-dismissed:${me.account}`
-device-cache web/src/auth/authStatus.ts | access globalThis.localStorage
-device-cache web/src/auth/authStatus.ts | getItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
-device-cache web/src/auth/authStatus.ts | key "cowboy:auth-status-cache"
-device-cache web/src/auth/authStatus.ts | key "cowboy:product-auth-lost"
-device-cache web/src/auth/authStatus.ts | localStorage
-device-cache web/src/auth/authStatus.ts | removeItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
-device-cache web/src/auth/authStatus.ts | removeItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
-device-cache web/src/auth/authStatus.ts | setItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
-device-cache web/src/auth/deviceAuthorization.ts | getItem DEVICE_AUTH_STORAGE_KEY = "cowboy:pending-device-authorization"
-device-cache web/src/auth/deviceAuthorization.ts | key "cowboy:pending-device-authorization"
-device-cache web/src/auth/deviceAuthorization.ts | removeItem DEVICE_AUTH_STORAGE_KEY = "cowboy:pending-device-authorization"
-device-cache web/src/auth/deviceAuthorization.ts | removeItem DEVICE_AUTH_STORAGE_KEY = "cowboy:pending-device-authorization"
-device-cache web/src/auth/deviceAuthorization.ts | setItem DEVICE_AUTH_STORAGE_KEY = "cowboy:pending-device-authorization"
-device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SIGN_IN_RETURN
-device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SIGN_IN_RETURN
-device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SIGN_IN_RETURN
-device-cache web/src/auth/signInBrowserConformance.tsx | removeItem SUBSCRIPTION_SIGN_IN_RETURN
-device-cache web/src/auth/signInBrowserConformance.tsx | setItem SUBSCRIPTION_SIGN_IN_RETURN
-device-cache web/src/backgroundTaskAcknowledgements.ts | key "cowboy:background-tasks:ack"
-device-cache web/src/backgroundTaskAcknowledgements.ts | persisted "cowboy:background-tasks:ack"
-device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
-device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
-device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
-device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
-device-cache web/src/bootSnapshot.ts | key "cowboy-boot-snapshot-v1"
-device-cache web/src/bootSnapshot.ts | key "cowboy:boot-snapshot"
-device-cache web/src/bootSnapshot.ts | key "cowboy:boot-surface"
-device-cache web/src/bootSnapshot.ts | key "cowboy:boot-theme"
-device-cache web/src/bootSnapshot.ts | localStorage
-device-cache web/src/bootSnapshot.ts | localStorage
-device-cache web/src/bootSnapshot.ts | localStorage
-device-cache web/src/bootSnapshot.ts | localStorage
-device-cache web/src/bootSnapshot.ts | removeItem BOOT_SNAPSHOT_HINT_KEY = "cowboy:boot-snapshot"
-device-cache web/src/bootSnapshot.ts | setItem BOOT_SNAPSHOT_HINT_KEY = "cowboy:boot-snapshot"
-device-cache web/src/bootSnapshot.ts | setItem BOOT_SURFACE_KEY = "cowboy:boot-surface"
-device-cache web/src/bootSnapshot.ts | setItem BOOT_THEME_KEY = "cowboy:boot-theme"
-device-cache web/src/bootSnapshotBrowserConformance.ts | getItem draftKey = "cowboy:composer-draft:fixture-session"
-device-cache web/src/bootSnapshotBrowserConformance.ts | key "cowboy:composer-draft:fixture-session"
-device-cache web/src/bootSnapshotBrowserConformance.ts | localStorage
-device-cache web/src/bootSnapshotBrowserConformance.ts | localStorage
-device-cache web/src/bootSnapshotBrowserConformance.ts | localStorage
-device-cache web/src/bootSnapshotBrowserConformance.ts | removeItem draftKey = "cowboy:composer-draft:fixture-session"
-device-cache web/src/bootSnapshotBrowserConformance.ts | setItem draftKey = "cowboy:composer-draft:fixture-session"
-durable-local web/src/browserProductTheme.tsx | useThemeMode
-device-cache web/src/bundleRecovery.ts | getItem MODULE_RECOVERY_KEY = "cowboy.module-recovery-at"
-device-cache web/src/bundleRecovery.ts | key "cowboy.module-recovery-at"
-device-cache web/src/bundleRecovery.ts | setItem MODULE_RECOVERY_KEY = "cowboy.module-recovery-at"
-device-cache web/src/clientRuntimeMetrics.ts | access globalThis.localStorage
-device-cache web/src/clientRuntimeMetrics.ts | getItem key = storage.key(index)
-device-cache web/src/clientRuntimeMetrics.ts | key "cowboy:composer-draft:"
-device-cache web/src/clientRuntimeMetrics.ts | localStorage
-device-cache web/src/clientUpdatePreferences.ts | key "cowboy:client-update-delay-seconds"
-device-cache web/src/clientUpdatePreferences.ts | key "cowboy:client-update-mode"
-device-cache web/src/clientUpdatePreferences.ts | persisted "cowboy:client-update-delay-seconds"
-device-cache web/src/clientUpdatePreferences.ts | persisted "cowboy:client-update-mode"
-device-cache web/src/composerDebugSetting.ts | key "cowboy:debug"
-device-cache web/src/composerDebugSetting.ts | persisted "cowboy:debug"
-device-cache web/src/composerExpand.ts | key "cowboy:composer-expanded"
-device-cache web/src/composerExpand.ts | key "cowboy:composer-height"
-device-cache web/src/composerExpand.ts | persisted "cowboy:composer-expanded"
-device-cache web/src/composerExpand.ts | persisted "cowboy:composer-height"
-device-cache web/src/composerSourceMode.ts | key "cowboy:source-mode"
-device-cache web/src/composerSourceMode.ts | persisted "cowboy:source-mode"
-device-cache web/src/composerStackAccordion.ts | key "cowboy:composer-stack-expanded"
-device-cache web/src/composerStackAccordion.ts | persisted "cowboy:composer-stack-expanded"
-device-cache web/src/composerSurfacesBrowserConformance.tsx | key "cowboy-sync-v1"
-device-cache web/src/composerSurfacesBrowserConformance.tsx | key "cowboy:active"
-device-cache web/src/composerSurfacesBrowserConformance.tsx | localStorage
-device-cache web/src/composerSurfacesBrowserConformance.tsx | setItem "cowboy:active"
-device-cache web/src/composerToolbarConfig.ts | key "cowboy:composer-toolbar"
-device-cache web/src/composerToolbarConfig.ts | persisted "cowboy:composer-toolbar"
-device-cache web/src/controlPlane.ts | key "cowboy:active-session"
-device-cache web/src/controlPlane.ts | persisted "cowboy:active-session"
-device-cache web/src/desktop/artifacts/useArtifactNotes.ts | getItem key = annotationKey(sessionId, file.path)
-device-cache web/src/desktop/artifacts/useArtifactNotes.ts | getItem target = annotationKey(sessionId, path)
-device-cache web/src/desktop/artifacts/useArtifactNotes.ts | key "cowboy:artifact-notes:v1:"
-device-cache web/src/desktop/artifacts/useArtifactNotes.ts | localStorage
-device-cache web/src/desktop/artifacts/useArtifactNotes.ts | localStorage
-device-cache web/src/desktop/attention/attentionReturn.ts | getItem RETURN_KEY = "cowboy:attention-return"
-device-cache web/src/desktop/attention/attentionReturn.ts | key "cowboy:attention-return"
-device-cache web/src/desktop/attention/attentionReturn.ts | setItem RETURN_KEY = "cowboy:attention-return"
-device-cache web/src/desktop/commands/commandPaletteModel.ts | access globalThis.localStorage
-device-cache web/src/desktop/commands/commandPaletteModel.ts | access globalThis.localStorage
-device-cache web/src/desktop/commands/commandPaletteModel.ts | getItem PALETTE_RECENT_STORAGE_KEY = "cowboy:desktop-palette-recent-v1"
-device-cache web/src/desktop/commands/commandPaletteModel.ts | key "cowboy:desktop-palette-recent-v1"
-device-cache web/src/desktop/commands/commandPaletteModel.ts | localStorage
-device-cache web/src/desktop/commands/commandPaletteModel.ts | localStorage
-device-cache web/src/desktop/commands/commandPaletteModel.ts | setItem PALETTE_RECENT_STORAGE_KEY = "cowboy:desktop-palette-recent-v1"
-device-cache web/src/desktop/commands/paletteBrowserChecks.ts | getItem "cowboy:picker-frecency"
-device-cache web/src/desktop/commands/paletteBrowserChecks.ts | key "cowboy:picker-frecency"
-device-cache web/src/desktop/commands/paletteBrowserChecks.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | getItem key = localStorage.key(i)
-device-cache web/src/desktop/docReview/annotations.ts | getItem key = localStorage.key(i)
-device-cache web/src/desktop/docReview/annotations.ts | getItem key = localStorage.key(i)
-device-cache web/src/desktop/docReview/annotations.ts | key "cowboy:doc-review:changed"
-device-cache web/src/desktop/docReview/annotations.ts | key "cowboy:doc-review:v1:"
-device-cache web/src/desktop/docReview/annotations.ts | key "cowboy:doc-review:v1:"
-device-cache web/src/desktop/docReview/annotations.ts | key `cowboy:doc-review:v2:${sessionId}:`
-device-cache web/src/desktop/docReview/annotations.ts | key `cowboy:doc-review:v3:doc:${docId}`
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | localStorage
-device-cache web/src/desktop/docReview/annotations.ts | setItem destination = annotationKey(sessionId, docPath, docId)
-device-cache web/src/desktop/docReview/annotations.ts | setItem key = localStorage.key(i)
-device-cache web/src/desktop/docReview/annotations.ts | setItem source = annotationKey(sessionId, docPath)
-device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | getItem annotationKey(SESSION, PATH)
-device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | getItem annotationKey(SESSION, PATH)
-device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | key "cowboy.widget/1"
-device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | localStorage
-device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | localStorage
-device-cache web/src/desktop/docReview/useAnnotations.ts | getItem key = annotationKey(sessionId, path, docId)
-device-cache web/src/desktop/docReview/useAnnotations.ts | getItem key = annotationKey(sessionId, path, docId)
-device-cache web/src/desktop/docReview/useAnnotations.ts | localStorage
-device-cache web/src/desktop/docReview/useAnnotations.ts | localStorage
-device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | access globalThis.localStorage
-device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | access globalThis.localStorage
-device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | getItem STORAGE_KEY = "cowboy.desktop.reviewNavigatorWidth.v1"
-device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | key "cowboy.desktop.reviewNavigatorWidth.v1"
-device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | localStorage
-device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | localStorage
-device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | setItem STORAGE_KEY = "cowboy.desktop.reviewNavigatorWidth.v1"
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | key "cowboy.desktop.reviewContext.v1"
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | key "cowboy.desktop.reviewTabs.v1:"
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | key "cowboy.desktop.workView.v1"
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | removeItem "cowboy.desktop.reviewContext.v1"
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | removeItem "cowboy.desktop.workView.v1"
-device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | removeItem key
-device-cache web/src/desktop/review/desktopReviewContextChoice.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/desktopReviewContextChoice.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/desktopReviewContextChoice.ts | getItem STORAGE_KEY = "cowboy.desktop.reviewContext.v1"
-device-cache web/src/desktop/review/desktopReviewContextChoice.ts | key "cowboy.desktop.reviewContext.v1"
-device-cache web/src/desktop/review/desktopReviewContextChoice.ts | localStorage
-device-cache web/src/desktop/review/desktopReviewContextChoice.ts | localStorage
-device-cache web/src/desktop/review/desktopReviewContextChoice.ts | setItem STORAGE_KEY = "cowboy.desktop.reviewContext.v1"
-device-cache web/src/desktop/review/desktopReviewTabs.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/desktopReviewTabs.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/desktopReviewTabs.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/desktopReviewTabs.ts | getItem STORAGE_PREFIX + context
-device-cache web/src/desktop/review/desktopReviewTabs.ts | key "cowboy.desktop.reviewTabs.v1:"
-device-cache web/src/desktop/review/desktopReviewTabs.ts | localStorage
-device-cache web/src/desktop/review/desktopReviewTabs.ts | localStorage
-device-cache web/src/desktop/review/desktopReviewTabs.ts | localStorage
-device-cache web/src/desktop/review/desktopReviewTabs.ts | removeItem STORAGE_PREFIX + context
-device-cache web/src/desktop/review/desktopReviewTabs.ts | setItem STORAGE_PREFIX + context
-device-cache web/src/desktop/review/desktopWorkView.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/desktopWorkView.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/desktopWorkView.ts | getItem STORAGE_KEY = "cowboy.desktop.workView.v1"
-device-cache web/src/desktop/review/desktopWorkView.ts | key "cowboy.desktop.workView.v1"
-device-cache web/src/desktop/review/desktopWorkView.ts | key "cowboy:desktop-review-reveal"
-device-cache web/src/desktop/review/desktopWorkView.ts | key "cowboy:desktop-work-view"
-device-cache web/src/desktop/review/desktopWorkView.ts | localStorage
-device-cache web/src/desktop/review/desktopWorkView.ts | localStorage
-device-cache web/src/desktop/review/desktopWorkView.ts | setItem STORAGE_KEY = "cowboy.desktop.workView.v1"
-device-cache web/src/desktop/review/reviewCommentsStore.ts | getItem `${STORAGE_PREFIX}${sessionId}`
-device-cache web/src/desktop/review/reviewCommentsStore.ts | key "cowboy.desktop.review-comments.v1:"
-device-cache web/src/desktop/review/reviewCommentsStore.ts | removeItem `${STORAGE_PREFIX}${sessionId}`
-device-cache web/src/desktop/review/reviewCommentsStore.ts | removeItem `${STORAGE_PREFIX}${sessionId}`
-device-cache web/src/desktop/review/reviewCommentsStore.ts | setItem `${STORAGE_PREFIX}${sessionId}`
-device-cache web/src/desktop/review/reviewDelegations.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/reviewDelegations.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/reviewDelegations.ts | getItem STORAGE_KEY = "cowboy.desktop.reviewDelegations.v1"
-device-cache web/src/desktop/review/reviewDelegations.ts | key "cowboy.desktop.reviewDelegations.v1"
-device-cache web/src/desktop/review/reviewDelegations.ts | localStorage
-device-cache web/src/desktop/review/reviewDelegations.ts | localStorage
-device-cache web/src/desktop/review/reviewDelegations.ts | setItem STORAGE_KEY = "cowboy.desktop.reviewDelegations.v1"
-device-cache web/src/desktop/review/reviewDiffLayout.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/reviewDiffLayout.ts | access globalThis.localStorage
-device-cache web/src/desktop/review/reviewDiffLayout.ts | getItem storageKey
-device-cache web/src/desktop/review/reviewDiffLayout.ts | key "cowboy.desktop.reviewDiffContext.v1"
-device-cache web/src/desktop/review/reviewDiffLayout.ts | key "cowboy.desktop.reviewDiffLayout.v1"
-device-cache web/src/desktop/review/reviewDiffLayout.ts | localStorage
-device-cache web/src/desktop/review/reviewDiffLayout.ts | localStorage
-device-cache web/src/desktop/review/reviewDiffLayout.ts | setItem storageKey
-device-cache web/src/desktop/sessionVisits.ts | access globalThis.localStorage
-device-cache web/src/desktop/sessionVisits.ts | getItem STORAGE_KEY = "cowboy.desktop.visits.v1"
-device-cache web/src/desktop/sessionVisits.ts | key "cowboy.desktop.visits.v1"
-device-cache web/src/desktop/sessionVisits.ts | localStorage
-device-cache web/src/desktop/sessionVisits.ts | setItem STORAGE_KEY = "cowboy.desktop.visits.v1"
-device-cache web/src/desktop/stage/deviceLocalStore.ts | access globalThis.localStorage
-device-cache web/src/desktop/stage/deviceLocalStore.ts | getItem persistence.key
-device-cache web/src/desktop/stage/deviceLocalStore.ts | localStorage
-device-cache web/src/desktop/stage/deviceLocalStore.ts | setItem persistence.key
-device-cache web/src/desktop/stage/promptTargetStore.ts | key `cowboy.desktop.prompt-target.v1:${encodeURIComponent(workspaceId)}`
-device-cache web/src/desktop/stage/tilingStore.ts | getItem key
-device-cache web/src/desktop/stage/tilingStore.ts | key "cowboy.desktop.shellGeometry.v1"
-device-cache web/src/desktop/stage/tilingStore.ts | key `cowboy.desktop.tiling.v1:${encodeURIComponent(workspaceId)}`
-device-cache web/src/desktop/workspaceTabs.ts | access globalThis.localStorage
-device-cache web/src/desktop/workspaceTabs.ts | getItem STORAGE_KEY = "cowboy.desktop.tabs.v1"
-device-cache web/src/desktop/workspaceTabs.ts | key "cowboy.desktop.tabs.v1"
-device-cache web/src/desktop/workspaceTabs.ts | localStorage
-device-cache web/src/desktop/workspaceTabs.ts | setItem STORAGE_KEY = "cowboy.desktop.tabs.v1"
-device-cache web/src/desktopLayout.ts | key "cowboy:composer-col-width"
-device-cache web/src/desktopLayout.ts | key "cowboy:desktop-collapsed-panes"
-device-cache web/src/desktopLayout.ts | key "cowboy:desktop-prompt-ratio-sessions-collapsed"
-device-cache web/src/desktopLayout.ts | key "cowboy:desktop-sessions-drawer-toggle"
-device-cache web/src/desktopLayout.ts | persisted "cowboy:composer-col-width"
-device-cache web/src/desktopLayout.ts | persisted "cowboy:desktop-collapsed-panes"
-device-cache web/src/desktopLayout.ts | persisted "cowboy:desktop-prompt-ratio-sessions-collapsed"
-device-cache web/src/desktopPerfBrowserFixture.tsx | getItem "cowboy-theme-mode"
-device-cache web/src/desktopPerfBrowserFixture.tsx | key "cowboy-sync-v1"
-device-cache web/src/desktopPerfBrowserFixture.tsx | key "cowboy-theme-mode"
-device-cache web/src/desktopPerfBrowserFixture.tsx | key "cowboy:active"
-device-cache web/src/desktopPerfBrowserFixture.tsx | localStorage
-device-cache web/src/desktopPerfBrowserFixture.tsx | localStorage
-device-cache web/src/desktopPerfBrowserFixture.tsx | setItem "cowboy:active"
-device-cache web/src/desktopSplitters.tsx | key "cowboy:sidebar-width"
-device-cache web/src/desktopSplitters.tsx | persisted "cowboy:sidebar-width"
-device-cache web/src/desktopViewportBrowserConformance.tsx | getItem "cowboy-theme-mode"
-device-cache web/src/desktopViewportBrowserConformance.tsx | getItem "cowboy:transcript-viewports:v1"
-device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy-sync-v1"
-device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy-theme-mode"
-device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy:active"
-device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy:desktop-transcript-nav"
-device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy:transcript-viewports:v1"
-device-cache web/src/desktopViewportBrowserConformance.tsx | localStorage
-device-cache web/src/desktopViewportBrowserConformance.tsx | localStorage
-device-cache web/src/desktopViewportBrowserConformance.tsx | setItem "cowboy:active"
-device-cache web/src/deviceUiFixture.tsx | key "cowboy-sync-v1"
-durable-local web/src/deviceUiFixture.tsx | useThemeMode
-device-cache web/src/diagnosticLogs.ts | access globalThis.localStorage
-device-cache web/src/diagnosticLogs.ts | getItem DIAGNOSTIC_LOG_FILTERS_KEY = "cowboy.diagnostic.logs.filters"
-device-cache web/src/diagnosticLogs.ts | key "cowboy.diagnostic.logs.filters"
-device-cache web/src/diagnosticLogs.ts | localStorage
-device-cache web/src/diagnosticLogs.ts | setItem DIAGNOSTIC_LOG_FILTERS_KEY = "cowboy.diagnostic.logs.filters"
-device-cache web/src/documents/navigation.ts | getItem key = selectionKey()
-device-cache web/src/documents/navigation.ts | key `cowboy.workspaceDocument.${principal}`
-device-cache web/src/documents/navigation.ts | localStorage
-device-cache web/src/documents/navigation.ts | localStorage
-device-cache web/src/documents/navigation.ts | localStorage
-device-cache web/src/documents/navigation.ts | removeItem key = selectionKey()
-device-cache web/src/documents/navigation.ts | setItem key = selectionKey()
-device-cache web/src/draftDocumentsBrowserConformance.tsx | key "cowboy-editor-plugin/1"
-device-cache web/src/draftDocumentsBrowserConformance.tsx | key "cowboy-sync-v1"
-device-cache web/src/draftDocumentsBrowserConformance.tsx | key "cowboy:mobile-product"
-device-cache web/src/draftDocumentsBrowserConformance.tsx | localStorage
-device-cache web/src/draftDocumentsBrowserConformance.tsx | setItem "cowboy:mobile-product"
-device-cache web/src/draftStore.ts | access globalThis.localStorage
-device-cache web/src/draftStore.ts | access globalThis.localStorage
-device-cache web/src/draftStore.ts | access globalThis.localStorage
-device-cache web/src/draftStore.ts | access globalThis.localStorage
-device-cache web/src/draftStore.ts | access globalThis.localStorage
-device-cache web/src/draftStore.ts | access globalThis.localStorage
-device-cache web/src/draftStore.ts | getItem k = ls.key(i)
-device-cache web/src/draftStore.ts | key "cowboy:composer-draft:"
-device-cache web/src/draftStore.ts | key "cowboy:product-sign-out"
-device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + id
-device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | removeItem k = ls.key(i)
-device-cache web/src/draftStore.ts | removeItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | getItem settingsKey()
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | key "cowboy-templates"
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | key "cowboy:editor-extensions-changed"
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | key "cowboy:editor-extensions-changed"
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | key "cowboy:editor-extensions-changed"
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | key `cowboy:editor-extensions:${productSyncPrincipal() ?? "local"}:v1`
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | localStorage
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | localStorage
-device-cache web/src/editorExtensions/EditorExtensionsDialog.tsx | setItem settingsKey()
-device-cache web/src/explore/exploreStore.ts | getItem STORAGE_KEY = "cowboy:transcript-projections:v1"
-device-cache web/src/explore/exploreStore.ts | key "cowboy:transcript-projections:v1"
-device-cache web/src/explore/exploreStore.ts | localStorage
-device-cache web/src/explore/exploreStore.ts | localStorage
-device-cache web/src/explore/exploreStore.ts | localStorage
-device-cache web/src/explore/exploreStore.ts | localStorage
-device-cache web/src/explore/exploreStore.ts | setItem STORAGE_KEY = "cowboy:transcript-projections:v1"
-device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
-device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
-device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
-device-cache web/src/legacyRecordsNotice.ts | access globalThis.localStorage
-device-cache web/src/legacyRecordsNotice.ts | getItem ANNOUNCED_KEY = "cowboy:legacy-records-announced"
-device-cache web/src/legacyRecordsNotice.ts | getItem ANNOUNCED_KEY = "cowboy:legacy-records-announced"
-device-cache web/src/legacyRecordsNotice.ts | key "cowboy:legacy-records-announced"
-device-cache web/src/legacyRecordsNotice.ts | localStorage
-device-cache web/src/legacyRecordsNotice.ts | removeItem ANNOUNCED_KEY = "cowboy:legacy-records-announced"
-device-cache web/src/legacyRecordsNotice.ts | setItem ANNOUNCED_KEY = "cowboy:legacy-records-announced"
-device-cache web/src/machineBrowser/DesktopBrowserModal.tsx | access globalThis.localStorage
-device-cache web/src/machineBrowser/DesktopBrowserModal.tsx | localStorage
-device-cache web/src/machineBrowser/desktopBrowserLayout.ts | getItem MAXIMIZED_KEY = "cowboy:machine-browser:maximized"
-device-cache web/src/machineBrowser/desktopBrowserLayout.ts | key "cowboy:machine-browser:maximized"
-device-cache web/src/machineBrowser/desktopBrowserLayout.ts | setItem MAXIMIZED_KEY = "cowboy:machine-browser:maximized"
-device-cache web/src/main.tsx | access globalThis.localStorage
-device-cache web/src/main.tsx | key "cowboy-update"
-device-cache web/src/main.tsx | key "cowboy-update"
-device-cache web/src/main.tsx | key "cowboy.cache-failure"
-device-cache web/src/main.tsx | key "cowboy:native-resume"
-device-cache web/src/main.tsx | localStorage
-durable-local web/src/main.tsx | useThemeMode
-device-cache web/src/mobile/MobileConnectionBanner.tsx | access globalThis.localStorage
-device-cache web/src/mobile/MobileConnectionBanner.tsx | localStorage
-device-cache web/src/mobile/review/reviewMode.ts | access globalThis.localStorage
-device-cache web/src/mobile/review/reviewMode.ts | getItem STORAGE_KEY = "cowboy:code-review-mode:v1"
-device-cache web/src/mobile/review/reviewMode.ts | key "cowboy:code-review-mode:v1"
-device-cache web/src/mobile/review/reviewMode.ts | localStorage
-device-cache web/src/mobile/review/reviewMode.ts | setItem STORAGE_KEY = "cowboy:code-review-mode:v1"
-device-cache web/src/mobile/review/reviewTabs.ts | access globalThis.localStorage
-device-cache web/src/mobile/review/reviewTabs.ts | getItem STORAGE_KEY = "cowboy:code-review-tabs:v1"
-device-cache web/src/mobile/review/reviewTabs.ts | getItem STORAGE_KEY = "cowboy:code-review-tabs:v1"
-device-cache web/src/mobile/review/reviewTabs.ts | key "cowboy:code-review-tabs:v1"
-device-cache web/src/mobile/review/reviewTabs.ts | localStorage
-device-cache web/src/mobile/review/reviewTabs.ts | setItem STORAGE_KEY = "cowboy:code-review-tabs:v1"
-device-cache web/src/mobile/shell/MobileProductShell.tsx | access globalThis.localStorage
-device-cache web/src/mobile/shell/MobileProductShell.tsx | access globalThis.localStorage
-device-cache web/src/mobile/shell/MobileProductShell.tsx | getItem PRODUCT_STORAGE_KEY = "cowboy:mobile-product"
-device-cache web/src/mobile/shell/MobileProductShell.tsx | key "cowboy:mobile-product"
-device-cache web/src/mobile/shell/MobileProductShell.tsx | key "cowboy:transcript-direct-manipulation-end"
-device-cache web/src/mobile/shell/MobileProductShell.tsx | key "cowboy:transcript-direct-manipulation-end"
-device-cache web/src/mobile/shell/MobileProductShell.tsx | key "cowboy:transcript-direct-manipulation-start"
-device-cache web/src/mobile/shell/MobileProductShell.tsx | localStorage
-device-cache web/src/mobile/shell/MobileProductShell.tsx | localStorage
-device-cache web/src/mobile/shell/MobileProductShell.tsx | setItem PRODUCT_STORAGE_KEY = "cowboy:mobile-product"
-device-cache web/src/newSessionProjectPreference.ts | key "cowboy:new-session-default-project"
-device-cache web/src/newSessionProjectPreference.ts | persisted "cowboy:new-session-default-project"
-device-cache web/src/notificationPresence.ts | access globalThis.localStorage
-device-cache web/src/notificationPresence.ts | access globalThis.localStorage
-device-cache web/src/notificationPresence.ts | getItem DEVICE_KEY = "cowboy:notification-device"
-device-cache web/src/notificationPresence.ts | key "cowboy:notification-device"
-device-cache web/src/notificationPresence.ts | localStorage
-device-cache web/src/notificationPresence.ts | localStorage
-device-cache web/src/notificationPresence.ts | setItem DEVICE_KEY = "cowboy:notification-device"
-device-cache web/src/observability.ts | access globalThis.localStorage
-device-cache web/src/observability.ts | access globalThis.localStorage
-device-cache web/src/observability.ts | getItem RELOAD_INTENT_KEY = "cowboy:observability-reload-intent"
-device-cache web/src/observability.ts | getItem key = "cowboy:observability-client-id"
-device-cache web/src/observability.ts | key "cowboy:observability-client-id"
-device-cache web/src/observability.ts | key "cowboy:observability-reload-intent"
-device-cache web/src/observability.ts | key "cowboy:product-sign-out"
-device-cache web/src/observability.ts | key "cowboy:product-sign-out"
-device-cache web/src/observability.ts | key "cowboy:product-sign-out"
-device-cache web/src/observability.ts | localStorage
-device-cache web/src/observability.ts | localStorage
-device-cache web/src/observability.ts | removeItem RELOAD_INTENT_KEY = "cowboy:observability-reload-intent"
-device-cache web/src/observability.ts | setItem RELOAD_INTENT_KEY = "cowboy:observability-reload-intent"
-device-cache web/src/observability.ts | setItem key = "cowboy:observability-client-id"
-device-cache web/src/pendingEditMirror.ts | access globalThis.localStorage
-device-cache web/src/pendingEditMirror.ts | getItem PENDING_EDIT_KEY_PREFIX + key
-device-cache web/src/pendingEditMirror.ts | getItem key = local.key(index)
-device-cache web/src/pendingEditMirror.ts | key "cowboy:pending-edit:"
-device-cache web/src/pendingEditMirror.ts | localStorage
-device-cache web/src/pendingEditMirror.ts | removeItem PENDING_EDIT_KEY_PREFIX + key
-device-cache web/src/pendingEditMirror.ts | removeItem storageKey = local.key(index)
-device-cache web/src/pendingEditMirror.ts | setItem storageKey = local.key(index)
-device-cache web/src/pendingEditMirror.ts | setItem storageKey = local.key(index)
-device-cache web/src/pendingEditRecord.ts | getItem keyOf(kind, slot.slice(separator + 1))
-device-cache web/src/pendingEditStore.ts | getItem KEY_PREFIX + key
-device-cache web/src/pendingEditStore.ts | setItem storageKey = KEY_PREFIX + key
-device-cache web/src/productSocketClient.ts | access globalThis.localStorage
-device-cache web/src/productSocketClient.ts | access globalThis.localStorage
-device-cache web/src/productSocketClient.ts | getItem key = "cowboy:interactive-client-id"
-device-cache web/src/productSocketClient.ts | key "cowboy:interactive-client-id"
-device-cache web/src/productSocketClient.ts | localStorage
-device-cache web/src/productSocketClient.ts | localStorage
-device-cache web/src/productSocketClient.ts | setItem key = "cowboy:interactive-client-id"
-device-cache web/src/productSyncDatabase.ts | access globalThis.localStorage
-device-cache web/src/productSyncDatabase.ts | getItem DATASET_CACHE_PREFIX + user
-device-cache web/src/productSyncDatabase.ts | key "cowboy-sync-v1"
-device-cache web/src/productSyncDatabase.ts | key "cowboy:sync-dataset:"
-device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
-device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
-device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
-device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
-device-cache web/src/productSyncDatabase.ts | key `cowboy:dataset:${identity.dataset_id}:`
-device-cache web/src/productSyncDatabase.ts | localStorage
-device-cache web/src/productSyncDatabase.ts | removeItem DATASET_CACHE_PREFIX + user
-device-cache web/src/productSyncDatabase.ts | setItem DATASET_CACHE_PREFIX + dataset.user_id
-durable-local web/src/readingSettings.ts | access globalThis.localStorage
-durable-local web/src/readingSettings.ts | getItem FONT_KEY = "cowboy:font-scale-display-v1"
-durable-local web/src/readingSettings.ts | getItem FONT_KEY = "cowboy:font-scale-display-v1"
-durable-local web/src/readingSettings.ts | getItem FONT_SCALE_MIGRATION_V3_KEY = "cowboy:font-scale-migrated-v3"
-durable-local web/src/readingSettings.ts | getItem FONT_SCALE_MIGRATION_V4_KEY = "cowboy:font-scale-migrated-v4"
-durable-local web/src/readingSettings.ts | getItem LEGACY_FONT_KEY = "cowboy:font-scale"
-durable-local web/src/readingSettings.ts | key "cowboy:font-scale"
-durable-local web/src/readingSettings.ts | key "cowboy:font-scale-display-v1"
-durable-local web/src/readingSettings.ts | key "cowboy:font-scale-migrated-v3"
-durable-local web/src/readingSettings.ts | key "cowboy:font-scale-migrated-v4"
-durable-local web/src/readingSettings.ts | key "cowboy:font-variant"
-durable-local web/src/readingSettings.ts | key "cowboy:reading-pad"
-durable-local web/src/readingSettings.ts | key "cowboy:vim"
-durable-local web/src/readingSettings.ts | localStorage
-durable-local web/src/readingSettings.ts | persisted FONT_KEY = "cowboy:font-scale-display-v1"
-durable-local web/src/readingSettings.ts | persisted VARIANT_KEY = "cowboy:font-variant"
-durable-local web/src/readingSettings.ts | persisted key
-durable-local web/src/readingSettings.ts | setItem FONT_KEY = "cowboy:font-scale-display-v1"
-durable-local web/src/readingSettings.ts | setItem FONT_SCALE_MIGRATION_V4_KEY = "cowboy:font-scale-migrated-v4"
-durable-local web/src/readingSettings.ts | setItem LEGACY_FONT_KEY = "cowboy:font-scale"
-device-cache web/src/removedSessionFence.ts | access globalThis.localStorage
-device-cache web/src/removedSessionFence.ts | getItem key = currentKey()
-device-cache web/src/removedSessionFence.ts | key "cowboy:removed-sessions"
-device-cache web/src/removedSessionFence.ts | key "cowboy:removed-sessions:"
-device-cache web/src/removedSessionFence.ts | localStorage
-device-cache web/src/removedSessionFence.ts | setItem key = currentKey()
-device-cache web/src/rename/renameBrowserChecks.ts | getItem "cowboy:sidebar-peek"
-device-cache web/src/rename/renameBrowserChecks.ts | key "cowboy:sidebar-peek"
-device-cache web/src/rename/renameBrowserChecks.ts | localStorage
-device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy-sync-v1"
-device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy.desktop.shellGeometry.v1"
-device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy:active"
-device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy:session-children:expanded"
-device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy:vim"
-device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
-device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
-device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
-device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
-device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy.desktop.shellGeometry.v1"
-device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy:active"
-device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy:session-children:expanded"
-device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy:vim"
-device-cache web/src/review/reviewProgress.ts | access globalThis.localStorage
-device-cache web/src/review/reviewProgress.ts | getItem STORAGE_KEY = "cowboy:code-review-progress:v1"
-device-cache web/src/review/reviewProgress.ts | key "cowboy:code-review-progress:v1"
-device-cache web/src/review/reviewProgress.ts | localStorage
-device-cache web/src/review/reviewProgress.ts | setItem STORAGE_KEY = "cowboy:code-review-progress:v1"
-device-cache web/src/review/reviewSettings.ts | key "cowboy:review-settings"
-device-cache web/src/review/reviewSettings.ts | persisted "cowboy:review-settings"
-device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | getItem "cowboy:mobile-product"
-device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy-loading-dash"
-device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy-sync-v1"
-device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy.desktop.workView.v1"
-device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
-device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
-device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
-device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
-device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
-device-cache web/src/reviewContextBrowserConformance.tsx | removeItem "cowboy.desktop.workView.v1"
-device-cache web/src/reviewContextBrowserConformance.tsx | removeItem "cowboy:mobile-product"
-device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
-device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
-durable-local web/src/reviewRequestBrowserConformance.tsx | useThemeMode
-device-cache web/src/sessionFocusLifecycle.ts | getItem KEY = "cowboy:stall-reloaded"
-device-cache web/src/sessionFocusLifecycle.ts | key "cowboy:stall-reloaded"
-device-cache web/src/sessionFocusLifecycle.ts | removeItem KEY = "cowboy:stall-reloaded"
-device-cache web/src/sessionFocusLifecycle.ts | setItem KEY = "cowboy:stall-reloaded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:reveal-delegated-inputs"
-device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:reveal-delegated-inputs"
-device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
-device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | setItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionFoldBrowserConformance.tsx | setItem storageKey = "cowboy:session-children:expanded"
-device-cache web/src/sessionPickRequest.ts | key "cowboy:pick-session"
-device-cache web/src/sessions/pendingCreation.ts | getItem owner
-device-cache web/src/sessions/pendingCreation.ts | key "matrix.pending-create."
-device-cache web/src/sessions/pendingCreation.ts | removeItem owner
-device-cache web/src/sessions/pendingCreation.ts | setItem owner
-device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | getItem "cowboy:sidebar-peek"
-device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | key "cowboy:sidebar-peek"
-device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | localStorage
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | getItem foldKey = "cowboy:session-children:expanded"
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | key "cowboy:session-children:expanded"
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | removeItem foldKey = "cowboy:session-children:expanded"
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | removeItem foldKey = "cowboy:session-children:expanded"
-device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | setItem foldKey = "cowboy:session-children:expanded"
-device-cache web/src/sessions/sidebarPeek.ts | key "cowboy:sidebar-peek"
-device-cache web/src/sessions/sidebarPeek.ts | persisted "cowboy:sidebar-peek"
-device-cache web/src/sessions/useSessionChildFold.ts | getItem KEY = "cowboy:session-children:expanded"
-device-cache web/src/sessions/useSessionChildFold.ts | key "cowboy:session-children:expanded"
-device-cache web/src/sessions/useSessionChildFold.ts | localStorage
-device-cache web/src/sessions/useSessionChildFold.ts | localStorage
-device-cache web/src/sessions/useSessionChildFold.ts | setItem KEY = "cowboy:session-children:expanded"
-device-cache web/src/settings/v4/leaderPanelPlacement.ts | getItem KEY = "cowboy:leader-panel-placement"
-device-cache web/src/settings/v4/leaderPanelPlacement.ts | key "cowboy:leader-panel-placement"
-device-cache web/src/settings/v4/leaderPanelPlacement.ts | localStorage
-device-cache web/src/settings/v4/leaderPanelPlacement.ts | localStorage
-device-cache web/src/settings/v4/leaderPanelPlacement.ts | setItem KEY = "cowboy:leader-panel-placement"
-durable-local web/src/setup/MachineSetupPrimitives.tsx | useThemeMode
-device-cache web/src/store/inbound.ts | key "cowboy:account-usage-changed"
-device-cache web/src/store/inbound.ts | key "cowboy:account-usage-changed"
-device-cache web/src/store/inbound.ts | key "cowboy:peer-watches-updated"
-device-cache web/src/store/inbound.ts | key "cowboy:preferences-changed"
-device-cache web/src/store/inbound.ts | key "cowboy:session-task-output-available"
-device-cache web/src/store/inbound.ts | key "cowboy:session-tasks-updated"
-device-cache web/src/store/inbound.ts | key "cowboy:swarm-updated"
-device-cache web/src/store/inbound.ts | key "cowboy:workflow-updated"
-device-cache web/src/store/types.ts | key "cowboy:product-auth-lost"
-device-cache web/src/subscriptionLoginController.ts | getItem key = `cowboy:subscription-login:${scope.owner}:${scope.account}`
-device-cache web/src/subscriptionLoginController.ts | getItem key = `cowboy:subscription-login:${scope.owner}:${scope.account}`
-device-cache web/src/subscriptionLoginController.ts | key `cowboy:subscription-login:${scope.owner}:${scope.account}`
-device-cache web/src/subscriptionLoginController.ts | removeItem key = `cowboy:subscription-login:${scope.owner}:${scope.account}`
-device-cache web/src/subscriptionLoginController.ts | setItem key = `cowboy:subscription-login:${scope.owner}:${scope.account}`
-device-cache web/src/subscriptionLoginController.ts | setItem key = `cowboy:subscription-login:${scope.owner}:${scope.account}`
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem key
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem key
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[1]!
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | key `cowboy:subscription-login:subscription-fixture:${account}`
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem keys[0]!
-device-cache web/src/subscriptionLoginIsolationBrowser.tsx | setItem keys[0]!
-device-cache web/src/subscriptionSignInLink.ts | getItem SUBSCRIPTION_SIGN_IN_RETURN = "cowboy:subscription-sign-in-return"
-device-cache web/src/subscriptionSignInLink.ts | key "cowboy:subscription-sign-in-return"
-device-cache web/src/subscriptionSignInLink.ts | removeItem SUBSCRIPTION_SIGN_IN_RETURN = "cowboy:subscription-sign-in-return"
-device-cache web/src/subscriptionSignInLink.ts | removeItem SUBSCRIPTION_SIGN_IN_RETURN = "cowboy:subscription-sign-in-return"
-device-cache web/src/subscriptionSignInLink.ts | setItem SUBSCRIPTION_SIGN_IN_RETURN = "cowboy:subscription-sign-in-return"
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem key = "cowboy:subscription-write:subscription-fixture"
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem key = "cowboy:subscription-write:subscription-fixture"
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem key = "cowboy:subscription-write:subscription-fixture"
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem loginKey = "cowboy:subscription-login:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | getItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | key "cowboy:subscription-login:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | key "cowboy:subscription-revocation:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | key "cowboy:subscription-write:subscription-fixture"
-device-cache web/src/subscriptionsBrowserConformance.tsx | key `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem item
-device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem key = "cowboy:subscription-write:subscription-fixture"
-device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem loginKey = "cowboy:subscription-login:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
-device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
-device-cache web/src/subscriptionsBrowserConformance.tsx | setItem loginKey = "cowboy:subscription-login:subscription-fixture:account"
-device-cache web/src/superagentBrowserConformance.tsx | getItem "cowboy-theme-mode"
-device-cache web/src/superagentBrowserConformance.tsx | key "cowboy-theme-mode"
-device-cache web/src/superagentBrowserConformance.tsx | localStorage
-device-cache web/src/systemNotifications.ts | key "cowboy.session-notification"
-device-cache web/src/systemNotifications.ts | key "cowboy:system-notifications"
-device-cache web/src/systemNotifications.ts | persisted "cowboy:system-notifications"
-device-cache web/src/themeDefault.ts | access globalThis.localStorage
-device-cache web/src/themeDefault.ts | getItem SYSTEM_DEFAULT_MIGRATION_KEY = "cowboy:theme-system-default-v1"
-device-cache web/src/themeDefault.ts | getItem THEME_STORAGE_KEY = "cowboy-theme-mode"
-device-cache web/src/themeDefault.ts | key "cowboy-theme-mode"
-device-cache web/src/themeDefault.ts | key "cowboy:theme-system-default-v1"
-device-cache web/src/themeDefault.ts | localStorage
-device-cache web/src/themeDefault.ts | setItem SYSTEM_DEFAULT_MIGRATION_KEY = "cowboy:theme-system-default-v1"
-device-cache web/src/themeDefault.ts | setItem THEME_STORAGE_KEY = "cowboy-theme-mode"
-device-cache web/src/tools/lineWrapPreference.ts | access globalThis.localStorage
-device-cache web/src/tools/lineWrapPreference.ts | access globalThis.localStorage
-device-cache web/src/tools/lineWrapPreference.ts | getItem STORAGE_KEY = "cowboy.toolLineWrap"
-device-cache web/src/tools/lineWrapPreference.ts | key "cowboy.toolLineWrap"
-device-cache web/src/tools/lineWrapPreference.ts | localStorage
-device-cache web/src/tools/lineWrapPreference.ts | localStorage
-device-cache web/src/tools/lineWrapPreference.ts | setItem STORAGE_KEY = "cowboy.toolLineWrap"
-device-cache web/src/transcriptFontScaleBrowserConformance.ts | getItem "cowboy:font-scale"
-device-cache web/src/transcriptFontScaleBrowserConformance.ts | key "cowboy:font-scale"
-device-cache web/src/transcriptFontScaleBrowserConformance.ts | key "cowboy:open-app-settings"
-device-cache web/src/transcriptFontScaleBrowserConformance.ts | localStorage
-device-cache web/src/transcriptViewportStore.ts | getItem STORAGE_KEY = "cowboy:transcript-viewports:v1"
-device-cache web/src/transcriptViewportStore.ts | key "cowboy:transcript-viewports:v1"
-device-cache web/src/transcriptViewportStore.ts | removeItem STORAGE_KEY = "cowboy:transcript-viewports:v1"
-device-cache web/src/transcriptViewportStore.ts | setItem STORAGE_KEY = "cowboy:transcript-viewports:v1"
-device-cache web/src/turnNotify.ts | key "cowboy:notify"
-device-cache web/src/turnNotify.ts | key "cowboy:notify-vibrate"
-device-cache web/src/turnNotify.ts | persisted "cowboy:notify"
-device-cache web/src/turnNotify.ts | persisted "cowboy:notify-vibrate"
-durable-local web/src/ui/themes/runtime.ts | access globalThis.localStorage
-durable-local web/src/ui/themes/runtime.ts | getItem LEGACY_MODE_KEY = "cowboy-theme-mode"
-durable-local web/src/ui/themes/runtime.ts | getItem THEME_SETTINGS_KEY = "cowboy:theme-settings"
-durable-local web/src/ui/themes/runtime.ts | key "cowboy-theme-mode"
-durable-local web/src/ui/themes/runtime.ts | key "cowboy:theme-settings"
-durable-local web/src/ui/themes/runtime.ts | localStorage
-durable-local web/src/ui/themes/runtime.ts | persisted "theme-preview"
-durable-local web/src/ui/themes/runtime.ts | persisted THEME_SETTINGS_KEY = "cowboy:theme-settings"
-durable-local web/src/ui/themes/runtime.ts | setItem LEGACY_MODE_KEY = "cowboy-theme-mode"
-durable-local web/src/ui/themes/runtime.ts | setItem THEME_SETTINGS_KEY = "cowboy:theme-settings"
-device-cache web/src/ui/toast/toastPlacement.ts | key "cowboy.desktop.toastPlacement.v1"
-device-cache web/src/ui/toast/toastPlacement.ts | persisted TOAST_PLACEMENT_KEY = "cowboy.desktop.toastPlacement.v1"
-device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | access globalThis.localStorage
-device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | access globalThis.localStorage
-device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | getItem FRECENCY_KEY = "cowboy:picker-frecency"
-device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | key "cowboy:picker-frecency"
-device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | localStorage
-device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | localStorage
-device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | setItem FRECENCY_KEY = "cowboy:picker-frecency"
-device-cache web/src/uiSignalFence.ts | access globalThis.localStorage
-device-cache web/src/uiSignalFence.ts | getItem SIGNAL_SPOOL_EPOCH_KEY = "cowboy:signal-spool-epoch"
-device-cache web/src/uiSignalFence.ts | getItem SIGNAL_SPOOL_EPOCH_KEY = "cowboy:signal-spool-epoch"
-device-cache web/src/uiSignalFence.ts | getItem SIGNAL_SPOOL_EPOCH_KEY = "cowboy:signal-spool-epoch"
-device-cache web/src/uiSignalFence.ts | key "cowboy:signal-spool-epoch"
-device-cache web/src/uiSignalFence.ts | localStorage
-device-cache web/src/uiSignalFence.ts | setItem SIGNAL_SPOOL_EPOCH_KEY = "cowboy:signal-spool-epoch"
-device-cache web/src/uiSignalFence.ts | setItem SIGNAL_SPOOL_EPOCH_KEY = "cowboy:signal-spool-epoch"
-device-cache web/src/uiSignalLifecycle.ts | key "cowboy:product-sign-out"
-device-cache web/src/uiSignalLifecycle.ts | key "cowboy:signal-spool-lifetime"
-device-cache web/src/uiSignalLifecycle.ts | key `cowboy:signals:${expected}`
-device-cache web/src/uiTelemetry.ts | getItem key = `cowboy:signal-loss:${owner}`
-device-cache web/src/uiTelemetry.ts | key `cowboy:signal-loss:${owner}`
-device-cache web/src/uiTelemetry.ts | key `cowboy:signal-loss:${this.owner}`
-device-cache web/src/uiTelemetry.ts | key `cowboy:signal-loss:${this.owner}`
-device-cache web/src/uiTelemetry.ts | removeItem `cowboy:signal-loss:${this.owner}`
-device-cache web/src/uiTelemetry.ts | removeItem key = `cowboy:signal-loss:${owner}`
-device-cache web/src/uiTelemetry.ts | removeItem key = `cowboy:signal-loss:${owner}`
-device-cache web/src/uiTelemetry.ts | setItem key = `cowboy:signal-loss:${owner}`
-device-cache web/src/undoHistory.ts | access globalThis.localStorage
-device-cache web/src/undoHistory.ts | getItem STORAGE_KEY = "cowboy.undoHistory.v1"
-device-cache web/src/undoHistory.ts | key "cowboy.undoHistory.v1"
-device-cache web/src/undoHistory.ts | localStorage
-device-cache web/src/undoHistory.ts | removeItem STORAGE_KEY = "cowboy.undoHistory.v1"
-device-cache web/src/undoHistory.ts | setItem STORAGE_KEY = "cowboy.undoHistory.v1"
-device-cache web/src/undoHistoryBrowserChecks.tsx | access globalThis.localStorage
-device-cache web/src/undoHistoryBrowserChecks.tsx | access globalThis.localStorage
-device-cache web/src/undoHistoryBrowserChecks.tsx | getItem "cowboy.undoHistory.v1"
-device-cache web/src/undoHistoryBrowserChecks.tsx | key "cowboy.undoHistory.v1"
-device-cache web/src/undoHistoryBrowserChecks.tsx | key "cowboy.undoHistory.v1"
-device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
-device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
-device-cache web/src/undoHistoryBrowserChecks.tsx | removeItem "cowboy.undoHistory.v1"
-device-cache web/src/updateAttempt.ts | getItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
-device-cache web/src/updateAttempt.ts | key "cowboy-rolled-back"
-device-cache web/src/updateAttempt.ts | key "cowboy.rollback-shell"
-device-cache web/src/updateAttempt.ts | key "cowboy:update-attempt"
-device-cache web/src/updateAttempt.ts | removeItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
-device-cache web/src/updateAttempt.ts | setItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
-device-cache web/src/updateReloadGuard.ts | getItem KEY = "cowboy:client-update-navigation"
-device-cache web/src/updateReloadGuard.ts | key "cowboy-update"
-device-cache web/src/updateReloadGuard.ts | key "cowboy:client-update-navigation"
-device-cache web/src/updateReloadGuard.ts | setItem KEY = "cowboy:client-update-navigation"
-device-cache web/src/usage/providerUsageActivityModel.ts | access window.localStorage
-device-cache web/src/usage/providerUsageActivityModel.ts | access window.localStorage
-device-cache web/src/usage/providerUsageActivityModel.ts | access window.localStorage
-device-cache web/src/usage/providerUsageActivityModel.ts | getItem key
-device-cache web/src/usage/providerUsageActivityModel.ts | getItem providerActivityStorageKey(provider, "window")
-device-cache web/src/usage/providerUsageActivityModel.ts | key `cowboy.provider-activity.${provider}.${field}`
-device-cache web/src/usage/providerUsageActivityModel.ts | localStorage
-device-cache web/src/usage/providerUsageActivityModel.ts | localStorage
-device-cache web/src/usage/providerUsageActivityModel.ts | localStorage
-device-cache web/src/usage/providerUsageActivityModel.ts | setItem key
-device-cache web/src/useSubscriptionLoginFormController.ts | getItem key
-device-cache web/src/useSubscriptionLoginFormController.ts | key "cowboy:account-usage-changed"
-device-cache web/src/useSubscriptionLoginFormController.ts | key "cowboy:account-usage-changed"
-device-cache web/src/useSubscriptionLoginFormController.ts | removeItem key
-device-cache web/src/useSubscriptionLoginFormController.ts | setItem key
-device-cache web/src/useSubscriptionManagementController.ts | getItem journalKey = `cowboy:subscription-write:${owner ?? "unbound"}`
-device-cache web/src/useSubscriptionManagementController.ts | key `cowboy:subscription-write:${owner ?? "unbound"}`
-device-cache web/src/useSubscriptionManagementController.ts | removeItem journalKey = `cowboy:subscription-write:${owner ?? "unbound"}`
-device-cache web/src/useSubscriptionManagementController.ts | removeItem journalKey = `cowboy:subscription-write:${owner ?? "unbound"}`
-device-cache web/src/useSubscriptionManagementController.ts | removeItem journalKey = `cowboy:subscription-write:${owner ?? "unbound"}`
-device-cache web/src/useSubscriptionManagementController.ts | removeItem journalKey = `cowboy:subscription-write:${owner ?? "unbound"}`
-device-cache web/src/useSubscriptionManagementController.ts | setItem journalKey = `cowboy:subscription-write:${owner ?? "unbound"}`
-device-cache web/src/useSubscriptionRevocationController.ts | getItem key = `cowboy:subscription-revocation:${owner}:${account}`
-device-cache web/src/useSubscriptionRevocationController.ts | key `cowboy:subscription-revocation:${owner}:${account}`
-device-cache web/src/useSubscriptionRevocationController.ts | removeItem key = `cowboy:subscription-revocation:${owner}:${account}`
-device-cache web/src/useSubscriptionRevocationController.ts | removeItem key = `cowboy:subscription-revocation:${owner}:${account}`
-device-cache web/src/useSubscriptionRevocationController.ts | setItem key = `cowboy:subscription-revocation:${owner}:${account}`
-durable-local web/src/vimSetting.ts | key "cowboy:vim"
-durable-local web/src/vimSetting.ts | key "cowboy:vim-config"
-durable-local web/src/vimSetting.ts | persisted "cowboy:vim"
-durable-local web/src/vimSetting.ts | persisted "cowboy:vim-config"
-device-cache web/src/widgets/apps/appMessages.ts | getItem key = localStorage.key(index)
-device-cache web/src/widgets/apps/appMessages.ts | key "cowboy:app-outbox:"
-device-cache web/src/widgets/apps/appMessages.ts | localStorage
-device-cache web/src/widgets/apps/appMessages.ts | localStorage
-device-cache web/src/widgets/apps/appMessages.ts | localStorage
-device-cache web/src/widgets/apps/appMessages.ts | localStorage
-device-cache web/src/widgets/apps/appMessages.ts | localStorage
-device-cache web/src/widgets/apps/appMessages.ts | removeItem OUTBOX + pending.occurrence
-device-cache web/src/widgets/apps/appMessages.ts | setItem OUTBOX + pending.occurrence
-device-cache web/src/workspacePickerBrowserConformance.tsx | getItem "cowboy.workspaceHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.projectHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.projectHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.sessionDirectoryHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.sessionDirectoryHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.sessionDirectoryHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.workspaceHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.workspaceHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.workspaceHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
-device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
-device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
-device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
-device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
-device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
-device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
-device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.projectHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.projectHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.sessionDirectoryHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.sessionDirectoryHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.workspaceHierarchy"
-device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.workspaceHierarchy"
-durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
-durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
-durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
 device-cache web/index.html | getItem "cowboy:active-session"
 device-cache web/index.html | getItem "cowboy:auth-status-cache"
 device-cache web/index.html | getItem "cowboy:boot-snapshot"
@@ -859,3 +72,630 @@ device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
 device-cache web/index.html | removeItem KEY = "cowboy:update-attempt"
 device-cache web/index.html | setItem KEY = "cowboy:desktop-module-recovery"
 device-cache web/index.html | setItem KEY = "cowboy:update-attempt"
+device-cache web/src/AppErrorBoundary.tsx | access globalThis.localStorage
+device-cache web/src/AppErrorBoundary.tsx | localStorage
+device-cache web/src/SessionFolderUi.tsx | key "cowboy:session-folder-created"
+device-cache web/src/SessionFolderUi.tsx | key "cowboy:session-folders:collapsed"
+device-cache web/src/SessionFolderUi.tsx | key "matrix-session-folder"
+device-cache web/src/SessionFolderUi.tsx | key "matrix:session-folders:collapsed"
+durable-local web/src/admin/main.tsx | useThemeMode
+device-cache web/src/app/AppWorkspacePrimitives.tsx | access globalThis.localStorage
+device-cache web/src/app/AppWorkspacePrimitives.tsx | localStorage
+device-cache web/src/app/useAppWorkspaceState.ts | key "cowboy:transcript-save-viewport"
+device-cache web/src/attachments.ts | key "cowboy-att:"
+device-cache web/src/attachments.ts | key "matrix-att:"
+device-cache web/src/auth/authStatus.ts | access globalThis.localStorage
+device-cache web/src/auth/authStatus.ts | getItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
+device-cache web/src/auth/authStatus.ts | key "cowboy:auth-status-cache"
+device-cache web/src/auth/authStatus.ts | key "cowboy:product-auth-lost"
+device-cache web/src/auth/authStatus.ts | localStorage
+device-cache web/src/auth/authStatus.ts | removeItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
+device-cache web/src/auth/authStatus.ts | removeItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
+device-cache web/src/auth/authStatus.ts | setItem AUTH_STATUS_CACHE_KEY = "cowboy:auth-status-cache"
+device-cache web/src/auth/deviceAuthorization.ts | key "cowboy:pending-device-authorization"
+device-cache web/src/auth/deviceAuthorization.ts | key "matrix:pending-device-authorization"
+device-cache web/src/auth/deviceAuthorization.ts | setItem DEVICE_AUTH_STORAGE_KEY = "matrix:pending-device-authorization"
+device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SIGN_IN_RETURN
+device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SIGN_IN_RETURN
+device-cache web/src/auth/signInBrowserConformance.tsx | getItem SUBSCRIPTION_SIGN_IN_RETURN
+device-cache web/src/auth/signInBrowserConformance.tsx | removeItem SUBSCRIPTION_SIGN_IN_RETURN
+device-cache web/src/auth/signInBrowserConformance.tsx | setItem SUBSCRIPTION_SIGN_IN_RETURN
+device-cache web/src/backgroundTaskAcknowledgements.ts | key "cowboy:background-tasks:ack"
+device-cache web/src/backgroundTaskAcknowledgements.ts | key "matrix:background-tasks:ack"
+device-cache web/src/backgroundTaskAcknowledgements.ts | key "matrix:background-tasks:ack"
+device-cache web/src/backgroundTaskAcknowledgements.ts | persisted "matrix:background-tasks:ack"
+device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
+device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
+device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
+device-cache web/src/bootSnapshot.ts | access globalThis.localStorage
+device-cache web/src/bootSnapshot.ts | key "cowboy-boot-snapshot-v1"
+device-cache web/src/bootSnapshot.ts | key "cowboy:boot-snapshot"
+device-cache web/src/bootSnapshot.ts | key "cowboy:boot-surface"
+device-cache web/src/bootSnapshot.ts | key "cowboy:boot-theme"
+device-cache web/src/bootSnapshot.ts | localStorage
+device-cache web/src/bootSnapshot.ts | localStorage
+device-cache web/src/bootSnapshot.ts | localStorage
+device-cache web/src/bootSnapshot.ts | localStorage
+device-cache web/src/bootSnapshot.ts | removeItem BOOT_SNAPSHOT_HINT_KEY = "cowboy:boot-snapshot"
+device-cache web/src/bootSnapshot.ts | setItem BOOT_SNAPSHOT_HINT_KEY = "cowboy:boot-snapshot"
+device-cache web/src/bootSnapshot.ts | setItem BOOT_SURFACE_KEY = "cowboy:boot-surface"
+device-cache web/src/bootSnapshot.ts | setItem BOOT_THEME_KEY = "cowboy:boot-theme"
+device-cache web/src/bootSnapshotBrowserConformance.ts | getItem draftKey = "matrix:composer-draft:fixture-session"
+device-cache web/src/bootSnapshotBrowserConformance.ts | key "matrix:composer-draft:fixture-session"
+device-cache web/src/bootSnapshotBrowserConformance.ts | localStorage
+device-cache web/src/bootSnapshotBrowserConformance.ts | localStorage
+device-cache web/src/bootSnapshotBrowserConformance.ts | localStorage
+device-cache web/src/bootSnapshotBrowserConformance.ts | removeItem draftKey = "matrix:composer-draft:fixture-session"
+device-cache web/src/bootSnapshotBrowserConformance.ts | setItem draftKey = "matrix:composer-draft:fixture-session"
+durable-local web/src/browserProductTheme.tsx | useThemeMode
+device-cache web/src/clientRuntimeMetrics.ts | access globalThis.localStorage
+device-cache web/src/clientRuntimeMetrics.ts | getItem key = storage.key(index)
+device-cache web/src/clientRuntimeMetrics.ts | key "cowboy:composer-draft:"
+device-cache web/src/clientRuntimeMetrics.ts | key "matrix:composer-draft:"
+device-cache web/src/clientRuntimeMetrics.ts | localStorage
+device-cache web/src/clientUpdatePreferences.ts | key "cowboy:client-update-delay-seconds"
+device-cache web/src/clientUpdatePreferences.ts | key "cowboy:client-update-mode"
+device-cache web/src/clientUpdatePreferences.ts | key "matrix:client-update-delay-seconds"
+device-cache web/src/clientUpdatePreferences.ts | key "matrix:client-update-delay-seconds"
+device-cache web/src/clientUpdatePreferences.ts | key "matrix:client-update-mode"
+device-cache web/src/clientUpdatePreferences.ts | key "matrix:client-update-mode"
+device-cache web/src/clientUpdatePreferences.ts | persisted "matrix:client-update-delay-seconds"
+device-cache web/src/clientUpdatePreferences.ts | persisted "matrix:client-update-mode"
+device-cache web/src/composerDebugSetting.ts | key "cowboy:debug"
+device-cache web/src/composerDebugSetting.ts | key "matrix:debug"
+device-cache web/src/composerDebugSetting.ts | key "matrix:debug"
+device-cache web/src/composerDebugSetting.ts | persisted "matrix:debug"
+device-cache web/src/composerExpand.ts | key "cowboy:composer-expanded"
+device-cache web/src/composerExpand.ts | key "cowboy:composer-height"
+device-cache web/src/composerExpand.ts | key "matrix:composer-expanded"
+device-cache web/src/composerExpand.ts | key "matrix:composer-expanded"
+device-cache web/src/composerExpand.ts | key "matrix:composer-height"
+device-cache web/src/composerExpand.ts | key "matrix:composer-height"
+device-cache web/src/composerExpand.ts | persisted "matrix:composer-expanded"
+device-cache web/src/composerExpand.ts | persisted "matrix:composer-height"
+device-cache web/src/composerSourceMode.ts | key "cowboy:source-mode"
+device-cache web/src/composerSourceMode.ts | key "matrix:source-mode"
+device-cache web/src/composerSourceMode.ts | key "matrix:source-mode"
+device-cache web/src/composerSourceMode.ts | persisted "matrix:source-mode"
+device-cache web/src/composerStackAccordion.ts | key "cowboy:composer-stack-expanded"
+device-cache web/src/composerStackAccordion.ts | key "matrix:composer-stack-expanded"
+device-cache web/src/composerStackAccordion.ts | key "matrix:composer-stack-expanded"
+device-cache web/src/composerStackAccordion.ts | persisted "matrix:composer-stack-expanded"
+device-cache web/src/composerSurfacesBrowserConformance.tsx | key "cowboy-sync-v1"
+device-cache web/src/composerSurfacesBrowserConformance.tsx | key "cowboy:active"
+device-cache web/src/composerSurfacesBrowserConformance.tsx | localStorage
+device-cache web/src/composerSurfacesBrowserConformance.tsx | setItem "cowboy:active"
+device-cache web/src/composerToolbarConfig.ts | key "cowboy:composer-toolbar"
+device-cache web/src/composerToolbarConfig.ts | key "matrix:composer-toolbar"
+device-cache web/src/composerToolbarConfig.ts | key "matrix:composer-toolbar"
+device-cache web/src/composerToolbarConfig.ts | persisted "matrix:composer-toolbar"
+device-cache web/src/controlPlane.ts | key "cowboy:active-session"
+device-cache web/src/controlPlane.ts | key "matrix:active-session"
+device-cache web/src/controlPlane.ts | key "matrix:active-session"
+device-cache web/src/controlPlane.ts | persisted "matrix:active-session"
+device-cache web/src/desktop/artifacts/useArtifactNotes.ts | getItem key = annotationKey(sessionId, file.path)
+device-cache web/src/desktop/artifacts/useArtifactNotes.ts | getItem target = annotationKey(sessionId, path)
+device-cache web/src/desktop/artifacts/useArtifactNotes.ts | key "cowboy:artifact-notes:v1:"
+device-cache web/src/desktop/artifacts/useArtifactNotes.ts | localStorage
+device-cache web/src/desktop/artifacts/useArtifactNotes.ts | localStorage
+device-cache web/src/desktop/attention/attentionReturn.ts | key "cowboy:attention-return"
+device-cache web/src/desktop/attention/attentionReturn.ts | key "matrix:attention-return"
+device-cache web/src/desktop/commands/commandPaletteModel.ts | access globalThis.localStorage
+device-cache web/src/desktop/commands/commandPaletteModel.ts | access globalThis.localStorage
+device-cache web/src/desktop/commands/commandPaletteModel.ts | key "cowboy:desktop-palette-recent-v1"
+device-cache web/src/desktop/commands/commandPaletteModel.ts | key "matrix:desktop-palette-recent-v1"
+device-cache web/src/desktop/commands/commandPaletteModel.ts | localStorage
+device-cache web/src/desktop/commands/commandPaletteModel.ts | localStorage
+device-cache web/src/desktop/commands/commandPaletteModel.ts | setItem PALETTE_RECENT_STORAGE_KEY = "matrix:desktop-palette-recent-v1"
+device-cache web/src/desktop/commands/paletteBrowserChecks.ts | getItem "cowboy:picker-frecency"
+device-cache web/src/desktop/commands/paletteBrowserChecks.ts | key "cowboy:picker-frecency"
+device-cache web/src/desktop/commands/paletteBrowserChecks.ts | localStorage
+device-cache web/src/desktop/docReview/annotations.ts | getItem key = annotationKey(sessionId, docPath, docId)
+device-cache web/src/desktop/docReview/annotations.ts | key "cowboy:doc-review:v1:"
+device-cache web/src/desktop/docReview/annotations.ts | key "cowboy:doc-review:v1:"
+device-cache web/src/desktop/docReview/annotations.ts | key "matrix:doc-review:"
+device-cache web/src/desktop/docReview/annotations.ts | key "matrix:doc-review:"
+device-cache web/src/desktop/docReview/annotations.ts | key "matrix:doc-review:changed"
+device-cache web/src/desktop/docReview/annotations.ts | key `cowboy:doc-review:${key.slice("matrix:doc-review:".length)}`
+device-cache web/src/desktop/docReview/annotations.ts | key `cowboy:doc-review:v2:${sessionId}:`
+device-cache web/src/desktop/docReview/annotations.ts | key `matrix:doc-review:v2:${sessionId}:`
+device-cache web/src/desktop/docReview/annotations.ts | key `matrix:doc-review:v3:doc:${docId}`
+device-cache web/src/desktop/docReview/annotations.ts | localStorage
+device-cache web/src/desktop/docReview/annotations.ts | localStorage
+device-cache web/src/desktop/docReview/annotations.ts | localStorage
+device-cache web/src/desktop/docReview/annotations.ts | localStorage
+device-cache web/src/desktop/docReview/annotations.ts | localStorage
+device-cache web/src/desktop/docReview/annotations.ts | localStorage
+device-cache web/src/desktop/docReview/annotations.ts | setItem destination = annotationKey(sessionId, docPath, docId)
+device-cache web/src/desktop/docReview/annotations.ts | setItem key = annotationKey(sessionId, docPath, docId)
+device-cache web/src/desktop/docReview/annotations.ts | setItem source = annotationKey(sessionId, docPath)
+device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | getItem annotationKey(SESSION, PATH)
+device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | getItem annotationKey(SESSION, PATH)
+device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | key "cowboy.widget/1"
+device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | localStorage
+device-cache web/src/desktop/docReview/specReviewBrowserConformance.tsx | localStorage
+device-cache web/src/desktop/docReview/useAnnotations.ts | getItem key = annotationKey(sessionId, path, docId)
+device-cache web/src/desktop/docReview/useAnnotations.ts | getItem key = annotationKey(sessionId, path, docId)
+device-cache web/src/desktop/docReview/useAnnotations.ts | localStorage
+device-cache web/src/desktop/docReview/useAnnotations.ts | localStorage
+device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | key "cowboy.desktop.reviewNavigatorWidth.v1"
+device-cache web/src/desktop/review/ReviewNavigatorSplitter.tsx | key "matrix.desktop.reviewNavigatorWidth.v1"
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | key "cowboy.desktop.reviewContext.v1"
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | key "cowboy.desktop.reviewTabs.v1:"
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | key "cowboy.desktop.workView.v1"
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | localStorage
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | removeItem "cowboy.desktop.reviewContext.v1"
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | removeItem "cowboy.desktop.workView.v1"
+device-cache web/src/desktop/review/desktopReviewBrowserFixture.tsx | removeItem key
+device-cache web/src/desktop/review/reviewCommentsStore.ts | key "cowboy.desktop.review-comments.v1:"
+device-cache web/src/desktop/review/reviewCommentsStore.ts | key "matrix.desktop.review-comments.v1:"
+device-cache web/src/desktop/review/reviewCommentsStore.ts | removeItem `${STORAGE_PREFIX}${sessionId}`
+device-cache web/src/desktop/review/reviewCommentsStore.ts | removeItem `${STORAGE_PREFIX}${sessionId}`
+device-cache web/src/desktop/review/reviewCommentsStore.ts | setItem `${STORAGE_PREFIX}${sessionId}`
+device-cache web/src/desktop/stage/deviceLocalStore.ts | access globalThis.localStorage
+device-cache web/src/desktop/stage/deviceLocalStore.ts | getItem persistence.key
+device-cache web/src/desktop/stage/deviceLocalStore.ts | localStorage
+device-cache web/src/desktop/stage/deviceLocalStore.ts | setItem persistence.key
+device-cache web/src/desktop/stage/promptTargetStore.ts | key `cowboy.desktop.prompt-target.v1:${encodeURIComponent(workspaceId)}`
+device-cache web/src/desktop/stage/promptTargetStore.ts | key `matrix.desktop.prompt-target.v1:${encodeURIComponent(workspaceId)}`
+device-cache web/src/desktop/stage/tilingStore.ts | key "cowboy.desktop.shellGeometry.v1"
+device-cache web/src/desktop/stage/tilingStore.ts | key "matrix.desktop.shellGeometry.v1"
+device-cache web/src/desktop/stage/tilingStore.ts | key `cowboy.desktop.tiling.v1:${encodeURIComponent(workspaceId)}`
+device-cache web/src/desktop/stage/tilingStore.ts | key `matrix.desktop.tiling.v1:${encodeURIComponent(workspaceId)}`
+device-cache web/src/desktop/workspaceTabs.ts | key "cowboy.desktop.tabs.v1"
+device-cache web/src/desktop/workspaceTabs.ts | key "matrix.desktop.tabs.v1"
+device-cache web/src/desktopLayout.ts | key "cowboy:composer-col-width"
+device-cache web/src/desktopLayout.ts | key "cowboy:desktop-collapsed-panes"
+device-cache web/src/desktopLayout.ts | key "cowboy:desktop-prompt-ratio-sessions-collapsed"
+device-cache web/src/desktopLayout.ts | key "cowboy:desktop-sessions-drawer-toggle"
+device-cache web/src/desktopLayout.ts | key "matrix:composer-col-width"
+device-cache web/src/desktopLayout.ts | key "matrix:composer-col-width"
+device-cache web/src/desktopLayout.ts | key "matrix:desktop-collapsed-panes"
+device-cache web/src/desktopLayout.ts | key "matrix:desktop-collapsed-panes"
+device-cache web/src/desktopLayout.ts | key "matrix:desktop-prompt-ratio-sessions-collapsed"
+device-cache web/src/desktopLayout.ts | key "matrix:desktop-prompt-ratio-sessions-collapsed"
+device-cache web/src/desktopLayout.ts | persisted "matrix:composer-col-width"
+device-cache web/src/desktopLayout.ts | persisted "matrix:desktop-collapsed-panes"
+device-cache web/src/desktopLayout.ts | persisted "matrix:desktop-prompt-ratio-sessions-collapsed"
+device-cache web/src/desktopPerfBrowserFixture.tsx | getItem "cowboy-theme-mode"
+device-cache web/src/desktopPerfBrowserFixture.tsx | key "cowboy-sync-v1"
+device-cache web/src/desktopPerfBrowserFixture.tsx | key "cowboy-theme-mode"
+device-cache web/src/desktopPerfBrowserFixture.tsx | key "cowboy:active"
+device-cache web/src/desktopPerfBrowserFixture.tsx | localStorage
+device-cache web/src/desktopPerfBrowserFixture.tsx | localStorage
+device-cache web/src/desktopPerfBrowserFixture.tsx | setItem "cowboy:active"
+device-cache web/src/desktopSplitters.tsx | key "cowboy:sidebar-width"
+device-cache web/src/desktopSplitters.tsx | key "matrix:sidebar-width"
+device-cache web/src/desktopSplitters.tsx | key "matrix:sidebar-width"
+device-cache web/src/desktopSplitters.tsx | persisted "matrix:sidebar-width"
+device-cache web/src/desktopViewportBrowserConformance.tsx | getItem "cowboy-theme-mode"
+device-cache web/src/desktopViewportBrowserConformance.tsx | getItem "cowboy:transcript-viewports:v1"
+device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy-sync-v1"
+device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy-theme-mode"
+device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy:active"
+device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy:desktop-transcript-nav"
+device-cache web/src/desktopViewportBrowserConformance.tsx | key "cowboy:transcript-viewports:v1"
+device-cache web/src/desktopViewportBrowserConformance.tsx | localStorage
+device-cache web/src/desktopViewportBrowserConformance.tsx | localStorage
+device-cache web/src/desktopViewportBrowserConformance.tsx | setItem "cowboy:active"
+device-cache web/src/deviceUiFixture.tsx | key "cowboy-sync-v1"
+durable-local web/src/deviceUiFixture.tsx | useThemeMode
+device-cache web/src/draftDocumentsBrowserConformance.tsx | key "cowboy-editor-plugin/1"
+device-cache web/src/draftDocumentsBrowserConformance.tsx | key "cowboy-sync-v1"
+device-cache web/src/draftDocumentsBrowserConformance.tsx | key "cowboy:mobile-product"
+device-cache web/src/draftDocumentsBrowserConformance.tsx | localStorage
+device-cache web/src/draftDocumentsBrowserConformance.tsx | setItem "cowboy:mobile-product"
+device-cache web/src/draftStore.ts | access globalThis.localStorage
+device-cache web/src/draftStore.ts | access globalThis.localStorage
+device-cache web/src/draftStore.ts | access globalThis.localStorage
+device-cache web/src/draftStore.ts | access globalThis.localStorage
+device-cache web/src/draftStore.ts | access globalThis.localStorage
+device-cache web/src/draftStore.ts | access globalThis.localStorage
+device-cache web/src/draftStore.ts | key "cowboy:composer-draft:"
+device-cache web/src/draftStore.ts | key "cowboy:product-sign-out"
+device-cache web/src/draftStore.ts | key "matrix:composer-draft:"
+device-cache web/src/draftStore.ts | localStorage
+device-cache web/src/draftStore.ts | localStorage
+device-cache web/src/draftStore.ts | localStorage
+device-cache web/src/draftStore.ts | localStorage
+device-cache web/src/draftStore.ts | localStorage
+device-cache web/src/draftStore.ts | localStorage
+device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + id
+device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | removeItem k = ls.key(i)
+device-cache web/src/draftStore.ts | removeItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
+device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
+device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
+device-cache web/src/legacyRecordsNotice.ts | access globalThis.localStorage
+device-cache web/src/legacyRecordsNotice.ts | getItem ANNOUNCED_KEY = "matrix:legacy-records-announced"
+device-cache web/src/legacyRecordsNotice.ts | key "cowboy:legacy-records-announced"
+device-cache web/src/legacyRecordsNotice.ts | key "matrix:legacy-records-announced"
+device-cache web/src/legacyRecordsNotice.ts | localStorage
+device-cache web/src/legacyRecordsNotice.ts | removeItem ANNOUNCED_KEY = "matrix:legacy-records-announced"
+device-cache web/src/legacyRecordsNotice.ts | removeItem LEGACY_ANNOUNCED_KEY = "cowboy:legacy-records-announced"
+device-cache web/src/legacyRecordsNotice.ts | setItem ANNOUNCED_KEY = "matrix:legacy-records-announced"
+device-cache web/src/machineBrowser/DesktopBrowserModal.tsx | access globalThis.localStorage
+device-cache web/src/machineBrowser/DesktopBrowserModal.tsx | localStorage
+device-cache web/src/machineBrowser/desktopBrowserLayout.ts | key "cowboy:machine-browser:maximized"
+device-cache web/src/machineBrowser/desktopBrowserLayout.ts | key "matrix:machine-browser:maximized"
+device-cache web/src/machineBrowser/desktopBrowserLayout.ts | setItem MAXIMIZED_KEY = "matrix:machine-browser:maximized"
+device-cache web/src/main.tsx | access globalThis.localStorage
+device-cache web/src/main.tsx | key "cowboy-update"
+device-cache web/src/main.tsx | key "cowboy-update"
+device-cache web/src/main.tsx | key "cowboy.cache-failure"
+device-cache web/src/main.tsx | key "cowboy:native-resume"
+device-cache web/src/main.tsx | localStorage
+durable-local web/src/main.tsx | useThemeMode
+device-cache web/src/mobile/MobileConnectionBanner.tsx | access globalThis.localStorage
+device-cache web/src/mobile/MobileConnectionBanner.tsx | localStorage
+device-cache web/src/newSessionProjectPreference.ts | key "cowboy:new-session-default-project"
+device-cache web/src/newSessionProjectPreference.ts | key "matrix:new-session-default-project"
+device-cache web/src/newSessionProjectPreference.ts | key "matrix:new-session-default-project"
+device-cache web/src/newSessionProjectPreference.ts | persisted "matrix:new-session-default-project"
+device-cache web/src/pendingEditMirror.ts | access globalThis.localStorage
+device-cache web/src/pendingEditMirror.ts | key "cowboy:pending-edit:"
+device-cache web/src/pendingEditMirror.ts | key "matrix:pending-edit:"
+device-cache web/src/pendingEditMirror.ts | localStorage
+device-cache web/src/pendingEditMirror.ts | removeItem PENDING_EDIT_KEY_PREFIX + key
+device-cache web/src/pendingEditMirror.ts | removeItem storageKey = local.key(index)
+device-cache web/src/pendingEditMirror.ts | setItem storageKey = local.key(index)
+device-cache web/src/pendingEditMirror.ts | setItem storageKey = local.key(index)
+device-cache web/src/pendingEditRecord.ts | getItem keyOf(kind, slot.slice(separator + 1))
+device-cache web/src/pendingEditStore.ts | getItem KEY_PREFIX + key
+device-cache web/src/pendingEditStore.ts | getItem LEGACY_KEY_PREFIX + key
+device-cache web/src/pendingEditStore.ts | setItem storageKey = KEY_PREFIX + key
+device-cache web/src/productSyncDatabase.ts | access globalThis.localStorage
+device-cache web/src/productSyncDatabase.ts | key "cowboy-sync-v1"
+device-cache web/src/productSyncDatabase.ts | key "cowboy:sync-dataset:"
+device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
+device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
+device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
+device-cache web/src/productSyncDatabase.ts | key "cowboy:sync:"
+device-cache web/src/productSyncDatabase.ts | key "matrix:sync-dataset:"
+device-cache web/src/productSyncDatabase.ts | key `cowboy:dataset:${identity.dataset_id}:`
+device-cache web/src/productSyncDatabase.ts | localStorage
+device-cache web/src/productSyncDatabase.ts | setItem DATASET_CACHE_PREFIX + dataset.user_id
+durable-local web/src/readingSettings.ts | access globalThis.localStorage
+durable-local web/src/readingSettings.ts | getItem FONT_KEY = "matrix:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | getItem FONT_KEY = "matrix:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | getItem LEGACY_DISPLAY_FONT_KEY = "cowboy:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | getItem LEGACY_FONT_KEY = "cowboy:font-scale"
+durable-local web/src/readingSettings.ts | key "cowboy:font-scale"
+durable-local web/src/readingSettings.ts | key "cowboy:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | key "cowboy:font-scale-migrated-v3"
+durable-local web/src/readingSettings.ts | key "cowboy:font-scale-migrated-v4"
+durable-local web/src/readingSettings.ts | key "cowboy:font-variant"
+durable-local web/src/readingSettings.ts | key "cowboy:reading-pad"
+durable-local web/src/readingSettings.ts | key "matrix:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | key "matrix:font-scale-migrated-v3"
+durable-local web/src/readingSettings.ts | key "matrix:font-scale-migrated-v4"
+durable-local web/src/readingSettings.ts | key "matrix:font-variant"
+durable-local web/src/readingSettings.ts | key "matrix:reading-pad"
+durable-local web/src/readingSettings.ts | key "matrix:vim"
+durable-local web/src/readingSettings.ts | localStorage
+durable-local web/src/readingSettings.ts | persisted FONT_KEY = "matrix:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | persisted VARIANT_KEY = "matrix:font-variant"
+durable-local web/src/readingSettings.ts | persisted key
+durable-local web/src/readingSettings.ts | setItem FONT_KEY = "matrix:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | setItem FONT_KEY = "matrix:font-scale-display-v1"
+durable-local web/src/readingSettings.ts | setItem FONT_SCALE_MIGRATION_V4_KEY = "matrix:font-scale-migrated-v4"
+device-cache web/src/removedSessionFence.ts | access globalThis.localStorage
+device-cache web/src/removedSessionFence.ts | key "cowboy:removed-sessions"
+device-cache web/src/removedSessionFence.ts | key "cowboy:removed-sessions:"
+device-cache web/src/removedSessionFence.ts | key "matrix:removed-sessions"
+device-cache web/src/removedSessionFence.ts | key "matrix:removed-sessions:"
+device-cache web/src/removedSessionFence.ts | localStorage
+device-cache web/src/removedSessionFence.ts | setItem key = currentKey()
+device-cache web/src/rename/renameBrowserChecks.ts | getItem "cowboy:sidebar-peek"
+device-cache web/src/rename/renameBrowserChecks.ts | key "cowboy:sidebar-peek"
+device-cache web/src/rename/renameBrowserChecks.ts | localStorage
+device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy-sync-v1"
+device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy.desktop.shellGeometry.v1"
+device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy:active"
+device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy:session-children:expanded"
+device-cache web/src/rename/renameBrowserFixture.tsx | key "cowboy:vim"
+device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
+device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
+device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
+device-cache web/src/rename/renameBrowserFixture.tsx | localStorage
+device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy.desktop.shellGeometry.v1"
+device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy:active"
+device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy:session-children:expanded"
+device-cache web/src/rename/renameBrowserFixture.tsx | setItem "cowboy:vim"
+device-cache web/src/review/reviewSettings.ts | key "cowboy:review-settings"
+device-cache web/src/review/reviewSettings.ts | key "matrix:review-settings"
+device-cache web/src/review/reviewSettings.ts | key "matrix:review-settings"
+device-cache web/src/review/reviewSettings.ts | persisted "matrix:review-settings"
+device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | access globalThis.localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | getItem "cowboy:mobile-product"
+device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy-sync-v1"
+device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy.desktop.workView.v1"
+device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
+device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
+device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
+device-cache web/src/reviewContextBrowserConformance.tsx | key "cowboy:mobile-product"
+device-cache web/src/reviewContextBrowserConformance.tsx | key "matrix-loading-dash"
+device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | localStorage
+device-cache web/src/reviewContextBrowserConformance.tsx | removeItem "cowboy.desktop.workView.v1"
+device-cache web/src/reviewContextBrowserConformance.tsx | removeItem "cowboy:mobile-product"
+device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
+device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
+durable-local web/src/reviewRequestBrowserConformance.tsx | useThemeMode
+device-cache web/src/sessionFocusLifecycle.ts | key "cowboy:stall-reloaded"
+device-cache web/src/sessionFocusLifecycle.ts | key "matrix:stall-reloaded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:reveal-delegated-inputs"
+device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:reveal-delegated-inputs"
+device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | localStorage
+device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | removeItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | setItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionFoldBrowserConformance.tsx | setItem storageKey = "cowboy:session-children:expanded"
+device-cache web/src/sessionPickRequest.ts | key "cowboy:pick-session"
+device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | getItem "cowboy:sidebar-peek"
+device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | key "cowboy:sidebar-peek"
+device-cache web/src/sessions/desktopSidebarPeekConformance.tsx | localStorage
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | getItem foldKey = "cowboy:session-children:expanded"
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | key "cowboy:session-children:expanded"
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | localStorage
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | removeItem foldKey = "cowboy:session-children:expanded"
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | removeItem foldKey = "cowboy:session-children:expanded"
+device-cache web/src/sessions/desktopSidebarPreviewBrowserConformance.tsx | setItem foldKey = "cowboy:session-children:expanded"
+device-cache web/src/sessions/pendingCreation.ts | getItem owner
+device-cache web/src/sessions/pendingCreation.ts | key "matrix.pending-create."
+device-cache web/src/sessions/pendingCreation.ts | removeItem owner
+device-cache web/src/sessions/pendingCreation.ts | setItem owner
+device-cache web/src/sessions/sidebarPeek.ts | key "cowboy:sidebar-peek"
+device-cache web/src/sessions/sidebarPeek.ts | key "matrix:sidebar-peek"
+device-cache web/src/sessions/sidebarPeek.ts | key "matrix:sidebar-peek"
+device-cache web/src/sessions/sidebarPeek.ts | persisted "matrix:sidebar-peek"
+durable-local web/src/setup/MachineSetupPrimitives.tsx | useThemeMode
+device-cache web/src/storageCompat.ts | access globalThis.localStorage
+device-cache web/src/storageCompat.ts | getItem canonicalKey
+device-cache web/src/storageCompat.ts | getItem key = storage.key(index)
+device-cache web/src/storageCompat.ts | getItem key = storage.key(index)
+device-cache web/src/storageCompat.ts | getItem key = storage.key(index)
+device-cache web/src/storageCompat.ts | getItem legacyKey
+device-cache web/src/storageCompat.ts | getItem legacyKey
+device-cache web/src/storageCompat.ts | localStorage
+device-cache web/src/storageCompat.ts | removeItem canonicalKey
+device-cache web/src/storageCompat.ts | removeItem canonicalKey
+device-cache web/src/storageCompat.ts | removeItem key = storage.key(index)
+device-cache web/src/storageCompat.ts | removeItem legacyKey
+device-cache web/src/storageCompat.ts | setItem canonicalKey
+device-cache web/src/storageCompat.ts | setItem key = storage.key(index)
+device-cache web/src/store/inbound.ts | key "cowboy:account-usage-changed"
+device-cache web/src/store/inbound.ts | key "cowboy:account-usage-changed"
+device-cache web/src/store/inbound.ts | key "cowboy:peer-watches-updated"
+device-cache web/src/store/inbound.ts | key "cowboy:preferences-changed"
+device-cache web/src/store/inbound.ts | key "cowboy:session-task-output-available"
+device-cache web/src/store/inbound.ts | key "cowboy:session-tasks-updated"
+device-cache web/src/store/inbound.ts | key "cowboy:swarm-updated"
+device-cache web/src/store/inbound.ts | key "cowboy:workflow-updated"
+device-cache web/src/store/types.ts | key "cowboy:product-auth-lost"
+device-cache web/src/subscriptionLoginController.ts | getItem key = `matrix:subscription-login:${scope.owner}:${scope.account}`
+device-cache web/src/subscriptionLoginController.ts | key `cowboy:subscription-login:${scope.owner}:${scope.account}`
+device-cache web/src/subscriptionLoginController.ts | key `matrix:subscription-login:${scope.owner}:${scope.account}`
+device-cache web/src/subscriptionLoginController.ts | setItem key = `matrix:subscription-login:${scope.owner}:${scope.account}`
+device-cache web/src/subscriptionLoginController.ts | setItem key = `matrix:subscription-login:${scope.owner}:${scope.account}`
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem key
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem key
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[0]!
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | getItem keys[1]!
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | key `cowboy:subscription-login:subscription-fixture:${account}`
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem key
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | removeItem keys[0]!
+device-cache web/src/subscriptionLoginIsolationBrowser.tsx | setItem keys[0]!
+device-cache web/src/subscriptionSignInLink.ts | key "cowboy:subscription-sign-in-return"
+device-cache web/src/subscriptionSignInLink.ts | key "matrix:subscription-sign-in-return"
+device-cache web/src/subscriptionSignInLink.ts | setItem SUBSCRIPTION_SIGN_IN_RETURN = "matrix:subscription-sign-in-return"
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem key = "cowboy:subscription-write:subscription-fixture"
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem key = "cowboy:subscription-write:subscription-fixture"
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem key = "cowboy:subscription-write:subscription-fixture"
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem loginKey = "cowboy:subscription-login:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | getItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | key "cowboy:subscription-login:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | key "cowboy:subscription-revocation:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | key "cowboy:subscription-write:subscription-fixture"
+device-cache web/src/subscriptionsBrowserConformance.tsx | key `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem item
+device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem key = "cowboy:subscription-write:subscription-fixture"
+device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem loginKey = "cowboy:subscription-login:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | removeItem revokeKey = "cowboy:subscription-revocation:subscription-fixture:account"
+device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | setItem handoffKey = `cowboy:subscription-login:subscription-fixture:${handoffAccount}`
+device-cache web/src/subscriptionsBrowserConformance.tsx | setItem loginKey = "cowboy:subscription-login:subscription-fixture:account"
+device-cache web/src/superagentBrowserConformance.tsx | getItem "cowboy-theme-mode"
+device-cache web/src/superagentBrowserConformance.tsx | key "cowboy-theme-mode"
+device-cache web/src/superagentBrowserConformance.tsx | localStorage
+device-cache web/src/systemNotifications.ts | key "cowboy.session-notification"
+device-cache web/src/systemNotifications.ts | key "cowboy:system-notifications"
+device-cache web/src/systemNotifications.ts | key "matrix:system-notifications"
+device-cache web/src/systemNotifications.ts | key "matrix:system-notifications"
+device-cache web/src/systemNotifications.ts | persisted "matrix:system-notifications"
+device-cache web/src/themeDefault.ts | access globalThis.localStorage
+device-cache web/src/themeDefault.ts | key "cowboy-theme-mode"
+device-cache web/src/themeDefault.ts | key "cowboy:theme-system-default-v1"
+device-cache web/src/themeDefault.ts | key "matrix-theme-mode"
+device-cache web/src/themeDefault.ts | key "matrix:theme-system-default-v1"
+device-cache web/src/themeDefault.ts | localStorage
+device-cache web/src/themeDefault.ts | setItem SYSTEM_DEFAULT_MIGRATION_KEY = "matrix:theme-system-default-v1"
+device-cache web/src/themeDefault.ts | setItem THEME_STORAGE_KEY = "matrix-theme-mode"
+device-cache web/src/transcriptFontScaleBrowserConformance.ts | getItem "cowboy:font-scale"
+device-cache web/src/transcriptFontScaleBrowserConformance.ts | key "cowboy:font-scale"
+device-cache web/src/transcriptFontScaleBrowserConformance.ts | key "cowboy:open-app-settings"
+device-cache web/src/transcriptFontScaleBrowserConformance.ts | localStorage
+device-cache web/src/turnNotify.ts | key "cowboy:notify"
+device-cache web/src/turnNotify.ts | key "cowboy:notify-vibrate"
+device-cache web/src/turnNotify.ts | key "matrix:notify"
+device-cache web/src/turnNotify.ts | key "matrix:notify"
+device-cache web/src/turnNotify.ts | key "matrix:notify-vibrate"
+device-cache web/src/turnNotify.ts | key "matrix:notify-vibrate"
+device-cache web/src/turnNotify.ts | persisted "matrix:notify"
+device-cache web/src/turnNotify.ts | persisted "matrix:notify-vibrate"
+durable-local web/src/ui/themes/runtime.ts | access globalThis.localStorage
+durable-local web/src/ui/themes/runtime.ts | getItem LEGACY_THEME_SETTINGS_KEY = "cowboy:theme-settings"
+durable-local web/src/ui/themes/runtime.ts | getItem THEME_SETTINGS_KEY = "matrix:theme-settings"
+durable-local web/src/ui/themes/runtime.ts | key "cowboy:theme-settings"
+durable-local web/src/ui/themes/runtime.ts | key "matrix:theme-settings"
+durable-local web/src/ui/themes/runtime.ts | localStorage
+durable-local web/src/ui/themes/runtime.ts | persisted "theme-preview"
+durable-local web/src/ui/themes/runtime.ts | persisted THEME_SETTINGS_KEY = "matrix:theme-settings"
+durable-local web/src/ui/themes/runtime.ts | setItem MODE_KEY = THEME_STORAGE_KEY
+durable-local web/src/ui/themes/runtime.ts | setItem THEME_SETTINGS_KEY = "matrix:theme-settings"
+durable-local web/src/ui/themes/runtime.ts | setItem THEME_SETTINGS_KEY = "matrix:theme-settings"
+device-cache web/src/ui/toast/toastPlacement.ts | key "cowboy.desktop.toastPlacement.v1"
+device-cache web/src/ui/toast/toastPlacement.ts | key "matrix.desktop.toastPlacement.v1"
+device-cache web/src/ui/toast/toastPlacement.ts | persisted TOAST_PLACEMENT_KEY = "matrix.desktop.toastPlacement.v1"
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | access globalThis.localStorage
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | access globalThis.localStorage
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | access globalThis.localStorage
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | getItem FRECENCY_KEY = "matrix:picker-frecency"
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | getItem LEGACY_FRECENCY_KEY = "cowboy:picker-frecency"
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | key "cowboy:picker-frecency"
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | key "matrix:picker-frecency"
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | localStorage
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | localStorage
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | localStorage
+device-cache web/src/ui/workbench/fuzzyPickerSearch.ts | setItem FRECENCY_KEY = "matrix:picker-frecency"
+device-cache web/src/uiSignalFence.ts | access globalThis.localStorage
+device-cache web/src/uiSignalFence.ts | getItem SIGNAL_SPOOL_EPOCH_KEY = "matrix:signal-spool-epoch"
+device-cache web/src/uiSignalFence.ts | getItem SIGNAL_SPOOL_EPOCH_KEY = "matrix:signal-spool-epoch"
+device-cache web/src/uiSignalFence.ts | key "cowboy:signal-spool-epoch"
+device-cache web/src/uiSignalFence.ts | key "matrix:signal-spool-epoch"
+device-cache web/src/uiSignalFence.ts | localStorage
+device-cache web/src/uiSignalFence.ts | setItem SIGNAL_SPOOL_EPOCH_KEY = "matrix:signal-spool-epoch"
+device-cache web/src/uiSignalFence.ts | setItem SIGNAL_SPOOL_EPOCH_KEY = "matrix:signal-spool-epoch"
+device-cache web/src/uiSignalFence.ts | setItem SIGNAL_SPOOL_EPOCH_KEY = "matrix:signal-spool-epoch"
+device-cache web/src/uiSignalLifecycle.ts | key "cowboy:product-sign-out"
+device-cache web/src/uiSignalLifecycle.ts | key "cowboy:signal-spool-lifetime"
+device-cache web/src/uiSignalLifecycle.ts | key "matrix:signal-spool-lifetime"
+device-cache web/src/uiSignalLifecycle.ts | key `cowboy:signals:${expected}`
+device-cache web/src/uiTelemetry.ts | key `cowboy:signal-loss:${owner}`
+device-cache web/src/uiTelemetry.ts | key `cowboy:signal-loss:${this.owner}`
+device-cache web/src/uiTelemetry.ts | key `cowboy:signal-loss:${this.owner}`
+device-cache web/src/uiTelemetry.ts | key `matrix:signal-loss:${owner}`
+device-cache web/src/uiTelemetry.ts | key `matrix:signal-loss:${this.owner}`
+device-cache web/src/uiTelemetry.ts | key `matrix:signal-loss:${this.owner}`
+device-cache web/src/undoHistoryBrowserChecks.tsx | access globalThis.localStorage
+device-cache web/src/undoHistoryBrowserChecks.tsx | access globalThis.localStorage
+device-cache web/src/undoHistoryBrowserChecks.tsx | getItem "cowboy.undoHistory.v1"
+device-cache web/src/undoHistoryBrowserChecks.tsx | key "cowboy.undoHistory.v1"
+device-cache web/src/undoHistoryBrowserChecks.tsx | key "cowboy.undoHistory.v1"
+device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
+device-cache web/src/undoHistoryBrowserChecks.tsx | localStorage
+device-cache web/src/undoHistoryBrowserChecks.tsx | removeItem "cowboy.undoHistory.v1"
+device-cache web/src/updateAttempt.ts | getItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
+device-cache web/src/updateAttempt.ts | key "cowboy-rolled-back"
+device-cache web/src/updateAttempt.ts | key "cowboy.rollback-shell"
+device-cache web/src/updateAttempt.ts | key "cowboy:update-attempt"
+device-cache web/src/updateAttempt.ts | removeItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
+device-cache web/src/updateAttempt.ts | setItem UPDATE_ATTEMPT_KEY = "cowboy:update-attempt"
+device-cache web/src/updateReloadGuard.ts | key "cowboy:client-update-navigation"
+device-cache web/src/updateReloadGuard.ts | key "matrix-update"
+device-cache web/src/updateReloadGuard.ts | key "matrix:client-update-navigation"
+device-cache web/src/updateReloadGuard.ts | setItem KEY = "matrix:client-update-navigation"
+device-cache web/src/useSubscriptionLoginFormController.ts | getItem key
+device-cache web/src/useSubscriptionLoginFormController.ts | key "cowboy:account-usage-changed"
+device-cache web/src/useSubscriptionLoginFormController.ts | key "cowboy:account-usage-changed"
+device-cache web/src/useSubscriptionLoginFormController.ts | removeItem key
+device-cache web/src/useSubscriptionLoginFormController.ts | setItem key
+device-cache web/src/useSubscriptionManagementController.ts | key `cowboy:subscription-write:${owner ?? "unbound"}`
+device-cache web/src/useSubscriptionManagementController.ts | key `matrix:subscription-write:${owner ?? "unbound"}`
+device-cache web/src/useSubscriptionManagementController.ts | setItem journalKey = `matrix:subscription-write:${owner ?? "unbound"}`
+device-cache web/src/useSubscriptionRevocationController.ts | key `cowboy:subscription-revocation:${owner}:${account}`
+device-cache web/src/useSubscriptionRevocationController.ts | key `matrix:subscription-revocation:${owner}:${account}`
+device-cache web/src/useSubscriptionRevocationController.ts | setItem key = `matrix:subscription-revocation:${owner}:${account}`
+durable-local web/src/vimSetting.ts | key "cowboy:vim"
+durable-local web/src/vimSetting.ts | key "cowboy:vim-config"
+durable-local web/src/vimSetting.ts | key "matrix:vim"
+durable-local web/src/vimSetting.ts | key "matrix:vim-config"
+durable-local web/src/vimSetting.ts | key "matrix:vim-config"
+durable-local web/src/vimSetting.ts | persisted "matrix:vim-config"
+durable-local web/src/vimSetting.ts | persisted VIM_STORAGE_KEY = "matrix:vim"
+device-cache web/src/workspacePickerBrowserConformance.tsx | getItem "matrix.workspaceHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.projectHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.projectHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.workspaceHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "cowboy.workspaceHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "matrix.projectHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "matrix.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "matrix.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "matrix.workspaceHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | key "matrix.workspaceHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | localStorage
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.projectHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.projectHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.workspaceHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "cowboy.workspaceHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "matrix.projectHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "matrix.sessionDirectoryHierarchy"
+device-cache web/src/workspacePickerBrowserConformance.tsx | removeItem "matrix.workspaceHierarchy"
+durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
+durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode
+durable-local web/src/workspacePickerBrowserConformance.tsx | useThemeMode

@@ -7,7 +7,7 @@ It is not a generic DAG executor, automatic rollback or a Web navigation cutover
 ## Admission and public declarations
 
 The Controller's private `--code-navigation-admission` /
-`COWBOY_CODE_NAVIGATION_ADMISSION` policy accepts only `closed` (default) or
+`MATRIX_CODE_NAVIGATION_ADMISSION` policy accepts only `closed` (default) or
 `candidate`. Protocol 21 is necessary but never enables acquisition on its own.
 Keep production admission closed pending native allocation bounds, intended
 consumer and device acceptance. Query and cleanup do not require acquisition

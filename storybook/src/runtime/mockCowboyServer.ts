@@ -412,7 +412,7 @@ interface ActiveTurn {
   resumeAfterPermission: ((approved: boolean) => void) | undefined;
 }
 
-class MockCowboyWebSocket extends EventTarget {
+class MockMatrixWebSocket extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   static readonly CLOSING = 2;
@@ -428,16 +428,16 @@ class MockCowboyWebSocket extends EventTarget {
   readonly extensions = "";
   binaryType: BinaryType = "blob";
   bufferedAmount = 0;
-  readyState: number = MockCowboyWebSocket.CONNECTING;
+  readyState: number = MockMatrixWebSocket.CONNECTING;
 
   onopen: ((ev: Event) => void) | null = null;
   onmessage: ((ev: MessageEvent<string>) => void) | null = null;
   onerror: ((ev: Event) => void) | null = null;
   onclose: ((ev: CloseEvent) => void) | null = null;
 
-  private readonly server: MockCowboyServer;
+  private readonly server: MockMatrixServer;
 
-  constructor(url: string, protocols: string | string[] | undefined, server: MockCowboyServer) {
+  constructor(url: string, protocols: string | string[] | undefined, server: MockMatrixServer) {
     super();
     this.url = url;
     const list = Array.isArray(protocols) ? protocols : protocols ? [protocols] : [];
@@ -446,9 +446,9 @@ class MockCowboyWebSocket extends EventTarget {
       : (list[0] ?? "");
     this.server = server;
     queueMicrotask(() => {
-      if (this.readyState !== MockCowboyWebSocket.CONNECTING) return;
+      if (this.readyState !== MockMatrixWebSocket.CONNECTING) return;
       if (this.server.isRefusingConnections()) {
-        this.readyState = MockCowboyWebSocket.CLOSED;
+        this.readyState = MockMatrixWebSocket.CLOSED;
         const errorEv = new Event("error");
         this.onerror?.(errorEv);
         this.dispatchEvent(errorEv);
@@ -457,7 +457,7 @@ class MockCowboyWebSocket extends EventTarget {
         this.dispatchEvent(closeEv);
         return;
       }
-      this.readyState = MockCowboyWebSocket.OPEN;
+      this.readyState = MockMatrixWebSocket.OPEN;
       const openEv = new Event("open");
       this.onopen?.(openEv);
       this.dispatchEvent(openEv);
@@ -466,7 +466,7 @@ class MockCowboyWebSocket extends EventTarget {
   }
 
   send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
-    if (this.readyState !== MockCowboyWebSocket.OPEN) return;
+    if (this.readyState !== MockMatrixWebSocket.OPEN) return;
     if (typeof data !== "string") return;
     try {
       const msg = JSON.parse(data) as Inbound;
@@ -477,8 +477,8 @@ class MockCowboyWebSocket extends EventTarget {
   }
 
   close(code = 1000, reason = ""): void {
-    if (this.readyState === MockCowboyWebSocket.CLOSED) return;
-    this.readyState = MockCowboyWebSocket.CLOSED;
+    if (this.readyState === MockMatrixWebSocket.CLOSED) return;
+    this.readyState = MockMatrixWebSocket.CLOSED;
     this.server.detachSocket(this);
     const ev = new CloseEvent("close", { code, reason, wasClean: code === 1000 });
     this.onclose?.(ev);
@@ -486,7 +486,7 @@ class MockCowboyWebSocket extends EventTarget {
   }
 
   deliver(msg: Outbound): void {
-    if (this.readyState !== MockCowboyWebSocket.OPEN) return;
+    if (this.readyState !== MockMatrixWebSocket.OPEN) return;
     const ev = new MessageEvent("message", { data: JSON.stringify(msg) });
     this.onmessage?.(ev);
     this.dispatchEvent(ev);
@@ -504,7 +504,7 @@ export interface MockReviewProfile {
   reply: string;
 }
 
-export class MockCowboyServer {
+export class MockMatrixServer {
   private state: LiveScenarioState;
   private initialSessionId: string;
   private readonly previewListeners = new Set<() => void>();
@@ -730,7 +730,7 @@ export class MockCowboyServer {
     this.updateSession(sessionId, { status: "running" }, ["attention"]);
   }
 
-  private readonly sockets = new Set<MockCowboyWebSocket>();
+  private readonly sockets = new Set<MockMatrixWebSocket>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   /** Every delayed stream event is scheduled here (speed, pause, step). */
   readonly stream = new MockStreamClock();
@@ -821,12 +821,12 @@ export class MockCowboyServer {
     return this.refusingConnections;
   }
 
-  attachSocket(sock: MockCowboyWebSocket): void {
+  attachSocket(sock: MockMatrixWebSocket): void {
     this.sockets.add(sock);
     this.sendBootstrap(sock, true);
   }
 
-  detachSocket(sock: MockCowboyWebSocket): void {
+  detachSocket(sock: MockMatrixWebSocket): void {
     this.sockets.delete(sock);
   }
 
@@ -900,7 +900,7 @@ export class MockCowboyServer {
     });
   }
 
-  private sendBootstrap(sock: MockCowboyWebSocket, resync: boolean): void {
+  private sendBootstrap(sock: MockMatrixWebSocket, resync: boolean): void {
     sock.deliver({
       type: "auth_session",
       session: {
@@ -1569,7 +1569,7 @@ export class MockCowboyServer {
     });
   }
 
-  handleInbound(sock: MockCowboyWebSocket, msg: Inbound): void {
+  handleInbound(sock: MockMatrixWebSocket, msg: Inbound): void {
     switch (msg.type) {
       case "connection_probe": {
         sock.deliver({ type: "connection_probe", nonce: msg.nonce });
@@ -2867,7 +2867,7 @@ export class MockCowboyServer {
           }
         })();
       if (isCowboySync) {
-        return new MockCowboyWebSocket(urlStr, protocols, server);
+        return new MockMatrixWebSocket(urlStr, protocols, server);
       }
       return protocols !== undefined ? new NativeWS(url, protocols) : new NativeWS(url);
     } as unknown as typeof WebSocket;
@@ -2883,5 +2883,6 @@ export class MockCowboyServer {
   }
 }
 
-export const mockCowboyServer = new MockCowboyServer();
-(globalThis as Record<string, unknown>).__cowboyMockServer = mockCowboyServer;
+export const mockMatrixServer = new MockMatrixServer();
+(globalThis as Record<string, unknown>).__matrixMockServer = mockMatrixServer;
+(globalThis as Record<string, unknown>).__cowboyMockServer = mockMatrixServer;

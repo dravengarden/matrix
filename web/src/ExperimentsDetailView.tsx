@@ -229,7 +229,7 @@ function ExperimentSpecTab({ detail }: { detail: ExperimentDetailResponse }): Re
         CLI &amp; MCP CONFIGURATION (READ-ONLY UI)
       </Typography>
       <Box component="pre" sx={{ m: 0, p: 1, borderRadius: 1, bgcolor: "action.hover", fontSize: "0.75rem", overflowX: "auto" }}>
-        {`cowboy experiments show ${exp.id}\ncowboy experiments report ${exp.id} --mode preregistered\ncowboy experiments apply ./experiment.toml`}
+        {`matrix experiments show ${exp.id}\nmatrix experiments report ${exp.id} --mode preregistered\nmatrix experiments apply ./experiment.toml`}
       </Box>
       {auditLog.length > 0 && (
         <>
@@ -313,7 +313,7 @@ export function ExperimentsDetailView({
       {actionError && <Alert severity="error">{actionError}</Alert>}
       {exp.safety_fenced && (
         <Alert severity="error" data-experiment-safety-banner>
-          Safety fence is active across enrolled sessions ({exp.halt_reason ?? "safety_fenced"}). Clear via operator CLI (`cowboy experiments clear-fence {exp.id}`) after root-cause audit.
+          Safety fence is active across enrolled sessions ({exp.halt_reason ?? "safety_fenced"}). Clear via operator CLI (`matrix experiments clear-fence {exp.id}`) after root-cause audit.
         </Alert>
       )}
       {pendingProposals.map((proposal) => (

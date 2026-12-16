@@ -10,7 +10,10 @@
  * Gating is now on the ANNOUNCEMENT itself: once told, never told again, until
  * the retained set actually empties and a genuinely new one appears. */
 
-const ANNOUNCED_KEY = "cowboy:legacy-records-announced";
+import { readDualStorage } from "./storageCompat";
+
+const ANNOUNCED_KEY = "matrix:legacy-records-announced";
+const LEGACY_ANNOUNCED_KEY = "cowboy:legacy-records-announced";
 const ANNOUNCED_VALUE = "1";
 
 export interface AnnouncementMemory {
@@ -63,6 +66,7 @@ export function legacyRecordsAnnouncement(
     // Forget, so a genuinely new retained set can announce once later.
     try {
       memory?.removeItem(ANNOUNCED_KEY);
+      memory?.removeItem(LEGACY_ANNOUNCED_KEY);
     } catch {
       // Nothing to clean up is not a failure worth reporting.
     }
@@ -70,7 +74,7 @@ export function legacyRecordsAnnouncement(
   }
   if (!memory) return { announce: false, reason: "unrecordable", count };
   try {
-    if (memory.getItem(ANNOUNCED_KEY) === ANNOUNCED_VALUE) {
+    if (readDualStorage(ANNOUNCED_KEY, LEGACY_ANNOUNCED_KEY, memory) === ANNOUNCED_VALUE) {
       return { announce: false, reason: "already-announced", count };
     }
     memory.setItem(ANNOUNCED_KEY, ANNOUNCED_VALUE);

@@ -285,7 +285,13 @@ export function useComposerDraftController(
     if (next !== previous) draftRevisionRef.current += 1;
     draftText.publish(next);
     const currentAttachments = attachmentsRef.current;
-    if (currentAttachments.length > 0 || previous.includes("cowboy-att:") || next.includes("cowboy-att:")) {
+    if (
+      currentAttachments.length > 0 ||
+      previous.includes("matrix-att:") ||
+      previous.includes("cowboy-att:") ||
+      next.includes("matrix-att:") ||
+      next.includes("cowboy-att:")
+    ) {
       const reconciled = reconcileDeletedInlineImages(
         previous,
         next,

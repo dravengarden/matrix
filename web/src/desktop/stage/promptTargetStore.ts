@@ -65,7 +65,8 @@ export function createPromptTargetStore(
   const initial = createPromptTargetState();
   if (!workspaceId) return createStageStore(initial);
   return createStageStore(initial, {
-    key: `cowboy.desktop.prompt-target.v1:${encodeURIComponent(workspaceId)}`,
+    key: `matrix.desktop.prompt-target.v1:${encodeURIComponent(workspaceId)}`,
+    legacyKey: `cowboy.desktop.prompt-target.v1:${encodeURIComponent(workspaceId)}`,
     storage,
     decode: (raw) => {
       if (!isRecord(raw) || !isRecord(raw.target) || !validId(raw.target.sessionId)) return initial;

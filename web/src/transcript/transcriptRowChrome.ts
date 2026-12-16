@@ -29,7 +29,7 @@ export const TRANSCRIPT_BRAND_ICON_SX = {
   height: TRANSCRIPT_LEADING.brandSize,
 } as const;
 
-export const TRANSCRIPT_THOUGHT_LINE_BOX = "--cowboy-thought-line-box";
+export const TRANSCRIPT_THOUGHT_LINE_BOX = "--matrix-thought-line-box";
 
 export const TRANSCRIPT_GLYPH_BOX_SX = {
   display: "inline-flex",

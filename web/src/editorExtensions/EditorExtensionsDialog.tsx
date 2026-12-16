@@ -18,6 +18,7 @@ import { documentNotice } from "../documents/DocumentNotifications";
 import { ModalLayer, Overlay } from "../ui";
 import { Sheet } from "../Sheet";
 import { SegmentedTabs } from "../SegmentedTabs";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 import { productSyncPrincipal } from "../productSyncIdentity";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import {
@@ -53,11 +54,14 @@ interface Settings {
   disabled: readonly string[];
 }
 function settingsKey(): string {
+  return `matrix:editor-extensions:${productSyncPrincipal() ?? "local"}:v1`;
+}
+function legacySettingsKey(): string {
   return `cowboy:editor-extensions:${productSyncPrincipal() ?? "local"}:v1`;
 }
 function readSettings(): Settings {
   try {
-    const value = JSON.parse(localStorage.getItem(settingsKey()) ?? "null") as
+    const value = JSON.parse(readDualStorage(settingsKey(), legacySettingsKey()) ?? "null") as
       | Settings
       | null;
     if (
@@ -254,7 +258,7 @@ function ExtensionWorkbench(
   }, [binding]);
   const update = (next: Settings): void => {
     try {
-      localStorage.setItem(settingsKey(), JSON.stringify(next));
+      writeDualStorage(settingsKey(), JSON.stringify(next));
       setSettings(next);
       globalThis.dispatchEvent(new Event("cowboy:editor-extensions-changed"));
     } catch {

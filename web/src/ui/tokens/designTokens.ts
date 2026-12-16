@@ -143,7 +143,7 @@ export const UI_DEFAULT_ROOT_PX = 10.4;
 /** A chrome length: `px` at the default font scale. Use the explicit UI unit
  * rather than the browser's (potentially minimum-font-size-clamped) rem. */
 export function uiSize(px: number): string {
-  return `calc(${String(Number((px / UI_DEFAULT_ROOT_PX).toFixed(4)))} * var(--cowboy-ui-unit, 1rem))`;
+  return `calc(${String(Number((px / UI_DEFAULT_ROOT_PX).toFixed(4)))} * var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem)))`;
 }
 
 /** Functional glyphs, in design px at the default Desktop root font size. */
@@ -240,7 +240,7 @@ export const UI_CHIP_LABEL = { fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.stron
 
 export const UI_FONT_FAMILY = {
   ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif',
-  reading: 'var(--cowboy-reading-font, "Source Serif 4", "Noto Serif SC", Georgia, serif)',
+  reading: 'var(--matrix-reading-font, var(--cowboy-reading-font, "Source Serif 4", "Noto Serif SC", Georgia, serif))',
   mono: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
 } as const;
 
@@ -270,7 +270,7 @@ export const UI_TYPOGRAPHY_VARIANTS = {
     fontFamily: UI_FONT_FAMILY.reading,
     fontSize: UI_TYPE.xl,
     fontWeight: UI_WEIGHT.regular,
-    lineHeight: "var(--cowboy-reading-line-height, 1.6)",
+    lineHeight: "var(--matrix-reading-line-height, var(--cowboy-reading-line-height, 1.6))",
   },
   caption: {
     fontFamily: UI_FONT_FAMILY.ui,
@@ -349,10 +349,10 @@ export function uiTokensFor(mode: UiMode, t: ThemeTokens = CSS_TOKENS) {
   };
 }
 
-export type CowboyUiTokens = ReturnType<typeof uiTokensFor>;
+export type MatrixUiTokens = ReturnType<typeof uiTokensFor>;
 
 const TOKEN_VIEWS = { dark: uiTokensFor("dark"), light: uiTokensFor("light") };
-export function uiTokenReferences(mode: UiMode): CowboyUiTokens {
+export function uiTokenReferences(mode: UiMode): MatrixUiTokens {
   return TOKEN_VIEWS[mode];
 }
 
@@ -371,7 +371,7 @@ export interface TokenSeed {
   readonly textSecondary: string;
 }
 
-export function resolveCowboyUiTokens(seed: TokenSeed): CowboyUiTokens {
+export function resolveMatrixUiTokens(seed: TokenSeed): MatrixUiTokens {
   const def =
     THEMES.find(
       (theme) =>
@@ -424,7 +424,7 @@ export function serializeGuestTheme(
  * code blocks, transcripts, sidebars, and modals (dark/light aware).
  */
 export function buildUnifiedScrollbarStyles(
-  tokens: CowboyUiTokens,
+  tokens: MatrixUiTokens,
 ): Record<string, Record<string, string | number>> {
   const { thumb, thumbHover, track } = tokens.scrollbar;
   return {

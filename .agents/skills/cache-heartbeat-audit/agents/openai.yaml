@@ -1,4 +1,4 @@
 interface:
   display_name: "Cache Heartbeat Audit"
   short_description: "Audit planner wake cache misses, retention and shadow savings"
-  default_prompt: "Use $cache-heartbeat-audit to audit the last seven days of Cowboy planner cache evidence."
+  default_prompt: "Use $cache-heartbeat-audit to audit the last seven days of Matrix planner cache evidence."

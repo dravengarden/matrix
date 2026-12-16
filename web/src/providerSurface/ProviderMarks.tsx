@@ -19,7 +19,7 @@ export type ProviderMarkScale = boolean | "ui";
 function markLength(size: number, scale: ProviderMarkScale): string {
   if (scale === "ui") return uiSize(size);
   return scale
-    ? `calc(${size}px * var(--cowboy-font-scale, 1))`
+    ? `calc(${size}px * var(--matrix-font-scale, var(--cowboy-font-scale, 1)))`
     : desktopSize(size);
 }
 
@@ -68,7 +68,7 @@ export function ProviderAssetGraphic({
   const scaledSize = scaleWithFont === "ui"
     ? markLength(size, scaleWithFont)
     : scaleWithFont
-    ? `calc(${size}px * var(--cowboy-font-scale, 1))`
+    ? `calc(${size}px * var(--matrix-font-scale, var(--cowboy-font-scale, 1)))`
     : desktopSize(size);
   if (asset.content.kind === "vector_path") {
     const gradient = asset.content.gradient;

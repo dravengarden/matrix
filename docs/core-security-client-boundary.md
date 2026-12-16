@@ -3,7 +3,7 @@
 This is the eleventh slice of the [spatiotemporal design](plugin-spatiotemporal-design.md),
 and the first client-side part of P1. It moves local authentication presentation
 out of Plugin host selection and gives the existing native Passkey ceremony a
-closed, Cowboy-owned client port. It does **not** complete CoreSecurity storage
+closed, Matrix-owned client port. It does **not** complete CoreSecurity storage
 ownership, remove the historical SDK/native ABI, or meet all P1 exit criteria.
 
 ## Local security is not a Plugin surface
@@ -39,7 +39,7 @@ Catalog fetch, registration hook or generic public invoke in that module.
 The authentication flow adapts its server JSON to this port through
 `auth/passkeyNative.ts`.
 
-The port deliberately uses the installed `__cowboyNativePasskey` v1 ABI. Only
+The port deliberately uses the installed `__matrixNativePasskey` v1 ABI. Only
 version 1 is accepted, not an unbounded future version interval. Creation and
 assertion have distinct typed request/result shapes. Runtime decoding rejects
 arrays, missing/wrong fields, mixed success/failure, unknown native error codes,
@@ -99,7 +99,7 @@ cutover or finish supported-client/native acceptance below.
    dependency on the mixed Plugin runtime, with closed typed slots and owned
    observations. Complete the public authoring SDK migration and native artifact
    retirement separately. The historical `invokeNativePluginCapability`, signed native claims
-   and native `__COWBOY_NATIVE_PLUGIN_HOST` remain readable migration inputs;
+   and native `__MATRIX_NATIVE_PLUGIN_HOST` remain readable migration inputs;
    this slice does not pretend they have been removed from shipped artifacts.
 4. Before changing/removing native ABI, run the native conformance/product-shell
    gates and real password/device/Passkey/session/origin/gesture acceptance on

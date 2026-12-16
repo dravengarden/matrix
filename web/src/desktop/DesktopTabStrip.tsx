@@ -1,6 +1,6 @@
 import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
 import { tokenVar } from "../ui/themes/variables";
-import { type CowboyUiTokens, UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { type MatrixUiTokens, UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import {
   desktopTabCardSx,
   DESKTOP_TAB_MIN_WIDTH,
@@ -448,7 +448,7 @@ function DesktopTabTooltipContent({
 /** The shared card supplies the established geometry. Replace its legacy
  * hover/display rules; revealing the preallocated close slot never reflows
  * a tab title or downgrades the selected tint. */
-function tabHoverCardSx(tokens: CowboyUiTokens, pinned: boolean, selected: boolean) {
+function tabHoverCardSx(tokens: MatrixUiTokens, pinned: boolean, selected: boolean) {
   const {
     "&:hover": _legacyHover,
     "&:hover [data-desktop-tab-close], &:focus-within [data-desktop-tab-close]": _legacyClose,

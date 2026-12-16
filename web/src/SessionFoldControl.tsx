@@ -86,7 +86,7 @@ export function SessionFoldIcon(
 }
 
 const locateKeyframes = {
-  "0%, 35%": { boxShadow: "inset 0 0 0 2px var(--cowboy-locate-ring)" },
+  "0%, 35%": { boxShadow: "inset 0 0 0 2px var(--matrix-locate-ring)" },
   "100%": { boxShadow: "inset 0 0 0 2px transparent" },
 };
 
@@ -219,7 +219,7 @@ export function useSessionFoldControl({
   const pulseSx = (key: string): SxProps<Theme> | undefined =>
     pulse?.key === key
       ? {
-        "--cowboy-locate-ring": (_t: Theme) =>
+        "--matrix-locate-ring": (_t: Theme) =>
           cssTint(tokenVar("accent.solid"), 0.75),
         // Alternating names restart the ring on a repeated press.
         animation: `session-locate-${String(pulse.n % 2)} 1000ms ease-out`,

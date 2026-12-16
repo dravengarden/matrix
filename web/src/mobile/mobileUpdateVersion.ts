@@ -1,6 +1,7 @@
 import { apiFetch, apiFetchText } from "../api/httpClient";
-/** Read the PWA cache-busting id from a service-worker script. */
-export function cowboyVersionFromServiceWorkerSource(
+/** Read the PWA cache-busting id from a service-worker script. Accepts both
+ *  canonical `matrix-v*` and legacy version prefixes. */
+export function matrixVersionFromServiceWorkerSource(
   source: string,
 ): string | undefined {
   const version = /const VERSION = ["']([^"']+)["']/.exec(source)?.[1];
@@ -88,7 +89,7 @@ export function mobileUpdateBanner(
 export function mobileUpdateAnnouncement(banner: MobileUpdateBanner): string {
   return banner.action === undefined ? banner.text : `${banner.text}. ${banner.action}`;
 }
-export async function fetchReadyCowboyVersion(
+export async function fetchReadyMatrixVersion(
   fetchText: (url: string) => Promise<string> = defaultFetchText,
   waitingScriptUrl?: string,
 ): Promise<string | undefined> {
@@ -97,7 +98,7 @@ export async function fetchReadyCowboyVersion(
     : ["/sw.js"];
   for (const url of urls) {
     try {
-      const version = cowboyVersionFromServiceWorkerSource(await fetchText(url));
+      const version = matrixVersionFromServiceWorkerSource(await fetchText(url));
       if (version) return version;
     } catch {
       // The waiting worker may already be gone; fall through to /sw.js.

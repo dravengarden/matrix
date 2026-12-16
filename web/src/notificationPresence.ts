@@ -1,17 +1,19 @@
 import { apiFetchStatus } from "./api/httpClient";
+import { readDualStorage, writeDualStorage } from "./storageCompat";
 // Tells the Controller which session this device is looking at, so a failure or
 // completion waits rather than alerts while the person is there. A lease that
 // stops renewing expires on its own; any failure here only means a notification
 // arrives (docs/task-notifications.md#presence).
 
 const RENEW_MS = 15_000;
-const DEVICE_KEY = "cowboy:notification-device";
+const DEVICE_KEY = "matrix:notification-device";
+const LEGACY_DEVICE_KEY = "cowboy:notification-device";
 
 function deviceId(): string {
-  const stored = globalThis.localStorage?.getItem(DEVICE_KEY);
+  const stored = readDualStorage(DEVICE_KEY, LEGACY_DEVICE_KEY);
   if (stored) return stored;
   const id = globalThis.crypto.randomUUID();
-  globalThis.localStorage?.setItem(DEVICE_KEY, id);
+  writeDualStorage(DEVICE_KEY, id);
   return id;
 }
 

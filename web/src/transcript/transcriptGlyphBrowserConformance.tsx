@@ -355,7 +355,7 @@ export async function mountTranscriptGlyphFixture() {
     applyDocumentFontScale(html, scale, LINE_HEIGHT_DEFAULT);
     html.style.setProperty(
       "--cowboy-desktop-size-unit",
-      desktop ? "var(--cowboy-ui-unit, 1rem)" : "16px",
+      desktop ? "var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem))" : "16px",
     );
     flushSync(() =>
       root.render(

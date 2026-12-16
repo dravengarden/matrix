@@ -28,7 +28,7 @@ actor DeviceProof {
     func sign(_ request: URLRequest, session: URLSession, refresh: Bool = false) async throws -> URLRequest {
         guard let url = request.url, url.path.hasPrefix("/api/") else { return request }
         guard url.scheme == "https", var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            throw CowboyServiceClientError.invalidControllerURL
+            throw MatrixServiceClientError.invalidControllerURL
         }
         parts.path = ""
         parts.host = parts.host?.lowercased()
@@ -36,7 +36,7 @@ actor DeviceProof {
         parts.query = nil
         parts.fragment = nil
         guard let origin = parts.url?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) else {
-            throw CowboyServiceClientError.invalidControllerURL
+            throw MatrixServiceClientError.invalidControllerURL
         }
         let key = try identity(origin)
         if refresh { challenges.removeValue(forKey: origin) }
@@ -47,15 +47,15 @@ actor DeviceProof {
             challengeRequest.cachePolicy = .reloadIgnoringLocalCacheData
             let (data, response) = try await session.data(for: challengeRequest)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                throw CowboyServiceClientError.invalidResponse
+                throw MatrixServiceClientError.invalidResponse
             }
             let challenge = try JSONDecoder().decode(Challenge.self, from: data)
             challenges[origin] = (challenge.epoch, challenge.server_time_ms - now())
         }
-        guard let challenge = challenges[origin] else { throw CowboyServiceClientError.invalidResponse }
+        guard let challenge = challenges[origin] else { throw MatrixServiceClientError.invalidResponse }
         var nonce = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, nonce.count, &nonce) == errSecSuccess else {
-            throw CowboyServiceClientError.secureRandomnessUnavailable
+            throw MatrixServiceClientError.secureRandomnessUnavailable
         }
         let publicKey = base64(key.publicKey.x963Representation)
         let timestamp = now() + challenge.offset

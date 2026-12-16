@@ -25,7 +25,7 @@ fi
 for executable in cowboy cowboy-machine cowboy-machine-install cowboy-code-adapter cowboy-acp-worker; do
     if [[ ! -x "$backend_dir/$executable" ]]; then
         echo "missing executable backend: $backend_dir/$executable" >&2
-        echo "run with --build-backend or set COWBOY_BOOTSTRAP_DIR" >&2
+        echo "run with --build-backend or set MATRIX_BOOTSTRAP_DIR" >&2
         exit 1
     fi
 done

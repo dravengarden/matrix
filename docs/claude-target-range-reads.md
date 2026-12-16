@@ -36,7 +36,7 @@ file utility through `COWBOY_EXECUTION_FILE_HELPER`. Native `process/start`
 executes it with separate argv fields. It requires no Python, interpreter
 startup or project imports. The range operation writes no target files, closes
 its descriptor and returns bounded output. Diagnostics contain no file contents
-or tracebacks. See the [owned utility contract](execution-connection-recovery.md#cowboy-owned-target-file-utilities).
+or tracebacks. See the [owned utility contract](execution-connection-recovery.md#matrix-owned-target-file-utilities).
 
 Retained older keepers without the utility retain native full-file Read. Images, PDFs, explicitly
 requested PDF pages and text selections exceeding the helper's 32 KiB payload

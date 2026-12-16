@@ -18,34 +18,34 @@ import {
   selectionHaptic,
 } from "@cowboy/app-shell";
 import { hapticStyleForIntent } from "./hapticIntent";
+import { readNativeFunction } from "./nativeBridge";
 export {
-  type CowboyHapticIntent,
-  type CowboyHapticStyle,
+  type MatrixHapticIntent,
+  type MatrixHapticStyle,
   hapticStyleForIntent,
 } from "./hapticIntent";
-import type { CowboyHapticIntent } from "./hapticIntent";
-
-interface CowboyNativeSelectionBridge {
-  readonly __cowboyPrepareSelectionHaptic?: () => void;
-  readonly __cowboySelectionHaptic?: () => void;
-}
+import type { MatrixHapticIntent } from "./hapticIntent";
 
 /** Warm the native low-priority soft-impact generator before a drag can cross
  * its magnetic threshold. The bridge names remain stable for older bundles. */
 export function prepareNavigationHaptic(): void {
-  const bridge = globalThis as typeof globalThis & CowboyNativeSelectionBridge;
-  if (typeof bridge.__cowboyPrepareSelectionHaptic !== "function") return;
-  bridge.__cowboyPrepareSelectionHaptic();
+  readNativeFunction<() => void>(
+    "__matrixPrepareSelectionHaptic",
+    "__cowboyPrepareSelectionHaptic",
+  )?.();
 }
 
 function fireNativeLowPriorityHaptic(): boolean {
-  const bridge = globalThis as typeof globalThis & CowboyNativeSelectionBridge;
-  if (typeof bridge.__cowboySelectionHaptic !== "function") return false;
-  bridge.__cowboySelectionHaptic();
+  const fn = readNativeFunction<() => void>(
+    "__matrixSelectionHaptic",
+    "__cowboySelectionHaptic",
+  );
+  if (!fn) return false;
+  fn();
   return true;
 }
 
-function fireIntent(intent: CowboyHapticIntent): void {
+function fireIntent(intent: MatrixHapticIntent): void {
   const style = hapticStyleForIntent(intent);
   if (style === "selection") {
     if (fireNativeLowPriorityHaptic()) return;

@@ -318,7 +318,7 @@ export default function CodeViewer({
           color: syntax.property,
           fontStyle: "italic",
         },
-        "@keyframes cowboy-navigation-pulse": {
+        "@keyframes matrix-navigation-pulse": {
           "0%": {
             backgroundColor: cssTint(tokenVar("accent.solid"), 0.34),
             boxShadow: `0 0 0 3px ${
@@ -341,7 +341,7 @@ export default function CodeViewer({
         ".cowboy-navigation-target": {
           borderRadius: "3px",
           animation:
-            "cowboy-navigation-pulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) both",
+            "matrix-navigation-pulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) both",
         },
         "@media (prefers-reduced-motion: reduce)": {
           ".cowboy-navigation-target": {

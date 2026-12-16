@@ -92,12 +92,12 @@ test("PR notes never persist patch text to sessionStorage OR localStorage even a
       revision: "rev1234567890",
       body: "Verify permissions here.",
     });
-    const sessionRaw = sessionMem.map.get(`cowboy.desktop.review-comments.v1:${sid}`) ?? "";
+    const sessionRaw = sessionMem.map.get(`matrix.desktop.review-comments.v1:${sid}`) ?? "";
     assertEquals(sessionRaw.includes("SECRET_INTERNAL_TOKEN"), false);
     assertEquals(sessionRaw.includes("org/private#7"), true);
 
     assertEquals(submitReviewCommentsToPrompt(sid), 1);
-    const localRaw = localMem.map.get(`cowboy:composer-draft:${sid}`) ?? "";
+    const localRaw = localMem.map.get(`matrix:composer-draft:${sid}`) ?? "";
     assertEquals(localRaw.includes("SECRET_INTERNAL_TOKEN"), false);
     assertEquals(localRaw.includes("org/private#7"), true);
     assertEquals(localRaw.includes("Verify permissions here."), true);

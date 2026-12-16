@@ -341,7 +341,7 @@ test("storage failure, wrong dataset, and changed product account prevent login 
 
 test("corrupt saved login permits only scoped receipt inspection and preserves the recovery fence", async () => {
   const f = fixture();
-  const key = "cowboy:subscription-login:owner:account";
+  const key = "matrix:subscription-login:owner:account";
   f.values.set(key, "broken-json");
   const owner = subscriptionLogin(scope, f.ports); owner.restore();
   assert(owner.snapshot.storageBlocked);

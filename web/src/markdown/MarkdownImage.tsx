@@ -13,7 +13,7 @@ export function parseImages(md: string): { src: string; alt: string }[] {
     // `<url>` angle-bracket form strips the brackets.
     const raw = m[2] ?? "";
     const src = raw.startsWith("<") && raw.endsWith(">") ? raw.slice(1, -1) : raw;
-    if (src && !src.startsWith("cowboy-att:")) out.push({ src, alt });
+    if (src && !src.startsWith("matrix-att:") && !src.startsWith("cowboy-att:")) out.push({ src, alt });
   }
   return out;
 }

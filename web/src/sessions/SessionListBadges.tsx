@@ -293,8 +293,8 @@ export function SessionsSpotlight({
         zIndex: (theme) => theme.zIndex.modal - 1,
         boxShadow: (theme) =>
           `0 0 0 200vmax ${cssTint(shadeVar(theme.palette.mode), theme.palette.mode === "dark" ? 0.6 : 0.5)}`,
-        animation: "cowboyMovePickIn 140ms ease-out",
-        "@keyframes cowboyMovePickIn": { from: { opacity: 0 }, to: { opacity: 1 } },
+        animation: "matrixMovePickIn 140ms ease-out",
+        "@keyframes matrixMovePickIn": { from: { opacity: 0 }, to: { opacity: 1 } },
         "@media (prefers-reduced-motion: reduce)": { animation: "none" },
       }}
     />,

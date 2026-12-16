@@ -139,7 +139,7 @@ function MessagePreviewImpl({
             userSelect: "none",
             WebkitUserSelect: "none",
           },
-          "& .cm-scroller": { lineHeight: "var(--cowboy-reading-line-height, 1.5)" },
+          "& .cm-scroller": { lineHeight: "var(--matrix-reading-line-height, var(--cowboy-reading-line-height, 1.5))" },
         }}
       >
         <CodeMirror

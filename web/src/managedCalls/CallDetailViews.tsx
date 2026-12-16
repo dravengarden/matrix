@@ -54,7 +54,7 @@ import {
 
 /** The floating mobile footer island the newest message passes under. */
 const MOBILE_FOOTER_CLEARANCE =
-  "var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px)))";
+  "var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px))))";
 
 export function ResultSection({
   detail,

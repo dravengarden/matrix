@@ -83,6 +83,6 @@ SyntaxHighlighter.registerLanguage(SHELL_SYNTAX_LANGUAGE, cowboyShell);
 // thumbnail's index and the lightbox can page through the whole message's
 // images. Only `![alt](url)` syntax — cowboy doesn't enable raw HTML, so there
 // are no `<img>` tags to miss.
-export function ensureCowboyShellRegistered(): void {
+export function ensureMatrixShellRegistered(): void {
   // Side-effect module: registration ran at module evaluation.
 }

@@ -36,6 +36,7 @@ import {
 } from "@mui/icons-material";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { readDualStorage, writeDualStorage } from "./storageCompat";
 import { createPortal } from "react-dom";
 import { isImeKeyEvent } from "./imeKey";
 import { Kbd, useConfirmEnter } from "./Kbd";
@@ -67,12 +68,13 @@ export function InAppRoot({ children }: { children: ReactNode }): ReactNode {
   return host ? createPortal(children, host) : children;
 }
 
-const COLLAPSED_KEY = "cowboy:session-folders:collapsed";
+const COLLAPSED_KEY = "matrix:session-folders:collapsed";
+const LEGACY_COLLAPSED_KEY = "cowboy:session-folders:collapsed";
 
 function readCollapsed(): ReadonlySet<string> {
   try {
     const parsed: unknown = JSON.parse(
-      globalThis.localStorage.getItem(COLLAPSED_KEY) ?? "[]",
+      readDualStorage(COLLAPSED_KEY, LEGACY_COLLAPSED_KEY) ?? "[]",
     );
     return new Set(
       Array.isArray(parsed)
@@ -94,14 +96,7 @@ export function useCollapsedSessionFolders(): readonly [
     readCollapsed,
   );
   useEffect(() => {
-    try {
-      globalThis.localStorage.setItem(
-        COLLAPSED_KEY,
-        JSON.stringify([...collapsed]),
-      );
-    } catch {
-      // Private/transient WebViews may refuse storage; folds then last a session.
-    }
+    writeDualStorage(COLLAPSED_KEY, JSON.stringify([...collapsed]));
   }, [collapsed]);
   const update = useCallback(
     (fn: (previous: ReadonlySet<string>) => ReadonlySet<string>): void => {
@@ -276,7 +271,7 @@ export function FolderNameShell({
           // raises the AutoFill Contact bar, which also regrows the keyboard
           // after it has been presented (physical iPad, 2026-09-17).
           autoComplete="off"
-          name="cowboy-session-folder"
+          name="matrix-session-folder"
           value={value}
           onChange={(e): void => setValue(e.target.value)}
           onKeyDown={(e): void => {

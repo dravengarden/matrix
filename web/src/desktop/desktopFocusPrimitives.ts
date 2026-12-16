@@ -307,10 +307,10 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
         ...uiFocusItemSx(true),
         bgcolor: (t: Theme) =>
           cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.08 : 0.05),
-        "& .cowboy-session-grip": {
+        "& .matrix-session-grip": {
           color: "primary.main",
         },
-        "& .cowboy-session-shortcut": {
+        "& .matrix-session-shortcut": {
           opacity: "1 !important",
         },
       },

@@ -34,7 +34,7 @@ const EXCLUDED = [
   "[aria-hidden='true']",
   "[data-message-action-bar]",
   "[data-ui-context-dock]",
-  ".cowboy-copy-btn",
+  ".matrix-copy-btn",
 ].join(", ");
 const BLOCK_TAGS = /^(?:P|LI|H[1-6]|TR|BLOCKQUOTE|PRE|DIV|SECTION|ARTICLE|DT|DD)$/;
 const BLOCK_DISPLAYS = /^(?:block|flow-root|list-item|flex|grid|table|table-row)$/;

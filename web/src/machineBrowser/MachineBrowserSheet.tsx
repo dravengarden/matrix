@@ -623,7 +623,7 @@ function MachineBrowserPanel(props: MachineBrowserPanelProps): React.JSX.Element
           // No top row: the frame starts right below the status bar.
           pt: props.workspaceIdentity
             ? 0
-            : "var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))",
+            : "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px)))",
         }}
       >
         {retire}

@@ -4,7 +4,7 @@ import CowboyInstallerCore
 import SwiftUI
 
 @main
-enum CowboyManagerMain {
+enum MatrixManagerMain {
     @MainActor
     static func main() {
         let application = NSApplication.shared
@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(.separator())
 
         if model.controllerURL != nil {
-            menu.addItem(item("Open Matrix", action: #selector(openCowboy), key: "o"))
+            menu.addItem(item("Open Matrix", action: #selector(openMatrix), key: "o"))
         }
         if model.installedStatus.isInstalled {
             if model.isMachineRunning {
@@ -161,8 +161,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         return item
     }
 
-    @objc private func openCowboy() {
-        CowboyOpener.open(controllerURL: runtime.model.controllerURL)
+    @objc private func openMatrix() {
+        MatrixOpener.open(controllerURL: runtime.model.controllerURL)
     }
 
     @objc private func startMachine() {

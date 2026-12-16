@@ -6,7 +6,7 @@ component; the Machine still verifies everything before it activates one.
 
 ## What authorizes an update
 
-`COWBOY_MACHINE_COMPONENTS_MANIFEST` is the only authority. Each record names
+`MATRIX_MACHINE_COMPONENTS_MANIFEST` is the only authority. Each record names
 an exact version, artifact URL, SHA-256 digest, publisher signature, and — for
 an automatic component — a readiness probe. The browser, the Web API and this
 convergence loop can all ask for a reconcile; none of them can supply an
@@ -73,12 +73,12 @@ authorizes an install by itself.
 One Service-owned file stops every automatic path at once:
 
 ```sh
-cowboy operator freeze --reason "investigating the 3.1.29 rollout"
-cowboy operator unfreeze
+matrix operator freeze --reason "investigating the 3.1.29 rollout"
+matrix operator unfreeze
 ```
 
 While it is frozen the Controller dispatches nothing and reports every pending
-automatic component as `frozen`, and `cowboy operator converge --apply`
+automatic component as `frozen`, and `matrix operator converge --apply`
 refuses. A dry run stays available, because reading the plan is how you decide
 to resume. Work already dispatched finishes under its own transaction: a stop
 prevents the next effect, it cannot undo one that already happened.

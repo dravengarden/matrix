@@ -1,3 +1,4 @@
+import { addDualEventListener } from "./nativeBridge";
 // Route rendered markdown links through the native Tauri opener when present;
 // the browser/PWA path keeps normal window.open semantics. This adapter stays
 // outside mdlive so the vendored engine remains framework-agnostic.
@@ -18,6 +19,12 @@ type TauriInternals = {
 type NativeGlobals = {
   __TAURI__?: TauriGlobal;
   __TAURI_INTERNALS__?: TauriInternals;
+  __matrixOpenAuthenticationBrowser?: (url: string) => boolean;
+  __matrixCloseAuthenticationBrowser?: () => void;
+  __matrixAuthenticationBrowserBridgeVersion?: number;
+  __matrixOpenPasskeyBrowser?: (url: string) => Promise<unknown>;
+  __matrixClosePasskeyBrowser?: () => void;
+  __matrixPasskeyBrowserBridgeVersion?: number;
   __cowboyOpenAuthenticationBrowser?: (url: string) => boolean;
   __cowboyCloseAuthenticationBrowser?: () => void;
   __cowboyAuthenticationBrowserBridgeVersion?: number;
@@ -35,12 +42,73 @@ export type NativePasskeyBrowserStatus =
 
 export const NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT =
   "cowboy:native-authentication-browser-closed";
+export const MATRIX_NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT =
+  "matrix:native-authentication-browser-closed";
 export const NATIVE_AUTHENTICATION_BROWSER_OPENED_EVENT =
   "cowboy:native-authentication-browser-opened";
+export const MATRIX_NATIVE_AUTHENTICATION_BROWSER_OPENED_EVENT =
+  "matrix:native-authentication-browser-opened";
 export const NATIVE_AUTHENTICATION_BROWSER_OPEN_FAILED_EVENT =
   "cowboy:native-authentication-browser-open-failed";
+export const MATRIX_NATIVE_AUTHENTICATION_BROWSER_OPEN_FAILED_EVENT =
+  "matrix:native-authentication-browser-open-failed";
 export const NATIVE_APP_RESUMED_EVENT = "cowboy:native-resume";
+export const MATRIX_NATIVE_APP_RESUMED_EVENT = "matrix:native-resume";
 const NATIVE_AUTHENTICATION_BROWSER_OPEN_TIMEOUT_MS = 5_000;
+
+function nativeRoot(): typeof globalThis & NativeGlobals {
+  return globalThis as typeof globalThis & NativeGlobals;
+}
+
+function openAuthBrowserFn(): ((url: string) => boolean) | undefined {
+  const root = nativeRoot();
+  if (typeof root.__matrixOpenAuthenticationBrowser === "function") {
+    return root.__matrixOpenAuthenticationBrowser;
+  }
+  return typeof root.__cowboyOpenAuthenticationBrowser === "function"
+    ? root.__cowboyOpenAuthenticationBrowser
+    : undefined;
+}
+
+function closeAuthBrowserFn(): (() => void) | undefined {
+  const root = nativeRoot();
+  if (typeof root.__matrixCloseAuthenticationBrowser === "function") {
+    return root.__matrixCloseAuthenticationBrowser;
+  }
+  const legacy = root.__cowboyCloseAuthenticationBrowser;
+  return typeof legacy === "function" ? legacy : undefined;
+}
+
+function authBrowserBridgeVersion(): number {
+  const root = nativeRoot();
+  return root.__matrixAuthenticationBrowserBridgeVersion ??
+    root.__cowboyAuthenticationBrowserBridgeVersion ?? 0;
+}
+
+function openPasskeyBrowserFn(): ((url: string) => Promise<unknown>) | undefined {
+  const root = nativeRoot();
+  if (typeof root.__matrixOpenPasskeyBrowser === "function") {
+    return root.__matrixOpenPasskeyBrowser;
+  }
+  return typeof root.__cowboyOpenPasskeyBrowser === "function"
+    ? root.__cowboyOpenPasskeyBrowser
+    : undefined;
+}
+
+function closePasskeyBrowserFn(): (() => void) | undefined {
+  const root = nativeRoot();
+  if (typeof root.__matrixClosePasskeyBrowser === "function") {
+    return root.__matrixClosePasskeyBrowser;
+  }
+  const legacy = root.__cowboyClosePasskeyBrowser;
+  return typeof legacy === "function" ? legacy : undefined;
+}
+
+function passkeyBrowserBridgeVersion(): number {
+  const root = nativeRoot();
+  return root.__matrixPasskeyBrowserBridgeVersion ??
+    root.__cowboyPasskeyBrowserBridgeVersion ?? 0;
+}
 
 export class NativeAuthenticationBrowserOpenError extends Error {
   constructor(cause: unknown) {
@@ -105,12 +173,9 @@ export function openExternalUrl(url: string): void {
 export function openAuthenticationUrl(url: string): void {
   const resolved = safeAuthenticationUrl(url);
   if (!resolved) return;
-  const root = globalThis as typeof globalThis & NativeGlobals;
+  const openAuth = openAuthBrowserFn();
   try {
-    if (
-      typeof root.__cowboyOpenAuthenticationBrowser === "function" &&
-      root.__cowboyOpenAuthenticationBrowser(resolved) !== false
-    ) return;
+    if (openAuth && openAuth(resolved) !== false) return;
   } catch {
     // An older or partially initialized shell can still use the Tauri opener.
   }
@@ -127,13 +192,14 @@ export async function openAuthenticationUrlConfirmed(
   const resolved = safeAuthenticationUrl(url);
   if (!resolved) throw new Error("Authentication URL is invalid");
   const root = globalThis as typeof globalThis & NativeGlobals;
+  const openAuth = openAuthBrowserFn();
   if (signal?.aborted) {
     throw signal.reason ?? new DOMException("Cancelled", "AbortError");
   }
   // Desktop has the OS opener, not the mobile authentication-sheet bridge.
   // Await its result: a rejected launch must reach the sign-in UI, never fall
   // back to window.open (the Desktop WebView cannot create that popup).
-  if (typeof root.__cowboyOpenAuthenticationBrowser !== "function") {
+  if (!openAuth) {
     try {
       if (root.__TAURI__?.opener?.openUrl) {
         await root.__TAURI__.opener.openUrl(resolved);
@@ -157,28 +223,21 @@ export async function openAuthenticationUrlConfirmed(
       throw new NativeAuthenticationBrowserOpenError(reason);
     }
   }
-  if (
-    typeof root.__cowboyOpenAuthenticationBrowser !== "function" ||
-    (root.__cowboyAuthenticationBrowserBridgeVersion ?? 0) < 2
-  ) {
+  if (!openAuth || authBrowserBridgeVersion() < 2) {
     openAuthenticationUrl(resolved);
     return;
   }
   await new Promise<void>((resolve, reject) => {
     let settled = false;
+    let offOpened: (() => void) | undefined;
+    let offFailed: (() => void) | undefined;
     const finish = (reason?: unknown): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       signal?.removeEventListener("abort", onAbort);
-      globalThis.removeEventListener(
-        NATIVE_AUTHENTICATION_BROWSER_OPENED_EVENT,
-        onOpened,
-      );
-      globalThis.removeEventListener(
-        NATIVE_AUTHENTICATION_BROWSER_OPEN_FAILED_EVENT,
-        onFailed,
-      );
+      offOpened?.();
+      offFailed?.();
       if (reason === undefined) resolve();
       else reject(reason);
     };
@@ -193,18 +252,22 @@ export async function openAuthenticationUrlConfirmed(
       NATIVE_AUTHENTICATION_BROWSER_OPEN_TIMEOUT_MS,
     );
     signal?.addEventListener("abort", onAbort, { once: true });
-    globalThis.addEventListener(
+    offOpened = addDualEventListener(
+      globalThis,
+      MATRIX_NATIVE_AUTHENTICATION_BROWSER_OPENED_EVENT,
       NATIVE_AUTHENTICATION_BROWSER_OPENED_EVENT,
       onOpened,
       { once: true },
     );
-    globalThis.addEventListener(
+    offFailed = addDualEventListener(
+      globalThis,
+      MATRIX_NATIVE_AUTHENTICATION_BROWSER_OPEN_FAILED_EVENT,
       NATIVE_AUTHENTICATION_BROWSER_OPEN_FAILED_EVENT,
       onFailed,
       { once: true },
     );
     try {
-      if (root.__cowboyOpenAuthenticationBrowser?.(resolved) === false) {
+      if (openAuth(resolved) === false) {
         finish();
         openExternalUrl(resolved);
       }
@@ -216,18 +279,16 @@ export async function openAuthenticationUrlConfirmed(
 }
 
 export function closeAuthenticationBrowser(): void {
-  const root = globalThis as typeof globalThis & NativeGlobals;
   try {
-    root.__cowboyCloseAuthenticationBrowser?.();
+    closeAuthBrowserFn()?.();
   } catch {
     // Closing the Matrix dialog must never depend on the optional native sheet.
   }
 }
 
 export function hasNativePasskeyAuthenticationBrowser(): boolean {
-  const root = globalThis as typeof globalThis & NativeGlobals;
-  return (root.__cowboyPasskeyBrowserBridgeVersion ?? 0) >= 1 &&
-    typeof root.__cowboyOpenPasskeyBrowser === "function";
+  return passkeyBrowserBridgeVersion() >= 1 &&
+    openPasskeyBrowserFn() !== undefined;
 }
 
 /** Run Matrix's fixed-origin external Passkey page in an iOS web
@@ -240,8 +301,7 @@ export async function openPasskeyAuthenticationUrl(
 ): Promise<NativePasskeyBrowserStatus> {
   const resolved = safeAuthenticationUrl(url);
   if (!resolved) throw new Error("Passkey URL is invalid");
-  const root = globalThis as typeof globalThis & NativeGlobals;
-  const open = root.__cowboyOpenPasskeyBrowser;
+  const open = openPasskeyBrowserFn();
   if (!hasNativePasskeyAuthenticationBrowser() || typeof open !== "function") {
     return "unavailable";
   }
@@ -258,18 +318,14 @@ export async function openPasskeyAuthenticationUrl(
 
   const raw = await new Promise<unknown>((resolve, reject) => {
     let settled = false;
+    let offClosed: (() => void) | undefined;
+    let offResumed: (() => void) | undefined;
     const finish = (result: { value: unknown } | { error: unknown }): void => {
       if (settled) return;
       settled = true;
       signal?.removeEventListener("abort", onAbort);
-      globalThis.removeEventListener(
-        NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
-        onBrowserDismissed,
-      );
-      globalThis.removeEventListener(
-        NATIVE_APP_RESUMED_EVENT,
-        onBrowserDismissed,
-      );
+      offClosed?.();
+      offResumed?.();
       globalThis.removeEventListener("focus", onBrowserDismissed);
       globalThis.removeEventListener("pageshow", onBrowserDismissed);
       globalThis.removeEventListener("visibilitychange", onVisibilityChange);
@@ -278,7 +334,7 @@ export async function openPasskeyAuthenticationUrl(
     };
     const onAbort = (): void => {
       try {
-        root.__cowboyClosePasskeyBrowser?.();
+        closePasskeyBrowserFn()?.();
       } catch {
         // The AbortSignal remains authoritative if the optional close fails.
       }
@@ -296,14 +352,20 @@ export async function openPasskeyAuthenticationUrl(
       if (document.visibilityState === "visible") onBrowserDismissed();
     };
     signal?.addEventListener("abort", onAbort, { once: true });
-    globalThis.addEventListener(
+    offClosed = addDualEventListener(
+      globalThis,
+      MATRIX_NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
       NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
       onBrowserDismissed,
       { once: true },
     );
-    globalThis.addEventListener(NATIVE_APP_RESUMED_EVENT, onBrowserDismissed, {
-      once: true,
-    });
+    offResumed = addDualEventListener(
+      globalThis,
+      MATRIX_NATIVE_APP_RESUMED_EVENT,
+      NATIVE_APP_RESUMED_EVENT,
+      onBrowserDismissed,
+      { once: true },
+    );
     globalThis.addEventListener("focus", onBrowserDismissed, { once: true });
     globalThis.addEventListener("pageshow", onBrowserDismissed, { once: true });
     globalThis.addEventListener("visibilitychange", onVisibilityChange);
@@ -327,8 +389,7 @@ export async function openPasskeyAuthenticationUrl(
 }
 
 export function hasNativeAuthenticationBrowser(): boolean {
-  const root = globalThis as typeof globalThis & NativeGlobals;
-  return typeof root.__cowboyOpenAuthenticationBrowser === "function";
+  return openAuthBrowserFn() !== undefined;
 }
 
 export function shouldRouteAuthenticationClick(event: {

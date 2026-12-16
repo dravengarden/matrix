@@ -36,7 +36,7 @@ export function DesktopBtwPanel({ id }: { id: string }) {
       sx={{
         position: "absolute",
         right: 10,
-        bottom: "calc(var(--cowboy-dock-clearance, 48px) + 6px)",
+        bottom: "calc(var(--matrix-dock-clearance, 48px) + 6px)",
         zIndex: 5,
         pointerEvents: "auto",
         width: state.open ? "clamp(360px, 46%, 540px)" : "auto",

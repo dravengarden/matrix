@@ -264,7 +264,7 @@ export async function runSettingsRecoveryBrowserConformance(): Promise<
     );
     await until(() => countDownloads() === 1, "download missing");
     check(
-      downloads[0]?.name === "cowboy-retained-record-376.json",
+      downloads[0]?.name === "matrix-retained-record-376.json",
       "download filename is ambiguous or private",
     );
     check(urls[0], "missing export URL");

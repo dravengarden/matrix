@@ -1,4 +1,4 @@
-// Native-layer tweaks for the cowboy WKWebView shell. These are the whole point
+// Native-layer tweaks for the Matrix WKWebView shell. These are the whole point
 // of wrapping the web UI in Tauri: things a pure-web PWA on iOS cannot do.
 //
 // Compiled into the app (xcodegen includes everything under Sources/); the
@@ -20,7 +20,7 @@
 
 // Script handlers survive navigation. Treat a subframe or a foreign document
 // as untrusted even if it directly calls a message handler without our shim.
-static BOOL cowboyTrustedShellMessage(WKScriptMessage *message) {
+static BOOL matrixTrustedShellMessage(WKScriptMessage *message) {
     WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
     return message.frameInfo.isMainFrame &&
         [origin.protocol isEqualToString:@"https"] &&
@@ -32,7 +32,7 @@ static BOOL cowboyTrustedShellMessage(WKScriptMessage *message) {
 // (1) Remove the iOS keyboard accessory bar (the ∧ ∨ + Done strip above the
 // keyboard). It cannot be removed from a pure-web PWA — only a native WKWebView
 // owner can, by making the private WKContentView return a nil inputAccessoryView.
-// cowboy has its own in-UI send/compose affordances, so the bar is pure noise.
+// Matrix has its own in-UI send/compose affordances, so the bar is pure noise.
 //
 // A/B DIAGNOSTIC (see web/src/mdlive/PITFALLS.md, pitfall #3). After the
 // keyboard avoider (#3) was RULED OUT on-device, this swizzle is the prime suspect
@@ -48,10 +48,10 @@ static BOOL cowboyTrustedShellMessage(WKScriptMessage *message) {
 // the web byte-identical to Obsidian, the empty-area Paste menu is an UPSTREAM
 // wry/tao WKWebView limitation (wry-v0.55.1 is the latest; no fix in its releases).
 // Re-enabled (=0); the dependable path is the in-UI Paste button (web v222/v224).
-#define COWBOY_AB_DISABLE_INPUT_ACCESSORY_SWIZZLE 0
-__attribute__((constructor)) static void cowboyStripKeyboardAccessoryBar(void) {
-#if COWBOY_AB_DISABLE_INPUT_ACCESSORY_SWIZZLE
-    NSLog(@"[cowboy] A/B: inputAccessoryView swizzle DISABLED for the empty-area Paste test");
+#define MATRIX_AB_DISABLE_INPUT_ACCESSORY_SWIZZLE 0
+__attribute__((constructor)) static void matrixStripKeyboardAccessoryBar(void) {
+#if MATRIX_AB_DISABLE_INPUT_ACCESSORY_SWIZZLE
+    NSLog(@"[matrix] A/B: inputAccessoryView swizzle DISABLED for the empty-area Paste test");
     return;
 #else
     @autoreleasepool {
@@ -77,17 +77,17 @@ __attribute__((constructor)) static void cowboyStripKeyboardAccessoryBar(void) {
 }
 
 // (2) Native haptic bridge. iOS web (Safari AND a WKWebView) has no Vibration
-// API, so the web UI calls `window.__cowboyHaptic()` (see web/src/haptic.ts) and
+// API, so the web UI calls `window.__matrixHaptic()` (see web/src/haptic.ts) and
 // we fire a real Taptic-engine tap here. Wired by swizzling WKWebView's
 // designated initializer so it lands on the shell's web view at creation: into
-// each new view's configuration we (a) register a `cowboyHaptic` script-message
+// each new view's configuration we (a) register a `matrixHaptic` script-message
 // handler that runs a UIImpactFeedbackGenerator, and (b) inject the JS shim that
 // posts to it. Pure native — no Tauri IPC/command exposed to the remote origin.
 
-@interface CowboyHapticHandler : NSObject <WKScriptMessageHandler>
+@interface MatrixHapticHandler : NSObject <WKScriptMessageHandler>
 @end
 
-@implementation CowboyHapticHandler {
+@implementation MatrixHapticHandler {
     UIImpactFeedbackGenerator *_legacyImpactGen;
     UIImpactFeedbackGenerator *_drawerImpactGen;
 }
@@ -106,7 +106,7 @@ __attribute__((constructor)) static void cowboyStripKeyboardAccessoryBar(void) {
 }
 - (void)userContentController:(WKUserContentController *)ucc
       didReceiveScriptMessage:(WKScriptMessage *)message {
-    if (!cowboyTrustedShellMessage(message)) return;
+    if (!matrixTrustedShellMessage(message)) return;
     NSString *intent = [message.body isKindOfClass:[NSString class]]
         ? (NSString *)message.body
         : @"legacy-impact";
@@ -132,10 +132,10 @@ __attribute__((constructor)) static void cowboyStripKeyboardAccessoryBar(void) {
 // enabled state without fetching content, then an explicit Paste tap asks for the
 // selected payload. A payload read is the only operation that may show iOS's
 // "Pasted from …" affordance. The text reply remains compatible with older web.
-@interface CowboyClipboardHandler : NSObject <WKScriptMessageHandlerWithReply>
+@interface MatrixClipboardHandler : NSObject <WKScriptMessageHandlerWithReply>
 @end
 
-static NSString *cowboyProviderImageTypeIdentifier(NSItemProvider *provider) {
+static NSString *matrixProviderImageTypeIdentifier(NSItemProvider *provider) {
     for (NSString *identifier in provider.registeredTypeIdentifiers) {
         UTType *type = [UTType typeWithIdentifier:identifier];
         if (type != nil && [type conformsToType:UTTypeImage]) {
@@ -145,7 +145,7 @@ static NSString *cowboyProviderImageTypeIdentifier(NSItemProvider *provider) {
     return nil;
 }
 
-static BOOL cowboyProviderCanLoadText(NSItemProvider *provider) {
+static BOOL matrixProviderCanLoadText(NSItemProvider *provider) {
     // `UIPasteboard.hasStrings` covers eager NSString values, but source apps
     // may publish text lazily through NSItemProvider. Capability checks do not
     // load the payload, so they retain the metadata-only availability contract.
@@ -154,15 +154,15 @@ static BOOL cowboyProviderCanLoadText(NSItemProvider *provider) {
            [provider canLoadObjectOfClass:NSURL.class];
 }
 
-static BOOL cowboyPasteboardHasText(UIPasteboard *pasteboard) {
+static BOOL matrixPasteboardHasText(UIPasteboard *pasteboard) {
     if (pasteboard.hasStrings || pasteboard.hasURLs) return YES;
     for (NSItemProvider *provider in pasteboard.itemProviders) {
-        if (cowboyProviderCanLoadText(provider)) return YES;
+        if (matrixProviderCanLoadText(provider)) return YES;
     }
     return NO;
 }
 
-static NSUInteger cowboyPasteboardImageCount(UIPasteboard *pasteboard) {
+static NSUInteger matrixPasteboardImageCount(UIPasteboard *pasteboard) {
     NSUInteger count = 0;
     // Some apps publish copied photos as lazy NSItemProviders instead of the
     // eager PNG/JPEG representations covered by UIPasteboard.hasImages. Asking
@@ -170,7 +170,7 @@ static NSUInteger cowboyPasteboardImageCount(UIPasteboard *pasteboard) {
     // capability only; it does not load bytes or trigger the paste affordance.
     for (NSItemProvider *provider in pasteboard.itemProviders) {
         if ([provider canLoadObjectOfClass:UIImage.class] ||
-            cowboyProviderImageTypeIdentifier(provider) != nil) {
+            matrixProviderImageTypeIdentifier(provider) != nil) {
             count += 1;
         }
     }
@@ -180,7 +180,7 @@ static NSUInteger cowboyPasteboardImageCount(UIPasteboard *pasteboard) {
     return itemCount > 0 ? (NSUInteger)itemCount : 1;
 }
 
-static NSArray<NSDictionary *> *cowboyClipboardImagePayloads(
+static NSArray<NSDictionary *> *matrixClipboardImagePayloads(
     NSArray<UIImage *> *images
 ) {
     NSMutableArray<NSDictionary *> *payloads =
@@ -202,34 +202,34 @@ static NSArray<NSDictionary *> *cowboyClipboardImagePayloads(
     return payloads;
 }
 
-typedef void (^CowboyProviderImageCompletion)(UIImage *_Nullable image);
-typedef void (^CowboyProviderTextCompletion)(NSString *_Nullable text);
+typedef void (^MatrixProviderImageCompletion)(UIImage *_Nullable image);
+typedef void (^MatrixProviderTextCompletion)(NSString *_Nullable text);
 
-static void cowboyCompleteProviderText(
+static void matrixCompleteProviderText(
     NSString *_Nullable text,
-    CowboyProviderTextCompletion completion
+    MatrixProviderTextCompletion completion
 ) {
     dispatch_async(dispatch_get_main_queue(), ^{
         completion(text);
     });
 }
 
-static void cowboyLoadProviderText(
+static void matrixLoadProviderText(
     NSArray<NSItemProvider *> *providers,
     NSUInteger providerIndex,
-    CowboyProviderTextCompletion completion
+    MatrixProviderTextCompletion completion
 ) {
     if (providerIndex >= providers.count) {
-        cowboyCompleteProviderText(nil, completion);
+        matrixCompleteProviderText(nil, completion);
         return;
     }
 
     NSItemProvider *provider = providers[providerIndex];
     void (^continueWith)(NSString *_Nullable) = ^(NSString *_Nullable text) {
         if (text.length > 0) {
-            cowboyCompleteProviderText(text, completion);
+            matrixCompleteProviderText(text, completion);
         } else {
-            cowboyLoadProviderText(providers, providerIndex + 1, completion);
+            matrixLoadProviderText(providers, providerIndex + 1, completion);
         }
     };
 
@@ -263,39 +263,39 @@ static void cowboyLoadProviderText(
                   }];
         return;
     }
-    cowboyLoadProviderText(providers, providerIndex + 1, completion);
+    matrixLoadProviderText(providers, providerIndex + 1, completion);
 }
 
-static void cowboyCompleteProviderImage(
+static void matrixCompleteProviderImage(
     UIImage *_Nullable image,
-    CowboyProviderImageCompletion completion
+    MatrixProviderImageCompletion completion
 ) {
     dispatch_async(dispatch_get_main_queue(), ^{
         completion(image);
     });
 }
 
-static void cowboyLoadProviderImageFile(
+static void matrixLoadProviderImageFile(
     NSItemProvider *provider,
     NSString *typeIdentifier,
-    CowboyProviderImageCompletion completion
+    MatrixProviderImageCompletion completion
 ) {
     [provider loadFileRepresentationForTypeIdentifier:typeIdentifier
                                     completionHandler:^(NSURL *url, NSError *error) {
         (void)error;
         NSData *data = url != nil ? [NSData dataWithContentsOfURL:url] : nil;
         UIImage *image = data != nil ? [UIImage imageWithData:data] : nil;
-        cowboyCompleteProviderImage(image, completion);
+        matrixCompleteProviderImage(image, completion);
     }];
 }
 
-static void cowboyLoadProviderImageRepresentation(
+static void matrixLoadProviderImageRepresentation(
     NSItemProvider *provider,
     NSString *_Nullable typeIdentifier,
-    CowboyProviderImageCompletion completion
+    MatrixProviderImageCompletion completion
 ) {
     if (typeIdentifier == nil) {
-        cowboyCompleteProviderImage(nil, completion);
+        matrixCompleteProviderImage(nil, completion);
         return;
     }
     [provider loadDataRepresentationForTypeIdentifier:typeIdentifier
@@ -303,13 +303,13 @@ static void cowboyLoadProviderImageRepresentation(
         (void)error;
         UIImage *image = data != nil ? [UIImage imageWithData:data] : nil;
         if (image != nil) {
-            cowboyCompleteProviderImage(image, completion);
+            matrixCompleteProviderImage(image, completion);
             return;
         }
         // Screenshot/IME providers sometimes advertise UIImage but vend only a
         // registered file representation. Read that temporary URL while the
         // provider completion still owns it.
-        cowboyLoadProviderImageFile(
+        matrixLoadProviderImageFile(
             provider,
             typeIdentifier,
             completion
@@ -317,13 +317,13 @@ static void cowboyLoadProviderImageRepresentation(
     }];
 }
 
-static void cowboyLoadProviderImage(
+static void matrixLoadProviderImage(
     NSItemProvider *provider,
-    CowboyProviderImageCompletion completion
+    MatrixProviderImageCompletion completion
 ) {
-    NSString *typeIdentifier = cowboyProviderImageTypeIdentifier(provider);
+    NSString *typeIdentifier = matrixProviderImageTypeIdentifier(provider);
     if (![provider canLoadObjectOfClass:UIImage.class]) {
-        cowboyLoadProviderImageRepresentation(
+        matrixLoadProviderImageRepresentation(
             provider,
             typeIdentifier,
             completion
@@ -335,10 +335,10 @@ static void cowboyLoadProviderImage(
                                   NSError *error) {
         (void)error;
         if ([object isKindOfClass:UIImage.class]) {
-            cowboyCompleteProviderImage((UIImage *)object, completion);
+            matrixCompleteProviderImage((UIImage *)object, completion);
             return;
         }
-        cowboyLoadProviderImageRepresentation(
+        matrixLoadProviderImageRepresentation(
             provider,
             typeIdentifier,
             completion
@@ -346,7 +346,7 @@ static void cowboyLoadProviderImage(
     }];
 }
 
-static void cowboyLoadProviderImages(
+static void matrixLoadProviderImages(
     NSArray<NSItemProvider *> *providers,
     NSUInteger providerIndex,
     NSMutableArray<UIImage *> *images,
@@ -359,13 +359,13 @@ static void cowboyLoadProviderImages(
 
     NSItemProvider *provider = providers[providerIndex];
     if (![provider canLoadObjectOfClass:UIImage.class] &&
-        cowboyProviderImageTypeIdentifier(provider) == nil) {
-        cowboyLoadProviderImages(providers, providerIndex + 1, images, completion);
+        matrixProviderImageTypeIdentifier(provider) == nil) {
+        matrixLoadProviderImages(providers, providerIndex + 1, images, completion);
         return;
     }
-    cowboyLoadProviderImage(provider, ^(UIImage *image) {
+    matrixLoadProviderImage(provider, ^(UIImage *image) {
         if (image != nil) [images addObject:image];
-        cowboyLoadProviderImages(
+        matrixLoadProviderImages(
             providers,
             providerIndex + 1,
             images,
@@ -374,12 +374,12 @@ static void cowboyLoadProviderImages(
     });
 }
 
-@implementation CowboyClipboardHandler
+@implementation MatrixClipboardHandler
 - (void)userContentController:(WKUserContentController *)ucc
       didReceiveScriptMessage:(WKScriptMessage *)message
                  replyHandler:(void (^)(id _Nullable, NSString *_Nullable))replyHandler {
     (void)ucc;
-    if (!cowboyTrustedShellMessage(message)) {
+    if (!matrixTrustedShellMessage(message)) {
         replyHandler(nil, @"Untrusted Matrix native clipboard origin");
         return;
     }
@@ -393,10 +393,10 @@ static void cowboyLoadProviderImages(
     }
 
     if ([action isEqualToString:@"image-status"]) {
-        NSUInteger imageCount = cowboyPasteboardImageCount(pasteboard);
+        NSUInteger imageCount = matrixPasteboardImageCount(pasteboard);
         replyHandler(@{
             @"hasImages": @(imageCount > 0),
-            @"hasText": @(cowboyPasteboardHasText(pasteboard)),
+            @"hasText": @(matrixPasteboardHasText(pasteboard)),
             @"imageCount": @(imageCount),
             @"changeCount": @(pasteboard.changeCount),
         }, nil);
@@ -408,7 +408,7 @@ static void cowboyLoadProviderImages(
         NSInteger changeCount = pasteboard.changeCount;
         if (images.count > 0) {
             replyHandler(@{
-                @"images": cowboyClipboardImagePayloads(images),
+                @"images": matrixClipboardImagePayloads(images),
                 @"changeCount": @(changeCount),
             }, nil);
             return;
@@ -418,13 +418,13 @@ static void cowboyLoadProviderImages(
         // `images` convenience property stays empty. This path runs only from
         // the explicit Paste image tap, so loading bytes retains user intent.
         NSArray<NSItemProvider *> *providers = pasteboard.itemProviders ?: @[];
-        cowboyLoadProviderImages(
+        matrixLoadProviderImages(
             providers,
             0,
             [[NSMutableArray alloc] init],
             ^(NSArray<UIImage *> *providerImages) {
                 replyHandler(@{
-                    @"images": cowboyClipboardImagePayloads(providerImages),
+                    @"images": matrixClipboardImagePayloads(providerImages),
                     @"changeCount": @(changeCount),
                 }, nil);
             }
@@ -445,7 +445,7 @@ static void cowboyLoadProviderImages(
     // Like provider-backed images, provider-backed strings/attributed text are
     // loaded only after the explicit Paste gesture. Keep the source provider
     // alive until its asynchronous representation finishes.
-    cowboyLoadProviderText(
+    matrixLoadProviderText(
         pasteboard.itemProviders ?: @[],
         0,
         ^(NSString *providerText) {
@@ -458,22 +458,22 @@ static void cowboyLoadProviderImages(
 // The shell's main WKWebView, captured at creation (below) for the keyboard
 // avoider and Provider authentication presenter. Weak: both just no-op if it is
 // gone.
-static __weak WKWebView *gCowboyWebView = nil;
+static __weak WKWebView *gMatrixWebView = nil;
 
 // The document is a locked application canvas. Only its nested WebKit child
 // scrollers may reveal a caret. UIKit can otherwise move this root by an entire
 // keyboard height while resizing the WebView, even with html overflow:hidden.
 // Clamp at the native setter, before a shifted frame reaches the compositor;
 // a JavaScript scroll handler runs after the unwanted offset is already applied.
-static CGPoint cowboyDocumentContentOffset(UIScrollView *view, CGPoint offset) {
-    if (view != gCowboyWebView.scrollView || fabs(view.zoomScale - 1) > 0.001) {
+static CGPoint matrixDocumentContentOffset(UIScrollView *view, CGPoint offset) {
+    if (view != gMatrixWebView.scrollView || fabs(view.zoomScale - 1) > 0.001) {
         return offset;
     }
     UIEdgeInsets inset = view.adjustedContentInset;
     return CGPointMake(-inset.left, -inset.top);
 }
 
-static void cowboyPinDocumentContentOffset(UIScrollView *scrollView) {
+static void matrixPinDocumentContentOffset(UIScrollView *scrollView) {
     // WKScrollView overrides these selectors. Hook its concrete class instead
     // of a superclass implementation that WebKit need not call.
     Class cls = object_getClass(scrollView);
@@ -487,7 +487,7 @@ static void cowboyPinDocumentContentOffset(UIScrollView *scrollView) {
     IMP replacement = imp_implementationWithBlock(
         ^(UIScrollView *view, CGPoint offset) {
             ((void (*)(id, SEL, CGPoint))original)(
-                view, @selector(setContentOffset:), cowboyDocumentContentOffset(view, offset));
+                view, @selector(setContentOffset:), matrixDocumentContentOffset(view, offset));
         });
     if (!class_addMethod(cls, @selector(setContentOffset:), replacement,
                         method_getTypeEncoding(setter))) {
@@ -500,7 +500,7 @@ static void cowboyPinDocumentContentOffset(UIScrollView *scrollView) {
         ^(UIScrollView *view, CGPoint offset, BOOL animated) {
             ((void (*)(id, SEL, CGPoint, BOOL))originalAnimated)(view,
                 @selector(setContentOffset:animated:),
-                cowboyDocumentContentOffset(view, offset), animated);
+                matrixDocumentContentOffset(view, offset), animated);
         });
     if (!class_addMethod(cls, @selector(setContentOffset:animated:), animatedReplacement,
                         method_getTypeEncoding(animatedSetter))) {
@@ -509,20 +509,20 @@ static void cowboyPinDocumentContentOffset(UIScrollView *scrollView) {
     }
 }
 
-static void cowboyInstallKeyboardLayoutGuide(void);
+static void matrixInstallKeyboardLayoutGuide(void);
 
 // WKWebView wraps the document in a UIScrollView. Safari/PWA delivers touches
 // to an overflow:hidden page almost directly; the app's root scrollView still
-// delays and can cancel JS touches while it decides whether to pan. Cowboy
+// delays and can cancel JS touches while it decides whether to pan. Matrix
 // locks html/body overflow and scrolls inside Transcript/Code (those become
 // WKChildScrollView and keep native elasticity). The document scrollView must
 // not compete with the JS spatial drawers / product pager.
 // Wry 0.55.1 writes scrollView.bounces after init returns, so apply this on
 // the next main-queue turn and again on foreground in case WebKit resets it.
-static void cowboyConfigureDocumentScrollView(WKWebView *webView) {
+static void matrixConfigureDocumentScrollView(WKWebView *webView) {
     if (webView == nil) return;
     UIScrollView *scrollView = webView.scrollView;
-    cowboyPinDocumentContentOffset(scrollView);
+    matrixPinDocumentContentOffset(scrollView);
     scrollView.delaysContentTouches = NO;
     scrollView.canCancelContentTouches = NO;
     scrollView.alwaysBounceVertical = NO;
@@ -530,17 +530,17 @@ static void cowboyConfigureDocumentScrollView(WKWebView *webView) {
     scrollView.bounces = NO;
 }
 
-static void cowboyScheduleDocumentScrollView(WKWebView *webView) {
+static void matrixScheduleDocumentScrollView(WKWebView *webView) {
     if (webView == nil) return;
-    cowboyConfigureDocumentScrollView(webView);
+    matrixConfigureDocumentScrollView(webView);
     dispatch_async(dispatch_get_main_queue(), ^{
-        cowboyConfigureDocumentScrollView(webView);
+        matrixConfigureDocumentScrollView(webView);
     });
 }
 
 // (2c) Provider authentication browser. Browser-code flows do not redirect
-// back into Cowboy, so ASWebAuthenticationSession is the wrong lifecycle: the
-// Cowboy dialog must keep waiting while the user completes an arbitrary number
+// back into Matrix, so ASWebAuthenticationSession is the wrong lifecycle: the
+// Matrix dialog must keep waiting while the user completes an arbitrary number
 // of Provider pages. SFSafariViewController provides a trusted Safari surface
 // with native Done, back, forward, and Open in Safari controls without replacing
 // the shell's one WKWebView or losing its authentication state.
@@ -550,118 +550,120 @@ static void cowboyScheduleDocumentScrollView(WKWebView *webView) {
 // the only completion signal. Presentation and dismissal are serialized so a
 // Passkey sheet opened immediately after Provider reauthentication cannot collide
 // with the previous sheet's closing animation.
-static SFSafariViewController *gCowboyAuthenticationBrowser = nil;
-static NSURL *gCowboyAuthenticationURL = nil;
-static NSURL *gCowboyPendingAuthenticationURL = nil;
+static SFSafariViewController *gMatrixAuthenticationBrowser = nil;
+static NSURL *gMatrixAuthenticationURL = nil;
+static NSURL *gMatrixPendingAuthenticationURL = nil;
 
-typedef NS_ENUM(NSInteger, CowboyAuthenticationBrowserTransition) {
-    CowboyAuthenticationBrowserTransitionIdle = 0,
-    CowboyAuthenticationBrowserTransitionPresenting,
-    CowboyAuthenticationBrowserTransitionDismissing,
+typedef NS_ENUM(NSInteger, MatrixAuthenticationBrowserTransition) {
+    MatrixAuthenticationBrowserTransitionIdle = 0,
+    MatrixAuthenticationBrowserTransitionPresenting,
+    MatrixAuthenticationBrowserTransitionDismissing,
 };
 
-static CowboyAuthenticationBrowserTransition gCowboyAuthenticationBrowserTransition =
-    CowboyAuthenticationBrowserTransitionIdle;
-static BOOL gCowboyAuthenticationBrowserCloseAfterPresentation = NO;
-static BOOL gCowboyAuthenticationBrowserNotifyAfterDismissal = NO;
-static NSUInteger gCowboyAuthenticationBrowserPresentationGeneration = 0;
+static MatrixAuthenticationBrowserTransition gMatrixAuthenticationBrowserTransition =
+    MatrixAuthenticationBrowserTransitionIdle;
+static BOOL gMatrixAuthenticationBrowserCloseAfterPresentation = NO;
+static BOOL gMatrixAuthenticationBrowserNotifyAfterDismissal = NO;
+static NSUInteger gMatrixAuthenticationBrowserPresentationGeneration = 0;
 
-@interface CowboyAuthenticationBrowserDelegate
+@interface MatrixAuthenticationBrowserDelegate
     : NSObject <SFSafariViewControllerDelegate, UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, weak) SFSafariViewController *browser;
 @end
 
-static CowboyAuthenticationBrowserDelegate *gCowboyAuthenticationBrowserDelegate = nil;
+static MatrixAuthenticationBrowserDelegate *gMatrixAuthenticationBrowserDelegate = nil;
 
-static void cowboyPresentAuthenticationBrowser(NSURL *url);
+static void matrixPresentAuthenticationBrowser(NSURL *url);
 
-static void cowboyDispatchAuthenticationBrowserEvent(NSString *eventName) {
-    if (eventName.length == 0) return;
+static void matrixDispatchDualWindowEvent(NSString *canonicalName, NSString *legacyName) {
+    if (canonicalName.length == 0 || legacyName.length == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        WKWebView *webView = gCowboyWebView;
+        WKWebView *webView = gMatrixWebView;
         if (webView == nil) return;
         NSString *script = [NSString stringWithFormat:
-            @"window.dispatchEvent(new Event('%@'));", eventName];
+            @"window.dispatchEvent(new Event('%@'));window.dispatchEvent(new Event('%@'));",
+            canonicalName, legacyName];
         [webView evaluateJavaScript:script completionHandler:nil];
     });
 }
 
-static void cowboyClearAuthenticationBrowser(SFSafariViewController *browser) {
-    if (browser == nil || browser != gCowboyAuthenticationBrowser) return;
-    gCowboyAuthenticationBrowser = nil;
-    gCowboyAuthenticationURL = nil;
-    gCowboyAuthenticationBrowserDelegate = nil;
+static void matrixClearAuthenticationBrowser(SFSafariViewController *browser) {
+    if (browser == nil || browser != gMatrixAuthenticationBrowser) return;
+    gMatrixAuthenticationBrowser = nil;
+    gMatrixAuthenticationURL = nil;
+    gMatrixAuthenticationBrowserDelegate = nil;
 }
 
-static void cowboyPresentPendingAuthenticationBrowser(void) {
-    NSURL *pending = gCowboyPendingAuthenticationURL;
-    gCowboyPendingAuthenticationURL = nil;
-    if (pending != nil) cowboyPresentAuthenticationBrowser(pending);
+static void matrixPresentPendingAuthenticationBrowser(void) {
+    NSURL *pending = gMatrixPendingAuthenticationURL;
+    gMatrixPendingAuthenticationURL = nil;
+    if (pending != nil) matrixPresentAuthenticationBrowser(pending);
 }
 
-static void cowboyFinishAuthenticationBrowserDismissal(
+static void matrixFinishAuthenticationBrowserDismissal(
     SFSafariViewController *browser
 ) {
-    if (browser == nil || browser != gCowboyAuthenticationBrowser) return;
-    BOOL notify = gCowboyAuthenticationBrowserNotifyAfterDismissal;
-    gCowboyAuthenticationBrowserNotifyAfterDismissal = NO;
-    gCowboyAuthenticationBrowserCloseAfterPresentation = NO;
-    gCowboyAuthenticationBrowserTransition =
-        CowboyAuthenticationBrowserTransitionIdle;
-    cowboyClearAuthenticationBrowser(browser);
+    if (browser == nil || browser != gMatrixAuthenticationBrowser) return;
+    BOOL notify = gMatrixAuthenticationBrowserNotifyAfterDismissal;
+    gMatrixAuthenticationBrowserNotifyAfterDismissal = NO;
+    gMatrixAuthenticationBrowserCloseAfterPresentation = NO;
+    gMatrixAuthenticationBrowserTransition =
+        MatrixAuthenticationBrowserTransitionIdle;
+    matrixClearAuthenticationBrowser(browser);
     if (notify) {
-        cowboyDispatchAuthenticationBrowserEvent(
+        matrixDispatchDualWindowEvent(
+            @"matrix:native-authentication-browser-closed",
             @"cowboy:native-authentication-browser-closed"
         );
     }
-    cowboyPresentPendingAuthenticationBrowser();
+    matrixPresentPendingAuthenticationBrowser();
 }
 
-static void cowboyBeginAuthenticationBrowserDismissal(
+static void matrixBeginAuthenticationBrowserDismissal(
     SFSafariViewController *browser,
     BOOL notify,
     BOOL animated
 ) {
-    if (browser == nil || browser != gCowboyAuthenticationBrowser) return;
-    if (gCowboyAuthenticationBrowserTransition ==
-        CowboyAuthenticationBrowserTransitionDismissing) return;
-    if (gCowboyAuthenticationBrowserTransition ==
-        CowboyAuthenticationBrowserTransitionPresenting) {
-        gCowboyAuthenticationBrowserCloseAfterPresentation = YES;
-        gCowboyAuthenticationBrowserNotifyAfterDismissal = notify;
+    if (browser == nil || browser != gMatrixAuthenticationBrowser) return;
+    if (gMatrixAuthenticationBrowserTransition ==
+        MatrixAuthenticationBrowserTransitionDismissing) return;
+    if (gMatrixAuthenticationBrowserTransition ==
+        MatrixAuthenticationBrowserTransitionPresenting) {
+        gMatrixAuthenticationBrowserCloseAfterPresentation = YES;
+        gMatrixAuthenticationBrowserNotifyAfterDismissal = notify;
         return;
     }
-    gCowboyAuthenticationBrowserTransition =
-        CowboyAuthenticationBrowserTransitionDismissing;
-    gCowboyAuthenticationBrowserNotifyAfterDismissal = notify;
+    gMatrixAuthenticationBrowserTransition =
+        MatrixAuthenticationBrowserTransitionDismissing;
+    gMatrixAuthenticationBrowserNotifyAfterDismissal = notify;
     if (browser.presentingViewController == nil) {
-        cowboyFinishAuthenticationBrowserDismissal(browser);
+        matrixFinishAuthenticationBrowserDismissal(browser);
         return;
     }
     [browser dismissViewControllerAnimated:animated completion:^{
-        cowboyFinishAuthenticationBrowserDismissal(browser);
+        matrixFinishAuthenticationBrowserDismissal(browser);
     }];
 }
 
-static void cowboyAuthenticationBrowserDidDismiss(SFSafariViewController *browser) {
+static void matrixAuthenticationBrowserDidDismiss(SFSafariViewController *browser) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        cowboyBeginAuthenticationBrowserDismissal(browser, YES, YES);
+        matrixBeginAuthenticationBrowserDismissal(browser, YES, YES);
     });
 }
 
-@implementation CowboyAuthenticationBrowserDelegate
+@implementation MatrixAuthenticationBrowserDelegate
 - (void)safariViewControllerDidFinish:(SFSafariViewController *)controller {
-    cowboyAuthenticationBrowserDidDismiss(controller);
+    matrixAuthenticationBrowserDidDismiss(controller);
 }
 
 - (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
     (void)presentationController;
-    cowboyAuthenticationBrowserDidDismiss(self.browser);
+    matrixAuthenticationBrowserDidDismiss(self.browser);
 }
 @end
 
-static UIViewController *cowboyTopViewController(void) {
-    UIWindow *window = gCowboyWebView.window;
+static UIViewController *matrixTopViewController(void) {
+    UIWindow *window = gMatrixWebView.window;
     UIViewController *controller = window.rootViewController;
     while (controller != nil) {
         UIViewController *next = controller.presentedViewController;
@@ -682,18 +684,18 @@ static UIViewController *cowboyTopViewController(void) {
     return controller;
 }
 
-static void cowboyDismissAuthenticationBrowser(void) {
+static void matrixDismissAuthenticationBrowser(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         // A close belongs to the web flow that requested it. Do not allow an
         // older queued open to appear after that flow has already completed.
-        gCowboyPendingAuthenticationURL = nil;
-        SFSafariViewController *browser = gCowboyAuthenticationBrowser;
+        gMatrixPendingAuthenticationURL = nil;
+        SFSafariViewController *browser = gMatrixAuthenticationBrowser;
         if (browser == nil) return;
-        cowboyBeginAuthenticationBrowserDismissal(browser, NO, YES);
+        matrixBeginAuthenticationBrowserDismissal(browser, NO, YES);
     });
 }
 
-static SFSafariViewController *cowboyNewAuthenticationBrowser(NSURL *url) {
+static SFSafariViewController *matrixNewAuthenticationBrowser(NSURL *url) {
     SFSafariViewController *browser =
         [[SFSafariViewController alloc] initWithURL:url];
     browser.dismissButtonStyle = SFSafariViewControllerDismissButtonStyleDone;
@@ -714,62 +716,65 @@ static SFSafariViewController *cowboyNewAuthenticationBrowser(NSURL *url) {
     return browser;
 }
 
-static void cowboyFinishAuthenticationBrowserPresentation(
+static void matrixFinishAuthenticationBrowserPresentation(
     SFSafariViewController *browser,
-    CowboyAuthenticationBrowserDelegate *delegate,
+    MatrixAuthenticationBrowserDelegate *delegate,
     NSUInteger generation
 ) {
-    if (browser == nil || browser != gCowboyAuthenticationBrowser ||
-        generation != gCowboyAuthenticationBrowserPresentationGeneration ||
-        gCowboyAuthenticationBrowserTransition !=
-            CowboyAuthenticationBrowserTransitionPresenting) return;
+    if (browser == nil || browser != gMatrixAuthenticationBrowser ||
+        generation != gMatrixAuthenticationBrowserPresentationGeneration ||
+        gMatrixAuthenticationBrowserTransition !=
+            MatrixAuthenticationBrowserTransitionPresenting) return;
 
     BOOL presented = browser.presentingViewController != nil;
-    gCowboyAuthenticationBrowserTransition =
-        CowboyAuthenticationBrowserTransitionIdle;
+    gMatrixAuthenticationBrowserTransition =
+        MatrixAuthenticationBrowserTransitionIdle;
     if (!presented) {
-        cowboyClearAuthenticationBrowser(browser);
-        cowboyDispatchAuthenticationBrowserEvent(
+        matrixClearAuthenticationBrowser(browser);
+        matrixDispatchDualWindowEvent(
+            @"matrix:native-authentication-browser-open-failed",
             @"cowboy:native-authentication-browser-open-failed"
         );
-        cowboyPresentPendingAuthenticationBrowser();
+        matrixPresentPendingAuthenticationBrowser();
         return;
     }
 
     browser.presentationController.delegate = delegate;
-    cowboyDispatchAuthenticationBrowserEvent(
+    matrixDispatchDualWindowEvent(
+        @"matrix:native-authentication-browser-opened",
         @"cowboy:native-authentication-browser-opened"
     );
-    if (gCowboyAuthenticationBrowserCloseAfterPresentation) {
-        BOOL notify = gCowboyAuthenticationBrowserNotifyAfterDismissal;
-        gCowboyAuthenticationBrowserCloseAfterPresentation = NO;
-        cowboyBeginAuthenticationBrowserDismissal(browser, notify, YES);
+    if (gMatrixAuthenticationBrowserCloseAfterPresentation) {
+        BOOL notify = gMatrixAuthenticationBrowserNotifyAfterDismissal;
+        gMatrixAuthenticationBrowserCloseAfterPresentation = NO;
+        matrixBeginAuthenticationBrowserDismissal(browser, notify, YES);
         return;
     }
-    cowboyPresentPendingAuthenticationBrowser();
+    matrixPresentPendingAuthenticationBrowser();
 }
 
-static void cowboyPresentAuthenticationBrowserNow(NSURL *url) {
-    UIViewController *presenter = cowboyTopViewController();
+static void matrixPresentAuthenticationBrowserNow(NSURL *url) {
+    UIViewController *presenter = matrixTopViewController();
     if (presenter == nil) {
-        cowboyDispatchAuthenticationBrowserEvent(
+        matrixDispatchDualWindowEvent(
+            @"matrix:native-authentication-browser-open-failed",
             @"cowboy:native-authentication-browser-open-failed"
         );
         return;
     }
-    SFSafariViewController *browser = cowboyNewAuthenticationBrowser(url);
-    CowboyAuthenticationBrowserDelegate *delegate =
-        [[CowboyAuthenticationBrowserDelegate alloc] init];
+    SFSafariViewController *browser = matrixNewAuthenticationBrowser(url);
+    MatrixAuthenticationBrowserDelegate *delegate =
+        [[MatrixAuthenticationBrowserDelegate alloc] init];
     delegate.browser = browser;
     browser.delegate = delegate;
-    gCowboyAuthenticationBrowser = browser;
-    gCowboyAuthenticationURL = url;
-    gCowboyAuthenticationBrowserDelegate = delegate;
-    gCowboyAuthenticationBrowserTransition =
-        CowboyAuthenticationBrowserTransitionPresenting;
-    NSUInteger generation = ++gCowboyAuthenticationBrowserPresentationGeneration;
+    gMatrixAuthenticationBrowser = browser;
+    gMatrixAuthenticationURL = url;
+    gMatrixAuthenticationBrowserDelegate = delegate;
+    gMatrixAuthenticationBrowserTransition =
+        MatrixAuthenticationBrowserTransitionPresenting;
+    NSUInteger generation = ++gMatrixAuthenticationBrowserPresentationGeneration;
     [presenter presentViewController:browser animated:YES completion:^{
-        cowboyFinishAuthenticationBrowserPresentation(
+        matrixFinishAuthenticationBrowserPresentation(
             browser,
             delegate,
             generation
@@ -782,7 +787,7 @@ static void cowboyPresentAuthenticationBrowserNow(NSURL *url) {
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
         dispatch_get_main_queue(),
         ^{
-            cowboyFinishAuthenticationBrowserPresentation(
+            matrixFinishAuthenticationBrowserPresentation(
                 browser,
                 delegate,
                 generation
@@ -791,101 +796,110 @@ static void cowboyPresentAuthenticationBrowserNow(NSURL *url) {
     );
 }
 
-static void cowboyPresentAuthenticationBrowser(NSURL *url) {
+static void matrixPresentAuthenticationBrowser(NSURL *url) {
     if (url == nil ||
         !([url.scheme.lowercaseString isEqualToString:@"https"] ||
           [url.scheme.lowercaseString isEqualToString:@"http"])) {
-        cowboyDispatchAuthenticationBrowserEvent(
+        matrixDispatchDualWindowEvent(
+            @"matrix:native-authentication-browser-open-failed",
             @"cowboy:native-authentication-browser-open-failed"
         );
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (gCowboyAuthenticationBrowserTransition !=
-            CowboyAuthenticationBrowserTransitionIdle) {
-            gCowboyPendingAuthenticationURL = url;
+        if (gMatrixAuthenticationBrowserTransition !=
+            MatrixAuthenticationBrowserTransitionIdle) {
+            gMatrixPendingAuthenticationURL = url;
             return;
         }
-        SFSafariViewController *existing = gCowboyAuthenticationBrowser;
-        if (existing != nil && [gCowboyAuthenticationURL isEqual:url] &&
+        SFSafariViewController *existing = gMatrixAuthenticationBrowser;
+        if (existing != nil && [gMatrixAuthenticationURL isEqual:url] &&
             existing.presentingViewController != nil) {
-            cowboyDispatchAuthenticationBrowserEvent(
+            matrixDispatchDualWindowEvent(
+                @"matrix:native-authentication-browser-opened",
                 @"cowboy:native-authentication-browser-opened"
             );
             return;
         }
         if (existing != nil) {
-            gCowboyPendingAuthenticationURL = url;
-            cowboyBeginAuthenticationBrowserDismissal(existing, NO, NO);
+            gMatrixPendingAuthenticationURL = url;
+            matrixBeginAuthenticationBrowserDismissal(existing, NO, NO);
             return;
         }
-        cowboyPresentAuthenticationBrowserNow(url);
+        matrixPresentAuthenticationBrowserNow(url);
     });
 }
 
-@interface CowboyAuthenticationBrowserHandler : NSObject <WKScriptMessageHandler>
+@interface MatrixAuthenticationBrowserHandler : NSObject <WKScriptMessageHandler>
 @end
 
-@implementation CowboyAuthenticationBrowserHandler
+@implementation MatrixAuthenticationBrowserHandler
 - (void)userContentController:(WKUserContentController *)ucc
       didReceiveScriptMessage:(WKScriptMessage *)message {
     (void)ucc;
-    if (!cowboyTrustedShellMessage(message)) return;
+    if (!matrixTrustedShellMessage(message)) return;
     if (![message.body isKindOfClass:NSDictionary.class]) return;
     NSDictionary *payload = (NSDictionary *)message.body;
     NSString *action = [payload[@"action"] isKindOfClass:NSString.class]
         ? payload[@"action"]
         : nil;
     if ([action isEqualToString:@"close"]) {
-        cowboyDismissAuthenticationBrowser();
+        matrixDismissAuthenticationBrowser();
         return;
     }
     if (![action isEqualToString:@"open"]) return;
     NSString *rawUrl = [payload[@"url"] isKindOfClass:NSString.class]
         ? payload[@"url"]
         : nil;
-    cowboyPresentAuthenticationBrowser(
+    matrixPresentAuthenticationBrowser(
         rawUrl.length > 0 ? [NSURL URLWithString:rawUrl] : nil
     );
 }
 @end
 
-static CowboyAuthenticationBrowserHandler *cowboyAuthenticationBrowserHandler(void) {
-    static CowboyAuthenticationBrowserHandler *handler;
+static MatrixAuthenticationBrowserHandler *matrixAuthenticationBrowserHandler(void) {
+    static MatrixAuthenticationBrowserHandler *handler;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        handler = [[CowboyAuthenticationBrowserHandler alloc] init];
+        handler = [[MatrixAuthenticationBrowserHandler alloc] init];
     });
     return handler;
 }
 
-static NSString *cowboyAuthenticationBrowserScript(void) {
+static NSString *matrixAuthenticationBrowserScript(void) {
     return
-        @"window.__cowboyAuthenticationBrowserBridgeVersion=2;"
-        @"window.__cowboyOpenAuthenticationBrowser=function(url){try{"
-        @"window.webkit.messageHandlers.cowboyAuthenticationBrowser."
+        @"(function(){"
+        @"var openAuth=function(url){try{"
+        @"window.webkit.messageHandlers.matrixAuthenticationBrowser."
         @"postMessage({action:'open',url:url});return true}"
         @"catch(e){return false}};"
-        @"window.__cowboyCloseAuthenticationBrowser=function(){try{"
-        @"window.webkit.messageHandlers.cowboyAuthenticationBrowser."
-        @"postMessage({action:'close'})}catch(e){}};";
+        @"var closeAuth=function(){try{"
+        @"window.webkit.messageHandlers.matrixAuthenticationBrowser."
+        @"postMessage({action:'close'})}catch(e){}};"
+        @"window.__matrixAuthenticationBrowserBridgeVersion=2;"
+        @"window.__cowboyAuthenticationBrowserBridgeVersion=2;"
+        @"window.__matrixOpenAuthenticationBrowser=openAuth;"
+        @"window.__cowboyOpenAuthenticationBrowser=openAuth;"
+        @"window.__matrixCloseAuthenticationBrowser=closeAuth;"
+        @"window.__cowboyCloseAuthenticationBrowser=closeAuth;"
+        @"})();";
 }
 
 // An app update can restore an already-running Release WKWebView whose
 // document outlives the configuration-time user-script installation. Rebind
-// both sides whenever UIKit brings Cowboy to the foreground: the handler on the
+// both sides whenever UIKit brings Matrix to the foreground: the handler on the
 // current content controller and the callable functions in the current page.
-static void cowboyRepairAuthenticationBrowserBridge(WKWebView *webView) {
+static void matrixRepairAuthenticationBrowserBridge(WKWebView *webView) {
     if (webView == nil) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
             WKUserContentController *ucc = webView.configuration.userContentController;
-            [ucc removeScriptMessageHandlerForName:@"cowboyAuthenticationBrowser"];
-            [ucc addScriptMessageHandler:cowboyAuthenticationBrowserHandler()
-                                   name:@"cowboyAuthenticationBrowser"];
+            [ucc removeScriptMessageHandlerForName:@"matrixAuthenticationBrowser"];
+            [ucc addScriptMessageHandler:matrixAuthenticationBrowserHandler()
+                                   name:@"matrixAuthenticationBrowser"];
         } @catch (__unused NSException *e) {
         }
-        [webView evaluateJavaScript:cowboyAuthenticationBrowserScript()
+        [webView evaluateJavaScript:matrixAuthenticationBrowserScript()
                   completionHandler:nil];
     });
 }
@@ -895,11 +909,11 @@ static void cowboyRepairAuthenticationBrowserBridge(WKWebView *webView) {
 // (req-n9s002, req-934h0v); every handler registered as `ipc` is wrapped
 // at registration and hears only the main frame. Wrapping the registration,
 // not Wry's class, holds whatever order Wry creates its delegate in.
-@interface CowboyMainFrameOnlyHandler : NSObject <WKScriptMessageHandler>
+@interface MatrixMainFrameOnlyHandler : NSObject <WKScriptMessageHandler>
 @property(nonatomic, strong) id<WKScriptMessageHandler> inner;
 @end
 
-@implementation CowboyMainFrameOnlyHandler
+@implementation MatrixMainFrameOnlyHandler
 - (void)userContentController:(WKUserContentController *)ucc
       didReceiveScriptMessage:(WKScriptMessage *)message {
     if (!message.frameInfo.isMainFrame) return;
@@ -907,9 +921,9 @@ static void cowboyRepairAuthenticationBrowserBridge(WKWebView *webView) {
 }
 @end
 
-static BOOL gCowboyIpcGated = NO;
+static BOOL gMatrixIpcGated = NO;
 
-__attribute__((constructor)) static void cowboyGateIpcHandlers(void) {
+__attribute__((constructor)) static void matrixGateIpcHandlers(void) {
     @autoreleasepool {
         Class cls = [WKUserContentController class];
         SEL sel = @selector(addScriptMessageHandler:name:);
@@ -920,19 +934,19 @@ __attribute__((constructor)) static void cowboyGateIpcHandlers(void) {
         IMP replacement = imp_implementationWithBlock(
             ^(id controller, id<WKScriptMessageHandler> handler, NSString *name) {
                 if ([name isEqualToString:@"ipc"] &&
-                    ![handler isKindOfClass:CowboyMainFrameOnlyHandler.class]) {
-                    CowboyMainFrameOnlyHandler *gate = [[CowboyMainFrameOnlyHandler alloc] init];
+                    ![handler isKindOfClass:MatrixMainFrameOnlyHandler.class]) {
+                    MatrixMainFrameOnlyHandler *gate = [[MatrixMainFrameOnlyHandler alloc] init];
                     gate.inner = handler;
                     handler = gate;
                 }
                 original(controller, sel, handler, name);
             });
         method_setImplementation(method, replacement);
-        gCowboyIpcGated = YES;
+        gMatrixIpcGated = YES;
     }
 }
 
-__attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
+__attribute__((constructor)) static void matrixInstallHapticBridge(void) {
     @autoreleasepool {
         Class cls = [WKWebView class];
         SEL sel = @selector(initWithFrame:configuration:);
@@ -949,78 +963,95 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
                         ucc = [[WKUserContentController alloc] init];
                         config.userContentController = ucc;
                     }
-                    static CowboyHapticHandler *handler;
+                    static MatrixHapticHandler *handler;
                     static dispatch_once_t once;
-                    dispatch_once(&once, ^{ handler = [[CowboyHapticHandler alloc] init]; });
+                    dispatch_once(&once, ^{ handler = [[MatrixHapticHandler alloc] init]; });
                     // Re-adding the same name on a ucc throws; the @try swallows it
                     // (a webview reusing a ucc keeps the first registration).
-                    [ucc addScriptMessageHandler:handler name:@"cowboyHaptic"];
+                    [ucc addScriptMessageHandler:handler name:@"matrixHaptic"];
                     // Clipboard read bridge (own @try: a re-add throw on a reused
                     // ucc must not block the haptic/native-shell wiring above, and
                     // the reply API is iOS 14+ so guard it).
                     @try {
                         if (@available(iOS 14.0, *)) {
-                            static CowboyClipboardHandler *clip;
+                            static MatrixClipboardHandler *clip;
                             static dispatch_once_t clipOnce;
-                            dispatch_once(&clipOnce, ^{ clip = [[CowboyClipboardHandler alloc] init]; });
+                            dispatch_once(&clipOnce, ^{ clip = [[MatrixClipboardHandler alloc] init]; });
                             [ucc addScriptMessageHandlerWithReply:clip
                                                      contentWorld:WKContentWorld.pageWorld
-                                                             name:@"cowboyClipboard"];
+                                                             name:@"matrixClipboard"];
                         }
                     } @catch (__unused NSException *e) {
                     }
                     @try {
-                        [ucc addScriptMessageHandler:cowboyAuthenticationBrowserHandler()
-                                               name:@"cowboyAuthenticationBrowser"];
+                        [ucc addScriptMessageHandler:matrixAuthenticationBrowserHandler()
+                                               name:@"matrixAuthenticationBrowser"];
                     } @catch (__unused NSException *e) {
                     }
                     NSString *baseJs =
-                        @"window.__cowboyHaptic=function(){try{"
-                        @"window.webkit.messageHandlers.cowboyHaptic.postMessage('legacy-impact')"
+                        @"(function(){"
+                        @"var haptic=function(){try{"
+                        @"window.webkit.messageHandlers.matrixHaptic.postMessage('legacy-impact')"
                         @"}catch(e){}};"
                         // Low-latency drawer detent: prepare on touch-down, fire
                         // the persistent native selection generator exactly when
                         // the web gesture crosses its commit threshold.
-                        @"window.__cowboyPrepareSelectionHaptic=function(){try{"
-                        @"window.webkit.messageHandlers.cowboyHaptic.postMessage("
+                        @"var prepareSelection=function(){try{"
+                        @"window.webkit.messageHandlers.matrixHaptic.postMessage("
                         @"'prepare-selection')}catch(e){}};"
-                        @"window.__cowboySelectionHaptic=function(){try{"
-                        @"window.webkit.messageHandlers.cowboyHaptic.postMessage('selection')"
+                        @"var selectionHaptic=function(){try{"
+                        @"window.webkit.messageHandlers.matrixHaptic.postMessage('selection')"
                         @"}catch(e){}};"
-                        // Native clipboard READ (see CowboyClipboardHandler): returns
+                        // Native clipboard READ (see MatrixClipboardHandler): returns
                         // a Promise<string>. The web's Paste button prefers this in
                         // the shell (navigator.clipboard.readText is blocked here).
-                        @"window.__cowboyReadClipboard=function(){try{"
-                        @"return window.webkit.messageHandlers.cowboyClipboard.postMessage(0)}"
+                        @"var readClipboard=function(){try{"
+                        @"return window.webkit.messageHandlers.matrixClipboard.postMessage(0)}"
                         @"catch(e){return Promise.reject(e)}};"
                         // Clipboard availability is a metadata-only probe. Actual
                         // text/PNG payloads are read only from an explicit action.
-                        @"window.__cowboyClipboardImageStatus=function(){try{"
-                        @"return window.webkit.messageHandlers.cowboyClipboard.postMessage("
+                        @"var clipboardImageStatus=function(){try{"
+                        @"return window.webkit.messageHandlers.matrixClipboard.postMessage("
                         @"{action:'image-status'})}catch(e){return Promise.reject(e)}};"
-                        @"window.__cowboyReadClipboardImages=function(){try{"
-                        @"return window.webkit.messageHandlers.cowboyClipboard.postMessage("
-                        @"{action:'read-images'})}catch(e){return Promise.reject(e)}};";
+                        @"var readClipboardImages=function(){try{"
+                        @"return window.webkit.messageHandlers.matrixClipboard.postMessage("
+                        @"{action:'read-images'})}catch(e){return Promise.reject(e)}};"
+                        @"window.__matrixHaptic=haptic;"
+                        @"window.__cowboyHaptic=haptic;"
+                        @"window.__matrixPrepareSelectionHaptic=prepareSelection;"
+                        @"window.__cowboyPrepareSelectionHaptic=prepareSelection;"
+                        @"window.__matrixSelectionHaptic=selectionHaptic;"
+                        @"window.__cowboySelectionHaptic=selectionHaptic;"
+                        @"window.__matrixReadClipboard=readClipboard;"
+                        @"window.__cowboyReadClipboard=readClipboard;"
+                        @"window.__matrixClipboardImageStatus=clipboardImageStatus;"
+                        @"window.__cowboyClipboardImageStatus=clipboardImageStatus;"
+                        @"window.__matrixReadClipboardImages=readClipboardImages;"
+                        @"window.__cowboyReadClipboardImages=readClipboardImages;"
+                        @"})();";
                     // Interactive Provider sign-in belongs in a system Safari
                     // sheet, never in the shell's sole WKWebView. Keep this
                     // fragment reusable so foreground repair installs the exact
                     // same page-world contract as document-start injection.
                     NSString *js = [baseJs stringByAppendingString:
-                        cowboyAuthenticationBrowserScript()];
+                        matrixAuthenticationBrowserScript()];
                     js = [js stringByAppendingString:
                         // ARM the web's native-shell gate (src/nativeShell.ts): the
                         // shell now does native keyboard avoidance (below), so the
                         // web drops its position:fixed/translateZ/IME-composition
                         // hacks. document-start, so it's set before the page's own
-                        // boot script reads it. (cowboy-native-keyboard-ime)
+                        // boot script reads it. (matrix-native-keyboard-ime)
+                        @"window.__matrixNativeShell=true;"
                         @"window.__cowboyNativeShell=true;"];
                     // Retained frame-defense marker (req-n9s002, req-934h0v):
                     // every script handler, Wry's `ipc` included, answers only
                     // the main frame. Reported only with the Wry gate in place;
                     // this marker does not admit retired executable widgets.
-                    if (gCowboyIpcGated) {
+                    if (gMatrixIpcGated) {
                         js = [js stringByAppendingFormat:
-                            @"window.__cowboyAppsSandbox=Object.freeze({v:1,os:'%@'});",
+                            @"(function(){var s=Object.freeze({v:1,os:'%@'});"
+                            @"window.__matrixAppsSandbox=s;"
+                            @"window.__cowboyAppsSandbox=s;})();",
                             [UIDevice.currentDevice.systemVersion
                                 stringByReplacingOccurrencesOfString:@"'" withString:@""]];
                     }
@@ -1031,33 +1062,33 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
                     [ucc addUserScript:script];
                 } @catch (__unused NSException *e) {
                 }
-                WKWebView *cowboyWv =
+                WKWebView *matrixWv =
                     ((WKWebView * (*)(id, SEL, CGRect, WKWebViewConfiguration *)) original)(
                         _self, sel, frame, config);
                 // Capture the shell's web view for the keyboard avoider below. The
                 // thin shell creates one main web view; the latest assignment wins.
-                gCowboyWebView = cowboyWv;
-                cowboyScheduleDocumentScrollView(cowboyWv);
+                gMatrixWebView = matrixWv;
+                matrixScheduleDocumentScrollView(matrixWv);
                 // Wry attaches the view after its initializer returns. Bind the
                 // keyboard only once that parent exists; frame notifications
                 // also retry this for a later attachment.
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    cowboyInstallKeyboardLayoutGuide();
+                    matrixInstallKeyboardLayoutGuide();
                 });
 #if DEBUG && TARGET_OS_SIMULATOR
                 // Opt into Safari inspection and install the headless simulator
                 // eval bridge. Both are DEBUG-only: release/device distribution
                 // builds expose neither an inspector nor a loopback listener.
                 if (@available(iOS 16.4, macOS 13.3, *)) {
-                    cowboyWv.inspectable = YES;
+                    matrixWv.inspectable = YES;
                 }
                 SEL devInstallSel = NSSelectorFromString(@"installOnWebView:");
                 Class devCls = NSClassFromString(@"CowboyDevBridge");
                 if (devCls && [devCls respondsToSelector:devInstallSel]) {
-                    ((void (*)(id, SEL, id))objc_msgSend)(devCls, devInstallSel, cowboyWv);
+                    ((void (*)(id, SEL, id))objc_msgSend)(devCls, devInstallSel, matrixWv);
                 }
 #endif
-                return cowboyWv;
+                return matrixWv;
             });
         method_setImplementation(m, replacement);
     }
@@ -1067,16 +1098,16 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
 // `visible` while the app is backgrounded and resumed, emitting neither
 // visibilitychange nor pageshow. Tell the web app explicitly whenever UIKit says
 // the application became active so its service-worker coordinator can check for
-// a freshly deployed Cowboy bundle immediately.
-@interface CowboyLifecycleBridge : NSObject
+// a freshly deployed Matrix bundle immediately.
+@interface MatrixLifecycleBridge : NSObject
 @end
 
-@implementation CowboyLifecycleBridge
+@implementation MatrixLifecycleBridge
 
 + (instancetype)shared {
-    static CowboyLifecycleBridge *inst;
+    static MatrixLifecycleBridge *inst;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [[CowboyLifecycleBridge alloc] init]; });
+    dispatch_once(&once, ^{ inst = [[MatrixLifecycleBridge alloc] init]; });
     return inst;
 }
 
@@ -1102,30 +1133,32 @@ __attribute__((constructor)) static void cowboyInstallHapticBridge(void) {
 
 - (void)onDidBecomeActive:(NSNotification *)note {
     (void)note;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = gMatrixWebView;
     if (wv == nil) return;
-    cowboyRepairAuthenticationBrowserBridge(wv);
-    cowboyConfigureDocumentScrollView(wv);
+    matrixRepairAuthenticationBrowserBridge(wv);
+    matrixConfigureDocumentScrollView(wv);
     [wv evaluateJavaScript:
-            @"window.dispatchEvent(new Event('cowboy:native-resume'))"
+            @"window.dispatchEvent(new Event('matrix:native-resume'));"
+            @"window.dispatchEvent(new Event('cowboy:native-resume'));"
          completionHandler:nil];
 }
 
 - (void)onPasteboardChanged:(NSNotification *)note {
     (void)note;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = gMatrixWebView;
     if (wv == nil) return;
     [wv evaluateJavaScript:
-            @"window.dispatchEvent(new Event('cowboy:clipboard-change'))"
+            @"window.dispatchEvent(new Event('matrix:clipboard-change'));"
+            @"window.dispatchEvent(new Event('cowboy:clipboard-change'));"
          completionHandler:nil];
 }
 
 @end
 
-__attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
+__attribute__((constructor)) static void matrixInstallLifecycleBridge(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
-            (void)[CowboyLifecycleBridge shared];
+            (void)[MatrixLifecycleBridge shared];
         }
     });
 }
@@ -1136,16 +1169,16 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // the WHOLE point of going native for IME: with the viewport shrinking natively,
 // the remote web UI can drop the PWA's position:fixed lock — and therefore the
 // translateZ repaint hack that mis-paints iOS pinyin (the swallow/caret bugs). The
-// web arms this path off `window.__cowboyNativeShell` (injected above). A pure-web
+// web arms this path off `window.__matrixNativeShell` (injected above). A pure-web
 // PWA can't do this: WKWebView does NOT honour interactive-widget/visualViewport
 // for the keyboard, so only the native owner can shrink the viewport.
 // See web/src/mdlive/PITFALLS.md, pitfalls #2 and #21–22.
-@interface CowboyKeyboardAvoider : NSObject
+@interface MatrixKeyboardAvoider : NSObject
 + (instancetype)shared;
 - (BOOL)installLayoutGuideAvoidance;
 @end
 
-@implementation CowboyKeyboardAvoider {
+@implementation MatrixKeyboardAvoider {
     NSUInteger _settleGeneration;
     BOOL _keyboardVisible;
     UIDeviceOrientation _lastDeviceOrientation;
@@ -1155,9 +1188,9 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 }
 
 + (instancetype)shared {
-    static CowboyKeyboardAvoider *inst;
+    static MatrixKeyboardAvoider *inst;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [[CowboyKeyboardAvoider alloc] init]; });
+    dispatch_once(&once, ^{ inst = [[MatrixKeyboardAvoider alloc] init]; });
     return inst;
 }
 
@@ -1180,7 +1213,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
         // above the keyboard (it self-heals on the 2nd open, when the keyboard is
         // warm and reports its settled frame). Re-measure + re-apply on DidShow,
         // once the final layout is in place, to correct that first-open over-shrink.
-        // (cowboy-ios-native-shell-fixes BUG 2)
+        // (matrix-ios-native-shell-fixes BUG 2)
         [nc addObserver:self
                selector:@selector(onKeyboardDidShow:)
                    name:UIKeyboardDidShowNotification
@@ -1206,7 +1239,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // with predicted notification frames or a finite settling timer.
 - (BOOL)installLayoutGuideAvoidance {
     if (@available(iOS 17.0, *)) {
-        WKWebView *wv = gCowboyWebView;
+        WKWebView *wv = gMatrixWebView;
         UIView *parent = wv.superview;
         if (wv == nil || parent == nil || wv.window == nil) return NO;
         if (_layoutGuideWebView == wv && _layoutGuideParent == parent) return YES;
@@ -1240,7 +1273,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // only the height changes. The parent's bounds are the stable full extent (the
 // keyboard never resizes the parent), so this is idempotent + safe to re-apply.
 - (void)applyOverlap:(CGFloat)overlap userInfo:(NSDictionary *)info {
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = gMatrixWebView;
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     CGRect full = parent.bounds;
@@ -1275,7 +1308,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // 3rd-party keyboard's first-open over-shrink — its end-frame is only trustworthy
 // once the keyboard is actually shown).
 - (void)applyFromNote:(NSNotification *)note {
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = gMatrixWebView;
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     CGRect kbScreen = [note.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
@@ -1308,7 +1341,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
     // most of the iPad as a blank region.
     CGFloat overlap = (CGFloat)geometry.overlap;
 #if DEBUG
-    NSLog(@"[cowboy] keyboard note frame=%@ parent=%@ docked=%d fullWidth=%d depth=%.1f overlap=%.1f",
+    NSLog(@"[matrix] keyboard note frame=%@ parent=%@ docked=%d fullWidth=%d depth=%.1f overlap=%.1f",
           NSStringFromCGRect(kbInParent), NSStringFromCGRect(parent.bounds),
           dockedToBottom, geometry.fullWidthDockCandidate,
           geometry.frameDepth, overlap);
@@ -1325,7 +1358,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 - (void)applySettledLayoutGuide:(NSUInteger)generation {
     if (generation != _settleGeneration || !_keyboardVisible) return;
     if ([self installLayoutGuideAvoidance]) return;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = gMatrixWebView;
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     if (@available(iOS 15.0, *)) {
@@ -1355,7 +1388,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
             [wv layoutIfNeeded];
         }];
 #if DEBUG
-        NSLog(@"[cowboy] keyboard settled frame=%@ docked=%d overlap=%.1f webHeight=%.1f",
+        NSLog(@"[matrix] keyboard settled frame=%@ docked=%d overlap=%.1f webHeight=%.1f",
               NSStringFromCGRect(keyboardFrame), dockedToBottom,
               overlap, CGRectGetHeight(wv.frame));
 #endif
@@ -1391,7 +1424,7 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
     if (orientation == _lastDeviceOrientation) return;
     _lastDeviceOrientation = orientation;
     ++_settleGeneration;
-    WKWebView *wv = gCowboyWebView;
+    WKWebView *wv = gMatrixWebView;
     UIView *parent = wv.superview;
     if (wv == nil || parent == nil || wv.window == nil) return;
     // Drop geometry owned by the previous orientation immediately. UIKit will
@@ -1447,17 +1480,17 @@ __attribute__((constructor)) static void cowboyInstallLifecycleBridge(void) {
 // Paste menu → the `wv.frame` mutation is RULED OUT as the cause. Avoider re-enabled
 // (=0); the empty-area Paste cause is in wry's WKWebView creation — see the new
 // text-interaction tweak below.
-#define COWBOY_AB_DISABLE_KB_AVOIDER 0
+#define MATRIX_AB_DISABLE_KB_AVOIDER 0
 
-static void cowboyInstallKeyboardLayoutGuide(void) {
-#if !COWBOY_AB_DISABLE_KB_AVOIDER
-    [[CowboyKeyboardAvoider shared] installLayoutGuideAvoidance];
+static void matrixInstallKeyboardLayoutGuide(void) {
+#if !MATRIX_AB_DISABLE_KB_AVOIDER
+    [[MatrixKeyboardAvoider shared] installLayoutGuideAvoidance];
 #endif
 }
 
-__attribute__((constructor)) static void cowboyInstallKeyboardAvoider(void) {
-#if COWBOY_AB_DISABLE_KB_AVOIDER
-    NSLog(@"[cowboy] A/B: keyboard avoider DISABLED for the empty-area Paste test");
+__attribute__((constructor)) static void matrixInstallKeyboardAvoider(void) {
+#if MATRIX_AB_DISABLE_KB_AVOIDER
+    NSLog(@"[matrix] A/B: keyboard avoider DISABLED for the empty-area Paste test");
     return;
 #else
     // Register the observers on the main thread (NotificationCenter delivery +
@@ -1465,7 +1498,7 @@ __attribute__((constructor)) static void cowboyInstallKeyboardAvoider(void) {
     // before any window — so defer to the main queue.
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool {
-            (void)[CowboyKeyboardAvoider shared];
+            (void)[MatrixKeyboardAvoider shared];
         }
     });
 #endif

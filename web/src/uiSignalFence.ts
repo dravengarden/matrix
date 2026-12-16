@@ -3,8 +3,10 @@
 // records just because it later authenticates as the same principal.
 import { newUuid } from "./uuid";
 import { discardSignal } from "./discardSignal";
+import { readDualStorage } from "./storageCompat";
 
-export const SIGNAL_SPOOL_EPOCH_KEY = "cowboy:signal-spool-epoch";
+export const SIGNAL_SPOOL_EPOCH_KEY = "matrix:signal-spool-epoch";
+export const LEGACY_SIGNAL_SPOOL_EPOCH_KEY = "cowboy:signal-spool-epoch";
 export interface SignalPageFence {
   readonly epoch: string | undefined;
   readonly allowLegacy: boolean;
@@ -30,9 +32,13 @@ export function createSignalPageFence(
   try {
     const store = storage();
     if (store) {
-      const saved = store.getItem(SIGNAL_SPOOL_EPOCH_KEY);
-      if (saved && epochOrder(saved) !== undefined) epoch = saved;
-      else {
+      const saved = readDualStorage(SIGNAL_SPOOL_EPOCH_KEY, LEGACY_SIGNAL_SPOOL_EPOCH_KEY, store);
+      if (saved && epochOrder(saved) !== undefined) {
+        epoch = saved;
+        if (store.getItem(SIGNAL_SPOOL_EPOCH_KEY) === null) {
+          store.setItem(SIGNAL_SPOOL_EPOCH_KEY, saved);
+        }
+      } else {
         const next = `0:${newUuid()}`;
         store.setItem(SIGNAL_SPOOL_EPOCH_KEY, next);
         if (store.getItem(SIGNAL_SPOOL_EPOCH_KEY) === next) epoch = next;
@@ -45,7 +51,7 @@ export function createSignalPageFence(
   const matches = (): boolean => {
     if (!epoch) return true;
     try {
-      return storage()?.getItem(SIGNAL_SPOOL_EPOCH_KEY) === epoch;
+      return readDualStorage(SIGNAL_SPOOL_EPOCH_KEY, LEGACY_SIGNAL_SPOOL_EPOCH_KEY, storage()) === epoch;
     } catch (error) {
       discardSignal("expected_absence", error);
       return false;

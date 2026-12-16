@@ -21,7 +21,7 @@ receipt model Drafts already use).
 
 ## JSON-only widget rendering
 
-The Web renders Cowboy-owned components through `@json-render/react`. It
+The Web renders Matrix-owned components through `@json-render/react`. It
 passes the renderer a host-built tree of element keys. Widget data goes to
 the existing components through their validated props. The app runtimes and
 frame routes have retired. Historical `app`, `dom_app`, `mcp_app` and
@@ -68,7 +68,7 @@ sampled history while agent prose linked an image six times.
 [`contracts/widget-v1.ts`](../contracts/widget-v1.ts)), published and
 patched through a `widgets` domain of the existing Matrix MCP surface, kept
 authoritative in Controller tables, projected as one anchored transcript row
-that older clients still read as a plain notice, rendered by a Cowboy-owned
+that older clients still read as a plain notice, rendered by a Matrix-owned
 React + MUI renderer whose components adapt to the width they are given, and
 acted on through taps that become user messages composed by the Controller
 **from what the person saw and nothing else**: the button label, or the

@@ -4,7 +4,7 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import {
   UI_FONT_FAMILY,
   UI_RADIUS,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   type UiTone,
   uiSize,
   UI_TYPE,
@@ -43,7 +43,7 @@ export function Highlighted({
 }: {
   text: string;
   indices: readonly number[] | undefined;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
 }): React.JSX.Element {
   if (!indices || indices.length === 0) return <>{text}</>;
   const hit = new Set(indices);
@@ -124,7 +124,7 @@ export function QueryChips({
   typing?: boolean;
   state: PickerSearchState<FuzzyPickerItem>;
   scopes: readonly FuzzyPickerScope[];
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
 }): React.JSX.Element {
   const chips = queryChips(state.query);
   const scopeLabel = state.prefixTab
@@ -228,7 +228,7 @@ export function FuzzyPickerPreview({
   compactDetails,
 }: {
   result: PickerResult | undefined;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   now: number;
   onSelect: (item: FuzzyPickerItem) => void;
   onSelectSplit: ((item: FuzzyPickerItem) => void) | undefined;
@@ -318,7 +318,7 @@ function PreviewMatches({
   compact,
 }: {
   result: PickerResult;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   compact: boolean;
 }) {
   const item = result.item.payload;
@@ -373,7 +373,7 @@ function PreviewBody({
 }: {
   item: FuzzyPickerItem;
   result: PickerResult;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   compact: boolean;
 }) {
   return item.previewBody ? (

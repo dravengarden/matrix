@@ -37,7 +37,7 @@ export function SidebarPinnedDocRow({
       }}
     >
       <IconButton
-        className="cowboy-session-grip"
+        className="matrix-session-grip"
         aria-label={`Drag ${row.doc.title}`}
         {...ctx.sortable.handleProps(key)}
         sx={{
@@ -60,7 +60,7 @@ export function SidebarPinnedDocRow({
       />
       <Box onPointerDown={(event) => event.stopPropagation()}>
         <IconButton
-          className="cowboy-session-actions"
+          className="matrix-session-actions"
           aria-label={`Actions for ${row.doc.title}`}
           sx={{
             width: ctx.desktop ? uiSize(24) : 44,

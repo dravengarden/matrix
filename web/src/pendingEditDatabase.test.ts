@@ -16,7 +16,7 @@ function image(id: string): Attachment {
 }
 
 const TEXT = "    indented  edit ![shot](cowboy-att:a1) tail";
-const PREFIX = "cowboy:pending-edit:";
+const PREFIX = "matrix:pending-edit:";
 
 /** A localStorage that refuses anything image-sized, like a full quota. */
 function fakeStorage(quota = Infinity): Storage & { readonly records: Map<string, string> } {
@@ -288,7 +288,7 @@ test("an image still encoding settles into the edit after its editor is gone", a
     file?.attachments.map((attachment) => attachment.id),
     ["f1"],
   );
-  assertEquals(file?.text.includes("cowboy-att:f1"), true);
+  assertEquals(file?.text.includes("matrix-att:f1"), true);
   stop();
 });
 

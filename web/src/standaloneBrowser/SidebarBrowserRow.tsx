@@ -58,7 +58,7 @@ function BrowserActions({ row, ctx }: Props) {
       onClick={(event) => event.stopPropagation()}
     >
       <IconButton
-        className="cowboy-session-actions"
+        className="matrix-session-actions"
         aria-label={`Actions for ${browser.label}`}
         disabled={browser.deleting}
         sx={{ width: uiSize(24), height: uiSize(24), p: 0 }}

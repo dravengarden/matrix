@@ -20,8 +20,8 @@ separate; Falcon and production writer policy were not changed.
 
 Core owns this policy, not the installed Plugin or a UI composition. The host
 operator explicitly supplies `--telemetry-managed-export-policy <absolute-file>`
-or `COWBOY_TELEMETRY_MANAGED_EXPORT_POLICY`. It is mutually exclusive with
-`--telemetry-plugin-config` / `COWBOY_TELEMETRY_PLUGIN_CONFIG`; there is no
+or `MATRIX_TELEMETRY_MANAGED_EXPORT_POLICY`. It is mutually exclusive with
+`--telemetry-plugin-config` / `MATRIX_TELEMETRY_PLUGIN_CONFIG`; there is no
 managed-to-legacy fallback. Without either configuration, recording stays local.
 
 The file is a closed schema-one object with these required fields:

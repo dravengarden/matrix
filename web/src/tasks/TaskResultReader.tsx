@@ -392,7 +392,7 @@ function ConversationTaskResultReader({ sessionId, task, background, subagentTra
       setMode("info");
     }
   };
-  const paneInset = bottomInset ?? (desktop ? 2 : "var(--cowboy-sheet-dock-clearance, 88px)");
+  const paneInset = bottomInset ?? (desktop ? 2 : "var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, 88px))");
 
   return (
     <Box data-task-reader={task.key} data-task-reader-mode={activeMode} sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
@@ -433,7 +433,7 @@ export function TaskResultReader(props: TaskResultReaderProps): React.JSX.Elemen
 
 function ToolTaskResultReader({ sessionId, task, background, desktop, live = true, onLocate, bottomInset, stopTrigger, onStopTriggerConsumed, onQuoted }: TaskResultReaderProps) {
   const output = useBackgroundToolOutput(sessionId, task);
-  return <Box data-task-reader={task.key} data-task-reader-mode="result" sx={{ flex: 1, minHeight: 0, overflowY: "auto", p: 1, pb: bottomInset ?? (desktop ? 2 : "var(--cowboy-sheet-dock-clearance, 88px)") }}>
+  return <Box data-task-reader={task.key} data-task-reader-mode="result" sx={{ flex: 1, minHeight: 0, overflowY: "auto", p: 1, pb: bottomInset ?? (desktop ? 2 : "var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, 88px))") }}>
     <BackgroundToolDetails sessionId={sessionId} task={task} origin={toolOrigin(task, background.items)} output={output} onLocate={onLocate} live={live} stopTrigger={stopTrigger} onStopTriggerConsumed={onStopTriggerConsumed} onQuoted={onQuoted} />
     <ScrollEdges />
   </Box>;

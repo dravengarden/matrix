@@ -436,11 +436,11 @@ export function MessageJumpPopover({
       }}
       sx={{
         position: "absolute",
-        bottom: "var(--cowboy-pane-dock-overlay-bottom)",
+        bottom: "var(--matrix-pane-dock-overlay-bottom)",
         left: "50%",
         transform: "translateX(-50%)",
         width: `min(${uiSize(360)}, calc(100% - 16px))`,
-        maxHeight: `min(${uiSize(320)}, calc(100% - var(--cowboy-pane-dock-overlay-bottom) - 6px))`,
+        maxHeight: `min(${uiSize(320)}, calc(100% - var(--matrix-pane-dock-overlay-bottom) - 6px))`,
         pointerEvents: "auto",
         display: "flex",
         flexDirection: "column",

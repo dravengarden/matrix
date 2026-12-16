@@ -34,7 +34,7 @@ live worker list before activation.
 
 ## When it is needed
 
-`cowboy-machine-host-release` and `cowboy-machine-writer-host-release` assert that
+`matrix-machine-host-release` and `matrix-machine-writer-host-release` assert that
 `Cargo.toml`, `Cargo.lock`, `runtime_wire.rs`, `execution_protocol.rs`,
 `execution_environment.rs`, `machine_protocol.rs` (and its directory) and the SDK
 sources are byte-identical to the `cowboy-workers` input
@@ -58,11 +58,11 @@ the release assertion.
 1. **Choose the revision `R`** (the main commit whose worker generation is wanted,
    with the wire changes included). *Expected:* the pin is a `git+ssh` URL to the
    GitHub repository, so `R` must exist there before the pin commit is built.
-2. **Independent acceptance of `R`**, all against `.#cowboy-machine-release` of `R`,
+2. **Independent acceptance of `R`**, all against `.#matrix-machine-release` of `R`,
    disposable loopback fixtures, no production credential, a **new receipt path every
    run** (reusing one fails the input check, not the Provider):
    - `just execution-worker-conformance` (Codex; Claude needs its own input). Input:
-     `native_cli`, `sha256`, `version`, `keeper` (the release's `cowboy-execution-host`)
+     `native_cli`, `sha256`, `version`, `keeper` (the release's `matrix-execution-host`)
      and `adapter_launcher`, which is the packaged `app/cowboy-launch.mjs` of the active
      Codex generation, not `codex-acp`.
    - `just execution-session-conformance`. Input needs `"browser_device": true`
@@ -90,7 +90,7 @@ the release assertion.
      repair; preserve existing data and do not disable the native check.
 3. **Pin commit.** Change the `cowboy-workers` revision in `flake.nix`, update
    `flake.lock`, keep it a small commit on top of fresh `main` (as `48d3054d` did).
-4. **Build** `.#cowboy-machine-writer-host-release` and `.#cowboy-machine-host-release`
+4. **Build** `.#matrix-machine-writer-host-release` and `.#matrix-machine-host-release`
    from the committed tree (dirty or revisionless sources are refused). Check each
    `source.json` for the new `workerGeneration` and `retained-worker-source.json`
    for `R`.

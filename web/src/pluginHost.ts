@@ -18,7 +18,7 @@ export function PluginSlot(
   return createElement(ObservedPluginSlot, {
     ...props,
     render: (renderer) =>
-      createElement(CowboyPluginRenderer, {
+      createElement(MatrixPluginRenderer, {
         ...props,
         renderer,
         fallback: props.children ?? null,
@@ -28,7 +28,7 @@ export function PluginSlot(
 
 /** Closed implementation in the Web artifact. No renderer registration,
  * unknown context cast, Plugin JS loader or native dispatch. */
-export function CowboyPluginRenderer(
+export function MatrixPluginRenderer(
   props: ProviderSlotProps & { renderer: HostRendererId; fallback: ReactNode },
 ): ReactNode {
   switch (props.slot) {

@@ -296,7 +296,7 @@ export function ToolDetailsBrowser({
                 overflowWrap: "anywhere",
                 fontFamily: !run?.server
                   ? "ui-monospace, SFMono-Regular, Menlo, monospace"
-                  : "var(--cowboy-reading-font, inherit)",
+                  : "var(--matrix-reading-font, var(--cowboy-reading-font, inherit))",
                 fontSize: !run?.server ? "0.9em" : undefined,
               }}
             >

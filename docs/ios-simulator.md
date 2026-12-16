@@ -27,7 +27,7 @@ bash tools/cowboysim.sh shot /tmp/cowboy-simulator.png
 `launch` explicitly cold-starts the selected installed app and enables its
 bridge using Simulator child environment variables. It does not modify global
 Simulator preferences or install a new app. Choose a distinct
-`COWBOY_SIM_DEVPORT` for concurrently running tasks.
+`MATRIX_SIM_DEVPORT` for concurrently running tasks.
 
 From Hawk, use Matrix's direct SSH wrapper. Configure the stable `macbook-air`
 SSH alias, or select another trusted alias with `COWBOY_SIM_MAC_HOST`.

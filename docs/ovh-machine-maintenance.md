@@ -15,12 +15,12 @@ changed (for example a Provider SDK the old worker cannot read).
 
 ## Release
 
-Build a plain `.#cowboy-machine-release` from a clean commit already on
+Build a plain `.#matrix-machine-release` from a clean commit already on
 `origin/main` (the maintenance script admits only that store-path shape and its
 provenance), then run on Hawk from the repository root:
 
 ```bash
-nix build .#cowboy-machine-release --out-link result-machine
+nix build .#matrix-machine-release --out-link result-machine
 tools/ovh-machine-host-release.sh "$(readlink -f result-machine)"
 # or, also rolling out the release's worker bundle:
 tools/ovh-machine-host-release.sh --workers "$(readlink -f result-machine)"
@@ -39,7 +39,7 @@ The driver reaches OVH only through the `ovh` SSH alias and:
 4. writes a root-only receipt `/var/lib/columbus/ovh-machine-<rev>-<time>/`
    with `previous.conf`, a `candidate.conf` that differs only in the host
    release and its header revision, the current host identity and every live
-   `cowboy-acp-worker` identity;
+   `matrix-acp-worker` identity;
 5. arms an independent root timer that rolls back after four minutes, then runs
    `activate` in its own root unit. The script switches the user unit to
    `KillMode=process` so stopping the host does not stop workers, and refuses if
@@ -58,8 +58,8 @@ rollback window while idle workers are being replaced.
 
 Before the receipt records live workers, `--workers` hibernates every idle
 (`running`) OVH session itself, default or named Provider account, through
-`tools/ovh_machine_idle_sessions.py` and this computer's `cowboy login`
-(`cowboy session list --json` is unpaged; `cowboy session hibernate` is the
+`tools/ovh_machine_idle_sessions.py` and this computer's `matrix login`
+(`matrix session list --json` is unpaged; `matrix session hibernate` is the
 Web UI's own refusal-checked action). It waits until the Controller reports
 each one `exited`, so a late stop cannot read as a retained worker changing.
 A hibernated session has nothing to replace in the rollback window and resumes

@@ -4,8 +4,10 @@
  * "Desktop panel". */
 import { desktopKeyIntent } from "../desktop/commands/keyIntent";
 import { matchesShortcut, parseShortcut } from "../desktop/commands/shortcut";
+import { readDualStorage } from "../storageCompat";
 
-export const MAXIMIZED_KEY = "cowboy:machine-browser:maximized";
+export const MAXIMIZED_KEY = "matrix:machine-browser:maximized";
+export const LEGACY_MAXIMIZED_KEY = "cowboy:machine-browser:maximized";
 
 /** The modal's default box; maximized it fills the whole window. Large
  * enough for the 1920x1080 mode under the 40 px header on a big screen. */
@@ -32,11 +34,7 @@ export interface StorageLike {
 }
 
 export function readMaximized(storage: StorageLike | undefined): boolean {
-  try {
-    return storage?.getItem(MAXIMIZED_KEY) === "1";
-  } catch {
-    return false;
-  }
+  return readDualStorage(MAXIMIZED_KEY, LEGACY_MAXIMIZED_KEY, storage) === "1";
 }
 
 export function writeMaximized(storage: StorageLike | undefined, maximized: boolean): void {

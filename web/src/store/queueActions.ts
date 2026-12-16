@@ -1,6 +1,6 @@
 import { apiFetchStatus } from "../api/httpClient";
 import { currentTurnReporter, wireMutation } from "../deliveryUiTelemetry";
-import { expandCowboySkillCommand } from "../integration/cowboySkillExpansion";
+import { expandMatrixSkillCommand } from "../integration/cowboySkillExpansion";
 import { latestClearBoundary } from "../acknowledgedCommand";
 import { type Attachment } from "../attachments";
 import { composeDraftForStagedAgent } from "../contextPendingPrompt";
@@ -119,7 +119,7 @@ export async function currentTurnPrompt(
   cmid ??= newCmid();
   const settled = currentTurns.stage(cmid, captured, nextCheckpoint, consume);
   try {
-    await qAdd("queue", sessionId, expandCowboySkillCommand(text.trimEnd()), attachments, {
+    await qAdd("queue", sessionId, expandMatrixSkillCommand(text.trimEnd()), attachments, {
       cmid, currentTurn: true, nativeDelivery: nextCheckpoint ? "next_checkpoint" : "current_turn",
       ...(consume ? { nativeConsumeSource: consume } : {}),
     });
@@ -160,7 +160,7 @@ export async function submitPrompt(
   cmid?: string,
 ): Promise<void> {
   if (sessionActionSnapshot()) throw new Error("Finish or cancel the pending session action before sending.");
-  const trimmed = expandCowboySkillCommand(text.trimEnd());
+  const trimmed = expandMatrixSkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
   if (await sendWithContextNotice(sessionId, trimmed, contentOf(trimmed, attachments))) return;
   const sess = rt.state.sessionsById.get(sessionId);
@@ -177,7 +177,7 @@ export async function submitPrompt(
 export async function wrapUpPrompt(sessionId: string, text: string, attachments: Attachment[] = [], target?: QueuedMessage["wrapUpTarget"], cmid?: string): Promise<void> {
   const settle = currentTurnReporter(sessionId, "wrap_up", Boolean(target), cmid);
   if (sessionActionSnapshot()) { settle("rejected"); throw new Error("Finish or cancel the pending session action before sending."); }
-  const trimmed = expandCowboySkillCommand(text.trimEnd());
+  const trimmed = expandMatrixSkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return;
   try { await requireCurrentAgentContext(sessionId); } catch (error) { settle("rejected"); contextSendError(sessionId, error); }
   return qAdd("queue", sessionId, trimmed, attachments, { ...wrapUpQueueAddOptions(sessionId, target), ...(cmid ? { cmid } : {}) }).then(() => { settle("queued"); }, error => { settle("error"); throw error; });
@@ -188,7 +188,7 @@ export async function wrapUpQueued(sessionId: string, id: string, target?: Queue
   try { await requireCurrentAgentContext(sessionId); } catch (error) { contextSendError(sessionId, error); }
   let row = findQueued(sessionId, id);
   if (row === undefined) throw new Error("Queued message no longer exists.");
-  const expanded = expandCowboySkillCommand(row.text);
+  const expanded = expandMatrixSkillCommand(row.text);
   if (expanded !== row.text) { await editQueued(sessionId, id, expanded, row.attachments); row = findQueued(sessionId, id); if (!row) throw new Error("Queued message no longer exists."); }
   const resolved = queuedSendTarget(confirmedPending(sessionId)?.queue ?? [], row);
   if (resolved.kind === "local") {
@@ -203,7 +203,7 @@ export async function wrapUpQueued(sessionId: string, id: string, target?: Queue
 
 /** Jump to front of queue without interrupting the running turn. */
 export async function frontPrompt(sessionId: string, text: string, attachments: Attachment[] = [], cmid?: string): Promise<void> {
-  const trimmed = expandCowboySkillCommand(text.trimEnd());
+  const trimmed = expandMatrixSkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
   if (await sendWithContextNotice(sessionId, trimmed, contentOf(trimmed, attachments))) return;
   const sess = rt.state.sessionsById.get(sessionId);
@@ -268,7 +268,7 @@ async function editPendingRow(
   }
   const row: QueuedMessage = {
     ...source,
-    text: target === "draft" && !source.schedule ? text.trimEnd() : expandCowboySkillCommand(text.trimEnd()),
+    text: target === "draft" && !source.schedule ? text.trimEnd() : expandMatrixSkillCommand(text.trimEnd()),
     attachments,
   };
   const sourceCmid = target === "draft" && source.cmid !== undefined && id === `opt-${source.cmid}`
@@ -306,7 +306,7 @@ export async function requestSendQueued(sessionId: string, id: string): Promise<
   await prepareAuthoredSend(sessionId, findQueued(sessionId, id)?.cmid);
   let row = findQueued(sessionId, id);
   if (row === undefined) return Promise.resolve();
-  const expanded = expandCowboySkillCommand(row.text);
+  const expanded = expandMatrixSkillCommand(row.text);
   if (expanded !== row.text) { await editQueued(sessionId, id, expanded, row.attachments); row = findQueued(sessionId, id); if (!row) return; }
   const target = queuedSendTarget(confirmedPending(sessionId)?.queue ?? [], row);
   if (target.kind === "local") {
@@ -513,7 +513,7 @@ export async function activateDraft(sessionId: string, id: string, opts?: { fron
   await prepareAuthoredSend(sessionId, findDraft(sessionId, id)?.cmid);
   let row = findDraft(sessionId, id);
   if (row === undefined) { if (opts?.wrapUp) throw new Error("Draft no longer exists."); return; }
-  const expanded = expandCowboySkillCommand(row.text);
+  const expanded = expandMatrixSkillCommand(row.text);
   if (expanded !== row.text) {
     await editDraft(sessionId, id, expanded, row.attachments);
     const cmid = row.cmid;
@@ -565,7 +565,7 @@ export async function scheduleDraft(
   opts: { id?: string; text?: string; attachments?: Attachment[]; fireAtMs: number; delivery?: Delivery; cmid?: string },
 ): Promise<void> {
   const { id, text, attachments, fireAtMs, delivery = "back" } = opts;
-  const trimmed = expandCowboySkillCommand((text ?? "").trimEnd());
+  const trimmed = expandMatrixSkillCommand((text ?? "").trimEnd());
   if (id === undefined) {
     return qAdd("scheduled", sessionId, trimmed, attachments ?? [], {
       schedule: { fire_at_ms: fireAtMs, delivery }, ...(opts.cmid ? { cmid: opts.cmid } : {}),
@@ -577,7 +577,7 @@ export async function scheduleDraft(
   }
   const row: QueuedMessage = {
     ...source,
-    text: text === undefined ? expandCowboySkillCommand(source.text) : trimmed,
+    text: text === undefined ? expandMatrixSkillCommand(source.text) : trimmed,
     attachments: attachments ?? source.attachments,
     schedule: { fire_at_ms: fireAtMs, delivery },
   };

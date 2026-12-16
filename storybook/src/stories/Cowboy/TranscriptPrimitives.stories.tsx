@@ -55,7 +55,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
   return (
     <Box
       sx={{
-        px: "var(--cowboy-reading-padding, 8px)",
+        px: "var(--matrix-reading-padding, var(--cowboy-reading-padding, 8px))",
         py: 2,
         pt: "calc(var(--apple-safe-area-top, 0px) + 14px)",
         pb: "calc(var(--apple-safe-area-bottom, 0px) + 28px)",
@@ -95,7 +95,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
         sections={[
           "Inspected `components/app-shell/`, `components/provider-ui/`, and `web/src/` (~350 TSX modules).",
           "Verified Matrix Nix `cowboy-web-bundle` FOD boundary — isolating `storybook/` keeps release builds untouched.",
-          "Building CSF 4 factories with real `CowboyThemeProvider` and real `plugins/*/provider.json` fixtures…",
+          "Building CSF 4 factories with real `MatrixThemeProvider` and real `plugins/*/provider.json` fixtures…",
         ]}
       />
 

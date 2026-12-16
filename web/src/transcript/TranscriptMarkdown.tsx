@@ -23,8 +23,8 @@ export interface TranscriptScaleContextValue {
 
 export const TranscriptScaleContext = createContext<TranscriptScaleContextValue | null>(null);
 
-const COLUMN_WIDTH = "--cowboy-transcript-column-width";
-const USER_PADDING = "--cowboy-transcript-user-padding-inline";
+const COLUMN_WIDTH = "--matrix-transcript-column-width";
+const USER_PADDING = "--matrix-transcript-user-padding-inline";
 
 const pendingBoxUpdates = new Set<() => unknown>();
 let boxFrame: number | null = null;
@@ -129,7 +129,7 @@ const FRAME_TRANSFORM: CSSProperties = {
   // The transform shrinks paint, not the layout/overflow box. Clip only that
   // excess unscaled geometry; inner pre/table viewports still scroll normally.
   overflow: "clip",
-  height: "var(--cowboy-transcript-frame-height, auto)",
+  height: "var(--matrix-transcript-frame-height, auto)",
 };
 const CONTENT_COMMON = {
   display: "flow-root",
@@ -137,8 +137,8 @@ const CONTENT_COMMON = {
   boxSizing: "border-box",
 } as CSSProperties;
 const CONTENT_SCALED = {
-  "--cowboy-ui-unit": "var(--cowboy-transcript-layout-unit, 1rem)",
-  "--cowboy-desktop-size-unit": "var(--cowboy-transcript-layout-unit, 16px)",
+  "--cowboy-ui-unit": "var(--matrix-transcript-layout-unit, 1rem)",
+  "--cowboy-desktop-size-unit": "var(--matrix-transcript-layout-unit, 16px)",
   "--cowboy-font-scale": "1",
 } as CSSProperties;
 
@@ -155,7 +155,7 @@ function contentStyle(
   if (context.mode === "native") return base;
   const fallback = { ...base, ...CONTENT_SCALED };
   if (isUnscaled(context.scale)) return fallback;
-  // Pass concrete numeric values directly instead of var(--cowboy-transcript-zoom)
+  // Pass concrete numeric values directly instead of var(--matrix-transcript-zoom, var(--cowboy-transcript-zoom))
   // inside transform/zoom/calc-division: Apple WebKit can skip invalidating
   // transform:scale(var(...)) when a root custom property changes, leaving the
   // widened layout box unscaled and clipped at the right edge. Both zoom and
@@ -164,7 +164,7 @@ function contentStyle(
   const tableCellVw = `${Number((80 / context.scale).toFixed(4))}vw`;
   const scaledBase = {
     ...fallback,
-    "--cowboy-table-cell-vw": tableCellVw,
+    "--matrix-table-cell-vw": tableCellVw,
   } as CSSProperties;
   if (context.mode === "zoom") return { ...scaledBase, zoom: context.scale };
   const invFactor = Number((1 / context.scale).toFixed(6));
@@ -190,8 +190,8 @@ function readingSize(surface: "desktop" | "mobile", kind: MarkdownKind): string 
   return desktop ? UI_TYPE.lg : glyphSize(16);
 }
 
-const FRAME_HEIGHT = "--cowboy-transcript-frame-height";
-const FRAME_WIDTH = "--cowboy-transcript-frame-width";
+const FRAME_HEIGHT = "--matrix-transcript-frame-height";
+const FRAME_WIDTH = "--matrix-transcript-frame-width";
 
 export function syncFrameSize(
   outer: HTMLElement,
@@ -272,7 +272,7 @@ export function TranscriptMarkdown({
         context.mode === "transform"
           ? activeTransform
             ? shrink
-              ? { ...FRAME_TRANSFORM, width: "var(--cowboy-transcript-frame-width, auto)" }
+              ? { ...FRAME_TRANSFORM, width: "var(--matrix-transcript-frame-width, auto)" }
               : FRAME_TRANSFORM
             : FRAME_TRANSFORM_UNSCALED
           : context.mode === "native"

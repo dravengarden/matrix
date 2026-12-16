@@ -464,8 +464,8 @@ function MobilePageDirectorySheet({
           // rows extend behind the floating Close island. PageList owns the
           // equivalent clearance inside its scrollable content instead.
           height:
-            "calc(100% + var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px))))",
-          mb: "calc(-1 * var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px))))",
+            "calc(100% + var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px)))))",
+          mb: "calc(-1 * var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px)))))",
           display: "flex",
           flexDirection: "column",
           minHeight: 0,

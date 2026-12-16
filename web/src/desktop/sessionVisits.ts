@@ -16,9 +16,11 @@ import {
   pushJump,
   type JumpLocation,
 } from "./stage/jumplistStore";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 import { sessionProjectLabel } from "../sessionProject";
 
-const STORAGE_KEY = "cowboy.desktop.visits.v1";
+const STORAGE_KEY = "matrix.desktop.visits.v1";
+const LEGACY_STORAGE_KEY = "cowboy.desktop.visits.v1";
 /** Remembered visits; deleted items fall out when the list is resolved. */
 export const DESKTOP_VISIT_LIMIT = 30;
 /** Rows in the Recent dialog: one per digit key. */
@@ -122,15 +124,7 @@ function parse(raw: string | null): DesktopVisit[] {
   }
 }
 
-function storage(): Storage | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
-let visits: readonly DesktopVisit[] = parse(storage()?.getItem(STORAGE_KEY) ?? null);
+let visits: readonly DesktopVisit[] = parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY));
 const listeners = new Set<() => void>();
 
 let jumps: ReturnType<typeof createJumplistStore> | null = null;
@@ -207,11 +201,7 @@ function flushDesktopVisits(): void {
   if (persistTimer === undefined) return;
   clearTimeout(persistTimer);
   persistTimer = undefined;
-  try {
-    storage()?.setItem(STORAGE_KEY, JSON.stringify(visits));
-  } catch {
-    // A full or blocked store only costs persistence across reloads.
-  }
+  writeDualStorage(STORAGE_KEY, JSON.stringify(visits));
 }
 if (typeof window !== "undefined") {
   window.addEventListener("pagehide", flushDesktopVisits);

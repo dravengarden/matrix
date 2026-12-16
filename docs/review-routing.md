@@ -99,7 +99,7 @@ Revision 2 changes only preset ordering, eligibility, published evidence and
 guidance. It adds no wire value, label, stored field or Settings schema, so a
 Controller rollback reads every request and preference it wrote.
 
-### 1. Routing table (Cowboy-owned periodic configuration)
+### 1. Routing table (Matrix-owned periodic configuration)
 
 `models/routing.json` is versioned beside the model evidence, maintained by
 the `model-intel` refresh, reviewed like the catalog and embedded in the
@@ -373,7 +373,7 @@ both Providers).
 Controller and Web only; no wire, label or storage change. Callers that pass
 `astra-max` or `fable-max` for an undeclared review are refused with a hint
 (this is the intended behavior change); the bundled review guidance and
-`cowboy review` defaults move with the same release. Rolling back restores
+`matrix review` defaults move with the same release. Rolling back restores
 today's order.
 
 ## Expected effect

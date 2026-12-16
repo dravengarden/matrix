@@ -616,7 +616,7 @@ export async function mountUpgradesFixture(compact: boolean) {
   applyDocumentFontScale(document.documentElement, FONT_SCALE_DEFAULT, LINE_HEIGHT_DEFAULT);
   document.documentElement.style.setProperty(
     "--cowboy-desktop-size-unit",
-    compact ? "16px" : "var(--cowboy-ui-unit, 1rem)",
+    compact ? "16px" : "var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem))",
   );
   const fixture = new Fixture(compact);
   await fixture.mount();

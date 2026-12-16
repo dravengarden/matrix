@@ -16,7 +16,7 @@ import { translationDegradedMessage } from "../desktop/docReview/translationMode
 import type { DocumentBlock } from "../desktop/docReview/blockSegmenter";
 
 const close = () => openMobileDoc(null);
-const clearance = "var(--cowboy-sheet-dock-clearance, 112px)";
+const clearance = "var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, 112px))";
 const NO_BLOCKS: DocumentBlock[] = [];
 
 function SnapshotScroller({
@@ -44,7 +44,7 @@ function SnapshotScroller({
         minHeight: 0,
         minWidth: 0,
         px: 2,
-        pt: "calc(var(--cowboy-reader-top-inset, 0px) + 20px)",
+        pt: "calc(var(--matrix-reader-top-inset, var(--cowboy-reader-top-inset, 0px)) + 20px)",
         pb: clearance,
         overflowWrap: "anywhere",
       }}

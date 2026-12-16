@@ -502,7 +502,7 @@ cowboy dir set f-example provider claude-code
 cowboy dir set f-example preset claude-code/opus-default
 cowboy dir set f-child project --clear
 cowboy dir set f-child machine --inherit
-cowboy session new --dir f-example
+matrix session new --dir f-example
 ```
 
 Use the registered IDs from the inventory, not the illustrative machine names

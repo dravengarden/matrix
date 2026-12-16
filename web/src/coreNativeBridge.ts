@@ -23,6 +23,8 @@ type NativePasskeyRequest =
 
 type NativePasskeyPort = (request: NativePasskeyRequest) => Promise<unknown>;
 interface NativePasskeyGlobals {
+  __matrixNativePasskeyBridgeVersion?: unknown;
+  __matrixNativePasskey?: NativePasskeyPort;
   __cowboyNativePasskeyBridgeVersion?: unknown;
   __cowboyNativePasskey?: NativePasskeyPort;
 }
@@ -81,6 +83,12 @@ function outcomeUnknown(): never {
 
 function nativePasskeyPort(): NativePasskeyPort | undefined {
   const root = globalThis as typeof globalThis & NativePasskeyGlobals;
+  if (
+    root.__matrixNativePasskeyBridgeVersion === PASSKEY_BRIDGE_VERSION &&
+    typeof root.__matrixNativePasskey === "function"
+  ) {
+    return root.__matrixNativePasskey;
+  }
   return root.__cowboyNativePasskeyBridgeVersion === PASSKEY_BRIDGE_VERSION &&
       typeof root.__cowboyNativePasskey === "function"
     ? root.__cowboyNativePasskey

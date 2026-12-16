@@ -13,7 +13,7 @@ Matrix never accepts a remote HTTP request, including one with a forged
 
 ## Deployment boundary
 
-The Controller requires `COWBOY_PRODUCT_AUTH_ENABLED=true` (the default) and
+The Controller requires `MATRIX_PRODUCT_AUTH_ENABLED=true` (the default) and
 at least one HTTPS `COWBOY_PUBLIC_ORIGIN`. Authentication-off startup fails.
 TLS terminates at a **same-host reverse proxy**; only a loopback transport peer
 can attest HTTPS. Configure that proxy to overwrite forwarded headers. A proxy
@@ -32,7 +32,7 @@ created by Option 1.
 
 * CLI/ACP retain their Ed25519 device keys and browser approval flow, with
   rotating refresh tokens and signed access requests. Bearer-only API tokens
-  are retired; new token creation returns 410. Use `cowboy login <HTTPS URL>`.
+  are retired; new token creation returns 410. Use `matrix login <HTTPS URL>`.
 * Browser/PWA/WebView generate P-256 keys through WebCrypto. The private
   `CryptoKey` is non-exportable, stored in origin-local IndexedDB and shared
   across tabs and the service worker. The public key accompanies signed

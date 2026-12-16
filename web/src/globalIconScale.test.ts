@@ -26,7 +26,7 @@ test("functional Button icons follow Matrix's global font scale", () => {
 
 test("Provider management marks and labels follow Matrix's global font scale", () => {
   assertEquals(
-    providerSurfaceSource.includes("? `calc(${size}px * var(--cowboy-font-scale, 1))`"),
+    providerSurfaceSource.includes("? `calc(${size}px * var(--matrix-font-scale, var(--cowboy-font-scale, 1)))`"),
     true,
   );
   assertEquals(providerSurfaceSource.includes('scaleWithFont="ui"'), true);
@@ -35,7 +35,7 @@ test("Provider management marks and labels follow Matrix's global font scale", (
   assertEquals(providerManagementSource.includes('fontSize: "0.8125rem"'), true);
   assertEquals(providerSurfaceSource.includes("data-provider-mark-stack"), true);
   assertEquals(
-    providerSurfaceSource.includes("? `calc(${size}px * var(--cowboy-font-scale, 1))`"),
+    providerSurfaceSource.includes("? `calc(${size}px * var(--matrix-font-scale, var(--cowboy-font-scale, 1)))`"),
     true,
   );
 });

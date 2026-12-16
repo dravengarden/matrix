@@ -65,7 +65,7 @@ test("repeated Markdown copy controls do not create backdrop blur layers", () =>
     /function CodeBlock[\s\S]*?(?=\n(?:class MarkdownCodeBoundary|function headingText))/,
   )?.[0];
   assert(codeBlock);
-  assert(codeBlock.includes('className="cowboy-copy-btn"'));
+  assert(codeBlock.includes('className="matrix-copy-btn"'));
   assertEquals(codeBlock.includes("backdropFilter"), false);
   assertEquals(codeBlock.includes("WebkitBackdropFilter"), false);
 });

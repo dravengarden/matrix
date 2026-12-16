@@ -158,7 +158,7 @@ test("a sent prompt becomes a Composer draft with each image in place", async ()
     imageTokensInText(draft.text).map((token) => token.id),
     draft.attachments.map((attachment) => attachment.id),
   );
-  assert(draft.text.includes(")\n \n还有 dialog  要尽可能利用屏幕空间![image](cowboy-att:"));
+  assert(draft.text.includes(")\n \n还有 dialog  要尽可能利用屏幕空间![image](matrix-att:"));
   assertEquals(draft.attachments[0]?.block, { type: "image", data: "aW1n", mimeType: "image/png" });
   assertEquals(draft.attachments[1]?.mimeType, "image/jpeg");
   // Text that could pair with a generated token keeps the images untokened.

@@ -144,7 +144,7 @@ export function ProductDevicesPanel({
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
               Run{" "}
-              <code>cowboy login {globalThis.location.origin}</code>, or start a
+              <code>matrix login {globalThis.location.origin}</code>, or start a
               Matrix ACP client, to authorize a separate client.
             </Typography>
           </Box>

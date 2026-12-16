@@ -10,6 +10,7 @@ import {
   type IdbPersistenceOwner,
   type ValuePersistence,
 } from "@cowboy/state-sync-idb";
+import { clearDualStorage, readDualStorage } from "./storageCompat";
 import { productSyncPrincipal } from "./productSyncIdentity.ts";
 import { productSessionSignal } from "./productSessionEnd.ts";
 import { isUiTelemetryBusy, recoverUiSpool } from "./uiTelemetry";
@@ -107,7 +108,8 @@ export interface SyncDatasetCache {
   forget(user: string): void;
 }
 
-const DATASET_CACHE_PREFIX = "cowboy:sync-dataset:";
+const DATASET_CACHE_PREFIX = "matrix:sync-dataset:";
+const LEGACY_DATASET_CACHE_PREFIX = "cowboy:sync-dataset:";
 
 export function localStorageDatasetCache(
   storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined = () => {
@@ -121,7 +123,11 @@ export function localStorageDatasetCache(
   return {
     read(user): SyncDataset | undefined {
       try {
-        const raw = storage()?.getItem(DATASET_CACHE_PREFIX + user);
+        const raw = readDualStorage(
+          DATASET_CACHE_PREFIX + user,
+          LEGACY_DATASET_CACHE_PREFIX + user,
+          storage(),
+        );
         return raw === null || raw === undefined
           ? undefined
           : decodeSyncDataset(JSON.parse(raw), user);
@@ -137,11 +143,7 @@ export function localStorageDatasetCache(
       }
     },
     forget(user): void {
-      try {
-        storage()?.removeItem(DATASET_CACHE_PREFIX + user);
-      } catch {
-        // nothing to forget
-      }
+      clearDualStorage(DATASET_CACHE_PREFIX + user, LEGACY_DATASET_CACHE_PREFIX + user, storage());
     },
   };
 }

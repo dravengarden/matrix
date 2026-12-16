@@ -15,7 +15,7 @@ digest, and publish derived scores rather than the source's numbers.
 | LMArena (text, WebDev/Code, agent) | human preference Elo | as named by vendor | Hugging Face dataset | `preference` axis only |
 | OpenRouter rankings | token share | no | Data API | `adoption` axis only; price-sensitive traffic bias |
 | Stack Overflow developer survey | tool and vendor usage | no | annual results | `adoption` axis only |
-| Cowboy managed-call ledger and pilots | real review outcomes, tokens, minutes | exact preset | Controller database (read-only), `cowboy call` | internal |
+| Matrix managed-call ledger and pilots | real review outcomes, tokens, minutes | exact preset | Controller database (read-only), `matrix call` | internal |
 
 Excluded until revived: Aider Polyglot (no current models; reported scoring
 exploit). Treat BenchLM, BenchLeader and similar aggregators as discovery only.

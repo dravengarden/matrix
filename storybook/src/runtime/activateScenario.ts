@@ -8,7 +8,7 @@ import { openSession } from "@cowboy/web/store";
 import { requestPickSession } from "@cowboy/web/sessionPickRequest";
 import { recordDesktopVisit } from "@cowboy/web/desktop/sessionVisits";
 import { PALETTE_DRAFT, type LiveScenarioId } from "./mockCowboyFixtures";
-import { mockCowboyServer } from "./mockCowboyServer";
+import { mockMatrixServer } from "./mockCowboyServer";
 
 export const LIVE_SCENARIOS: readonly LiveScenarioId[] = ["workspace", "approval", "empty", "palette"];
 
@@ -18,10 +18,10 @@ export function isLiveScenario(value: unknown): value is LiveScenarioId {
 
 /** Activate `scenario` on the mock server and persist its active session. */
 export function activateScenario(scenario: LiveScenarioId): string {
-  mockCowboyServer.activateScenario(scenario);
-  const activeId = mockCowboyServer.getInitialSessionId();
+  mockMatrixServer.activateScenario(scenario);
+  const activeId = mockMatrixServer.getInitialSessionId();
   if (scenario === "palette") {
-    const keys = mockCowboyServer.snapshotPreview().sessions
+    const keys = mockMatrixServer.snapshotPreview().sessions
       .filter((session) => session.trashed_at_ms === undefined)
       .map((session) => session.id);
     keys.splice(1, 0, `draft:${PALETTE_DRAFT.id}`);
@@ -33,11 +33,11 @@ export function activateScenario(scenario: LiveScenarioId): string {
   setActiveSessionId(activeId || null);
   try {
     if (activeId) {
-      globalThis.localStorage?.setItem("cowboy:active-session", activeId);
-      globalThis.localStorage?.setItem("cowboy:mobile-product", "agent");
-      globalThis.localStorage?.removeItem("cowboy.desktop.workView.v1");
+      globalThis.localStorage?.setItem("matrix:active-session", activeId);
+      globalThis.localStorage?.setItem("matrix:mobile-product", "agent");
+      globalThis.localStorage?.removeItem("matrix.desktop.workView.v1");
       globalThis.localStorage?.setItem(
-        "cowboy.desktop.tabs.v1",
+        "matrix.desktop.tabs.v1",
         JSON.stringify({
           tabs: [
             { key: activeId, pinned: false, preview: false },
@@ -49,8 +49,8 @@ export function activateScenario(scenario: LiveScenarioId): string {
         }),
       );
     } else {
-      globalThis.localStorage?.removeItem("cowboy:active-session");
-      globalThis.localStorage?.removeItem("cowboy.desktop.tabs.v1");
+      globalThis.localStorage?.removeItem("matrix:active-session");
+      globalThis.localStorage?.removeItem("matrix.desktop.tabs.v1");
     }
   } catch {
     /* ignore storage errors */
@@ -63,7 +63,7 @@ export function activateScenario(scenario: LiveScenarioId): string {
  * cleanup for the follow-up pick that covers a late surface mount.
  */
 export function focusScenarioSession(): (() => void) | undefined {
-  const activeId = mockCowboyServer.getInitialSessionId();
+  const activeId = mockMatrixServer.getInitialSessionId();
   if (!activeId) return undefined;
   setActiveSessionId(activeId);
   openSession(activeId);

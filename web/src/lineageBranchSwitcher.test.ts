@@ -12,7 +12,7 @@ import {
 import { buildEntries, type SwitcherEntry } from "./lineage/LineageTreeViews";
 import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
 import { managementEntryFixture } from "./providerManagement.fixture";
-import { createCowboyTheme } from "./theme";
+import { createMatrixTheme } from "./theme";
 import { UI_BORDER, UI_ICON, uiSize, uiTokenReferences } from "./ui/tokens/designTokens";
 import { resolvedTheme, themeForAppearance } from "./ui/themes/registry";
 
@@ -175,7 +175,7 @@ function paintDesktop(
   return renderToStaticMarkup(
     createElement(
       ThemeProvider,
-      { theme: createCowboyTheme(resolvedTheme(themeForAppearance(mode))) },
+      { theme: createMatrixTheme(resolvedTheme(themeForAppearance(mode))) },
       createElement(DesktopBranchSwitcherView, {
         sessionId: "current",
         entries: rows,

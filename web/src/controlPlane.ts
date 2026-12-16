@@ -5,6 +5,7 @@ import { isEvalsHash } from "./evals/route";
 import { useDraftRoute } from "./documents/navigation";
 import { useSyncExternalStore } from "react";
 import { persisted } from "@cowboy/state-store";
+import { createDualKeyStorage } from "./storageCompat";
 import { conn, useStoreSelector } from "./store";
 import {
   resolveWorkspaceBinding,
@@ -18,7 +19,8 @@ export type { WorkspaceBinding } from "./workspaceBinding";
 // planes can split behind this boundary without changing Mobile Shell.
 export const controlPlaneConnection = conn;
 
-const activeSessionStore = persisted<string | null>("cowboy:active-session", null, {
+const activeSessionStore = persisted<string | null>("matrix:active-session", null, {
+  ...createDualKeyStorage("matrix:active-session", "cowboy:active-session"),
   serialize: (id) => id ?? "",
   deserialize: (raw) => (raw === "" ? null : raw),
 });

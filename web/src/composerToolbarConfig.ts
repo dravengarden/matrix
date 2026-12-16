@@ -9,6 +9,7 @@ import {
   DEFAULT_COMPOSER_TOOLBAR,
   normalizeComposerToolbarOrder,
 } from "./composerToolbarModel";
+import { createDualKeyStorage } from "./storageCompat";
 
 export { DEFAULT_COMPOSER_TOOLBAR } from "./composerToolbarModel";
 
@@ -24,9 +25,10 @@ export function normalizeComposerToolbar(value: unknown): string[] {
 }
 
 const store = persisted<string[]>(
-  "cowboy:composer-toolbar",
+  "matrix:composer-toolbar",
   [...DEFAULT_COMPOSER_TOOLBAR],
   {
+    ...createDualKeyStorage("matrix:composer-toolbar", "cowboy:composer-toolbar"),
     serialize: (v) => JSON.stringify(v),
     deserialize: (s) => {
       try {

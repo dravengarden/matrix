@@ -1,4 +1,5 @@
 import { apiFetchJson } from "./api/httpClient";
+import { clearDualStorage, readDualStorage } from "./storageCompat";
 import { fetchProviderAccountsRaw, putProviderAccountsRaw } from "./api/providerApi";
 import { useEffect, useRef, useState } from "react";
 import { latestProviderEntries, useProviderCatalog } from "./providerCatalog";
@@ -192,7 +193,8 @@ export function useSubscriptionManagementController() {
   const alive = useRef(false);
   const loading = useRef(0);
   const owner = productSyncPrincipal();
-  const journalKey = `cowboy:subscription-write:${owner ?? "unbound"}`;
+  const journalKey = `matrix:subscription-write:${owner ?? "unbound"}`;
+  const legacyJournalKey = `cowboy:subscription-write:${owner ?? "unbound"}`;
   const live = () =>
     alive.current && !productSessionSignal().aborted && owner === productSyncPrincipal();
   async function load() {
@@ -217,11 +219,11 @@ export function useSubscriptionManagementController() {
   useEffect(() => {
     alive.current = true;
     try {
-      const saved = sessionStorage.getItem(journalKey);
+      const saved = readDualStorage(journalKey, legacyJournalKey, sessionStorage);
       if (saved) {
         const value: unknown = JSON.parse(saved);
         if (obsoletePendingSubscription(value)) {
-          sessionStorage.removeItem(journalKey);
+          clearDualStorage(journalKey, legacyJournalKey, sessionStorage);
           setError(
             "A pending change to a retired legacy default card was discarded. Legacy cards are retired; nothing needs to be retried.",
           );
@@ -259,6 +261,7 @@ export function useSubscriptionManagementController() {
       journalReady,
       live,
       journalKey,
+      legacyJournalKey,
       setBusy,
       setPending,
       setError,
@@ -310,6 +313,7 @@ async function commitSubscriptionChange(
     journalReady: boolean;
     live: () => boolean;
     journalKey: string;
+    legacyJournalKey: string;
     setBusy: (value: boolean) => void;
     setPending: (value: Pending | undefined) => void;
     setError: (value: string) => void;
@@ -325,6 +329,7 @@ async function commitSubscriptionChange(
     journalReady,
     live,
     journalKey,
+    legacyJournalKey,
     setBusy,
     setPending,
     setError,
@@ -349,7 +354,7 @@ async function commitSubscriptionChange(
     const result = (await apiFetchJson(response)) as { status?: string; error?: { code?: string } };
     if (!live()) return false;
     if (response.ok && result.status === "committed") {
-      sessionStorage.removeItem(journalKey);
+      clearDualStorage(journalKey, legacyJournalKey, sessionStorage);
       setPending(undefined);
       setError("");
       setLabel("");
@@ -365,14 +370,14 @@ async function commitSubscriptionChange(
       await load();
       return true;
     } else if (response.status === 409 && result.error?.code === "revision_conflict") {
-      sessionStorage.removeItem(journalKey);
+      clearDualStorage(journalKey, legacyJournalKey, sessionStorage);
       setPending(undefined);
       setError(
         "Subscriptions changed elsewhere. Review the refreshed list before applying your change again.",
       );
       await load();
     } else if (subscriptionWriteRejected(response.status, result.error?.code)) {
-      sessionStorage.removeItem(journalKey);
+      clearDualStorage(journalKey, legacyJournalKey, sessionStorage);
       setPending(undefined);
       setError(subscriptionRejectionText(result.error!.code!));
       await load();
