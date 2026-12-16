@@ -3381,6 +3381,7 @@ async fn run_login(
         }
     }
     let process = network_policy::authentication_process_with_network(
+        &provider,
         &command,
         &arguments,
         &environment,

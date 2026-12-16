@@ -1680,3 +1680,31 @@ test("only the signed executor choice reaches the hook environment", () => {
   assert.equal(agyEnvironment(env, "/rt", { executor: true }).COWBOY_HOOK_EXECUTOR, "executor-v1");
   assert.equal(agyEnvironment(env, "/rt", { managed: true }).COWBOY_HOOK_EXECUTOR, undefined);
 });
+
+test("split agy forwards only the scoped loopback HTTP CONNECT environment", () => {
+  const proxy = "http://127.0.0.1:43111";
+  const env = {
+    HOME: "/h",
+    HTTP_PROXY: proxy,
+    HTTPS_PROXY: proxy,
+    NO_PROXY: "127.0.0.1,localhost",
+    NODE_USE_ENV_PROXY: "1",
+    ALL_PROXY: "socks://host",
+  };
+  const result = agyEnvironment(env, "/rt", { direct: true });
+  for (const name of ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "NODE_USE_ENV_PROXY"]) {
+    assert.equal(result[name], env[name]);
+  }
+  assert.equal(result.ALL_PROXY, undefined);
+  for (const override of [
+    { NODE_USE_ENV_PROXY: undefined },
+    { HTTP_PROXY: "http://host:80", HTTPS_PROXY: "http://host:80" },
+    { NO_PROXY: "*" },
+  ]) {
+    assert.equal(agyEnvironment({ ...env, ...override }, "/rt").HTTP_PROXY, undefined);
+  }
+  assert.equal(
+    agyEnvironment({ HOME: "/h" }, "/rt", { native: true, realHome: "/home" }).HTTP_PROXY,
+    undefined,
+  );
+});

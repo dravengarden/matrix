@@ -44,7 +44,9 @@ fn wrap_probe(
             configure_home(command, &home);
             home
         };
-        return Ok(Some(FloorUnit::helper(command)?.retain_home(home)));
+        return Ok(Some(
+            FloorUnit::helper(&provider, command)?.retain_home(home),
+        ));
     }
     Ok(None)
 }

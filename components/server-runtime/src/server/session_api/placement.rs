@@ -458,6 +458,8 @@ async fn preview_filters_incompatible_installed_generations_and_staging_requires
     req.preset = None;
     req.provider = "antigravity".into();
     assert!(!compatible(state, &req, "hawk", &generation, &inventory).await);
+    req.machine_id = "ovh".into();
+    assert!(!compatible(state, &req, "ovh", &generation, &inventory).await);
 }
 
 #[tokio::test]

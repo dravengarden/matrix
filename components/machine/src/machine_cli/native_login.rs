@@ -143,6 +143,7 @@ async fn run(
         }
     }
     let (mut process, mut unit_guard) = network_policy::authentication_process_with_network(
+        provider,
         &prepared.command,
         &arguments,
         &environment,
@@ -443,6 +444,7 @@ mod tests {
             sessions,
         };
         let (mut command, mut unit) = network_policy::authentication_process_with_network(
+            "claude-code",
             Path::new("false"),
             &[],
             &BTreeMap::new(),

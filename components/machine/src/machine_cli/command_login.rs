@@ -653,13 +653,31 @@ mod confinement_tests {
             network,
             Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1)
         );
-        let (wrapped, mut unit) = network_policy::authentication_process_with_network(
-            Path::new("/fixture/agy"),
-            &[],
-            &BTreeMap::new(),
-            &cowboy_provider_sdk::AuthTerminal::Pipes,
-            root.path(),
-            network,
+        let (wrapped, mut unit) = crate::machine_floor::with_profile(|| {
+            network_policy::authentication_process_with_network(
+                "antigravity",
+                Path::new("/fixture/agy"),
+                &[],
+                &BTreeMap::new(),
+                &cowboy_provider_sdk::AuthTerminal::Pipes,
+                root.path(),
+                network,
+            )
+        });
+        let argv: Vec<_> = wrapped
+            .as_std()
+            .get_args()
+            .map(|a| a.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            argv[argv.len() - 5..],
+            [
+                "/matrix-warp-enter",
+                "--proxy-socket",
+                "/proxy.sock",
+                "--",
+                "/fixture/agy"
+            ]
         );
         assert_eq!(wrapped.as_std().get_program(), "systemd-run");
         assert!(
@@ -693,6 +711,7 @@ mod confinement_tests {
             sessions: Default::default(),
         };
         let unconfined = network_policy::authentication_process_with_network(
+            "antigravity",
             Path::new("/fixture/agy"),
             &[],
             &BTreeMap::new(),

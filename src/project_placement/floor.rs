@@ -108,12 +108,14 @@ struct Rules {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Google {
-    runtime: Runtime,
+    runtime: Box<Runtime>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Runtime {
     antigravity: Rule,
+    #[serde(default)]
+    ultra: Option<Rule>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,8 +160,16 @@ impl Policy {
                 == 1,
             "ambiguous or missing egress enrollment"
         );
-        for (vendor, minimum) in VENDOR_FLOOR_REQUIRED {
-            let rule = policy.rule(vendor);
+        let required =
+            VENDOR_FLOOR_REQUIRED.map(|(vendor, minimum)| (vendor, minimum, policy.rule(vendor)));
+        let ultra = policy
+            .vendor
+            .google
+            .runtime
+            .ultra
+            .as_ref()
+            .map(|rule| (Vendor::Antigravity, &[Tag::AntigravityRuntime][..], rule));
+        for (vendor, minimum, rule) in required.into_iter().chain(ultra) {
             // Preserve the original single-OVH Antigravity selector. Multi-host
             // rules always need an explicit runtime tag, independent of egress.
             let legacy = vendor == Vendor::Antigravity
@@ -531,6 +541,38 @@ exactly_one_machine = false
         assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_ok());
         proof.address = "192.168.0.57".parse().unwrap();
         assert!(policy.verify(Vendor::Antigravity, Some(&proof)).is_err());
+    }
+
+    #[test]
+    fn scoped_egress_optional_ultra_reader() {
+        let text = multi_host();
+        assert!(
+            Policy::parse(&text)
+                .unwrap()
+                .vendor
+                .google
+                .runtime
+                .ultra
+                .is_none()
+        );
+        let rule = &text[text.find("[vendor.google.runtime.antigravity]").unwrap()..];
+        let ultra = rule.replace(".antigravity]", ".ultra]");
+        assert!(
+            Policy::parse(&format!("{text}{ultra}"))
+                .unwrap()
+                .vendor
+                .google
+                .runtime
+                .ultra
+                .is_some()
+        );
+        assert!(
+            Policy::parse(&format!(
+                "{text}{}",
+                ultra.replace("ipv4_only_v1", "default")
+            ))
+            .is_err()
+        );
     }
 
     #[test]

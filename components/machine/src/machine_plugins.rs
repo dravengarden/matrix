@@ -4627,7 +4627,7 @@ async fn start_usage_sidecar(
         .envs(usage_sidecar_environment(context, sidecar)?);
     let unit = if crate::machine_floor::required(&package.manifest.id) {
         crate::machine_floor::check(&package.manifest.id)?;
-        Some(FloorUnit::helper(&mut command)?)
+        Some(FloorUnit::helper(&package.manifest.id, &mut command)?)
     } else {
         None
     };

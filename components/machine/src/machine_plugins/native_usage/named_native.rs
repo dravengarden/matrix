@@ -236,7 +236,13 @@ impl MachinePluginStore {
         cancel_tx: Arc<tokio::sync::watch::Sender<u64>>,
         cancel_rx: tokio::sync::watch::Receiver<u64>,
     ) -> Result<Value> {
-        let (cmd, unit_guard) = direct_named_native_usage_command(command, args, home, network)?;
+        let (cmd, unit_guard) = direct_named_native_usage_command(
+            invocation.provider_id(),
+            command,
+            args,
+            home,
+            network,
+        )?;
         self.run_named_native_usage_command(
             invocation,
             cmd,
@@ -442,6 +448,7 @@ impl Drop for UsageUnitGuard {
 }
 
 fn direct_named_native_usage_command(
+    provider: &str,
     command: &Path,
     args: &[String],
     home: &Path,
@@ -487,7 +494,10 @@ fn direct_named_native_usage_command(
                 cmd.arg(format!("--setenv={cert_var}={value}"));
             }
         }
-        cmd.arg("--").arg(command).args(args);
+        cmd.arg("--")
+            .args(crate::machine_floor::egress_args(provider))
+            .arg(command)
+            .args(args);
         return Ok((cmd, UsageUnitGuard::new(Some(unit))));
     }
     #[cfg(not(target_os = "linux"))]
@@ -1162,13 +1172,17 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn direct_named_native_usage_unsets_proxy_environment() {
+        const USAGE: &str = "--cowboy-usage";
         let home = tempfile::tempdir().unwrap();
-        let (cmd, mut guard) = direct_named_native_usage_command(
-            Path::new("/fixture/cli"),
-            &["--cowboy-usage".to_owned()],
-            home.path(),
-            Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
-        )
+        let (cmd, mut guard) = crate::machine_floor::with_profile(|| {
+            direct_named_native_usage_command(
+                "antigravity",
+                Path::new("/fixture/cli"),
+                &[USAGE.to_owned()],
+                home.path(),
+                Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1),
+            )
+        })
         .unwrap();
         guard.disarm();
         let args: Vec<String> = cmd
@@ -1176,6 +1190,17 @@ mod tests {
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
+        assert_eq!(
+            args[args.len() - 6..],
+            [
+                "/matrix-warp-enter",
+                "--proxy-socket",
+                "/proxy.sock",
+                "--",
+                "/fixture/cli",
+                USAGE
+            ]
+        );
         assert!(args.iter().any(|arg| {
             arg.starts_with("--property=UnsetEnvironment=")
                 && arg.contains("HTTPS_PROXY")

@@ -23,19 +23,20 @@ pub(crate) async fn prepare(
     if protocol < required {
         return;
     }
-    let outcome = if pending.machine_id == machine_id {
-        prepare_colocated_with_in_place(
-            &pending,
-            &roots,
-            &workspaces,
-            protocol >= COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION,
-        )
-        .await
-    } else {
-        Outcome::Refused {
-            code: Refusal::WorkspaceNotConfigured,
-        }
-    };
+    let outcome =
+        if pending.machine_id == machine_id && !crate::machine_floor::scoped("antigravity") {
+            prepare_colocated_with_in_place(
+                &pending,
+                &roots,
+                &workspaces,
+                protocol >= COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION,
+            )
+            .await
+        } else {
+            Outcome::Refused {
+                code: Refusal::WorkspaceNotConfigured,
+            }
+        };
     let _ = events.send(MachineEvent::ColocatedWorkspacePrepared {
         request_id,
         preparation_id: pending.preparation_id,

@@ -74,6 +74,13 @@ impl EgressConnection {
         let Some(raw) = text.strip_prefix(PREFIX) else {
             return false;
         };
+        // A hint can only accelerate a challenge, never grant or extend evidence.
+        if text == GOOGLE_REFRESH {
+            if self.boot.is_some() && !self.token.is_retired() {
+                self.refresh.reset_after(RECHECK);
+            }
+            return true;
+        }
         // Keep the last valid observation visible through signature verification.
         let replacement = self.validate(raw, now_ms);
         self.publish(replacement);
@@ -350,6 +357,12 @@ mod tests {
         let nonce = String::from_utf8(link.challenge().await).unwrap();
         let response = sign(facts.clone(), "epoch", nonce[PREFIX.len()..].into());
         assert!(link.consume(&response, 1000));
+        assert!(allowed());
+        assert!(link.consume(GOOGLE_REFRESH, 1000));
+        assert!(allowed());
+        tokio::time::timeout(Duration::from_secs(2), link.challenge())
+            .await
+            .unwrap();
         assert!(allowed());
         // Simulate admission between verification and publication of a refresh.
         let nonce = "fresh".to_string();

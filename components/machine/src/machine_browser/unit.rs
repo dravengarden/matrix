@@ -891,7 +891,8 @@ mod tests {
             arguments: vec!["run".into(), "--display".into(), ":7".into()],
         };
         launch.floor_confined = true;
-        let restricted = systemd_run_arguments(&launch);
+        let restricted = crate::machine_floor::with_profile(|| systemd_run_arguments(&launch));
+        assert!(!restricted.iter().any(|a| a == "--proxy-socket"));
         assert!(
             restricted
                 .iter()

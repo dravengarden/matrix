@@ -871,12 +871,18 @@ pub(super) fn invalid_execution_binding(session: &StartSession) -> bool {
     })
 }
 
+pub(super) fn append_worker(command: &mut Command, session: &StartSession, worker: &Path) {
+    command
+        .args(crate::machine_floor::egress_args(&session.provider))
+        .arg(worker);
+}
+
 fn validate_colocated_launch(
     session: &StartSession,
     provider: Option<&ProviderLaunchContext>,
 ) -> Result<()> {
     ensure!(
-        colocated_launch(session).is_some(),
+        !crate::machine_floor::scoped(&session.provider) && colocated_launch(session).is_some(),
         "colocated_admission_unavailable"
     );
     let installed =

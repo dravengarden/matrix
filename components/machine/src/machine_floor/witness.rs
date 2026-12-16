@@ -156,7 +156,11 @@ impl Witness {
     }
 }
 
-async fn observe(key: MachineIdentity, epoch: String, challenge: String) -> Result<(bool, String)> {
+async fn observe(
+    key: MachineIdentity,
+    epoch: String,
+    challenge: String,
+) -> Result<(bool, bool, String)> {
     let capable = probe().await.is_ok();
     tokio::task::spawn_blocking(move || {
         let (ipv4_egress, global_ipv6_route, boot_id) = routes()?;
@@ -173,6 +177,7 @@ async fn observe(key: MachineIdentity, epoch: String, challenge: String) -> Resu
         let signature = key.sign(&facts.proof(&epoch, &challenge)?)?;
         Ok((
             capable,
+            facts.authorized.google,
             serde_json::to_string(&Reply {
                 challenge,
                 facts,
@@ -214,6 +219,7 @@ async fn serve(
         let mut changes = tokio::time::interval(Duration::from_millis(500));
         let previous = routes().ok();
         let mut next = challenge;
+        let mut google = false;
         loop {
             let response = observe(key.clone(), epoch.clone(), next);
             tokio::pin!(response);
@@ -254,10 +260,17 @@ async fn serve(
                             );
                             break None;
                         }
+                        if !pending && let Some((ip,_,_))=current.as_ref()
+                            && let Some(authorized)=egress::google_authorized(*ip)
+                            && google!=authorized {
+                            google=authorized;
+                            // A health transition never revokes the shared route permit.
+                            if tx.send(Message::Text(GOOGLE_REFRESH.into())).is_err() { return; }
+                        }
                     }
                     value = &mut response, if pending => {
                         pending = false;
-                        let Ok((capable, raw)) = value else {
+                        let Ok((capable, authorized_google, raw)) = value else {
                             let current_ip = address().ok();
                             let current_digest = super::current_floor_digest();
                             super::p10_runtime::on_local_drift_or_probe_failure(
@@ -278,6 +291,7 @@ async fn serve(
                         }
                         let Some(p) = lifetime.0.upgrade() else { return };
                         if tx.send(Message::Text(format!("{PREFIX}{raw}").into())).is_err() { return; }
+                        google = authorized_google;
                         *p.observed.lock() = capable.then(Instant::now);
                     }
                     challenge = challenges.recv() => {

@@ -31,7 +31,7 @@ fn restricted_args(env: &mut BTreeMap<String, String>, plugin: bool) -> Result<V
     env.retain(|name, _| {
         !matches!(
             name.to_ascii_lowercase().as_str(),
-            "http_proxy" | "https_proxy" | "all_proxy"
+            "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy"
         )
     });
     let names: Vec<_> = env.keys().cloned().collect();
@@ -99,6 +99,7 @@ pub fn plugin_until(
         check(id)?;
         let (unit, mut wrapped) = unit_args(env, true)?;
         wrapped.push(serde_json::to_string(&expires_at_ms)?);
+        wrapped.extend(egress_args(id));
         wrapped.append(command);
         *command = wrapped;
         return Ok(Some(unit));
@@ -106,7 +107,7 @@ pub fn plugin_until(
     Ok(None)
 }
 
-pub fn helper(command: &mut tokio::process::Command) -> Result<String> {
+pub fn helper(id: &str, command: &mut tokio::process::Command) -> Result<String> {
     let original = command.as_std();
     let mut env = BTreeMap::new();
     for (key, value) in original.get_envs() {
@@ -127,12 +128,35 @@ pub fn helper(command: &mut tokio::process::Command) -> Result<String> {
     }
     wrapped
         .args(&args[1..])
+        .args(egress_args(id))
         .arg(original.get_program())
         .args(original.get_args())
         .env_clear()
         .envs(env);
     *command = wrapped;
     Ok(unit)
+}
+
+fn loopback_only(dev: &str) -> bool {
+    let mut interfaces = dev.lines().skip(2);
+    interfaces
+        .next()
+        .and_then(|line| line.split_once(':'))
+        .is_some_and(|(name, _)| name.trim() == "lo")
+        && interfaces.next().is_none()
+}
+
+pub(crate) fn isolated(pid: Option<u32>) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let pid = pid.filter(|pid| *pid > 0).context("missing worker PID")?;
+    let proc = PathBuf::from(format!("/proc/{pid}"));
+    ensure!(
+        std::fs::metadata(proc.join("ns/net"))?.ino()
+            != std::fs::metadata("/proc/self/ns/net")?.ino()
+            && loopback_only(&std::fs::read_to_string(proc.join("net/dev"))?),
+        "machine_floor_failed_confinement"
+    );
+    Ok(())
 }
 
 fn main_pid_matches(text: &str, pid: Option<u32>) -> bool {
@@ -160,7 +184,7 @@ pub async fn verify_unit_pid(unit: &str, pid: Option<u32>) -> Result<()> {
     verify_unit_pid_output(output.status.success(), text, pid)
 }
 
-pub async fn verify_unit(unit: &str, pid: Option<u32>) -> Result<()> {
+pub async fn verify_unit(unit: &str, pid: Option<u32>, scoped: bool) -> Result<()> {
     let output = tokio::time::timeout(
         Duration::from_secs(3),
         tokio::process::Command::new("systemctl")
@@ -175,20 +199,25 @@ pub async fn verify_unit(unit: &str, pid: Option<u32>) -> Result<()> {
             .output(),
     )
     .await??;
-    let text = std::str::from_utf8(&output.stdout)?;
+    ensure!(output.status.success(), "machine_floor_failed_confinement");
+    verify_properties(std::str::from_utf8(&output.stdout)?, pid, scoped)
+}
+fn verify_properties(text: &str, pid: Option<u32>, scoped: bool) -> Result<()> {
     let families = text
         .lines()
         .find_map(|s| s.strip_prefix("RestrictAddressFamilies="))
         .context("missing confinement")?;
     ensure!(
-        output.status.success()
-            && families
-                .split_whitespace()
-                .collect::<std::collections::BTreeSet<_>>()
-                == ["AF_INET", "AF_UNIX", "AF_NETLINK"].into_iter().collect()
+        families
+            .split_whitespace()
+            .collect::<std::collections::BTreeSet<_>>()
+            == ["AF_INET", "AF_UNIX", "AF_NETLINK"].into_iter().collect()
             && main_pid_matches(text, pid),
         "machine_floor_failed_confinement"
     );
+    if scoped {
+        isolated(pid)?;
+    }
     Ok(())
 }
 
@@ -207,6 +236,66 @@ fn anthropic_never_leaves_floor_machine_floor_helper_argv() {
         assert!(!env.contains_key("https_proxy"));
         assert!(!args.join(" ").contains("-value"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_egress_requires_peer_main_pid_and_private_loopback() {
+    let pid = std::process::id();
+    let unit = format!("MainPID={pid}\nRestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK");
+    assert!(verify_properties(&unit, Some(pid), false).is_ok());
+    assert!(verify_properties(&unit, Some(pid + 1), false).is_err());
+    assert!(verify_properties(&unit, Some(pid), true).is_err());
+    assert!(loopback_only("header\nheader\n lo: 0\n"));
+    for dev in [
+        "",
+        "header\nheader\n",
+        "header\nheader\n lo: 0\neth0: 0",
+        "header\nheader\neth0: 0",
+    ] {
+        assert!(!loopback_only(dev));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_egress_wraps_fallback_usage_and_refresh_after_env_rebuild() {
+    with_profile(|| {
+        TEST_RUNNER.sync_scope("runner".into(), || {
+            TEST_ADMITTED_VENDOR.sync_scope("antigravity", || {
+                let mut argv = vec!["collector".into()];
+                plugin_until("antigravity", &mut argv, Some(123), &mut BTreeMap::new()).unwrap();
+                assert_eq!(
+                    argv[argv.len() - 6..],
+                    [
+                        "123",
+                        "/matrix-warp-enter",
+                        "--proxy-socket",
+                        "/proxy.sock",
+                        "--",
+                        "collector"
+                    ]
+                );
+                let mut cmd = tokio::process::Command::new("refresh");
+                helper("antigravity", &mut cmd).unwrap();
+                let args: Vec<_> = cmd
+                    .as_std()
+                    .get_args()
+                    .map(|a| a.to_str().unwrap())
+                    .collect();
+                assert_eq!(
+                    args[args.len() - 5..],
+                    [
+                        "/matrix-warp-enter",
+                        "--proxy-socket",
+                        "/proxy.sock",
+                        "--",
+                        "refresh"
+                    ]
+                );
+            })
+        })
+    });
 }
 
 #[cfg(test)]

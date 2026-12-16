@@ -1279,8 +1279,8 @@ impl FloorUnit {
         }
         Ok(())
     }
-    pub(super) fn helper(command: &mut tokio::process::Command) -> Result<Self> {
-        let unit = Self::prepare(crate::machine_floor::process::helper(command)?)?;
+    pub(super) fn helper(id: &str, command: &mut tokio::process::Command) -> Result<Self> {
+        let unit = Self::prepare(crate::machine_floor::process::helper(id, command)?)?;
         unit.bind()?;
         Ok(unit)
     }

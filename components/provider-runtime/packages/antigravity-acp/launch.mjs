@@ -1273,6 +1273,23 @@ export function agyEnvironment(
     // Do not forward the worker's execution descriptor or authentication env.
     nativeDevelopmentEnvironment(closed, environment, realHome);
   }
+  // Only the split worker's loopback CONNECT forwarder is trusted.
+  const proxy = environment.HTTP_PROXY;
+  if (
+    !native &&
+    /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(proxy) &&
+    Number(proxy.split(":").at(-1)) <= 65535 &&
+    environment.HTTPS_PROXY === proxy &&
+    environment.NO_PROXY === "127.0.0.1,localhost" &&
+    environment.NODE_USE_ENV_PROXY === "1"
+  ) {
+    Object.assign(closed, {
+      HTTP_PROXY: proxy,
+      HTTPS_PROXY: proxy,
+      NO_PROXY: environment.NO_PROXY,
+      NODE_USE_ENV_PROXY: "1",
+    });
+  }
   Object.assign(closed, hookEnvironment(managed));
   if (executor && !managed) closed.COWBOY_HOOK_EXECUTOR = "executor-v1";
   if (!direct && !managed) {

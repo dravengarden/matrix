@@ -713,7 +713,7 @@ impl EgressBridge {
 
     pub fn consume(&mut self, text: &str, now_ms: i64) -> bool {
         let handled = self.inner.consume(text, now_ms);
-        if handled {
+        if handled && text != crate::project_placement::observation::GOOGLE_REFRESH {
             let now = global_egress_tracker().monotonic_secs();
             let _ = global_egress_tracker().record_signed_reply(
                 &self.machine,

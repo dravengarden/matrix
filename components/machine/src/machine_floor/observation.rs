@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::Ipv4Addr;
 
+pub const GOOGLE_REFRESH: &str = "matrix.egress_facts.v1:refresh-google";
 pub const PREFIX: &str = "matrix.egress_facts.v1:";
 // Both sides validate the route observation even when a LAN address is not pinned.
 pub fn valid_address(ip: Ipv4Addr) -> bool {

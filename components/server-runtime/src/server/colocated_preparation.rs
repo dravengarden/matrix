@@ -19,21 +19,31 @@ pub(super) fn direct_native(provider: &str, runtime: &str, development: &str) ->
     provider == "antigravity" && runtime == development && runtime != "local" && !runtime.is_empty()
 }
 
+// The resident-only profile is deliberately absent from the worker wire.
+// OVH is the split-only Google runtime in the Stage 1 deployment.
+fn permits_colocation(machine: &str) -> bool {
+    machine != "ovh"
+}
+
 pub(super) fn supports_generation(
     state: &AppState,
     machine: &str,
     version: &str,
     digest: &str,
 ) -> bool {
-    state.machine_control.machine_supports(
-        machine,
-        crate::machine_protocol::COLOCATED_WORKSPACE_PROTOCOL_VERSION,
-    ) && state
-        .provider_catalog
-        .package("antigravity", version, digest)
-        .is_some_and(|package| {
-            crate::execution_environment::supports_direct_native(&package.manifest.runtime)
-        })
+    // OVH Google workers require a remote executor. Existing colocated
+    // Antigravity sessions cannot resume there after the floor switch.
+    permits_colocation(machine)
+        && state.machine_control.machine_supports(
+            machine,
+            crate::machine_protocol::COLOCATED_WORKSPACE_PROTOCOL_VERSION,
+        )
+        && state
+            .provider_catalog
+            .package("antigravity", version, digest)
+            .is_some_and(|package| {
+                crate::execution_environment::supports_direct_native(&package.manifest.runtime)
+            })
 }
 
 fn new_intent(
@@ -615,6 +625,9 @@ fn colocated_rejected_prompt_cannot_schedule_retry() {
 #[cfg(test)]
 #[test]
 fn colocated_registration_uses_only_equal_antigravity_machines() {
+    assert!(permits_colocation("hawk"));
+    assert!(permits_colocation("falcon"));
+    assert!(!permits_colocation("ovh"));
     assert!(direct_native("antigravity", "hawk", "hawk"));
     assert!(!direct_native("antigravity", "ovh", "hawk"));
     assert!(!direct_native("claude-code", "hawk", "hawk"));

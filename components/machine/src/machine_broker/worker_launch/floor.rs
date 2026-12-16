@@ -111,12 +111,30 @@ async fn apply_worker_network_with<'a, F, Fut>(
     }
 }
 
+// A retained worker may not declare its provider until after Welcome.
+fn scoped_worker_allowed(launch: &StartSession, pid: Option<u32>) -> bool {
+    !crate::machine_floor::scoped(&launch.provider)
+        || (launch
+            .execution_binding
+            .as_ref()
+            .is_some_and(|b| !b.is_colocated())
+            && crate::machine_floor::process::isolated(pid).is_ok())
+}
+
 impl Broker {
     pub(in crate::machine_broker) fn worker_network(
         &self,
         session: &StartSession,
         provider: Option<&ProviderLaunchContext>,
     ) -> Result<Option<RuntimeNetworkPolicy>> {
+        ensure!(
+            !crate::machine_floor::scoped(&session.provider)
+                || session
+                    .execution_binding
+                    .as_ref()
+                    .is_some_and(|b| !b.is_colocated()),
+            "scoped egress requires split execution"
+        );
         let network = provider.and_then(|p| p.network);
         if crate::machine_floor::required(&session.provider) {
             self.args
@@ -153,7 +171,7 @@ impl Broker {
     }
 
     fn peer_floor_confined(peer: &WorkerPeer, launch: &StartSession) -> bool {
-        peer.floor_confined
+        (peer.floor_confined && scoped_worker_allowed(launch, peer.peer_pid))
             || (peer.host_cgroup_confined && Self::launch_allows_host_cgroup_confinement(launch))
     }
 
@@ -170,10 +188,20 @@ impl Broker {
             return;
         }
         let unit = format!("{}.service", worker_unit_name(&self.args.socket, id));
-        let unit_verified = crate::machine_floor::process::verify_unit(&unit, pid)
+        let provider = self
+            .workers
+            .lock()
+            .get(id)
+            .and_then(|p| p.snapshot.launch.as_ref().map(|l| l.provider.clone()));
+        let provider =
+            provider.or_else(|| self.sessions.lock().get(id).map(|s| s.provider.clone()));
+        let scoped = provider
+            .as_deref()
+            .is_some_and(crate::machine_floor::scoped);
+        let unit_verified = crate::machine_floor::process::verify_unit(&unit, pid, scoped)
             .await
             .is_ok();
-        let host_cgroup_verified = if !unit_verified {
+        let host_cgroup_verified = if !unit_verified && !scoped {
             #[cfg(target_os = "linux")]
             {
                 if let Some(cfg) = self.args.host_ipv4_only_egress.as_ref() {
@@ -244,7 +272,8 @@ impl Broker {
             let launch = peer.snapshot.launch.as_ref();
             (
                 launch.map(|l| l.provider.clone()),
-                peer.floor_confined,
+                peer.floor_confined
+                    && launch.is_some_and(|l| scoped_worker_allowed(l, peer.peer_pid)),
                 peer.host_cgroup_confined
                     && launch.is_some_and(Self::launch_allows_host_cgroup_confinement),
             )
@@ -621,6 +650,7 @@ mod network_policy_tests {
                     let peer = workers.get_mut(&colocated.session_id).unwrap();
                     peer.snapshot = snapshot;
                     peer.floor_binding = binding;
+                    crate::machine_floor::with_profile(||assert!(!broker.floor_prompt_allowed(peer)));
                     assert!(
                         broker.floor_prompt_allowed(peer),
                         "colocated direct-native antigravity with host_cgroup_confined must allow prompts"
@@ -655,6 +685,12 @@ mod network_policy_tests {
                     let mut workers = broker.workers.lock();
                     let peer = workers.get_mut(&split.session_id).unwrap();
                     peer.snapshot = split_snapshot;
+                    crate::machine_floor::with_profile(|| {
+                        peer.floor_confined=true;
+                        peer.peer_pid=Some(std::process::id());
+                        assert!(!Broker::peer_floor_confined(peer,&split));
+                        peer.floor_confined=false;
+                    });
                     peer.floor_binding = Some((
                         split.provider.clone(),
                         split.provider_generation_digest.clone(),
@@ -709,4 +745,51 @@ mod network_policy_tests {
             })
             .await;
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scoped_egress_wraps_entire_worker_and_refuses_colocated() {
+    let mut session = colocated_antigravity_session();
+    crate::machine_floor::with_profile(|| {
+        assert!(
+            validate_colocated_launch(&session, None)
+                .unwrap_err()
+                .to_string()
+                .contains("colocated_admission_unavailable")
+        );
+        assert!(!scoped_worker_allowed(&session, Some(std::process::id())));
+        for id in [
+            "antigravity",
+            "antigravity.google",
+            "codex",
+            "claude-code",
+            "matrix-pi-anthropic",
+            "matrix-pi-openai",
+            "machine-browser",
+        ] {
+            session.provider = id.into();
+            let mut cmd = Command::new("systemd-run");
+            append_worker(&mut cmd, &session, Path::new("/matrix-acp-worker"));
+            let args: Vec<_> = cmd
+                .as_std()
+                .get_args()
+                .map(|a| a.to_str().unwrap())
+                .collect();
+            if id.starts_with("antigravity") {
+                assert_eq!(
+                    args,
+                    [
+                        "/matrix-warp-enter",
+                        "--proxy-socket",
+                        "/proxy.sock",
+                        "--",
+                        "/matrix-acp-worker"
+                    ]
+                );
+            } else {
+                assert_eq!(args, ["/matrix-acp-worker"]);
+            }
+        }
+    });
 }

@@ -6,7 +6,7 @@ mod floor;
 #[path = "../components/machine/src/machine_floor/immutable.rs"]
 mod immutable;
 #[path = "../components/machine/src/machine_floor/observation.rs"]
-mod observation;
+pub(crate) mod observation;
 use anyhow::ensure;
 pub use floor::EgressConnection;
 #[cfg(test)]

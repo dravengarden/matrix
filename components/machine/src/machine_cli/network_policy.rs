@@ -65,6 +65,7 @@ impl Drop for TransientUnitGuard {
 }
 
 pub(super) fn authentication_process_with_network(
+    provider: &str,
     command: &Path,
     arguments: &[String],
     environment: &BTreeMap<String, String>,
@@ -136,7 +137,9 @@ pub(super) fn authentication_process_with_network(
         for (key, value) in unit_env {
             process.arg(format!("--setenv={key}={value}"));
         }
-        process.arg("--");
+        process
+            .arg("--")
+            .args(crate::machine_floor::egress_args(provider));
         match terminal {
             cowboy_provider_sdk::AuthTerminal::Pipes => {
                 process.arg(command);

@@ -96,6 +96,7 @@ pub(super) async fn run(
         return Err("native logout command required".into());
     };
     let (mut command, mut unit_guard) = network_policy::authentication_process_with_network(
+        provider,
         &prepared.command,
         &arguments,
         &environment,
@@ -284,6 +285,7 @@ mod tests {
             .unwrap();
         let ticket = store.admissions.begin_stop(&holder).unwrap();
         let (mut command, mut unit) = network_policy::authentication_process_with_network(
+            "claude-code",
             Path::new("false"),
             &[],
             &BTreeMap::new(),

@@ -3092,7 +3092,7 @@ impl Broker {
                         crate::account_admission::WORKER_DISPATCH_ENV
                     ));
                 }
-                command.arg(&worker_command);
+                worker_launch::append_worker(&mut command, session, &worker_command);
                 command
             }
         };

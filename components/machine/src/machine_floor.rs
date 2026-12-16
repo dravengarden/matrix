@@ -1,5 +1,9 @@
 //! Independent resident policy. A bad launch argument leaves a denial in place
 //! for the lifetime of the resident. A new store generation requires restart.
+mod egress;
+#[cfg(test)]
+pub(crate) use egress::with_profile;
+pub(crate) use egress::{egress_args, scoped};
 mod immutable;
 mod observation;
 pub mod p10_runtime;
@@ -33,6 +37,8 @@ enum Vendor {
 struct Rule {
     ipv4_egress: Option<Ipv4Addr>,
     require_network: String,
+    #[serde(default)]
+    egress_profile: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +48,8 @@ struct Policy {
     deny_vendors: Vec<Vendor>,
     #[serde(default)]
     vendor: BTreeMap<Vendor, Rule>,
+    #[serde(default)]
+    egress_profiles: BTreeMap<String, egress::Profile>,
     /// Optional root-owned P10 Machine enforcement switch (`DefaultOff` when omitted).
     #[serde(default)]
     p10_enforcement: bool,
@@ -75,6 +83,7 @@ impl Policy {
                 "invalid vendor rule"
             );
         }
+        p.validate_profiles()?;
         Ok(p)
     }
     fn authorization(&self, ip: Ipv4Addr) -> observation::Authorization {
@@ -86,6 +95,7 @@ impl Policy {
     fn allows(&self, v: Vendor, ip: Ipv4Addr) -> bool {
         observation::valid_address(ip)
             && !self.deny_vendors.contains(&v)
+            && self.profile(v).is_none_or(egress::Profile::healthy)
             && self
                 .vendor
                 .get(&v)
@@ -199,7 +209,7 @@ pub fn required(id: &str) -> bool {
     configured() && vendor(id).is_some()
 }
 pub fn allows_host_cgroup_confinement(id: &str) -> bool {
-    matches!(vendor(id), Some(Vendor::Google))
+    matches!(vendor(id), Some(Vendor::Google)) && !scoped(id)
 }
 pub(crate) fn current_floor_digest() -> Option<String> {
     #[cfg(test)]
