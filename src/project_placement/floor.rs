@@ -18,6 +18,7 @@ use std::{
 pub(super) enum Vendor {
     Anthropic,
     Antigravity,
+    GoogleUltra,
     Other,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -160,15 +161,20 @@ impl Policy {
                 == 1,
             "ambiguous or missing egress enrollment"
         );
-        let required =
-            VENDOR_FLOOR_REQUIRED.map(|(vendor, minimum)| (vendor, minimum, policy.rule(vendor)));
+        let required = VENDOR_FLOOR_REQUIRED.map(|(vendor, minimum)| {
+            (
+                vendor,
+                minimum,
+                policy.rule(vendor).expect("required vendor floor rule"),
+            )
+        });
         let ultra = policy
             .vendor
             .google
             .runtime
             .ultra
             .as_ref()
-            .map(|rule| (Vendor::Antigravity, &[Tag::AntigravityRuntime][..], rule));
+            .map(|rule| (Vendor::GoogleUltra, &[Tag::AntigravityRuntime][..], rule));
         for (vendor, minimum, rule) in required.into_iter().chain(ultra) {
             // Preserve the original single-OVH Antigravity selector. Multi-host
             // rules always need an explicit runtime tag, independent of egress.
@@ -176,7 +182,8 @@ impl Policy {
                 && rule.exactly_one_machine
                 && rule.require_all.contains(&Tag::EgressOvh);
             ensure!(
-                (vendor == Vendor::Antigravity || rule.exactly_one_machine)
+                (matches!(vendor, Vendor::Antigravity | Vendor::GoogleUltra)
+                    || rule.exactly_one_machine)
                     && rule.require_network == "ipv4_only_v1"
                     && unique(&rule.require_all)
                     && (legacy || minimum.iter().all(|tag| rule.require_all.contains(tag))),
@@ -191,10 +198,11 @@ impl Policy {
         Ok(policy)
     }
 
-    fn rule(&self, vendor: Vendor) -> &Rule {
+    fn rule(&self, vendor: Vendor) -> Option<&Rule> {
         match vendor {
-            Vendor::Anthropic => &self.vendor.anthropic,
-            Vendor::Antigravity => &self.vendor.google.runtime.antigravity,
+            Vendor::Anthropic => Some(&self.vendor.anthropic),
+            Vendor::Antigravity => Some(&self.vendor.google.runtime.antigravity),
+            Vendor::GoogleUltra => self.vendor.google.runtime.ultra.as_ref(),
             Vendor::Other => unreachable!("ordinary vendors have no host rule"),
         }
     }
@@ -203,6 +211,7 @@ impl Policy {
         if vendor == Vendor::Other {
             return Ok(());
         }
+        let rule = self.rule(vendor).ok_or(Refusal::MissingPolicy)?;
         let proof = evidence.ok_or(Refusal::InvalidEvidence)?;
         let m = self
             .machines
@@ -210,11 +219,11 @@ impl Policy {
             .ok_or(Refusal::InvalidEvidence)?;
         let authorized = match vendor {
             Vendor::Anthropic => proof.authorized.anthropic,
-            Vendor::Antigravity => proof.authorized.google,
+            Vendor::Antigravity | Vendor::GoogleUltra => proof.authorized.google,
             Vendor::Other => unreachable!(),
         };
         if !authorized
-            || !self.rule(vendor).matches(m)
+            || !rule.matches(m)
             || !valid_address(proof.address)
             || m.ipv4_egress.is_some_and(|pin| pin != proof.address)
             || m.floor_file_digest != proof.digest
@@ -297,10 +306,12 @@ impl PlacementFloor {
     // For refusal classification only. This never establishes live evidence.
     pub(super) fn enrolled(&self, vendor: Vendor, key: &str) -> bool {
         self.current()
-            && super::observation::enrollment(key)
-                .ok()
-                .and_then(|digest| self.policy.machines.get(&digest))
-                .is_some_and(|machine| self.policy.rule(vendor).matches(machine))
+            && self.policy.rule(vendor).is_some_and(|rule| {
+                super::observation::enrollment(key)
+                    .ok()
+                    .and_then(|digest| self.policy.machines.get(&digest))
+                    .is_some_and(|machine| rule.matches(machine))
+            })
     }
 
     pub(super) fn check(&self, vendor: Vendor, machine: &str) -> Result<(), Refusal> {
@@ -401,7 +412,8 @@ pub(crate) fn validate_signed_floor(manifest: &sdk::ProviderManifest) -> Result<
         let (runtime, vendor) =
             backend_parts(&backend.id).ok_or_else(|| refuse(Refusal::InvalidEvidence))?;
         if vendor != backend.vendor
-            || ((vendor == "anthropic" || runtime == "antigravity") && legacy != Some(&backend.id))
+            || ((vendor == "anthropic" || vendor == "google" || runtime == "antigravity")
+                && legacy != Some(&backend.id))
         {
             return Err(refuse(Refusal::InvalidEvidence));
         }
@@ -546,30 +558,88 @@ exactly_one_machine = false
     #[test]
     fn scoped_egress_optional_ultra_reader() {
         let text = multi_host();
-        assert!(
-            Policy::parse(&text)
-                .unwrap()
-                .vendor
-                .google
-                .runtime
-                .ultra
-                .is_none()
+        let without_ultra = Policy::parse(&text).unwrap();
+        assert!(without_ultra.vendor.google.runtime.ultra.is_none());
+        let ovh_proof = VerifiedEgress {
+            enrollment: &"a".repeat(64),
+            digest: &"b".repeat(64),
+            address: "40.160.141.233".parse().unwrap(),
+            ipv4_only: true,
+            authorized: super::super::observation::Authorization {
+                anthropic: true,
+                google: true,
+            },
+        };
+        // Absent [vendor.google.runtime.ultra] preserves backward-compatible parsing
+        // while failing closed for Vendor::GoogleUltra.
+        assert_eq!(
+            without_ultra.verify(Vendor::GoogleUltra, Some(&ovh_proof)),
+            Err(Refusal::MissingPolicy)
         );
+        assert!(
+            without_ultra
+                .verify(Vendor::Antigravity, Some(&ovh_proof))
+                .is_ok()
+        );
+
         let rule = &text[text.find("[vendor.google.runtime.antigravity]").unwrap()..];
         let ultra = rule.replace(".antigravity]", ".ultra]");
-        assert!(
-            Policy::parse(&format!("{text}{ultra}"))
-                .unwrap()
-                .vendor
-                .google
-                .runtime
-                .ultra
-                .is_some()
-        );
+        let with_ultra = Policy::parse(&format!("{text}{ultra}")).unwrap();
+        assert!(with_ultra.vendor.google.runtime.ultra.is_some());
+        for (slot, digest, address) in [
+            ("a", "b", "40.160.141.233"),
+            ("c", "d", "192.168.0.96"),
+            ("e", "f", "192.168.0.57"),
+        ] {
+            let proof = VerifiedEgress {
+                enrollment: &slot.repeat(64),
+                digest: &digest.repeat(64),
+                address: address.parse().unwrap(),
+                ipv4_only: true,
+                authorized: super::super::observation::Authorization {
+                    anthropic: true,
+                    google: true,
+                },
+            };
+            assert!(with_ultra.verify(Vendor::GoogleUltra, Some(&proof)).is_ok());
+            // WARP outage (authorized.google == false) blocks GoogleUltra without affecting Anthropic.
+            let warp_down = VerifiedEgress {
+                authorized: super::super::observation::Authorization {
+                    anthropic: true,
+                    google: false,
+                },
+                ..proof
+            };
+            assert_eq!(
+                with_ultra.verify(Vendor::GoogleUltra, Some(&warp_down)),
+                Err(Refusal::InvalidEvidence)
+            );
+            assert_eq!(
+                with_ultra
+                    .verify(Vendor::Anthropic, Some(&warp_down))
+                    .is_ok(),
+                slot == "a"
+            );
+            let unconfined = VerifiedEgress {
+                ipv4_only: false,
+                ..proof
+            };
+            assert_eq!(
+                with_ultra.verify(Vendor::GoogleUltra, Some(&unconfined)),
+                Err(Refusal::FailedConfinement)
+            );
+        }
         assert!(
             Policy::parse(&format!(
                 "{text}{}",
                 ultra.replace("ipv4_only_v1", "default")
+            ))
+            .is_err()
+        );
+        assert!(
+            Policy::parse(&format!(
+                "{text}{}",
+                ultra.replace("antigravity-runtime", "egress-ovh")
             ))
             .is_err()
         );

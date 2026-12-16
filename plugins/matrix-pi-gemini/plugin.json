@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "matrix-pi-gemini",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "component_release": "3.257.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",

@@ -119,7 +119,8 @@ impl MachinePluginStore {
         Option<super::account_stop::PortableReplicaCarryEvidence>,
     )> {
         let manifest = &package.manifest;
-        crate::supply::signed_package(&manifest.id, &manifest.authentication.portable_schema)?;
+        let floor =
+            crate::supply::signed_package(&manifest.id, &manifest.authentication.portable_schema)?;
         anyhow::ensure!(
             !crate::supply::requires_supply_evidence(&manifest.id),
             "missing runtime confinement evidence"
@@ -128,7 +129,13 @@ impl MachinePluginStore {
             anyhow::bail!("{detail}");
         }
         self.require_custody(&package.manifest.id)?;
-        crate::machine_floor::network(&package.manifest)?;
+        let network = crate::machine_floor::network(&package.manifest)?;
+        if floor == Some(crate::supply::Floor::Ultra) {
+            anyhow::ensure!(
+                crate::machine_floor::is_ipv4_only(network),
+                "missing Ultra confinement evidence"
+            );
+        }
         self.ensure_account_not_fenced(&package.manifest.id)?;
         if !package.manifest.authentication.required {
             return Ok((None, None));

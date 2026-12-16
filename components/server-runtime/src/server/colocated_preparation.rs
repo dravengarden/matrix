@@ -20,9 +20,34 @@ pub(super) fn direct_native(provider: &str, runtime: &str, development: &str) ->
 }
 
 // The resident-only profile is deliberately absent from the worker wire.
-// OVH is the split-only Google runtime in the Stage 1 deployment.
+// OVH is the split-only Google runtime in the Stage 1/2 deployment.
 fn permits_colocation(machine: &str) -> bool {
     machine != "ovh"
+}
+
+/// Scoped-egress Google runtimes on OVH must execute remotely via split
+/// execution so project workspaces and tools never enter the WARP netns.
+pub(super) fn refuses_colocated_provider(provider: &str, machine: &str) -> bool {
+    !permits_colocation(machine) && matches!(provider, "matrix-pi-gemini" | "matrix-pi.google")
+}
+
+pub(super) fn requires_split(
+    state: &AppState,
+    provider: &str,
+    machine: &str,
+    generation: Option<(&str, &str)>,
+) -> bool {
+    refuses_colocated_provider(provider, machine)
+        || match generation {
+            Some((version, digest)) => state
+                .provider_catalog
+                .package(provider, version, digest)
+                .is_some_and(|pkg| pkg.manifest.runtime.execution_required),
+            None => state
+                .provider_catalog
+                .latest_package(provider)
+                .is_some_and(|(_, _, pkg)| pkg.manifest.runtime.execution_required),
+        }
 }
 
 pub(super) fn supports_generation(
@@ -628,6 +653,11 @@ fn colocated_registration_uses_only_equal_antigravity_machines() {
     assert!(permits_colocation("hawk"));
     assert!(permits_colocation("falcon"));
     assert!(!permits_colocation("ovh"));
+    assert!(refuses_colocated_provider("matrix-pi-gemini", "ovh"));
+    assert!(refuses_colocated_provider("matrix-pi.google", "ovh"));
+    assert!(!refuses_colocated_provider("matrix-pi-gemini", "hawk"));
+    assert!(!refuses_colocated_provider("matrix-pi-gemini", "falcon"));
+    assert!(!refuses_colocated_provider("codex", "ovh"));
     assert!(direct_native("antigravity", "hawk", "hawk"));
     assert!(!direct_native("antigravity", "ovh", "hawk"));
     assert!(!direct_native("claude-code", "hawk", "hawk"));

@@ -66,7 +66,7 @@ impl MachinePluginStore {
             );
             return Ok(PreparedProviderAuth::NotInstalled);
         };
-        crate::supply::signed_package(
+        let floor = crate::supply::signed_package(
             &package.manifest.id,
             &package.manifest.authentication.portable_schema,
         )?;
@@ -82,7 +82,13 @@ impl MachinePluginStore {
             package.manifest.authentication.projection_schema == envelope.projection_schema,
             "installed Provider projection schema does not match the Service generation"
         );
-        self.floor_network(package)?;
+        let network = self.floor_network(package)?;
+        if floor == Some(crate::supply::Floor::Ultra) {
+            ensure!(
+                crate::machine_floor::is_ipv4_only(network),
+                "missing Ultra confinement evidence"
+            );
+        }
         let plaintext = self.encryption.open(envelope)?;
         let bundle: PortableCredentialBundle =
             serde_json::from_slice(&plaintext).context("decoding portable credential bundle")?;

@@ -62,6 +62,10 @@ fn g1_floor_manifests_require_ipv4() {
             include_str!("../plugins/antigravity/provider.json"),
             Some("ipv4_only_v1"),
         ),
+        (
+            include_str!("../plugins/matrix-pi-gemini/provider.json"),
+            Some("ipv4_only_v1"),
+        ),
     ] {
         let plugin: serde_json::Value = serde_json::from_str(manifest).unwrap();
         // P3 must also test effective child confinement with an omitted declaration.

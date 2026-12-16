@@ -262,38 +262,40 @@ fn scoped_egress_requires_peer_main_pid_and_private_loopback() {
 fn scoped_egress_wraps_fallback_usage_and_refresh_after_env_rebuild() {
     with_profile(|| {
         TEST_RUNNER.sync_scope("runner".into(), || {
-            TEST_ADMITTED_VENDOR.sync_scope("antigravity", || {
-                let mut argv = vec!["collector".into()];
-                plugin_until("antigravity", &mut argv, Some(123), &mut BTreeMap::new()).unwrap();
-                assert_eq!(
-                    argv[argv.len() - 6..],
-                    [
-                        "123",
-                        "/matrix-warp-enter",
-                        "--proxy-socket",
-                        "/proxy.sock",
-                        "--",
-                        "collector"
-                    ]
-                );
-                let mut cmd = tokio::process::Command::new("refresh");
-                helper("antigravity", &mut cmd).unwrap();
-                let args: Vec<_> = cmd
-                    .as_std()
-                    .get_args()
-                    .map(|a| a.to_str().unwrap())
-                    .collect();
-                assert_eq!(
-                    args[args.len() - 5..],
-                    [
-                        "/matrix-warp-enter",
-                        "--proxy-socket",
-                        "/proxy.sock",
-                        "--",
-                        "refresh"
-                    ]
-                );
-            })
+            for provider in ["antigravity", "matrix-pi-gemini", "matrix-pi.google"] {
+                TEST_ADMITTED_VENDOR.sync_scope(provider, || {
+                    let mut argv = vec!["collector".into()];
+                    plugin_until(provider, &mut argv, Some(123), &mut BTreeMap::new()).unwrap();
+                    assert_eq!(
+                        argv[argv.len() - 6..],
+                        [
+                            "123",
+                            "/matrix-warp-enter",
+                            "--proxy-socket",
+                            "/proxy.sock",
+                            "--",
+                            "collector"
+                        ]
+                    );
+                    let mut cmd = tokio::process::Command::new("refresh");
+                    helper(provider, &mut cmd).unwrap();
+                    let args: Vec<_> = cmd
+                        .as_std()
+                        .get_args()
+                        .map(|a| a.to_str().unwrap())
+                        .collect();
+                    assert_eq!(
+                        args[args.len() - 5..],
+                        [
+                            "/matrix-warp-enter",
+                            "--proxy-socket",
+                            "/proxy.sock",
+                            "--",
+                            "refresh"
+                        ]
+                    );
+                });
+            }
         })
     });
 }

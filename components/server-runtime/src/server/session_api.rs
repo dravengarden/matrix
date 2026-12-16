@@ -1212,15 +1212,12 @@ pub(super) async fn create_machine_session(
         Ok(generation) => generation,
         Err(error) => return (StatusCode::CONFLICT, error).into_response(),
     };
-    if state
-        .provider_catalog
-        .package(
-            &req.provider,
-            &provider_generation.version,
-            &provider_generation.digest,
-        )
-        .is_some_and(|pkg| pkg.manifest.runtime.execution_required)
-    {
+    if super::colocated_preparation::requires_split(
+        state,
+        &req.provider,
+        &req.machine_id,
+        Some((&provider_generation.version, &provider_generation.digest)),
+    ) {
         return (StatusCode::CONFLICT, "execution_target_required").into_response();
     }
     let scheduling_generation = provider_generation.auth_generation;

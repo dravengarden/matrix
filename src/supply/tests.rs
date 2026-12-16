@@ -125,6 +125,38 @@ fn google_isolation_and_throttle() -> Result<()> {
             assert!(floor.admit(Some(&p)).is_err());
         }
     }
+    assert!(!requires_supply_evidence("matrix-pi-gemini"));
+    assert!(!requires_supply_evidence("matrix-pi.google"));
+    assert!(requires_supply_evidence("matrix-pi.google.extra"));
+    assert_eq!(
+        signed_package("matrix-pi-gemini", "pi-google-ai-ultra-v1")?,
+        Some(Floor::Ultra)
+    );
+    assert!(signed_package("matrix-pi-gemini", "antigravity-auth-v1").is_err());
+    assert!(
+        Floor::Ultra
+            .admit(Some(&HostProof {
+                ultra_policy: false,
+                ..host("ovh", &digest)
+            }))
+            .is_err()
+    );
+    Floor::Ultra.admit(Some(&HostProof {
+        sealed_single_browser: false,
+        ..host("ovh", &digest)
+    }))?;
+    assert!(
+        Floor::Antigravity
+            .admit(Some(&HostProof {
+                sealed_single_browser: false,
+                ..host("ovh", &digest)
+            }))
+            .is_err()
+    );
+    Floor::Antigravity.admit(Some(&HostProof {
+        ultra_policy: false,
+        ..host("ovh", &digest)
+    }))?;
     let t = Instant::now();
     assert!(UltraWarmup::default().reserve(t).is_err());
     for (status, exhausted) in [(429, false), (200, true)] {

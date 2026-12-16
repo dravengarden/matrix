@@ -762,6 +762,8 @@ fn scoped_egress_wraps_entire_worker_and_refuses_colocated() {
         for id in [
             "antigravity",
             "antigravity.google",
+            "matrix-pi-gemini",
+            "matrix-pi.google",
             "codex",
             "claude-code",
             "matrix-pi-anthropic",
@@ -776,7 +778,10 @@ fn scoped_egress_wraps_entire_worker_and_refuses_colocated() {
                 .get_args()
                 .map(|a| a.to_str().unwrap())
                 .collect();
-            if id.starts_with("antigravity") {
+            if matches!(
+                id,
+                "antigravity" | "antigravity.google" | "matrix-pi-gemini" | "matrix-pi.google"
+            ) {
                 assert_eq!(
                     args,
                     [
@@ -792,4 +797,16 @@ fn scoped_egress_wraps_entire_worker_and_refuses_colocated() {
             }
         }
     });
+    // Without an egress_profile (Hawk/Falcon native), matrix-pi-gemini stays unwrapped.
+    for id in ["matrix-pi-gemini", "matrix-pi.google"] {
+        session.provider = id.into();
+        let mut cmd = Command::new("systemd-run");
+        append_worker(&mut cmd, &session, Path::new("/matrix-acp-worker"));
+        let args: Vec<_> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_str().unwrap())
+            .collect();
+        assert_eq!(args, ["/matrix-acp-worker"]);
+    }
 }

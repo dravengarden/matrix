@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -264,7 +264,8 @@
     "required_capabilities": [
       "provider.runtime.v1",
       "provider.execution-jsonrpc.v1"
-    ]
+    ],
+    "network": "ipv4_only_v1"
   },
   "authentication": {
     "schema_version": 1,

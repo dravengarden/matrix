@@ -6477,12 +6477,16 @@ mod tests {
         assert!(!root.join("providers/codex/runtime").exists());
     }
 
-    fn anthropic_package() -> ProviderPackage {
-        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../../plugins/matrix-pi-anthropic/provider.json"),
-        )
-        .unwrap();
+    fn package_from_source(raw: &str) -> ProviderPackage {
+        let source: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(raw).unwrap();
         cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
+    }
+
+    fn anthropic_package() -> ProviderPackage {
+        package_from_source(include_str!(
+            "../../../plugins/matrix-pi-anthropic/provider.json"
+        ))
     }
 
     fn anthropic_custody_config() -> crate::config::Report {
@@ -9934,5 +9938,101 @@ exit 0\n";
                 .is_err(),
             "credential retention must remain limited to the default account"
         );
+    }
+
+    #[tokio::test]
+    async fn matrix_pi_gemini_admitted_under_ultra_floor_and_fails_closed_without_confinement() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let store = MachinePluginStore::new(dir.path(), Platform::Linux, "x86_64".into()).unwrap();
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&dir.path().join("signer"))
+                .unwrap();
+        let package = package_from_source(include_str!(
+            "../../../plugins/matrix-pi-gemini/provider.json"
+        ));
+        assert!(crate::machine_floor::is_ipv4_only(
+            package.manifest.runtime.network
+        ));
+        let bundle = PortableCredentialBundle {
+            portable_schema: package.manifest.authentication.portable_schema.clone(),
+            method_id: package.manifest.authentication.methods[0].id.clone(),
+            values: BTreeMap::from([(
+                "auth_json".into(),
+                base64::engine::general_purpose::STANDARD
+                    .encode(serde_json::json!({"google-ai-ultra": {"access": "tok"}}).to_string()),
+            )]),
+        };
+        let envelope = seal_auth_for_test(&scoped, &package, &signer, 1, &bundle);
+
+        // 1. Valid signed matrix-pi-gemini package with ipv4_only_v1 is admitted by both
+        //    auth_preflight (prepare_auth_inner) and launch_context (launch_account).
+        assert!(matches!(
+            scoped
+                .prepare_auth_inner(&envelope, Some(&package))
+                .unwrap(),
+            PreparedProviderAuth::Apply(..)
+        ));
+        store.apply_auth(&envelope).await.unwrap();
+        let (home, _) = scoped
+            .launch_account(&package, Some(1), "fixture", None)
+            .unwrap();
+        assert!(home.is_some());
+
+        // 2. Missing ipv4_only_v1 confinement on a Floor::Ultra package fails closed in both sites.
+        let mut unconfined = package.clone();
+        unconfined.manifest.runtime.network = None;
+        assert!(
+            scoped
+                .prepare_auth_inner(&envelope, Some(&unconfined))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("missing Ultra confinement evidence")
+        );
+        assert!(
+            scoped
+                .launch_account(&unconfined, Some(1), "fixture", None)
+                .unwrap_err()
+                .to_string()
+                .contains("missing Ultra confinement evidence")
+        );
+
+        // 3. Wrong portable schema fails closed in both sites.
+        let mut wrong_schema = package.clone();
+        wrong_schema.manifest.authentication.portable_schema = "antigravity-auth-v1".into();
+        assert!(
+            scoped
+                .prepare_auth_inner(&envelope, Some(&wrong_schema))
+                .is_err()
+        );
+        assert!(
+            scoped
+                .launch_account(&wrong_schema, Some(1), "fixture", None)
+                .is_err()
+        );
+
+        // 4. Missing host machine_floor policy fails closed in both sites.
+        crate::machine_floor::MISSING_POLICY
+            .scope((), async {
+                assert!(
+                    scoped
+                        .prepare_auth_inner(&envelope, Some(&package))
+                        .err()
+                        .unwrap()
+                        .to_string()
+                        .contains("machine_floor_missing_policy")
+                );
+                assert!(
+                    scoped
+                        .launch_account(&package, Some(1), "fixture", None)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("machine_floor_missing_policy")
+                );
+            })
+            .await;
     }
 }

@@ -268,10 +268,12 @@ pub async fn create(
         return refused;
     }
     if request.runtime_machine_id == request.machine_id
-        && state
-            .provider_catalog
-            .latest_package(&request.provider)
-            .is_some_and(|(_, _, pkg)| pkg.manifest.runtime.execution_required)
+        && super::super::colocated_preparation::requires_split(
+            &state,
+            &request.provider,
+            &request.runtime_machine_id,
+            None,
+        )
     {
         return (StatusCode::CONFLICT, "execution_target_required").into_response();
     }

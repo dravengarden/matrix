@@ -353,11 +353,12 @@ async fn compatible(
         ) {
             return false;
         }
-    } else if state
-        .provider_catalog
-        .package(&req.provider, &generation.version, &generation.digest)
-        .is_some_and(|p| p.manifest.runtime.execution_required)
-    {
+    } else if super::super::colocated_preparation::requires_split(
+        state,
+        &req.provider,
+        runtime,
+        Some((&generation.version, &generation.digest)),
+    ) {
         return false;
     }
     true
@@ -460,6 +461,16 @@ async fn preview_filters_incompatible_installed_generations_and_staging_requires
     assert!(!compatible(state, &req, "hawk", &generation, &inventory).await);
     req.machine_id = "ovh".into();
     assert!(!compatible(state, &req, "ovh", &generation, &inventory).await);
+    // OVH/OVH colocated matrix-pi-gemini is excluded; Hawk/Falcon native remain admitted.
+    for provider in ["matrix-pi-gemini", "matrix-pi.google"] {
+        req.provider = provider.into();
+        req.machine_id = "ovh".into();
+        assert!(!compatible(state, &req, "ovh", &generation, &inventory).await);
+        req.machine_id = "hawk".into();
+        assert!(compatible(state, &req, "hawk", &generation, &inventory).await);
+        req.machine_id = "falcon".into();
+        assert!(compatible(state, &req, "falcon", &generation, &inventory).await);
+    }
 }
 
 #[tokio::test]

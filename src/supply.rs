@@ -173,17 +173,12 @@ pub fn signed_package(provider: &str, schema: &str) -> Result<Option<Floor>> {
     .map(Some)
 }
 
-/// The older admission path cannot express a verified Claude variant,
-/// a distinct Ultra host policy, or a supply-qualified shared runtime.
+/// The older admission path cannot express a verified Claude variant or a
+/// supply-qualified shared runtime.
 pub fn requires_supply_evidence(provider: &str) -> bool {
     matches!(
         provider,
-        "claude-deepseek"
-            | "claude-code.deepseek"
-            | "matrix-pi-gemini"
-            | "matrix-pi.google"
-            | "matrix-pi"
-            | "pi"
+        "claude-deepseek" | "claude-code.deepseek" | "matrix-pi" | "pi"
     ) || provider.starts_with("pi.")
         || (provider.starts_with("claude-code.")
             && !matches!(
@@ -193,7 +188,10 @@ pub fn requires_supply_evidence(provider: &str) -> bool {
         || (provider.starts_with("matrix-pi.")
             && !matches!(
                 provider,
-                "matrix-pi.anthropic" | "matrix-pi.openai" | "matrix-pi.deepseek"
+                "matrix-pi.anthropic"
+                    | "matrix-pi.openai"
+                    | "matrix-pi.deepseek"
+                    | "matrix-pi.google"
             ))
 }
 

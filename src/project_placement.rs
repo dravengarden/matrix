@@ -41,7 +41,12 @@ pub struct RuntimePreferences(BTreeMap<String, Vec<String>>);
 
 /// Providers whose sessions and usage operations contact the vendor only from a
 /// Machine host policy names explicitly (fail closed without a pin).
-pub const PINNED_VENDOR_PROVIDERS: &[&str] = &["claude-code", "antigravity", "matrix-pi-anthropic"];
+pub const PINNED_VENDOR_PROVIDERS: &[&str] = &[
+    "claude-code",
+    "antigravity",
+    "matrix-pi-anthropic",
+    "matrix-pi-gemini",
+];
 
 fn runtime_binding<'a>(binding: &'a str, kind: &str) -> anyhow::Result<(&'a str, &'a str)> {
     let (provider, machine) = binding
@@ -65,6 +70,7 @@ pub(crate) fn restriction_key(name: &str) -> &str {
     match name {
         "claude-code" | "claude-code.anthropic.subscription" => "claude-code.anthropic",
         "matrix-pi.anthropic" => "matrix-pi-anthropic",
+        "matrix-pi.google" => "matrix-pi-gemini",
         "antigravity.google" => "antigravity",
         value => value,
     }
@@ -213,8 +219,10 @@ impl RuntimeRestrictions {
         let vendor = match backend_parts(backend) {
             Some((_, "anthropic")) => Vendor::Anthropic,
             Some(("antigravity", "google")) => Vendor::Antigravity,
+            Some(("matrix-pi", "google")) => Vendor::GoogleUltra,
             _ if selector == "anthropic" || base == "matrix-pi-anthropic" => Vendor::Anthropic,
             _ if base == "antigravity" => Vendor::Antigravity,
+            _ if base == "matrix-pi-gemini" => Vendor::GoogleUltra,
             _ => Vendor::Other,
         };
         let a = match guard {
@@ -229,7 +237,10 @@ impl RuntimeRestrictions {
             Some(Refusal::ForbiddenSchema)
         } else if vendor != Vendor::Other && guard.is_none() {
             Some(
-                if matches!(base, "pi" | "matrix-pi" | "matrix-pi-anthropic") {
+                if matches!(
+                    base,
+                    "pi" | "matrix-pi" | "matrix-pi-anthropic" | "matrix-pi-gemini"
+                ) {
                     Refusal::ForbiddenSchema
                 } else {
                     Refusal::InvalidEvidence
@@ -804,6 +815,44 @@ mod tests {
                 assert!(pins.check(provider, host).is_err());
                 assert!(!pins.can_await_evidence(provider, host, "unverified"));
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn ultra_floor_enforces_pins_and_optional_ultra_policy_fail_closed() {
+        let (base, prove) = test_host("test-ultra-ovh");
+        let _link = prove();
+        let bindings = [
+            "matrix-pi-gemini=test-ultra-ovh".into(),
+            "matrix-pi-gemini=hawk".into(),
+            "matrix-pi-gemini=falcon".into(),
+        ];
+        // Without [vendor.google.runtime.ultra], both names fail closed even when pinned.
+        let without_ultra = RuntimeRestrictions::with_test_inventory(&bindings, &base).unwrap();
+        for provider in ["matrix-pi-gemini", "matrix-pi.google"] {
+            assert!(without_ultra.check(provider, "test-ultra-ovh").is_err());
+            assert!(!without_ultra.allows_vendor_request(provider, "test-ultra-ovh"));
+        }
+
+        // With [vendor.google.runtime.ultra], both names are admitted on authorized pinned hosts.
+        let ultra_rule = "\n[vendor.google.runtime.ultra]\nrequire_all = [\"antigravity-runtime\"]\nrequire_network = \"ipv4_only_v1\"\nexactly_one_machine = false\n";
+        let with_ultra =
+            RuntimeRestrictions::with_test_inventory(&bindings, &format!("{base}{ultra_rule}"))
+                .unwrap();
+        for provider in ["matrix-pi-gemini", "matrix-pi.google"] {
+            assert!(with_ultra.check(provider, "test-ultra-ovh").is_ok());
+            assert!(with_ultra.allows_vendor_request(provider, "test-ultra-ovh"));
+            assert!(with_ultra.check(provider, "unpinned").is_err());
+        }
+        // Unregistered method suffixes remain forbidden.
+        for bad in ["matrix-pi.google.extra", "matrix-pi-gemini.extra"] {
+            assert!(with_ultra.check(bad, "test-ultra-ovh").is_err());
+        }
+        // Missing pins fail closed even when the host policy has [vendor.google.runtime.ultra].
+        let unpinned =
+            RuntimeRestrictions::with_test_inventory(&[], &format!("{base}{ultra_rule}")).unwrap();
+        for provider in ["matrix-pi-gemini", "matrix-pi.google"] {
+            assert!(unpinned.check(provider, "test-ultra-ovh").is_err());
         }
     }
 }

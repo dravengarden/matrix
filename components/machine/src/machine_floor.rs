@@ -11,7 +11,7 @@ pub mod process;
 mod witness;
 use anyhow::{Context, Result, ensure};
 use cowboy_provider_sdk::{
-    ProviderManifest, RuntimeNetworkPolicy,
+    self as sdk, ProviderManifest, RuntimeNetworkPolicy,
     backend::{CredentialKind, Custody, backend_parts, legacy_backend},
 };
 use serde::Deserialize;
@@ -201,7 +201,9 @@ fn vendor(id: &str) -> Option<Vendor> {
         | "claude-code.anthropic.subscription"
         | "matrix-pi-anthropic"
         | "matrix-pi.anthropic" => Some(Vendor::Anthropic),
-        "antigravity" | "antigravity.google" => Some(Vendor::Google),
+        "antigravity" | "antigravity.google" | "matrix-pi-gemini" | "matrix-pi.google" => {
+            Some(Vendor::Google)
+        }
         _ => None,
     }
 }
@@ -256,10 +258,7 @@ fn reserved(schema: &str) -> bool {
         || schema.starts_with("claude-code-auth")
         || schema.starts_with("claude-config")
 }
-fn supported_auth(
-    backend: Option<&str>,
-    auth: &cowboy_provider_sdk::AuthenticationContract,
-) -> bool {
+fn supported_auth(backend: Option<&str>, auth: &sdk::AuthenticationContract) -> bool {
     let pair = (
         auth.portable_schema.as_str(),
         auth.projection_schema.as_str(),
@@ -268,10 +267,11 @@ fn supported_auth(
         Some("matrix-pi.anthropic") => {
             pair == ("anthropic-api-key-v1", "matrix-pi-anthropic-env-v1")
                 && auth.required
-                && auth.refresh == cowboy_provider_sdk::RefreshOwnership::Service
-                && matches!(auth.methods.as_slice(),[method] if method.id=="api-key" && method.flow==cowboy_provider_sdk::AuthFlow::SecretInput && matches!(&method.executor,cowboy_provider_sdk::AuthExecutor::SecretInputV1{bundle_key,..} if bundle_key=="api_key"))
+                && auth.refresh == sdk::RefreshOwnership::Service
+                && matches!(auth.methods.as_slice(),[method] if method.id=="api-key" && method.flow==sdk::AuthFlow::SecretInput && matches!(&method.executor,sdk::AuthExecutor::SecretInputV1{bundle_key,..} if bundle_key=="api_key"))
         }
         Some("claude-code.anthropic") => pair == ("claude-code-auth-v1", "claude-config-v1"),
+        Some("matrix-pi.google") => pair == ("pi-google-ai-ultra-v1", "matrix-pi-gemini-home-v1"),
         _ => !reserved(pair.0) && !reserved(pair.1),
     }
 }
@@ -322,6 +322,9 @@ fn classify(m: &ProviderManifest) -> Result<Option<Vendor>> {
         );
     }
     Ok(vendor(id))
+}
+pub(crate) fn is_ipv4_only(policy: Option<RuntimeNetworkPolicy>) -> bool {
+    policy == Some(RuntimeNetworkPolicy::Ipv4OnlyV1)
 }
 pub fn network(m: &ProviderManifest) -> Result<Option<RuntimeNetworkPolicy>> {
     let floor = classify(m)?;
@@ -450,6 +453,48 @@ require_network = "ipv4_only_v1"
         assert!(!allows_host_cgroup_confinement("matrix-pi.anthropic"));
         assert!(!allows_host_cgroup_confinement("codex"));
         assert!(!allows_host_cgroup_confinement("claude-deepseek"));
+    }
+
+    #[test]
+    fn matrix_pi_gemini_maps_to_google_floor_and_enforces_ultra_schema() {
+        for id in ["matrix-pi-gemini", "matrix-pi.google"] {
+            assert!(vendor(id) == Some(Vendor::Google));
+            assert!(!scoped(id));
+            assert!(egress_args(id).is_empty());
+            assert!(allows_host_cgroup_confinement(id));
+            with_profile(|| {
+                assert!(scoped(id));
+                assert!(!allows_host_cgroup_confinement(id));
+                assert_eq!(
+                    egress_args(id),
+                    ["/matrix-warp-enter", "--proxy-socket", "/proxy.sock", "--"]
+                );
+            });
+        }
+        let source: sdk::StandardProviderSource = serde_json::from_str(include_str!(
+            "../../../plugins/matrix-pi-gemini/provider.json"
+        ))
+        .unwrap();
+        let mut manifest = sdk::build_package(source.compile().unwrap())
+            .unwrap()
+            .manifest;
+        assert_eq!(
+            manifest.runtime.network,
+            Some(RuntimeNetworkPolicy::Ipv4OnlyV1)
+        );
+        assert!(classify(&manifest).unwrap() == Some(Vendor::Google));
+        assert!(is_ipv4_only(network(&manifest).unwrap()));
+        for bad_schema in [
+            "antigravity-auth-v1",
+            "gemini-api-key-v1",
+            "anthropic-api-key-v1",
+        ] {
+            manifest.authentication.portable_schema = bad_schema.into();
+            assert!(classify(&manifest).is_err(), "{bad_schema}");
+        }
+        manifest.authentication.portable_schema = "pi-google-ai-ultra-v1".into();
+        manifest.authentication.projection_schema = "wrong-home-v1".into();
+        assert!(classify(&manifest).is_err());
     }
     #[test]
     fn machine_floor_signed_pi_denies_subscription_and_unmapped_backend() {

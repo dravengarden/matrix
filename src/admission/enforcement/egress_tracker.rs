@@ -111,6 +111,10 @@ impl EgressVendor {
         } else if lower == "antigravity"
             || lower.starts_with("antigravity.")
             || lower == "pi-google-ai-ultra"
+            || lower == "matrix-pi-gemini"
+            || lower.starts_with("matrix-pi-gemini.")
+            || lower == "matrix-pi.google"
+            || lower.starts_with("matrix-pi.google.")
             || lower.starts_with("matrix-pi-google")
         {
             Self::Google
@@ -737,5 +741,109 @@ impl EgressBridge {
 impl Drop for EgressBridge {
     fn drop(&mut self) {
         global_egress_tracker().invalidate_on_disconnect(&self.machine, &self.epoch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine_auth::MachineIdentity;
+
+    #[test]
+    fn egress_vendor_classifies_matrix_pi_gemini_as_google_and_gates_on_google_auth() {
+        for provider in [
+            "matrix-pi-gemini",
+            "matrix-pi.google",
+            "MATRIX-PI-GEMINI",
+            " matrix-pi.google ",
+            "matrix-pi.google.extra",
+            "antigravity",
+            "antigravity.google",
+            "pi-google-ai-ultra",
+        ] {
+            assert_eq!(
+                EgressVendor::from_provider(provider),
+                EgressVendor::Google,
+                "{provider}"
+            );
+        }
+        for provider in ["matrix-pi-openai", "matrix-pi-deepseek", "codex"] {
+            assert_eq!(
+                EgressVendor::from_provider(provider),
+                EgressVendor::Ordinary,
+                "{provider}"
+            );
+        }
+        for provider in ["claude-code", "matrix-pi-anthropic", "matrix-pi.anthropic"] {
+            assert_eq!(
+                EgressVendor::from_provider(provider),
+                EgressVendor::Anthropic,
+                "{provider}"
+            );
+        }
+
+        // WARP outage on OVH flips authorized.google=false while authorized.anthropic stays true.
+        let dir = tempfile::tempdir().unwrap();
+        let id = MachineIdentity::load_or_create(dir.path()).unwrap();
+        let tracker = EgressEvidenceTracker::new();
+        tracker
+            .register_connection("ovh", "ep-1", id.public_key(), 1)
+            .unwrap();
+        tracker
+            .issue_challenge("ovh", "ep-1", "nonce-warp-down", 10)
+            .unwrap();
+        let facts = serde_json::json!({
+            "authorized": { "anthropic": true, "google": false },
+            "ipv4_egress": "40.160.141.233",
+            "global_ipv6_route": false,
+            "floor_file_digest": "b".repeat(64),
+            "confinement_capable": true,
+            "boot_id": uuid::Uuid::new_v4().to_string(),
+            "observed_at_ms": 10_000i64,
+        });
+        let proof =
+            serde_json::to_vec(&("matrix.egress_facts.v1:", "ep-1", "nonce-warp-down", &facts))
+                .unwrap();
+        let sig = id.sign(&proof).unwrap();
+        let reply = format!(
+            "matrix.egress_facts.v1:{}",
+            serde_json::json!({ "challenge": "nonce-warp-down", "facts": facts, "signature": sig })
+        );
+        tracker
+            .record_signed_reply("ovh", "ep-1", &reply, 10_000, 11)
+            .unwrap();
+        assert_eq!(
+            tracker.egress_condition(
+                "ovh",
+                EgressVendor::from_provider("matrix-pi-gemini"),
+                None,
+                None,
+                None,
+                20,
+            ),
+            Condition::Failed
+        );
+        assert_eq!(
+            tracker.egress_condition(
+                "ovh",
+                EgressVendor::from_provider("matrix-pi.google"),
+                None,
+                None,
+                None,
+                20,
+            ),
+            Condition::Failed
+        );
+        assert_eq!(
+            tracker.egress_condition(
+                "ovh",
+                EgressVendor::from_provider("claude-code"),
+                None,
+                None,
+                None,
+                20,
+            ),
+            Condition::Verified
+        );
     }
 }

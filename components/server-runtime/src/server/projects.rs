@@ -155,14 +155,12 @@ pub async fn placements(
                 &installed.plugin_id,
                 SchedulingAuthentication::Discovery,
             ) && (remote
-                || !state
-                    .provider_catalog
-                    .package(
-                        &installed.plugin_id,
-                        &generation.version,
-                        &generation.digest,
-                    )
-                    .is_some_and(|pkg| pkg.manifest.runtime.execution_required))
+                || !super::colocated_preparation::requires_split(
+                    &state,
+                    &installed.plugin_id,
+                    &machine.id,
+                    Some((&generation.version, &generation.digest)),
+                ))
                 && (!remote
                     || remote_executor
                         .as_ref()
