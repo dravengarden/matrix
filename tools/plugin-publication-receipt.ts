@@ -54,3 +54,31 @@ export function resolveImmutableReceipt(
   }
   return { receipt, text };
 }
+
+export const RETIRED_ARTIFACT_HOST = "cowboy.stormbird.xyz";
+
+/**
+ * Releases bind their artifact URLs forever, and Machines fetch from them, so
+ * a new release must not sign the retired origin back into use.
+ */
+export function rejectRetiredArtifactOrigin(release: {
+  artifact_url: string;
+  runtime_artifacts: ReadonlyArray<{
+    components: ReadonlyArray<{ artifact_url: string }>;
+  }>;
+}): void {
+  const urls = [
+    release.artifact_url,
+    ...release.runtime_artifacts.flatMap((target) =>
+      target.components.map((component) => component.artifact_url)
+    ),
+  ];
+  const retired = urls.find((url) =>
+    new URL(url).hostname === RETIRED_ARTIFACT_HOST
+  );
+  if (retired !== undefined) {
+    throw new Error(
+      `artifact URL uses the retired origin: ${retired}; rebuild with https://matrix.stormbird.xyz/plugin-artifacts`,
+    );
+  }
+}

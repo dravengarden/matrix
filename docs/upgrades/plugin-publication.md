@@ -611,6 +611,10 @@ do not bump an envelope or add a dummy host merely to make the old reader skip.
      dist/plugins/<plugin-id>/runtime/runtime-artifacts.json
    ```
 
+   The production artifact base is
+   `https://matrix.stormbird.xyz/plugin-artifacts`. Do not copy the base
+   from an older receipt: `plugin-publish` rejects the retired origin.
+
    This uses `components/provider-runtime/lock.json` and the isolated npm v3 lock payloads
    under `components/provider-runtime/packages/`, probes Linux x86_64 artifacts, assigns
    content-addressed HTTPS URLs, assigns the package its own digest-bound HTTPS

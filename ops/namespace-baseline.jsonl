@@ -2451,6 +2451,7 @@
 ["W2-build","tools/planner_heartbeat_probe.py",{"cowboy-claude-cache-spike-":1}]
 ["W2-build","tools/plugin-component-closure.ts",{"cowboy":1}]
 ["W2-test","tools/plugin-component-closure_test.ts",{"cowboy":7,"cowboy.":2,"cowboy.authoring":8,"cowboy.idb":2,"cowboy.missing":2,"cowboy.provider":3,"cowboy.sdk":5,"cowboy.store":7,"cowboy.sync":4,"cowboy.zed":3}]
+["W4-compat","tools/plugin-publication-receipt.ts",{"cowboy.stormbird.xyz":1}]
 ["W2-test","tools/plugin-publication-receipt_test.ts",{"codex.cowboy-plugin":1,"cowboy-first-party":1,"cowboy.example":1}]
 ["W2-test","tools/plugin-source-digest_test.ts",{"cowboy-plugin-source-test-":1}]
 ["W2-build","tools/plugin_generation_failure_isolation.py",{"dravengarden.cowboy.plugin-generation-failure-isolation":1}]

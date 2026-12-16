@@ -5,7 +5,7 @@ import {
   reviewPackageBinding,
 } from "../components/provider-ui/src/pluginKinds.ts";
 import { compareVersion } from "./plugin-component-closure.ts";
-import { resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
+import { rejectRetiredArtifactOrigin, resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
 import { vendorHosted } from "./vendor-runtime-artifacts.ts";
 import { copyImmutable, copyImmutableText, exists, sha256 } from "./immutable-publication.ts";
 
@@ -70,6 +70,7 @@ if (
   throw new Error("release identity or schema mismatch");
 }
 if (!release.signature.trim()) throw new Error("Plugin release is unsigned");
+rejectRetiredArtifactOrigin(release);
 const packageDigest = await sha256(packagePath);
 if (release.package_digest !== `sha256:${packageDigest}`) {
   throw new Error("Plugin package digest mismatch");

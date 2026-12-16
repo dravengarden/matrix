@@ -1,5 +1,9 @@
 import { test } from "bun:test";
-import { resolveImmutableReceipt } from "./plugin-publication-receipt.ts";
+import {
+  RETIRED_ARTIFACT_HOST,
+  rejectRetiredArtifactOrigin,
+  resolveImmutableReceipt,
+} from "./plugin-publication-receipt.ts";
 
 const identity = {
   schema_version: 1,
@@ -56,4 +60,26 @@ test("publication receipt retries reject invalid timestamps", () => {
     rejected = true;
   }
   if (!rejected) throw new Error("invalid receipt timestamp was accepted");
+});
+
+test("publication rejects package and runtime URLs on the retired origin", () => {
+  const url = (host: string) => `https://${host}/plugin-artifacts/digest/name`;
+  const current = url("matrix.stormbird.xyz");
+  const retired = url(RETIRED_ARTIFACT_HOST);
+  const release = (packageUrl: string, runtimeUrl: string) => ({
+    artifact_url: packageUrl,
+    runtime_artifacts: [{ components: [{ artifact_url: runtimeUrl }] }],
+  });
+  rejectRetiredArtifactOrigin(release(current, current));
+  for (const stale of [release(retired, current), release(current, retired)]) {
+    let message = "";
+    try {
+      rejectRetiredArtifactOrigin(stale);
+    } catch (error) {
+      message = String(error);
+    }
+    if (!message.includes(retired)) {
+      throw new Error("a retired artifact origin was accepted");
+    }
+  }
 });
