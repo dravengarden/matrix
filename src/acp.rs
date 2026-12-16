@@ -2001,9 +2001,11 @@ mod startup_mode_tests {
             )
             .is_err()
         );
+    }
 
-        // Production wrapper strips only conflicting reserved headers while
-        // preserving unrelated custom headers such as X-Existing.
+    #[test]
+    fn deepseek_conflict_fallback_preserves_unrelated_headers() {
+        let codex_value = crate::deepseek_cache::opaque_session_id("sess-private-value");
         let conflict_with_unrelated = format!(
             "X-Existing: retained\n{}: off\nX-Another: kept",
             super::legacy_cache_protection_header(),

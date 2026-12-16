@@ -97,9 +97,7 @@ fn record_locked(all: &mut HashMap<String, BTreeMap<String, Run>>, session_id: &
 
 fn is_not_found_error(error: &str) -> bool {
     let trimmed = error.trim();
-    trimmed == "file not found"
-        || trimmed.ends_with(": file not found")
-        || trimmed.contains("No such file or directory")
+    trimmed == "file not found" || trimmed.ends_with(": file not found")
 }
 
 fn checked_document_text(
@@ -718,7 +716,9 @@ mod declared_tests {
         .unwrap_err();
         assert_eq!(err, "checks are unavailable on this Machine");
         assert!(!is_not_found_error("connection reset by peer"));
+        assert!(!is_not_found_error(
+            "No such file or directory (os error 2)"
+        ));
         assert!(is_not_found_error("file not found"));
-        assert!(is_not_found_error("No such file or directory (os error 2)"));
     }
 }
