@@ -1,15 +1,20 @@
 //! Project checks (`check@1`): declared commands and their parsed results.
 //!
-//! A worktree declares its checks in `.cowboy/checks.json`. Running one runs
-//! project code, so it is always an explicit request under the owner's
+//! A worktree declares its checks in `.matrix/checks.json` (with legacy
+//! `.cowboy/checks.json` fallback when the canonical file is absent). Running
+//! one runs project code, so it is always an explicit request under the owner's
 //! "Project language servers" grant, in the session's own execution
 //! environment; this module only validates declarations and parses output.
 //! A parsed result is evidence for the inputs the command saw, not proof that
 //! the worktree is correct.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_PATH: &str = ".cowboy/checks.json";
+pub const CONFIG_PATH: &str = ".matrix/checks.json";
+pub const LEGACY_CONFIG_PATH: &str = ".cowboy/checks.json";
+pub const CONFIG_PATHS: [&str; 2] = [CONFIG_PATH, LEGACY_CONFIG_PATH];
 pub const MAX_CHECKS: usize = 8;
 pub const DEFAULT_TIMEOUT_SECONDS: u64 = 600;
 pub const MAX_TIMEOUT_SECONDS: u64 = 1_800;
@@ -62,13 +67,19 @@ pub struct Config {
 /// # Errors
 /// Malformed JSON, an unknown schema or an invalid declaration.
 pub fn parse_config(bytes: &[u8]) -> Result<Config, String> {
+    parse_config_at(CONFIG_PATH, bytes)
+}
+
+/// # Errors
+/// Malformed JSON, an unknown schema or an invalid declaration.
+pub fn parse_config_at(path: &str, bytes: &[u8]) -> Result<Config, String> {
     let config: Config =
-        serde_json::from_slice(bytes).map_err(|error| format!("invalid {CONFIG_PATH}: {error}"))?;
+        serde_json::from_slice(bytes).map_err(|error| format!("invalid {path}: {error}"))?;
     if config.schema_version != 1 {
-        return Err(format!("{CONFIG_PATH}: unsupported schemaVersion"));
+        return Err(format!("{path}: unsupported schemaVersion"));
     }
     if config.checks.is_empty() || config.checks.len() > MAX_CHECKS {
-        return Err(format!("{CONFIG_PATH}: declare 1..={MAX_CHECKS} checks"));
+        return Err(format!("{path}: declare 1..={MAX_CHECKS} checks"));
     }
     let mut seen = std::collections::HashSet::new();
     for check in &config.checks {
@@ -80,7 +91,7 @@ pub fn parse_config(bytes: &[u8]) -> Result<Config, String> {
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
         if !id_ok || !seen.insert(check.id.as_str()) {
             return Err(format!(
-                "{CONFIG_PATH}: check ids must be unique [a-z0-9-]{{1,32}}"
+                "{path}: check ids must be unique [a-z0-9-]{{1,32}}"
             ));
         }
         if check.argv.is_empty()
@@ -91,13 +102,69 @@ pub fn parse_config(bytes: &[u8]) -> Result<Config, String> {
                     || argument.contains('\0')
             })
         {
-            return Err(format!("{CONFIG_PATH}: {}: invalid argv", check.id));
+            return Err(format!("{path}: {}: invalid argv", check.id));
         }
         if check.title.as_ref().is_some_and(|title| title.len() > 200) {
-            return Err(format!("{CONFIG_PATH}: {}: title is too long", check.id));
+            return Err(format!("{path}: {}: title is too long", check.id));
         }
     }
     Ok(config)
+}
+
+/// Prefer canonical `.matrix/checks.json` and fall back to the legacy path when
+/// canonical is absent. Rejects conflicting dual declarations rather than
+/// silently ignoring divergence; never falls back to legacy when canonical is
+/// present and invalid.
+///
+/// # Errors
+/// Missing declarations, invalid declarations, or conflicting dual files.
+pub fn select_config(
+    canonical: Option<&[u8]>,
+    legacy: Option<&[u8]>,
+) -> Result<(&'static str, Config), String> {
+    match (canonical, legacy) {
+        (Some(canonical_bytes), None) => {
+            parse_config_at(CONFIG_PATH, canonical_bytes).map(|config| (CONFIG_PATH, config))
+        }
+        (None, Some(legacy_bytes)) => parse_config_at(LEGACY_CONFIG_PATH, legacy_bytes)
+            .map(|config| (LEGACY_CONFIG_PATH, config)),
+        (None, None) => Err(format!(
+            "this worktree declares no checks ({CONFIG_PATH} or {LEGACY_CONFIG_PATH})"
+        )),
+        (Some(canonical_bytes), Some(legacy_bytes)) => {
+            let canonical_config = parse_config_at(CONFIG_PATH, canonical_bytes)?;
+            let legacy_config =
+                parse_config_at(LEGACY_CONFIG_PATH, legacy_bytes).map_err(|error| {
+                    format!(
+                        "conflicting check declarations in {CONFIG_PATH} and {LEGACY_CONFIG_PATH}: {error}"
+                    )
+                })?;
+            if canonical_config != legacy_config {
+                return Err(format!(
+                    "conflicting check declarations in {CONFIG_PATH} and {LEGACY_CONFIG_PATH}"
+                ));
+            }
+            Ok((CONFIG_PATH, canonical_config))
+        }
+    }
+}
+
+/// Read and resolve project checks from a worktree root, preferring
+/// `.matrix/checks.json` and falling back to the legacy path when absent.
+///
+/// # Errors
+/// Missing, unreadable, invalid, or conflicting check declarations.
+pub fn read_worktree_config(root: &Path) -> Result<(&'static str, Config), String> {
+    let read_optional = |rel: &str| -> Result<Option<Vec<u8>>, String> {
+        match std::fs::read(root.join(rel)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(format!("reading {rel} failed: {error}")),
+        }
+    };
+    let canonical = read_optional(CONFIG_PATH)?;
+    let legacy = read_optional(LEGACY_CONFIG_PATH)?;
+    select_config(canonical.as_deref(), legacy.as_deref())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

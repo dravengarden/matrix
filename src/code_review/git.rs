@@ -423,5 +423,159 @@ pub(super) fn git_path_is_tracked(root: &Path, path: &str) -> bool {
 
 pub(crate) mod blob;
 
+pub(super) mod session_refs {
+    use std::path::Path;
+
+    use super::git_output;
+    use crate::code_review::{
+        CANONICAL_REVIEW_REF_PREFIX, CANONICAL_SESSION_BASE_REF_PREFIX,
+        CANONICAL_SESSION_BRANCH_PREFIX, GitComparison, LEGACY_REVIEW_REF_PREFIX,
+        LEGACY_SESSION_BASE_REF_PREFIX, LEGACY_SESSION_BRANCH_PREFIX,
+    };
+
+    #[must_use]
+    pub fn strip_session_branch_prefix(branch: &str) -> Option<&str> {
+        branch
+            .strip_prefix(CANONICAL_SESSION_BRANCH_PREFIX)
+            .or_else(|| branch.strip_prefix(LEGACY_SESSION_BRANCH_PREFIX))
+    }
+
+    #[must_use]
+    pub fn is_session_base_ref(reference: &str) -> bool {
+        reference.starts_with(CANONICAL_SESSION_BASE_REF_PREFIX)
+            || reference.starts_with(LEGACY_SESSION_BASE_REF_PREFIX)
+    }
+
+    /// Prefer canonical `refs/matrix/session-bases/*` when present and fall back to
+    /// legacy session base refs when canonical is absent.
+    #[must_use]
+    pub fn select_session_base_comparison(comparisons: &[GitComparison]) -> Option<&str> {
+        comparisons
+            .iter()
+            .find(|item| {
+                item.reference
+                    .starts_with(CANONICAL_SESSION_BASE_REF_PREFIX)
+            })
+            .or_else(|| {
+                comparisons
+                    .iter()
+                    .find(|item| item.reference.starts_with(LEGACY_SESSION_BASE_REF_PREFIX))
+            })
+            .map(|item| item.reference.as_str())
+    }
+
+    fn verify_commit_oid(root: &Path, reference: &str) -> Option<String> {
+        git_output(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{reference}^{{commit}}"),
+            ],
+            256,
+        )
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    }
+
+    /// Resolve the session-start base ref for the worktree's current session branch
+    /// (`matrix/<id>` or legacy). Prefers canonical when both point to the same
+    /// commit, falls back to legacy when canonical is absent, and rejects
+    /// conflicting dual session-base refs.
+    pub(crate) fn resolve_session_base(root: &Path) -> Result<Option<String>, String> {
+        let branch = git_output(root, &["symbolic-ref", "--quiet", "--short", "HEAD"], 512)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        let Some(session) = branch
+            .as_deref()
+            .map(str::trim)
+            .and_then(strip_session_branch_prefix)
+        else {
+            return Ok(None);
+        };
+        let canonical = format!("{CANONICAL_SESSION_BASE_REF_PREFIX}{session}");
+        let legacy = format!("{LEGACY_SESSION_BASE_REF_PREFIX}{session}");
+        match (
+            verify_commit_oid(root, &canonical),
+            verify_commit_oid(root, &legacy),
+        ) {
+            (Some(canonical_oid), Some(legacy_oid)) => {
+                if canonical_oid != legacy_oid {
+                    return Err(format!(
+                        "ambiguous conflicting session base refs for {session}: {canonical} ({canonical_oid}) vs {legacy} ({legacy_oid})"
+                    ));
+                }
+                Ok(Some(canonical))
+            }
+            (Some(_), None) => Ok(Some(canonical)),
+            (None, Some(_)) => Ok(Some(legacy)),
+            (None, None) => Ok(None),
+        }
+    }
+
+    pub(crate) fn canonical_review_reference(reference: &str) -> Option<String> {
+        reference
+            .strip_prefix("refs/remotes/")
+            .map(|tracked| format!("{CANONICAL_REVIEW_REF_PREFIX}{tracked}"))
+    }
+
+    pub(crate) fn legacy_review_reference(reference: &str) -> Option<String> {
+        reference
+            .strip_prefix("refs/remotes/")
+            .map(|tracked| format!("{LEGACY_REVIEW_REF_PREFIX}{tracked}"))
+    }
+
+    fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> bool {
+        git_output(
+            root,
+            &["merge-base", "--is-ancestor", ancestor, descendant],
+            16,
+        )
+        .is_ok()
+    }
+
+    pub(crate) fn freshest_review_reference(root: &Path, reference: &str) -> String {
+        if let Some(canonical) = canonical_review_reference(reference)
+            && verify_commit_oid(root, &canonical).is_some()
+        {
+            return if is_ancestor(root, reference, &canonical) {
+                canonical
+            } else {
+                reference.to_owned()
+            };
+        }
+        if let Some(legacy) = legacy_review_reference(reference)
+            && verify_commit_oid(root, &legacy).is_some()
+            && is_ancestor(root, reference, &legacy)
+        {
+            return legacy;
+        }
+        reference.to_owned()
+    }
+
+    fn ref_mtime_ms(root: &Path, review_ref: &str) -> Option<u64> {
+        let path = git_output(root, &["rev-parse", "--git-path", review_ref], 4096).ok()?;
+        let path = String::from_utf8(path).ok()?;
+        let modified = std::fs::metadata(root.join(path.trim()))
+            .ok()?
+            .modified()
+            .ok()?;
+        let age = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+        u64::try_from(age.as_millis()).ok()
+    }
+
+    pub(crate) fn review_fetched_at_ms(root: &Path, reference: &str) -> Option<u64> {
+        if let Some(canonical) = canonical_review_reference(reference)
+            && let Some(ms) = ref_mtime_ms(root, &canonical)
+        {
+            return Some(ms);
+        }
+        legacy_review_reference(reference).and_then(|legacy| ref_mtime_ms(root, &legacy))
+    }
+}
+
 #[cfg(test)]
 mod tests;

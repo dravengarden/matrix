@@ -14,10 +14,8 @@ pub(super) async fn create_worktree(
     repository: PathBuf,
     relative_path: PathBuf,
     destination: PathBuf,
-    session_branch: String,
-    session_branch_ref: String,
 ) -> Result<PreparedWorkspace> {
-    let branch_existed = git_ref_exists(&repository, &session_branch_ref).await?;
+    let resolved = refs::resolve_session_branch(&repository, &request.session_id).await?;
     create_worktree_from_branch(
         request,
         worktree_root,
@@ -26,9 +24,9 @@ pub(super) async fn create_worktree(
         repository,
         relative_path,
         destination,
-        session_branch,
-        session_branch_ref,
-        branch_existed,
+        resolved.branch,
+        resolved.branch_ref,
+        resolved.existed,
         None,
     )
     .await
@@ -51,7 +49,7 @@ async fn create_worktree_from_branch(
     branch_existed: bool,
     explicit_revision: Option<String>,
 ) -> Result<PreparedWorkspace> {
-    let base_ref = format!("refs/cowboy/session-bases/{}", request.session_id);
+    let base_ref = canonical_session_base_ref(&request.session_id);
     let fork_base = resolve_fork_base(&repository, &request, branch_existed).await?;
     let (revision, head_ref, base_ref_created) = if branch_existed {
         (
@@ -93,7 +91,7 @@ async fn create_worktree_from_branch(
                 OsStr::new("worktree"),
                 OsStr::new("add"),
                 destination.as_os_str(),
-                OsStr::new(&session_branch_ref),
+                OsStr::new(&session_branch),
             ],
         )
         .await
@@ -304,12 +302,12 @@ fn ensure_no_fork_marker(marker: &Path) -> std::result::Result<(), Refusal> {
 async fn clear_rolled_back_fork(
     repository: &Path,
     destination: &Path,
-    branch_ref: &str,
+    session_id: &str,
     fork_marker: &Path,
 ) {
     use std::os::unix::ffi::OsStrExt as _;
     if !matches!(destination.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-        || !git_ref_exists(repository, branch_ref)
+        || !refs::any_session_branch_exists(repository, session_id)
             .await
             .is_ok_and(|exists| !exists)
     {
@@ -378,8 +376,6 @@ async fn prepare_attested(
         .map_err(|_| SourceNotCanonical)?
         .to_owned();
     let destination = root.join(&pending.session_id);
-    let branch = format!("cowboy/{}", pending.session_id);
-    let branch_ref = format!("refs/heads/{branch}");
     let candidate = destination.join(&relative);
     if candidate.starts_with(&source)
         || source.starts_with(&candidate)
@@ -389,11 +385,19 @@ async fn prepare_attested(
     }
     let mut created = false;
     let mut branch_existed = false;
+    let mut created_branch_ref = canonical_session_branch_ref(&pending.session_id);
     match destination.symlink_metadata() {
         Ok(metadata) if !metadata.is_dir() => return Err(ForeignWorktree),
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            branch_existed = git_ref_exists(&repository, &branch_ref).await.map_err(io)?;
+            let resolved = refs::resolve_session_branch(&repository, &pending.session_id)
+                .await
+                .map_err(|error| match error {
+                    refs::DualBranchError::Conflict(_) => WorktreeConflict,
+                    refs::DualBranchError::Io(_) => IoError,
+                })?;
+            branch_existed = resolved.existed;
+            created_branch_ref = resolved.branch_ref.clone();
             if pending.base_session_id.is_some() && branch_existed {
                 return Err(WorktreeConflict);
             }
@@ -413,8 +417,8 @@ async fn prepare_attested(
                 repository.clone(),
                 relative.clone(),
                 destination.clone(),
-                branch.clone(),
-                branch_ref.clone(),
+                resolved.branch,
+                resolved.branch_ref,
                 branch_existed,
                 None,
             )
@@ -426,7 +430,7 @@ async fn prepare_attested(
                         clear_rolled_back_fork(
                             &repository,
                             &destination,
-                            &branch_ref,
+                            &pending.session_id,
                             &fork_marker,
                         )
                         .await;
@@ -449,8 +453,8 @@ async fn prepare_attested(
                 cleanup_failed_creation(
                     &repository,
                     &destination,
-                    &format!("refs/cowboy/session-bases/{}", pending.session_id),
-                    &branch_ref,
+                    &canonical_session_base_ref(&pending.session_id),
+                    &created_branch_ref,
                     !branch_existed,
                     !branch_existed,
                 )
@@ -459,7 +463,7 @@ async fn prepare_attested(
             return Err(code);
         }
     };
-    let marker = attest_marker(&gitdir, &destination, &branch, pending, created).await?;
+    let marker = attest_marker(&gitdir, &destination, &repository, pending, created).await?;
     let workspace = WorkspaceLocation {
         id: pending.workspace_id.clone(),
         worktree_id: pending.session_id.clone(),
@@ -878,11 +882,17 @@ async fn private_gitdir(checkout: &Path, repository: &Path) -> Option<PathBuf> {
 async fn attest_marker(
     gitdir: &Path,
     checkout: &Path,
-    branch: &str,
+    repository: &Path,
     pending: &ColocatedPendingV1,
     created: bool,
 ) -> std::result::Result<Marker, Refusal> {
     use Refusal::*;
+    refs::ensure_no_conflicting_dual_branch(repository, &pending.session_id)
+        .await
+        .map_err(|error| match error {
+            refs::DualBranchError::Conflict(_) => WorktreeConflict,
+            refs::DualBranchError::Io(_) => IoError,
+        })?;
     let path = gitdir.join("cowboy-colocated.json");
     match path.symlink_metadata() {
         Ok(metadata) if metadata.is_file() && metadata.len() <= 8192 => {
@@ -901,11 +911,11 @@ async fn attest_marker(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err(IoError),
     }
-    if current_branch(checkout)
+    if !current_branch(checkout)
         .await
         .map_err(|_| IoError)?
         .as_deref()
-        != Some(branch)
+        .is_some_and(|branch| is_session_branch_for(branch, &pending.session_id))
     {
         return Err(WorktreeConflict);
     }
@@ -988,7 +998,7 @@ async fn colocated_attestation_replays_under_the_worktree_lock() {
     );
     assert!(!nested.primary().join(&pending.session_id).exists());
     assert!(
-        !git_ref_exists(&source, "refs/heads/cowboy/session")
+        !refs::any_session_branch_exists(&source, "session")
             .await
             .unwrap()
     );
@@ -1322,7 +1332,7 @@ async fn colocated_fork_copies_source_worktree_and_attests_replay() {
     );
     assert!(!roots.primary().join("sess-missing-base").exists());
     assert!(
-        !git_ref_exists(&source, "refs/heads/cowboy/sess-missing-base")
+        !refs::any_session_branch_exists(&source, "sess-missing-base")
             .await
             .unwrap()
     );
@@ -1356,7 +1366,7 @@ async fn colocated_fork_copies_source_worktree_and_attests_replay() {
     );
     assert!(!roots.primary().join(&invalid_base.session_id).exists());
     assert!(
-        !git_ref_exists(&source, "refs/heads/cowboy/sess-missing-base")
+        !refs::any_session_branch_exists(&source, "sess-missing-base")
             .await
             .unwrap()
     );
@@ -1420,7 +1430,7 @@ async fn colocated_fork_clean_rollback_can_retry_after_the_base_is_fixed() {
     );
     assert!(!roots.primary().join("sess-child").exists());
     assert!(
-        !git_ref_exists(&repository, "refs/heads/cowboy/sess-child")
+        !refs::any_session_branch_exists(&repository, "sess-child")
             .await
             .unwrap()
     );
@@ -2065,5 +2075,162 @@ async fn attest_existing_dirty_session_worktree() {
     assert_eq!(
         attest_existing_colocated(retry, &prepared.path, &roots, &configured, false).await,
         Err(Refusal::WorktreeConflict)
+    );
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_advance_and_reclaim_support_both_prefixes_and_reject_conflicts() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let source = root.join("repo");
+    git_output(&root, ["init", "-b", "main", "repo"])
+        .await
+        .unwrap();
+    git_output(&source, ["config", "user.name", "Test"])
+        .await
+        .unwrap();
+    git_output(&source, ["config", "user.email", "test@example.invalid"])
+        .await
+        .unwrap();
+    std::fs::write(source.join("file.txt"), "first\n").unwrap();
+    git_output(&source, ["add", "file.txt"]).await.unwrap();
+    git_output(&source, ["commit", "-m", "first"])
+        .await
+        .unwrap();
+    let first = git_output(&source, ["rev-parse", "HEAD"]).await.unwrap();
+    std::fs::write(source.join("file.txt"), "second\n").unwrap();
+    git_output(&source, ["add", "file.txt"]).await.unwrap();
+    git_output(&source, ["commit", "-m", "second"])
+        .await
+        .unwrap();
+    let second = git_output(&source, ["rev-parse", "HEAD"]).await.unwrap();
+    let origin = root.join("origin.git");
+    git_output(&root, ["clone", "--bare", "repo", "origin.git"])
+        .await
+        .unwrap();
+    git_output(
+        &source,
+        ["remote", "add", "origin", origin.to_str().unwrap()],
+    )
+    .await
+    .unwrap();
+
+    let managed = root.join("managed");
+    std::fs::create_dir_all(&managed).unwrap();
+    let roots = WorktreeRoots::single(managed.clone());
+    let configured = vec![MachineWorkspace {
+        id: "repo".into(),
+        display_name: "repo".into(),
+        canonical_path: source.display().to_string(),
+    }];
+
+    for (id, branch_name) in [
+        (
+            "sess-adv-canonical",
+            canonical_session_branch("sess-adv-canonical"),
+        ),
+        ("sess-adv-legacy", legacy_session_branch("sess-adv-legacy")),
+    ] {
+        let wt = managed.join(id);
+        git_output(
+            &source,
+            [
+                "worktree",
+                "add",
+                "-b",
+                &branch_name,
+                wt.to_str().unwrap(),
+                &second,
+            ],
+        )
+        .await
+        .unwrap();
+        let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+            "schema": 1,
+            "phase": "colocated_pending_v1",
+            "preparation_id": format!("prep-{id}"),
+            "session_id": id,
+            "machine_id": "machine",
+            "workspace_id": "repo",
+            "source_path": source,
+            "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+        }))
+        .unwrap();
+        let binding = attest_existing_colocated(
+            pending.clone(),
+            wt.to_str().unwrap(),
+            &roots,
+            &configured,
+            false,
+        )
+        .await
+        .expect("existing session branch should advance");
+        assert_eq!(binding.workspace.cwd, wt.to_str().unwrap());
+
+        // Introducing a conflicting sibling prefix branch blocks advance & reclaim.
+        let sibling_branch = if branch_name == canonical_session_branch(id) {
+            legacy_session_branch(id)
+        } else {
+            canonical_session_branch(id)
+        };
+        git_output(&source, ["branch", &sibling_branch, &first])
+            .await
+            .unwrap();
+        assert_eq!(
+            attest_existing_colocated(
+                pending.clone(),
+                wt.to_str().unwrap(),
+                &roots,
+                &configured,
+                false,
+            )
+            .await
+            .unwrap_err(),
+            Refusal::WorktreeConflict
+        );
+        let cleanup = capture_cleanup_workspace(&managed, id, &wt).unwrap();
+        let target = cleanup.observe_source(None).unwrap();
+        assert_eq!(cleanup.reclaim_source(&target).await, Some("check_failed"));
+        assert!(wt.exists());
+
+        // Removing the conflicting sibling lets the clean published worktree reclaim.
+        git_output(&source, ["branch", "-D", &sibling_branch])
+            .await
+            .unwrap();
+        assert_eq!(cleanup.reclaim_source(&target).await, None);
+        assert!(!wt.exists());
+    }
+
+    // Colocated prepare rejects conflicting dual branches when destination is absent.
+    let conflict_id = "sess-colocated-conflict";
+    git_output(
+        &source,
+        ["branch", &canonical_session_branch(conflict_id), &first],
+    )
+    .await
+    .unwrap();
+    git_output(
+        &source,
+        ["branch", &legacy_session_branch(conflict_id), &second],
+    )
+    .await
+    .unwrap();
+    let conflict_pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "phase": "colocated_pending_v1",
+        "preparation_id": "prep-conflict",
+        "session_id": conflict_id,
+        "machine_id": "machine",
+        "workspace_id": "repo",
+        "source_path": source,
+        "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+    }))
+    .unwrap();
+    assert_eq!(
+        prepare_colocated(&conflict_pending, &roots, &configured).await,
+        Outcome::Refused {
+            code: Refusal::WorktreeConflict
+        }
     );
 }

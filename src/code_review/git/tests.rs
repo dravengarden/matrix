@@ -427,7 +427,7 @@ fn review_fetch_runs_no_repository_configured_program() {
     ] {
         git(clone.path(), &["config", key, &value]);
     }
-    let review = format!("refs/cowboy/review/origin/{branch}");
+    let review = format!("refs/matrix/review/origin/{branch}");
     let fetch = || {
         super::git_fetch(
             clone.path(),
@@ -565,5 +565,180 @@ fn a_fetch_pins_every_transport_program() {
             ("GIT_ASKPASS", "/usr/bin/ssh-askpass".to_owned()),
             ("GIT_PROXY_COMMAND", String::new()),
         ]
+    );
+}
+
+#[test]
+fn session_base_supports_canonical_legacy_precedence_and_rejects_conflict() {
+    use std::fs;
+
+    use crate::code_review::{
+        CANONICAL_SESSION_BASE_REF_PREFIX, CANONICAL_SESSION_BRANCH_PREFIX, CodeProvider as _,
+        LEGACY_SESSION_BASE_REF_PREFIX, LEGACY_SESSION_BRANCH_PREFIX, LocalCodeProvider,
+        select_session_base_comparison,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "user.email", "test@example.invalid"]);
+    fs::write(dir.join("tracked.rs"), "fn first() {}\n").unwrap();
+    git(dir, &["add", "tracked.rs"]);
+    git(dir, &["commit", "-qm", "first"]);
+    let first = git_line(dir, &["rev-parse", "HEAD"]);
+    fs::write(dir.join("tracked.rs"), "fn second() {}\n").unwrap();
+    git(dir, &["commit", "-qam", "second"]);
+    let second = git_line(dir, &["rev-parse", "HEAD"]);
+    let provider = LocalCodeProvider::new(dir);
+
+    let id = "sess-dual";
+    let canonical_branch = format!("{CANONICAL_SESSION_BRANCH_PREFIX}{id}");
+    let legacy_branch = format!("{LEGACY_SESSION_BRANCH_PREFIX}{id}");
+    let canonical_base = format!("{CANONICAL_SESSION_BASE_REF_PREFIX}{id}");
+    let legacy_base = format!("{LEGACY_SESSION_BASE_REF_PREFIX}{id}");
+
+    git(dir, &["checkout", "-qb", &canonical_branch]);
+    git(dir, &["update-ref", &canonical_base, &first]);
+    let changes = provider.changes(None).unwrap();
+    assert!(
+        changes
+            .comparisons
+            .iter()
+            .any(|item| item.reference == canonical_base)
+    );
+    assert_eq!(
+        select_session_base_comparison(&changes.comparisons),
+        Some(canonical_base.as_str())
+    );
+    let diff = provider.changes(Some(&canonical_base)).unwrap();
+    assert_eq!(diff.changes.len(), 1);
+    assert_eq!(diff.changes[0].path, "tracked.rs");
+
+    // Same-commit dual refs prefer canonical.
+    git(dir, &["update-ref", &legacy_base, &first]);
+    let changes = provider.changes(None).unwrap();
+    assert_eq!(
+        select_session_base_comparison(&changes.comparisons),
+        Some(canonical_base.as_str())
+    );
+
+    // Divergent dual session-base refs fail closed.
+    git(dir, &["update-ref", &legacy_base, &second]);
+    let err = provider.changes(None).unwrap_err();
+    assert!(err.contains("ambiguous conflicting session base refs"));
+
+    // Legacy branch + legacy base ref alone still works cleanly.
+    git(dir, &["update-ref", "-d", &canonical_base]);
+    git(dir, &["checkout", "-qb", &legacy_branch, &second]);
+    git(dir, &["update-ref", &legacy_base, &first]);
+    let changes = provider.changes(None).unwrap();
+    assert_eq!(
+        select_session_base_comparison(&changes.comparisons),
+        Some(legacy_base.as_str())
+    );
+    let diff = provider.changes(Some(&legacy_base)).unwrap();
+    assert_eq!(diff.changes.len(), 1);
+}
+
+#[test]
+fn review_refs_prefer_canonical_and_fall_back_to_legacy() {
+    use std::fs;
+
+    use super::session_refs::{freshest_review_reference, review_fetched_at_ms};
+    use crate::code_review::{
+        CANONICAL_REVIEW_REF_PREFIX, LEGACY_REVIEW_REF_PREFIX, LocalCodeProvider,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let upstream = temp.path().join("upstream");
+    let clone = temp.path().join("clone");
+    fs::create_dir_all(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "main"]);
+    git(&upstream, &["config", "user.name", "Test"]);
+    git(&upstream, &["config", "user.email", "test@example.invalid"]);
+    fs::write(upstream.join("tracked.rs"), "fn first() {}\n").unwrap();
+    git(&upstream, &["add", "tracked.rs"]);
+    git(&upstream, &["commit", "-qm", "first"]);
+    let first = git_line(&upstream, &["rev-parse", "HEAD"]);
+    fs::write(upstream.join("tracked.rs"), "fn second() {}\n").unwrap();
+    git(&upstream, &["commit", "-qam", "second"]);
+    git(
+        temp.path(),
+        &[
+            "clone",
+            "-q",
+            upstream.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let tracked = "refs/remotes/origin/main";
+    let canonical_review = format!("{CANONICAL_REVIEW_REF_PREFIX}origin/main");
+    let legacy_review = format!("{LEGACY_REVIEW_REF_PREFIX}origin/main");
+
+    // Advance upstream once and fetch into legacy review ref only.
+    fs::write(upstream.join("tracked.rs"), "fn third() {}\n").unwrap();
+    git(&upstream, &["commit", "-qam", "third"]);
+    let third = git_line(&upstream, &["rev-parse", "HEAD"]);
+    git(
+        &clone,
+        &[
+            "fetch",
+            "-q",
+            "origin",
+            &format!("+refs/heads/main:{legacy_review}"),
+        ],
+    );
+
+    let provider = LocalCodeProvider::new(&clone);
+    assert_eq!(freshest_review_reference(&clone, tracked), legacy_review);
+    assert!(review_fetched_at_ms(&clone, tracked).is_some());
+    let target = provider
+        .tracked_reference(tracked.to_owned(), "origin".to_owned())
+        .unwrap();
+    assert_eq!((target.ahead, target.behind), (0, 1));
+
+    // provider.fetch_comparison writes canonical refs/matrix/review/* without deleting legacy.
+    fs::write(upstream.join("tracked.rs"), "fn fourth() {}\n").unwrap();
+    git(&upstream, &["commit", "-qam", "fourth"]);
+    let fourth = git_line(&upstream, &["rev-parse", "HEAD"]);
+    let fetched = provider.fetch_comparison(tracked).unwrap();
+    assert_eq!(fetched.oid, fourth);
+    assert_eq!(git_line(&clone, &["rev-parse", &canonical_review]), fourth);
+    assert_eq!(git_line(&clone, &["rev-parse", &legacy_review]), third);
+    assert_eq!(freshest_review_reference(&clone, tracked), canonical_review);
+    assert_ne!(first, fourth);
+}
+
+#[test]
+fn select_session_base_comparison_prefers_canonical_over_legacy() {
+    use crate::code_review::{
+        CANONICAL_SESSION_BASE_REF_PREFIX, GitComparison, LEGACY_SESSION_BASE_REF_PREFIX,
+        select_session_base_comparison,
+    };
+
+    let canonical = format!("{CANONICAL_SESSION_BASE_REF_PREFIX}sess-1");
+    let legacy = format!("{LEGACY_SESSION_BASE_REF_PREFIX}sess-1");
+    let both = vec![
+        GitComparison {
+            reference: legacy.clone(),
+            label: "session start".to_owned(),
+        },
+        GitComparison {
+            reference: canonical.clone(),
+            label: "session start".to_owned(),
+        },
+    ];
+    assert_eq!(
+        select_session_base_comparison(&both),
+        Some(canonical.as_str())
+    );
+    let legacy_only = vec![GitComparison {
+        reference: legacy.clone(),
+        label: "session start".to_owned(),
+    }];
+    assert_eq!(
+        select_session_base_comparison(&legacy_only),
+        Some(legacy.as_str())
     );
 }

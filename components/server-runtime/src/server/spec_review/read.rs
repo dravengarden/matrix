@@ -12,6 +12,7 @@ use cowboy::{
     code_review::{
         ChangeList, CodeProvider as _, CodeTreePage, DiffDocument, FILE_PAGE_BYTES, FileDocument,
         GitCommitDetail, GitRepositorySnapshot, LocalCodeProvider, parse_file_cursor,
+        select_session_base_comparison,
     },
 };
 use cowboy_server_code::server::remote_code_request;
@@ -581,6 +582,13 @@ impl ChangedPaths {
     }
 }
 
+fn comparison_reference(worktree: &ChangeList) -> Option<String> {
+    worktree
+        .default_comparison
+        .clone()
+        .or_else(|| select_session_base_comparison(&worktree.comparisons).map(str::to_owned))
+}
+
 pub(in crate::server) async fn changed_paths(
     reader: &Reader<'_>,
 ) -> Result<ChangedPaths, ReadError> {
@@ -594,13 +602,7 @@ pub(in crate::server) async fn changed_paths(
         }
         Err(error) => return Err(error),
     };
-    let comparison = worktree.default_comparison.clone().or_else(|| {
-        worktree
-            .comparisons
-            .iter()
-            .find(|item| item.reference.starts_with("refs/cowboy/session-bases/"))
-            .map(|item| item.reference.clone())
-    });
+    let comparison = comparison_reference(&worktree);
     let committed = worktree.committed_comparisons;
     let mut result = ChangedPaths {
         head: worktree.head.clone(),
@@ -620,4 +622,54 @@ pub(in crate::server) async fn changed_paths(
         result.extend(branch);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+    use cowboy::code_review::{
+        CANONICAL_SESSION_BASE_REF_PREFIX, GitComparison, LEGACY_SESSION_BASE_REF_PREFIX,
+    };
+
+    fn change_list(default: Option<&str>, refs: &[String]) -> ChangeList {
+        ChangeList {
+            head: None,
+            revision: String::new(),
+            comparison: None,
+            default_comparison: default.map(str::to_owned),
+            committed_comparisons: false,
+            fetched_at_ms: None,
+            comparisons: refs
+                .iter()
+                .map(|reference| GitComparison {
+                    reference: reference.clone(),
+                    label: "session start".to_owned(),
+                })
+                .collect(),
+            changes: Vec::new(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn comparison_reference_supports_canonical_legacy_and_precedence() {
+        let canonical = format!("{CANONICAL_SESSION_BASE_REF_PREFIX}sess-1");
+        let legacy = format!("{LEGACY_SESSION_BASE_REF_PREFIX}sess-1");
+        assert_eq!(
+            comparison_reference(&change_list(None, std::slice::from_ref(&canonical))),
+            Some(canonical.clone())
+        );
+        assert_eq!(
+            comparison_reference(&change_list(None, std::slice::from_ref(&legacy))),
+            Some(legacy.clone())
+        );
+        assert_eq!(
+            comparison_reference(&change_list(None, &[legacy, canonical.clone()])),
+            Some(canonical)
+        );
+        assert_eq!(
+            comparison_reference(&change_list(Some("refs/heads/main"), &[])),
+            Some("refs/heads/main".to_owned())
+        );
+    }
 }

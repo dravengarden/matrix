@@ -55,13 +55,18 @@ pub async fn attest_existing_colocated(
     let (gitdir, cwd) = check_checkout(&destination, &repository, relative, &source)
         .await
         .map_err(|_| WorktreeConflict)?;
-    let branch = format!("cowboy/{}", pending.session_id);
+    refs::ensure_no_conflicting_dual_branch(&repository, &pending.session_id)
+        .await
+        .map_err(|error| match error {
+            refs::DualBranchError::Conflict(_) => WorktreeConflict,
+            refs::DualBranchError::Io(_) => IoError,
+        })?;
     if cwd.to_str() != Some(expected_cwd)
-        || current_branch(&destination)
+        || !current_branch(&destination)
             .await
             .map_err(|_| IoError)?
             .as_deref()
-            != Some(&branch)
+            .is_some_and(|branch| is_session_branch_for(branch, &pending.session_id))
     {
         return Err(WorktreeConflict);
     }

@@ -45,8 +45,13 @@ pub fn boolean_required_message() -> String {
         crate::plugin_runtime_args::cache_protection_policy().option_name
     )
 }
+pub const CANONICAL_SESSION_HEADER: &str = "X-Matrix-Session-Id";
+pub const LEGACY_SESSION_HEADER: &str = "X-Cowboy-Session-Id";
+/// Outbound session header for unnegotiated local gateway peers through Wave 4.
 #[cfg(feature = "machine-host")]
-pub const SESSION_HEADER: &str = "X-Cowboy-Session-Id";
+pub const SESSION_HEADER: &str = LEGACY_SESSION_HEADER;
+pub const CANONICAL_CACHE_PROTECTION_HEADER: &str = "X-Matrix-Cache-Protection";
+pub const CANONICAL_SESSION_PATH_PREFIX: &str = "/matrix-session/";
 #[cfg(feature = "machine-host")]
 const GATEWAY_CACHE_PATH: &str = "/internal/cache-protection";
 #[cfg(feature = "machine-host")]
@@ -85,6 +90,172 @@ pub fn selected(
 #[must_use]
 pub fn opaque_session_id(session_id: &str) -> String {
     format!("{:x}", Sha256::digest(session_id.as_bytes()))
+}
+
+pub fn validate_opaque_session_id(value: &str) -> anyhow::Result<&str> {
+    if value.len() != 64
+        || !value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        anyhow::bail!("invalid DeepSeek opaque session id");
+    }
+    Ok(value)
+}
+
+pub fn validate_cache_protection_policy(value: &str) -> anyhow::Result<&str> {
+    match value {
+        "auto" | "off" => Ok(value),
+        _ => anyhow::bail!("invalid DeepSeek cache protection policy"),
+    }
+}
+
+/// Normalize a canonical/legacy HTTP header pair. Accepts either or both when
+/// they carry identical values, and rejects ambiguous conflicting duplicates.
+pub fn normalize_header_pair<'a, I>(
+    headers: I,
+    canonical_name: &str,
+    legacy_name: &str,
+) -> anyhow::Result<Option<String>>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut resolved: Option<&str> = None;
+    for (name, value) in headers {
+        if !name.eq_ignore_ascii_case(canonical_name) && !name.eq_ignore_ascii_case(legacy_name) {
+            continue;
+        }
+        let value = value.trim();
+        if let Some(previous) = resolved {
+            if previous != value {
+                anyhow::bail!("ambiguous conflicting headers for {canonical_name} / {legacy_name}");
+            }
+        } else {
+            resolved = Some(value);
+        }
+    }
+    Ok(resolved.map(str::to_owned))
+}
+
+/// Accept both `X-Matrix-Session-Id` and its legacy alias, validate once after
+/// normalization, and reject conflicting duplicates.
+pub fn normalize_session_header<'a, I>(headers: I) -> anyhow::Result<Option<String>>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let Some(value) =
+        normalize_header_pair(headers, CANONICAL_SESSION_HEADER, LEGACY_SESSION_HEADER)?
+    else {
+        return Ok(None);
+    };
+    validate_opaque_session_id(&value)?;
+    Ok(Some(value))
+}
+
+/// Accept both `X-Matrix-Cache-Protection` and its legacy alias, validate once
+/// after normalization, and reject conflicting duplicates.
+pub fn normalize_cache_protection_header<'a, I>(
+    headers: I,
+    legacy_name: &str,
+) -> anyhow::Result<Option<String>>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let Some(value) =
+        normalize_header_pair(headers, CANONICAL_CACHE_PROTECTION_HEADER, legacy_name)?
+    else {
+        return Ok(None);
+    };
+    validate_cache_protection_policy(&value)?;
+    Ok(Some(value))
+}
+
+/// Accept and normalize both `/matrix-session/<id>` and its legacy path prefix.
+/// Validates the session ID once after normalization and rejects ambiguous
+/// stacked/duplicate session path prefixes.
+pub fn normalize_session_gateway_path<'a>(
+    pathname: &'a str,
+    legacy_prefix: &str,
+) -> anyhow::Result<(Option<&'a str>, &'a str)> {
+    let stripped = pathname
+        .strip_prefix(CANONICAL_SESSION_PATH_PREFIX)
+        .or_else(|| pathname.strip_prefix(legacy_prefix));
+    let Some(after_prefix) = stripped else {
+        return Ok((None, pathname));
+    };
+    let (session_id, rest) = match after_prefix.find('/') {
+        Some(idx) => (&after_prefix[..idx], &after_prefix[idx..]),
+        None => (after_prefix, ""),
+    };
+    validate_opaque_session_id(session_id)?;
+    if rest.starts_with(CANONICAL_SESSION_PATH_PREFIX) || rest.starts_with(legacy_prefix) {
+        anyhow::bail!("ambiguous duplicate session prefix in gateway path");
+    }
+    Ok((Some(session_id), rest))
+}
+
+/// Parse, normalize, and rebuild `ANTHROPIC_CUSTOM_HEADERS` for the local
+/// Anthropic-compatible gateway, accepting both canonical and legacy aliases
+/// while continuing to emit legacy headers for unnegotiated gateway peers.
+pub fn format_anthropic_custom_headers(
+    existing_claude_headers: Option<&str>,
+    opaque_session_id: &str,
+    cache_policy: Option<&str>,
+    legacy_cache_header: &str,
+) -> anyhow::Result<String> {
+    validate_opaque_session_id(opaque_session_id)?;
+    let mut retained = Vec::new();
+    let mut pairs = Vec::new();
+    for raw_line in existing_claude_headers.unwrap_or_default().lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            if name.eq_ignore_ascii_case(CANONICAL_SESSION_HEADER)
+                || name.eq_ignore_ascii_case(LEGACY_SESSION_HEADER)
+                || name.eq_ignore_ascii_case(CANONICAL_CACHE_PROTECTION_HEADER)
+                || name.eq_ignore_ascii_case(legacy_cache_header)
+            {
+                pairs.push((name, value.trim()));
+                continue;
+            }
+        }
+        retained.push(line);
+    }
+    if let Some(existing_id) = normalize_session_header(pairs.iter().copied())?
+        && existing_id != opaque_session_id
+    {
+        anyhow::bail!("conflicting session id header in ANTHROPIC_CUSTOM_HEADERS");
+    }
+    let existing_policy =
+        normalize_cache_protection_header(pairs.iter().copied(), legacy_cache_header)?;
+    let effective_policy = match cache_policy {
+        Some(policy @ ("auto" | "off")) => {
+            if let Some(existing) = existing_policy.as_deref()
+                && existing != policy
+            {
+                anyhow::bail!("conflicting cache protection header in ANTHROPIC_CUSTOM_HEADERS");
+            }
+            Some(policy)
+        }
+        _ => existing_policy.as_deref(),
+    };
+    let mut headers = retained.join("\n");
+    if !headers.is_empty() {
+        headers.push('\n');
+    }
+    headers.push_str(LEGACY_SESSION_HEADER);
+    headers.push_str(": ");
+    headers.push_str(opaque_session_id);
+    if let Some(policy) = effective_policy {
+        headers.push('\n');
+        headers.push_str(legacy_cache_header);
+        headers.push_str(": ");
+        headers.push_str(policy);
+    }
+    Ok(headers)
 }
 
 #[must_use]
@@ -295,5 +466,115 @@ mod tests {
         assert_eq!(opaque.len(), 64);
         assert!(opaque.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert!(!opaque.contains("sess-private-value"));
+    }
+
+    #[test]
+    fn header_and_path_aliases_normalize_validate_and_reject_conflicts() {
+        let id_a = opaque_session_id("sess-a");
+        let id_b = opaque_session_id("sess-b");
+
+        // Canonical alone, legacy alone, and identical pair all normalize once.
+        assert_eq!(
+            normalize_session_header([(CANONICAL_SESSION_HEADER, id_a.as_str())]).unwrap(),
+            Some(id_a.clone())
+        );
+        assert_eq!(
+            normalize_session_header([(LEGACY_SESSION_HEADER, id_a.as_str())]).unwrap(),
+            Some(id_a.clone())
+        );
+        assert_eq!(
+            normalize_session_header([
+                (CANONICAL_SESSION_HEADER, id_a.as_str()),
+                (LEGACY_SESSION_HEADER, id_a.as_str()),
+            ])
+            .unwrap(),
+            Some(id_a.clone())
+        );
+        // Case-insensitive matching works.
+        assert_eq!(
+            normalize_session_header([("x-matrix-session-id", id_a.as_str())]).unwrap(),
+            Some(id_a.clone())
+        );
+        // Conflicting duplicates fail closed.
+        assert!(
+            normalize_session_header([
+                (CANONICAL_SESSION_HEADER, id_a.as_str()),
+                (LEGACY_SESSION_HEADER, id_b.as_str()),
+            ])
+            .is_err()
+        );
+        // Invalid value fails even when alias is valid.
+        assert!(
+            normalize_session_header([
+                (CANONICAL_SESSION_HEADER, "not-hex"),
+                (LEGACY_SESSION_HEADER, id_a.as_str()),
+            ])
+            .is_err()
+        );
+        assert!(normalize_session_header([(CANONICAL_SESSION_HEADER, "not-hex")]).is_err());
+
+        // Cache protection header normalization and conflict rejection.
+        let legacy_cache = "X-Legacy-Cache-Protection";
+        assert_eq!(
+            normalize_cache_protection_header(
+                [(CANONICAL_CACHE_PROTECTION_HEADER, "auto")],
+                legacy_cache,
+            )
+            .unwrap(),
+            Some("auto".to_owned())
+        );
+        assert_eq!(
+            normalize_cache_protection_header([(legacy_cache, "off")], legacy_cache).unwrap(),
+            Some("off".to_owned())
+        );
+        assert_eq!(
+            normalize_cache_protection_header(
+                [
+                    (CANONICAL_CACHE_PROTECTION_HEADER, "auto"),
+                    (legacy_cache, "auto"),
+                ],
+                legacy_cache,
+            )
+            .unwrap(),
+            Some("auto".to_owned())
+        );
+        assert!(
+            normalize_cache_protection_header(
+                [
+                    (CANONICAL_CACHE_PROTECTION_HEADER, "auto"),
+                    (legacy_cache, "off"),
+                ],
+                legacy_cache,
+            )
+            .is_err()
+        );
+        assert!(
+            normalize_cache_protection_header(
+                [(CANONICAL_CACHE_PROTECTION_HEADER, "invalid")],
+                legacy_cache,
+            )
+            .is_err()
+        );
+
+        // Session gateway path normalization and duplicate prefix rejection.
+        let legacy_path_prefix = "/legacy-session/";
+        let canonical_path = format!("{CANONICAL_SESSION_PATH_PREFIX}{id_a}/v1/messages");
+        assert_eq!(
+            normalize_session_gateway_path(&canonical_path, legacy_path_prefix).unwrap(),
+            (Some(id_a.as_str()), "/v1/messages")
+        );
+        let legacy_path = format!("{legacy_path_prefix}{id_a}/v1");
+        assert_eq!(
+            normalize_session_gateway_path(&legacy_path, legacy_path_prefix).unwrap(),
+            (Some(id_a.as_str()), "/v1")
+        );
+        assert_eq!(
+            normalize_session_gateway_path("/v1/messages", legacy_path_prefix).unwrap(),
+            (None, "/v1/messages")
+        );
+        let stacked = format!("{CANONICAL_SESSION_PATH_PREFIX}{id_a}{legacy_path_prefix}{id_b}/v1");
+        assert!(normalize_session_gateway_path(&stacked, legacy_path_prefix).is_err());
+        let bad_id = format!("{CANONICAL_SESSION_PATH_PREFIX}short/v1");
+        assert!(normalize_session_gateway_path(&bad_id, legacy_path_prefix).is_err());
     }
 }

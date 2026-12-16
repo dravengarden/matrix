@@ -74,3 +74,66 @@ fn diagnostics_are_bounded() {
     assert_eq!(parsed.diagnostics.len(), super::MAX_DIAGNOSTICS);
     assert!(parsed.truncated);
 }
+
+#[test]
+fn config_resolution_prefers_canonical_falls_back_to_legacy_and_rejects_conflicts() {
+    let check_a =
+        br#"{"schemaVersion":1,"checks":[{"id":"lint","argv":["just","lint"],"format":"lines"}]}"#;
+    let check_b =
+        br#"{"schemaVersion":1,"checks":[{"id":"test","argv":["just","test"],"format":"lines"}]}"#;
+    let invalid = br#"{"schemaVersion":99,"checks":[]}"#;
+
+    // Canonical only.
+    let (path, cfg) = super::select_config(Some(check_a), None).unwrap();
+    assert_eq!(path, super::CONFIG_PATH);
+    assert_eq!(cfg.checks[0].id, "lint");
+
+    // Legacy fallback when canonical is absent.
+    let (path, cfg) = super::select_config(None, Some(check_a)).unwrap();
+    assert_eq!(path, super::LEGACY_CONFIG_PATH);
+    assert_eq!(cfg.checks[0].id, "lint");
+
+    // Neither present.
+    assert!(super::select_config(None, None).is_err());
+
+    // Both present with identical declarations: canonical wins.
+    let (path, cfg) = super::select_config(Some(check_a), Some(check_a)).unwrap();
+    assert_eq!(path, super::CONFIG_PATH);
+    assert_eq!(cfg.checks[0].id, "lint");
+
+    // Both present with conflicting declarations: rejected clearly.
+    let err = super::select_config(Some(check_a), Some(check_b)).unwrap_err();
+    assert!(err.contains("conflicting check declarations"));
+
+    // Invalid canonical never falls back to legacy.
+    let err = super::select_config(Some(invalid), Some(check_a)).unwrap_err();
+    assert!(err.contains(super::CONFIG_PATH));
+
+    // Valid canonical + invalid legacy is rejected as conflicting.
+    let err = super::select_config(Some(check_a), Some(invalid)).unwrap_err();
+    assert!(err.contains("conflicting check declarations"));
+
+    // End-to-end worktree lookup via read_worktree_config.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    assert!(super::read_worktree_config(root).is_err());
+
+    // Legacy only on disk.
+    let legacy_file = root.join(super::LEGACY_CONFIG_PATH);
+    std::fs::create_dir_all(legacy_file.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_file, check_a).unwrap();
+    let (path, _) = super::read_worktree_config(root).unwrap();
+    assert_eq!(path, super::LEGACY_CONFIG_PATH);
+
+    // Adding matching canonical prefers canonical.
+    let canonical_file = root.join(super::CONFIG_PATH);
+    std::fs::create_dir_all(canonical_file.parent().unwrap()).unwrap();
+    std::fs::write(&canonical_file, check_a).unwrap();
+    let (path, _) = super::read_worktree_config(root).unwrap();
+    assert_eq!(path, super::CONFIG_PATH);
+
+    // Diverging canonical vs legacy fails closed.
+    std::fs::write(&canonical_file, check_b).unwrap();
+    let err = super::read_worktree_config(root).unwrap_err();
+    assert!(err.contains("conflicting check declarations"));
+}

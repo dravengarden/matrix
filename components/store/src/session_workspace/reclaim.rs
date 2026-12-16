@@ -17,6 +17,7 @@ pub(super) async fn common_dir(path: &Path) -> Result<PathBuf> {
 #[derive(PartialEq, Eq)]
 struct Registration {
     git_dir: PathBuf,
+    branch_ref: String,
     incarnation: String,
 }
 
@@ -51,12 +52,16 @@ impl CleanupWorkspace {
         let head = git_dir.join("HEAD");
         let meta = head.symlink_metadata()?;
         ensure!(
-            meta.is_file()
-                && meta.len() <= 8192
-                && std::fs::read_to_string(head)?.trim_end()
-                    == format!("ref: refs/heads/cowboy/{}", self.session_id),
+            meta.is_file() && meta.len() <= 8192,
             "foreign session branch"
         );
+        let head_text = std::fs::read_to_string(head)?;
+        let branch_ref = head_text
+            .trim_end()
+            .strip_prefix("ref: ")
+            .filter(|reference| is_session_branch_ref_for(reference, &self.session_id))
+            .context("foreign session branch")?
+            .to_owned();
         let marker = git_dir.join("cowboy-colocated.json");
         let incarnation = match marker.symlink_metadata() {
             Ok(meta) => {
@@ -73,6 +78,7 @@ impl CleanupWorkspace {
         };
         Ok(Registration {
             git_dir,
+            branch_ref,
             incarnation,
         })
     }
@@ -103,6 +109,7 @@ impl CleanupWorkspace {
         if let Some(source) = &target.source {
             ensure!(common_dir(source).await? == common, "foreign source");
         }
+        refs::ensure_no_conflicting_dual_branch(&common, &self.session_id).await?;
         ensure!(
             self.registration()? == target.registration,
             "checkout changed"
@@ -125,18 +132,18 @@ impl CleanupWorkspace {
         let _lock = acquire_session_lock(&self.worktree_root, &self.session_id).await?;
         let path = self.checkout()?;
         let common = common_dir(&path).await?;
-        let branch = format!("refs/heads/cowboy/{}", self.session_id);
-        let head = revision(&path, &branch).await?;
+        let branch = &target.registration.branch_ref;
+        let head = revision(&path, branch).await?;
         if dirty(&path).await? {
             return Ok(Some("dirty"));
         }
-        if !published(&path, &head, &branch).await? {
+        if !published(&path, &head, &self.session_id).await? {
             return Ok(Some("unpushed"));
         }
         // Network checks may take seconds. Recheck the checkout, publication
         // subject and index under the same preparation lock. Git's own
         // non-forced removal also refuses a newly dirty or locked worktree.
-        ensure!(revision(&path, &branch).await? == head, "HEAD changed");
+        ensure!(revision(&path, branch).await? == head, "HEAD changed");
         if dirty(&path).await? {
             return Ok(Some("dirty"));
         }
@@ -227,15 +234,28 @@ async fn dirty(path: &Path) -> Result<bool> {
 
 /// Check advertised origin tips instead of trusting a stale tracking ref.
 /// Fetch missing objects without updating local branches or FETCH_HEAD.
-async fn published(path: &Path, head: &str, branch: &str) -> Result<bool> {
-    let remote = git_output(path, ["ls-remote", "--symref", "origin", "HEAD", branch]).await?;
+async fn published(path: &Path, head: &str, session_id: &str) -> Result<bool> {
+    let canonical = canonical_session_branch_ref(session_id);
+    let legacy = legacy_session_branch_ref(session_id);
+    let remote = git_output(
+        path,
+        [
+            "ls-remote",
+            "--symref",
+            "origin",
+            "HEAD",
+            &canonical,
+            &legacy,
+        ],
+    )
+    .await?;
     let default = parse_remote_head(&remote)?;
     let mut checked_default = false;
     for line in remote.lines() {
         let Some((tip, name)) = line.split_once('\t') else {
             continue;
         };
-        if name != "HEAD" && name != branch || tip.starts_with("ref: ") {
+        if (name != "HEAD" && name != canonical && name != legacy) || tip.starts_with("ref: ") {
             continue;
         }
         ensure!(
@@ -250,7 +270,11 @@ async fn published(path: &Path, head: &str, branch: &str) -> Result<bool> {
             .status
             .success()
         {
-            let reference = if name == "HEAD" { &default } else { branch };
+            let reference = if name == "HEAD" {
+                default.as_str()
+            } else {
+                name
+            };
             git_output(
                 path,
                 [

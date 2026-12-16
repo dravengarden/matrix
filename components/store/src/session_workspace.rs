@@ -16,11 +16,22 @@ use serde::{Deserialize, Serialize};
 mod fork;
 mod git_transport;
 pub mod reclaim;
+mod refs;
 mod storage;
 
 use fork::{copy_fork_state, resolve_fork_base};
 use git_transport::{GIT_TIMEOUT, git_command, git_output, git_remote_output};
+pub use refs::{
+    canonical_session_base_ref, canonical_session_branch, canonical_session_branch_ref,
+    is_session_branch_for, is_session_branch_ref_for, legacy_session_base_ref,
+    legacy_session_branch, legacy_session_branch_ref,
+};
 pub use storage::WorkspaceStorage;
+
+pub const CANONICAL_SESSION_BRANCH_PREFIX: &str = "matrix/";
+pub const LEGACY_SESSION_BRANCH_PREFIX: &str = "cowboy/";
+pub const CANONICAL_SESSION_BASE_REF_PREFIX: &str = "refs/matrix/session-bases/";
+pub const LEGACY_SESSION_BASE_REF_PREFIX: &str = "refs/cowboy/session-bases/";
 
 const CARGO_CACHE_TAG_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 const MAX_CARGO_CACHE_TAG_BYTES: u64 = 8192;
@@ -260,14 +271,13 @@ pub async fn prepare(
         })?
         .to_path_buf();
     let destination = worktree_root.join(&request.session_id);
-    let session_branch = format!("cowboy/{}", request.session_id);
+    let session_branch = canonical_session_branch(&request.session_id);
     git_output(
         &repository,
         ["check-ref-format", "--branch", session_branch.as_str()],
     )
     .await
     .context("validating session branch")?;
-    let session_branch_ref = format!("refs/heads/{session_branch}");
 
     if tokio::fs::try_exists(&destination).await? {
         return reuse_existing(
@@ -275,8 +285,7 @@ pub async fn prepare(
             &source,
             &relative_path,
             &destination,
-            &session_branch,
-            &session_branch_ref,
+            &request.session_id,
         )
         .await;
     }
@@ -289,8 +298,6 @@ pub async fn prepare(
         repository,
         relative_path,
         destination,
-        session_branch,
-        session_branch_ref,
     )
     .await
 }
@@ -400,8 +407,7 @@ async fn reuse_existing(
     source: &Path,
     relative_path: &Path,
     destination: &Path,
-    session_branch: &str,
-    session_branch_ref: &str,
+    session_id: &str,
 ) -> Result<PreparedWorkspace> {
     let metadata =
         std::fs::symlink_metadata(destination).context("reading existing session worktree")?;
@@ -443,27 +449,9 @@ async fn reuse_existing(
         );
     }
     if current_branch(&checkout).await?.is_none() {
-        if git_ref_exists(repository, session_branch_ref).await? {
-            let detached_revision = git_output(&checkout, ["rev-parse", "HEAD^{commit}"]).await?;
-            let branch_revision = git_output(
-                repository,
-                ["rev-parse", &format!("{session_branch_ref}^{{commit}}")],
-            )
-            .await?;
-            if detached_revision != branch_revision {
-                bail!(
-                    "legacy detached session {} diverges from existing task branch {session_branch}; preserving both",
-                    checkout.display()
-                );
-            }
-            git_output(&checkout, ["switch", session_branch])
-                .await
-                .context("attaching legacy session worktree to its existing task branch")?;
-        } else {
-            git_output(&checkout, ["switch", "-c", session_branch])
-                .await
-                .context("anchoring legacy detached session worktree on a task branch")?;
-        }
+        refs::attach_detached_session_branch(repository, &checkout, session_id).await?;
+    } else {
+        refs::ensure_no_conflicting_dual_branch(repository, session_id).await?;
     }
     let revision = git_output(&checkout, ["rev-parse", "HEAD^{commit}"]).await?;
     Ok(PreparedWorkspace {
@@ -2823,12 +2811,12 @@ mod tests {
             )
             .await
             .unwrap(),
-            "cowboy/sess-1"
+            "matrix/sess-1"
         );
         assert_eq!(
             git_output(
                 &source,
-                ["rev-parse", "refs/cowboy/session-bases/sess-1^{commit}"],
+                ["rev-parse", "refs/matrix/session-bases/sess-1^{commit}"],
             )
             .await
             .unwrap(),
@@ -2863,7 +2851,7 @@ mod tests {
                 [
                     "show-ref",
                     "--verify",
-                    "refs/cowboy/session-bases/sess-missing-subdir"
+                    "refs/matrix/session-bases/sess-missing-subdir"
                 ],
             )
             .await
@@ -2877,7 +2865,7 @@ mod tests {
                 [
                     "show-ref",
                     "--verify",
-                    "refs/heads/cowboy/sess-missing-subdir"
+                    "refs/heads/matrix/sess-missing-subdir"
                 ],
             )
             .await
@@ -3006,7 +2994,7 @@ mod tests {
             )
             .await
             .unwrap(),
-            "cowboy/sess-legacy"
+            "matrix/sess-legacy"
         );
         assert_eq!(
             std::fs::read_to_string(Path::new(&migrated.path).join("legacy-dirty.txt")).unwrap(),
@@ -3195,7 +3183,7 @@ mod tests {
             git_output(&fork_path, ["branch", "--show-current"])
                 .await
                 .unwrap(),
-            "cowboy/sess-fork"
+            "matrix/sess-fork"
         );
         // The source worktree, its index and its stash list are untouched.
         assert_eq!(status(), parent_status);
@@ -3300,7 +3288,12 @@ mod tests {
         );
         assert!(current_branch(&existing).await.unwrap().is_none());
         assert!(
-            !git_ref_exists(&source, "refs/heads/cowboy/sess-existing")
+            !git_ref_exists(&source, "refs/heads/matrix/sess-existing")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !git_ref_exists(&source, &legacy_session_branch_ref("sess-existing"))
                 .await
                 .unwrap()
         );

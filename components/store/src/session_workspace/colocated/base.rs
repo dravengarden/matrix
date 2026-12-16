@@ -102,14 +102,14 @@ pub async fn prepare_from_base(
     let root = worktree_root.canonicalize()?;
     let destination = root.join(session_id);
     let marker = root.join(".forks").join(session_id);
-    let branch = format!("cowboy/{session_id}");
-    let branch_ref = format!("refs/heads/{branch}");
+    let branch = canonical_session_branch(session_id);
+    let branch_ref = canonical_session_branch_ref(session_id);
     if destination.starts_with(&repository) || repository.starts_with(&destination) {
         bail!("session destination overlaps source repository");
     }
     if optional_metadata(&destination)?.is_some()
         || optional_metadata(&marker)?.is_some()
-        || git_ref_exists(&repository, &branch_ref).await?
+        || refs::any_session_branch_exists(&repository, session_id).await?
     {
         bail!("explicit base requires a new session");
     }

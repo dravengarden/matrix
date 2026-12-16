@@ -894,37 +894,59 @@ async fn run_grok_config_queue(
     Ok(())
 }
 
+const LEGACY_CACHE_PROTECTION_LINE: &str = "\nX-Cowboy-Cache-Protection";
+
+fn legacy_cache_protection_header() -> &'static str {
+    &LEGACY_CACHE_PROTECTION_LINE[1..]
+}
+
 /// Attach a stable, content-free session identity to requests sent through the
 /// local `DeepSeek` gateways. The gateways HMAC this opaque value for telemetry
 /// and deliberately do not forward the Cowboy-only header upstream.
+fn try_deepseek_session_environment(
+    provider_id: &str,
+    session_id: &str,
+    existing_claude_headers: Option<&str>,
+    cache_policy: Option<&str>,
+) -> anyhow::Result<Option<(&'static str, String)>> {
+    let opaque_session_id = crate::deepseek_cache::opaque_session_id(session_id);
+    match crate::provider::behavior(provider_id).configuration {
+        cowboy_provider_sdk::ConfigurationBehavior::AnthropicGatewayV1 => {
+            let headers = crate::deepseek_cache::format_anthropic_custom_headers(
+                existing_claude_headers,
+                &opaque_session_id,
+                cache_policy,
+                legacy_cache_protection_header(),
+            )?;
+            Ok(Some(("ANTHROPIC_CUSTOM_HEADERS", headers)))
+        }
+        cowboy_provider_sdk::ConfigurationBehavior::OpenaiGatewayV1 => Ok(Some((
+            crate::provider::DEEPSEEK_SESSION_ID_ENV,
+            opaque_session_id,
+        ))),
+        _ => Ok(None),
+    }
+}
+
 fn deepseek_session_environment(
     provider_id: &str,
     session_id: &str,
     existing_claude_headers: Option<&str>,
     cache_policy: Option<&str>,
 ) -> Option<(&'static str, String)> {
-    let opaque_session_id = crate::deepseek_cache::opaque_session_id(session_id);
-    match crate::provider::behavior(provider_id).configuration {
-        cowboy_provider_sdk::ConfigurationBehavior::AnthropicGatewayV1 => {
-            let mut headers = existing_claude_headers
-                .unwrap_or_default()
-                .trim()
-                .to_owned();
-            if !headers.is_empty() {
-                headers.push('\n');
-            }
-            headers.push_str("X-Cowboy-Session-Id: ");
-            headers.push_str(&opaque_session_id);
-            if let Some(policy @ ("auto" | "off")) = cache_policy {
-                headers.push_str("\nX-Cowboy-Cache-Protection: ");
-                headers.push_str(policy);
-            }
-            Some(("ANTHROPIC_CUSTOM_HEADERS", headers))
+    match try_deepseek_session_environment(
+        provider_id,
+        session_id,
+        existing_claude_headers,
+        cache_policy,
+    ) {
+        Ok(env) => env,
+        Err(error) => {
+            tracing::warn!(%error, "ignoring conflicting DeepSeek headers in ANTHROPIC_CUSTOM_HEADERS");
+            try_deepseek_session_environment(provider_id, session_id, None, cache_policy)
+                .ok()
+                .flatten()
         }
-        cowboy_provider_sdk::ConfigurationBehavior::OpenaiGatewayV1 => {
-            Some((crate::provider::DEEPSEEK_SESSION_ID_ENV, opaque_session_id))
-        }
-        _ => None,
     }
 }
 
@@ -1912,6 +1934,79 @@ mod startup_mode_tests {
         assert!(!claude_value.contains("sess-private-value"));
         assert!(deepseek_session_environment("claude-code", "session", None, None).is_none());
         assert!(deepseek_session_environment("codex", "session", None, None).is_none());
+
+        // Accepts canonical X-Matrix-* and legacy aliases, deduplicates matching
+        // pairs, preserves legacy output for unnegotiated gateway peers, and
+        // rejects ambiguous conflicts.
+        let matching_canonical = format!(
+            "X-Existing: retained\n{}: {codex_value}\n{}: auto",
+            crate::deepseek_cache::CANONICAL_SESSION_HEADER,
+            crate::deepseek_cache::CANONICAL_CACHE_PROTECTION_HEADER,
+        );
+        let (_, normalized) = super::try_deepseek_session_environment(
+            "claude-deepseek",
+            "sess-private-value",
+            Some(&matching_canonical),
+            Some("auto"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(normalized, claude_value);
+
+        let matching_dual = format!(
+            "{}: {codex_value}\n{}: {codex_value}\n{}: off\n{}: off",
+            crate::deepseek_cache::CANONICAL_SESSION_HEADER,
+            crate::deepseek_cache::LEGACY_SESSION_HEADER,
+            crate::deepseek_cache::CANONICAL_CACHE_PROTECTION_HEADER,
+            super::legacy_cache_protection_header(),
+        );
+        let (_, normalized_dual) = super::try_deepseek_session_environment(
+            "claude-deepseek",
+            "sess-private-value",
+            Some(&matching_dual),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            normalized_dual,
+            format!(
+                "{}: {codex_value}\n{}: off",
+                crate::deepseek_cache::LEGACY_SESSION_HEADER,
+                super::legacy_cache_protection_header(),
+            )
+        );
+
+        let other_id = crate::deepseek_cache::opaque_session_id("sess-other");
+        let conflicting_session = format!(
+            "{}: {codex_value}\n{}: {other_id}",
+            crate::deepseek_cache::CANONICAL_SESSION_HEADER,
+            crate::deepseek_cache::LEGACY_SESSION_HEADER,
+        );
+        assert!(
+            super::try_deepseek_session_environment(
+                "claude-deepseek",
+                "sess-private-value",
+                Some(&conflicting_session),
+                Some("auto"),
+            )
+            .is_err()
+        );
+
+        let conflicting_policy = format!(
+            "{}: auto\n{}: off",
+            crate::deepseek_cache::CANONICAL_CACHE_PROTECTION_HEADER,
+            super::legacy_cache_protection_header(),
+        );
+        assert!(
+            super::try_deepseek_session_environment(
+                "claude-deepseek",
+                "sess-private-value",
+                Some(&conflicting_policy),
+                Some("auto"),
+            )
+            .is_err()
+        );
     }
 
     #[test]

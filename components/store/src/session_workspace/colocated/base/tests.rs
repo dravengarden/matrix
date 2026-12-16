@@ -153,7 +153,7 @@ async fn missing_or_invalid_base_never_falls_back() {
         assert!(error.to_string().contains(message), "{error:#}");
         assert!(!fixture.root.join("sess-invalid").exists());
         assert!(
-            !git_ref_exists(&fixture.source, "refs/heads/cowboy/sess-invalid")
+            !refs::any_session_branch_exists(&fixture.source, "sess-invalid")
                 .await
                 .unwrap()
         );

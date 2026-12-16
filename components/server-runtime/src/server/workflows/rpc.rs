@@ -32,6 +32,27 @@ use super::spawn::{
 use super::{WorkflowError, now_ms};
 
 const MAX_CAPACITY_WAIT_MS: u64 = 120_000;
+const CANONICAL_SESSION_BRANCH_PREFIX: &str = "matrix/";
+const LEGACY_SESSION_BRANCH_PREFIX: &str = "cowboy/";
+
+fn workflow_agent_branch_name(
+    mode: WorkflowAgentWorkspaceMode,
+    session_id: &str,
+    existing_branch: Option<&str>,
+) -> Option<String> {
+    if mode == WorkflowAgentWorkspaceMode::Inherit {
+        return None;
+    }
+    if let Some(existing) = existing_branch
+        && existing
+            .strip_prefix(CANONICAL_SESSION_BRANCH_PREFIX)
+            .or_else(|| existing.strip_prefix(LEGACY_SESSION_BRANCH_PREFIX))
+            == Some(session_id)
+    {
+        return Some(existing.to_owned());
+    }
+    Some(format!("{CANONICAL_SESSION_BRANCH_PREFIX}{session_id}"))
+}
 
 type RpcWaiterMap = Mutex<HashMap<(String, String), Arc<Notify>>>;
 
@@ -1031,8 +1052,11 @@ async fn prepare_or_reuse_agent(
     .await
     {
         Ok(child_binding) => {
-            let branch = (admitted_agent.workspace_mode != WorkflowAgentWorkspaceMode::Inherit)
-                .then(|| format!("cowboy/{}", admitted_agent.session_id));
+            let branch = workflow_agent_branch_name(
+                admitted_agent.workspace_mode,
+                &admitted_agent.session_id,
+                admitted_agent.branch_name.as_deref(),
+            );
             let _ = store
                 .mark_workflow_agent_running(
                     &admitted_agent.agent_id,
@@ -1662,5 +1686,38 @@ mod owner_policy_tests {
         .await
         .unwrap();
         assert!(refuse_new_agent(state, &parent).await.is_ok());
+    }
+
+    #[test]
+    fn workflow_agent_branch_name_creates_canonical_and_preserves_legacy() {
+        assert_eq!(
+            workflow_agent_branch_name(WorkflowAgentWorkspaceMode::Inherit, "sess-1", None),
+            None
+        );
+        assert_eq!(
+            workflow_agent_branch_name(WorkflowAgentWorkspaceMode::Share, "sess-1", None),
+            Some("matrix/sess-1".to_owned())
+        );
+        assert_eq!(
+            workflow_agent_branch_name(WorkflowAgentWorkspaceMode::Branch, "sess-1", None),
+            Some("matrix/sess-1".to_owned())
+        );
+        let legacy = format!("{LEGACY_SESSION_BRANCH_PREFIX}sess-1");
+        assert_eq!(
+            workflow_agent_branch_name(
+                WorkflowAgentWorkspaceMode::Branch,
+                "sess-1",
+                Some(legacy.as_str()),
+            ),
+            Some(legacy)
+        );
+        assert_eq!(
+            workflow_agent_branch_name(
+                WorkflowAgentWorkspaceMode::Share,
+                "sess-1",
+                Some("matrix/sess-1"),
+            ),
+            Some("matrix/sess-1".to_owned())
+        );
     }
 }

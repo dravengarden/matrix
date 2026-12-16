@@ -24,7 +24,17 @@ pub mod checks;
 pub mod content_search;
 pub(crate) mod git;
 pub mod structure;
-use git::{contains, git_fetch, git_output, git_path_is_tracked};
+use git::{contains, git_fetch, git_output, git_path_is_tracked, session_refs};
+pub use session_refs::{
+    is_session_base_ref, select_session_base_comparison, strip_session_branch_prefix,
+};
+
+pub const CANONICAL_SESSION_BRANCH_PREFIX: &str = "matrix/";
+pub const LEGACY_SESSION_BRANCH_PREFIX: &str = "cowboy/";
+pub const CANONICAL_SESSION_BASE_REF_PREFIX: &str = "refs/matrix/session-bases/";
+pub const LEGACY_SESSION_BASE_REF_PREFIX: &str = "refs/cowboy/session-bases/";
+pub const CANONICAL_REVIEW_REF_PREFIX: &str = "refs/matrix/review/";
+pub const LEGACY_REVIEW_REF_PREFIX: &str = "refs/cowboy/review/";
 
 #[cfg(test)]
 mod diff_tests;
@@ -471,28 +481,7 @@ impl LocalCodeProvider {
         comparisons.dedup_by(|left, right| left.reference == right.reference);
         // An isolated worktree keeps where its session started, under the id
         // its branch carries. Other branches have no such record to compare.
-        let session_base = git_output(
-            &self.root,
-            &["symbolic-ref", "--quiet", "--short", "HEAD"],
-            512,
-        )
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|branch| {
-            branch
-                .trim()
-                .strip_prefix("cowboy/")
-                .map(|session| format!("refs/cowboy/session-bases/{session}"))
-        })
-        .filter(|reference| {
-            git_output(
-                &self.root,
-                &["rev-parse", "--verify", "--quiet", reference],
-                256,
-            )
-            .is_ok()
-        });
-        if let Some(reference) = session_base {
+        if let Some(reference) = session_refs::resolve_session_base(&self.root)? {
             comparisons.push(GitComparison {
                 reference,
                 label: "session start".to_owned(),
@@ -536,28 +525,11 @@ impl LocalCodeProvider {
     /// A fetched copy of a remote branch, once it is at least as new as the
     /// remote-tracking ref. An agent's own fetch moves only the latter.
     fn freshest_reference(&self, reference: &str) -> String {
-        review_reference(reference)
-            .filter(|review| {
-                git_output(
-                    &self.root,
-                    &["merge-base", "--is-ancestor", reference, review],
-                    16,
-                )
-                .is_ok()
-            })
-            .unwrap_or_else(|| reference.to_owned())
+        session_refs::freshest_review_reference(&self.root, reference)
     }
 
     fn fetched_at_ms(&self, reference: &str) -> Option<u64> {
-        let review = review_reference(reference)?;
-        let path = git_output(&self.root, &["rev-parse", "--git-path", &review], 4096).ok()?;
-        let path = String::from_utf8(path).ok()?;
-        let modified = std::fs::metadata(self.root.join(path.trim()))
-            .ok()?
-            .modified()
-            .ok()?;
-        let age = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-        u64::try_from(age.as_millis()).ok()
+        session_refs::review_fetched_at_ms(&self.root, reference)
     }
 
     /// Fetch one remote branch into Review's own ref namespace, from the
@@ -584,7 +556,8 @@ impl LocalCodeProvider {
             })
             .filter(|(_, branch)| *branch != "HEAD")
             .ok_or("this branch has no remote to fetch from")?;
-        let review = review_reference(reference).ok_or("only a remote branch can be fetched")?;
+        let review = session_refs::canonical_review_reference(reference)
+            .ok_or("only a remote branch can be fetched")?;
         git_fetch(
             &self.root,
             remote,
@@ -1457,12 +1430,6 @@ pub fn is_repository_worktree(root: &Path, path: &Path) -> bool {
         .split(|byte| *byte == 0)
         .filter_map(|line| line.strip_prefix(b"worktree "))
         .any(|listed| listed == path.as_os_str().as_encoded_bytes())
-}
-
-fn review_reference(reference: &str) -> Option<String> {
-    reference
-        .strip_prefix("refs/remotes/")
-        .map(|tracked| format!("refs/cowboy/review/{tracked}"))
 }
 
 type LineCounts = std::collections::HashMap<String, (u32, u32)>;
