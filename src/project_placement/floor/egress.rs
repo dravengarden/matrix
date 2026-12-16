@@ -8,6 +8,9 @@ use std::{
 };
 
 const REFRESH: Duration = Duration::from_secs(30);
+// Never reuse evidence after a route notification. Request a fresh signed
+// observation promptly, with a delay to bound work during route churn.
+const RECHECK: Duration = Duration::from_millis(250);
 const TTL: Duration = Duration::from_secs(90);
 struct Entry {
     token: Arc<RetirementFence>,
@@ -74,6 +77,12 @@ impl EgressConnection {
         // Keep the last valid observation visible through signature verification.
         let replacement = self.validate(raw, now_ms);
         self.publish(replacement);
+        // The resident sends an empty frame when its route monitor fires.
+        // Only accelerate recovery on a connection that proved its identity.
+        // Malformed replies and legacy residents keep the normal cadence.
+        if raw.is_empty() && self.boot.is_some() && !self.token.is_retired() {
+            self.refresh.reset_after(RECHECK);
+        }
         true
     }
 
@@ -217,7 +226,7 @@ mod tests {
                 ),
             ] {
                 let (nonce, response) = submit(observation);
-                link.pending = Some((nonce, Instant::now()));
+                link.pending = Some((nonce.clone(), Instant::now()));
                 assert!(link.consume(&response, 1000));
                 assert_eq!(allowed(Vendor::Antigravity), valid);
                 assert_eq!(allowed(Vendor::Anthropic), valid && slot == "a");
@@ -229,6 +238,29 @@ mod tests {
                     )
                     .is_err()
                 );
+                if valid {
+                    link.refresh.reset();
+                    assert!(link.consume(PREFIX, 1000));
+                    assert!(!allowed(Vendor::Antigravity));
+                    let ping = tokio::time::timeout(Duration::from_secs(3), link.challenge())
+                        .await
+                        .expect("route invalidation must not wait for the periodic refresh");
+                    let challenge = std::str::from_utf8(&ping)
+                        .unwrap()
+                        .strip_prefix(PREFIX)
+                        .unwrap();
+                    assert_ne!(challenge, nonce);
+                    assert!(!allowed(Vendor::Antigravity));
+                    let signature = id.sign(&facts.proof("epoch", challenge).unwrap()).unwrap();
+                    let reply = Reply {
+                        challenge: challenge.to_owned(),
+                        facts: facts.clone(),
+                        signature,
+                    };
+                    let fresh = format!("{PREFIX}{}", serde_json::to_string(&reply).unwrap());
+                    assert!(link.consume(&fresh, 1000));
+                    assert!(allowed(Vendor::Antigravity));
+                }
                 CURRENT.lock().get_mut(machine).unwrap().issued -= TTL;
                 assert!(!allowed(Vendor::Antigravity));
                 link.consume(&response, 1000);
