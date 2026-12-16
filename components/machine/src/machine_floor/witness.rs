@@ -329,14 +329,26 @@ fn monitor_event_ignores_noop_ra_churn_but_fails_closed_on_drift_or_eof() {
     let v6_change: RouteSnapshot = ("192.168.0.96".parse().unwrap(), false, "boot-1".into());
 
     // Live monitor with identical route/floor snapshot (e.g. IPv6 RA valid_lft renewal).
-    assert_eq!(monitor_event_outcome(true, Some(&base), Some(&same)), (false, false));
+    assert_eq!(
+        monitor_event_outcome(true, Some(&base), Some(&same)),
+        (false, false)
+    );
     // Real IPv4 egress or global IPv6 route change drifts and invalidates.
-    assert_eq!(monitor_event_outcome(true, Some(&base), Some(&new_ip)), (true, true));
-    assert_eq!(monitor_event_outcome(true, Some(&base), Some(&v6_change)), (true, true));
+    assert_eq!(
+        monitor_event_outcome(true, Some(&base), Some(&new_ip)),
+        (true, true)
+    );
+    assert_eq!(
+        monitor_event_outcome(true, Some(&base), Some(&v6_change)),
+        (true, true)
+    );
     // Unreadable current or missing baseline fails closed.
     assert_eq!(monitor_event_outcome(true, Some(&base), None), (true, true));
     assert_eq!(monitor_event_outcome(true, None, Some(&same)), (true, true));
     assert_eq!(monitor_event_outcome(true, None, None), (true, true));
     // Monitor EOF/error invalidates without falsely claiming route drift when snapshot matches.
-    assert_eq!(monitor_event_outcome(false, Some(&base), Some(&same)), (false, true));
+    assert_eq!(
+        monitor_event_outcome(false, Some(&base), Some(&same)),
+        (false, true)
+    );
 }
