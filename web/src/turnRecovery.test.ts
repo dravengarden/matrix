@@ -1,6 +1,10 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
+import { BrowserProductTheme } from "./browserProductTheme.tsx";
 import { derive } from "./derive.ts";
+import { SessionStatusBarView } from "./SessionStatusBarView.tsx";
 import {
   canContinueFailedTurn,
   isBlockedPrompt,
@@ -112,6 +116,20 @@ test("refused input asks for a text answer, never offers the continuation", () =
       'status === "crashed" && crashKey !== null && isRefusedInput(crashDetail) && (',
     ),
   );
+  const refusedHtml = renderToStaticMarkup(
+    createElement(
+      BrowserProductTheme,
+      null,
+      createElement(SessionStatusBarView, {
+        status: "crashed",
+        desktop: true,
+        crashDetail: detail(proven),
+        crashKey: "k2",
+        onReload: (): void => {},
+      }),
+    ),
+  );
+  assertEquals(refusedHtml.includes("data-session-crash-reload"), false);
 });
 
 test("proven Antigravity step failure offers Continue in SessionStatusBar when remote worker projects crashed", async () => {
@@ -229,6 +247,24 @@ test("proven Antigravity step failure offers Continue in SessionStatusBar when r
   const tail = items.at(-1);
   assert(tail?.kind === "lifecycle" && tail.status === "crashed");
   assertEquals(tail.detail, null);
+
+  const recoverableHtml = renderToStaticMarkup(
+    createElement(
+      BrowserProductTheme,
+      null,
+      createElement(SessionStatusBarView, {
+        status: "crashed",
+        desktop: true,
+        crashDetail: valid404,
+        crashKey: "k3",
+        recoverableLiveWorker: true,
+        onContinue: (): void => {},
+        onReload: (): void => {},
+      }),
+    ),
+  );
+  assert(recoverableHtml.includes("data-turn-failure-continue"));
+  assertEquals(recoverableHtml.includes("data-session-crash-reload"), false);
 });
 
 test("a prompt blocked by its configuration was never sent and is not continuable", () => {

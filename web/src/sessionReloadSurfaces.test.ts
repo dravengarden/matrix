@@ -113,54 +113,6 @@ test("crashed status bar offers confirmed Reload only for non-recoverable crashe
   assertEquals(readOnlyCrash.includes("data-session-crash-reload"), false);
   assert(readOnlyCrash.includes("Agent stopped unexpectedly — send a message to restart it."));
 
-  const refusedDetail =
-    "antigravity_prompt_rejected:image_answer: " +
-    JSON.stringify({
-      message: "Antigravity is waiting.",
-      cowboy: {
-        prompt_rejected: "image_answer",
-        antigravity_backend: {
-          class: "not_dispatched",
-          successes: 0,
-          barrier: true,
-          prompts: 1,
-          dispatches: 0,
-          transient: 0,
-          refusals: [],
-        },
-      },
-    });
-  const refusedCrash = render({
-    status: "crashed",
-    desktop: true,
-    crashDetail: refusedDetail,
-    crashKey: "k2",
-    onReload: noop,
-  });
-  assertEquals(refusedCrash.includes("data-session-crash-reload"), false);
-
-  const recoverableDetail =
-    "antigravity_step_failed:not_found_404: " +
-    JSON.stringify({
-      message: "Antigravity backend error (NOT_FOUND, HTTP 404).",
-      errorKind: "provider_step_failed",
-      cowboy: {
-        antigravity_backend: { class: "ok", successes: 2, refusals: [] },
-        antigravity_step_failure: { status: "NOT_FOUND", code: 404 },
-      },
-    });
-  const recoverableCrash = render({
-    status: "crashed",
-    desktop: true,
-    crashDetail: recoverableDetail,
-    crashKey: "k3",
-    recoverableLiveWorker: true,
-    onContinue: noop,
-    onReload: noop,
-  });
-  assert(recoverableCrash.includes("data-turn-failure-continue"));
-  assertEquals(recoverableCrash.includes("data-session-crash-reload"), false);
-
   const interrupted = render({
     status: "interrupted",
     desktop: true,
