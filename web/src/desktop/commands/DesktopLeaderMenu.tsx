@@ -15,7 +15,7 @@ import {
 import { UI_FOCUS_ITEM_GUTTER, uiFocusItemSx, uiFocusSurfaceSx } from "../../ui/primitives/focusStyles";
 import { useUiTokens } from "../../ui/primitives/useUiTokens";
 import {
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   UI_RADIUS,
   UI_TYPE,
   UI_VIEWPORT_MARGIN_PX,
@@ -617,8 +617,8 @@ export function DesktopLeaderMenuView({
         borderRadius: `${UI_RADIUS.panel}px`,
         bgcolor: tokens.surface.panel,
         ...uiFocusSurfaceSx(live),
-        animation: "cowboyLeaderMenuIn 120ms ease-out",
-        "@keyframes cowboyLeaderMenuIn": {
+        animation: "matrixLeaderMenuIn 120ms ease-out",
+        "@keyframes matrixLeaderMenuIn": {
           from: { opacity: 0, transform: "translateY(6px)" },
           to: { opacity: 1, transform: "none" },
         },
@@ -642,7 +642,7 @@ export function DesktopLeaderMenuView({
   );
 }
 
-function entryTitleSx(tokens: CowboyUiTokens) {
+function entryTitleSx(tokens: MatrixUiTokens) {
   return {
     flex: 1,
     minWidth: 0,
@@ -652,7 +652,7 @@ function entryTitleSx(tokens: CowboyUiTokens) {
   };
 }
 
-function entrySx(tokens: CowboyUiTokens, current: boolean): object {
+function entrySx(tokens: MatrixUiTokens, current: boolean): object {
   return {
     width: "100%",
     minHeight: uiSize(28),

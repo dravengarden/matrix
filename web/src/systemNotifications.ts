@@ -1,5 +1,6 @@
 import { apiFetchStatus } from "./api/httpClient";
 import { persisted, useStore } from "@cowboy/state-store";
+import { createDualKeyStorage } from "./storageCompat";
 import {
   DEFAULT_SYSTEM_NOTIFICATION_PREFERENCES,
   isSafeSessionId,
@@ -41,9 +42,10 @@ export function normalizePreferences(value: unknown): SystemNotificationPreferen
 }
 
 const preferences = persisted<SystemNotificationPreferences>(
-  "cowboy:system-notifications",
+  "matrix:system-notifications",
   DEFAULT_SYSTEM_NOTIFICATION_PREFERENCES,
   {
+    ...createDualKeyStorage("matrix:system-notifications", "cowboy:system-notifications"),
     serialize: JSON.stringify,
     deserialize: (raw) => normalizePreferences(JSON.parse(raw)),
   },

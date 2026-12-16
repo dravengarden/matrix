@@ -60,10 +60,12 @@ import {
   shouldReservePagerStart,
   type MobileProduct,
 } from "../appPagerMotion";
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
 import { MobileReviewPage } from "../review/MobileReviewPage";
 import { dismissMobileSoftwareKeyboardForSwipe } from "../../composer/mobileComposerFocus";
 
-const PRODUCT_STORAGE_KEY = "cowboy:mobile-product";
+const PRODUCT_STORAGE_KEY = "matrix:mobile-product";
+const LEGACY_PRODUCT_STORAGE_KEY = "cowboy:mobile-product";
 const VELOCITY_COMMIT_PX_PER_MS = OBSIDIAN_DRAWER_FLICK_PX_PER_MS;
 const MODAL_OVERLAY_SELECTOR = [
   ".MuiModal-root",
@@ -80,7 +82,7 @@ function setPagerTransition(agentPage: HTMLElement, reviewPage: HTMLElement, tra
 }
 
 function restoredProduct(): MobileProduct {
-  return globalThis.localStorage?.getItem(PRODUCT_STORAGE_KEY) === "review"
+  return readDualStorage(PRODUCT_STORAGE_KEY, LEGACY_PRODUCT_STORAGE_KEY) === "review"
     ? "review"
     : "agent";
 }
@@ -285,7 +287,7 @@ export function MobileProductShell(
         setProduct(next);
         if (directManipulationActive) releaseDirectManipulation();
       }, duration + 20);
-      try { globalThis.localStorage?.setItem(PRODUCT_STORAGE_KEY, next); } catch { /* quota/privacy */ }
+      writeDualStorage(PRODUCT_STORAGE_KEY, next);
       if (next === "review") dismissMobileSoftwareKeyboardForSwipe();
       if (changed) navigationHaptic();
     };

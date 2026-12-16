@@ -1,6 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { persisted, useStore, type KvStorage } from "@cowboy/state-store";
-import { migrateThemeDefaultToSystem } from "../../themeDefault";
+import { createDualKeyStorage, readDualStorage } from "../../storageCompat";
+import {
+  LEGACY_THEME_STORAGE_KEY,
+  migrateThemeDefaultToSystem,
+  THEME_STORAGE_KEY,
+} from "../../themeDefault";
 import { defaultThemeId, resolvedTheme, themeById, themeForAppearance } from "./registry";
 import { cssPropertyName } from "./variables";
 import { TOKEN_KEYS, type ResolvedTheme, type ThemeAppearance } from "./types";
@@ -13,10 +18,12 @@ export interface ThemeSettings {
   readonly lightThemeId: string;
 }
 
-export const THEME_SETTINGS_KEY = "cowboy:theme-settings";
+export const THEME_SETTINGS_KEY = "matrix:theme-settings";
+export const LEGACY_THEME_SETTINGS_KEY = "cowboy:theme-settings";
 // The old app-shell mode survives as a compatibility projection for the static
 // boot shell and older browser fixtures. It is not the source of truth.
-const LEGACY_MODE_KEY = "cowboy-theme-mode";
+const MODE_KEY = THEME_STORAGE_KEY;
+const LEGACY_MODE_KEY = LEGACY_THEME_STORAGE_KEY;
 
 function validMode(mode: unknown): ThemeMode {
   return mode === "dark" || mode === "light" ? mode : "system";
@@ -51,8 +58,16 @@ function browserStorage(): KvStorage | null {
 function initialSettings(storage: KvStorage | null): ThemeSettings {
   try {
     if (storage && storage.getItem(THEME_SETTINGS_KEY) === null) {
+      const legacyRaw = storage.getItem(LEGACY_THEME_SETTINGS_KEY);
+      if (legacyRaw !== null) {
+        const settings = normalizeSettings(JSON.parse(legacyRaw));
+        storage.setItem(THEME_SETTINGS_KEY, JSON.stringify(settings));
+        return settings;
+      }
       migrateThemeDefaultToSystem(storage);
-      const settings = normalizeSettings({ mode: storage.getItem(LEGACY_MODE_KEY) });
+      const settings = normalizeSettings({
+        mode: readDualStorage(MODE_KEY, LEGACY_MODE_KEY, storage),
+      });
       storage.setItem(THEME_SETTINGS_KEY, JSON.stringify(settings));
       return settings;
     }
@@ -79,7 +94,7 @@ export function activeTheme(
  * independently testable. The production singleton has a single writer. */
 export function createThemeRuntime(storage = browserStorage()) {
   const settings = persisted(THEME_SETTINGS_KEY, initialSettings(storage), {
-    storage,
+    ...createDualKeyStorage(THEME_SETTINGS_KEY, LEGACY_THEME_SETTINGS_KEY, storage),
     serialize: JSON.stringify,
     deserialize: (raw) => normalizeSettings(JSON.parse(raw)),
   });
@@ -92,7 +107,7 @@ export function createThemeRuntime(storage = browserStorage()) {
     const next = validMode(mode);
     settings.set((prior) => (prior.mode === next ? prior : { ...prior, mode: next }));
     try {
-      storage?.setItem(LEGACY_MODE_KEY, next);
+      storage?.setItem(MODE_KEY, next);
     } catch {
       /* memory choice wins */
     }

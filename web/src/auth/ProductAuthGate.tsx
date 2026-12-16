@@ -1,4 +1,5 @@
 import { clearLineageCache } from "../ancestorHistory";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 import { desktopSize } from "../surface/desktopSize";
 import {
   Alert,
@@ -236,14 +237,11 @@ function PasskeySetupPrompt({
   reauthenticate: () => Promise<ProductMe>;
   suspended: boolean;
 }): React.JSX.Element {
-  const dismissalKey = `cowboy-passkey-setup-dismissed:${me.account}`;
-  const [dismissed, setDismissed] = useState(() => {
-    try {
-      return globalThis.localStorage.getItem(dismissalKey) === "1";
-    } catch {
-      return false;
-    }
-  });
+  const dismissalKey = `matrix-passkey-setup-dismissed:${me.account}`;
+  const legacyDismissalKey = `cowboy-passkey-setup-dismissed:${me.account}`;
+  const [dismissed, setDismissed] = useState(
+    () => readDualStorage(dismissalKey, legacyDismissalKey) === "1",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -251,11 +249,7 @@ function PasskeySetupPrompt({
   const open = policy?.enabled === true && policy.prompt_after_login &&
     (me.passkey_count ?? 0) === 0 && !dismissed && !suspended;
   const dismiss = (): void => {
-    try {
-      globalThis.localStorage.setItem(dismissalKey, "1");
-    } catch {
-      // A private browser may reject storage; dismissal still lasts this mount.
-    }
+    writeDualStorage(dismissalKey, "1");
     setDismissed(true);
   };
   const add = (): void => {

@@ -203,7 +203,7 @@ function ToolsSecurityShortcutsDemo() {
             <Stack spacing={1.5} sx={{ px: 1.5, pt: 1 }}>
               <CopyBlock
                 label="Enrollment command"
-                value="cowboy machine enroll --token cb_enroll_9f8e7d6c5b4a3210 --url https://matrix.stormbird.xyz"
+                value="matrix machine enroll --token cb_enroll_9f8e7d6c5b4a3210 --url https://matrix.stormbird.xyz"
                 secret
                 hint="Runs in this terminal. Keep it open to verify live registration."
               />

@@ -21,7 +21,7 @@ function ReviewLoading(): React.JSX.Element {
         minHeight: 0,
         bgcolor: "background.default",
         color: "text.primary",
-        pt: "var(--cowboy-system-top-clearance, 0px)",
+        pt: "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px))",
       }}
     >
       <Box

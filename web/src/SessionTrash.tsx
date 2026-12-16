@@ -22,6 +22,7 @@ import type { DraftMetadata } from "./documents/model";
 import { ReliableListItemButton } from "./ReliableListItemButton";
 import { useTrashStoreInputs } from "./useSessionTrashController";
 import { desktopSize } from "./surface/desktopSize";
+import { readDualStorage, writeDualStorage } from "./storageCompat";
 import {
   buildTrashTree,
   describeTrashRemaining,
@@ -33,11 +34,12 @@ import {
   type TrashTree,
 } from "./trashModel";
 
-const EXPANDED_KEY = "cowboy:sessions-trash:expanded";
+const EXPANDED_KEY = "matrix:sessions-trash:expanded";
+const LEGACY_EXPANDED_KEY = "cowboy:sessions-trash:expanded";
 
 function readExpanded(): ReadonlySet<string> {
   try {
-    const parsed: unknown = JSON.parse(globalThis.localStorage.getItem(EXPANDED_KEY) ?? "[]");
+    const parsed: unknown = JSON.parse(readDualStorage(EXPANDED_KEY, LEGACY_EXPANDED_KEY) ?? "[]");
     return new Set(
       Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === "string") : [],
     );
@@ -53,11 +55,7 @@ export function useTrashExpanded(): readonly [
 ] {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(readExpanded);
   useEffect(() => {
-    try {
-      globalThis.localStorage.setItem(EXPANDED_KEY, JSON.stringify([...expanded]));
-    } catch {
-      // Storage may be refused; the fold then lasts this page.
-    }
+    writeDualStorage(EXPANDED_KEY, JSON.stringify([...expanded]));
   }, [expanded]);
   const toggle = useCallback((key: string, open?: boolean): void => {
     setExpanded((previous) => {
@@ -190,7 +188,7 @@ function SessionTrashRow({
       sx={[rowSx(row.depth + 1) as object, { opacity: 0.88 }]}
     >
       <Box
-        className="cowboy-session-grip cowboy-folder-chevron"
+        className="matrix-session-grip matrix-folder-chevron"
         aria-hidden
         sx={{
           width: desktopSize(44),
@@ -244,7 +242,7 @@ function SessionTrashRow({
         <Countdown trashedAt={row.trashedAt} retentionDays={retentionDays} now={now} />
       )}
       <IconButton
-        className="cowboy-session-actions"
+        className="matrix-session-actions"
         aria-label={`Trash item actions ${rowTitle(row)}`}
         onClick={(event): void => {
           event.stopPropagation();
@@ -281,7 +279,7 @@ export function SessionTrashSection({
         sx={[rowSx(0) as object, { mt: 0.5, borderTop: 1, borderColor: "divider" }]}
       >
         <Box
-          className="cowboy-session-grip cowboy-folder-chevron"
+          className="matrix-session-grip matrix-folder-chevron"
           aria-hidden
           sx={{
             width: desktopSize(44),
@@ -324,7 +322,7 @@ export function SessionTrashSection({
           </Typography>
         )}
         <IconButton
-          className="cowboy-session-actions"
+          className="matrix-session-actions"
           aria-label="Trash actions"
           onClick={(event): void => {
             event.stopPropagation();

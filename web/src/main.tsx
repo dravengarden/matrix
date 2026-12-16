@@ -12,6 +12,7 @@ import { FrontendPerformancePilot } from "./FrontendPerformancePilot";
 import { BootSkeleton } from "./BootSkeleton";
 import { rememberBootSurface } from "./bootSnapshot";
 import { SurfaceProvider, useSurfaceProfile } from "./surface/SurfaceProfile";
+import { readNativeGlobal } from "./nativeBridge";
 import { useThemeMode } from "./theme";
 import { useAppLayoutHooks } from "./appLayoutHooks";
 import { installHaptics } from "@cowboy/app-shell";
@@ -150,9 +151,10 @@ installObservability();
 // Put back the one that did before rendering anything — the tree we would
 // render is the tree that failed. The service worker keeps two generations,
 // so the previous build is whole in cache and this needs no network.
-const bootFailure = (globalThis as typeof globalThis & {
-  __cowboyUpdateBootFailed?: UpdateAttempt;
-}).__cowboyUpdateBootFailed;
+const bootFailure = readNativeGlobal<UpdateAttempt>(
+  "__matrixUpdateBootFailed",
+  "__cowboyUpdateBootFailed",
+);
 if (bootFailure) {
   reportClientLog(
     "error",

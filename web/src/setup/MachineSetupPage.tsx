@@ -62,7 +62,7 @@ export function MachineSetupPage(): React.JSX.Element {
         py: 6,
         bgcolor: "background.default",
         color: "text.primary",
-        fontFamily: "var(--cowboy-reading-font, inherit)",
+        fontFamily: "var(--matrix-reading-font, var(--cowboy-reading-font, inherit))",
       }}
     >
       <IconButton

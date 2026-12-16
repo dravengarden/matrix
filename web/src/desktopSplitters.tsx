@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { clampComposerColWidth, composerColWidthStore, DESKTOP_SESSIONS_DRAWER_TOGGLE_EVENT, clampPromptRatio, collapsedSessionsPromptRatioStore } from "./desktopLayout";
 import { persisted } from "@cowboy/state-store";
+import { createDualKeyStorage } from "./storageCompat";
 import { useOptionalDesktopWorkspace } from "./desktop/DesktopWorkspaceController";
 import { DESKTOP_SPLITTER_ADJUST_EVENT, splitterAdjustment } from "./desktop/desktopSplitterKeyboard";
 
@@ -26,7 +27,8 @@ export function clampSidebarWidth(px: number): number {
 // Persisted (per-device) sidebar width — seeded into local state for the live
 // drag, written back on settle. Re-clamped on read in case the bounds changed
 // since it was stored; default when unset/unparseable. String(px) format kept.
-export const sidebarWidthStore = persisted("cowboy:sidebar-width", SIDEBAR_DEFAULT, {
+export const sidebarWidthStore = persisted("matrix:sidebar-width", SIDEBAR_DEFAULT, {
+    ...createDualKeyStorage("matrix:sidebar-width", "cowboy:sidebar-width"),
     serialize: String,
     deserialize: (raw) => {
         const n = Number.parseInt(raw, 10);

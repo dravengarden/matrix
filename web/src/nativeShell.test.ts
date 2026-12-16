@@ -233,3 +233,38 @@ test("current native shell disables Paste for a known empty clipboard", async ()
     } else root.__cowboyReadClipboardImages = previousImageRead;
   }
 });
+
+test("canonical __matrix native clipboard globals work and take precedence over legacy globals", async () => {
+  const root = globalThis as typeof globalThis & {
+    __matrixReadClipboard?: () => Promise<unknown>;
+    __matrixClipboardImageStatus?: () => Promise<unknown>;
+    __matrixReadClipboardImages?: () => Promise<unknown>;
+  };
+  root.__matrixReadClipboard = () => Promise.resolve("matrix text");
+  root.__matrixClipboardImageStatus = () =>
+    Promise.resolve({
+      hasImages: true,
+      hasText: true,
+      imageCount: 1,
+      changeCount: 42,
+    });
+  root.__matrixReadClipboardImages = () =>
+    Promise.resolve({
+      changeCount: 42,
+      images: [{ name: "m.png", mimeType: "image/png", data: btoa("matrix-img") }],
+    });
+  try {
+    assertEquals(supportsNativeClipboardImages(), true);
+    assertEquals(await readNativeClipboardText(), "matrix text");
+    const status = await nativeClipboardImageStatus();
+    assertEquals(status.changeCount, 42);
+    assertEquals(status.imageCount, 1);
+    const images = await readNativeClipboardImages();
+    assertEquals(images.length, 1);
+    assertEquals(images[0]?.name, "m.png");
+  } finally {
+    delete root.__matrixReadClipboard;
+    delete root.__matrixClipboardImageStatus;
+    delete root.__matrixReadClipboardImages;
+  }
+});

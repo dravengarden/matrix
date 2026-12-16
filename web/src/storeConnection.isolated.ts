@@ -442,15 +442,15 @@ test("session_updated and session_removed incrementally update live store sessio
   globals.localStorage = fakeStorage;
   try {
     fakeStorage.setItem(
-      "cowboy:composer-draft:delta-2",
+      "matrix:composer-draft:delta-2",
       JSON.stringify({ text: "bye", attachments: [] }),
     );
     fakeStorage.setItem(
-      "cowboy:composer-draft:other-tab-unseen",
+      "matrix:composer-draft:other-tab-unseen",
       JSON.stringify({ text: "keep me", attachments: [] }),
     );
-    const goneEditKey = `cowboy:pending-edit:${JSON.stringify(["delta-2", "draft", "row-1"])}`;
-    const keptEditKey = `cowboy:pending-edit:${JSON.stringify(["other-tab-unseen", "draft", "row-2"])}`;
+    const goneEditKey = `matrix:pending-edit:${JSON.stringify(["delta-2", "draft", "row-1"])}`;
+    const keptEditKey = `matrix:pending-edit:${JSON.stringify(["other-tab-unseen", "draft", "row-2"])}`;
     fakeStorage.setItem(goneEditKey, JSON.stringify({ text: "drop" }));
     fakeStorage.setItem(keptEditKey, JSON.stringify({ text: "preserve" }));
 
@@ -459,8 +459,8 @@ test("session_updated and session_removed incrementally update live store sessio
     expect(store.currentSessions().map((s) => s.id)).toEqual(["delta-1", "delta-3"]);
     // Individual removal deletes only the removed session's draft and pending
     // edits, never another tab's buffers for a session this tab has not seen.
-    expect(fakeStorage.getItem("cowboy:composer-draft:delta-2")).toBeNull();
-    expect(fakeStorage.getItem("cowboy:composer-draft:other-tab-unseen")).not.toBeNull();
+    expect(fakeStorage.getItem("matrix:composer-draft:delta-2")).toBeNull();
+    expect(fakeStorage.getItem("matrix:composer-draft:other-tab-unseen")).not.toBeNull();
     expect(fakeStorage.getItem(goneEditKey)).toBeNull();
     expect(fakeStorage.getItem(keptEditKey)).not.toBeNull();
   } finally {

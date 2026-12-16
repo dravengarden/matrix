@@ -156,7 +156,7 @@ test("Markdown prose, CJK, lists, code and table rows form one text map without 
     e("button", "Copy"),
     marked("span", "[data-message-action-bar]", "Fork"),
     marked("span", "[aria-hidden='true']", "aria"),
-    marked("span", ".cowboy-copy-btn", "Copy code"),
+    marked("span", ".matrix-copy-btn", "Copy code"),
     styled("span", { userSelect: "none" }, "no selection"),
     styled("span", { display: "none" }, "hidden"),
     e("h2", "Heading"),

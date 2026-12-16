@@ -76,7 +76,7 @@ export const DesktopSplitterHint = lazy(async () => {
 export const SESSIONS_ACTIVITY_SLOT_FIT_SX = {
   containerType: "inline-size",
   "@container (max-width: 13rem)": {
-    "& .cowboy-sidebar-slot": { display: "none !important" },
+    "& .matrix-sidebar-slot": { display: "none !important" },
   },
 } as const;
 export const DesktopRailGlobalActions = lazy(async () => {

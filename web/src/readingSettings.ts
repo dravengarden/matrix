@@ -1,6 +1,7 @@
 import { useLayoutEffect } from "react";
 import { DEFAULT_FONT_ID, getFontPreset } from "./fonts";
 import { type KvStorage, type StorageChanges, persisted, useStore } from "@cowboy/state-store";
+import { createDualKeyStorage, readDualStorage } from "./storageCompat";
 import { publishTranscriptScale } from "./transcript/transcriptScale";
 
 // Application readability controls: font-size SCALE applies at the root so
@@ -11,9 +12,12 @@ import { publishTranscriptScale } from "./transcript/transcriptScale";
 // as vimSetting.
 
 const LEGACY_FONT_KEY = "cowboy:font-scale";
-const FONT_KEY = "cowboy:font-scale-display-v1";
-const PAD_KEY = "cowboy:reading-pad";
-const VARIANT_KEY = "cowboy:font-variant";
+const LEGACY_DISPLAY_FONT_KEY = "cowboy:font-scale-display-v1";
+export const FONT_KEY = "matrix:font-scale-display-v1";
+const PAD_KEY = "matrix:reading-pad";
+const LEGACY_PAD_KEY = "cowboy:reading-pad";
+const VARIANT_KEY = "matrix:font-variant";
+const LEGACY_VARIANT_KEY = "cowboy:font-variant";
 
 // The reading font-family is one of the FONT_PRESETS in ./fonts (the full
 // liveview set of self-hosted @fontsource faces). This store keeps only the
@@ -33,8 +37,10 @@ export const PADDING_PRESETS: number[] = [8, 12, 16, 20, 24, 32, 48];
 
 export const FONT_SCALE_DEFAULT = 1;
 const LEGACY_FONT_SCALE_DEFAULTS = new Set([0.55, 1]);
-const FONT_SCALE_MIGRATION_V3_KEY = "cowboy:font-scale-migrated-v3";
-const FONT_SCALE_MIGRATION_V4_KEY = "cowboy:font-scale-migrated-v4";
+const FONT_SCALE_MIGRATION_V3_KEY = "matrix:font-scale-migrated-v3";
+const LEGACY_FONT_SCALE_MIGRATION_V3_KEY = "cowboy:font-scale-migrated-v3";
+const FONT_SCALE_MIGRATION_V4_KEY = "matrix:font-scale-migrated-v4";
+const LEGACY_FONT_SCALE_MIGRATION_V4_KEY = "cowboy:font-scale-migrated-v4";
 // Default reading comfort: 8px side gutter, 1.6 line-height, 100% display scale
 // (0.65 physical = 10.4px root) — the product-chosen defaults for an
 // unset/garbage value (a user's own picks still win). Source Serif 4 is the
@@ -88,8 +94,9 @@ export function nearestPreset(value: number, presets: number[]): number {
 // `Number(null) === 0` silently overrode the default — the "first launch shows
 // 8px in Settings but 0px gutter" bug). Bounds are wider than the preset band so
 // a hand-edited value is honoured.
-function numPref(key: string, min: number, max: number, def: number) {
+function numPref(key: string, legacyKey: string, min: number, max: number, def: number) {
   return persisted(key, def, {
+    ...createDualKeyStorage(key, legacyKey),
     serialize: String,
     deserialize: (raw) => {
       if (raw === "") return def;
@@ -120,36 +127,41 @@ function withFontStorage(storage: KvStorage | undefined, update: (source: KvStor
 export function createFontScaleStore(storage?: KvStorage, changes?: StorageChanges) {
   withFontStorage(storage, (source) => {
     if (source.getItem(FONT_KEY) === null) {
-      const raw = source.getItem(LEGACY_FONT_KEY);
-      const scale =
-        raw === null
-          ? FONT_SCALE_DEFAULT
-          : source.getItem(FONT_SCALE_MIGRATION_V4_KEY) === "1"
-            ? displayScale(raw)
-            : migrateLegacyPhysicalFontScale(
-                Number(raw),
-                source.getItem(FONT_SCALE_MIGRATION_V3_KEY) === "1",
-              );
-      source.setItem(FONT_KEY, String(scale));
+      const legacyDisplay = source.getItem(LEGACY_DISPLAY_FONT_KEY);
+      if (legacyDisplay !== null) {
+        source.setItem(FONT_KEY, String(displayScale(legacyDisplay)));
+      } else {
+        const raw = source.getItem(LEGACY_FONT_KEY);
+        const scale =
+          raw === null
+            ? FONT_SCALE_DEFAULT
+            : readDualStorage(FONT_SCALE_MIGRATION_V4_KEY, LEGACY_FONT_SCALE_MIGRATION_V4_KEY, source) === "1"
+              ? displayScale(raw)
+              : migrateLegacyPhysicalFontScale(
+                  Number(raw),
+                  readDualStorage(FONT_SCALE_MIGRATION_V3_KEY, LEGACY_FONT_SCALE_MIGRATION_V3_KEY, source) === "1",
+                );
+        source.setItem(FONT_KEY, String(scale));
+      }
     }
   });
   return persisted<number>(FONT_KEY, FONT_SCALE_DEFAULT, {
-    ...(storage && { storage }),
-    ...(changes && { changes }),
+    ...createDualKeyStorage(FONT_KEY, LEGACY_DISPLAY_FONT_KEY, storage, changes),
     serialize: String,
     deserialize: displayScale,
   });
 }
 
 export function readingSettingsFixture(scale: number): Record<string, string> {
-  return { [FONT_KEY]: String(scale), "cowboy:vim": "1" };
+  return { [FONT_KEY]: String(scale), "matrix:vim": "1" };
 }
 
 const fontScaleStore = createFontScaleStore();
-const paddingStore = numPref(PAD_KEY, 0, 96, PADDING_DEFAULT);
+const paddingStore = numPref(PAD_KEY, LEGACY_PAD_KEY, 0, 96, PADDING_DEFAULT);
 // The variant store keeps the raw id but resolves unknown/missing ids to the
 // default preset on read (so the dropdown always has a valid selection).
 const fontVariantStore = persisted(VARIANT_KEY, DEFAULT_FONT_ID, {
+  ...createDualKeyStorage(VARIANT_KEY, LEGACY_VARIANT_KEY),
   serialize: (id) => id,
   deserialize: (raw) => getFontPreset(raw).id,
 });
@@ -169,12 +181,9 @@ export function useReadingSettings(): ReadingSettings {
 
 export function setFontScale(scale: number): void {
   fontScaleStore.set(scale);
-  // Keep explicit picks visible to v4 clients and the browser conformance
-  // probe. Migration never depends on this compatibility copy.
   withFontStorage(undefined, (storage) => {
     if (storage.getItem(FONT_KEY) === String(scale)) {
       storage.setItem(FONT_SCALE_MIGRATION_V4_KEY, "1");
-      storage.setItem(LEGACY_FONT_KEY, String(scale));
     }
   });
 }
@@ -195,9 +204,13 @@ export function applyDocumentFontScale(
   lineHeight: number,
 ): void {
   const physical = physicalFontScale(fontScale);
+  const uiUnit = `${Number((16 * physical).toFixed(4))}px`;
   root.style.fontSize = `${String(Number((physical * 100).toFixed(4)))}%`;
+  root.style.setProperty("--matrix-font-scale", String(physical));
   root.style.setProperty("--cowboy-font-scale", String(physical));
-  root.style.setProperty("--cowboy-ui-unit", `${Number((16 * physical).toFixed(4))}px`);
+  root.style.setProperty("--matrix-ui-unit", uiUnit);
+  root.style.setProperty("--cowboy-ui-unit", uiUnit);
+  root.style.setProperty("--matrix-reading-line-height", String(lineHeight));
   root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
   publishTranscriptScale(root, String(physical));
 }
@@ -225,7 +238,7 @@ export function useGlobalFontScale(): void {
 
 /**
  * Lazily inject the @fontsource faces for the currently selected reading font,
- * and expose the resolved family stack via the `--cowboy-reading-font` CSS
+ * and expose the resolved family stack via the `--matrix-reading-font` CSS
  * variable. Mount once at the app root (see main.tsx). The selected face's
  * woff2 is fetched only when first chosen; the default "System" preset loads
  * nothing. Mirrors liveview's useFont.
@@ -234,6 +247,7 @@ export function useReadingFontFaces(): void {
   const { fontVariant } = useReadingSettings();
   useLayoutEffect(() => {
     const preset = getFontPreset(fontVariant);
+    globalThis.document?.documentElement.style.setProperty("--matrix-reading-font", preset.stack);
     globalThis.document?.documentElement.style.setProperty("--cowboy-reading-font", preset.stack);
     void preset.load();
   }, [fontVariant]);

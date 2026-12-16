@@ -9,7 +9,7 @@ import { runtimePromptPresentation } from "./promptOrigin";
 import {
   agentOriginDisplayName,
   agentOriginSourceLabel,
-  cowboyOriginCaption,
+  matrixOriginCaption,
   originProviderId,
 } from "./promptOriginPresentation";
 import { ProviderIcon } from "./ProviderIcon";
@@ -48,7 +48,7 @@ function CowboyOriginNote({
       }}
     >
       <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-        {cowboyOriginCaption(origin)}
+        {matrixOriginCaption(origin)}
       </Typography>
       <Box
         data-transcript-focus-surface="true"

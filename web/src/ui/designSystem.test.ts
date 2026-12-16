@@ -6,7 +6,7 @@ import { AddRounded } from "@mui/icons-material";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
-import { createCowboyTheme } from "../theme";
+import { createMatrixTheme } from "../theme";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { Action } from "./primitives/Action";
 import { Notice } from "./primitives/Notice";
@@ -56,7 +56,7 @@ const root = new URL("./", import.meta.url).pathname;
 const files = [...new Glob("{primitives,workbench}/*.tsx").scanSync(root)];
 
 const productRoot = new URL("../", import.meta.url).pathname;
-const uiLength = /^calc\([0-9.]+ \* var\(--cowboy-ui-unit, 1rem\)\)$/;
+const uiLength = /^calc\([0-9.]+ \* var\(--matrix-ui-unit, var\(--cowboy-ui-unit, 1rem\)\)\)$/;
 function productViews(glob: string): string[] {
   return [...new Glob(glob).scanSync(productRoot)]
     .filter((file) => !/\.test\.|\.stories\.|Conformance|BrowserChecks|Fixture/i.test(file))
@@ -162,9 +162,9 @@ test("design-system glyphs never use fixed pixel sizes", () => {
 });
 
 test("design lengths follow the explicit scale unit, including negative hit slop", () => {
-  assertEquals(uiSize(UI_DEFAULT_ROOT_PX), "calc(1 * var(--cowboy-ui-unit, 1rem))");
-  assertEquals(uiSize(24), "calc(2.3077 * var(--cowboy-ui-unit, 1rem))");
-  assertEquals(uiSize(-2), "calc(-0.1923 * var(--cowboy-ui-unit, 1rem))");
+  assertEquals(uiSize(UI_DEFAULT_ROOT_PX), "calc(1 * var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem)))");
+  assertEquals(uiSize(24), "calc(2.3077 * var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem)))");
+  assertEquals(uiSize(-2), "calc(-0.1923 * var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem)))");
   assert(!uiSize(-2).includes("-calc("));
   assertEquals(uiHitSlop(24), {
     position: "relative",
@@ -182,8 +182,8 @@ test("design lengths follow the explicit scale unit, including negative hit slop
     },
   });
   assertEquals(uiHitSlop(28), {});
-  assertEquals(glyphSize(16), "calc(1 * var(--cowboy-ui-unit, 1rem))");
-  assertEquals(desktopSize(16), "calc(1 * var(--cowboy-desktop-size-unit, 16px))");
+  assertEquals(glyphSize(16), "calc(1 * var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem)))");
+  assertEquals(desktopSize(16), "calc(1 * var(--matrix-desktop-size-unit, var(--cowboy-desktop-size-unit, 16px)))");
 });
 
 test("icon tokens expose five scale-relative steps and numeric design sizes", () => {
@@ -250,7 +250,7 @@ function themeForPointer(coarse: boolean, mode: UiMode = "dark") {
       configurable: true,
       value: () => ({ matches: false }),
     });
-    return createCowboyTheme(resolvedTheme(themeForAppearance(mode)));
+    return createMatrixTheme(resolvedTheme(themeForAppearance(mode)));
   } finally {
     if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
     else Reflect.deleteProperty(globalThis, "navigator");
@@ -627,7 +627,7 @@ test("Desktop sidebar and prompt chrome keep the v4 frame and directional afford
     assertStringIncludes(source, "tokens.surface.panel");
   }
   assertStringIncludes(sidebar, "desktopLeaderLabel(leaderPath(shortcut))");
-  assertStringIncludes(sidebar, "cowboy-sidebar-slot");
+  assertStringIncludes(sidebar, "matrix-sidebar-slot");
   assert(chip.indexOf("<DropdownCaret") < chip.indexOf("<Keycap"));
   assert(chip.indexOf("<Keycap") < chip.indexOf("<OpensChevron"));
 });

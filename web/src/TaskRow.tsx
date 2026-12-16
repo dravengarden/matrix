@@ -312,7 +312,7 @@ export const TaskRow = memo(function TaskRow({
           <Typography
             variant="body2"
             noWrap
-            sx={{ fontSize: "inherit", fontWeight: 600, fontFamily: "var(--cowboy-reading-font, inherit)" }}
+            sx={{ fontSize: "inherit", fontWeight: 600, fontFamily: "var(--matrix-reading-font, var(--cowboy-reading-font, inherit))" }}
           >
             {nested ? "↳ " : ""}
             {task.title}

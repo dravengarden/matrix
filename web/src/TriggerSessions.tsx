@@ -43,17 +43,15 @@ import {
   triggerOutcomeMeta,
   triggerTimestampMs,
 } from "./triggerModel";
+import { readDualStorage, writeDualStorage } from "./storageCompat";
 import { type Sortable, useSortable } from "./useSortable";
 
-const EXPANDED_KEY = "cowboy:sessions-triggers:expanded";
+const EXPANDED_KEY = "matrix:sessions-triggers:expanded";
+const LEGACY_EXPANDED_KEY = "cowboy:sessions-triggers:expanded";
 const SELECTED_ROW_FILL = 0.12;
 
 function readExpanded(): boolean {
-  try {
-    return globalThis.localStorage.getItem(EXPANDED_KEY) === "true";
-  } catch {
-    return false;
-  }
+  return readDualStorage(EXPANDED_KEY, LEGACY_EXPANDED_KEY) === "true";
 }
 
 function outcomeChipSx(color: TriggerOutcomePresentation["color"]): SxProps<Theme> {
@@ -248,7 +246,7 @@ function TriggerRow({
       ]}
     >
       <Box
-        className="cowboy-session-grip-slot"
+        className="matrix-session-grip-slot"
         sx={{
           position: "relative",
           width: desktopSize(44),
@@ -259,7 +257,7 @@ function TriggerRow({
         }}
       >
         <IconButton
-          className="cowboy-session-grip"
+          className="matrix-session-grip"
           {...sortable.handleProps(session.id)}
           aria-label="Drag to reorder"
           sx={{ width: desktopSize(44), height: desktopSize(44), color: "text.disabled" }}
@@ -301,7 +299,7 @@ function TriggerRow({
         }}
       />
       <IconButton
-        className="cowboy-session-actions"
+        className="matrix-session-actions"
         aria-label={`Trigger actions for ${display.title}`}
         onClick={(event): void => {
           event.stopPropagation();
@@ -457,7 +455,7 @@ function TriggerHeader({
       sx={[rowSx(0) as object, { mt: 0.5, borderTop: 1, borderColor: "divider" }]}
     >
       <Box
-        className="cowboy-session-grip cowboy-folder-chevron"
+        className="matrix-session-grip matrix-folder-chevron"
         aria-hidden
         sx={{
           width: desktopSize(44),
@@ -506,7 +504,7 @@ function TriggerHeader({
         </Stack>
       )}
       <IconButton
-        className="cowboy-session-actions"
+        className="matrix-session-actions"
         aria-label="Triggers actions"
         onClick={(event): void => {
           event.stopPropagation();
@@ -567,7 +565,7 @@ export function TriggerSessionsSection({
 
   useEffect(() => {
     try {
-      globalThis.localStorage.setItem(EXPANDED_KEY, open ? "true" : "false");
+      writeDualStorage(EXPANDED_KEY, open ? "true" : "false");
     } catch {
       // Ignore storage denial.
     }

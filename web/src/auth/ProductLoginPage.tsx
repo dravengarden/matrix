@@ -465,7 +465,7 @@ export function ProductLoginPage({
         pl: "max(16px, env(safe-area-inset-left, 0px))",
         pr: "max(16px, env(safe-area-inset-right, 0px))",
         pt:
-          "max(24px, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px)))",
+          "max(24px, var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))))",
         pb: "max(24px, env(safe-area-inset-bottom, 0px))",
         bgcolor: tokens.surface.canvas,
         color: tokens.text.primary,

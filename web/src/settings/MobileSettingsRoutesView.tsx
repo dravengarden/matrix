@@ -1,7 +1,7 @@
 import {CardAccess,resources} from "./ResourceCards";
 import {useContext as useAccessContext} from "react";
 import { FleetHandoff, UsageQuotas } from "./v4/OperationalSections";
-import { CowboyIntegrationSettings } from "../integration/CowboyIntegrationSettings";
+import { MatrixIntegrationSettings } from "../integration/CowboyIntegrationSettings";
 import { Check as CheckIcon, ExpandLess, ExpandMore } from "@mui/icons-material";
 import {
   Box,
@@ -351,7 +351,7 @@ function MobileSettingsSecondaryRoutes({
   return (
     <>
       <MobileSettingsRoute id="integration" title="Matrix Integration" description="Matrix MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
-        <CowboyIntegrationSettings />
+        <MatrixIntegrationSettings />
       </MobileSettingsRoute>
       <MobileSettingsRoute
         id="code"

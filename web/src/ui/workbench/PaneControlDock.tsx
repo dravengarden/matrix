@@ -54,7 +54,7 @@ export function PaneControlDock({ children, overlay, hostRef, density }: PaneCon
       sx={{
         position: "absolute",
         inset: 0,
-        "--cowboy-pane-dock-overlay-bottom": `calc(${uiSize(44)} + 2px)`,
+        "--matrix-pane-dock-overlay-bottom": `calc(${uiSize(44)} + 2px)`,
         zIndex: 4,
         px: uiSize(8),
         pb: uiSize(10),

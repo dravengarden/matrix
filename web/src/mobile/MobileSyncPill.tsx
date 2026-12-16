@@ -117,7 +117,7 @@ export function MobileSyncPill(): ReactNode {
           data-mobile-sync-pill={presented}
           sx={{
             position: "absolute",
-            top: "calc(var(--cowboy-system-top-clearance, 0px) + 6px)",
+            top: "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px)) + 6px)",
             left: 0,
             right: 0,
             display: "flex",

@@ -1,4 +1,5 @@
 import { type MutableRefObject, useEffect } from "react";
+import { clearDualStorage, readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
 import { setActiveSessionId } from "./controlPlane";
 import { type SessionMeta } from "./protocol";
 import { continuationOf, sessionOpenMachineWait } from "./sessionSelection";
@@ -87,14 +88,16 @@ export function useSessionFocusLifecycle({
   // that painted its local replica is not stuck: the sync status pill reports
   // the reconnect instead, and nothing reloads under the user.
   useEffect(() => {
-    const KEY = "cowboy:stall-reloaded";
+    const KEY = "matrix:stall-reloaded";
+    const LEGACY_KEY = "cowboy:stall-reloaded";
+    const session = safeSessionStorage();
     if (sessionsSource !== "none" || draftActive) {
-      globalThis.sessionStorage.removeItem(KEY);
+      clearDualStorage(KEY, LEGACY_KEY, session);
       return undefined;
     }
     const t = globalThis.setTimeout(() => {
-      if (!globalThis.sessionStorage.getItem(KEY)) {
-        globalThis.sessionStorage.setItem(KEY, "1");
+      if (!readDualStorage(KEY, LEGACY_KEY, session)) {
+        writeDualStorage(KEY, "1", session);
         globalThis.location.reload();
       }
     }, 7000);

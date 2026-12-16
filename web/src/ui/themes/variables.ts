@@ -3,7 +3,7 @@ import { TOKEN_KEYS, type FlatTokens, type SurfaceEffectKey, type TokenKey } fro
 
 export function cssPropertyName(key: TokenKey | SurfaceEffectKey): string {
   return key === "surface.backdropBlur"
-    ? "--cowboy-surface-backdrop-blur"
+    ? "--matrix-surface-backdrop-blur"
     : `--cb-${key.replaceAll(".", "-")}`;
 }
 

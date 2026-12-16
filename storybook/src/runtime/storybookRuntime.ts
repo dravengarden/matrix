@@ -12,7 +12,7 @@ import { webPluginHosts } from "@cowboy/web/pluginHost/inventory";
 import type { loadProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { bindProductSyncPrincipal } from "@cowboy/web/productSyncIdentity";
 import { STORYBOOK_USER_ID } from "./mockCowboyFixtures";
-import { mockCowboyServer } from "./mockCowboyServer";
+import { mockMatrixServer } from "./mockCowboyServer";
 
 const INSTALL_FLAG = "__cowboyStorybookRuntimeInstalled__";
 
@@ -350,7 +350,7 @@ async function handleStorybookApi(
       gate: "enabled",
       limit: 4,
       capable_machines: [{ machine_id: "ovh" }, { machine_id: "hawk" }],
-      browsers: mockCowboyServer.getScenario() === "workspace" ? [{
+      browsers: mockMatrixServer.getScenario() === "workspace" ? [{
         browser_id: "brw-abc123", label: "Research", machine_id: "ovh",
         folder_id: "fld-cowboy", position: 1, revision: 1, profile_revision: 0,
         start_url: null, start_navigated: false, deleting: false, pending_reset: false,
@@ -584,7 +584,7 @@ async function handleStorybookApi(
   }
 
   // 5. Live Full-App stateful Mock Matrix Server routes (/api/sync/dataset, sessions, code review, preferences, machines, usage)
-  const serverHandled = await mockCowboyServer.handleHttp(url, init);
+  const serverHandled = await mockMatrixServer.handleHttp(url, init);
   if (serverHandled) return serverHandled;
 
   // Safe JSON fallback for any other `/api/*` request so static Storybook
@@ -638,11 +638,13 @@ export function hydrateStorybookPluginHosts(): void {
 
 function installDeviceProofStub(): void {
   const g = globalThis as Record<string, unknown>;
-  g.CowboyDeviceProof = {
+  const stub = {
     proof: async () => "storybook-live-device-proof",
     resetChallenge: () => undefined,
     install: () => undefined,
   };
+  g.MatrixDeviceProof = stub;
+  g.CowboyDeviceProof = stub;
 }
 
 export function installStorybookRuntime(): void {
@@ -652,6 +654,7 @@ export function installStorybookRuntime(): void {
 
   installDeviceProofStub();
   try {
+    globalThis.localStorage?.removeItem(`matrix:sync-dataset:${STORYBOOK_USER_ID}`);
     globalThis.localStorage?.removeItem(`cowboy:sync-dataset:${STORYBOOK_USER_ID}`);
   } catch {
     /* ignore */
@@ -660,5 +663,5 @@ export function installStorybookRuntime(): void {
   hydrateStorybookPluginHosts();
   installWebAuthnSimulator();
   installFetchInterceptor();
-  mockCowboyServer.installWebSocketBridge();
+  mockMatrixServer.installWebSocketBridge();
 }

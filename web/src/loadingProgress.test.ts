@@ -10,9 +10,9 @@ const providerSurfaceSource = await readProviderSurfaceSource();
 
 test("loading spinner keyframes are hoisted once into MuiCssBaseline instead of per-instance root overrides", () => {
   for (const name of [
-    "@keyframes cowboy-loading-rotate",
-    "@keyframes cowboy-loading-dash",
-    "@keyframes cowboy-starting-wave",
+    "@keyframes matrix-loading-rotate",
+    "@keyframes matrix-loading-dash",
+    "@keyframes matrix-starting-wave",
   ]) {
     assert(name in loadingProgressKeyframes);
   }
@@ -20,9 +20,9 @@ test("loading spinner keyframes are hoisted once into MuiCssBaseline instead of 
   const rootStart = loadingSource.indexOf("styleOverrides:");
   assert(rootStart > 0);
   const rootBody = loadingSource.slice(rootStart);
-  assertEquals(rootBody.includes("@keyframes cowboy-loading-rotate"), false);
-  assertEquals(rootBody.includes("@keyframes cowboy-loading-dash"), false);
-  assertEquals(rootBody.includes("@keyframes cowboy-starting-wave"), false);
+  assertEquals(rootBody.includes("@keyframes matrix-loading-rotate"), false);
+  assertEquals(rootBody.includes("@keyframes matrix-loading-dash"), false);
+  assertEquals(rootBody.includes("@keyframes matrix-starting-wave"), false);
 });
 
 test("ProviderActivity text shimmer uses a seamless non-repeating loop without remounting on phrase changes", () => {

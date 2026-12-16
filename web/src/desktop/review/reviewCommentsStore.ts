@@ -9,6 +9,7 @@
 // PR location metadata (path, line range, repository/PR label, revision) are
 // stored or transferred.
 
+import { readDualStorage } from "../../storageCompat";
 import { useSyncExternalStore } from "react";
 import { appendDraftTextDurable } from "../../draftStore";
 import { isSessionRemoved, onSessionRemoved } from "../../removedSessionFence";
@@ -41,7 +42,8 @@ export interface StagedReviewComment {
   readonly createdAtMs: number;
 }
 
-const STORAGE_PREFIX = "cowboy.desktop.review-comments.v1:";
+const STORAGE_PREFIX = "matrix.desktop.review-comments.v1:";
+const LEGACY_STORAGE_PREFIX = "cowboy.desktop.review-comments.v1:";
 const VALID_KINDS = new Set(["diff", "source", "commit", "pr"]);
 const VALID_SCOPES = new Set(["combined", "staged", "unstaged"]);
 const VALID_SIDES = new Set(["new", "old", "patch"]);
@@ -164,7 +166,11 @@ function loadSession(sessionId: string): readonly StagedReviewComment[] {
   const handle = resolveStorage();
   if (handle.state !== "ok") return EMPTY;
   try {
-    const raw = handle.store.getItem(`${STORAGE_PREFIX}${sessionId}`);
+    const raw = readDualStorage(
+      `${STORAGE_PREFIX}${sessionId}`,
+      `${LEGACY_STORAGE_PREFIX}${sessionId}`,
+      handle.store,
+    );
     if (!raw) return EMPTY;
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return EMPTY;

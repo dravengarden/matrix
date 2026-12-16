@@ -28,7 +28,7 @@ export {
 
 export const DESKTOP_LEADER_FOCUS_ID = "desktop-leader";
 export const DESKTOP_STATUS_LINE_HEIGHT = 28;
-const TOP_Z_PROPERTY = "--cowboy-desktop-layer-top-z";
+const TOP_Z_PROPERTY = "--matrix-desktop-layer-top-z";
 
 export function desktopStatusLineZIndex(snackbarZ: number): string {
   return `calc(max(${snackbarZ}, var(${TOP_Z_PROPERTY}, 0)) + 10)`;

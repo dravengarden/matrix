@@ -11,6 +11,13 @@ import {
   frontendPerformancePilotUser, subscribeFrontendPerformancePilot,
 } from "./frontendPerformancePolicy";
 import { classifySurface } from "./surface/profile";
+import { readNativeFunction, readNativeGlobal } from "./nativeBridge";
+import {
+  clearDualStorage,
+  readDualStorage,
+  safeSessionStorage,
+  writeDualStorage,
+} from "./storageCompat";
 import { newUuid } from "./uuid";
 import { cleanTelemetryAttributes, cleanTelemetryMessage, retryTelemetryStatus, TelemetryQueue } from "./telemetryQueue.ts";
 import { type ClientSpan, createClientOtel } from "./otel.ts";
@@ -39,19 +46,21 @@ let otel: ReturnType<typeof createClientOtel> | undefined;
 let flushing = false;
 let activeRequest: AbortController | null = null;
 let context: { session_id?: string; machine_id?: string; trace_id?: string } = {};
-const RELOAD_INTENT_KEY = "cowboy:observability-reload-intent";
+const RELOAD_INTENT_KEY = "matrix:observability-reload-intent";
+const LEGACY_RELOAD_INTENT_KEY = "cowboy:observability-reload-intent";
+const CLIENT_ID_KEY = "matrix:observability-client-id";
+const LEGACY_CLIENT_ID_KEY = "cowboy:observability-client-id";
 
 function newId(): string {
   return newUuid();
 }
 
 function stableClientId(): string {
-  const key = "cowboy:observability-client-id";
   try {
-    const existing = globalThis.localStorage.getItem(key);
+    const existing = readDualStorage(CLIENT_ID_KEY, LEGACY_CLIENT_ID_KEY);
     if (existing && /^[a-zA-Z0-9_.:-]{1,128}$/.test(existing)) return existing;
     const created = newId();
-    globalThis.localStorage.setItem(key, created);
+    writeDualStorage(CLIENT_ID_KEY, created);
     return created;
   } catch {
     return `ephemeral-${newId()}`;
@@ -93,16 +102,16 @@ export function setObservabilityContext(next: typeof context): void {
 }
 
 export function markClientReloadIntent(reason: string, targetBuild?: string): void {
-  try {
-    globalThis.sessionStorage.setItem(RELOAD_INTENT_KEY, JSON.stringify({
+  writeDualStorage(
+    RELOAD_INTENT_KEY,
+    JSON.stringify({
       reason,
       from_build: buildIdentity(),
       target_build: targetBuild ?? "unknown",
       marked_at_ms: Date.now(),
-    }));
-  } catch {
-    // Reload still proceeds when WebKit denies session storage.
-  }
+    }),
+    safeSessionStorage(),
+  );
   reportClientLog("info", SignalCodes.ClientClientReloadPlanned, "Matrix client reload planned", {
     reason,
     target_build: targetBuild ?? "unknown",
@@ -316,9 +325,10 @@ function installPerformanceObservers(): void {
 
 function reportReloadCompletion(): void {
   try {
-    const raw = globalThis.sessionStorage.getItem(RELOAD_INTENT_KEY);
+    const session = safeSessionStorage();
+    const raw = readDualStorage(RELOAD_INTENT_KEY, LEGACY_RELOAD_INTENT_KEY, session);
     if (!raw) return;
-    globalThis.sessionStorage.removeItem(RELOAD_INTENT_KEY);
+    clearDualStorage(RELOAD_INTENT_KEY, LEGACY_RELOAD_INTENT_KEY, session);
     const value = JSON.parse(raw) as Record<string, unknown>;
     const markedAt = typeof value.marked_at_ms === "number" ? value.marked_at_ms : Date.now();
     reportClientLog("info", "client_reload_completed", "Matrix client reload completed", {
@@ -334,18 +344,14 @@ function reportReloadCompletion(): void {
 
 async function reportRuntimeIdentity(): Promise<void> {
   const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-  const nativeRoot = globalThis as typeof globalThis & {
-    __cowboyNativeShell?: unknown;
-    __cowboyReadClipboard?: unknown;
-    __cowboyClipboardImageStatus?: unknown;
-    __cowboyReadClipboardImages?: unknown;
-  };
   const attributes: Record<string, Scalar> = {
     navigation_type: navigation?.type ?? "unknown",
-    native_shell: nativeRoot.__cowboyNativeShell === true,
-    native_text_read_bridge: typeof nativeRoot.__cowboyReadClipboard === "function",
-    native_image_status_bridge: typeof nativeRoot.__cowboyClipboardImageStatus === "function",
-    native_image_read_bridge: typeof nativeRoot.__cowboyReadClipboardImages === "function",
+    native_shell: readNativeGlobal<boolean>("__matrixNativeShell", "__cowboyNativeShell") === true,
+    native_text_read_bridge: readNativeFunction("__matrixReadClipboard", "__cowboyReadClipboard") !== undefined,
+    native_image_status_bridge:
+      readNativeFunction("__matrixClipboardImageStatus", "__cowboyClipboardImageStatus") !== undefined,
+    native_image_read_bridge:
+      readNativeFunction("__matrixReadClipboardImages", "__cowboyReadClipboardImages") !== undefined,
   };
   try {
     const [versionResponse, workerResponse] = await Promise.all([

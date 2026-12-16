@@ -1,6 +1,7 @@
 // Stateless localStorage mirror codec and key helpers for pending row edits.
 
 import { type Attachment, dropOrphanImageTokens } from "./attachments";
+import { readDualPrefixedEntries, readDualStorage } from "./storageCompat";
 import { newUuid } from "./uuid";
 
 export type PendingEditKind = "queued" | "draft";
@@ -37,7 +38,8 @@ export interface HydratedPendingEditMirror {
   readonly promised: boolean;
 }
 
-export const PENDING_EDIT_KEY_PREFIX = "cowboy:pending-edit:";
+export const PENDING_EDIT_KEY_PREFIX = "matrix:pending-edit:";
+export const LEGACY_PENDING_EDIT_KEY_PREFIX = "cowboy:pending-edit:";
 
 export function pendingEditRecordKey(
   sessionId: string,
@@ -129,33 +131,30 @@ export function readHydratedPendingEditMirrors(): HydratedPendingEditMirror[] {
   const local = pendingEditStorage();
   if (local === null) return [];
   const entries: HydratedPendingEditMirror[] = [];
-  try {
-    for (let index = 0; index < local.length; index += 1) {
-      const key = local.key(index);
-      if (!key?.startsWith(PENDING_EDIT_KEY_PREFIX)) continue;
-      try {
-        const raw = local.getItem(key);
-        const stored: unknown = raw === null ? null : JSON.parse(raw);
-        // The bytes live in IndexedDB; keep the tokens so the restore can put
-        // the images back exactly where they were.
-        const promised = stored !== null && typeof stored === "object" &&
-          (stored as { attachmentsInDatabase?: unknown }).attachmentsInDatabase === true &&
-          Array.isArray((stored as { attachments?: unknown }).attachments) &&
-          (stored as { attachments: unknown[] }).attachments.length === 0;
-        const parsed = parsePendingEditRecord(stored, promised);
-        if (parsed !== null) {
-          entries.push({
-            key: pendingEditRecordKey(parsed.sessionId, parsed.kind, parsed.id),
-            record: parsed,
-            promised,
-          });
-        }
-      } catch {
-        // Skip one corrupt entry without hiding later recovery records.
+  for (const raw of readDualPrefixedEntries(
+    PENDING_EDIT_KEY_PREFIX,
+    LEGACY_PENDING_EDIT_KEY_PREFIX,
+    local,
+  ).values()) {
+    try {
+      const stored: unknown = JSON.parse(raw);
+      // The bytes live in IndexedDB; keep the tokens so the restore can put
+      // the images back exactly where they were.
+      const promised = stored !== null && typeof stored === "object" &&
+        (stored as { attachmentsInDatabase?: unknown }).attachmentsInDatabase === true &&
+        Array.isArray((stored as { attachments?: unknown }).attachments) &&
+        (stored as { attachments: unknown[] }).attachments.length === 0;
+      const parsed = parsePendingEditRecord(stored, promised);
+      if (parsed !== null) {
+        entries.push({
+          key: pendingEditRecordKey(parsed.sessionId, parsed.kind, parsed.id),
+          record: parsed,
+          promised,
+        });
       }
+    } catch {
+      // Skip one corrupt entry without hiding later recovery records.
     }
-  } catch {
-    // An unavailable localStorage must not prevent the app shell.
   }
   return entries;
 }
@@ -220,7 +219,11 @@ export function removeSessionPendingEditMirrors(sessionId: string): void {
 
 export function mirrorNewerThan(key: string, updatedAt: number): boolean {
   try {
-    const raw = pendingEditStorage()?.getItem(PENDING_EDIT_KEY_PREFIX + key);
+    const raw = readDualStorage(
+      PENDING_EDIT_KEY_PREFIX + key,
+      LEGACY_PENDING_EDIT_KEY_PREFIX + key,
+      pendingEditStorage(),
+    );
     if (raw === null || raw === undefined) return false;
     const mirror: unknown = JSON.parse(raw);
     const stamp = (mirror as { updatedAt?: unknown } | null)?.updatedAt;

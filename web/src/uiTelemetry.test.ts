@@ -551,10 +551,10 @@ test("pagehide_retracts_provisional_memory_loss_after_successful_persistence", a
     });
     client.record("network", "warn", SignalCodes.NetworkHttpFailed, "failure");
     client.accountPagehide();
-    assertEquals(markers.has("cowboy:signal-loss:pagehide-owner"), true);
+    assertEquals(markers.has("matrix:signal-loss:pagehide-owner"), true);
     await client.flush(true);
     client.accountPagehide();
-    assertEquals(markers.has("cowboy:signal-loss:pagehide-owner"), false);
+    assertEquals(markers.has("matrix:signal-loss:pagehide-owner"), false);
     assertEquals(
       disk.state()?.items.map((item) => item.event.code),
       [SignalCodes.NetworkHttpFailed],

@@ -246,7 +246,7 @@ if (!import.meta.env.PROD && import.meta.env.NODE_ENV === "test") {
   test("ci-count: dock measurement coalesces onto rAF with no synchronous layout reads or React clearance updates", () => {
     const reader = source("../reader/DesktopConversationReader.tsx");
     const dock = reader.slice(reader.indexOf("function useDockClearance"), reader.indexOf("export function FollowBar"));
-    assert.match(dock, /reader.style.setProperty\("--cowboy-dock-clearance"/);
+    assert.match(dock, /reader.style.setProperty\("--matrix-dock-clearance"/);
     assert.match(dock, /requestAnimationFrame\(apply\)/);
     assert.match(dock, /cancelAnimationFrame\(frame\)/);
     assert.doesNotMatch(dock, /getBoundingClientRect|offsetHeight|useState/);

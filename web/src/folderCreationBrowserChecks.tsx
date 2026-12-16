@@ -158,7 +158,7 @@ export async function runFolderCreationBrowserChecks(): Promise<void> {
     const fixture = renderFolderCreationPreview(mobile, mobile);
     const name = () =>
       document.querySelector<HTMLInputElement>(
-        'input[name="cowboy-session-folder"]',
+        'input[name="matrix-session-folder"]',
       )!;
     const toggle = () =>
       document.querySelector<HTMLElement>("[data-folder-defaults-toggle]");

@@ -1,18 +1,13 @@
-const STORAGE_KEY = "cowboy:code-review-mode:v1";
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
+
+const STORAGE_KEY = "matrix:code-review-mode:v1";
+const LEGACY_STORAGE_KEY = "cowboy:code-review-mode:v1";
 
 export type ReviewMode = "files" | "git";
 
-function storage(): Storage | undefined {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
 function allModes(): Record<string, unknown> {
   try {
-    const parsed = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? "{}");
+    const parsed = JSON.parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "{}");
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : {};
@@ -31,14 +26,5 @@ export function loadReviewMode(sessionId: string): ReviewMode {
 }
 
 export function saveReviewMode(sessionId: string, mode: ReviewMode): void {
-  const target = storage();
-  if (!target) return;
-  try {
-    target.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ ...allModes(), [sessionId]: mode }),
-    );
-  } catch {
-    // A local preference must never make Code Review unavailable.
-  }
+  writeDualStorage(STORAGE_KEY, JSON.stringify({ ...allModes(), [sessionId]: mode }));
 }

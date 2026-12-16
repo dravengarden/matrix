@@ -67,7 +67,7 @@ test("all update signals verify the loaded bundle, and a failed navigation canno
     const target = new URL(navigations[0]!);
     assertEquals(target.searchParams.get("session"), "kept");
     assertEquals(target.hash, "#position");
-    assertEquals(target.searchParams.has("cowboy-update"), true);
+    assertEquals(target.searchParams.has("matrix-update"), true);
 
     // Model WebKit replaying the old document. A new page instance shares only
     // sessionStorage, not any in-memory flag from the replaced page.

@@ -163,7 +163,7 @@ function DirectoryRows({
                   noWrap: true,
                   fontFamily: isDirectory
                     ? undefined
-                    : "var(--cowboy-font-mono)",
+                    : "var(--matrix-font-mono)",
                   fontSize: "0.875rem",
                 }}
               />
@@ -664,7 +664,7 @@ export function ReviewFileTree({
       {!embedded && (
         <Box
           sx={{
-            pt: "calc(var(--cowboy-system-top-clearance) + 18px)",
+            pt: "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) + 18px)",
             px: 2,
             pb: 1,
           }}

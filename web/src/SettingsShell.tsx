@@ -6,7 +6,7 @@ import { DesktopSettingsCenter } from "./settings/v4/DesktopSettingsCenter";
 import { ThemePicker } from "./settings/v4/ThemePicker";
 import { SettingsAccountConfirmHost } from "./settings/v4/Section8Account";
 import type { ThemeAppearance } from "./ui/themes/types";
-import { CowboyIntegrationSettings } from "./integration/CowboyIntegrationSettings";
+import { MatrixIntegrationSettings } from "./integration/CowboyIntegrationSettings";
 import { MobileSettingsNavigation } from "./MobileSettingsNavigation";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { createPortal } from "react-dom";
@@ -439,7 +439,7 @@ export function SettingsShell({
                 : undefined}
         >
             <GlobalStyles styles={controlCenterViewTransitionStyles} />
-            {!tabPanelVisible || evidenceClosed ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : (
+            {!tabPanelVisible || evidenceClosed ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <MatrixIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
                 mobileSettingsSection={mobileSettingsSection}

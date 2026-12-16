@@ -384,12 +384,29 @@ function nameFromUri(uri: string): string {
   }
 }
 
+export const ATTACHMENT_TOKEN_SCHEME = "matrix-att:";
+export const LEGACY_ATTACHMENT_TOKEN_SCHEME = "cowboy-att:";
+
+export function isAttachmentTokenUrl(url: string): boolean {
+  return url.startsWith(ATTACHMENT_TOKEN_SCHEME) || url.startsWith(LEGACY_ATTACHMENT_TOKEN_SCHEME);
+}
+
+export function containsAttachmentToken(text: string): boolean {
+  return text.includes(ATTACHMENT_TOKEN_SCHEME) || text.includes(LEGACY_ATTACHMENT_TOKEN_SCHEME);
+}
+
+export function formatAttachmentToken(name: string, id: string): string {
+  const label = name.replaceAll("]", "");
+  return `![${label}](${ATTACHMENT_TOKEN_SCHEME}${id})`;
+}
+
 /// True when `previewUrl` can paint in an `<img>`. Empty data URLs, HEIC, and
-/// `cowboy-att:` markers all produce the blank rounded box the user sees when a
-/// draft or transcript token is still present but its bytes are gone.
+/// `matrix-att:` / `cowboy-att:` markers all produce the blank rounded box the
+/// user sees when a draft or transcript token is still present but its bytes
+/// are gone.
 export function isLoadablePreviewUrl(url: string | undefined): url is string {
   if (!url) return false;
-  if (url.startsWith("cowboy-att:")) return false;
+  if (isAttachmentTokenUrl(url)) return false;
   if (/^data:image\/hei[cf]/i.test(url)) return false;
   if (/^data:image\/[^,;]+;base64,$/i.test(url)) return false;
   return true;
@@ -455,12 +472,13 @@ export function blocksToAttachments(
 }
 
 /// The inline-image token the composer writes into the literal doc at the paste
-/// position: `![name](cowboy-att:<id>)`. The bytes live in the host's
-/// `attachments[]` and its editor's inline image state (see inlineImages.ts). The doc
-/// only carries this marker, which a decoration renders as a thumbnail. The `id`
-/// matches an `Attachment.id`. Global flag for repeated `.exec`; callers MUST
-/// reset `.lastIndex` (or use `String.matchAll`) before scanning.
-export const IMG_TOKEN_RE = /!\[[^\]]*\]\(cowboy-att:([^)]+)\)/g;
+/// position: `![name](matrix-att:<id>)` (also reads legacy `cowboy-att:<id>`).
+/// The bytes live in the host's `attachments[]` and its editor's inline image
+/// state (see inlineImages.ts). The doc only carries this marker, which a
+/// decoration renders as a thumbnail. The `id` matches an `Attachment.id`.
+/// Global flag for repeated `.exec`; callers MUST reset `.lastIndex` (or use
+/// `String.matchAll`) before scanning.
+export const IMG_TOKEN_RE = /!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)([^)]+)\)/g;
 
 /// Ordered (id, span) of every inline-image token in `text`, document order.
 export function imageTokensInText(
@@ -485,10 +503,7 @@ export function promoteUnplacedImageTokens(
   const placed = new Set(imageTokensInText(text).map((token) => token.id));
   const blocks = attachments
     .filter((attachment) => attachment.isImage && !placed.has(attachment.id))
-    .map((attachment) => {
-      const label = attachment.name.replaceAll("]", "");
-      return `![${label}](cowboy-att:${attachment.id})`;
-    });
+    .map((attachment) => formatAttachmentToken(attachment.name, attachment.id));
   if (blocks.length === 0) return text;
   const base = text.trimEnd();
   return `${base ? `${base}\n` : ""}${blocks.join("\n")}\n`;

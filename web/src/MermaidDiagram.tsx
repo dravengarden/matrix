@@ -139,7 +139,7 @@ export function MermaidDiagram({
 }): React.JSX.Element {
   const reactId = useId().replaceAll(":", "") || "diagram";
   const mui = useTheme();
-  const theme = resolvedTheme(themeForAppearance(mui.palette.mode, mui.cowboyThemeId));
+  const theme = resolvedTheme(themeForAppearance(mui.palette.mode, mui.matrixThemeId));
   const [svg, setSvg] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);

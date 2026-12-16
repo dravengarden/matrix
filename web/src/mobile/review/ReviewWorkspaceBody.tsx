@@ -214,7 +214,7 @@ export function ReviewDocumentPane(props: ReviewDocumentPaneProps): React.JSX.El
           <Typography
             variant="caption"
             noWrap
-            sx={{ display: "block", fontFamily: "var(--cowboy-font-mono)" }}
+            sx={{ display: "block", fontFamily: "var(--matrix-font-mono)" }}
           >
             {commitTarget
               ? (commitTarget.path ?? commitTarget.commit.subject)

@@ -186,7 +186,8 @@ export function createJumplistStore(
   storage: LocalStageStorage | null = stageStorage(),
 ): StageStore<JumplistState> {
   return createStageStore(EMPTY_JUMPLIST, {
-    key: "cowboy.desktop.jumplist.v1",
+    key: "matrix.desktop.jumplist.v1",
+    legacyKey: "cowboy.desktop.jumplist.v1",
     storage,
     decode: decodeJumplist,
     // An in-flight return belongs to this mounted window, never a reload.

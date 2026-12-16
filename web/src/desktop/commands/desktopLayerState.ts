@@ -209,22 +209,22 @@ if (import.meta.env?.NODE_ENV === "test" && "require" in meta && typeof meta.req
 
       const readerEl = new FakeElement(
         false,
-        "--cowboy-dock-clearance: 56px; --cowboy-pane-dock-overlay-bottom: 54px;",
+        "--matrix-dock-clearance: 56px; --matrix-pane-dock-overlay-bottom: 54px;",
       );
       assertEquals(
         styleMutationAffectsLayer({
           attributeName: "style",
           target: readerEl,
-          oldValue: "--cowboy-dock-clearance: 48px;",
+          oldValue: "--matrix-dock-clearance: 48px;",
         } as unknown as MutationRecord),
         false,
       );
-      const hiddenEl = new FakeElement(false, "display: none; --cowboy-dock-clearance: 56px;");
+      const hiddenEl = new FakeElement(false, "display: none; --matrix-dock-clearance: 56px;");
       assertEquals(
         styleMutationAffectsLayer({
           attributeName: "style",
           target: hiddenEl,
-          oldValue: "--cowboy-dock-clearance: 56px;",
+          oldValue: "--matrix-dock-clearance: 56px;",
         } as unknown as MutationRecord),
         true,
       );

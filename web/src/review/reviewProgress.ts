@@ -1,18 +1,13 @@
-const STORAGE_KEY = "cowboy:code-review-progress:v1";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
+
+const STORAGE_KEY = "matrix:code-review-progress:v1";
+const LEGACY_STORAGE_KEY = "cowboy:code-review-progress:v1";
 
 export type ReviewProgress = Record<string, string>;
 
-function storage(): Storage | undefined {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
 function allProgress(): Record<string, ReviewProgress> {
   try {
-    const parsed = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? "{}");
+    const parsed = JSON.parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "{}");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return {};
     }
@@ -38,16 +33,10 @@ export function saveReviewProgress(
   sessionId: string,
   progress: ReviewProgress,
 ): void {
-  const target = storage();
-  if (!target) return;
-  try {
-    const all = allProgress();
-    if (Object.keys(progress).length === 0) delete all[sessionId];
-    else all[sessionId] = progress;
-    target.setItem(STORAGE_KEY, JSON.stringify(all));
-  } catch {
-    // Review progress is a convenience; storage denial must not break review.
-  }
+  const all = allProgress();
+  if (Object.keys(progress).length === 0) delete all[sessionId];
+  else all[sessionId] = progress;
+  writeDualStorage(STORAGE_KEY, JSON.stringify(all));
 }
 
 export function revisionMatches(

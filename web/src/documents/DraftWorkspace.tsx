@@ -452,7 +452,7 @@ function DraftWorkspaceBody(
       ref={canvas}
       data-draft-workspace
       data-desktop-workspace-root={desktop ? "" : undefined}
-      sx={{ height: "100%", minHeight: 0, bgcolor: "background.default", pt: desktop ? 0 : "var(--cowboy-system-top-clearance)", pb: desktop ? 0 : "var(--kb-inset, 0px)", ...(desktop ? desktopFocusRootSx() : {}) }}
+      sx={{ height: "100%", minHeight: 0, bgcolor: "background.default", pt: desktop ? 0 : "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))", pb: desktop ? 0 : "var(--kb-inset, 0px)", ...(desktop ? desktopFocusRootSx() : {}) }}
     >
       {desktop && <DraftCommands close={leave} />}
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
@@ -494,7 +494,7 @@ function DraftWorkspaceBody(
                 paper: {
                   sx: {
                     width: "min(88vw, 360px)",
-                    pt: "var(--cowboy-system-top-clearance)",
+                    pt: "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))",
                     pb: "env(safe-area-inset-bottom)",
                   },
                 },

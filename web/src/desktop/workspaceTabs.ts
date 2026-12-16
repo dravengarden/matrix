@@ -17,11 +17,13 @@ import {
   sessionHasDesktopTabWork,
   type WorkingSetTabLike,
 } from "./desktopTabWorkingSet";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 import { currentDesktopVisitKey, useDesktopVisits } from "./sessionVisits";
 
 export { desktopRootKey } from "./desktopTabWorkingSet";
 
-const STORAGE_KEY = "cowboy.desktop.tabs.v1";
+const STORAGE_KEY = "matrix.desktop.tabs.v1";
+const LEGACY_STORAGE_KEY = "cowboy.desktop.tabs.v1";
 export const DESKTOP_TAB_LIMIT = 40;
 export const DESKTOP_TAB_SHORTCUT_SLOTS = 10;
 const CLOSED_LIMIT = 20;
@@ -374,15 +376,7 @@ export function parseDesktopTabs(raw: string | null): DesktopTabs {
   }
 }
 
-function storage(): Storage | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
-let current: DesktopTabs = parseDesktopTabs(storage()?.getItem(STORAGE_KEY) ?? null);
+let current: DesktopTabs = parseDesktopTabs(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY));
 const listeners = new Set<() => void>();
 
 export function desktopTabs(): DesktopTabs {
@@ -393,11 +387,7 @@ export function updateDesktopTabs(update: (state: DesktopTabs) => DesktopTabs): 
   const next = update(current);
   if (next === current) return;
   current = next;
-  try {
-    storage()?.setItem(STORAGE_KEY, JSON.stringify(current));
-  } catch {
-    // A full or blocked store only costs persistence across reloads.
-  }
+  writeDualStorage(STORAGE_KEY, JSON.stringify(current));
   for (const listener of listeners) listener();
 }
 

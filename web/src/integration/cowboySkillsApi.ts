@@ -1,7 +1,7 @@
 import { apiFetch, apiFetchJson } from "../api/httpClient";
 import type { SkillDirectory, SkillWrite } from "./cowboySkillsModel";
 
-export async function readCowboySkills(signal: AbortSignal): Promise<SkillDirectory> {
+export async function readMatrixSkills(signal: AbortSignal): Promise<SkillDirectory> {
   const response = await apiFetch("/api/cowboy-integration/skills", { cache: "no-store", signal });
   if (!response.ok) throw new Error("Could not load Matrix Skills");
   return apiFetchJson(response) as Promise<SkillDirectory>;
@@ -16,7 +16,7 @@ export class SkillWriteError extends Error {
   }
 }
 
-export async function writeCowboySkills(input: SkillWrite, signal: AbortSignal): Promise<void> {
+export async function writeMatrixSkills(input: SkillWrite, signal: AbortSignal): Promise<void> {
   const response = await apiFetch("/api/preferences", {
     method: "PUT",
     signal,

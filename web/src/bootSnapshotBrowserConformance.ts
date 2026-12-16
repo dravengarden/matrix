@@ -12,7 +12,7 @@ export async function runBootSnapshotBrowserConformance(): Promise<string[]> {
   const root = document.createElement("div");
   root.id = "root";
   document.body.append(root);
-  const draftKey = "cowboy:composer-draft:fixture-session";
+  const draftKey = "matrix:composer-draft:fixture-session";
   const text = "此前已发送的文字，不应在启动时重现";
   const draft = JSON.stringify({ text, attachments: [] });
   localStorage.setItem(draftKey, draft);

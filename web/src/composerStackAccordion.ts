@@ -1,11 +1,13 @@
 import { persisted, type Store } from "@cowboy/state-store";
+import { createDualKeyStorage } from "./storageCompat";
 
 export type ComposerStackPanel = "plan" | "queued" | "draft";
 
 const expandedPanel = persisted<ComposerStackPanel | null>(
-  "cowboy:composer-stack-expanded",
+  "matrix:composer-stack-expanded",
   null,
   {
+    ...createDualKeyStorage("matrix:composer-stack-expanded", "cowboy:composer-stack-expanded"),
     serialize: (value) => value ?? "",
     deserialize: (raw): ComposerStackPanel | null => {
       if (

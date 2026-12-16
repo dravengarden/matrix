@@ -26,7 +26,7 @@ export const COWBOY_SKILL_COMMANDS: AvailableCommand[] = [
 
 const mergedCommands = new WeakMap<AvailableCommand[], AvailableCommand[]>();
 
-export function mergeCowboySkillCommands(commands: AvailableCommand[]): AvailableCommand[] {
+export function mergeMatrixSkillCommands(commands: AvailableCommand[]): AvailableCommand[] {
   const cached = mergedCommands.get(commands);
   if (cached) return cached;
   const merged = [
@@ -44,15 +44,15 @@ export function mergeCowboySkillCommands(commands: AvailableCommand[]): Availabl
   return merged;
 }
 
-export function cowboySkillCommand(text: string): RegExpExecArray | null {
+export function matrixSkillCommand(text: string): RegExpExecArray | null {
   const match = /^\s*\/(?:matrix|cowboy):([\w-]+)(?=\s|$)/u.exec(text);
   return match && COWBOY_SKILL_COMMANDS.some((skill) => skill.name === `matrix:${match[1]}`)
     ? match
     : null;
 }
 
-export function expandCowboySkillCommand(text: string): string {
-  const match = cowboySkillCommand(text);
+export function expandMatrixSkillCommand(text: string): string {
+  const match = matrixSkillCommand(text);
   if (!match) return text;
   const id = match[1];
   const request = text.slice(match[0].length).trimStart();

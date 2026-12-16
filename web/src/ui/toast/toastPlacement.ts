@@ -2,8 +2,10 @@ import { persisted, useStore, type KvStorage, type StorageChanges } from "@cowbo
 import type { CSSProperties } from "react";
 import { STATUS_CLEARANCE } from "../primitives/KeyScope";
 import { uiSize } from "../tokens/designTokens";
+import { createDualKeyStorage } from "../../storageCompat";
 
-export const TOAST_PLACEMENT_KEY = "cowboy.desktop.toastPlacement.v1";
+export const TOAST_PLACEMENT_KEY = "matrix.desktop.toastPlacement.v1";
+export const LEGACY_TOAST_PLACEMENT_KEY = "cowboy.desktop.toastPlacement.v1";
 export const DESKTOP_TOAST_PLACEMENTS = [
   { id: "bottom-left", title: "Bottom left" },
   { id: "bottom-right", title: "Bottom right" },
@@ -24,10 +26,9 @@ export function decodeDesktopToastPlacement(raw: string): DesktopToastPlacement 
  * owns same-window subscriptions, storage failures and cross-window changes. */
 export function createToastPlacementStore(storage?: KvStorage | null, changes?: StorageChanges) {
   return persisted<DesktopToastPlacement>(TOAST_PLACEMENT_KEY, DEFAULT_DESKTOP_TOAST_PLACEMENT, {
+    ...createDualKeyStorage(TOAST_PLACEMENT_KEY, LEGACY_TOAST_PLACEMENT_KEY, storage, changes),
     serialize: (value) => value,
     deserialize: decodeDesktopToastPlacement,
-    ...(storage !== undefined ? { storage } : {}),
-    ...(changes ? { changes } : {}),
   });
 }
 

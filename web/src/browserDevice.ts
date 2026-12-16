@@ -1,4 +1,5 @@
 import "../device-proof.js";
+import { readNativeGlobal } from "./nativeBridge";
 
 interface BrowserDevice {
   proof(url: string, method?: string): Promise<string>;
@@ -8,7 +9,7 @@ interface BrowserDevice {
 }
 
 function device(): BrowserDevice {
-  return (globalThis as typeof globalThis & { CowboyDeviceProof: BrowserDevice }).CowboyDeviceProof;
+  return readNativeGlobal<BrowserDevice>("MatrixDeviceProof", "CowboyDeviceProof")!;
 }
 
 export function installBrowserDevice(): void {

@@ -36,7 +36,7 @@ export interface DomFocusLayer {
 
 export const FOCUS_LAYER_ATTRIBUTE = "data-desktop-focus-layer";
 export const MODAL_FOCUS_HOST_ATTRIBUTE = "data-desktop-modal-focus-host";
-export const STATUS_CLEARANCE_PROPERTY = "--cowboy-desktop-status-clearance";
+export const STATUS_CLEARANCE_PROPERTY = "--matrix-desktop-status-clearance";
 export const STATUS_CLEARANCE = `var(${STATUS_CLEARANCE_PROPERTY}, 0px)`;
 
 /** Placement hosts and their card share one logical layer, not two. */

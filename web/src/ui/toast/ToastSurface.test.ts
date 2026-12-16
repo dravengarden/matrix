@@ -265,7 +265,7 @@ test("stack clears both chrome bands, grows away from its anchor and stays below
   assert.equal(left.left, "0px");
   assert.equal(left.padding, "12px");
   assert.equal(left.flexDirection, "column-reverse");
-  assert.match(String(left.bottom), /--cowboy-desktop-status-clearance/);
+  assert.match(String(left.bottom), /--matrix-desktop-status-clearance/);
   assert.equal(left.pointerEvents, "none");
   assert.equal(left.gap, uiSize(6));
   assert.equal(right.right, "0px");
@@ -277,7 +277,7 @@ test("stack clears both chrome bands, grows away from its anchor and stays below
   assert.equal(center.flexDirection, "column");
   assert.notEqual(topRight.top, "auto");
   assert.equal(topRight.right, "0px");
-  assert.match(String(topRight.maxHeight), /100dvh.*--cowboy-desktop-status-clearance/);
+  assert.match(String(topRight.maxHeight), /100dvh.*--matrix-desktop-status-clearance/);
   const html = render(
     h(
       ToastStack,

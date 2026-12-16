@@ -1,6 +1,7 @@
 import { isNativeShell } from "./nativeShell";
 
-const COMPOSER_DRAFT_PREFIX = "cowboy:composer-draft:";
+const COMPOSER_DRAFT_PREFIX = "matrix:composer-draft:";
+const LEGACY_COMPOSER_DRAFT_PREFIX = "cowboy:composer-draft:";
 
 export interface LocalStorageMetrics {
   bytes: number;
@@ -37,7 +38,10 @@ export function localStorageMetrics(
       bytes += encoder.encode(key).byteLength +
         encoder.encode(value).byteLength;
       entries += 1;
-      if (key.startsWith(COMPOSER_DRAFT_PREFIX)) drafts += 1;
+      if (
+        key.startsWith(COMPOSER_DRAFT_PREFIX) ||
+        key.startsWith(LEGACY_COMPOSER_DRAFT_PREFIX)
+      ) drafts += 1;
     }
   } catch {
     // A private or locked-down WebView may revoke Storage access mid-read.

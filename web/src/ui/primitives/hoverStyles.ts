@@ -1,4 +1,4 @@
-import { type CowboyUiTokens, UI_MOTION } from "../tokens/designTokens";
+import { type MatrixUiTokens, UI_MOTION } from "../tokens/designTokens";
 
 /** The four hover tiers change paint only. The caller owns its fixed border
  * geometry, selected fill, pressed state and keyboard focus ring. */
@@ -12,7 +12,7 @@ function hoverPaint(paint: { bgcolor: string; color?: string; borderColor?: stri
 }
 
 export function uiHoverControl(
-  tokens: CowboyUiTokens,
+  tokens: MatrixUiTokens,
   tone: "neutral" | "primary" | "danger" | "warning" = "neutral",
   selected = false,
 ) {
@@ -38,21 +38,21 @@ export function uiHoverControl(
   });
 }
 
-export function uiHoverGhost(tokens: CowboyUiTokens, selected = false) {
+export function uiHoverGhost(tokens: MatrixUiTokens, selected = false) {
   return hoverPaint({
     bgcolor: selected ? tokens.element.selectedHover : tokens.surface.hover,
     color: selected ? tokens.accent.fg : tokens.text.primary,
   });
 }
 
-export function uiHoverRow(tokens: CowboyUiTokens, selected: boolean) {
+export function uiHoverRow(tokens: MatrixUiTokens, selected: boolean) {
   return hoverPaint({
     bgcolor: selected ? tokens.element.selectedHover : tokens.surface.hover,
     color: tokens.text.primary,
   });
 }
 
-export function uiHoverBadge(tokens: CowboyUiTokens, { clickable }: { clickable: boolean }) {
+export function uiHoverBadge(tokens: MatrixUiTokens, { clickable }: { clickable: boolean }) {
   return {
     cursor: clickable ? "pointer" : "default",
     ...hoverPaint({

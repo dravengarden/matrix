@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { productSessionSignal } from "../productSessionEnd";
 import { productSyncPrincipal } from "../productSyncIdentity";
-import { readCowboySkills, SkillWriteError, writeCowboySkills } from "./cowboySkillsApi";
+import { readMatrixSkills, SkillWriteError, writeMatrixSkills } from "./cowboySkillsApi";
 import {
   type SkillDirectory,
   type SkillConfigs,
@@ -12,7 +12,7 @@ import {
 // Keep unresolved writes across settings navigation, keyed by owner and dataset.
 const pendingWrites = new Map<string, SkillWrite>();
 
-export function useCowboySkills() {
+export function useMatrixSkills() {
   const [data, setData] = useState<SkillDirectory>();
   const [pending, setPending] = useState<SkillWrite>();
   const [error, setError] = useState("");
@@ -24,7 +24,7 @@ export function useCowboySkills() {
   const load = async () => {
     const signal = productSessionSignal();
     try {
-      const next = await readCowboySkills(signal);
+      const next = await readMatrixSkills(signal);
       if (active.current && !signal.aborted) {
         setData(next);
         setPending(pendingWrites.get(cacheKey(next.dataset)));
@@ -53,7 +53,7 @@ export function useCowboySkills() {
     pendingWrites.set(cacheKey(input.dataset), input);
     setError("");
     try {
-      await writeCowboySkills(input, signal);
+      await writeMatrixSkills(input, signal);
       pendingWrites.delete(cacheKey(input.dataset));
       if (!active.current || signal.aborted) return;
       setPending(undefined);

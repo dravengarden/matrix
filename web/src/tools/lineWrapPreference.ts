@@ -1,27 +1,21 @@
 import { useSyncExternalStore } from "react";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 
 // Line layout is a reading preference, not a property of one block: moving to
 // the next tool must not undo it. Horizontal scrolling stays the default.
-const STORAGE_KEY = "cowboy.toolLineWrap";
+const STORAGE_KEY = "matrix.toolLineWrap";
+const LEGACY_STORAGE_KEY = "cowboy.toolLineWrap";
 const listeners = new Set<() => void>();
 
 function stored(): boolean {
-  try {
-    return globalThis.localStorage.getItem(STORAGE_KEY) === "true";
-  } catch {
-    return false;
-  }
+  return readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) === "true";
 }
 
 let current = stored();
 
 function setToolLineWrap(next: boolean): void {
   current = next;
-  try {
-    globalThis.localStorage.setItem(STORAGE_KEY, String(next));
-  } catch {
-    // Private storage only loses persistence; open blocks still follow it.
-  }
+  writeDualStorage(STORAGE_KEY, String(next));
   for (const listener of listeners) listener();
 }
 

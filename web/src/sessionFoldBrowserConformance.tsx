@@ -675,7 +675,7 @@ export async function runSessionFoldBrowserConformance(): Promise<string[]> {
       flushSync(() => tab.click());
       await tick();
       const name = document.querySelector<HTMLInputElement>(
-        'input[name="cowboy-session-folder"]',
+        'input[name="matrix-session-folder"]',
       );
       check(name, "Folder tab has no name field");
       check(document.activeElement === name, "Folder tab did not focus Name");

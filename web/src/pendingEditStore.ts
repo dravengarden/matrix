@@ -15,6 +15,7 @@ import {
 } from "./attachments";
 import { mergeRestoredDraft } from "./draftRestore";
 import {
+  LEGACY_PENDING_EDIT_KEY_PREFIX as LEGACY_KEY_PREFIX,
   mirrorNewerThan,
   PENDING_EDIT_KEY_PREFIX as KEY_PREFIX,
   pendingEditFingerprint,
@@ -158,7 +159,8 @@ function saveSessionEdits(sessionId: string, sweep = false): boolean {
   if (!sweep && changed.size === 0 && owned.size === 0 && released.size === 0) return true;
   const snapshot = owners.map((key) => records.get(key));
   const mirrored = (slot: string): boolean =>
-    slotMirrored(storage(), slot, (kind, id) => KEY_PREFIX + recordKey(sessionId, kind, id));
+    slotMirrored(storage(), slot, (kind, id) => KEY_PREFIX + recordKey(sessionId, kind, id)) ||
+    slotMirrored(storage(), slot, (kind, id) => LEGACY_KEY_PREFIX + recordKey(sessionId, kind, id));
   void writeDatabase(sessionId, () =>
     cache.update((stored) =>
       isSessionRemoved(sessionId)
@@ -639,7 +641,7 @@ function retiredByAnotherTab(key: string): boolean {
   const local = storage();
   if (local === null) return false;
   try {
-    return local.getItem(KEY_PREFIX + key) === null;
+    return local.getItem(KEY_PREFIX + key) === null && local.getItem(LEGACY_KEY_PREFIX + key) === null;
   } catch {
     return false;
   }
@@ -660,8 +662,14 @@ function forgetLocally(key: string): void {
 if (typeof globalThis.addEventListener === "function") {
   globalThis.addEventListener("storage", (event: StorageEvent) => {
     const key = event.key;
-    if (key === null || !key.startsWith(KEY_PREFIX) || event.newValue !== null) return;
-    const recordId = key.slice(KEY_PREFIX.length);
+    if (key === null || event.newValue !== null) return;
+    const prefix = key.startsWith(KEY_PREFIX)
+      ? KEY_PREFIX
+      : key.startsWith(LEGACY_KEY_PREFIX)
+        ? LEGACY_KEY_PREFIX
+        : null;
+    if (prefix === null) return;
+    const recordId = key.slice(prefix.length);
     if (records.has(recordId) && retiredByAnotherTab(recordId)) forgetLocally(recordId);
   });
 }

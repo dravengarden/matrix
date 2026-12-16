@@ -607,7 +607,13 @@ function DraftEditingSession({
                   const previous = textRef.current;
                   const typed = value !== previous;
                   textRef.current = value;
-                  if (typed && (previous.includes("cowboy-att:") || value.includes("cowboy-att:"))) {
+                  if (
+                    typed &&
+                    (previous.includes("matrix-att:") ||
+                      previous.includes("cowboy-att:") ||
+                      value.includes("matrix-att:") ||
+                      value.includes("cowboy-att:"))
+                  ) {
                     const current = attachmentsRef.current;
                     const next = reconcileDeletedInlineImages(previous, value, current, editor.current?.getInlineAttachment);
                     if (next !== current) {

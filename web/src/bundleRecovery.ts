@@ -1,8 +1,11 @@
 import { fetchWithRecoveryTimeout } from "./api/authExtraApi";
 import { forcedBundleRecoveryUrl, latestBundleRecoveryUrl } from "./moduleRecovery";
+import { readNativeFunction } from "./nativeBridge";
 import { markClientReloadIntent, reportClientLog } from "./observability";
+import { readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
 
-const MODULE_RECOVERY_KEY = "cowboy.module-recovery-at";
+const MODULE_RECOVERY_KEY = "matrix.module-recovery-at";
+const LEGACY_MODULE_RECOVERY_KEY = "cowboy.module-recovery-at";
 const MODULE_RECOVERY_COOLDOWN_MS = 30_000;
 
 function boundedRecoveryFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
@@ -11,11 +14,10 @@ function boundedRecoveryFetch(input: RequestInfo | URL, init?: RequestInit): Pro
 
 export async function recoverLatestBundle(force = false): Promise<boolean> {
   const now = Date.now();
-  const desktopRecovery = (
-    globalThis as typeof globalThis & {
-      __cowboyRecoverLatestBundle?: (force?: boolean) => Promise<void>;
-    }
-  ).__cowboyRecoverLatestBundle;
+  const desktopRecovery = readNativeFunction<(force?: boolean) => Promise<void>>(
+    "__matrixRecoverLatestBundle",
+    "__cowboyRecoverLatestBundle",
+  );
   if (desktopRecovery) {
     // The pre-module guard owns Desktop's screen, retry budget and actual
     // navigation, including a manual reset of an exhausted budget.
@@ -33,21 +35,13 @@ export async function recoverLatestBundle(force = false): Promise<boolean> {
     globalThis.location.replace(target);
     return true;
   }
-  let previous = 0;
-  try {
-    previous = Number(globalThis.sessionStorage.getItem(MODULE_RECOVERY_KEY) ?? 0);
-  } catch {
-    // Some embedded/private contexts deny sessionStorage. Recovery must still
-    // work; the in-memory page is about to be replaced anyway.
-  }
+  const previous = Number(
+    readDualStorage(MODULE_RECOVERY_KEY, LEGACY_MODULE_RECOVERY_KEY, safeSessionStorage()) ?? 0,
+  );
   if (!force && Number.isFinite(previous) && now - previous < MODULE_RECOVERY_COOLDOWN_MS) {
     return false;
   }
-  try {
-    globalThis.sessionStorage.setItem(MODULE_RECOVERY_KEY, String(now));
-  } catch {
-    // Best-effort loop guard; continue to the network recovery path.
-  }
+  writeDualStorage(MODULE_RECOVERY_KEY, String(now), safeSessionStorage());
   // Do not wait for the Service Worker updater: native WKWebView has no SW API,
   // and WebKit can leave registration.update() pending while backgrounded.
   if ("serviceWorker" in navigator) {

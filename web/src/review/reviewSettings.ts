@@ -1,4 +1,5 @@
 import { persisted, useStore } from "@cowboy/state-store";
+import { createDualKeyStorage } from "../storageCompat";
 import {
   DEFAULT_REVIEW_SETTINGS,
   loadReviewSettings,
@@ -8,9 +9,10 @@ import {
 } from "./reviewSettingsModel";
 
 const reviewSettingsStore = persisted<ReviewSettings>(
-  "cowboy:review-settings",
+  "matrix:review-settings",
   DEFAULT_REVIEW_SETTINGS,
   {
+    ...createDualKeyStorage("matrix:review-settings", "cowboy:review-settings"),
     serialize: persistReviewSettings,
     deserialize: (raw) => {
       if (!raw) return DEFAULT_REVIEW_SETTINGS;

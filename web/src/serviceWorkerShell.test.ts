@@ -625,3 +625,30 @@ test("ci-count: refresh shares six sliding slots and carries retained shell asse
   await worker.get("/assets/optional.js");
   assertEquals(worker.credentials.get("/assets/optional.js"), "omit");
 });
+
+test("canonical matrix service-worker commands, boot assets, and matrix-v caches work alongside legacy names", async () => {
+  const worker = startWorker();
+  const prevMatrixShell = "matrix-v1-shell";
+  const prevMatrixAssets = "matrix-v1-assets";
+  await (await worker.caches.open(prevMatrixShell)).put("/", basic("previous matrix shell"));
+  await (await worker.caches.open(prevMatrixAssets)).put("/assets/retained.js", script("retained"));
+
+  worker.network = async (url) => {
+    if (url === "/") {
+      return basic(
+        '<html><head><script type="application/json" id="matrix-boot-assets">["/assets/retained.js","/assets/new.js"]</script></head><body><script type="module" src="/assets/main.js"></script></body></html>',
+      );
+    }
+    return script(`fresh:${url}`);
+  };
+
+  const refreshReplies = await worker.message({ type: "matrix.refresh-shell", progress: true });
+  assertEquals(refreshReplies.at(-1), { ok: true });
+  assert(!worker.fetched.includes("/assets/retained.js"));
+  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/retained.js"), "retained");
+  assertEquals(await cachedText(worker.caches, ASSETS, "/assets/new.js"), "fresh:/assets/new.js");
+
+  const rollbackReplies = await worker.message({ type: "matrix.rollback-shell" });
+  assertEquals(rollbackReplies.at(-1), { ok: true, version: "matrix-v1", attempts: 1 });
+  assertEquals(await cachedText(worker.caches, SHELL, "/"), "previous matrix shell");
+});

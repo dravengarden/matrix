@@ -5,15 +5,17 @@
 // synced; reading another context never moves the Agent.
 
 import { useSyncExternalStore } from "react";
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
 
-const STORAGE_KEY = "cowboy.desktop.reviewContext.v1";
+const STORAGE_KEY = "matrix.desktop.reviewContext.v1";
+const LEGACY_STORAGE_KEY = "cowboy.desktop.reviewContext.v1";
 export const REVIEW_CONTEXT_CHOICE_LIMIT = 100;
 
 type Choices = Readonly<Record<string, string>>;
 
 function read(): Choices {
   try {
-    const parsed: unknown = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? "{}");
+    const parsed: unknown = JSON.parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "{}");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     return Object.fromEntries(
       Object.entries(parsed).filter((entry): entry is [string, string] =>
@@ -43,11 +45,7 @@ export function withReviewContextChoice(current: Choices, session: string, value
 
 export function setReviewContextChoice(session: string, value: string | null): void {
   cache = withReviewContextChoice(choices(), session, value);
-  try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(cache));
-  } catch {
-    // The choice then lasts for this page only.
-  }
+  writeDualStorage(STORAGE_KEY, JSON.stringify(cache));
   for (const listener of listeners) listener();
 }
 

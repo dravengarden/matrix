@@ -109,7 +109,7 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
       getComputedStyle(paused.querySelector("svg")!).animationName === "none" &&
       getComputedStyle(paused.querySelector("svg")!).transform === "none" &&
       getComputedStyle(paused.querySelector("svg")!).animationPlayState === "paused" &&
-      getComputedStyle(paused.querySelector(".MuiCircularProgress-circle")!).animationName === "cowboy-loading-dash" &&
+      getComputedStyle(paused.querySelector(".MuiCircularProgress-circle")!).animationName === "matrix-loading-dash" &&
       getComputedStyle(paused.querySelector(".MuiCircularProgress-circle")!).animationPlayState === "paused" &&
       getComputedStyle(pausedStartup, "::before").animationPlayState === "paused" &&
       getComputedStyle(pausedStartup, "::after").animationPlayState === "paused" &&
@@ -118,12 +118,12 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
       getComputedStyle(pausedRing.querySelector("svg")!).animationName === "none" &&
       getComputedStyle(pausedRing.querySelector("svg")!).transform === "none" &&
       getComputedStyle(pausedRing.querySelector("svg")!).animationPlayState === "paused" &&
-      getComputedStyle(pausedRing.querySelector(".MuiCircularProgress-circle")!).animationName === "cowboy-loading-dash" &&
+      getComputedStyle(pausedRing.querySelector(".MuiCircularProgress-circle")!).animationName === "matrix-loading-dash" &&
       getComputedStyle(pausedRing.querySelector(".MuiCircularProgress-circle")!).animationPlayState === "paused" &&
       getComputedStyle(coldReview).animationPlayState === "paused" &&
       getComputedStyle(coldReview.querySelector("svg")!).animationName === "none" &&
       getComputedStyle(coldReview.querySelector("svg")!).transform === "none" &&
-      getComputedStyle(coldReview.querySelector(".MuiCircularProgress-circle")!).animationName === "cowboy-loading-dash" &&
+      getComputedStyle(coldReview.querySelector(".MuiCircularProgress-circle")!).animationName === "matrix-loading-dash" &&
       getComputedStyle(coldReview.querySelector(".MuiCircularProgress-circle")!).animationPlayState === "paused" &&
       await (async () => {
         const host = document.createElement("div");
@@ -149,7 +149,7 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
             !host.contains(ring) &&
             getComputedStyle(ring.querySelector("svg")!).animationName === "none" &&
             getComputedStyle(ring.querySelector("svg")!).transform === "none" &&
-            getComputedStyle(ring.querySelector(".MuiCircularProgress-circle")!).animationName === "cowboy-loading-dash";
+            getComputedStyle(ring.querySelector(".MuiCircularProgress-circle")!).animationName === "matrix-loading-dash";
         } finally {
           flushSync(() => sheetRoot.unmount());
           host.remove();
@@ -172,13 +172,13 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
     check(busy.getAttribute("role") === "progressbar" && !busy.hasAttribute("aria-valuenow"), "Busy status retains indeterminate accessibility semantics");
     const starting = container.querySelector('[aria-label="Starting…"]')!;
     check(getComputedStyle(busy).animationName === "none" &&
-      getComputedStyle(busy.querySelector("svg")!).animationName === "cowboy-loading-rotate" &&
+      getComputedStyle(busy.querySelector("svg")!).animationName === "matrix-loading-rotate" &&
       getComputedStyle(busy.querySelector(".MuiCircularProgress-circle")!).animationName === "none" &&
       getComputedStyle(busy.querySelector("svg")!).display !== "none" &&
       getComputedStyle(busy.querySelector(".MuiCircularProgress-circle")!).display !== "none" &&
       getComputedStyle(numeric.querySelector(".MuiCircularProgress-circle")!).display !== "none" &&
       getComputedStyle(starting.querySelector(".MuiCircularProgress-circle")!).display === "none" &&
-      getComputedStyle(starting, "::before").animationName === "cowboy-starting-wave", "Work and general waits use MUI rings; startup uses bars");
+      getComputedStyle(starting, "::before").animationName === "matrix-starting-wave", "Work and general waits use MUI rings; startup uses bars");
     check([busy, numeric].every((node) => {
       const track = node.querySelector(".MuiCircularProgress-track");
       return track !== null && getComputedStyle(track).display !== "none" &&

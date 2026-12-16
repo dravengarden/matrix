@@ -92,7 +92,7 @@ export function GitTreeRows({
                   primary={node.name}
                   primaryTypographyProps={{
                     noWrap: true,
-                    fontFamily: "var(--cowboy-font-mono)",
+                    fontFamily: "var(--matrix-font-mono)",
                     fontSize: "0.8125rem",
                   }}
                   sx={{ my: 0 }}
@@ -153,7 +153,7 @@ export function GitTreeRows({
                 primary={node.name}
                 primaryTypographyProps={{
                   noWrap: true,
-                  fontFamily: "var(--cowboy-font-mono)",
+                  fontFamily: "var(--matrix-font-mono)",
                   fontSize: "0.8125rem",
                 }}
                 sx={{ my: 0 }}
@@ -168,7 +168,7 @@ export function GitTreeRows({
                   sx={{
                     flexShrink: 0,
                     ml: 1,
-                    fontFamily: "var(--cowboy-font-mono)",
+                    fontFamily: "var(--matrix-font-mono)",
                   }}
                 >
                   <Box component="span" sx={{ color: "success.main" }}>
@@ -186,7 +186,7 @@ export function GitTreeRows({
                 color={entry.change.status === "conflicted"
                   ? "error.main"
                   : "text.secondary"}
-                sx={{ ml: 1, fontFamily: "var(--cowboy-font-mono)" }}
+                sx={{ ml: 1, fontFamily: "var(--matrix-font-mono)" }}
               >
                 {statusLabel[entry.change.status]}
               </Typography>

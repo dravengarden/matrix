@@ -15,7 +15,7 @@ function image(id: string): Attachment {
   };
 }
 
-const KEY = "cowboy:composer-draft:";
+const KEY = "matrix:composer-draft:";
 const TEXT = "左右边框有点 ![shot](cowboy-att:a1) 更多文字";
 
 function fakeStorage(): Storage & { readonly records: Map<string, string> } {

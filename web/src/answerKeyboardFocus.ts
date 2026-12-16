@@ -23,7 +23,7 @@ const ANSWERING = `&:has(> [${ANSWER_KEYBOARD_ATTRIBUTE}='true'])`;
 export const answerKeyboardStackSx = {
   [ANSWERING]: {
     maxHeight:
-      "calc(100dvh - var(--kb-inset, 0px) - var(--cowboy-mobile-status-material-height, 0px) - 8px)",
+      "calc(100dvh - var(--kb-inset, 0px) - var(--matrix-mobile-status-material-height, var(--cowboy-mobile-status-material-height, 0px)) - 8px)",
   },
   [`${ANSWERING} > [data-composer-stack-slot]:not([${ANSWER_KEYBOARD_ATTRIBUTE}='true'])`]: {
     display: "none",

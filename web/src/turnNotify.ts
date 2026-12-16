@@ -1,4 +1,5 @@
 import { persisted, useStore } from "@cowboy/state-store";
+import { createDualKeyStorage } from "./storageCompat";
 
 // Attention alert: a short chime (+ a vibration on devices that support it)
 // when an agent needs the user — a finished turn (done) or a permission request
@@ -11,7 +12,8 @@ import { persisted, useStore } from "@cowboy/state-store";
 
 // Default ON: stored as the legacy "1"/"0" string (format preserved) where only
 // an explicit "0" disables it — an unset key reads as enabled.
-const notify = persisted("cowboy:notify", true, {
+const notify = persisted("matrix:notify", true, {
+  ...createDualKeyStorage("matrix:notify", "cowboy:notify"),
   serialize: (on) => (on ? "1" : "0"),
   deserialize: (s) => s !== "0",
 });
@@ -29,7 +31,8 @@ export function setNotifySetting(on: boolean): void {
 // in fireAlert (backgrounded). So sound and vibration can each be on/off on their
 // own. iOS has no web Vibration API — the buzz there is the native haptics plugin
 // (notifyHaptic), which only fires while the app is foreground.
-const vibrate = persisted("cowboy:notify-vibrate", true, {
+const vibrate = persisted("matrix:notify-vibrate", true, {
+  ...createDualKeyStorage("matrix:notify-vibrate", "cowboy:notify-vibrate"),
   serialize: (on) => (on ? "1" : "0"),
   deserialize: (s) => s !== "0",
 });

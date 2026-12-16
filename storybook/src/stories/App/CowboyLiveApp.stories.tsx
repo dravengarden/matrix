@@ -20,7 +20,7 @@ import { loadProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { activateScenario, focusScenarioSession } from "../../runtime/activateScenario";
 import type { LiveScenarioId } from "../../runtime/mockCowboyFixtures";
 import { installDesktopLiveCatalog } from "../../runtime/mockCowboyServer";
-import { registerCowboyReviewRuntime } from "../../runtime/reviewRuntime";
+import { registerMatrixReviewRuntime } from "../../runtime/reviewRuntime";
 
 initializeAppIcons();
 
@@ -111,7 +111,7 @@ function CowboyLiveAppHost({
   const scenarioRef = useRef(scenario);
   scenarioRef.current = scenario;
   useEffect(
-    () => (REVIEW_MODE ? registerCowboyReviewRuntime(() => scenarioRef.current) : undefined),
+    () => (REVIEW_MODE ? registerMatrixReviewRuntime(() => scenarioRef.current) : undefined),
     [],
   );
 
@@ -146,6 +146,11 @@ function CowboyLiveAppHost({
   return (
     <SurfaceScope profile={profileFor(effectiveSurface)}>
       <Box
+        data-matrix-live-app={effectiveSurface}
+        data-matrix-live-scenario={scenario}
+        data-matrix-live-ready={
+          isDesktop && sessionsLoaded && desktopCatalogReady ? "true" : undefined
+        }
         data-cowboy-live-app={effectiveSurface}
         data-cowboy-live-scenario={scenario}
         data-cowboy-live-ready={

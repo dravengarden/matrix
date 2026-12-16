@@ -6,7 +6,7 @@ import {
   UI_MOTION,
   UI_RADIUS,
   UI_TOUCH_TARGET,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   type UiTone,
   uiSize,
   UI_TYPE,
@@ -67,7 +67,7 @@ function SlotRailTile({
 }: {
   slot: WorkbenchSlot;
   active: boolean;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onSelect: (id: string) => void;
 }): React.JSX.Element {
   const isLive = slot.lane === "live";
@@ -163,7 +163,7 @@ function TacticalRow({
   onTrigger,
   docked = false,
 }: {
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onBackToAgent: () => void;
   agentIcon: ReactNode;
   agentRunning: boolean;
@@ -315,7 +315,7 @@ function SlotRailStrip({
   triggerIcon: ReactNode;
   triggerTone: "accent" | "success" | "warning" | "error";
   onTrigger: () => void;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
 }): React.JSX.Element {
   const triggerPalette = triggerTone === "accent" ? tokens.tones.accent : tokens.tones[triggerTone];
   const btnHeight = `${String(compact ? UI_TOUCH_TARGET.frequent : UI_TOUCH_TARGET.primary)}px`;
@@ -631,7 +631,7 @@ function ReturnToAgent({
   agentIcon,
   agentRunning,
 }: {
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   onBackToAgent: () => void;
   agentIcon: ReactNode;
   agentRunning: boolean;

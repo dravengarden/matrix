@@ -31,8 +31,8 @@ const allPanes = () =>
     setTilingPreset(createTilingState(), "2x2"),
   );
 
-const shellKey = "cowboy.desktop.shellGeometry.v1";
-const layoutKey = (id: string) => `cowboy.desktop.tiling.v1:${encodeURIComponent(id)}`;
+const shellKey = "matrix.desktop.shellGeometry.v1";
+const layoutKey = (id: string) => `matrix.desktop.tiling.v1:${encodeURIComponent(id)}`;
 
 function memoryStorage(values = new Map<string, string>()) {
   return {

@@ -13,7 +13,7 @@ const source = await readFile(new URL("./thoughtSurface.ts", import.meta.url), "
 const themeSource = await readFile(new URL("./theme.ts", import.meta.url), "utf8");
 
 test("thought surface hoists its sweep keyframe once into MuiCssBaseline and stays paint-only", () => {
-  assert("@keyframes cowboy-thought-sweep" in thoughtLensGlobals);
+  assert("@keyframes matrix-thought-sweep" in thoughtLensGlobals);
   assert(themeSource.includes("...thoughtLensGlobals"));
 
   const codeOnly = source.replace(/\/\/[^\n]*/g, "").replace(/\/\*[\s\S]*?\*\//g, "");
@@ -50,7 +50,7 @@ test("thought cards stay borderless with the theme-owned thought tint and bottom
       assertEquals("top" in edge, false);
       assertEquals(edge["backgroundSize"], "340% 2px, 340% 100%");
       assertEquals(edge["backgroundRepeat"], "no-repeat, no-repeat");
-      assert(String(edge["animation"]).includes("cowboy-thought-sweep"));
+      assert(String(edge["animation"]).includes("matrix-thought-sweep"));
       assert(String(edge["animation"]).includes("linear"));
       assert(active["boxShadow"] !== settled["boxShadow"]);
       assert(String(settled["transition"]).includes("box-shadow"));

@@ -73,7 +73,7 @@ export function buildUpgradeHandoffPrompt(target: UpgradeHandoffTarget): string 
     case "component":
       return (
         start +
-        ` Inspect component kind=${quoted(target.component.kind)}, slot=${quoted(target.component.slot ?? "")} on machine_id=${quoted(target.machineId)}. Assess host rollout or cowboy operator component maintenance.` +
+        ` Inspect component kind=${quoted(target.component.kind)}, slot=${quoted(target.component.slot ?? "")} on machine_id=${quoted(target.machineId)}. Assess host rollout or matrix operator component maintenance.` +
         end
       );
     case "session":

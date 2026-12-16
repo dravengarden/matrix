@@ -105,7 +105,7 @@ export function ProductActiveCapacityGuard(): React.JSX.Element | null {
         sx={{
           position: "fixed",
           top:
-            "calc(max(env(safe-area-inset-top, 0px), var(--cowboy-system-top-clearance, 0px)) + 60px)",
+            "calc(max(env(safe-area-inset-top, 0px), var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px))) + 60px)",
           right: 12,
           zIndex: (theme) => theme.zIndex.tooltip + 1,
           pointerEvents: "none",

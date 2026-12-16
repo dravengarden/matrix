@@ -1,3 +1,4 @@
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 import {
   activityAvailableAgents,
   activityCacheProtectionStats,
@@ -120,12 +121,18 @@ export function activityModelOptions(provider: string): FilterChipOption<string>
   return activityOptions(usageActivityModels(provider));
 }
 
+function legacyProviderActivityStorageKey(key: string): string {
+  return key.startsWith("matrix.provider-activity.")
+    ? `cowboy.provider-activity.${key.slice("matrix.provider-activity.".length)}`
+    : key;
+}
+
 export function storedProviderMultiFilter<T extends string>(
   key: string,
   values: readonly T[],
 ): T[] {
   try {
-    const stored = window.localStorage.getItem(key);
+    const stored = readDualStorage(key, legacyProviderActivityStorageKey(key));
     if (!stored || stored === "all") return [];
     const parsed: unknown = stored.startsWith("[")
       ? JSON.parse(stored)
@@ -143,14 +150,13 @@ export function storedProviderMultiFilter<T extends string>(
 }
 
 export function providerActivityStorageKey(provider: string, field: string): string {
-  return `cowboy.provider-activity.${provider}.${field}`;
+  return `matrix.provider-activity.${provider}.${field}`;
 }
 
 export function storedProviderTimeRange(provider: string): ObservabilityTimeRange {
   try {
-    const stored = window.localStorage.getItem(
-      providerActivityStorageKey(provider, "window"),
-    );
+    const key = providerActivityStorageKey(provider, "window");
+    const stored = readDualStorage(key, legacyProviderActivityStorageKey(key));
     if (!stored) return { ...DEFAULT_ACTIVITY_TIME_RANGE };
     if (stored.startsWith("{")) {
       const parsed = JSON.parse(stored) as Partial<ObservabilityTimeRange>;
@@ -194,11 +200,7 @@ export function storedProviderTimeRange(provider: string): ObservabilityTimeRang
 }
 
 export function persistProviderFilter(key: string, value: unknown): void {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Private or locked-down WebViews may deny storage; the live filter still works.
-  }
+  writeDualStorage(key, JSON.stringify(value));
 }
 
 export function lowHitCauseName(cause: string): string {

@@ -4,7 +4,7 @@ import type { Components, Theme } from "@mui/material";
 function loadingSize(size: number | string): string {
   if (typeof size === "number") return `${size / 16}rem`;
   if (/^\d+(\.\d+)?px$/.test(size)) return `${Number.parseFloat(size) / 16}rem`;
-  return size.replace("var(--cowboy-desktop-size-unit, 16px)", "1rem");
+  return size.replace("var(--matrix-desktop-size-unit, var(--cowboy-desktop-size-unit, 16px))", "1rem");
 }
 
 function loadingCircumference(thickness: number): number {
@@ -27,15 +27,15 @@ const MOBILE_SWIPE_RING_SELECTOR = [
  *  a different size/thickness/color never re-injects duplicate @keyframes
  *  rules (which makes WebKit/Blink restart running spinners mid-rotation). */
 export const loadingProgressKeyframes = {
-  "@keyframes cowboy-loading-rotate": {
+  "@keyframes matrix-loading-rotate": {
     from: { transform: "rotate(0deg)" },
     to: { transform: "rotate(360deg)" },
   },
-  "@keyframes cowboy-loading-dash": {
+  "@keyframes matrix-loading-dash": {
     from: { strokeDashoffset: 0 },
-    to: { strokeDashoffset: "calc(-1 * var(--cowboy-loading-circumference))" },
+    to: { strokeDashoffset: "calc(-1 * var(--matrix-loading-circumference))" },
   },
-  "@keyframes cowboy-starting-wave": {
+  "@keyframes matrix-starting-wave": {
     "0%, 60%, 100%": { transform: "scaleY(0.4)" },
     "30%": { transform: "scaleY(1)" },
   },
@@ -63,11 +63,11 @@ export const loadingProgress: Components<Theme>["MuiCircularProgress"] = {
           // the child <circle> alone (which WebKit clips to the arc's initial
           // bbox). Mobile swipe surfaces override this to paint-only below.
           animation: "none",
-          "--cowboy-loading-circumference": `${circumference}px`,
+          "--matrix-loading-circumference": `${circumference}px`,
           "& .MuiCircularProgress-svg": {
             overflow: "visible",
             transformOrigin: "center",
-            animation: "cowboy-loading-rotate 600ms linear infinite",
+            animation: "matrix-loading-rotate 600ms linear infinite",
             animationPlayState: "inherit",
           },
           "& .MuiCircularProgress-circle": {
@@ -85,7 +85,7 @@ export const loadingProgress: Components<Theme>["MuiCircularProgress"] = {
               animationPlayState: "inherit",
             },
             "& .MuiCircularProgress-circle": {
-              animation: "cowboy-loading-dash 600ms linear infinite",
+              animation: "matrix-loading-dash 600ms linear infinite",
               animationPlayState: "inherit",
             },
             "@media (prefers-reduced-motion: reduce)": {
@@ -115,7 +115,7 @@ export const loadingProgress: Components<Theme>["MuiCircularProgress"] = {
               backgroundColor: "currentColor",
               transform: "scaleY(0.4)",
               transformOrigin: "center",
-              animation: "cowboy-starting-wave 1500ms cubic-bezier(0.4, 0, 0.2, 1) infinite",
+              animation: "matrix-starting-wave 1500ms cubic-bezier(0.4, 0, 0.2, 1) infinite",
               animationPlayState: "inherit",
             },
             "&::before": { content: '""', left: "12%", animationDelay: "-300ms" },

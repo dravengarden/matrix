@@ -1,3 +1,4 @@
+import { readDualStorage } from "../../storageCompat";
 import {
   createStageStore,
   isRecord,
@@ -432,23 +433,30 @@ export function decodeTilingState(raw: unknown): TilingState {
   return { ...decodeStageLayout(raw), ...decodeShellGeometry(raw) };
 }
 
-const SHELL_GEOMETRY_KEY = "cowboy.desktop.shellGeometry.v1";
+const SHELL_GEOMETRY_KEY = "matrix.desktop.shellGeometry.v1";
+const LEGACY_SHELL_GEOMETRY_KEY = "cowboy.desktop.shellGeometry.v1";
 
 function tilingKey(workspaceId: string): string {
+  return `matrix.desktop.tiling.v1:${encodeURIComponent(workspaceId)}`;
+}
+
+function legacyTilingKey(workspaceId: string): string {
   return `cowboy.desktop.tiling.v1:${encodeURIComponent(workspaceId)}`;
 }
 
-function readStored(storage: LocalStageStorage | null, key: string): string | null {
-  try {
-    return storage?.getItem(key) ?? null;
-  } catch {
-    return null;
-  }
+function readStoredDual(
+  storage: LocalStageStorage | null,
+  canonicalKey: string,
+  legacyKey: string,
+): string | null {
+  return readDualStorage(canonicalKey, legacyKey, storage);
 }
 
 function readLegacyShell(storage: LocalStageStorage | null, workspaceId: string) {
   try {
-    const raw: unknown = JSON.parse(readStored(storage, tilingKey(workspaceId)) ?? "null");
+    const raw: unknown = JSON.parse(
+      readStoredDual(storage, tilingKey(workspaceId), legacyTilingKey(workspaceId)) ?? "null",
+    );
     if (
       isRecord(raw) &&
       ["sidebarWidth", "promptWidth", "chrome", "zenRestore"].some((key) => key in raw)
@@ -474,13 +482,14 @@ interface SharedShell {
 }
 
 function createSharedShell(storage: LocalStageStorage | null, firstWorkspace: string): SharedShell {
-  let needsSeed = readStored(storage, SHELL_GEOMETRY_KEY) === null;
+  let needsSeed = readStoredDual(storage, SHELL_GEOMETRY_KEY, LEGACY_SHELL_GEOMETRY_KEY) === null;
   let seeding = false;
   const initial =
     (needsSeed ? readLegacyShell(storage, firstWorkspace) : null) ?? createShellGeometry();
   const backing = createStageStore(initial, {
     storage,
     key: SHELL_GEOMETRY_KEY,
+    legacyKey: LEGACY_SHELL_GEOMETRY_KEY,
     decode: decodeShellGeometry,
   });
   return {
@@ -521,7 +530,7 @@ function createSharedShell(storage: LocalStageStorage | null, firstWorkspace: st
       if (!needsSeed || workspaceId === "__empty__") return;
       needsSeed = false;
       // A second window may have already migrated while this was booting.
-      const saved = readStored(storage, SHELL_GEOMETRY_KEY);
+      const saved = readStoredDual(storage, SHELL_GEOMETRY_KEY, LEGACY_SHELL_GEOMETRY_KEY);
       const seed =
         saved !== null
           ? readPersistedShell(saved)
@@ -645,13 +654,16 @@ export function createTilingStore(
   // If storage could not accept the new key (e.g. quota), do not erase the
   // old saved geometry when a later, smaller layout write does succeed.
   let legacy =
-    readStored(storage, SHELL_GEOMETRY_KEY) === null ? readLegacyShell(storage, workspaceId) : null;
+    readStoredDual(storage, SHELL_GEOMETRY_KEY, LEGACY_SHELL_GEOMETRY_KEY) === null
+      ? readLegacyShell(storage, workspaceId)
+      : null;
   const layout = createStageStore(createStageLayout(), {
     storage,
     key: tilingKey(workspaceId),
+    legacyKey: legacyTilingKey(workspaceId),
     decode: decodeStageLayout,
     encode: (state) => {
-      if (legacy && readStored(storage, SHELL_GEOMETRY_KEY) === null)
+      if (legacy && readStoredDual(storage, SHELL_GEOMETRY_KEY, LEGACY_SHELL_GEOMETRY_KEY) === null)
         return { ...state, ...legacy };
       legacy = null;
       return state;

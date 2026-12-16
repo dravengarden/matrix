@@ -47,15 +47,19 @@ export function SurfaceProvider(
     configureInactivePayloadBudget(profile.kind);
     const root = globalThis.document?.documentElement;
     if (!root) return;
-    const previous = root.style.getPropertyValue("--cowboy-desktop-size-unit");
-    root.style.setProperty(
-      "--cowboy-desktop-size-unit",
-      profile.kind === "desktop" ? "var(--cowboy-ui-unit, 1rem)" : "16px",
-    );
+    const previousMatrix = root.style.getPropertyValue("--matrix-desktop-size-unit");
+    const previousLegacy = root.style.getPropertyValue("--cowboy-desktop-size-unit");
+    const value =
+      profile.kind === "desktop"
+        ? "var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem))"
+        : "16px";
+    root.style.setProperty("--matrix-desktop-size-unit", value);
+    root.style.setProperty("--cowboy-desktop-size-unit", value);
     return () => {
-      if (previous) {
-        root.style.setProperty("--cowboy-desktop-size-unit", previous);
-      } else root.style.removeProperty("--cowboy-desktop-size-unit");
+      if (previousMatrix) root.style.setProperty("--matrix-desktop-size-unit", previousMatrix);
+      else root.style.removeProperty("--matrix-desktop-size-unit");
+      if (previousLegacy) root.style.setProperty("--cowboy-desktop-size-unit", previousLegacy);
+      else root.style.removeProperty("--cowboy-desktop-size-unit");
     };
   }, [profile.kind]);
   return (

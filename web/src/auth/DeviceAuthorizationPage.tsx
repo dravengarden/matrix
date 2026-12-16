@@ -134,7 +134,7 @@ export function DeviceAuthorizationPage(): React.JSX.Element {
         bgcolor: "background.default",
         px: 2,
         py:
-          "max(24px, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px)))",
+          "max(24px, var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))))",
       }}
     >
       <Stack spacing={2.5} sx={{ width: "100%", maxWidth: 520 }}>

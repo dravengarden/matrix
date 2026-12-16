@@ -1,5 +1,9 @@
-const THEME_STORAGE_KEY = "cowboy-theme-mode";
-const SYSTEM_DEFAULT_MIGRATION_KEY = "cowboy:theme-system-default-v1";
+import { readDualStorage } from "./storageCompat";
+
+export const THEME_STORAGE_KEY = "matrix-theme-mode";
+export const LEGACY_THEME_STORAGE_KEY = "cowboy-theme-mode";
+export const SYSTEM_DEFAULT_MIGRATION_KEY = "matrix:theme-system-default-v1";
+export const LEGACY_SYSTEM_DEFAULT_MIGRATION_KEY = "cowboy:theme-system-default-v1";
 
 type ThemeStorage = Pick<Storage, "getItem" | "setItem">;
 
@@ -13,8 +17,16 @@ export function migrateThemeDefaultToSystem(
 ): void {
   try {
     const target = storage ?? globalThis.localStorage;
-    if (target.getItem(SYSTEM_DEFAULT_MIGRATION_KEY) === "1") return;
-    if (target.getItem(THEME_STORAGE_KEY) === "light") {
+    if (
+      readDualStorage(
+        SYSTEM_DEFAULT_MIGRATION_KEY,
+        LEGACY_SYSTEM_DEFAULT_MIGRATION_KEY,
+        target,
+      ) === "1"
+    ) {
+      return;
+    }
+    if (readDualStorage(THEME_STORAGE_KEY, LEGACY_THEME_STORAGE_KEY, target) === "light") {
       target.setItem(THEME_STORAGE_KEY, "system");
     }
     target.setItem(SYSTEM_DEFAULT_MIGRATION_KEY, "1");

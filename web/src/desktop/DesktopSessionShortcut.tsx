@@ -10,7 +10,7 @@ export function DesktopSessionShortcut({ label }: { label: string }): React.JSX.
   return (
     <Box
       component="span"
-      className="cowboy-session-shortcut"
+      className="matrix-session-shortcut"
       data-session-jump-label={label}
       sx={{ display: "inline-flex", flexShrink: 0 }}
     >

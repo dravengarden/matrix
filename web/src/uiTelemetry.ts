@@ -1,3 +1,4 @@
+import { clearDualStorage, readDualStorage, safeSessionStorage, writeDualStorage } from "./storageCompat";
 import { SignalRing } from "./uiSignalRing";
 import { defaultIdentity, defaultScheduleIdle, defaultSend } from "./uiSignalPorts";
 import { createSignalPageFence, type SignalPageFence } from "./uiSignalFence";
@@ -294,11 +295,8 @@ export class UiTelemetryClient {
     this.fence?.end();
     if (this.sealPromise) return this.sealPromise;
     if (this.owner) {
-      try {
-        globalThis.sessionStorage?.removeItem(`cowboy:signal-loss:${this.owner}`);
-      } catch (error) {
-        discardSignal("expected_absence", error);
-      }
+      try { clearDualStorage(`matrix:signal-loss:${this.owner}`, `cowboy:signal-loss:${this.owner}`, safeSessionStorage()); }
+      catch (error) { discardSignal("expected_absence", error); }
     }
     this.signedOut = true;
     this.active?.abort();
@@ -677,12 +675,9 @@ export class UiTelemetryClient {
     // reported loss. A successful asynchronous write retracts it. Only a
     // later page can account for memory that was never persisted.
     try {
-      const key = `cowboy:signal-loss:${this.owner}`;
-      if (lost > 0) globalThis.sessionStorage?.setItem(key, String(lost));
-      else globalThis.sessionStorage?.removeItem(key);
-    } catch (error) {
-      this.storageFailure(error);
-    }
+      const k = `matrix:signal-loss:${this.owner}`, lk = `cowboy:signal-loss:${this.owner}`, s = safeSessionStorage();
+      if (lost > 0) writeDualStorage(k, String(lost), s); else clearDualStorage(k, lk, s);
+    } catch (error) { this.storageFailure(error); }
   }
 
   restorePagehideLoss(): void {
@@ -690,13 +685,11 @@ export class UiTelemetryClient {
     if (!owner || this.lossRestored || this.pagehidePending) return;
     this.lossRestored = true;
     try {
-      const key = `cowboy:signal-loss:${owner}`;
-      const count = Number(globalThis.sessionStorage?.getItem(key) ?? 0);
+      const k = `matrix:signal-loss:${owner}`, lk = `cowboy:signal-loss:${owner}`, s = safeSessionStorage();
+      const count = Number(readDualStorage(k, lk, s) ?? 0);
       if (Number.isSafeInteger(count) && count > 0) this.noteLoss("memory_unload", count);
-      globalThis.sessionStorage?.removeItem(key);
-    } catch (error) {
-      this.storageFailure(error);
-    }
+      clearDualStorage(k, lk, s);
+    } catch (error) { this.storageFailure(error); }
   }
 }
 

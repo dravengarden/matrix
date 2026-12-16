@@ -554,7 +554,7 @@ export function useListScrolling(
     const prepare = (event: PointerEvent) => {
       if (
         event.target instanceof Element &&
-        event.target.closest(".cowboy-session-grip:not(.cowboy-folder-chevron)")
+        event.target.closest(".matrix-session-grip:not(.matrix-folder-chevron)")
       ) {
         list.dataset.dragPending = "true";
       }

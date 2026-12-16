@@ -12,6 +12,9 @@ import { assertCreateFieldChrome } from "./newSessionDefaultsBrowserChecks";
 export async function runWorkspacePickerBrowserConformance(): Promise<
   string[]
 > {
+  localStorage.removeItem("matrix.workspaceHierarchy");
+  localStorage.removeItem("matrix.projectHierarchy");
+  localStorage.removeItem("matrix.sessionDirectoryHierarchy");
   localStorage.removeItem("cowboy.workspaceHierarchy");
   localStorage.removeItem("cowboy.projectHierarchy");
   localStorage.removeItem("cowboy.sessionDirectoryHierarchy");
@@ -71,7 +74,8 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
         <WorkspacePicker
           label="Sessions directory (optional)"
           clearable
-          hierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
+          hierarchyPreferenceKey="matrix.sessionDirectoryHierarchy"
+          legacyHierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
           entries={directoryEntries}
           value={value}
           onChange={(id) => {
@@ -284,7 +288,7 @@ export async function runWorkspacePickerBrowserConformance(): Promise<
       "Preference survives reopening",
     );
     check(
-      localStorage.getItem("cowboy.workspaceHierarchy") === "false",
+      localStorage.getItem("matrix.workspaceHierarchy") === "false",
       "Preference is saved",
     );
     // An older local directory picker must not flatten the unified project

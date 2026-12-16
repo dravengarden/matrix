@@ -22,7 +22,8 @@
 // which grows along main, so cache generations stay numerically ordered.
 const VERSION = "cowboy-v2108";
 importScripts("/device-proof.js");
-self.CowboyDeviceProof.install();
+if (self.MatrixDeviceProof) self.MatrixDeviceProof.install();
+else self.CowboyDeviceProof.install();
 // A protected element can need a challenge from the worker itself. Forward
 // its closed diagnostic codes to one page, not to every open client/tab.
 self.addEventListener("cowboy:device-challenge", (event) => {
@@ -80,16 +81,16 @@ async function pruneGenerations() {
   const keys = await caches.keys();
   // Keep the immediately previous Matrix cache generation as a rolling
   // hand-off for old clients and rollback. Never delete another app's caches.
-  const cowboyVersions = [...new Set(keys.flatMap((key) => {
-    const match = /^cowboy-v(\d+)-/.exec(key);
+  const matrixVersions = [...new Set(keys.flatMap((key) => {
+    const match = /^(?:matrix-v|cowboy-v)(\d+)-/.exec(key);
     return match ? [Number(match[1])] : [];
   }))].sort((a, b) => b - a);
   // A delayed cleanup by an older worker must never evict a newer worker
   // or lose the current shell during a rollback to an earlier release.
-  const current = Number(VERSION.slice("cowboy-v".length));
-  const previous = cowboyVersions.find((version) => version < current);
+  const current = Number(VERSION.replace(/^(?:matrix-v|cowboy-v)/, ""));
+  const previous = matrixVersions.find((version) => version < current);
   const stale = keys.filter((key) => {
-    const match = /^cowboy-v(\d+)-/.exec(key);
+    const match = /^(?:matrix-v|cowboy-v)(\d+)-/.exec(key);
     return match != null && previous !== undefined && Number(match[1]) < previous;
   });
   for (const key of stale) await caches.delete(key);
@@ -106,7 +107,7 @@ const NOTIFICATION_CATEGORIES = new Set([
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const SAFE_AUTOMATION_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const SAFE_RUN_ID = /^[A-Za-z0-9_-]{1,160}$/;
-const SAFE_TAG = /^cowboy-[A-Za-z0-9_-]{1,200}$/;
+const SAFE_TAG = /^(?:matrix-|cowboy-)[A-Za-z0-9_-]{1,200}$/;
 const SAFE_TASK = /^(subagent|call):[^\s#&]{1,300}$/;
 
 /** A delegated request id is opaque (ACP also serializes string JSON-RPC
@@ -213,7 +214,7 @@ function showSessionNotification(message) {
 // --- App shell: cache-first, refreshed in the background ---------------------
 // Navigations that ask for the deployed build explicitly (Desktop module
 // recovery, an applied update) go to the network first.
-const SHELL_NETWORK_PARAMS = ["cowboy-recover", "cowboy-update"];
+const SHELL_NETWORK_PARAMS = ["matrix-recover", "matrix-update", "cowboy-recover", "cowboy-update"];
 const BOOT_ASSET_FETCHES = 6;
 let shellRefresh;
 // Pages watching the refresh that is running now. The update control fills from
@@ -248,7 +249,7 @@ async function rollbackAttempts() {
 async function rollbackShell() {
   const keys = await caches.keys();
   const generations = keys
-    .filter((key) => /^cowboy-v\d+-shell$/.test(key) && key !== SHELL_CACHE)
+    .filter((key) => /^(?:matrix-v|cowboy-v)\d+-shell$/.test(key) && key !== SHELL_CACHE)
     .sort((a, b) => Number(/\d+/.exec(b)[0]) - Number(/\d+/.exec(a)[0]));
   for (const key of generations) {
     const previous = await caches.match("/", { cacheName: key });
@@ -256,7 +257,7 @@ async function rollbackShell() {
     await (await caches.open(SHELL_CACHE)).put("/", previous.clone());
     const attempts = (await rollbackAttempts()) + 1;
     await (await caches.open(STATE_CACHE)).put(ROLLBACK_MARK, new Response(String(attempts)));
-    return { ok: true, version: /cowboy-v\d+/.exec(key)[0], attempts };
+    return { ok: true, version: /(?:matrix-v|cowboy-v)\d+/.exec(key)[0], attempts };
   }
   // Nothing to fall back to. The caller keeps running whatever it has.
   return { ok: false, attempts: await rollbackAttempts() };
@@ -274,7 +275,7 @@ async function cachedShell() {
   // refresh lands, the previous generation's shell still opens the app at
   // once: activation keeps that generation's hashed assets too.
   const generations = (await caches.keys())
-    .filter((key) => /^cowboy-v\d+-shell$/.test(key) && key !== SHELL_CACHE)
+    .filter((key) => /^(?:matrix-v|cowboy-v)\d+-shell$/.test(key) && key !== SHELL_CACHE)
     .sort((a, b) => Number(/\d+/.exec(b)[0]) - Number(/\d+/.exec(a)[0]));
   for (const key of generations) {
     const hit = await caches.match("/", { cacheName: key });
@@ -288,7 +289,7 @@ async function cachedShell() {
 // the document itself references under /assets/.
 function bootAssetUrls(html) {
   const urls = new Set();
-  const block = /<script[^>]*\bid="cowboy-boot-assets"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+  const block = /<script[^>]*\bid="(?:matrix-boot-assets|cowboy-boot-assets)"[^>]*>([\s\S]*?)<\/script>/.exec(html);
   if (block) {
     try {
       for (const url of JSON.parse(block[1])) {
@@ -428,7 +429,7 @@ self.addEventListener("message", (event) => {
   // keeps its exact one-message contract, and only a client that asks by
   // sending `progress: true` is told about batches. Never widen what an
   // unflagged `cowboy.refresh-shell` sends back.
-  if (message?.type === "cowboy.refresh-shell") {
+  if (message?.type === "matrix.refresh-shell" || message?.type === "cowboy.refresh-shell") {
     const port = event.ports?.[0];
     const watching = port && message.progress === true;
     event.waitUntil((async () => {
@@ -457,14 +458,15 @@ self.addEventListener("message", (event) => {
 
   // The build that just replaced this one did not start. Put back the one
   // that did, and remember not to promote this deploy again.
-  if (message?.type === "cowboy.rollback-shell") {
+  if (message?.type === "matrix.rollback-shell" || message?.type === "cowboy.rollback-shell") {
     const port = event.ports?.[0];
     event.waitUntil(rollbackShell().then((result) => port?.postMessage(result)));
     return;
   }
   if (
     !message ||
-    message.type !== "cowboy.session-notification" ||
+    (message.type !== "matrix.session-notification" &&
+      message.type !== "cowboy.session-notification") ||
     !validNotificationMessage(message)
   ) return;
   event.waitUntil(showSessionNotification(message));

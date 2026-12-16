@@ -49,7 +49,7 @@ export function desktopSidebarListSx(pinned: boolean, engine = scrollEngine): Re
         "&::before": { display: "none" },
       },
     },
-    "& .cowboy-session-grip, & .cowboy-session-actions": {
+    "& .matrix-session-grip, & .matrix-session-actions": {
       width: uiSize(20),
       height: uiSize(24),
       minWidth: 0,
@@ -57,11 +57,11 @@ export function desktopSidebarListSx(pinned: boolean, engine = scrollEngine): Re
       p: 0,
       borderRadius: `${UI_RADIUS.inset}px`,
     },
-    "& .cowboy-session-grip": { mx: 0 },
-    "& .cowboy-session-grip-slot": { width: uiSize(15), height: uiSize(24) },
-    "& .cowboy-session-actions": { ml: uiSize(2), mr: 0 },
-    "& .cowboy-folder-chevron": { width: MOVE_CHEVRON_WIDTH, height: uiSize(13.5), mx: 0 },
-    "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
+    "& .matrix-session-grip": { mx: 0 },
+    "& .matrix-session-grip-slot": { width: uiSize(15), height: uiSize(24) },
+    "& .matrix-session-actions": { ml: uiSize(2), mr: 0 },
+    "& .matrix-folder-chevron": { width: MOVE_CHEVRON_WIDTH, height: uiSize(13.5), mx: 0 },
+    "& .matrix-session-grip .MuiSvgIcon-root, & .matrix-session-actions .MuiSvgIcon-root": {
       fontSize: UI_ICON.sm,
     },
     "& [data-folder-activity]": {
@@ -94,7 +94,7 @@ export function desktopSidebarListSx(pinned: boolean, engine = scrollEngine): Re
       transitionDuration: "0s !important",
       transitionDelay: "0s !important",
     },
-    "& .cowboy-session-grip:not(.cowboy-folder-chevron)": {
+    "& .matrix-session-grip:not(.matrix-folder-chevron)": {
       opacity: pinned ? 1 : 0,
       pointerEvents: pinned ? "auto" : "none",
       visibility: pinned ? "visible" : "hidden",
@@ -104,26 +104,26 @@ export function desktopSidebarListSx(pinned: boolean, engine = scrollEngine): Re
       opacity: pinned ? 0 : 1,
       pointerEvents: pinned ? "none" : "auto",
     },
-    "&[data-dragging='true'] [data-desktop-item], &[data-dragging='true'] .cowboy-session-grip": {
+    "&[data-dragging='true'] [data-desktop-item], &[data-dragging='true'] .matrix-session-grip": {
       cursor: "grabbing !important",
     },
-    "& [data-desktop-row-leading] .cowboy-session-grip": {
+    "& [data-desktop-row-leading] .matrix-session-grip": {
       position: "absolute",
       inset: 0,
       width: "100%",
       height: "100%",
       p: 0,
     },
-    "& .cowboy-session-actions:not(.Mui-disabled):not([data-menu-open='true'])": {
+    "& .matrix-session-actions:not(.Mui-disabled):not([data-menu-open='true'])": {
       opacity: 0,
       transition: "opacity 120ms ease",
       "&:hover": { bgcolor: "transparent", color: "text.primary" },
     },
-    "& [data-desktop-item]:hover .cowboy-session-actions": {
+    "& [data-desktop-item]:hover .matrix-session-actions": {
       opacity: 1,
       transitionDelay: "120ms",
     },
-    "& [data-desktop-item]:focus-within .cowboy-session-actions, & .cowboy-session-actions:focus-visible":
+    "& [data-desktop-item]:focus-within .matrix-session-actions, & .matrix-session-actions:focus-visible":
       { opacity: 1, transitionDelay: "0ms" },
   };
 }

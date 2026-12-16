@@ -1,3 +1,4 @@
+import { readNativeFunction } from "../../nativeBridge";
 import { useDesktopFleet, useLiveTabWork } from "../../app/useAppChromeStore";
 import { requestSessionRename } from "../../rename/renameTargets";
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
@@ -193,10 +194,14 @@ export function DesktopCockpitShell(props: ShellProps) {
   // The outer DesktopApp commits while this boot-critical lazy module is
   // still pending. Only this shell's successful, sustained mount can settle
   // the document's recovery ledger. Cleanup cancels the settlement on a crash.
-  useEffect(() =>
-    (globalThis as typeof globalThis & {
-      __cowboyDesktopBootReady?: () => (() => void) | undefined;
-    }).__cowboyDesktopBootReady?.(), []);
+  useEffect(
+    () =>
+      readNativeFunction<() => (() => void) | undefined>(
+        "__matrixDesktopBootReady",
+        "__cowboyDesktopBootReady",
+      )?.(),
+    [],
+  );
   const { layout, nav, ui, sessionFx } = props;
   const sessions = useDesktopFleet(layout.pendingCreatedSession);
   const stage = useDesktopStageController({

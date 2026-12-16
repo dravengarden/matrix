@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { readDualStorage, writeDualStorage } from "../storageCompat";
 import { clearTranscriptViewport } from "../transcriptViewportStore";
 import { reconcileOptimisticPageState } from "./optimisticPages";
 import {
@@ -9,7 +10,8 @@ import {
 
 export type { ExploreSessionState, TranscriptProjection } from "./contextClear.ts";
 
-const STORAGE_KEY = "cowboy:transcript-projections:v1";
+const STORAGE_KEY = "matrix:transcript-projections:v1";
+const LEGACY_STORAGE_KEY = "cowboy:transcript-projections:v1";
 const states = new Map<string, ExploreSessionState>();
 const tailStates = new Map<string, boolean>();
 const listeners = new Set<() => void>();
@@ -25,9 +27,8 @@ const DEFAULT_STATE: ExploreSessionState = {
 };
 
 function restore(): void {
-  if (typeof localStorage === "undefined") return;
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Record<
+    const raw = JSON.parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "{}") as Record<
       string,
       Partial<ExploreSessionState>
     >;
@@ -61,8 +62,7 @@ function restore(): void {
 restore();
 
 function persist(): void {
-  if (typeof localStorage === "undefined") return;
-  localStorage.setItem(
+  writeDualStorage(
     STORAGE_KEY,
     JSON.stringify(Object.fromEntries(
       [...states.entries()].map(([sessionId, state]) => [

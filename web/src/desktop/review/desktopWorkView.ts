@@ -4,17 +4,19 @@
 // owns which one is shown. Review preference is per Session and per device.
 
 import { useSyncExternalStore } from "react";
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
 
 export type DesktopWorkView = "conversation" | "review" | "tasks";
 
-const STORAGE_KEY = "cowboy.desktop.workView.v1";
+const STORAGE_KEY = "matrix.desktop.workView.v1";
+const LEGACY_STORAGE_KEY = "cowboy.desktop.workView.v1";
 /** Sessions remembered; the least recently changed are forgotten first. */
 export const DESKTOP_WORK_VIEW_LIMIT = 100;
 
 function readViews(): string[] {
   try {
     const parsed: unknown = JSON.parse(
-      globalThis.localStorage?.getItem(STORAGE_KEY) ?? "[]",
+      readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "[]",
     );
     return Array.isArray(parsed)
       ? parsed.filter((value): value is string => typeof value === "string")
@@ -41,14 +43,7 @@ export function loadDesktopWorkView(sessionId: string): DesktopWorkView {
 }
 
 export function saveDesktopWorkView(sessionId: string, view: DesktopWorkView): void {
-  try {
-    globalThis.localStorage?.setItem(
-      STORAGE_KEY,
-      JSON.stringify(storedReviewSessions(readViews(), sessionId, view)),
-    );
-  } catch {
-    // A full or blocked storage only loses the remembered view.
-  }
+  writeDualStorage(STORAGE_KEY, JSON.stringify(storedReviewSessions(readViews(), sessionId, view)));
 }
 
 // What the mounted workspace shows now, for commands and the status line that

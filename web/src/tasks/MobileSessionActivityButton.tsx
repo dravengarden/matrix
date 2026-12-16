@@ -92,11 +92,11 @@ export const MobileSessionActivityButton = memo(function MobileSessionActivityBu
                   ? theme.palette.error.main
                   : theme.palette.primary.main,
                 ...(state.dotTone === "active" && {
-                  "@keyframes cowboyActivityDotPulse": {
+                  "@keyframes matrixActivityDotPulse": {
                     "0%, 100%": { opacity: 1 },
                     "50%": { opacity: 0.45 },
                   },
-                  animation: "cowboyActivityDotPulse 1.8s ease-in-out infinite",
+                  animation: "matrixActivityDotPulse 1.8s ease-in-out infinite",
                   "@media (prefers-reduced-motion: reduce)": { animation: "none" },
                 }),
               })}

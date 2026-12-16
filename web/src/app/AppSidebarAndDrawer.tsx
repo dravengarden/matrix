@@ -269,7 +269,7 @@ export function AppMobileSessionsDrawer(
               bgcolor: "background.default",
               pointerEvents: "auto",
               position: "relative",
-              ...readerTopEdge(theme, "var(--cowboy-system-top-clearance, 0px)"),
+              ...readerTopEdge(theme, "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px))"),
               pl: "env(safe-area-inset-left, 0px)",
               "@media (min-width: 768px)": {
                 width: "var(--mobile-drawer-width, min(52%, 440px))",

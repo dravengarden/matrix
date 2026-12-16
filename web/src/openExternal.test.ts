@@ -449,3 +449,31 @@ test("authentication links route through an iOS sheet when available", () => {
     throw new Error("native authentication browser must clear with the bridge");
   }
 });
+
+test("canonical __matrix native Passkey and authentication browser globals work natively", async () => {
+  let opened = "";
+  const root = globalThis as typeof globalThis & {
+    __matrixOpenPasskeyBrowser?: (url: string) => Promise<unknown>;
+    __matrixPasskeyBrowserBridgeVersion?: number;
+    __matrixOpenAuthenticationBrowser?: (url: string) => boolean;
+  };
+  root.__matrixPasskeyBrowserBridgeVersion = 1;
+  root.__matrixOpenPasskeyBrowser = (url) => {
+    opened = url;
+    return Promise.resolve({ ok: true, status: "complete" });
+  };
+  root.__matrixOpenAuthenticationBrowser = () => true;
+  try {
+    assertEquals(hasNativePasskeyAuthenticationBrowser(), true);
+    assertEquals(hasNativeAuthenticationBrowser(), true);
+    assertEquals(
+      await openPasskeyAuthenticationUrl("https://example.com/passkey.html"),
+      "complete",
+    );
+    assertEquals(opened, "https://example.com/passkey.html");
+  } finally {
+    delete root.__matrixOpenPasskeyBrowser;
+    delete root.__matrixPasskeyBrowserBridgeVersion;
+    delete root.__matrixOpenAuthenticationBrowser;
+  }
+});

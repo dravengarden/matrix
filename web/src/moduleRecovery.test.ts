@@ -127,5 +127,6 @@ test("Desktop recovery selects distinct outer and cockpit Vite identities and se
   assertEquals(app!.includes('import("./desktop/tiling/DesktopCockpitShell?bundle-recovery")'), true);
   assertEquals(app!.includes("isBundleRecoveryUrl(globalThis.location.href)"), true);
   assertEquals(desktop!.includes("__cowboyDesktopBootReady"), false);
-  assertEquals(cockpit!.includes("__cowboyDesktopBootReady?.()"), true);
+  assertEquals(cockpit!.includes('"__matrixDesktopBootReady"'), true);
+  assertEquals(cockpit!.includes('"__cowboyDesktopBootReady"'), true);
 });

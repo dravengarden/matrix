@@ -69,7 +69,7 @@ const INTERACTIVE_PROSE_SELECTOR = [
   "img",
   "[role='button']",
   "[data-message-action-bar]",
-  ".cowboy-copy-btn",
+  ".matrix-copy-btn",
 ].join(", ");
 
 export function isInteractiveMessageTarget(
@@ -363,11 +363,11 @@ function MobileFloatingCopyPill({
               ].join(", "),
           backdropFilter: "blur(16px) saturate(160%)",
           WebkitBackdropFilter: "blur(16px) saturate(160%)",
-          "@keyframes cowboyCopyPillIn": {
+          "@keyframes matrixCopyPillIn": {
             from: { opacity: 0, transform: "scale(0.96) translateY(3px)" },
             to: { opacity: 1, transform: "scale(1) translateY(0)" },
           },
-          animation: "cowboyCopyPillIn 120ms cubic-bezier(0.2, 0.9, 0.3, 1)",
+          animation: "matrixCopyPillIn 120ms cubic-bezier(0.2, 0.9, 0.3, 1)",
           "@media (prefers-reduced-motion: reduce)": {
             animation: "none",
           },
@@ -628,7 +628,7 @@ export function MessageWithActions({
 
   return (
     <Box
-      className="cowboy-msg-wrap"
+      className="matrix-msg-wrap"
       data-message-copy-id={copyable ? copyId : undefined}
       data-message-copy-role={copyable?.role}
       {...mobileTap}

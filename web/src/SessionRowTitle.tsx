@@ -691,7 +691,7 @@ export function SessionRowGrip({
   const button = (
     <IconButton
       disableRipple={desktop}
-      className="cowboy-session-grip"
+      className="matrix-session-grip"
       {...(deleting ? {} : sortable.handleProps(sessionId))}
       disabled={deleting}
       aria-label="Drag to reorder"
@@ -718,7 +718,7 @@ export function SessionRowGrip({
     );
   return (
     <Box
-      className="cowboy-session-grip-slot"
+      className="matrix-session-grip-slot"
       sx={{
         position: "relative",
         width: desktopSize(44),

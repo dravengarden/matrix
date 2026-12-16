@@ -87,7 +87,7 @@ export function LeaderSpotlightProvider({
       return `linear-gradient(${tint}, ${tint})`;
     };
     return {
-      "@keyframes cowboy-slot-hit": {
+      "@keyframes matrix-slot-hit": {
         from: {
           backgroundImage: wash(30),
           boxShadow: `inset 0 0 0 1.5px ${tokens.accent.main}`,
@@ -119,7 +119,7 @@ export function LeaderSpotlightProvider({
         opacity: 1,
       },
       [`[data-ui-leader-hit='true'] [data-slot-target-hit='true']${ENABLED}`]: {
-        animation: "cowboy-slot-hit 240ms ease-out",
+        animation: "matrix-slot-hit 240ms ease-out",
         "@media (prefers-reduced-motion: reduce)": {
           animation: "none",
           boxShadow: `inset 0 0 0 1px ${tokens.accent.softBorder}`,

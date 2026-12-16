@@ -39,6 +39,7 @@ import {
   type StoredDraft,
   storableAttachments,
 } from "./draftRestore";
+import { readDualPrefixedEntries } from "./storageCompat";
 import type { ProductCache, ProductCacheScope } from "./productSyncDatabase";
 
 export interface Draft {
@@ -50,7 +51,8 @@ export interface Draft {
 // never mutate it in place (setText/setAttachments always produce new values).
 const EMPTY: Draft = { text: "", attachments: [] };
 
-const KEY_PREFIX = "cowboy:composer-draft:";
+const KEY_PREFIX = "matrix:composer-draft:";
+const LEGACY_KEY_PREFIX = "cowboy:composer-draft:";
 const drafts = new Map<string, Draft>();
 
 /** The slice of the product database the draft store borrows. */
@@ -95,18 +97,14 @@ function draftCache(sessionId: string): ProductCache<StoredDraft> | undefined {
 function hydrate(): void {
   const ls = globalThis.localStorage;
   if (!ls) return;
-  for (let i = 0; i < ls.length; i += 1) {
-    const k = ls.key(i);
-    if (!k?.startsWith(KEY_PREFIX)) continue;
+  for (const [sessionId, raw] of readDualPrefixedEntries(KEY_PREFIX, LEGACY_KEY_PREFIX, ls)) {
     try {
-      const raw = ls.getItem(k);
       const d: unknown = raw ? JSON.parse(raw) : null;
       if (d && typeof d === "object" && typeof (d as Draft).text === "string") {
         const parsed = d as Partial<DraftMirror>;
         const attachments = Array.isArray(parsed.attachments)
           ? [...parsed.attachments]
           : [];
-        const sessionId = k.slice(KEY_PREFIX.length);
         if (isSessionRemoved(sessionId)) continue;
         if (parsed.attachmentsInDatabase === true && attachments.length === 0) {
           // The bytes live in IndexedDB; keep the tokens so the restore can
@@ -117,7 +115,7 @@ function hydrate(): void {
           continue;
         }
         // Heal drafts whose image bytes were dropped on a prior quota-save: strip
-        // the now-orphaned `![](cowboy-att:id)` tokens so they don't render as a
+        // the now-orphaned inline image tokens so they don't render as a
         // stray fallback chip on reload.
         const ids = new Set(attachments.map((a) => a.id));
         drafts.set(sessionId, {

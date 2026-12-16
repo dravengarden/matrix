@@ -1,6 +1,8 @@
 import type { AttemptStorage } from "./updateAttempt";
+import { readDualStorage } from "./storageCompat";
 
-const KEY = "cowboy:client-update-navigation";
+const KEY = "matrix:client-update-navigation";
+const LEGACY_KEY = "cowboy:client-update-navigation";
 
 /** One tab's last attempted build transition. No timer can turn a failed
  *  transition back into permission to reload the same document forever. */
@@ -10,7 +12,7 @@ export function updateReloadFailed(
   to: string,
 ): boolean {
   try {
-    const attempt = JSON.parse(storage?.getItem(KEY) ?? "null");
+    const attempt = JSON.parse(readDualStorage(KEY, LEGACY_KEY, storage) ?? "null");
     return attempt?.from === from && attempt?.to === to;
   } catch {
     return false;
@@ -33,6 +35,6 @@ export function recordUpdateReload(
  *  when there is no worker with a verified cached shell. */
 export function clientUpdateNavigationUrl(current: string, now: number): string {
   const url = new URL(current);
-  url.searchParams.set("cowboy-update", String(now));
+  url.searchParams.set("matrix-update", String(now));
   return url.toString();
 }

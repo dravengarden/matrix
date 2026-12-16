@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { createCowboyTheme } from "../../theme";
+import { createMatrixTheme } from "../../theme";
 import { THEMES, resolvedTheme } from "./registry";
 import { providerMarkNeedsPlate } from "../../providerSurface/ProviderMarks";
 
@@ -7,8 +7,8 @@ test("MUI concrete colours and CSS aliases consume the same complete theme", () 
   for (const def of THEMES) {
     const resolved = resolvedTheme(def);
     const t = resolved.nested;
-    const theme = createCowboyTheme(resolved);
-    expect(theme.cowboyThemeId).toBe(def.id);
+    const theme = createMatrixTheme(resolved);
+    expect(theme.matrixThemeId).toBe(def.id);
     expect(theme.palette.mode).toBe(def.appearance);
     expect(theme.palette.background.default).toBe(t.surface.canvas);
     expect(theme.palette.text.primary).toBe(t.text.primary);

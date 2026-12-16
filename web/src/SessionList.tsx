@@ -101,9 +101,9 @@ function buildSessionListSx({
     ...(movePicking && movePick ? movePickRowStyles(movePick) : {}),
     flex: 1,
     overflowY: "auto",
-    pt: mobileDrawer ? "calc(var(--cowboy-system-top-clearance, 0px) + 20px)" : undefined,
+    pt: mobileDrawer ? "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px)) + 20px)" : undefined,
     scrollPaddingTop: mobileDrawer
-      ? "calc(var(--cowboy-system-top-clearance, 0px) + 20px)"
+      ? "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px)) + 20px)"
       : undefined,
     overflowX: "hidden",
     ...(desktop ? desktopScrollbarSx : {}),
@@ -115,24 +115,24 @@ function buildSessionListSx({
     ...(desktop
       ? desktopSidebarListSx(pinned)
       : {
-          "& .cowboy-session-grip": { mx: "-10px" },
-          "& .cowboy-session-grip-slot": { width: 24 },
-          "& .cowboy-session-actions": { ml: 0 },
-          "& .cowboy-folder-chevron": { width: 28, mx: 0 },
+          "& .matrix-session-grip": { mx: "-10px" },
+          "& .matrix-session-grip-slot": { width: 24 },
+          "& .matrix-session-actions": { ml: 0 },
+          "& .matrix-folder-chevron": { width: 28, mx: 0 },
           "@media (pointer: fine) and (hover: hover)": {
             py: 0.5,
-            "& .cowboy-session-grip, & .cowboy-session-actions": {
+            "& .matrix-session-grip, & .matrix-session-actions": {
               width: desktopSize(24),
               minWidth: 0,
               height: desktopSize(32),
               minHeight: 0,
               borderRadius: "6px",
             },
-            "& .cowboy-session-grip": { mx: desktopSize(-4) },
-            "& .cowboy-session-grip-slot": { width: desktopSize(16), height: desktopSize(32) },
-            "& .cowboy-session-actions": { ml: 0.25, mr: 0 },
-            "& .cowboy-folder-chevron": { width: 24, mx: 0 },
-            "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
+            "& .matrix-session-grip": { mx: desktopSize(-4) },
+            "& .matrix-session-grip-slot": { width: desktopSize(16), height: desktopSize(32) },
+            "& .matrix-session-actions": { ml: 0.25, mr: 0 },
+            "& .matrix-folder-chevron": { width: 24, mx: 0 },
+            "& .matrix-session-grip .MuiSvgIcon-root, & .matrix-session-actions .MuiSvgIcon-root": {
               fontSize: "1.125rem",
             },
           },

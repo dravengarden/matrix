@@ -210,7 +210,7 @@ function ThemeSpecimen({ theme }: { theme: ThemeDefinition | undefined }) {
           − disconnected
         </Text>
       </Box>
-      <Text role="mono">$ cowboy status</Text>
+      <Text role="mono">$ matrix status</Text>
       <Box
         sx={{
           bgcolor: tokens.accent.softBg,

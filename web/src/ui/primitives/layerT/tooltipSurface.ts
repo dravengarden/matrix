@@ -51,5 +51,5 @@ export function tooltipViewportModifiers(
  * Status Bar (whose slot is max(snackbar, layer-top) + 10). Never register
  * a tooltip as another plane in the focus stack. */
 export function tooltipLayerZIndex(snackbar: number): string {
-  return `calc(max(${snackbar}, var(--cowboy-desktop-layer-top-z, 0)) + 1)`;
+  return `calc(max(${snackbar}, var(--matrix-desktop-layer-top-z, 0)) + 1)`;
 }

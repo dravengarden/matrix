@@ -1,4 +1,4 @@
-import { cowboySkillCommand } from "../integration/cowboySkillExpansion";
+import { matrixSkillCommand } from "../integration/cowboySkillExpansion";
 // ACP exposes slash commands as text, so transport must preserve the difference
 // between an explicitly selected completion and an ordinary leading path. A
 // WORD JOINER is invisible and non-whitespace: agents read the literal text, but
@@ -14,7 +14,7 @@ export function matchesSelectedSlashCommand(text: string, command: string | null
 
 export function prepareUserPrompt(text: string, selectedCommand: string | null): string {
   // Both Matrix namespaces share the built-in catalog (including upgrade).
-  if (cowboySkillCommand(text)) return text;
+  if (matrixSkillCommand(text)) return text;
   if (!/^\s*\/(?:matrix|cowboy):/u.test(text) && matchesSelectedSlashCommand(text, selectedCommand))
     return text;
   const match = /^(\s*)\//u.exec(text);

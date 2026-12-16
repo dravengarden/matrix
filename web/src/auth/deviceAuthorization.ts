@@ -3,8 +3,10 @@ import {
   type DeviceAuthorizationInfo,
   type DeviceAuthorizationRequest,
 } from "./authApi";
+import { clearDualStorage, readDualStorage } from "../storageCompat";
 
-export const DEVICE_AUTH_STORAGE_KEY = "cowboy:pending-device-authorization";
+export const DEVICE_AUTH_STORAGE_KEY = "matrix:pending-device-authorization";
+export const LEGACY_DEVICE_AUTH_STORAGE_KEY = "cowboy:pending-device-authorization";
 type RequestStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function validCapability(value: unknown): value is string {
@@ -27,7 +29,9 @@ export function storedDeviceAuthorization(
 ): DeviceAuthorizationRequest | null {
   try {
     return parseDeviceAuthorization(
-      JSON.parse(storage.getItem(DEVICE_AUTH_STORAGE_KEY) ?? "null"),
+      JSON.parse(
+        readDualStorage(DEVICE_AUTH_STORAGE_KEY, LEGACY_DEVICE_AUTH_STORAGE_KEY, storage) ?? "null",
+      ),
     );
   } catch {
     return null;
@@ -59,7 +63,7 @@ export function clearDeviceAuthorization(
 ): void {
   // A late response from the previous link must not consume a newer request.
   if (sameDeviceAuthorization(storedDeviceAuthorization(storage), request)) {
-    storage.removeItem(DEVICE_AUTH_STORAGE_KEY);
+    clearDualStorage(DEVICE_AUTH_STORAGE_KEY, LEGACY_DEVICE_AUTH_STORAGE_KEY, storage);
   }
 }
 
@@ -76,7 +80,7 @@ export function captureDeviceAuthorizationFromLocation(
     });
     if (request) {
       storage.setItem(DEVICE_AUTH_STORAGE_KEY, JSON.stringify(request));
-    } else storage.removeItem(DEVICE_AUTH_STORAGE_KEY);
+    } else clearDualStorage(DEVICE_AUTH_STORAGE_KEY, LEGACY_DEVICE_AUTH_STORAGE_KEY, storage);
     history.replaceState(null, "", "/auth/device");
   }
   return storedDeviceAuthorization(storage) !== null ||

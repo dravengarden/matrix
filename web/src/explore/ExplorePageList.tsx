@@ -42,7 +42,7 @@ function PageListEarlierBanner({ visible }: { visible: boolean }): React.JSX.Ele
       aria-hidden={!visible}
       sx={{
         position: "absolute",
-        top: "calc(var(--cowboy-system-top-clearance) + 8px)",
+        top: "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) + 8px)",
         left: "50%",
         transform: "translateX(-50%)",
         zIndex: 4,
@@ -504,7 +504,7 @@ function PageListBody({
           // clearance inside the scroll content so the final page can still
           // rest fully above the island at the real end.
           pb: onDismiss
-            ? "var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px)))"
+            ? "var(--matrix-sheet-dock-clearance, var(--cowboy-sheet-dock-clearance, calc(76px + env(safe-area-inset-bottom, 0px))))"
             : 0.5,
           overflowAnchor: "none",
           ...(vimNavigation ? desktopScrollbarSx : {}),

@@ -1,4 +1,5 @@
 import { apiFetch, apiFetchJson } from "../../api/httpClient";
+import { clearDualStorage, readDualPrefixedEntries, writeDualStorage } from "../../storageCompat";
 // Drain confirmations saved by Matrix clients before executable widgets retired.
 
 /** One confirmation: frozen when the app asked, sent unchanged. */
@@ -39,11 +40,12 @@ const post: Transport = async (url, body) => {
   };
 };
 
-const OUTBOX = "cowboy:app-outbox:";
+const OUTBOX = "matrix:app-outbox:";
+const LEGACY_OUTBOX = "cowboy:app-outbox:";
 
 function save(pending: PendingAppMessage): boolean {
   try {
-    localStorage.setItem(OUTBOX + pending.occurrence, JSON.stringify(pending));
+    writeDualStorage(OUTBOX + pending.occurrence, JSON.stringify(pending));
     return true;
   } catch {
     return false;
@@ -51,22 +53,18 @@ function save(pending: PendingAppMessage): boolean {
 }
 
 function forget(pending: PendingAppMessage): void {
-  try {
-    localStorage.removeItem(OUTBOX + pending.occurrence);
-  } catch {}
+  clearDualStorage(OUTBOX + pending.occurrence, LEGACY_OUTBOX + pending.occurrence);
 }
 
 /** Every uncertain send left in this browser's outbox. */
 function pendingAppMessages(): PendingAppMessage[] {
   const found: PendingAppMessage[] = [];
-  try {
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index);
-      if (!key?.startsWith(OUTBOX)) continue;
-      const value = JSON.parse(localStorage.getItem(key) ?? "null") as PendingAppMessage | null;
+  for (const raw of readDualPrefixedEntries(OUTBOX, LEGACY_OUTBOX).values()) {
+    try {
+      const value = JSON.parse(raw) as PendingAppMessage | null;
       if (value?.state === "sending") found.push(value);
-    }
-  } catch {}
+    } catch {}
+  }
   return found;
 }
 

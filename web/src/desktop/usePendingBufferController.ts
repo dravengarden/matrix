@@ -503,7 +503,12 @@ export function usePendingBufferController({
   const updateText = useCallback((next: string): void => {
     const prev = textRef.current;
     textRef.current = next;
-    const reconciled = attachmentsRef.current.length || prev.includes("cowboy-att:") || next.includes("cowboy-att:")
+    const reconciled =
+      attachmentsRef.current.length ||
+      prev.includes("matrix-att:") ||
+      prev.includes("cowboy-att:") ||
+      next.includes("matrix-att:") ||
+      next.includes("cowboy-att:")
       ? reconcileDeletedInlineImages(prev, next, attachmentsRef.current, editorRef.current?.getInlineAttachment)
       : attachmentsRef.current;
     if (reconciled !== attachmentsRef.current) {

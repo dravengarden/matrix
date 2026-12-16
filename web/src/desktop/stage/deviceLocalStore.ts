@@ -1,3 +1,5 @@
+import { readDualStorage } from "../../storageCompat";
+
 // Local UI state only. The caller supplies a decoder for its versioned key.
 // A blocked/full storage area must not prevent using the current window.
 export type LocalStageStorage = Pick<Storage, "getItem" | "setItem">;
@@ -20,6 +22,7 @@ export function createStageStore<T>(
   initial: T,
   persistence?: {
     key: string;
+    legacyKey?: string;
     storage: LocalStageStorage | null;
     decode: (raw: unknown) => T;
     encode?: (state: T) => unknown;
@@ -29,7 +32,9 @@ export function createStageStore<T>(
   let lastPersisted: string | null = null;
   if (persistence?.storage) {
     try {
-      const raw = persistence.storage.getItem(persistence.key);
+      const raw = persistence.legacyKey
+        ? readDualStorage(persistence.key, persistence.legacyKey, persistence.storage)
+        : persistence.storage.getItem(persistence.key);
       if (raw !== null) {
         current = persistence.decode(JSON.parse(raw));
         lastPersisted = raw;

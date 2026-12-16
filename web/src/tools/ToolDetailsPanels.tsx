@@ -6,7 +6,7 @@ import { copyText } from "../clipboard";
 import { glyphSize } from "../surface/desktopSize";
 import {
   Action,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   SkeletonLine,
   StatusDot,
   Text,
@@ -235,7 +235,7 @@ function DesktopCodeSection({
 // inside this Desktop canvas; never change the Mobile reader's controls.
 const BLOCK_HEADER =
   ".MuiStack-root:first-child:has(> .MuiTypography-caption:first-child):has([aria-label$=' line layout'], [aria-label*=' line layout:'], [aria-label='Shell command presentation'], button[aria-label^='Copy '], button[aria-label$=' copied'])";
-function desktopDetailStyles(tokens: CowboyUiTokens) {
+function desktopDetailStyles(tokens: MatrixUiTokens) {
   return {
     [`& .MuiBox-root:has(> ${BLOCK_HEADER})`]: {
       minWidth: 0,

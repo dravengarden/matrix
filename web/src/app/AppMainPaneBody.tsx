@@ -79,7 +79,7 @@ function AppMobileGlassSlabs(props: AppMobileChromeBackdropProps): React.JSX.Ele
             left: 0,
             right: 0,
             height: navbarAtBottom
-              ? "var(--cowboy-mobile-status-material-height)"
+              ? "var(--matrix-mobile-status-material-height, var(--cowboy-mobile-status-material-height))"
               : "var(--navbar-h, 0px)",
             // Behind the AppBar content (zIndex 2) but above the transcript (0).
             // Bottom mode's strip sits alone at the top, so keep it high.
@@ -559,7 +559,7 @@ function AppMobileSessionBody(
           // floor lives in the CSS variable, not a second
           // Transcript pad; an iPhone PWA has no strip at all.
           topInset={
-            navbarAtBottom ? "var(--cowboy-mobile-status-material-height)" : "var(--navbar-h, 0px)"
+            navbarAtBottom ? "var(--matrix-mobile-status-material-height, var(--cowboy-mobile-status-material-height))" : "var(--navbar-h, 0px)"
           }
           // Mobile footer is in-flow, so the transcript
           // already ends above it. Desktop still floats.
@@ -601,7 +601,7 @@ export function AppMainPaneBody(props: AppMainPaneBodyProps): React.JSX.Element 
           minWidth: 0,
           position: "relative",
           pointerEvents: "auto",
-          pt: mobile && navbarAtBottom ? "var(--cowboy-system-top-clearance)" : 0,
+          pt: mobile && navbarAtBottom ? "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))" : 0,
         }}
       >
         <WorkspaceDraftPane

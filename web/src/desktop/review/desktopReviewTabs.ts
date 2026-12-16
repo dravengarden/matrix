@@ -3,6 +3,7 @@
 // phone's Review tabs are its own. Like the Session tabs, a file opened by
 // browsing takes the single preview tab; keeping or pinning makes it stay.
 
+import { readDualStorage, removeDualStorage, writeDualStorage } from "../../storageCompat";
 import type { CodeDiffScope } from "../../review/codeApi";
 
 export type DesktopReviewDocument =
@@ -153,11 +154,12 @@ export function parseReviewTabs(raw: unknown): DesktopReviewTabs {
   return { tabs, active };
 }
 
-const STORAGE_PREFIX = "cowboy.desktop.reviewTabs.v1:";
+const STORAGE_PREFIX = "matrix.desktop.reviewTabs.v1:";
+const LEGACY_STORAGE_PREFIX = "cowboy.desktop.reviewTabs.v1:";
 
 export function loadReviewTabs(context: string): DesktopReviewTabs {
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_PREFIX + context);
+    const raw = readDualStorage(STORAGE_PREFIX + context, LEGACY_STORAGE_PREFIX + context);
     return raw ? parseReviewTabs(JSON.parse(raw)) : NO_REVIEW_TABS;
   } catch {
     return NO_REVIEW_TABS;
@@ -165,10 +167,6 @@ export function loadReviewTabs(context: string): DesktopReviewTabs {
 }
 
 export function saveReviewTabs(context: string, state: DesktopReviewTabs): void {
-  try {
-    if (state.tabs.length === 0) globalThis.localStorage?.removeItem(STORAGE_PREFIX + context);
-    else globalThis.localStorage?.setItem(STORAGE_PREFIX + context, JSON.stringify(state));
-  } catch {
-    // Storage denial only loses the remembered tabs.
-  }
+  if (state.tabs.length === 0) removeDualStorage(STORAGE_PREFIX + context);
+  else writeDualStorage(STORAGE_PREFIX + context, JSON.stringify(state));
 }

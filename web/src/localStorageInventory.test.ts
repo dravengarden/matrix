@@ -147,9 +147,9 @@ test("localStorage access and persisted prefixes have explicit owners", () => {
   assert.deepEqual(actual, expected);
   assert.notDeepEqual(actual, expected.slice(1));
   for (const key of [
-    "cowboy:theme-settings",
-    "cowboy:vim",
-    "cowboy:reading-pad",
+    "matrix:theme-settings",
+    "matrix:vim",
+    "matrix:reading-pad",
     "components/app-shell/theme-mode.ts | getItem",
   ])
     assert.ok(manifest.some((line) => line.startsWith("durable-local ") && line.includes(key)));

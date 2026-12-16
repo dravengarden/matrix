@@ -1,6 +1,8 @@
+import { readDualStorage, writeDualStorage } from "../../storageCompat";
 import type { CodeDiffScope } from "../../review/codeApi";
 
-const STORAGE_KEY = "cowboy:code-review-tabs:v1";
+const STORAGE_KEY = "matrix:code-review-tabs:v1";
+const LEGACY_STORAGE_KEY = "cowboy:code-review-tabs:v1";
 const MAX_TABS_PER_MODE = 12;
 
 export type ReviewTab =
@@ -114,17 +116,9 @@ export function retainChangedDiffTabs(
   );
 }
 
-function storage(): Storage | undefined {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
 export function loadReviewTabs(sessionId: string): ReviewTab[] {
   try {
-    const all = JSON.parse(storage()?.getItem(STORAGE_KEY) ?? "{}") as Record<
+    const all = JSON.parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "{}") as Record<
       string,
       unknown
     >;
@@ -171,10 +165,8 @@ export function loadReviewTabs(sessionId: string): ReviewTab[] {
 }
 
 export function saveReviewTabs(sessionId: string, tabs: ReviewTab[]): void {
-  const target = storage();
-  if (!target) return;
   try {
-    const all = JSON.parse(target.getItem(STORAGE_KEY) ?? "{}") as Record<
+    const all = JSON.parse(readDualStorage(STORAGE_KEY, LEGACY_STORAGE_KEY) ?? "{}") as Record<
       string,
       ReviewTab[]
     >;
@@ -189,7 +181,7 @@ export function saveReviewTabs(sessionId: string, tabs: ReviewTab[]): void {
         ),
       ];
     }
-    target.setItem(STORAGE_KEY, JSON.stringify(all));
+    writeDualStorage(STORAGE_KEY, JSON.stringify(all));
   } catch {
     // Tab restoration is a convenience; storage denial must not break review.
   }

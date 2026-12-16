@@ -4,7 +4,7 @@ import {
   UI_FONT_FAMILY,
   UI_MOTION,
   UI_RADIUS,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   uiSize,
   UI_TYPE,
   UI_WEIGHT,
@@ -58,7 +58,7 @@ type QuotaTooltipSlot = ComponentType<QuotaTooltipSlotProps>;
 
 declare module "@mui/material/styles" {
   interface Components {
-    CowboyQuotaStrip?: { defaultProps?: { tooltip?: QuotaTooltipSlot | undefined } } | undefined;
+    MatrixQuotaStrip?: { defaultProps?: { tooltip?: QuotaTooltipSlot | undefined } } | undefined;
   }
 }
 
@@ -120,7 +120,7 @@ function useAdaptiveQuotaDensity(
   return adaptive && density === "full" ? resolved : density;
 }
 
-function quotaToneColor(remaining: number, tokens: CowboyUiTokens): string {
+function quotaToneColor(remaining: number, tokens: MatrixUiTokens): string {
   if (remaining <= 10) return tokens.tones.error.fg;
   if (remaining <= 30) return tokens.tones.warning.fg;
   return tokens.text.primary;
@@ -143,7 +143,7 @@ function FullQuotaGroupRow({
   tokens,
 }: {
   group: QuotaGroupReading;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
 }): React.JSX.Element {
   const hasLabel = group.label.trim().length > 0;
   return (
@@ -218,7 +218,7 @@ function FullAccountCell({
   tokens,
 }: {
   account: QuotaAccountReading;
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
 }): React.JSX.Element {
   if (account.groups && account.groups.length > 0) {
     return (
@@ -569,7 +569,7 @@ export function QuotaStrip(props: QuotaStripProps): React.JSX.Element {
     onInspect,
     sx,
     tooltip,
-  } = useThemeProps({ props, name: "CowboyQuotaStrip" });
+  } = useThemeProps({ props, name: "MatrixQuotaStrip" });
   const tokens = useUiTokens();
   const rootRef = useRef<HTMLButtonElement | null>(null);
   const effectiveDensity = useAdaptiveQuotaDensity(rootRef, density, adaptive);
@@ -670,7 +670,7 @@ function compactAccount(
   accIdx: number,
   fit: QuotaFit,
   accounts: readonly QuotaAccountReading[],
-  tokens: CowboyUiTokens,
+  tokens: MatrixUiTokens,
   nativeTitle: boolean,
 ) {
   const groups = fittedGroups(acc, fit);

@@ -86,7 +86,7 @@ function DesktopWorkspaceDraftRow({
         grip={
           <IconButton
             disableRipple
-            className="cowboy-session-grip"
+            className="matrix-session-grip"
             aria-label={`Drag ${draft.title}`}
             {...sortable.handleProps(key)}
             sx={{ width: uiSize(15), height: uiSize(18), p: 0, color: tokenVar("text.muted") }}
@@ -160,7 +160,7 @@ function MobileWorkspaceDraftRow({
       }}
     >
       <IconButton
-        className="cowboy-session-grip"
+        className="matrix-session-grip"
         aria-label={`Drag ${draft.title}`}
         {...sortable.handleProps(key)}
         sx={{
@@ -189,7 +189,7 @@ function MobileWorkspaceDraftRow({
         }}
       />
       <IconButton
-        className="cowboy-session-actions"
+        className="matrix-session-actions"
         aria-label={`Actions for ${draft.title}`}
         onClick={(event) => {
           event.stopPropagation();

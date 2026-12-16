@@ -17,7 +17,7 @@ export function agentOriginDisplayName(
   return providerPresentation(providerId, providerVersion, providerDigest).agent;
 }
 
-export function cowboyOriginCaption(origin: PromptOrigin): string {
+export function matrixOriginCaption(origin: PromptOrigin): string {
   if (origin.source === "superagent") return "Super-agent follow-up";
   if (origin.source === "code_intelligence") return "Code intelligence after an edit";
   if (origin.source === "agent_message") return "Message from another agent";

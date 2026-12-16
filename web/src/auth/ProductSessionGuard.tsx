@@ -181,7 +181,7 @@ export function ProductSessionGuard({
         sx={{
           position: "fixed",
           top:
-            "calc(max(env(safe-area-inset-top, 0px), var(--cowboy-system-top-clearance, 0px)) + 8px)",
+            "calc(max(env(safe-area-inset-top, 0px), var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px))) + 8px)",
           right: 12,
           zIndex: (theme) => theme.zIndex.tooltip + 2,
           pointerEvents: "none",

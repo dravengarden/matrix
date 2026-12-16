@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ThemeProvider, type TooltipProps } from "@mui/material";
-import { createCowboyTheme } from "../../theme";
+import { createMatrixTheme } from "../../theme";
 import { resolvedTheme, themeForAppearance } from "../themes/registry";
 import { UI_MOTION, UI_TYPE, UI_WEIGHT, uiSize, uiTokenReferences } from "../tokens/designTokens";
 import { MicroBadge, MicroBadgeLine } from "./MicroBadge";
@@ -67,7 +67,7 @@ test("every hover tier is fine-pointer enabled, disabled-safe and paint-only", (
 
 test("MicroBadge has canonical numeric geometry, optional tooltip, and inheriting LoadingMark ring", () => {
   for (const mode of ["light", "dark"] as const) {
-    const theme = createCowboyTheme(resolvedTheme(themeForAppearance(mode)));
+    const theme = createMatrixTheme(resolvedTheme(themeForAppearance(mode)));
     const render = (tooltip?: boolean) =>
       renderToStaticMarkup(
         h(ThemeProvider, {

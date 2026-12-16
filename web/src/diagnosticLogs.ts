@@ -1,3 +1,4 @@
+import { readDualStorage, writeDualStorage } from "./storageCompat";
 import { usageActivityAgentIds } from "./usageHostMap";
 import {
   timeRangeQuery,
@@ -86,7 +87,8 @@ export const DEFAULT_DIAGNOSTIC_LOG_FILTERS: DiagnosticLogFilters = {
   timeRange: { mode: "relative", amount: 7, unit: "day" },
 };
 
-const DIAGNOSTIC_LOG_FILTERS_KEY = "cowboy.diagnostic.logs.filters";
+const DIAGNOSTIC_LOG_FILTERS_KEY = "matrix.diagnostic.logs.filters";
+const LEGACY_DIAGNOSTIC_LOG_FILTERS_KEY = "cowboy.diagnostic.logs.filters";
 const DIAGNOSTIC_LOG_KINDS: readonly DiagnosticLogKind[] = [
   "session_error",
   "provider_error",
@@ -176,19 +178,9 @@ export function parseDiagnosticLogFilters(value: unknown): DiagnosticLogFilters 
   };
 }
 
-function localStorageOrUndefined(): Storage | undefined {
-  try {
-    return globalThis.localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
 export function loadDiagnosticLogFilters(): DiagnosticLogFilters {
-  const storage = localStorageOrUndefined();
-  if (!storage) return cloneDiagnosticLogFilters(DEFAULT_DIAGNOSTIC_LOG_FILTERS);
   try {
-    const stored = storage.getItem(DIAGNOSTIC_LOG_FILTERS_KEY);
+    const stored = readDualStorage(DIAGNOSTIC_LOG_FILTERS_KEY, LEGACY_DIAGNOSTIC_LOG_FILTERS_KEY);
     return stored ? parseDiagnosticLogFilters(JSON.parse(stored)) : cloneDiagnosticLogFilters(DEFAULT_DIAGNOSTIC_LOG_FILTERS);
   } catch {
     return cloneDiagnosticLogFilters(DEFAULT_DIAGNOSTIC_LOG_FILTERS);
@@ -196,14 +188,10 @@ export function loadDiagnosticLogFilters(): DiagnosticLogFilters {
 }
 
 export function persistDiagnosticLogFilters(filters: DiagnosticLogFilters): void {
-  try {
-    localStorageOrUndefined()?.setItem(
-      DIAGNOSTIC_LOG_FILTERS_KEY,
-      JSON.stringify(cloneDiagnosticLogFilters(filters)),
-    );
-  } catch {
-    // Private or locked-down WebViews may deny storage; live filters still work.
-  }
+  writeDualStorage(
+    DIAGNOSTIC_LOG_FILTERS_KEY,
+    JSON.stringify(cloneDiagnosticLogFilters(filters)),
+  );
 }
 
 export function diagnosticLogUrl(

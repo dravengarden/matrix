@@ -150,7 +150,7 @@ function transcriptReaderSx({
     pb: bottomInset ?? "12px",
     scrollPaddingBottom: bottomInset ?? "12px",
     lineHeight,
-    fontFamily: "var(--cowboy-reading-font, inherit)",
+    fontFamily: "var(--matrix-reading-font, var(--cowboy-reading-font, inherit))",
     outline: "none",
     overscrollBehavior: "contain",
     overflowAnchor: "none",

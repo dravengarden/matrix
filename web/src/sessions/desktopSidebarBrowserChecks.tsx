@@ -513,7 +513,7 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     );
     for (const item of [parent, row("draft:sidebar-draft")]) {
       const status = item.querySelector<HTMLElement>("[data-desktop-row-status]")!;
-      const grip = item.querySelector<HTMLElement>(".cowboy-session-grip")!;
+      const grip = item.querySelector<HTMLElement>(".matrix-session-grip")!;
       check(getComputedStyle(status).opacity === "1", "normal status must remain visible");
       check(
         getComputedStyle(grip).opacity === "0" && getComputedStyle(grip).pointerEvents === "none",

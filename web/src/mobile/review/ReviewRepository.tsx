@@ -336,7 +336,7 @@ export function ReviewRepository({
 
   return (
     <Stack sx={{ position: "relative", height: 1, minHeight: 0,
-      pt: embedded ? 0 : "var(--cowboy-system-top-clearance)",
+      pt: embedded ? 0 : "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance))",
       pl: "env(safe-area-inset-left, 0px)",
       pr: "env(safe-area-inset-right, 0px)",
     }}>

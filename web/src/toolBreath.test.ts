@@ -59,7 +59,7 @@ test("only a running card animates, completed cards stay neutral, and statuses s
     assertEquals(doing["animation"], "none");
     assertEquals(pending["animation"], "none");
     assertEquals(done["animation"], "none");
-    assert(String(doingAfter["animation"]).includes("cowboy-thought-sweep"));
+    assert(String(doingAfter["animation"]).includes("matrix-thought-sweep"));
     assert(String(doingAfter["animation"]).includes("linear"));
     assertEquals(doingAfter["backgroundSize"], "340% 2px, 340% 100%");
     const beamLayer = String(doingAfter["backgroundImage"]).split("radial-gradient")[0] ?? "";

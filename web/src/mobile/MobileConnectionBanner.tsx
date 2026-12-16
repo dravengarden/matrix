@@ -15,7 +15,7 @@ import { canApplyUpdateNow } from "./shell/mobileShellStore";
 import { useClientUpdateSettings } from "../clientUpdatePreferences";
 import { markUpdateSwapping } from "../updateAttempt";
 import {
-  fetchReadyCowboyVersion,
+  fetchReadyMatrixVersion,
   mobileUpdateAnnouncement,
   mobileUpdateBanner,
   type MobileUpdatePhase,
@@ -67,7 +67,7 @@ export function MobileConnectionBanner(
       const registration = "serviceWorker" in navigator
         ? await navigator.serviceWorker.getRegistration()
         : undefined;
-      const version = await fetchReadyCowboyVersion(
+      const version = await fetchReadyMatrixVersion(
         undefined,
         registration?.waiting?.scriptURL,
       );
@@ -115,7 +115,7 @@ export function MobileConnectionBanner(
         data-cowboy-update-hairline={String(Math.round(share * 100))}
         sx={(theme) => ({
           position: "absolute",
-          top: "var(--cowboy-system-top-clearance, 0px)",
+          top: "var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px))",
           left: 0,
           right: 0,
           height: 3,
@@ -157,7 +157,7 @@ export function MobileConnectionBanner(
         gap: 1,
         px: 2,
         py: 0.75,
-        pt: "calc(var(--cowboy-system-top-clearance, 0px) + 6px)",
+        pt: "calc(var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance, 0px)) + 6px)",
         color: update.phase === "rejected" ? "warning.contrastText" : "var(--cb-accent-onSolid)",
         fontSize: "0.8125rem",
         fontWeight: 600,

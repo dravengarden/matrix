@@ -1,4 +1,5 @@
 import { apiFetchJson } from "./api/httpClient";
+import { clearDualStorage, readDualStorage } from "./storageCompat";
 import { useEffect, useRef, useState } from "react";
 import {
   fetchProviderAccountRevocationRaw,
@@ -79,7 +80,8 @@ export function useSubscriptionRevocationController({
   const [error, setError] = useState("");
   const alive = useRef(false);
   const locked = useRef(false);
-  const key = `cowboy:subscription-revocation:${owner}:${account}`;
+  const key = `matrix:subscription-revocation:${owner}:${account}`;
+  const legacyKey = `cowboy:subscription-revocation:${owner}:${account}`;
   const path = `/api/provider-accounts/${account}/revocation`;
   const current = () =>
     alive.current && !productSessionSignal().aborted && productSyncPrincipal() === owner;
@@ -87,7 +89,7 @@ export function useSubscriptionRevocationController({
   useEffect(() => {
     alive.current = true;
     try {
-      const saved = sessionStorage.getItem(key);
+      const saved = readDualStorage(key, legacyKey, sessionStorage);
       if (saved) {
         const input: unknown = JSON.parse(saved);
         if (!validRevocationPending(input, dataset)) throw new Error();
@@ -162,7 +164,7 @@ export function useSubscriptionRevocationController({
               value.error?.code ?? "",
             )
           ) {
-            sessionStorage.removeItem(key);
+            clearDualStorage(key, legacyKey, sessionStorage);
             setPending(undefined);
             onChange();
             await read();
@@ -179,7 +181,7 @@ export function useSubscriptionRevocationController({
           ) {
             throw new Error("Revocation response does not match this account.");
           }
-          sessionStorage.removeItem(key);
+          clearDualStorage(key, legacyKey, sessionStorage);
           setPending(undefined);
         }
       }

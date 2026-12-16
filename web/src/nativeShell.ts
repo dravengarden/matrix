@@ -1,4 +1,5 @@
 import { clientCause, recordActionFailure } from "./clientFailure";
+import { readNativeFunction, readNativeGlobal } from "./nativeBridge";
 // Did the native Tauri layer install WKWebView keyboard resizing?
 //
 // `CowboyNativeTweaks.mm` injects this dedicated flag at document-start only
@@ -11,8 +12,13 @@ import { clientCause, recordActionFailure } from "./clientFailure";
 // work-items/archive/2026/07/cowboy-native-keyboard-ime.
 export function isNativeShell(): boolean {
   if (typeof window === "undefined") return false;
-  return (window as { __cowboyNativeShell?: boolean }).__cowboyNativeShell ===
-    true;
+  return (
+    readNativeGlobal<boolean>(
+      "__matrixNativeShell",
+      "__cowboyNativeShell",
+      window as unknown as Record<string, unknown>,
+    ) === true
+  );
 }
 
 interface NativeClipboardImageStatusPayload {
@@ -40,12 +46,6 @@ export interface NativeClipboardImageReadOutcome {
   state: "ok" | "empty" | "invalid_payload" | "missing_bridge" | "bridge_error";
 }
 
-interface CowboyNativeClipboardWindow extends Window {
-  __cowboyReadClipboard?: () => Promise<unknown>;
-  __cowboyClipboardImageStatus?: () => Promise<unknown>;
-  __cowboyReadClipboardImages?: () => Promise<unknown>;
-}
-
 export interface NativeClipboardImageStatus {
   supported: boolean;
   hasImages: boolean;
@@ -56,29 +56,57 @@ export interface NativeClipboardImageStatus {
   changeCount: number;
 }
 
-function nativeClipboardWindow(): CowboyNativeClipboardWindow {
+function nativeClipboardRoot(): Record<string, unknown> {
   // `globalThis` is the Window in browsers and remains harmless in tests/SSR,
   // where the injected bridge properties are simply absent.
-  return globalThis as unknown as CowboyNativeClipboardWindow;
+  return globalThis as unknown as Record<string, unknown>;
+}
+
+function readClipboardFn(root = nativeClipboardRoot()): (() => Promise<unknown>) | undefined {
+  return readNativeFunction<() => Promise<unknown>>(
+    "__matrixReadClipboard",
+    "__cowboyReadClipboard",
+    root,
+  );
+}
+
+function clipboardImageStatusFn(
+  root = nativeClipboardRoot(),
+): (() => Promise<unknown>) | undefined {
+  return readNativeFunction<() => Promise<unknown>>(
+    "__matrixClipboardImageStatus",
+    "__cowboyClipboardImageStatus",
+    root,
+  );
+}
+
+function readClipboardImagesFn(
+  root = nativeClipboardRoot(),
+): (() => Promise<unknown>) | undefined {
+  return readNativeFunction<() => Promise<unknown>>(
+    "__matrixReadClipboardImages",
+    "__cowboyReadClipboardImages",
+    root,
+  );
 }
 
 /** Whether this shell can probe image availability without reading payloads. */
 export function supportsNativeClipboardImages(): boolean {
-  const root = nativeClipboardWindow();
-  return typeof root.__cowboyClipboardImageStatus === "function" &&
-    typeof root.__cowboyReadClipboardImages === "function";
+  const root = nativeClipboardRoot();
+  return clipboardImageStatusFn(root) !== undefined &&
+    readClipboardImagesFn(root) !== undefined;
 }
 
 /** Metadata-only pasteboard probe used to render the exact disabled state. */
 export async function nativeClipboardImageStatus(): Promise<
   NativeClipboardImageStatus
 > {
-  const root = nativeClipboardWindow();
-  const bridge = root.__cowboyClipboardImageStatus;
-  const canReadText = typeof root.__cowboyReadClipboard === "function";
+  const root = nativeClipboardRoot();
+  const bridge = clipboardImageStatusFn(root);
+  const canReadText = readClipboardFn(root) !== undefined;
   if (
-    typeof bridge !== "function" ||
-    typeof root.__cowboyReadClipboardImages !== "function"
+    bridge === undefined ||
+    readClipboardImagesFn(root) === undefined
   ) {
     return {
       supported: false,
@@ -139,7 +167,7 @@ export function nativeClipboardPasteAvailable(
 
 /** Read plain text only after the user taps the dedicated Paste action. */
 export async function readNativeClipboardText(): Promise<string> {
-  const bridge = nativeClipboardWindow().__cowboyReadClipboard;
+  const bridge = readClipboardFn();
   if (typeof bridge !== "function") return "";
   try {
     const value = await bridge();
@@ -182,7 +210,7 @@ export function nativeClipboardImageFiles(raw: unknown): File[] {
 export async function readNativeClipboardImageOutcome(): Promise<
   NativeClipboardImageReadOutcome
 > {
-  const bridge = nativeClipboardWindow().__cowboyReadClipboardImages;
+  const bridge = readClipboardImagesFn();
   if (typeof bridge !== "function") {
     return {
       files: [],

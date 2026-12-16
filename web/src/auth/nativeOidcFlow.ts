@@ -1,7 +1,9 @@
+import { addDualEventListener } from "../nativeBridge";
 import {
   closeAuthenticationBrowser,
   hasNativeAuthenticationBrowser,
   hasNativeExternalOpener,
+  MATRIX_NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
   NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
   openAuthenticationUrlConfirmed,
 } from "../openExternal";
@@ -208,7 +210,9 @@ export async function runNativeOidc(
   const cancel = (): void => flow.abort();
   if (signal?.aborted) cancel();
   signal?.addEventListener("abort", cancel, { once: true });
-  globalThis.addEventListener(
+  const offClosed = addDualEventListener(
+    globalThis,
+    MATRIX_NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
     NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
     cancel,
   );
@@ -222,10 +226,7 @@ export async function runNativeOidc(
     // native message. Older shells may report programmatic dismissal as a
     // user close, so detach that cancellation signal before asking UIKit to
     // close the sheet.
-    globalThis.removeEventListener(
-      NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
-      cancel,
-    );
+    offClosed();
     closeAuthenticationBrowser();
   };
   try {
@@ -255,10 +256,7 @@ export async function runNativeOidc(
     throw reason;
   } finally {
     signal?.removeEventListener("abort", cancel);
-    globalThis.removeEventListener(
-      NATIVE_AUTHENTICATION_BROWSER_CLOSED_EVENT,
-      cancel,
-    );
+    offClosed();
     closeAuthenticationBrowser();
   }
 }

@@ -101,7 +101,9 @@ export function exportDraft(
   let markdown = text;
   for (const attachment of attachments) {
     if (attachment.isImage && attachment.previewUrl?.startsWith("data:")) {
-      markdown = markdown.replaceAll(`cowboy-att:${attachment.id}`, attachment.previewUrl);
+      markdown = markdown
+        .replaceAll(`matrix-att:${attachment.id}`, attachment.previewUrl)
+        .replaceAll(`cowboy-att:${attachment.id}`, attachment.previewUrl);
     }
   }
   const name = `${title.replace(/[\\/:*?"<>|]/g, "-") || "Untitled"}.md`;

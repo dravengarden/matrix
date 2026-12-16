@@ -2,23 +2,31 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import {
-  cowboyVersionFromServiceWorkerSource,
-  fetchReadyCowboyVersion,
+  fetchReadyMatrixVersion,
+  matrixVersionFromServiceWorkerSource,
   mobileUpdateAnnouncement,
   mobileUpdateBanner,
 } from "./mobileUpdateVersion.ts";
 
 test("the update bar names the ready service-worker version", () => {
   assertEquals(
-    cowboyVersionFromServiceWorkerSource('const VERSION = "cowboy-v1352";'),
+    matrixVersionFromServiceWorkerSource('const VERSION = "matrix-v1352";'),
+    "matrix-v1352",
+  );
+  assertEquals(
+    matrixVersionFromServiceWorkerSource("const VERSION = 'matrix-v12';"),
+    "matrix-v12",
+  );
+  assertEquals(
+    matrixVersionFromServiceWorkerSource('const VERSION = "cowboy-v1352";'),
     "cowboy-v1352",
   );
   assertEquals(
-    cowboyVersionFromServiceWorkerSource("const VERSION = 'cowboy-v12';"),
+    matrixVersionFromServiceWorkerSource("const VERSION = 'cowboy-v12';"),
     "cowboy-v12",
   );
   assertEquals(
-    cowboyVersionFromServiceWorkerSource("const ASSET_CACHE"),
+    matrixVersionFromServiceWorkerSource("const ASSET_CACHE"),
     undefined,
   );
 });
@@ -121,7 +129,7 @@ test("the mobile bar reads the version and keeps its hooks unconditional", async
 });
 
 test("a waiting worker script wins over the current /sw.js", async () => {
-  const version = await fetchReadyCowboyVersion(
+  const version = await fetchReadyMatrixVersion(
     (url) =>
       Promise.resolve(
         url.includes("waiting")
@@ -131,4 +139,14 @@ test("a waiting worker script wins over the current /sw.js", async () => {
     "https://cowboy.example/sw.js?waiting",
   );
   assertEquals(version, "cowboy-v1353");
+  const matrixVersion = await fetchReadyMatrixVersion(
+    (url) =>
+      Promise.resolve(
+        url.includes("waiting")
+          ? 'const VERSION = "matrix-v2200";'
+          : 'const VERSION = "matrix-v2199";',
+      ),
+    "https://matrix.example/sw.js?waiting",
+  );
+  assertEquals(matrixVersion, "matrix-v2200");
 });

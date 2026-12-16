@@ -95,8 +95,9 @@ export const transcriptScaleStore = {
  * UI unit (which would make nested icons and controls scale twice).
  */
 export function publishTranscriptScale(root: HTMLElement, zoom: string): void {
+  root.style.setProperty("--matrix-transcript-zoom", zoom);
   root.style.setProperty("--cowboy-transcript-zoom", zoom);
-  root.style.setProperty("--cowboy-transcript-layout-unit", "16px");
+  root.style.setProperty("--matrix-transcript-layout-unit", "16px");
   const doc = root.ownerDocument;
   if (!doc.defaultView || !doc.body) return;
   const parsed = Number(zoom);

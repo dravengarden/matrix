@@ -686,7 +686,7 @@ export function InfoContent({
             About
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            cowboy v0.1 — a Provider-driven multi-agent workspace.
+            Matrix v0.1 — a Provider-driven multi-agent workspace.
           </Typography>
         </Stack>
         {aside}

@@ -4,7 +4,7 @@ import {
   UI_ICON,
   UI_RADIUS,
   UI_TOUCH_TARGET,
-  type CowboyUiTokens,
+  type MatrixUiTokens,
   type UiDensity,
   uiSize,
   UI_TYPE,
@@ -49,7 +49,7 @@ function RowSlots({
   subtitle,
   trailing,
 }: {
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   kind: RowKind;
   isTouch: boolean;
   selected: boolean;

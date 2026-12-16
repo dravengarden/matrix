@@ -4,7 +4,7 @@ import { createElement as h, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ThemeProvider, type TooltipProps } from "@mui/material";
 import { HintTooltip, HintTooltipContentOverride } from "../../HintTooltip";
-import { createCowboyTheme } from "../../theme";
+import { createMatrixTheme } from "../../theme";
 import { DesktopFocusLayerStore } from "../../desktop/desktopLayerFocusStore";
 import { AgentsFoldedBadges, AgentsSummaryTooltip } from "../../desktop/tiling/DesktopAgentsGroup";
 import type { StageAgent } from "../../desktop/tiling/agentsModel";
@@ -50,7 +50,7 @@ function render(element: ReactElement, mode: (typeof MODES)[number] = "light"): 
   // Product theme, not a substitute palette or custom test overrides.
   return renderToStaticMarkup(
     h(ThemeProvider, {
-      theme: createCowboyTheme(resolvedTheme(themeForAppearance(mode))),
+      theme: createMatrixTheme(resolvedTheme(themeForAppearance(mode))),
       children: element,
     }),
   );
@@ -226,7 +226,7 @@ test("HintTooltip compact and card contracts share a crisp surface, widget slot 
   }
   assert.equal(
     tooltipLayerZIndex(1400),
-    "calc(max(1400, var(--cowboy-desktop-layer-top-z, 0)) + 1)",
+    "calc(max(1400, var(--matrix-desktop-layer-top-z, 0)) + 1)",
   );
 
   for (const mode of MODES) {
@@ -595,8 +595,8 @@ test("quota metric retains every window/reset and account behind responsive fold
     assert.ok(html.includes(label), label);
   }
   assert.match(html, /var\(--cb-status-error-solid\)/);
-  const theme = createCowboyTheme(resolvedTheme(themeForAppearance("dark")));
-  assert.equal(theme.components?.CowboyQuotaStrip?.defaultProps?.tooltip, QuotaMetricTooltip);
+  const theme = createMatrixTheme(resolvedTheme(themeForAppearance("dark")));
+  assert.equal(theme.components?.MatrixQuotaStrip?.defaultProps?.tooltip, QuotaMetricTooltip);
   const themedStrip = render(h(QuotaStrip, { accounts, density: "compact" }));
   assert.match(themedStrip, /data-ui-quota-strip="compact"/);
   assert.doesNotMatch(themedStrip, /title="OpenAI · Pika/);

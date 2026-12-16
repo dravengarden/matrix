@@ -69,7 +69,7 @@ function preferences(seed: Record<string, string> = {}) {
 const legacy = "cowboy:font-scale";
 const v3 = "cowboy:font-scale-migrated-v3";
 const v4 = "cowboy:font-scale-migrated-v4";
-const display = "cowboy:font-scale-display-v1";
+const display = "matrix:font-scale-display-v1";
 
 test("migration retries an interrupted write without reinterpreting display units", () => {
   const { storage, data } = preferences({ [legacy]: "0.65", [v3]: "1" });
@@ -154,7 +154,7 @@ test("every setting change writes concrete global lengths and an unscaled Markdo
     assertEquals(properties.get("--cowboy-font-scale"), String(physical));
     assertEquals(properties.get("--cowboy-ui-unit"), `${Number((16 * physical).toFixed(4))}px`);
     assertEquals(properties.get("--cowboy-transcript-zoom"), String(physical));
-    assertEquals(properties.get("--cowboy-transcript-layout-unit"), "16px");
+    assertEquals(properties.get("--matrix-transcript-layout-unit"), "16px");
     assertEquals(properties.get("--cowboy-reading-line-height"), "1.6");
   }
 });
@@ -163,7 +163,7 @@ test("the Desktop unit follows the UI unit while touch layout keeps its pixel di
   const surface = await readFile(new URL("surface/SurfaceProfile.tsx", import.meta.url), "utf8");
   assertStringIncludes(
     surface,
-    'profile.kind === "desktop" ? "var(--cowboy-ui-unit, 1rem)" : "16px"',
+    '"var(--matrix-ui-unit, var(--cowboy-ui-unit, 1rem))"',
   );
 });
 

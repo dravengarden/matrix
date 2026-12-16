@@ -3,21 +3,21 @@ import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert";
 import {
   COWBOY_SKILL_COMMANDS,
-  expandCowboySkillCommand,
-  mergeCowboySkillCommands,
+  expandMatrixSkillCommand,
+  mergeMatrixSkillCommands,
 } from "./cowboySkillExpansion";
 
 test("registered Matrix skills expand once and preserve explicit requests", () => {
   for (const command of COWBOY_SKILL_COMMANDS) {
     const id = command.name.slice(7);
-    const expanded = expandCowboySkillCommand(` /${command.name}\nPlease verify.\nKeep scope.`);
+    const expanded = expandMatrixSkillCommand(` /${command.name}\nPlease verify.\nKeep scope.`);
     assertEquals(
       expanded,
       `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).\n\nPlease verify.\nKeep scope.`,
     );
-    assertEquals(expandCowboySkillCommand(expanded), expanded);
-    assertEquals(expandCowboySkillCommand(` /cowboy:${id}\nPlease verify.\nKeep scope.`), expanded);
-    assertEquals(expandCowboySkillCommand(`/${command.name}`), expanded.split("\n\n")[0]);
+    assertEquals(expandMatrixSkillCommand(expanded), expanded);
+    assertEquals(expandMatrixSkillCommand(` /cowboy:${id}\nPlease verify.\nKeep scope.`), expanded);
+    assertEquals(expandMatrixSkillCommand(`/${command.name}`), expanded.split("\n\n")[0]);
   }
 });
 
@@ -32,7 +32,7 @@ test("unknown commands and literal paths do not expand", () => {
     "/tmp/project",
     "please /cowboy:review",
   ]) {
-    assertEquals(expandCowboySkillCommand(text), text);
+    assertEquals(expandMatrixSkillCommand(text), text);
   }
 });
 
@@ -42,9 +42,9 @@ test("picker merges without duplicate commands", () => {
     { name: "cowboy:review", description: "legacy" },
     { name: "compact", description: "compact" },
   ];
-  assertEquals(mergeCowboySkillCommands(native).length, 6);
+  assertEquals(mergeMatrixSkillCommands(native).length, 6);
   assertEquals(
-    mergeCowboySkillCommands(native).some((c) => c.name.startsWith("cowboy:")),
+    mergeMatrixSkillCommands(native).some((c) => c.name.startsWith("cowboy:")),
     false,
   );
   assertEquals(native.length, 3);

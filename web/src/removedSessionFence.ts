@@ -2,8 +2,12 @@
 // localStorage key so neither draftStore nor pendingEditStore creates
 // per-session IndexedDB tombstone keys (which would consume key-scan budgets).
 
-const REMOVED_SESSIONS_KEY = "cowboy:removed-sessions";
-const REMOVED_SESSIONS_PREFIX = "cowboy:removed-sessions:";
+import { readDualStorage } from "./storageCompat";
+
+const REMOVED_SESSIONS_KEY = "matrix:removed-sessions";
+const LEGACY_REMOVED_SESSIONS_KEY = "cowboy:removed-sessions";
+const REMOVED_SESSIONS_PREFIX = "matrix:removed-sessions:";
+const LEGACY_REMOVED_SESSIONS_PREFIX = "cowboy:removed-sessions:";
 const MAX_REMOVED_SESSIONS = 256;
 
 type FenceOp = "add" | "clear";
@@ -97,11 +101,19 @@ function applyOpsBounded(
     : ordered;
 }
 
+function legacyKeyFor(key: string): string {
+  if (key === REMOVED_SESSIONS_KEY) return LEGACY_REMOVED_SESSIONS_KEY;
+  if (key.startsWith(REMOVED_SESSIONS_PREFIX)) {
+    return `${LEGACY_REMOVED_SESSIONS_PREFIX}${key.slice(REMOVED_SESSIONS_PREFIX.length)}`;
+  }
+  return key;
+}
+
 function readSharedRemoved(key: string): Set<string> | null {
   const ls = localStore();
   if (ls === null) return null;
   try {
-    const raw = ls.getItem(key);
+    const raw = readDualStorage(key, legacyKeyFor(key), ls);
     if (ls === cachedStorage && key === cachedKey && raw === cachedRaw) return cachedIds;
     cachedStorage = ls;
     cachedKey = key;
@@ -252,7 +264,7 @@ export function isSessionRemoved(sessionId: string): boolean {
 if (typeof globalThis.addEventListener === "function") {
   globalThis.addEventListener("storage", (event: StorageEvent) => {
     const key = currentKey();
-    if (event.key !== key) return;
+    if (event.key !== key && event.key !== legacyKeyFor(key)) return;
     cachedRaw = undefined;
     const shared = readSharedRemoved(key);
     if (shared !== null && shared.size > 0) notifyListeners(shared);

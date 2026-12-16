@@ -32,7 +32,7 @@ export function TextareaCompletionPopup({
         ...(!caretPlacement && {
           maxHeight:
             anchorTop > 0
-              ? `clamp(120px, calc(${String(anchorTop)}px - var(--cowboy-system-top-clearance) - 12px), 40vh)`
+              ? `clamp(120px, calc(${String(anchorTop)}px - var(--matrix-system-top-clearance, var(--cowboy-system-top-clearance)) - 12px), 40vh)`
               : "40vh",
         }),
         overflowY: "auto",

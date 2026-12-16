@@ -109,7 +109,7 @@ export function ExperimentsPanelView({
           </Typography>
           <Typography variant="caption" color="text.secondary">
             Read-only configuration &amp; telemetry verdicts. Author specs via Matrix MCP or{" "}
-            <code>cowboy experiments apply</code>.
+            <code>matrix experiments apply</code>.
           </Typography>
         </Box>
         <Stack direction="row" spacing={0.75} alignItems="center">
@@ -133,7 +133,7 @@ export function ExperimentsPanelView({
             No experiments configured yet
           </Typography>
           <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
-            Apply a declarative JSON or TOML spec with <code>cowboy experiments apply spec.toml</code>{" "}
+            Apply a declarative JSON or TOML spec with <code>matrix experiments apply spec.toml</code>{" "}
             or ask an agent to draft one via <code>control.experiments.create</code> (live activation
             always requires human approval).
           </Typography>

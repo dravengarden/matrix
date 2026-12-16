@@ -4,12 +4,13 @@ import { shortcutKey } from "./desktop/commands/imeShortcut";
 import { INPUT_PICKER_CLAIMS } from "./desktop/commands/inputPickerNavigation";
 import { handleWorkspaceOptionsKey } from "./desktop/commands/workspacePickerKeys";
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { readDualStorage, writeDualStorage } from "./storageCompat";
 import { SurfaceContext } from "./surface/SurfaceProfile";
 import { CockpitTextField } from "./desktop/modalCockpitViews";
 import { Action } from "./ui/primitives/Action";
 import { DropdownCaret } from "./ui/primitives/DropdownCaret";
 import { useUiTokens } from "./ui/primitives/useUiTokens";
-import { type CowboyUiTokens, uiSize } from "./ui/tokens/designTokens";
+import { type MatrixUiTokens, uiSize } from "./ui/tokens/designTokens";
 import {
   InputPickerFooter,
   InputPickerSearchBar,
@@ -112,7 +113,7 @@ function workspaceOptionRow({
   onFocus,
   onActivate,
 }: {
-  tokens: CowboyUiTokens;
+  tokens: MatrixUiTokens;
   option: WorkspaceOption;
   value: string;
   label: string;
@@ -222,6 +223,7 @@ export function WorkspacePicker({
   configuredDefault,
   onDefaultChange,
   hierarchyPreferenceKey,
+  legacyHierarchyPreferenceKey,
   clearable = false,
   cockpit = false,
   compact = false,
@@ -231,6 +233,7 @@ export function WorkspacePicker({
   cockpit?: boolean;
   compact?: boolean;
   hierarchyPreferenceKey?: string;
+  legacyHierarchyPreferenceKey?: string;
   entries: readonly WorkspaceEntry[];
   value: string;
   onChange: (value: string) => void;
@@ -242,6 +245,9 @@ export function WorkspacePicker({
   // preference must not inherit a flat directory picker from an older flow.
   const preferenceKey =
     hierarchyPreferenceKey ??
+    (label === "Project" ? "matrix.projectHierarchy" : "matrix.workspaceHierarchy");
+  const legacyPreferenceKey =
+    legacyHierarchyPreferenceKey ??
     (label === "Project" ? "cowboy.projectHierarchy" : "cowboy.workspaceHierarchy");
   const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const tokens = useUiTokens();
@@ -253,13 +259,9 @@ export function WorkspacePicker({
   const [path, setPath] = useState<string[]>([]);
   const [search, setSearch] = useState("");
   const [showHidden, setShowHidden] = useState(false);
-  const [hierarchical, setHierarchical] = useState(() => {
-    try {
-      return localStorage.getItem(preferenceKey) !== "false";
-    } catch {
-      return true;
-    }
-  });
+  const [hierarchical, setHierarchical] = useState(
+    () => readDualStorage(preferenceKey, legacyPreferenceKey) !== "false",
+  );
   const visibleEntries = useMemo(
     () => visibleWorkspaceEntries(entries, value, showHidden),
     [entries, showHidden, value],
@@ -522,7 +524,7 @@ export function WorkspacePicker({
                     setPath([]);
                     setActiveKey(null);
                     try {
-                      localStorage.setItem(preferenceKey, String(checked));
+                      writeDualStorage(preferenceKey, String(checked));
                     } catch {
                       /* optional preference */
                     }
