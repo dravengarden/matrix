@@ -287,7 +287,7 @@ contracts in chg-tn61bc as Role Cards. A Preset supplies model and effort
 only. An explicit Agent never falls through to another Agent.
 
 Apply req-e1000d and req-cx63rb to the quota, tier and model checks below.
-Exclude agent-ineligible targets under req-4q5fn1 before automatic selection.
+Exclude agent-ineligible targets under req-ap7s01 and req-4q5fn1 before automatic selection.
 Use the single chg-tn61bc resolver. Intersect candidates with role requirements,
 risk and family rules, Skill Config priorities, account initiation permission,
 availability, quota and placement. Preserve resolver Provider order and use
@@ -303,15 +303,20 @@ Keep existing Automation model semantics and legacy non-Route selection.
 
 - Verified-by: manual:Compare single and multi-candidate dispatch, pinned recovery, denied overrides, missing Role Cards and exhausted candidates against resolver receipts.
 
-### req-4q5fn1: Reserve Matrix Pi for interactive use
+### req-4q5fn1: Matrix Pi Providers honor owner-gated agent-initiated use
 
-For `matrix-pi` and every Provider beginning with `matrix-pi-`, deny
-`AgentInitiated` with `agent_initiated_use_denied` before creating a session
-or dispatching work. This overrides both explicit account allow and the
-subscription default in chg-2jrrag. Cover creation, delegation, managed
-calls, children and automations. Skip these targets in automatic selection
-and report `agent_initiated: false`, `usable: false` and the denial reason
-to agents through `agents.list`. Preserve account metadata and interactive
-Web and CLI admission. Other Providers retain their account policy.
+For `matrix-pi` and every Provider beginning with `matrix-pi-`, resolve
+`AgentInitiated` admission through `req-ap7s01` using the signed Account method
+proof and the owner's stored `agent_initiated_use` preference rather than a
+hardcoded Provider-wide block: API-key Accounts default to `deny`, subscription
+Accounts (such as `matrix-pi-gemini`) default to `allow`, owner allow/deny
+toggles take effect across creation, delegation, managed calls, children,
+automations, supply admission, and `GET /api/provider-accounts`, and missing or
+contradictory signed method evidence fails closed to `deny`. Exclude Accounts
+whose effective policy is `deny` from automatic selection and report their
+effective `agent_initiated` eligibility through `agents.list`. Preserve
+interactive Web and CLI admission and person-only write enforcement for
+`SetAgentInitiatedUse`.
 
-- Verified-by: manual:Check both caller kinds for bare Matrix Pi and its Anthropic, Gemini, OpenAI and DeepSeek variants, including explicit allow and subscription defaults. Confirm discovery and automatic selection agree and all three first-party subscriptions remain eligible.
+- Verified-by: test:matrix_pi_gemini_subscription_defaults_to_allow_and_honors_live_owner_toggles
+- Verified-by: test:matrix_pi_api_key_accounts_default_to_deny_and_honor_owner_allow_toggle
