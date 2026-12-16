@@ -2,12 +2,11 @@ import { useLayoutEffect, useRef } from "react";
 import { PromptDestinationContext, usePromptDestination, type PromptDestination } from "../prompt/nonMainSend";
 import { AgentChangeNotice } from "../../agents/AgentsNavigation";
 import { Box, Stack } from "@mui/material";
-import { KeyboardDoubleArrowLeft, Refresh } from "@mui/icons-material";
+import { KeyboardDoubleArrowLeft } from "@mui/icons-material";
 import { ChromeAction, Notice, uiSize, useUiTokens } from "../../ui";
 import { DesktopComposer } from "../DesktopComposer";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { paneChromeOwnsFocus } from "../verticalWorkspaceRegion";
-import { useDesktopCommandActions } from "../commands/DesktopCommandProvider";
 import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { DesktopPromptRunConfigStrip } from "../prompt/DesktopPromptRunConfigStrip";
@@ -51,7 +50,6 @@ export function DesktopStagePrompt() {
     workspace.focusedRegion,
     "prompt",
   );
-  const { execute } = useDesktopCommandActions();
   const target =
     stage.root && stage.prompt.bound ? stage.sessions.get(stage.prompt.bound.sessionId) : undefined;
   const show = stage.geometry.promptW > 0;
@@ -98,15 +96,6 @@ export function DesktopStagePrompt() {
         >
           <DesktopPromptTargetMenu />
           <Box sx={{ flex: 1, minWidth: 0 }} />
-          <ChromeAction
-            icon={<Refresh />}
-            shortcut="␣TL"
-            label="Reload focused session runtime"
-            scope="region"
-            inScope={promptFocused}
-            disabled={!stage.focusedTab?.surface.sessionId}
-            onClick={() => execute("topbar.reload", { anyScope: true })}
-          />
           <ChromeAction
             icon={<KeyboardDoubleArrowLeft />}
             shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.togglePrompt).join(" ")}

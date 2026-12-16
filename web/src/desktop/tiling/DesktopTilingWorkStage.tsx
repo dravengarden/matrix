@@ -146,7 +146,6 @@ function StageReaderLifecycle({
     () => (focused ? workspace : { ...workspace, focusedRegion: null }),
     [focused, inScope, vimEligible],
   );
-  const promptVisible = stage.hasPrompt && stage.geometry.promptW > 0;
   const lifecycleInScope =
     stage.hasPrompt && stage.prompt.bound !== null && (readerOwnsKeys ? focused : promptOwns);
   const lifecycle = writable
@@ -171,12 +170,10 @@ function StageReaderLifecycle({
             open: promptOwns ? () => requestPromptClear(session.id) : actions.clear.open,
           },
         }),
-        ...(!promptVisible && {
-          reload: {
-            inScope: focused,
-            open: () => stage.reloadPane(paneId),
-          },
-        }),
+        reload: {
+          inScope: focused,
+          open: () => stage.reloadPane(paneId),
+        },
         ...(providerUpdate && {
           providerUpdate: {
             version: providerUpdate.version,

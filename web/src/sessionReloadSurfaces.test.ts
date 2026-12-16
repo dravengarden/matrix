@@ -175,7 +175,7 @@ test("crashed status bar offers confirmed Reload only for non-recoverable crashe
   assertEquals(statusBarSource.includes("reloadSession("), false);
 });
 
-test("reader dock exposes Reload with ␣TL only when the Prompt pane is folded", () => {
+test("reader dock is the single always-visible Reload home with ␣TL", async () => {
   const noop = (): void => {};
   const renderDock = (withReload: boolean): string =>
     renderToStaticMarkup(
@@ -201,16 +201,22 @@ test("reader dock exposes Reload with ␣TL only when the Prompt pane is folded"
       ),
     );
 
-  const foldedHtml = renderDock(true);
-  assert(foldedHtml.includes('data-dock-action="reload"'));
-  assert(foldedHtml.includes("Reload session runtime"));
-  assert(foldedHtml.includes("␣TL"));
+  const withReloadHtml = renderDock(true);
+  assert(withReloadHtml.includes('data-dock-action="reload"'));
+  assert(withReloadHtml.includes("Reload session runtime"));
+  assert(withReloadHtml.includes("␣TL"));
 
-  const openPromptHtml = renderDock(false);
-  assertEquals(openPromptHtml.includes('data-dock-action="reload"'), false);
+  const withoutReloadHtml = renderDock(false);
+  assertEquals(withoutReloadHtml.includes('data-dock-action="reload"'), false);
 
-  // StageReaderLifecycle passes reload only while the Prompt pane is hidden, and uses stage.reloadPane (which opens SessionReloadDialog).
-  assert(workStageSource.includes("const promptVisible = stage.hasPrompt && stage.geometry.promptW > 0;"));
-  assert(workStageSource.includes("...(!promptVisible && {"));
+  // StageReaderLifecycle always provides reload for writable sessions via stage.reloadPane (which opens SessionReloadDialog),
+  // and DesktopStagePrompt no longer duplicates the ␣TL button in the Prompt header.
+  assert(workStageSource.includes("reload: {"));
   assert(workStageSource.includes("open: () => stage.reloadPane(paneId),"));
+  assertEquals(workStageSource.includes("!promptVisible"), false);
+  const promptSource = await readFile(
+    new URL("./desktop/tiling/DesktopStagePrompt.tsx", import.meta.url),
+    "utf8",
+  );
+  assertEquals(promptSource.includes('shortcut="␣TL"'), false);
 });
