@@ -767,11 +767,8 @@ mod branch_resolution_tests {
         git(repo.path(), &["add", "README.md"]);
         git(repo.path(), &["commit", "-q", "-m", "init"]);
 
-        // Legacy Machine created legacy-prefixed branch: must record actual branch, never guessed canonical.
-        let legacy_branch = format!(
-            "{}sess-legacy",
-            crate::session_workspace::LEGACY_SESSION_BRANCH_PREFIX
-        );
+        // Legacy Machine created a non-canonical prefixed branch: must record actual branch, never guessed canonical.
+        let legacy_branch = "legacy-peer/sess-legacy".to_owned();
         git(repo.path(), &["checkout", "-qb", &legacy_branch]);
         let cwd = repo.path().to_string_lossy().into_owned();
         assert_eq!(
