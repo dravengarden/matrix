@@ -419,8 +419,23 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
     assert!(requires_supply_evidence("matrix-pi"));
     db.execute_for_test("UPDATE account_metadata SET custody='machine_native'")
         .await?;
+    assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
     assert!(request(Initiator::Person).sign(&db, &auth).await.is_err());
     db.execute_for_test("UPDATE account_metadata SET custody='portable'")
+        .await?;
+    Admission {
+        operation_id: "agent-allowed",
+        ..request(Initiator::Agent)
+    }
+    .sign(&db, &auth)
+    .await?;
+    Admission {
+        operation_id: "manual",
+        ..request(Initiator::Person)
+    }
+    .sign(&db, &auth)
+    .await?;
+    db.execute_for_test("UPDATE account_metadata SET agent_initiated_use=NULL")
         .await?;
     assert_eq!(
         request(Initiator::Agent)
@@ -431,15 +446,6 @@ async fn supply_cloudflare_from_catalog_to_signed_launch() -> Result<()> {
             .to_string(),
         "agent_initiated_use_denied"
     );
-    Admission {
-        operation_id: "manual",
-        ..request(Initiator::Person)
-    }
-    .sign(&db, &auth)
-    .await?;
-    db.execute_for_test("UPDATE account_metadata SET agent_initiated_use=NULL")
-        .await?;
-    assert!(request(Initiator::Agent).sign(&db, &auth).await.is_err());
     let frame = request(Initiator::Person).sign(&db, &auth).await?;
     assert_eq!(frame.launch.offering_id, choice.offering_id);
     assert_eq!(frame.launch.projection, projection);

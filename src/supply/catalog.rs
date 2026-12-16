@@ -50,8 +50,7 @@ pub struct Admission<'a> {
 impl Admission<'_> {
     fn verify_method(&self, row: &crate::store::reader_floor::AccountMetadata) -> Result<String> {
         use crate::store::provider_accounts::agent_use::{
-            AgentInitiatedUse, effective_agent_initiated_use, interactive_only, pi_methods,
-            verified_default,
+            AgentInitiatedUse, effective_agent_initiated_use, pi_methods, verified_default,
         };
         let (digest, manifest) = self
             .catalog
@@ -64,9 +63,7 @@ impl Admission<'_> {
         );
         ensure!(
             self.initiator == Initiator::Person
-                || (!interactive_only(&manifest.id)
-                    && effective_agent_initiated_use(Some(row), &methods)
-                        == AgentInitiatedUse::Allow),
+                || effective_agent_initiated_use(Some(row), &methods) == AgentInitiatedUse::Allow,
             "agent_initiated_use_denied"
         );
         Ok(digest)

@@ -1,6 +1,7 @@
 use super::*;
 use crate::server::capability_exposure::test_support::OWNER_ID;
 use crate::store::provider_accounts::{Change as AccountChange, Mutation, MutationResult};
+use cowboy_provider_sdk as provider_sdk;
 
 pub(super) use super::tests_support::seed;
 
@@ -401,7 +402,7 @@ async fn web_agent_contract_round_trips_the_owner_form() -> Result<()> {
         .credential_schema;
     db.backfill_account_groups(OWNER_ID, |_| {
         Some(crate::store::provider_accounts::identities::Method {
-            kind: cowboy_provider_sdk::backend::CredentialKind::Subscription,
+            kind: provider_sdk::backend::CredentialKind::Subscription,
             schema: schema.clone(),
         })
     })
@@ -736,52 +737,176 @@ async fn api_key_accounts_refuse_every_agent_initiated_entry_point() -> Result<(
         })
     ));
 
-    // Pi stays owner-only even with an explicit account opt-in.
+    // The owner allows it; every path admits again.
     set_use(state, &account, Allow, "allow-anthropic").await;
-    assert_eq!(
-        initiated::child_allowed(state, &parent)
-            .await
-            .unwrap_err()
-            .code,
-        initiated::DENIED
+    assert!(initiated::child_allowed(state, &parent).await.is_ok());
+    let (status, body) = create(crate::prompt_origin::RequestCaller::agent("parent")).await;
+    assert_ne!(
+        body["error"]["code"], "agent_initiated_use_denied",
+        "{status} {body}"
     );
-    let (_, body) = create(crate::prompt_origin::RequestCaller::agent("parent")).await;
-    assert_eq!(body["error"]["code"], initiated::DENIED);
+    // ...and a later switch back refuses new admissions again.
     set_use(state, &account, Deny, "deny-anthropic").await;
     assert!(initiated::child_allowed(state, &parent).await.is_err());
     Ok(())
 }
 
+async fn seed_pi_account(
+    state: &AppState,
+    provider: &str,
+    raw_manifest: &str,
+) -> Result<crate::provider_account::ProviderAccountId> {
+    let report = crate::config::check_text(
+        crate::config::Scope::Service,
+        "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+        None,
+    );
+    state.service_config.reload(&report).unwrap();
+    let src: provider_sdk::StandardProviderSource = serde_json::from_str(raw_manifest)?;
+    let package = provider_sdk::build_package(src.compile()?)?;
+    state.provider_catalog.install_fixture_package(package);
+    let db = store(state)?;
+    let rev = db.provider_accounts(OWNER_ID).await?.revision;
+    provider_accounts::update_value(
+        &state.accounts,
+        OWNER_ID,
+        &format!("create-{provider}"),
+        &Mutation {
+            expected_revision: rev,
+            change: AccountChange::Create {
+                provider_id: provider.into(),
+                label: provider.into(),
+            },
+        },
+    )
+    .await
+    .map_err(|code| anyhow::anyhow!(code))?;
+    let registry = db.provider_accounts(OWNER_ID).await?;
+    Ok(registry
+        .accounts
+        .into_iter()
+        .find(|a| a.provider_id == provider)
+        .context("seeded Pi account missing")?
+        .id)
+}
+
 #[tokio::test]
-async fn pi_is_interactive_only_while_first_party_subscriptions_allow_agents() -> Result<()> {
+async fn matrix_pi_gemini_subscription_defaults_to_allow_and_honors_live_owner_toggles()
+-> Result<()> {
+    use crate::store::provider_accounts::agent_use::AgentInitiatedUse::{Allow, Deny};
     let fixture = peer_notices::tests::fixture().await;
     let state = &fixture.state;
-    for provider in [
-        "matrix-pi",
-        "matrix-pi-anthropic",
+    let account = seed_pi_account(
+        state,
         "matrix-pi-gemini",
-        "matrix-pi-openai",
-        "matrix-pi-deepseek",
-        "matrix-pi-future",
-        "codex",
-        "claude-code",
-        "antigravity",
+        include_str!("../../../../plugins/matrix-pi-gemini/provider.json"),
+    )
+    .await?;
+    let metadata = store(state)?
+        .account_metadata(OWNER_ID, account.as_str())
+        .await?
+        .unwrap();
+    assert_eq!(metadata.kind, "subscription");
+    assert_eq!(metadata.vendor, "google");
+    assert_eq!(metadata.agent_initiated_use, None);
+
+    let read = provider_accounts::read_value(&state.accounts, OWNER_ID)
+        .await
+        .unwrap();
+    assert_eq!(read["agent_initiated_use"][account.as_str()], "allow");
+    for caller in [CallerKind::PersonInteractive, CallerKind::AgentInitiated] {
+        agent_initiated_allowed(
+            &state.accounts,
+            OWNER_ID,
+            "matrix-pi-gemini",
+            &account,
+            caller,
+        )
+        .await
+        .unwrap();
+    }
+
+    // Owner toggles to deny: reflected in read_value and enforced at admission.
+    set_use(state, account.as_str(), Deny, "deny-pi-gemini").await;
+    let read = provider_accounts::read_value(&state.accounts, OWNER_ID)
+        .await
+        .unwrap();
+    assert_eq!(read["agent_initiated_use"][account.as_str()], "deny");
+    assert_eq!(
+        agent_initiated_allowed(
+            &state.accounts,
+            OWNER_ID,
+            "matrix-pi-gemini",
+            &account,
+            CallerKind::AgentInitiated,
+        )
+        .await
+        .unwrap_err()
+        .code,
+        initiated::DENIED
+    );
+    agent_initiated_allowed(
+        &state.accounts,
+        OWNER_ID,
+        "matrix-pi-gemini",
+        &account,
+        CallerKind::PersonInteractive,
+    )
+    .await
+    .unwrap();
+
+    // Owner toggles back to allow: reflected in read_value and admitted again.
+    set_use(state, account.as_str(), Allow, "allow-pi-gemini").await;
+    let read = provider_accounts::read_value(&state.accounts, OWNER_ID)
+        .await
+        .unwrap();
+    assert_eq!(read["agent_initiated_use"][account.as_str()], "allow");
+    agent_initiated_allowed(
+        &state.accounts,
+        OWNER_ID,
+        "matrix-pi-gemini",
+        &account,
+        CallerKind::AgentInitiated,
+    )
+    .await
+    .unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+async fn matrix_pi_api_key_accounts_default_to_deny_and_honor_owner_allow_toggle() -> Result<()> {
+    use crate::store::provider_accounts::agent_use::AgentInitiatedUse::{Allow, Deny};
+    let fixture = peer_notices::tests::fixture().await;
+    let state = &fixture.state;
+    for (provider, raw) in [
+        (
+            "matrix-pi-openai",
+            include_str!("../../../../plugins/matrix-pi-openai/provider.json"),
+        ),
+        (
+            "matrix-pi-anthropic",
+            include_str!("../../../../plugins/matrix-pi-anthropic/provider.json"),
+        ),
+        (
+            "matrix-pi-deepseek",
+            include_str!("../../../../plugins/matrix-pi-deepseek/provider.json"),
+        ),
     ] {
-        let account = if matches!(
-            provider,
-            "codex" | "claude-code" | "antigravity" | "matrix-pi-gemini"
-        ) {
-            let (_, id) = seed(state, provider).await?;
-            let metadata = store(state)?
-                .account_metadata(OWNER_ID, &id)
-                .await?
-                .unwrap();
-            assert_eq!(metadata.kind, "subscription", "{provider}");
-            assert_eq!(metadata.agent_initiated_use, None);
-            id.parse().unwrap()
-        } else {
-            Default::default()
-        };
+        let account = seed_pi_account(state, provider, raw).await?;
+        let metadata = store(state)?
+            .account_metadata(OWNER_ID, account.as_str())
+            .await?
+            .unwrap();
+        assert_eq!(metadata.kind, "api_key", "{provider}");
+        assert_eq!(metadata.agent_initiated_use, None, "{provider}");
+        let read = provider_accounts::read_value(&state.accounts, OWNER_ID)
+            .await
+            .unwrap();
+        assert_eq!(
+            read["agent_initiated_use"][account.as_str()],
+            "deny",
+            "{provider}"
+        );
         agent_initiated_allowed(
             &state.accounts,
             OWNER_ID,
@@ -791,21 +916,106 @@ async fn pi_is_interactive_only_while_first_party_subscriptions_allow_agents() -
         )
         .await
         .unwrap();
-        let result = agent_initiated_allowed(
+        assert_eq!(
+            agent_initiated_allowed(
+                &state.accounts,
+                OWNER_ID,
+                provider,
+                &account,
+                CallerKind::AgentInitiated,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            initiated::DENIED,
+            "{provider}"
+        );
+
+        set_use(state, account.as_str(), Allow, &format!("allow-{provider}")).await;
+        let read = provider_accounts::read_value(&state.accounts, OWNER_ID)
+            .await
+            .unwrap();
+        assert_eq!(
+            read["agent_initiated_use"][account.as_str()],
+            "allow",
+            "{provider}"
+        );
+        agent_initiated_allowed(
             &state.accounts,
             OWNER_ID,
             provider,
             &account,
             CallerKind::AgentInitiated,
         )
-        .await;
-        if matches!(provider, "codex" | "claude-code" | "antigravity") {
-            assert!(result.is_ok(), "{provider}");
-        } else {
-            assert_eq!(result.unwrap_err().code, initiated::DENIED, "{provider}");
-        }
+        .await
+        .unwrap();
+
+        set_use(state, account.as_str(), Deny, &format!("deny-{provider}")).await;
+        assert_eq!(
+            agent_initiated_allowed(
+                &state.accounts,
+                OWNER_ID,
+                provider,
+                &account,
+                CallerKind::AgentInitiated,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            initiated::DENIED,
+            "{provider}"
+        );
     }
-    assert!(!initiated::interactive_only("matrix-pilot"));
+
+    // Missing or contradictory metadata still fails closed even with stored allow.
+    for provider in ["matrix-pi", "matrix-pi-future"] {
+        assert_eq!(
+            agent_initiated_allowed(
+                &state.accounts,
+                OWNER_ID,
+                provider,
+                &Default::default(),
+                CallerKind::AgentInitiated,
+            )
+            .await
+            .unwrap_err()
+            .code,
+            initiated::DENIED,
+            "{provider}"
+        );
+    }
+    let db = store(state)?;
+    let openai = db
+        .provider_accounts(OWNER_ID)
+        .await?
+        .accounts
+        .into_iter()
+        .find(|a| a.provider_id == "matrix-pi-openai")
+        .unwrap()
+        .id;
+    set_use(state, openai.as_str(), Allow, "allow-before-corrupt").await;
+    db.execute_for_test(&format!(
+        "UPDATE account_metadata SET kind='subscription' WHERE account_id='{}'",
+        openai.as_str()
+    ))
+    .await?;
+    assert_eq!(
+        initiated::effective_use(&state.accounts, OWNER_ID, "matrix-pi-openai", &openai).await,
+        Deny
+    );
+    assert_eq!(
+        agent_initiated_allowed(
+            &state.accounts,
+            OWNER_ID,
+            "matrix-pi-openai",
+            &openai,
+            CallerKind::AgentInitiated,
+        )
+        .await
+        .unwrap_err()
+        .code,
+        initiated::DENIED
+    );
     Ok(())
 }
 
@@ -919,13 +1129,6 @@ async fn agent_facing_agent_lists_hide_owner_started_only_agents() -> Result<()>
     .await;
     let state = &fixture.state;
     let (id, account) = seed(state, "matrix-pi-anthropic").await?;
-    set_use(
-        state,
-        &account,
-        crate::store::provider_accounts::agent_use::AgentInitiatedUse::Allow,
-        "allow-pi-list",
-    )
-    .await;
     let list = |kind| {
         let state = state.clone();
         async move {
@@ -953,6 +1156,20 @@ async fn agent_facing_agent_lists_hide_owner_started_only_agents() -> Result<()>
     assert_eq!(agent["agent_initiated"], false);
     assert_eq!(agent["usable"], false);
     assert_eq!(agent["unusable_reason"], "agent_initiated_use_denied");
+    // Once the owner opts this API-key Account in, agents see it as usable.
+    set_use(
+        state,
+        &account,
+        crate::store::provider_accounts::agent_use::AgentInitiatedUse::Allow,
+        "allow-pi-list",
+    )
+    .await;
+    let owner = find(&list(crate::prompt_origin::RequestCaller::Person).await);
+    assert_eq!(owner["agent_initiated"], true);
+    assert_eq!(owner["usable"], true);
+    let agent = find(&list(crate::prompt_origin::RequestCaller::agent("parent")).await);
+    assert_eq!(agent["agent_initiated"], true);
+    assert_eq!(agent["usable"], true);
     Ok(())
 }
 

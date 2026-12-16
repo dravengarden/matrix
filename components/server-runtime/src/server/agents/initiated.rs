@@ -65,7 +65,7 @@ async fn label(
         .unwrap_or_else(|| provider.to_owned())
 }
 
-pub use provider_accounts::metadata::{effective_agent_use as effective_use, interactive_only};
+pub use provider_accounts::metadata::effective_agent_use as effective_use;
 
 /// Person-started interactive use is always allowed. Agent-initiated use
 /// needs the owner's `allow` (explicit, or the kind default).

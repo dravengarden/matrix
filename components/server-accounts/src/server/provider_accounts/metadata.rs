@@ -119,8 +119,6 @@ pub(super) async fn refresh(
     }
 }
 
-pub use crate::store::provider_accounts::agent_use::interactive_only;
-
 /// The effective agent-initiated-use policy of one concrete Account
 /// (`req-ap7s01`): the owner's stored value, else the kind default. A stored
 /// value that cannot be read fails closed.
@@ -130,9 +128,6 @@ pub async fn effective_agent_use(
     provider: &str,
     account: &ProviderAccountId,
 ) -> AgentInitiatedUse {
-    if interactive_only(provider) {
-        return AgentInitiatedUse::Deny;
-    }
     let manifest = account_manifest(state, provider).ok();
     let unified = provider == "matrix-pi";
     // Ambient native logins predate the named Account registry.

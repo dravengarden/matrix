@@ -1,5 +1,7 @@
 //! Where a managed child's Agent runtime runs, on which subscription, and
 //! whether it can run now.
+#[cfg(test)]
+use cowboy_provider_sdk as provider_sdk;
 use futures::stream::{self, Stream, StreamExt};
 use std::collections::HashSet;
 use std::future::{Future, ready};
@@ -416,9 +418,6 @@ async fn call_account(
     owner: Option<&str>,
     provider: &str,
 ) -> Result<crate::provider_account::ProviderAccountId, &'static str> {
-    if crate::server::agents::initiated::interactive_only(provider) {
-        return Err(crate::server::agents::initiated::DENIED);
-    }
     // A child runs on its owner's default subscription of the Provider, as a
     // session created without an explicit account would. A named default
     // needs its native login on this Machine; it never falls back.
@@ -1318,8 +1317,8 @@ mod owner_policy_tests {
         .await
         .unwrap();
         for profile in [
-            cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
-            cowboy_provider_sdk::ManagedRuntimeProfile::ImageV1,
+            provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+            provider_sdk::ManagedRuntimeProfile::ImageV1,
         ] {
             let readiness =
                 provider_readiness(state, Some(&owner), "hawk", "hawk", "codex", profile).await;
@@ -1330,6 +1329,142 @@ mod owner_policy_tests {
             call_account(state, Some(&owner), "codex").await,
             Err("agent_initiated_use_denied")
         );
+    }
+
+    #[tokio::test]
+    async fn call_account_honors_matrix_pi_defaults_and_owner_toggles() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        use crate::store::provider_accounts::agent_use::AgentInitiatedUse::{Allow, Deny};
+        use crate::store::provider_accounts::{Change, Mutation};
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let report = crate::config::check_text(
+            crate::config::Scope::Service,
+            "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+            None,
+        );
+        state.service_config.reload(&report).unwrap();
+        let db = state.store.as_ref().unwrap();
+        for (provider, raw, default_allowed) in [
+            (
+                "matrix-pi-gemini",
+                include_str!("../../../../../../plugins/matrix-pi-gemini/provider.json"),
+                true,
+            ),
+            (
+                "matrix-pi-openai",
+                include_str!("../../../../../../plugins/matrix-pi-openai/provider.json"),
+                false,
+            ),
+        ] {
+            let source: provider_sdk::StandardProviderSource = serde_json::from_str(raw).unwrap();
+            let package = provider_sdk::build_package(source.compile().unwrap()).unwrap();
+            state.provider_catalog.install_fixture_package(package);
+            let rev = db.provider_accounts(OWNER_ID).await.unwrap().revision;
+            crate::server::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("create-{provider}"),
+                &Mutation {
+                    expected_revision: rev,
+                    change: Change::Create {
+                        provider_id: provider.into(),
+                        label: provider.into(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let registry = db.provider_accounts(OWNER_ID).await.unwrap();
+            let id = registry
+                .accounts
+                .iter()
+                .find(|a| a.provider_id == provider)
+                .unwrap()
+                .id
+                .clone();
+            crate::server::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("default-{provider}"),
+                &Mutation {
+                    expected_revision: registry.revision,
+                    change: Change::SetDefault {
+                        provider_id: provider.into(),
+                        id: id.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            if default_allowed {
+                assert_eq!(
+                    call_account(state, Some(OWNER_ID), provider).await,
+                    Ok(id.clone())
+                );
+            } else {
+                assert_eq!(
+                    call_account(state, Some(OWNER_ID), provider).await,
+                    Err("agent_initiated_use_denied")
+                );
+            }
+            let rev = db.provider_accounts(OWNER_ID).await.unwrap().revision;
+            crate::server::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("toggle-1-{provider}"),
+                &Mutation {
+                    expected_revision: rev,
+                    change: Change::SetAgentInitiatedUse {
+                        id: id.clone(),
+                        value: if default_allowed { Deny } else { Allow },
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            if default_allowed {
+                assert_eq!(
+                    call_account(state, Some(OWNER_ID), provider).await,
+                    Err("agent_initiated_use_denied")
+                );
+                let readiness = provider_readiness(
+                    state,
+                    Some(OWNER_ID),
+                    "hawk",
+                    "hawk",
+                    provider,
+                    provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+                )
+                .await;
+                assert!(!readiness.available);
+                assert_eq!(readiness.reason, Some("agent_initiated_use_denied"));
+            } else {
+                assert_eq!(
+                    call_account(state, Some(OWNER_ID), provider).await,
+                    Ok(id.clone())
+                );
+            }
+            let rev = db.provider_accounts(OWNER_ID).await.unwrap().revision;
+            crate::server::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("toggle-2-{provider}"),
+                &Mutation {
+                    expected_revision: rev,
+                    change: Change::SetAgentInitiatedUse {
+                        id: id.clone(),
+                        value: if default_allowed { Allow } else { Deny },
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                call_account(state, Some(OWNER_ID), provider).await.is_ok(),
+                default_allowed
+            );
+        }
     }
 }
 

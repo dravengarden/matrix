@@ -526,7 +526,6 @@ async fn refuse_denied_account(
     use super::super::super::provider_accounts;
     let owner = &auth.principal.user_id;
     let named = match account {
-        None if web::agents::initiated::interactive_only(provider) => Some(Default::default()),
         Some(account) => Some(account.clone()),
         None => provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
             .await
@@ -792,9 +791,6 @@ async fn first_runnable_standard<F: std::future::Future<Output = Option<String>>
     mut probe: impl FnMut(crate::store::preferences::skills::Candidate) -> F,
 ) -> Option<String> {
     for row in &config.executors.standard {
-        if web::agents::initiated::interactive_only(&row.provider) {
-            continue;
-        }
         if let Some(preset) = probe(row.clone()).await {
             return Some(preset);
         }
@@ -946,6 +942,7 @@ fn validate_choice(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cowboy_provider_sdk as provider_sdk;
 
     #[tokio::test]
     async fn reserved_delegation_refuses_a_denied_account_before_quota_or_placement() {
@@ -1041,12 +1038,150 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delegation_enforces_matrix_pi_account_policy_defaults_and_toggles() {
+        use crate::store::provider_accounts::agent_use::AgentInitiatedUse::{Allow, Deny};
+        use crate::store::provider_accounts::{Change, Mutation};
+        use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let report = crate::config::check_text(
+            crate::config::Scope::Service,
+            "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+            None,
+        );
+        state.service_config.reload(&report).unwrap();
+        let parent = fixture.add("parent", "codex", false).await;
+        let store = state.store.as_ref().unwrap();
+        let auth = web::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::agent("parent"),
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        for (provider, raw, preset, default_allowed) in [
+            (
+                "matrix-pi-gemini",
+                include_str!("../../../../../../plugins/matrix-pi-gemini/provider.json"),
+                "matrix-pi-gemini/gemini-neon-high",
+                true,
+            ),
+            (
+                "matrix-pi-openai",
+                include_str!("../../../../../../plugins/matrix-pi-openai/provider.json"),
+                "matrix-pi-openai/gpt-6-2-sol-medium",
+                false,
+            ),
+        ] {
+            let source: provider_sdk::StandardProviderSource = serde_json::from_str(raw).unwrap();
+            let package = provider_sdk::build_package(source.compile().unwrap()).unwrap();
+            state.provider_catalog.install_fixture_package(package);
+            let rev = store.provider_accounts(OWNER_ID).await.unwrap().revision;
+            web::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("create-{provider}"),
+                &Mutation {
+                    expected_revision: rev,
+                    change: Change::Create {
+                        provider_id: provider.into(),
+                        label: format!("{provider} personal"),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let registry = store.provider_accounts(OWNER_ID).await.unwrap();
+            let account = registry
+                .accounts
+                .iter()
+                .find(|a| a.provider_id == provider)
+                .unwrap()
+                .id
+                .clone();
+            web::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("default-{provider}"),
+                &Mutation {
+                    expected_revision: registry.revision,
+                    change: Change::SetDefault {
+                        provider_id: provider.into(),
+                        id: account.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let create = json!({"body":{"provider":provider,"preset":preset,
+                "machine_id":"nowhere","cwd":"project"}});
+            let check = |expected_allowed: bool| {
+                let create = create.clone();
+                let auth = auth.clone();
+                let parent = parent.clone();
+                let account = account.clone();
+                async move {
+                    for selected in [None, Some(&account)] {
+                        let err =
+                            resolve_runtime_match(state, &auth, &parent, &create, selected, None)
+                                .await
+                                .unwrap_err();
+                        if expected_allowed {
+                            assert_eq!(err, refuse("unknown_machine"), "{provider}");
+                        } else {
+                            assert_eq!(err["error"], "agent_initiated_use_denied", "{provider}");
+                        }
+                    }
+                }
+            };
+            check(default_allowed).await;
+            let toggled = if default_allowed { Deny } else { Allow };
+            let rev = store.provider_accounts(OWNER_ID).await.unwrap().revision;
+            web::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("toggle-1-{provider}"),
+                &Mutation {
+                    expected_revision: rev,
+                    change: Change::SetAgentInitiatedUse {
+                        id: account.clone(),
+                        value: toggled,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            check(!default_allowed).await;
+            let rev = store.provider_accounts(OWNER_ID).await.unwrap().revision;
+            web::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("toggle-2-{provider}"),
+                &Mutation {
+                    expected_revision: rev,
+                    change: Change::SetAgentInitiatedUse {
+                        id: account.clone(),
+                        value: if default_allowed { Allow } else { Deny },
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            check(default_allowed).await;
+        }
+    }
+
+    #[tokio::test]
     async fn split_only_provider_skips_colocated_runtime_and_requires_an_alternative() {
-        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
-            include_str!("../../../../../../plugins/matrix-pi-anthropic/provider.json"),
-        )
+        let source: provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+            "../../../../../../plugins/matrix-pi-anthropic/provider.json"
+        ))
         .unwrap();
-        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let package = provider_sdk::build_package(source.compile().unwrap()).unwrap();
         let probe = |runtime| {
             std::future::ready(runtime_presets(
                 &package,
@@ -1732,7 +1867,7 @@ mod tests {
         })
         .await;
         assert_eq!(preset.as_deref(), Some("antigravity/gemini-neon-high"));
-        assert_eq!(tried, ["codex", "antigravity"]);
+        assert_eq!(tried, ["matrix-pi-gemini", "codex", "antigravity"]);
         assert!(
             first_runnable_standard(&config, |_| std::future::ready(None))
                 .await

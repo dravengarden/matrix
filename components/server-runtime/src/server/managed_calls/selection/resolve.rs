@@ -694,11 +694,11 @@ pub(in crate::server::managed_calls) fn resolve_with_route(
         json!({"step":"class","class":class,"traits":traits}),
     ];
     for (index, target) in targets.iter().enumerate() {
-        let Some(provider) = ctx.providers.iter().find(|p| {
-            p.id == target.agent
-                && p.agent_initiated
-                && !crate::server::agents::initiated::interactive_only(&p.id)
-        }) else {
+        let Some(provider) = ctx
+            .providers
+            .iter()
+            .find(|p| p.id == target.agent && p.agent_initiated)
+        else {
             continue;
         };
         let named = ctx
@@ -907,6 +907,59 @@ mod tests {
         assert_eq!(result["refusal"]["code"], "preset_unavailable");
         let result = resolve(&intent(), &context(&denied));
         assert!(result["binding"].is_null(), "{result}");
+        // Matrix Pi follows the same agent_initiated flag instead of a hardcoded provider block.
+        let pi_policy: CallsPolicy = serde_json::from_value(json!({
+            "enabled":true,"targets":[{"agent":"matrix-pi-gemini"}],"default":"auto","max_concurrent":4
+        }))
+        .unwrap();
+        let pi_provider = |agent_initiated| {
+            vec![Provider {
+                id: "matrix-pi-gemini".into(),
+                presets: json!([{"id":"gemini-neon-high","values":{"model":"google-ai-ultra/gemini-4-neon","reasoning_effort":"high"}}]),
+                quota: None,
+                generation: json!("digest"),
+                agent_initiated,
+            }]
+        };
+        let pi_intent: Intent = serde_json::from_value(json!({
+            "role":"reviewer","provider":"matrix-pi-gemini","preset":"gemini-neon-high"
+        }))
+        .unwrap();
+        let pi_allowed = resolve(
+            &pi_intent,
+            &Context {
+                policy: &pi_policy,
+                providers: &pi_provider(true),
+                ..context(&all)
+            },
+        );
+        assert!(
+            pi_allowed["why"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| step["step"] == "candidate_filter"
+                    && step["provider"] == "matrix-pi-gemini"),
+            "{pi_allowed}"
+        );
+        let pi_denied = resolve(
+            &pi_intent,
+            &Context {
+                policy: &pi_policy,
+                providers: &pi_provider(false),
+                ..context(&all)
+            },
+        );
+        assert!(pi_denied["binding"].is_null(), "{pi_denied}");
+        assert!(
+            !pi_denied["why"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| step["step"] == "candidate_filter"
+                    && step["provider"] == "matrix-pi-gemini"),
+            "{pi_denied}"
+        );
     }
 
     #[test]

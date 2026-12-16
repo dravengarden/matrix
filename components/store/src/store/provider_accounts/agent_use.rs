@@ -36,12 +36,6 @@ impl AgentInitiatedUse {
     }
 }
 
-/// Pi is interactive-only even when the underlying subscription or stored
-/// account policy allows agents. Keep the stored preference for other runtimes.
-pub fn interactive_only(provider: &str) -> bool {
-    provider == "matrix-pi" || provider.starts_with("matrix-pi-")
-}
-
 /// Restrict method evidence to the authenticated package and Account issuer.
 pub fn pi_methods(manifest: &ProviderManifest, vendor: &str) -> Vec<BackendMethod> {
     if manifest.id != "matrix-pi" || vendor.is_empty() {
@@ -186,7 +180,7 @@ mod tests {
     }
     #[test]
     fn subscriptions_default_to_allow() {
-        for plugin in ["claude-code", "codex", "antigravity"] {
+        for plugin in ["claude-code", "codex", "antigravity", "matrix-pi-gemini"] {
             let schema = schema(plugin);
             let methods = [method(&schema, CredentialKind::Subscription)];
             assert_eq!(

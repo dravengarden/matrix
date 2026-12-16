@@ -1,5 +1,6 @@
 //! Cached quota lookup, capabilities review fields, and review admission routing.
 
+use cowboy_provider_sdk as provider_sdk;
 use serde_json::{Value, json};
 
 use super::super::super::{AppState, agent_tools, background_tasks::CallOrigin, provider_accounts};
@@ -689,9 +690,6 @@ async fn ready_target(
     request: &Request,
     continued: Option<&crate::core::SessionMeta>,
 ) -> Result<ReadyTarget, &'static str> {
-    if crate::server::agents::initiated::interactive_only(&target.agent) {
-        return Err(crate::server::agents::initiated::DENIED);
-    }
     if !agent_tools::context_only_request_compatible(&target.agent, request) {
         return Err("unsupported_capability");
     }
@@ -931,7 +929,6 @@ fn auto_targets(
     ) {
         return targets
             .into_iter()
-            .filter(|target| !crate::server::agents::initiated::interactive_only(&target.agent))
             .filter(|target| agent_tools::context_only_request_compatible(&target.agent, &request))
             .collect();
     }
@@ -1135,17 +1132,20 @@ mod skills_routing_tests {
             target
         };
         policy.targets = vec![
+            target("matrix-pi-openai"),
             target("matrix-pi-gemini"),
             target("codex"),
             target("claude-code"),
         ];
         let mut payload = json!({"providers":[
+            {"id":"matrix-pi-openai","available":false,"reason":"agent_initiated_use_denied","output":["text","json_schema"],"review_routing":{"routine":{"preset":"gpt-6-2-sol-medium","priority":0}}},
             {"id":"codex","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"sol-max","priority":1}}},
             {"id":"claude-code","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"opus-high","priority":0}}},
             {"id":"antigravity","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"gemini-high","priority":0}}}
         ]});
-        // The caller is a different provider, so both ordinary review targets
-        // are admitted; the unopted Antigravity entry may not join Auto.
+        // The caller is a different provider, so opted-in targets are eligible;
+        // the unopted Antigravity entry may not join Auto, and a denied Pi
+        // account (available: false) never appears in auto_routing.
         project_auto_routes(&mut payload, &policy, "grok", true);
         assert_eq!(
             payload["auto_routing"]["routine"],
@@ -1159,7 +1159,7 @@ mod skills_routing_tests {
                 .any(|provider| provider == "antigravity")
         );
         assert!(
-            !payload["auto_eligible"]["review"]
+            payload["auto_eligible"]["review"]
                 .as_array()
                 .unwrap()
                 .contains(&json!("matrix-pi-gemini"))
@@ -1170,6 +1170,148 @@ mod skills_routing_tests {
         assert_eq!(
             payload["auto_routing"]["routine"],
             json!([{"provider":"codex","preset":"sol-max"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn ready_target_refuses_denied_pi_and_admits_allowed_pi_past_account_check() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        use crate::store::provider_accounts::agent_use::AgentInitiatedUse::Deny;
+        use crate::store::provider_accounts::{Change, Mutation};
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let report = crate::config::check_text(
+            crate::config::Scope::Service,
+            "schema = 1\n[accounts]\nnative_claude_sessions = true\n",
+            None,
+        );
+        state.service_config.reload(&report).unwrap();
+        let meta = fixture.add("review-parent", "codex", false).await;
+        let ledger = Ledger::for_parent(
+            state.store.as_ref().unwrap().clone(),
+            &state.service_id,
+            &meta,
+        )
+        .unwrap();
+        let db = state.store.as_ref().unwrap();
+        let mut accounts = std::collections::HashMap::new();
+        for (provider, raw) in [
+            (
+                "matrix-pi-openai",
+                include_str!("../../../../../../plugins/matrix-pi-openai/provider.json"),
+            ),
+            (
+                "matrix-pi-gemini",
+                include_str!("../../../../../../plugins/matrix-pi-gemini/provider.json"),
+            ),
+        ] {
+            let source: provider_sdk::StandardProviderSource = serde_json::from_str(raw).unwrap();
+            let package = provider_sdk::build_package(source.compile().unwrap()).unwrap();
+            state.provider_catalog.install_fixture_package(package);
+            let rev = db.provider_accounts(OWNER_ID).await.unwrap().revision;
+            crate::server::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("create-{provider}"),
+                &Mutation {
+                    expected_revision: rev,
+                    change: Change::Create {
+                        provider_id: provider.into(),
+                        label: provider.into(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            let registry = db.provider_accounts(OWNER_ID).await.unwrap();
+            let id = registry
+                .accounts
+                .iter()
+                .find(|a| a.provider_id == provider)
+                .unwrap()
+                .id
+                .clone();
+            crate::server::provider_accounts::update_value(
+                &state.accounts,
+                OWNER_ID,
+                &format!("default-{provider}"),
+                &Mutation {
+                    expected_revision: registry.revision,
+                    change: Change::SetDefault {
+                        provider_id: provider.into(),
+                        id: id.clone(),
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            accounts.insert(provider, id);
+        }
+        let request: Request = serde_json::from_value(json!({
+            "schema":1,"request_id":"pi-review","purpose":"review","instruction":"Check changes",
+            "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"}
+        }))
+        .unwrap();
+        let target = |agent: &str| agent_tools::CallTarget {
+            agent: agent.into(),
+            preset: None,
+            options: None,
+        };
+        assert_eq!(
+            ready_target(
+                state,
+                &meta,
+                &ledger,
+                target("matrix-pi-openai"),
+                &request,
+                None
+            )
+            .await
+            .err(),
+            Some("agent_initiated_use_denied")
+        );
+        // Subscription matrix-pi-gemini defaults to allow, so account admission succeeds
+        // and readiness advances to machine/provider availability.
+        assert_ne!(
+            ready_target(
+                state,
+                &meta,
+                &ledger,
+                target("matrix-pi-gemini"),
+                &request,
+                None
+            )
+            .await
+            .err(),
+            Some("agent_initiated_use_denied")
+        );
+        let rev = db.provider_accounts(OWNER_ID).await.unwrap().revision;
+        crate::server::provider_accounts::update_value(
+            &state.accounts,
+            OWNER_ID,
+            "deny-gemini",
+            &Mutation {
+                expected_revision: rev,
+                change: Change::SetAgentInitiatedUse {
+                    id: accounts["matrix-pi-gemini"].clone(),
+                    value: Deny,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ready_target(
+                state,
+                &meta,
+                &ledger,
+                target("matrix-pi-gemini"),
+                &request,
+                None
+            )
+            .await
+            .err(),
+            Some("agent_initiated_use_denied")
         );
     }
 }
@@ -1247,7 +1389,7 @@ pub(in crate::server) async fn resolve_route_models(
             &placement.machine_id,
             Some(&meta.machine_id),
             id,
-            cowboy_provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
+            provider_sdk::ManagedRuntimeProfile::ReadOnlyV1,
         )
         .await;
         if ready.available {
