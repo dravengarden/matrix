@@ -191,12 +191,13 @@ impl MachinePluginStore {
         let auth = &package.manifest.authentication;
         let Some(recipe) = portable_contract::native_method_for(auth, &candidate.bundle.method_id)
             .and_then(|method| method.native_identity.as_ref())
-            .filter(|recipe| {
-                refresh_identity_recipe(auth, recipe, &candidate.provider_id, &candidate.account_id)
-            })
         else {
             return Ok(None);
         };
+        if !refresh_identity_recipe(auth, recipe, &candidate.provider_id, &candidate.account_id) {
+            refuse_unprovable_refresh(recipe.is_owner_declared(), &candidate.account_id)?;
+            return Ok(None);
+        }
         let root = self.auth_base.join(format!(
             "cowboy-auth-identity-{:032x}",
             rand::random::<u128>()
@@ -206,6 +207,36 @@ impl MachinePluginStore {
         restore_projected_bundle(auth, &staged.0, &candidate.bundle)?;
         native_identity::read(&staged.0.join("home"), recipe, &candidate.account_id).map(Some)
     }
+}
+
+/// The Service refuses a named subscription refresh without evidence. Failing
+/// here backs the exact candidate off instead of offering it again on every
+/// observation.
+fn refuse_unprovable_refresh(
+    owner_declared: bool,
+    account: &crate::provider_account::ProviderAccountId,
+) -> Result<()> {
+    ensure!(
+        account.is_default() || !owner_declared,
+        "a replaced sign-in cannot prove which account it belongs to; sign in again"
+    );
+    Ok(())
+}
+
+/// Whether `projected` only differs from the vault's `baseline` by something
+/// no other worker needs. Concurrent `agy` workers each renew a still-fresh
+/// access token; none of those renewals is worth a Service generation unless
+/// an explicit recovery renewal bypassed suppression for this generation.
+pub(super) fn nothing_to_promote(
+    baseline: &PortableCredentialBundle,
+    projected: &PortableCredentialBundle,
+    now_ms: i64,
+    bypassed: bool,
+) -> bool {
+    projected.materially_equals(baseline)
+        || pi_gemini_refresh::is_access_renewal(baseline, projected)
+        || (!bypassed
+            && antigravity_refresh::antigravity_refresh_redundant(baseline, projected, now_ms))
 }
 
 fn refresh_identity_recipe(
@@ -427,6 +458,35 @@ mod tests {
         for provider in ["claude-code", "codex", "grok"] {
             assert!(!refresh_identity_recipe(&auth, recipe, provider, &named));
         }
+    }
+
+    #[test]
+    fn a_replaced_gemini_sign_in_is_refused_before_it_is_offered() {
+        let auth = super::super::tests::package_from_source(include_str!(
+            "../../../../plugins/matrix-pi-gemini/provider.json"
+        ))
+        .manifest
+        .authentication;
+        let recipe = auth
+            .methods
+            .iter()
+            .find_map(|method| method.native_identity.as_ref())
+            .unwrap();
+        let named = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        assert!(!refresh_identity_recipe(
+            &auth,
+            recipe,
+            "matrix-pi-gemini",
+            &named
+        ));
+        assert!(refuse_unprovable_refresh(recipe.is_owner_declared(), &named).is_err());
+        assert!(
+            refuse_unprovable_refresh(
+                recipe.is_owner_declared(),
+                &crate::provider_account::ProviderAccountId::default()
+            )
+            .is_ok()
+        );
     }
 
     #[test]

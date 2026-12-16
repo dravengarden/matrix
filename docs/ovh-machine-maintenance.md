@@ -26,6 +26,10 @@ tools/ovh-machine-host-release.sh "$(readlink -f result-machine)"
 tools/ovh-machine-host-release.sh --workers "$(readlink -f result-machine)"
 ```
 
+`--controller-url https://<origin>` also moves the host to another Controller
+origin in the same guarded transition. The Machine identity is not bound to the
+origin, and an unreachable one fails acceptance and rolls back.
+
 The driver reaches OVH only through the `ovh` SSH alias and:
 
 1. refuses a dirty or unpublished release, or a drop-in without exactly one host

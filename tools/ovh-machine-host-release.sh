@@ -6,22 +6,30 @@
 # See docs/ovh-machine-maintenance.md.
 # With --max-sessions N, also set the host's worker capacity in the same
 # guarded transition (the flag in the drop-in wins over the Device file).
+# With --controller-url URL, also move the host to that Controller origin.
 # Run on Hawk from the repository root:
-#   tools/ovh-machine-host-release.sh [--workers] [--max-sessions N] /nix/store/<hash>-cowboy-machine-release
+#   tools/ovh-machine-host-release.sh [--workers] [--max-sessions N] \
+#     [--controller-url URL] /nix/store/<hash>-cowboy-machine-release
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--workers] [--max-sessions N] /nix/store/<hash>-cowboy-machine-release" >&2
+  echo "usage: $0 [--workers] [--max-sessions N] [--controller-url URL] /nix/store/<hash>-cowboy-machine-release" >&2
   exit 2
 }
 workers=0
 max_sessions=
+controller_url=
 while (($# > 1)); do
   case $1 in
     --workers) workers=1; shift ;;
     --max-sessions)
       (($# > 2)) && [[ $2 =~ ^[1-9][0-9]{0,3}$ ]] || usage
       max_sessions=$2
+      shift 2
+      ;;
+    --controller-url)
+      (($# > 2)) && [[ $2 =~ ^https://[a-z0-9.-]+$ ]] || usage
+      controller_url=$2
       shift 2
       ;;
     *) usage ;;
@@ -104,7 +112,7 @@ remote "sudo -n bash -c 'test ! -e $receipt && install -d -m 0700 -o root -g roo
 if ((workers)); then
   remote "sudo -n bash -c 'umask 077 && cat > $receipt/hibernation.json'" <"$work/hibernation.json"
 fi
-remote "sudo -n env RELEASE='$release' REVISION='$revision' WORKERS='$workers' MAX_SESSIONS='$max_sessions' D='$receipt' CONF='$unit_dropin' bash -s" <<'EOF'
+remote "sudo -n env RELEASE='$release' REVISION='$revision' WORKERS='$workers' MAX_SESSIONS='$max_sessions' CONTROLLER_URL='$controller_url' D='$receipt' CONF='$unit_dropin' bash -s" <<'EOF'
 set -euo pipefail
 install -m 0600 "$CONF" "$D/previous.conf"
 python3 - <<'PY'
@@ -121,6 +129,9 @@ text = re.sub(r"^# Machine host: Cowboy [a-f0-9]{40}$",
 if os.environ["MAX_SESSIONS"]:
     text, count = re.subn(r"(--max-sessions )[0-9]+", r"\g<1>" + os.environ["MAX_SESSIONS"], text)
     assert count == 1, "expected one --max-sessions"
+if os.environ["CONTROLLER_URL"]:
+    text, count = re.subn(r"(--controller-url )https://\S+", r"\g<1>" + os.environ["CONTROLLER_URL"], text)
+    assert count == 1, "expected one --controller-url"
 if os.environ["WORKERS"] == "1":
     source = json.loads((Path(release) / "etc/cowboy-release/source.json").read_text())
     generation = source["workerGeneration"]

@@ -52,6 +52,7 @@ pub use mcp_servers::{McpProcess, McpSessions};
 pub use mcp_servers::{PreparedMcpBinding, PreparedMcpServer};
 pub use native_profile::LogoutPreparation;
 mod operations;
+mod pi_gemini_refresh;
 mod platform_match;
 mod remove_projection;
 mod retirement;
@@ -3381,15 +3382,7 @@ impl MachinePluginStore {
                     continue;
                 }
             };
-            // Concurrent `agy` workers each renew a still-fresh access token;
-            // none of those renewals is worth a Service generation unless an
-            // explicit recovery renewal bypassed suppression for this generation.
-            if projected.materially_equals(baseline)
-                || (!bypassed
-                    && antigravity_refresh::antigravity_refresh_redundant(
-                        baseline, &projected, now_ms,
-                    ))
-            {
+            if auth_refresh::nothing_to_promote(baseline, &projected, now_ms, bypassed) {
                 continue;
             }
             let identity = serde_json::to_vec(&projected)?;
@@ -6477,7 +6470,7 @@ mod tests {
         assert!(!root.join("providers/codex/runtime").exists());
     }
 
-    fn package_from_source(raw: &str) -> ProviderPackage {
+    pub(super) fn package_from_source(raw: &str) -> ProviderPackage {
         let source: cowboy_provider_sdk::StandardProviderSource =
             serde_json::from_str(raw).unwrap();
         cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap()
