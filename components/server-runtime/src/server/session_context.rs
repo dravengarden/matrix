@@ -1064,6 +1064,9 @@ async fn lock_pending_pair(
     }
 }
 
+const PENDING_TRANSFER_MAX_ATTEMPTS: usize = 16;
+const PENDING_TRANSFER_RETRY_BASE_MS: u64 = 15;
+
 async fn transfer_pending_durably(
     state: &Arc<AppState>,
     source: &str,
@@ -1071,31 +1074,57 @@ async fn transfer_pending_durably(
     admitted_consumed: Option<&crate::core::session_continuation::AdmittedQueuedConsume>,
     caller: &crate::prompt_origin::RequestCaller,
 ) -> Result<Vec<String>, String> {
-    let _locks = lock_pending_pair(&state.hub, source, destination).await;
-    lineage::flush_store_barrier(state).await?;
-    let Some(plan) =
-        state
-            .hub
-            .begin_transfer_pending_on_replace(source, destination, admitted_consumed, caller)
-    else {
-        return Ok(Vec::new());
-    };
-    if let Some(store) = state.store.as_ref() {
-        store
-            .transfer_session_pending_atomic(
-                &plan.from,
-                &plan.from_durable_queue,
-                &plan.from_drafts,
-                &plan.to,
-                &plan.to_durable_queue,
-                &plan.to_drafts,
-            )
-            .await
-            .map_err(|error| format!("Could not transfer drafts and queue ({error})"))?;
+    use crate::core::session_continuation::PendingTransferBegin;
+    for attempt in 0..PENDING_TRANSFER_MAX_ATTEMPTS {
+        let _locks = lock_pending_pair(&state.hub, source, destination).await;
+        lineage::flush_store_barrier(state).await?;
+        let plan = match state.hub.begin_transfer_pending_on_replace(
+            source,
+            destination,
+            admitted_consumed,
+            caller,
+        ) {
+            PendingTransferBegin::Prepared(plan) => *plan,
+            PendingTransferBegin::NoChanges => return Ok(Vec::new()),
+            PendingTransferBegin::Ineligible => {
+                return Err(
+                    "Could not transfer drafts and queue: session is no longer eligible".into(),
+                );
+            }
+            PendingTransferBegin::Contended => {
+                drop(_locks);
+                if attempt + 1 < PENDING_TRANSFER_MAX_ATTEMPTS {
+                    let delay = PENDING_TRANSFER_RETRY_BASE_MS * (attempt as u64 + 1).min(8);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    continue;
+                }
+                return Err(
+                    "Pending draft or queue commit is still in progress; retry replacing this session"
+                        .into(),
+                );
+            }
+        };
+        if let Some(store) = state.store.as_ref() {
+            store
+                .transfer_session_pending_atomic(
+                    &plan.from,
+                    &plan.from_durable_queue,
+                    &plan.from_drafts,
+                    &plan.to,
+                    &plan.to_durable_queue,
+                    &plan.to_drafts,
+                )
+                .await
+                .map_err(|error| format!("Could not transfer drafts and queue ({error})"))?;
+        }
+        let carried = plan.carried_queue_ids.clone();
+        let needs_flush = state.hub.commit_transfer_pending_memory(plan);
+        if needs_flush {
+            lineage::flush_store_barrier(state).await?;
+        }
+        return Ok(carried);
     }
-    let carried = plan.carried_queue_ids.clone();
-    state.hub.commit_transfer_pending_memory(plan);
-    Ok(carried)
+    Err("Pending draft or queue commit is still in progress; retry replacing this session".into())
 }
 
 async fn deliver(
@@ -2680,5 +2709,197 @@ mod tests {
                 "status={status:?}: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn contended_replace_and_cancel_replay_retry_and_fail_closed() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let owner = fixture
+            .add("src-contend", "codex", false)
+            .await
+            .owner_user_id
+            .unwrap();
+        fixture.add("dst-contend", "codex", false).await;
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        let principal = ProductPrincipal {
+            user_id: owner,
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let auth = AuthenticatedProductRequest {
+            principal: principal.clone(),
+            cookie_session: None,
+            device_identity: None,
+            permissions: state.hub.observe_product_permissions("owner"),
+            caller: caller.clone(),
+        };
+
+        state.hub.add_draft(
+            "src-contend",
+            "must not be left behind".into(),
+            vec![],
+            Some("d-contend".into()),
+            &caller,
+        );
+        state.hub.submit(
+            "src-contend",
+            "queued row".into(),
+            vec![],
+            Some("q-contend".into()),
+            &caller,
+        );
+        let (src_q, src_d) = state.hub.queue_and_drafts("src-contend", |_| true).unwrap();
+        let draft_id = src_d[0].id.clone();
+        let queued_id = src_q[0].id.clone();
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .update_pending("src-contend", &src_q, &src_d)
+            .await
+            .unwrap();
+
+        let delivery = Delivery {
+            operation: "op-contend".into(),
+            session_id: "dst-contend".into(),
+            state: "preparing".into(),
+            ..Delivery::default()
+        };
+        let src_ctx = Context {
+            revision: 1,
+            delivery: Some(delivery.clone()),
+            ..Default::default()
+        };
+        let dst_ctx = Context {
+            revision: 1,
+            delivery: Some(delivery.clone()),
+            ..Default::default()
+        };
+        save(state, "src-contend", &src_ctx).await.unwrap();
+        save(state, "dst-contend", &dst_ctx).await.unwrap();
+
+        // 1) Hold an active in-flight pending commit on src-contend for the
+        //    entire retry budget -> finalize_delivery_contexts MUST fail closed
+        //    and MUST NOT save `accepted` or strand drafts on source.
+        let (_, _, hold_guard) = state
+            .hub
+            .stage_atomic_draft_removal("src-contend", &draft_id)
+            .expect("stage contention fence");
+        let err = finalize_delivery_contexts(
+            state,
+            &principal,
+            &caller,
+            "src-contend",
+            "dst-contend",
+            src_ctx.clone(),
+            dst_ctx.clone(),
+            vec![],
+            delivery.clone(),
+            Some(&crate::core::session_continuation::AdmittedQueuedConsume {
+                id: queued_id.clone(),
+                text: "queued row".into(),
+                content: vec![],
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("still in progress"), "got: {err}");
+        assert_eq!(
+            crate::session_context::read(&state.hub, "src-contend")
+                .unwrap()
+                .delivery
+                .unwrap()
+                .state,
+            "preparing",
+            "contended transfer must never record accepted on source"
+        );
+        assert_eq!(
+            crate::session_context::read(&state.hub, "dst-contend")
+                .unwrap()
+                .delivery
+                .unwrap()
+                .state,
+            "preparing",
+            "contended transfer must never record accepted on destination"
+        );
+        let (q_still, d_still) = state.hub.queue_and_drafts("src-contend", |_| true).unwrap();
+        assert_eq!(q_still.len(), 1);
+        assert_eq!(d_still.len(), 1);
+        drop(hold_guard);
+
+        // 2) Short-lived contention that clears during backoff MUST retry and succeed.
+        let (_, _, transient_guard) = state
+            .hub
+            .stage_atomic_draft_removal("src-contend", &draft_id)
+            .expect("stage transient fence");
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+            drop(transient_guard);
+        });
+        let carried = transfer_pending_durably(
+            state,
+            "src-contend",
+            "dst-contend",
+            Some(&crate::core::session_continuation::AdmittedQueuedConsume {
+                id: queued_id,
+                text: "queued row".into(),
+                content: vec![],
+            }),
+            &caller,
+        )
+        .await
+        .expect("transient contention should succeed on retry");
+        assert!(carried.is_empty());
+        let (src_q_after, src_d_after) =
+            state.hub.queue_and_drafts("src-contend", |_| true).unwrap();
+        let (_, dst_d_after) = state.hub.queue_and_drafts("dst-contend", |_| true).unwrap();
+        assert!(src_q_after.is_empty());
+        assert!(src_d_after.is_empty());
+        assert_eq!(dst_d_after.len(), 1);
+        assert_eq!(dst_d_after[0].text, "must not be left behind");
+
+        // 3) Cancel replay draft restoration MUST also fail closed when contended
+        //    instead of returning OK with drafts still stranded on destination.
+        let cancelled_dst_ctx = Context {
+            revision: 2,
+            applied_revision: 2,
+            delivery: Some(Delivery {
+                operation: "op-contend".into(),
+                session_id: "dst-contend".into(),
+                state: "cancelled".into(),
+                returned: Some(crate::session_context::Returned {
+                    source_session_id: "src-contend".into(),
+                    text: "boot".into(),
+                    content: vec![],
+                }),
+                ..Delivery::default()
+            }),
+            ..Default::default()
+        };
+        save(state, "dst-contend", &cancelled_dst_ctx)
+            .await
+            .unwrap();
+        let (_, _, cancel_hold) = state
+            .hub
+            .stage_atomic_draft_removal("dst-contend", &dst_d_after[0].id)
+            .expect("stage cancel replay contention fence");
+        let resp = cancel::cancel(
+            State(state.clone()),
+            Extension(auth),
+            Path("dst-contend".into()),
+            Json(cancel::CancelRequest {
+                operation: "op-contend".into(),
+            }),
+        )
+        .await;
+        assert_ne!(
+            resp.status(),
+            StatusCode::OK,
+            "contended cancel replay must fail closed while drafts remain on destination"
+        );
+        let (_, dst_d_still) = state.hub.queue_and_drafts("dst-contend", |_| true).unwrap();
+        assert_eq!(dst_d_still.len(), 1);
+        drop(cancel_hold);
     }
 }

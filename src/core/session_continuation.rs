@@ -1,7 +1,16 @@
 //! A continuation remains beside its source in both sidebar orderings.
+mod transfer_helpers;
+pub(in crate::core) use transfer_helpers::HandoffFences;
+pub use transfer_helpers::{AdmittedQueuedConsume, CancelHandoffBegin, PendingTransferBegin};
+
 use super::{Hub, QueuedMessage, settings_keys};
 use crate::session_folders::{FolderActor, defaults::DefaultKey};
 use serde_json::json;
+use transfer_helpers::{
+    append_dedup, draft_is_reserved, durable_queue_with, has_row_or_cmid, mark_dirty_if_diverged,
+    plan_movable_drafts, plan_movable_queue, prepare_moved_draft, queue_row_is_non_movable,
+    sessions_accept_pending_transfer, take_live_drafts_by_ids, take_live_queue_by_ids,
+};
 
 impl Hub {
     pub fn continuation_folder(
@@ -55,7 +64,7 @@ impl Hub {
             let mut sessions = self.inner.sessions.lock();
             let s = sessions.get_mut(session_id)?;
             let mut claims = self.inner.notice_claims.lock();
-            if s.cancel_handoff_pending
+            if s.handoff_fences.blocks_dispatch()
                 || s.in_flight
                 || s.dispatch_pending.is_some()
                 || s.queue.len() != 1
@@ -64,7 +73,7 @@ impl Hub {
             {
                 return None;
             }
-            s.cancel_handoff_pending = true;
+            s.handoff_fences.cancel_pending = true;
             claims.in_flight_pending_commits.insert(
                 session_id.to_owned(),
                 super::hub_managed_calls::DeferredPendingFlush::default(),
@@ -125,7 +134,7 @@ impl Hub {
                     }
                 }
                 let cleared_continued = s.meta.continued_from.take().is_some();
-                s.cancel_handoff_pending = false;
+                s.handoff_fences.cancel_pending = false;
                 let queue = s.queue.clone();
                 let drafts = s.drafts.clone();
                 self.finish_in_flight_pending_commit(session_id, &queue, &drafts, &mut claims);
@@ -232,7 +241,7 @@ impl Hub {
         let Some(s) = sessions.get(session_id) else {
             return false;
         };
-        if s.in_flight || s.dispatch_pending.is_some() || s.cancel_handoff_pending {
+        if s.in_flight || s.dispatch_pending.is_some() || s.handoff_fences.blocks_dispatch() {
             return false;
         }
         let mut saw_bootstrap = false;
@@ -256,39 +265,43 @@ impl Hub {
         destination: &str,
         consume: Option<&AdmittedQueuedConsume>,
         caller: &crate::prompt_origin::RequestCaller,
-    ) -> Option<PendingTransferPlan> {
+    ) -> PendingTransferBegin {
         if source == destination || self.is_managed_child(destination) {
-            return None;
+            return PendingTransferBegin::Ineligible;
         }
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
-        let sessions = self.inner.sessions.lock();
+        let mut sessions = self.inner.sessions.lock();
         if !sessions_accept_pending_transfer(&sessions, source, destination, false) {
-            return None;
+            return PendingTransferBegin::Ineligible;
         }
         let mut claims = self.inner.notice_claims.lock();
+        let (Some(src), Some(dst)) = (sessions.get(source), sessions.get(destination)) else {
+            return PendingTransferBegin::Ineligible;
+        };
         if claims.in_flight_pending_commits.contains_key(source)
             || claims.in_flight_pending_commits.contains_key(destination)
+            || src.handoff_fences.blocks_dispatch()
+            || dst.handoff_fences.blocks_dispatch()
         {
-            return None;
+            return PendingTransferBegin::Contended;
         }
-        let src = sessions.get(source)?;
-        let dst = sessions.get(destination)?;
-        let (src_drafts, mut moved_drafts, moved_scheduled, mut moved_draft_ids) =
+        let (src_drafts, mut moved_drafts, moved_scheduled, planned_moved_draft_ids) =
             plan_movable_drafts(src, &claims, source, &mover);
-        let (src_queue, consumed_any, moved_queue_to_queue, moved_queue_to_drafts, removed_q_ids) =
+        let (src_queue, consumed_from_queue, moved_q_to_q, moved_q_to_d) =
             plan_movable_queue(src, &claims, source, consume, &mover);
 
         let mut dst_drafts = dst.drafts.clone();
         append_dedup(&mut dst_drafts, &mut moved_drafts);
-        for row in &moved_queue_to_drafts {
-            moved_draft_ids.insert(row.id.clone());
-        }
-        let mut extra_drafts = moved_queue_to_drafts;
+        let planned_moved_queue_to_drafts_ids: Vec<String> =
+            moved_q_to_d.iter().map(|r| r.id.clone()).collect();
+        let mut extra_drafts = moved_q_to_d;
         append_dedup(&mut dst_drafts, &mut extra_drafts);
 
         let mut dst_queue = dst.queue.clone();
-        let mut carried_queue_ids = Vec::with_capacity(moved_queue_to_queue.len());
-        let mut to_append_queue = moved_queue_to_queue;
+        let planned_moved_queue_to_queue_ids: Vec<String> =
+            moved_q_to_q.iter().map(|r| r.id.clone()).collect();
+        let mut carried_queue_ids = Vec::with_capacity(moved_q_to_q.len());
+        let mut to_append_queue = moved_q_to_q;
         for row in &to_append_queue {
             if !has_row_or_cmid(&dst_queue, row) {
                 carried_queue_ids.push(row.id.clone());
@@ -298,14 +311,24 @@ impl Hub {
 
         let src_durable_queue = durable_queue_with(src, &src_queue);
         let dst_durable_queue = durable_queue_with(dst, &dst_queue);
-        let has_changes = consumed_any
+        let has_changes = consumed_from_queue.is_some()
             || src_drafts.len() != src.drafts.len()
             || src_queue.len() != src.queue.len()
             || dst_drafts.len() != dst.drafts.len()
             || dst_queue.len() != dst.queue.len();
         if !has_changes {
-            return None;
+            return PendingTransferBegin::NoChanges;
         }
+        sessions
+            .get_mut(source)
+            .expect("verified source")
+            .handoff_fences
+            .transfer_pending = true;
+        sessions
+            .get_mut(destination)
+            .expect("verified destination")
+            .handoff_fences
+            .transfer_pending = true;
         claims.in_flight_pending_commits.insert(
             source.to_owned(),
             super::hub_managed_calls::DeferredPendingFlush::default(),
@@ -314,20 +337,19 @@ impl Hub {
             destination.to_owned(),
             super::hub_managed_calls::DeferredPendingFlush::default(),
         );
-        let mut cleared_editing_ids = moved_draft_ids.clone();
-        cleared_editing_ids.extend(removed_q_ids);
-        Some(PendingTransferPlan {
+        PendingTransferBegin::Prepared(Box::new(PendingTransferPlan {
             from: source.to_owned(),
             to: destination.to_owned(),
-            from_queue: src_queue,
             from_durable_queue: src_durable_queue,
             from_drafts: src_drafts,
-            to_queue: dst_queue,
             to_durable_queue: dst_durable_queue,
             to_drafts: dst_drafts,
-            moved_scheduled,
-            moved_draft_ids,
-            cleared_editing_ids,
+            mover,
+            consumed_from_queue,
+            planned_moved_draft_ids,
+            planned_moved_queue_to_queue_ids,
+            planned_moved_queue_to_drafts_ids,
+            planned_scheduled_ids: moved_scheduled.into_iter().map(|(id, _)| id).collect(),
             carried_queue_ids,
             end_from_explicit: true,
             guard: PendingTransferGuard {
@@ -336,7 +358,7 @@ impl Hub {
                 to: destination.to_owned(),
                 released: false,
             },
-        })
+        }))
     }
 
     /// Preview and fence an idempotent draft restore from a (possibly already
@@ -346,34 +368,45 @@ impl Hub {
         destination: &str,
         source: &str,
         caller: &crate::prompt_origin::RequestCaller,
-    ) -> Option<PendingTransferPlan> {
+    ) -> PendingTransferBegin {
         if destination == source || self.is_managed_child(source) {
-            return None;
+            return PendingTransferBegin::Ineligible;
         }
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
-        let sessions = self.inner.sessions.lock();
+        let mut sessions = self.inner.sessions.lock();
         if !sessions_accept_pending_transfer(&sessions, destination, source, true) {
-            return None;
+            return PendingTransferBegin::Ineligible;
         }
         let mut claims = self.inner.notice_claims.lock();
+        let (Some(dst), Some(src)) = (sessions.get(destination), sessions.get(source)) else {
+            return PendingTransferBegin::Ineligible;
+        };
         if claims.in_flight_pending_commits.contains_key(destination)
             || claims.in_flight_pending_commits.contains_key(source)
+            || dst.handoff_fences.blocks_dispatch()
+            || src.handoff_fences.blocks_dispatch()
         {
-            return None;
+            return PendingTransferBegin::Contended;
         }
-        let dst = sessions.get(destination)?;
-        let src = sessions.get(source)?;
-        let (dst_drafts, mut moved_drafts, moved_scheduled, moved_draft_ids) =
+        let (dst_drafts, mut moved_drafts, moved_scheduled, planned_moved_draft_ids) =
             plan_movable_drafts(dst, &claims, destination, &mover);
         if moved_drafts.is_empty() {
-            return None;
+            return PendingTransferBegin::NoChanges;
         }
         let mut src_drafts = src.drafts.clone();
         append_dedup(&mut src_drafts, &mut moved_drafts);
-        let dst_queue = dst.queue.clone();
-        let src_queue = src.queue.clone();
-        let dst_durable_queue = durable_queue_with(dst, &dst_queue);
-        let src_durable_queue = durable_queue_with(src, &src_queue);
+        let dst_durable_queue = durable_queue_with(dst, &dst.queue);
+        let src_durable_queue = durable_queue_with(src, &src.queue);
+        sessions
+            .get_mut(destination)
+            .expect("verified destination")
+            .handoff_fences
+            .transfer_pending = true;
+        sessions
+            .get_mut(source)
+            .expect("verified source")
+            .handoff_fences
+            .transfer_pending = true;
         claims.in_flight_pending_commits.insert(
             destination.to_owned(),
             super::hub_managed_calls::DeferredPendingFlush::default(),
@@ -382,18 +415,19 @@ impl Hub {
             source.to_owned(),
             super::hub_managed_calls::DeferredPendingFlush::default(),
         );
-        Some(PendingTransferPlan {
+        PendingTransferBegin::Prepared(Box::new(PendingTransferPlan {
             from: destination.to_owned(),
             to: source.to_owned(),
-            from_queue: dst_queue,
             from_durable_queue: dst_durable_queue,
             from_drafts: dst_drafts,
-            to_queue: src_queue,
             to_durable_queue: src_durable_queue,
             to_drafts: src_drafts,
-            moved_scheduled,
-            moved_draft_ids: moved_draft_ids.clone(),
-            cleared_editing_ids: moved_draft_ids,
+            mover,
+            consumed_from_queue: None,
+            planned_moved_draft_ids,
+            planned_moved_queue_to_queue_ids: Vec::new(),
+            planned_moved_queue_to_drafts_ids: Vec::new(),
+            planned_scheduled_ids: moved_scheduled.into_iter().map(|(id, _)| id).collect(),
             carried_queue_ids: Vec::new(),
             end_from_explicit: false,
             guard: PendingTransferGuard {
@@ -402,35 +436,82 @@ impl Hub {
                 to: source.to_owned(),
                 released: false,
             },
-        })
+        }))
     }
 
-    /// Commit an already SQL-committed [`PendingTransferPlan`] in memory,
-    /// release both pending-commit fences, retarget scheduled draft timers, and
-    /// broadcast updated snapshots.
-    pub fn commit_transfer_pending_memory(&self, mut plan: PendingTransferPlan) {
-        let (from_snap, to_snap) = {
+    /// Commit an already SQL-committed [`PendingTransferPlan`] as a live delta
+    /// by row ID (preserving concurrent submits, requeues, drains, and edits),
+    /// release fences, retarget scheduled draft timers, and return whether any
+    /// merged live divergence was enqueued for write-behind persistence.
+    pub fn commit_transfer_pending_memory(&self, mut plan: PendingTransferPlan) -> bool {
+        let (from_snap, to_snap, armed_timers, cancelled_timers, needs_flush) = {
             let mut sessions = self.inner.sessions.lock();
             let mut claims = self.inner.notice_claims.lock();
+            let mut live_moved_drafts = Vec::new();
+            let mut live_moved_q_to_q = Vec::new();
+            let mut live_moved_q_to_d = Vec::new();
+            let mut armed_timers = Vec::new();
+            let mut cancelled_timers = plan.planned_scheduled_ids.clone();
+            let mut needs_flush = false;
             let from_snap = if let Some(from) = sessions.get_mut(&plan.from) {
                 if plan.end_from_explicit {
                     from.end_explicit_intent();
                 }
-                from.queue = plan.from_queue.clone();
-                from.drafts = plan.from_drafts.clone();
-                if !plan.moved_draft_ids.is_empty() {
-                    from.deferred_scheduled_drafts
-                        .retain(|id| !plan.moved_draft_ids.contains(id));
+                let (d_moved, d_armed, d_cancel) = take_live_drafts_by_ids(
+                    from,
+                    &claims,
+                    &plan.from,
+                    &plan.planned_moved_draft_ids,
+                    &plan.mover,
+                );
+                live_moved_drafts = d_moved;
+                armed_timers = d_armed;
+                for id in d_cancel {
+                    if !cancelled_timers.contains(&id) {
+                        cancelled_timers.push(id);
+                    }
                 }
-                if from
-                    .editing
-                    .as_deref()
-                    .is_some_and(|id| plan.cleared_editing_ids.contains(id))
+                if let Some(admitted) = plan.consumed_from_queue.as_ref()
+                    && let Some(pos) = from.queue.iter().position(|r| r.id == admitted.id)
+                    && !queue_row_is_non_movable(from, &claims, &plan.from, &from.queue[pos])
                 {
-                    from.editing = None;
-                    from.editing_token = None;
+                    let live = from.queue.remove(pos);
+                    if from.editing.as_deref() == Some(admitted.id.as_str()) {
+                        from.editing = None;
+                        from.editing_token = None;
+                    }
+                    if live.text != admitted.text || live.content != admitted.content {
+                        let mut edited = prepare_moved_draft(live, &plan.mover);
+                        edited.schedule = None;
+                        live_moved_q_to_d.push(edited);
+                    }
                 }
+                live_moved_q_to_q = take_live_queue_by_ids(
+                    from,
+                    &claims,
+                    &plan.from,
+                    &plan.planned_moved_queue_to_queue_ids,
+                );
+                for live in take_live_queue_by_ids(
+                    from,
+                    &claims,
+                    &plan.from,
+                    &plan.planned_moved_queue_to_drafts_ids,
+                ) {
+                    let mut parked = prepare_moved_draft(live, &plan.mover);
+                    parked.schedule = None;
+                    live_moved_q_to_d.push(parked);
+                }
+                from.handoff_fences.transfer_pending = false;
                 let durable_q = Self::durable_queue_snapshot(from);
+                needs_flush |= mark_dirty_if_diverged(
+                    &mut claims,
+                    &plan.from,
+                    &durable_q,
+                    &plan.from_durable_queue,
+                    &from.drafts,
+                    &plan.from_drafts,
+                );
                 self.finish_in_flight_pending_commit(
                     &plan.from,
                     &durable_q,
@@ -443,9 +524,19 @@ impl Hub {
                 None
             };
             let to_snap = if let Some(to) = sessions.get_mut(&plan.to) {
-                to.queue = plan.to_queue.clone();
-                to.drafts = plan.to_drafts.clone();
+                append_dedup(&mut to.drafts, &mut live_moved_drafts);
+                append_dedup(&mut to.drafts, &mut live_moved_q_to_d);
+                append_dedup(&mut to.queue, &mut live_moved_q_to_q);
+                to.handoff_fences.transfer_pending = false;
                 let durable_q = Self::durable_queue_snapshot(to);
+                needs_flush |= mark_dirty_if_diverged(
+                    &mut claims,
+                    &plan.to,
+                    &durable_q,
+                    &plan.to_durable_queue,
+                    &to.drafts,
+                    &plan.to_drafts,
+                );
                 self.finish_in_flight_pending_commit(&plan.to, &durable_q, &to.drafts, &mut claims);
                 Some((to.queue.clone(), to.drafts.clone()))
             } else {
@@ -453,10 +544,18 @@ impl Hub {
                 None
             };
             plan.guard.released = true;
-            (from_snap, to_snap)
+            (
+                from_snap,
+                to_snap,
+                armed_timers,
+                cancelled_timers,
+                needs_flush,
+            )
         };
-        for (draft_id, fire_at_ms) in &plan.moved_scheduled {
+        for draft_id in &cancelled_timers {
             self.cancel_draft_timer(&plan.from, draft_id);
+        }
+        for (draft_id, fire_at_ms) in &armed_timers {
             self.arm_draft_timer(&plan.to, draft_id, *fire_at_ms);
         }
         if let Some((q, d)) = from_snap {
@@ -465,11 +564,13 @@ impl Hub {
         if let Some((q, d)) = to_snap {
             self.broadcast_pending_snapshot(&plan.to, &q, &d);
         }
-        if !plan.moved_scheduled.is_empty() {
+        if !cancelled_timers.is_empty() || !armed_timers.is_empty() {
             self.broadcast_session(&plan.from);
             self.broadcast_session(&plan.to);
         }
         self.try_drain(&plan.to);
+        self.try_drain(&plan.from);
+        needs_flush
     }
 
     /// Preview and fence an atomic Cancel Switch that removes `destination`'s
@@ -483,25 +584,28 @@ impl Hub {
         cmid: &str,
         carried_queue_ids: &[String],
         caller: &crate::prompt_origin::RequestCaller,
-    ) -> Option<HandoffCancelRestorePlan> {
+    ) -> CancelHandoffBegin {
         if destination == source || self.is_managed_child(source) {
-            return None;
+            return CancelHandoffBegin::Refused;
         }
         let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
         let mut sessions = self.inner.sessions.lock();
         if !sessions_accept_pending_transfer(&sessions, destination, source, true) {
-            return None;
+            return CancelHandoffBegin::Refused;
         }
         let mut claims = self.inner.notice_claims.lock();
+        let (Some(dst), Some(src)) = (sessions.get(destination), sessions.get(source)) else {
+            return CancelHandoffBegin::Refused;
+        };
         if claims.in_flight_pending_commits.contains_key(destination)
             || claims.in_flight_pending_commits.contains_key(source)
+            || dst.handoff_fences.blocks_dispatch()
+            || src.handoff_fences.blocks_dispatch()
         {
-            return None;
+            return CancelHandoffBegin::Contended;
         }
-        let dst = sessions.get(destination)?;
-        let src = sessions.get(source)?;
-        if dst.cancel_handoff_pending || dst.in_flight || dst.dispatch_pending.is_some() {
-            return None;
+        if dst.in_flight || dst.dispatch_pending.is_some() {
+            return CancelHandoffBegin::Refused;
         }
         let mut taken: Option<QueuedMessage> = None;
         let mut returned_queue = Vec::new();
@@ -515,11 +619,14 @@ impl Hub {
                 cloned.explicit = None;
                 returned_queue.push(cloned);
             } else {
-                return None;
+                return CancelHandoffBegin::Refused;
             }
         }
-        let taken = taken?;
-        let (dest_next_drafts, mut returned_drafts, moved_scheduled, moved_draft_ids) =
+        let Some(taken) = taken else {
+            return CancelHandoffBegin::Refused;
+        };
+        let returned_queue_ids: Vec<String> = returned_queue.iter().map(|r| r.id.clone()).collect();
+        let (dest_next_drafts, mut returned_drafts, moved_scheduled, planned_moved_draft_ids) =
             plan_movable_drafts(dst, &claims, destination, &mover);
         let expected_dest_queue = dst.queue.clone();
         let expected_dest_drafts = dst.drafts.clone();
@@ -531,7 +638,16 @@ impl Hub {
         let mut source_next_drafts = src.drafts.clone();
         append_dedup(&mut source_next_drafts, &mut returned_drafts);
 
-        sessions.get_mut(destination)?.cancel_handoff_pending = true;
+        sessions
+            .get_mut(destination)
+            .expect("verified destination")
+            .handoff_fences
+            .cancel_pending = true;
+        sessions
+            .get_mut(source)
+            .expect("verified source")
+            .handoff_fences
+            .transfer_pending = true;
         claims.in_flight_pending_commits.insert(
             destination.to_owned(),
             super::hub_managed_calls::DeferredPendingFlush::default(),
@@ -540,38 +656,39 @@ impl Hub {
             source.to_owned(),
             super::hub_managed_calls::DeferredPendingFlush::default(),
         );
-        Some(HandoffCancelRestorePlan {
+        CancelHandoffBegin::Prepared(Box::new(HandoffCancelRestorePlan {
             destination: destination.to_owned(),
             source: source.to_owned(),
             taken,
             expected_dest_queue,
             expected_dest_drafts,
             dest_next_drafts,
-            source_next_queue,
             source_durable_next_queue,
             source_next_drafts,
-            moved_scheduled,
-            moved_draft_ids,
+            mover,
+            returned_queue_ids,
+            planned_moved_draft_ids,
+            planned_scheduled_ids: moved_scheduled.into_iter().map(|(id, _)| id).collect(),
             guard: HandoffCancelGuard {
                 hub: self.clone(),
                 session_id: destination.to_owned(),
                 source_session_id: Some(source.to_owned()),
                 released: false,
             },
-        })
+        }))
     }
 
-    /// Commit an already SQL-committed [`HandoffCancelRestorePlan`] in memory,
-    /// release both pending-commit fences, retarget scheduled draft timers, and
-    /// broadcast snapshots for both sessions.
+    /// Commit an already SQL-committed [`HandoffCancelRestorePlan`] as a live
+    /// delta by row ID, release fences, retarget scheduled draft timers, and
+    /// return whether any merged live divergence needs a store flush.
     pub fn commit_cancel_handoff_memory_with_restore(
         &self,
         mut plan: HandoffCancelRestorePlan,
         setting_key: String,
         setting_value: serde_json::Value,
-    ) {
+    ) -> bool {
         self.remove_auth_parent(&plan.destination);
-        let (dest_snap, source_snap) = {
+        let (dest_snap, source_snap, armed_timers, cancelled_timers, needs_flush) = {
             let mut sessions = self.inner.sessions.lock();
             let before = super::session_parent::sidebar_roots(&sessions);
             {
@@ -590,47 +707,75 @@ impl Hub {
                 .remove(&plan.destination)
                 .is_some();
             let mut claims = self.inner.notice_claims.lock();
+            let mut live_returned_queue = Vec::new();
+            let mut live_returned_drafts = Vec::new();
+            let mut armed_timers = Vec::new();
+            let mut cancelled_timers = plan.planned_scheduled_ids.clone();
+            let mut needs_flush = false;
             let dest_snap = if let Some(dst) = sessions.get_mut(&plan.destination) {
                 dst.end_explicit_intent();
-                let cleared_ids: std::collections::HashSet<String> = dst
-                    .queue
-                    .iter()
-                    .map(|r| r.id.clone())
-                    .chain(plan.moved_draft_ids.iter().cloned())
-                    .collect();
-                dst.queue.clear();
-                dst.drafts = plan.dest_next_drafts.clone();
-                if !plan.moved_draft_ids.is_empty() {
-                    dst.deferred_scheduled_drafts
-                        .retain(|id| !plan.moved_draft_ids.contains(id));
+                if let Some(pos) = dst.queue.iter().position(|r| r.id == plan.taken.id) {
+                    dst.queue.remove(pos);
+                    if dst.editing.as_deref() == Some(plan.taken.id.as_str()) {
+                        dst.editing = None;
+                        dst.editing_token = None;
+                    }
                 }
-                if dst
-                    .editing
-                    .as_deref()
-                    .is_some_and(|id| cleared_ids.contains(id))
-                {
-                    dst.editing = None;
-                    dst.editing_token = None;
+                live_returned_queue = take_live_queue_by_ids(
+                    dst,
+                    &claims,
+                    &plan.destination,
+                    &plan.returned_queue_ids,
+                );
+                let (d_moved, d_armed, d_cancel) = take_live_drafts_by_ids(
+                    dst,
+                    &claims,
+                    &plan.destination,
+                    &plan.planned_moved_draft_ids,
+                    &plan.mover,
+                );
+                live_returned_drafts = d_moved;
+                armed_timers = d_armed;
+                for id in d_cancel {
+                    if !cancelled_timers.contains(&id) {
+                        cancelled_timers.push(id);
+                    }
                 }
                 let cleared_continued = dst.meta.continued_from.take().is_some();
-                dst.cancel_handoff_pending = false;
-                let queue = dst.queue.clone();
-                let drafts = dst.drafts.clone();
+                dst.handoff_fences.cancel_pending = false;
+                let durable_q = Self::durable_queue_snapshot(dst);
+                needs_flush |= mark_dirty_if_diverged(
+                    &mut claims,
+                    &plan.destination,
+                    &durable_q,
+                    &[],
+                    &dst.drafts,
+                    &plan.dest_next_drafts,
+                );
                 self.finish_in_flight_pending_commit(
                     &plan.destination,
-                    &queue,
-                    &drafts,
+                    &durable_q,
+                    &dst.drafts,
                     &mut claims,
                 );
-                Some((queue, drafts, cleared_continued))
+                Some((dst.queue.clone(), dst.drafts.clone(), cleared_continued))
             } else {
                 claims.in_flight_pending_commits.remove(&plan.destination);
                 None
             };
             let source_snap = if let Some(src) = sessions.get_mut(&plan.source) {
-                src.queue = plan.source_next_queue.clone();
-                src.drafts = plan.source_next_drafts.clone();
+                append_dedup(&mut src.queue, &mut live_returned_queue);
+                append_dedup(&mut src.drafts, &mut live_returned_drafts);
+                src.handoff_fences.transfer_pending = false;
                 let durable_q = Self::durable_queue_snapshot(src);
+                needs_flush |= mark_dirty_if_diverged(
+                    &mut claims,
+                    &plan.source,
+                    &durable_q,
+                    &plan.source_durable_next_queue,
+                    &src.drafts,
+                    &plan.source_next_drafts,
+                );
                 self.finish_in_flight_pending_commit(
                     &plan.source,
                     &durable_q,
@@ -647,10 +792,18 @@ impl Hub {
             if forgot_purged || dest_snap.as_ref().is_some_and(|(_, _, cleared)| *cleared) {
                 self.reproject_sidebar_parents(&mut sessions, before, Some(&plan.destination));
             }
-            (dest_snap, source_snap)
+            (
+                dest_snap,
+                source_snap,
+                armed_timers,
+                cancelled_timers,
+                needs_flush,
+            )
         };
-        for (draft_id, fire_at_ms) in &plan.moved_scheduled {
+        for draft_id in &cancelled_timers {
             self.cancel_draft_timer(&plan.destination, draft_id);
+        }
+        for (draft_id, fire_at_ms) in &armed_timers {
             self.arm_draft_timer(&plan.source, draft_id, *fire_at_ms);
         }
         if let Some((q, d, _)) = dest_snap {
@@ -659,12 +812,13 @@ impl Hub {
         if let Some((q, d)) = source_snap {
             self.broadcast_pending_snapshot(&plan.source, &q, &d);
         }
-        if !plan.moved_scheduled.is_empty() {
+        if !cancelled_timers.is_empty() || !armed_timers.is_empty() {
             self.broadcast_session(&plan.destination);
             self.broadcast_session(&plan.source);
         }
         self.try_drain(&plan.destination);
         self.try_drain(&plan.source);
+        needs_flush
     }
 
     /// Place an admitted fork beside its source, like a continuation, under
@@ -1111,185 +1265,6 @@ fn insert_after(
     order.insert(at, destination.to_owned());
 }
 
-fn sessions_accept_pending_transfer(
-    sessions: &std::collections::HashMap<String, super::Session>,
-    from: &str,
-    to: &str,
-    allow_trashed_from: bool,
-) -> bool {
-    let (Some(src), Some(dst)) = (sessions.get(from), sessions.get(to)) else {
-        return false;
-    };
-    !src.meta.closing
-        && !dst.meta.closing
-        && (allow_trashed_from || (!src.trash_pending && src.meta.trashed_at_ms.is_none()))
-        && !dst.trash_pending
-        && dst.meta.trashed_at_ms.is_none()
-}
-
-fn draft_is_reserved(
-    s: &super::Session,
-    claims: &super::hub_managed_calls::NoticeClaims,
-    session_id: &str,
-    draft_id: &str,
-) -> bool {
-    s.activating_recovery_drafts.contains(draft_id)
-        || s.steer_reservations.values().any(|r| r.row_id == draft_id)
-        || claims
-            .withdrawing_row_ids
-            .contains(&(session_id.to_owned(), draft_id.to_owned()))
-}
-
-fn queue_row_is_non_movable(
-    s: &super::Session,
-    claims: &super::hub_managed_calls::NoticeClaims,
-    session_id: &str,
-    row: &QueuedMessage,
-) -> bool {
-    s.steer_reservations.values().any(|r| r.row_id == row.id)
-        || claims
-            .withdrawing_row_ids
-            .contains(&(session_id.to_owned(), row.id.clone()))
-        || row.cmid.as_deref().is_some_and(|cmid| {
-            s.in_flight_dispatch_cmids.contains(cmid)
-                || crate::agent_model::is_runtime_ledger_notice_cmid(cmid)
-                || claims
-                    .withdrawing
-                    .contains(&(session_id.to_owned(), cmid.to_owned()))
-        })
-}
-
-fn has_row_or_cmid(list: &[QueuedMessage], candidate: &QueuedMessage) -> bool {
-    list.iter().any(|existing| {
-        existing.id == candidate.id || (candidate.cmid.is_some() && existing.cmid == candidate.cmid)
-    })
-}
-
-fn append_dedup(target: &mut Vec<QueuedMessage>, incoming: &mut Vec<QueuedMessage>) {
-    for row in incoming.drain(..) {
-        if !has_row_or_cmid(target, &row) {
-            target.push(row);
-        }
-    }
-}
-
-fn durable_queue_with(s: &super::Session, queue: &[QueuedMessage]) -> Vec<QueuedMessage> {
-    let mut out = queue.to_vec();
-    if let Some((epoch, head)) = s.durable_handoff_head.as_ref()
-        && *epoch == s.in_flight_epoch
-        && s.in_flight
-        && !head.cmid.as_deref().is_some_and(|cid| {
-            out.iter()
-                .any(|existing| existing.cmid.as_deref() == Some(cid))
-        })
-        && !out.iter().any(|existing| existing.id == head.id)
-    {
-        let index = usize::from(s.explicit_head());
-        out.insert(index.min(out.len()), head.clone());
-    }
-    out
-}
-
-fn prepare_moved_draft(
-    mut draft: QueuedMessage,
-    mover: &crate::prompt_origin::DeliveryOrigin,
-) -> QueuedMessage {
-    if !mover.is_owner() {
-        if draft.origin.as_ref() != Some(mover) {
-            draft.cmid = None;
-        }
-        draft.origin = Some(mover.clone());
-    }
-    draft.initiator = None;
-    draft.explicit = None;
-    draft
-}
-
-#[allow(clippy::type_complexity)]
-fn plan_movable_drafts(
-    src: &super::Session,
-    claims: &super::hub_managed_calls::NoticeClaims,
-    source_id: &str,
-    mover: &crate::prompt_origin::DeliveryOrigin,
-) -> (
-    Vec<QueuedMessage>,
-    Vec<QueuedMessage>,
-    Vec<(String, i64)>,
-    std::collections::HashSet<String>,
-) {
-    let mut kept = Vec::with_capacity(src.drafts.len());
-    let mut moved = Vec::new();
-    let mut scheduled = Vec::new();
-    let mut moved_ids = std::collections::HashSet::new();
-    for draft in &src.drafts {
-        if draft_is_reserved(src, claims, source_id, &draft.id) {
-            kept.push(draft.clone());
-            continue;
-        }
-        moved_ids.insert(draft.id.clone());
-        let prepared = prepare_moved_draft(draft.clone(), mover);
-        if let Some(sc) = &prepared.schedule {
-            scheduled.push((prepared.id.clone(), sc.fire_at_ms));
-        }
-        moved.push(prepared);
-    }
-    (kept, moved, scheduled, moved_ids)
-}
-
-#[allow(clippy::type_complexity)]
-fn plan_movable_queue(
-    src: &super::Session,
-    claims: &super::hub_managed_calls::NoticeClaims,
-    source_id: &str,
-    consume: Option<&AdmittedQueuedConsume>,
-    mover: &crate::prompt_origin::DeliveryOrigin,
-) -> (
-    Vec<QueuedMessage>,
-    bool,
-    Vec<QueuedMessage>,
-    Vec<QueuedMessage>,
-    std::collections::HashSet<String>,
-) {
-    let mut kept = Vec::with_capacity(src.queue.len());
-    let mut to_queue = Vec::new();
-    let mut to_drafts = Vec::new();
-    let mut removed_ids = std::collections::HashSet::new();
-    let mut consumed = false;
-    for row in &src.queue {
-        if queue_row_is_non_movable(src, claims, source_id, row) {
-            kept.push(row.clone());
-            continue;
-        }
-        removed_ids.insert(row.id.clone());
-        if let Some(admitted) = consume
-            && admitted.id == row.id
-        {
-            if row.text == admitted.text && row.content == admitted.content {
-                consumed = true;
-            } else {
-                // Edited concurrently during Replace preparation: preserve the
-                // edited row as a draft on the destination instead of discarding.
-                let mut edited = prepare_moved_draft(row.clone(), mover);
-                edited.schedule = None;
-                to_drafts.push(edited);
-            }
-            continue;
-        }
-        if src.meta.paused {
-            // Pause is never copied: park held user queued prompts in the
-            // destination's drafts so they do not auto-dispatch behind bootstrap.
-            let mut parked = prepare_moved_draft(row.clone(), mover);
-            parked.schedule = None;
-            to_drafts.push(parked);
-        } else {
-            let mut carried = row.clone();
-            carried.explicit = None;
-            to_queue.push(carried);
-        }
-    }
-    (kept, consumed, to_queue, to_drafts, removed_ids)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1653,27 +1628,20 @@ mod tests {
 #[path = "session_spawn_tests.rs"]
 mod spawn_tests;
 
-/// Snapshot of a queued row admitted as the Replace bootstrap prompt.
-#[derive(Debug, Clone)]
-pub struct AdmittedQueuedConsume {
-    pub id: String,
-    pub text: String,
-    pub content: Vec<serde_json::Value>,
-}
-
 /// Fenced two-session pending transfer awaiting atomic SQL commit.
 pub struct PendingTransferPlan {
     pub from: String,
     pub to: String,
-    pub from_queue: Vec<QueuedMessage>,
     pub from_durable_queue: Vec<QueuedMessage>,
     pub from_drafts: Vec<QueuedMessage>,
-    pub to_queue: Vec<QueuedMessage>,
     pub to_durable_queue: Vec<QueuedMessage>,
     pub to_drafts: Vec<QueuedMessage>,
-    pub moved_scheduled: Vec<(String, i64)>,
-    pub moved_draft_ids: std::collections::HashSet<String>,
-    pub cleared_editing_ids: std::collections::HashSet<String>,
+    mover: crate::prompt_origin::DeliveryOrigin,
+    consumed_from_queue: Option<AdmittedQueuedConsume>,
+    planned_moved_draft_ids: Vec<String>,
+    planned_moved_queue_to_queue_ids: Vec<String>,
+    planned_moved_queue_to_drafts_ids: Vec<String>,
+    planned_scheduled_ids: Vec<String>,
     pub carried_queue_ids: Vec<String>,
     end_from_explicit: bool,
     guard: PendingTransferGuard,
@@ -1691,21 +1659,26 @@ impl Drop for PendingTransferGuard {
         if self.released {
             return;
         }
-        let mut sessions = self.hub.inner.sessions.lock();
-        let mut claims = self.hub.inner.notice_claims.lock();
-        for sid in [&self.from, &self.to] {
-            if let Some(session) = sessions.get_mut(sid) {
-                let durable_q = Hub::durable_queue_snapshot(session);
-                self.hub.finish_in_flight_pending_commit(
-                    sid,
-                    &durable_q,
-                    &session.drafts,
-                    &mut claims,
-                );
-            } else {
-                claims.in_flight_pending_commits.remove(sid);
+        {
+            let mut sessions = self.hub.inner.sessions.lock();
+            let mut claims = self.hub.inner.notice_claims.lock();
+            for sid in [&self.from, &self.to] {
+                if let Some(session) = sessions.get_mut(sid) {
+                    session.handoff_fences.transfer_pending = false;
+                    let durable_q = Hub::durable_queue_snapshot(session);
+                    self.hub.finish_in_flight_pending_commit(
+                        sid,
+                        &durable_q,
+                        &session.drafts,
+                        &mut claims,
+                    );
+                } else {
+                    claims.in_flight_pending_commits.remove(sid);
+                }
             }
         }
+        self.hub.try_drain(&self.from);
+        self.hub.try_drain(&self.to);
     }
 }
 
@@ -1717,11 +1690,12 @@ pub struct HandoffCancelRestorePlan {
     pub expected_dest_queue: Vec<QueuedMessage>,
     pub expected_dest_drafts: Vec<QueuedMessage>,
     pub dest_next_drafts: Vec<QueuedMessage>,
-    pub source_next_queue: Vec<QueuedMessage>,
     pub source_durable_next_queue: Vec<QueuedMessage>,
     pub source_next_drafts: Vec<QueuedMessage>,
-    pub moved_scheduled: Vec<(String, i64)>,
-    pub moved_draft_ids: std::collections::HashSet<String>,
+    mover: crate::prompt_origin::DeliveryOrigin,
+    returned_queue_ids: Vec<String>,
+    planned_moved_draft_ids: Vec<String>,
+    planned_scheduled_ids: Vec<String>,
     guard: HandoffCancelGuard,
 }
 
@@ -1743,7 +1717,7 @@ impl Drop for HandoffCancelGuard {
             let mut sessions = self.hub.inner.sessions.lock();
             let mut claims = self.hub.inner.notice_claims.lock();
             if let Some(session) = sessions.get_mut(&self.session_id) {
-                session.cancel_handoff_pending = false;
+                session.handoff_fences.cancel_pending = false;
                 let durable_q = Hub::durable_queue_snapshot(session);
                 self.hub.finish_in_flight_pending_commit(
                     &self.session_id,
@@ -1756,6 +1730,7 @@ impl Drop for HandoffCancelGuard {
             }
             if let Some(source_id) = &self.source_session_id {
                 if let Some(source) = sessions.get_mut(source_id) {
+                    source.handoff_fences.transfer_pending = false;
                     let durable_q = Hub::durable_queue_snapshot(source);
                     self.hub.finish_in_flight_pending_commit(
                         source_id,
@@ -2019,11 +1994,13 @@ mod cancel_restore_tests {
             text: "first queued".into(),
             content: attachment.clone(),
         };
-        let plan = hub
-            .begin_transfer_pending_on_replace("src", "dst", Some(&admitted), &caller)
-            .expect("transfer plan");
+        let PendingTransferBegin::Prepared(plan) =
+            hub.begin_transfer_pending_on_replace("src", "dst", Some(&admitted), &caller)
+        else {
+            panic!("expected prepared transfer plan");
+        };
         assert_eq!(plan.carried_queue_ids.len(), 2);
-        hub.commit_transfer_pending_memory(plan);
+        assert!(!hub.commit_transfer_pending_memory(*plan));
 
         let (src_q_after, src_d_after) = hub.queue_and_drafts("src", |_| true).unwrap();
         assert!(src_q_after.is_empty(), "source queue must be emptied");
@@ -2076,10 +2053,12 @@ mod cancel_restore_tests {
         ));
 
         // Now verify begin_restore_drafts_on_cancel_replay moves drafts & timers back to src.
-        let restore_plan = hub
-            .begin_restore_drafts_on_cancel_replay("dst", "src", &caller)
-            .expect("restore plan");
-        hub.commit_transfer_pending_memory(restore_plan);
+        let PendingTransferBegin::Prepared(restore_plan) =
+            hub.begin_restore_drafts_on_cancel_replay("dst", "src", &caller)
+        else {
+            panic!("expected prepared restore plan");
+        };
+        hub.commit_transfer_pending_memory(*restore_plan);
         let (_, dst_d_restored) = hub.queue_and_drafts("dst", |_| true).unwrap();
         let (_, src_d_restored) = hub.queue_and_drafts("src", |_| true).unwrap();
         assert!(dst_d_restored.is_empty());
@@ -2173,14 +2152,16 @@ mod cancel_restore_tests {
             "context-op".into(),
             &caller,
         );
-        let plan = hub
-            .begin_transfer_pending_on_replace("src", "dst", None, &caller)
-            .expect("transfer plan");
+        let PendingTransferBegin::Prepared(plan) =
+            hub.begin_transfer_pending_on_replace("src", "dst", None, &caller)
+        else {
+            panic!("expected prepared transfer plan");
+        };
         assert!(
             plan.carried_queue_ids.is_empty(),
             "paused source rows must land in destination drafts, not destination queue"
         );
-        hub.commit_transfer_pending_memory(plan);
+        hub.commit_transfer_pending_memory(*plan);
 
         let (src_q, _) = hub.queue_and_drafts("src", |_| true).unwrap();
         assert_eq!(
@@ -2237,10 +2218,12 @@ mod cancel_restore_tests {
             "context-op".into(),
             &caller,
         );
-        let plan = hub
-            .begin_transfer_pending_on_replace("src", "dst", Some(&admitted), &caller)
-            .expect("transfer plan");
-        hub.commit_transfer_pending_memory(plan);
+        let PendingTransferBegin::Prepared(plan) =
+            hub.begin_transfer_pending_on_replace("src", "dst", Some(&admitted), &caller)
+        else {
+            panic!("expected prepared transfer plan");
+        };
+        hub.commit_transfer_pending_memory(*plan);
 
         let (src_q, _) = hub.queue_and_drafts("src", |_| true).unwrap();
         assert!(src_q.is_empty());
@@ -2320,12 +2303,18 @@ mod cancel_restore_tests {
             .unwrap()
             .meta
             .trashed_at_ms = Some(12345);
-        let plan = hub
-            .begin_cancel_handoff_with_restore("dst", "src", "context-op", &carried_ids, &caller)
-            .expect("cancel plan on trashed destination with carried queue");
+        let CancelHandoffBegin::Prepared(plan) = hub.begin_cancel_handoff_with_restore(
+            "dst",
+            "src",
+            "context-op",
+            &carried_ids,
+            &caller,
+        ) else {
+            panic!("expected prepared cancel plan on trashed destination with carried queue");
+        };
         assert_eq!(plan.taken.text, "bootstrap");
         hub.commit_cancel_handoff_memory_with_restore(
-            plan,
+            *plan,
             crate::session_context::key("dst"),
             json!({"revision": 2}),
         );
@@ -2373,6 +2362,376 @@ mod cancel_restore_tests {
         assert!(
             guard.is_ok(),
             "staging next_agent must succeed even when queue is non-empty"
+        );
+    }
+
+    #[test]
+    fn replace_transfer_fences_dispatch_and_applies_live_delta_on_commit() {
+        let (store_tx, mut store_rx) = crate::core::StoreSink::channel(
+            64,
+            std::sync::Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = Hub::with_store(Some(store_tx));
+        for id in ["src", "dst"] {
+            hub.create_local_session(
+                id.into(),
+                "claude-code".into(),
+                "/tmp".into(),
+                id.into(),
+                SessionOrigin::Web,
+                false,
+            );
+            hub.set_status(id, crate::agent_model::Status::Running, None);
+        }
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        hub.submit(
+            "src",
+            "q-consume".into(),
+            vec![],
+            Some("c-1".into()),
+            &caller,
+        );
+        hub.submit("src", "q-carry".into(), vec![], Some("c-2".into()), &caller);
+        hub.add_draft("src", "d-edit".into(), vec![], Some("d-1".into()), &caller);
+        let (src_q, src_d) = hub.queue_and_drafts("src", |_| true).unwrap();
+        let consume_id = src_q[0].id.clone();
+        let carry_id = src_q[1].id.clone();
+        let draft_id = src_d[0].id.clone();
+        hub.submit_context("dst", "bootstrap".into(), vec![], "ctx-op".into(), &caller);
+        while store_rx.try_recv().is_ok() {}
+
+        let admitted = AdmittedQueuedConsume {
+            id: consume_id.clone(),
+            text: "q-consume".into(),
+            content: vec![],
+        };
+        let PendingTransferBegin::Prepared(plan) =
+            hub.begin_transfer_pending_on_replace("src", "dst", Some(&admitted), &caller)
+        else {
+            panic!("expected prepared plan");
+        };
+
+        // 1) Destination dispatch is fenced while transfer is in flight!
+        assert_eq!(
+            hub.drain_decision_for("dst", true, true),
+            Some(crate::core::hub_queue::DrainDecision::NotReady),
+            "transfer_pending must block destination dispatch while SQL awaits"
+        );
+        // Contended concurrent begin returns Contended (not NoChanges/Ineligible).
+        assert!(matches!(
+            hub.begin_transfer_pending_on_replace("src", "dst", None, &caller),
+            PendingTransferBegin::Contended
+        ));
+
+        // 2) Simulate concurrent mutations during the SQL await window:
+        //    - Requeue / new prompt on destination
+        //    - New prompt & new draft on source
+        //    - Edit to a moved draft on source
+        //    - Edit to consume_queued_id on source (must become draft on dst!)
+        //    - Edit to carried queue row on source
+        hub.submit(
+            "dst",
+            "requeued-or-new".into(),
+            vec![],
+            Some("dst-new".into()),
+            &caller,
+        );
+        hub.add_draft(
+            "dst",
+            "dst-concurrent-draft".into(),
+            vec![],
+            Some("dd-new".into()),
+            &caller,
+        );
+        hub.submit(
+            "src",
+            "src-concurrent-q".into(),
+            vec![],
+            Some("src-new".into()),
+            &caller,
+        );
+        hub.add_draft(
+            "src",
+            "src-concurrent-d".into(),
+            vec![],
+            Some("sd-new".into()),
+            &caller,
+        );
+        assert!(hub.edit_draft("src", &draft_id, "d-edited-mid-sql".into(), vec![], &caller));
+        assert!(hub.edit_queued(
+            "src",
+            &consume_id,
+            "consume-edited-mid-sql".into(),
+            vec![],
+            &caller
+        ));
+        assert!(hub.edit_queued(
+            "src",
+            &carry_id,
+            "q-carry-edited-mid-sql".into(),
+            vec![],
+            &caller
+        ));
+
+        // No store writes leaked while in_flight_pending_commits held both sessions.
+        let mut mid_writes = Vec::new();
+        while let Ok(w) = store_rx.try_recv() {
+            if matches!(w, crate::core::StoreWrite::UpdatePending { .. }) {
+                mid_writes.push(w);
+            }
+        }
+        assert!(mid_writes.is_empty());
+
+        let needs_flush = hub.commit_transfer_pending_memory(*plan);
+        assert!(
+            needs_flush,
+            "live divergence must trigger write-behind merge flush"
+        );
+
+        // Destination preserved bootstrap + concurrent submit + carried edited row (not overwritten!).
+        let (dst_q_after, dst_d_after) = hub.queue_and_drafts("dst", |_| true).unwrap();
+        assert_eq!(
+            dst_q_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["bootstrap", "requeued-or-new", "q-carry-edited-mid-sql"]
+        );
+        assert_eq!(
+            dst_d_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "dst-concurrent-draft",
+                "d-edited-mid-sql",
+                "consume-edited-mid-sql"
+            ]
+        );
+        // Source kept brand-new concurrent prompt & draft (not overwritten!).
+        let (src_q_after, src_d_after) = hub.queue_and_drafts("src", |_| true).unwrap();
+        assert_eq!(
+            src_q_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["src-concurrent-q"]
+        );
+        assert_eq!(
+            src_d_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["src-concurrent-d"]
+        );
+
+        // Both sessions enqueued merged StoreWrite::UpdatePending so DB and memory converge.
+        let mut flushed_sessions = Vec::new();
+        while let Ok(w) = store_rx.try_recv() {
+            if let crate::core::StoreWrite::UpdatePending {
+                session_id,
+                queue,
+                drafts,
+                ..
+            } = w
+            {
+                if session_id == "dst" {
+                    assert_eq!(queue.len(), 3);
+                    assert_eq!(drafts.len(), 3);
+                } else if session_id == "src" {
+                    assert_eq!(queue.len(), 1);
+                    assert_eq!(drafts.len(), 1);
+                }
+                flushed_sessions.push(session_id);
+            }
+        }
+        assert!(flushed_sessions.contains(&"src".to_owned()));
+        assert!(flushed_sessions.contains(&"dst".to_owned()));
+    }
+
+    #[test]
+    fn replace_transfer_does_not_reinsert_prompt_drained_during_sql_await() {
+        let (store_tx, mut store_rx) = crate::core::StoreSink::channel(
+            64,
+            std::sync::Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = Hub::with_store(Some(store_tx));
+        for id in ["src", "dst"] {
+            hub.create_local_session(
+                id.into(),
+                "claude-code".into(),
+                "/tmp".into(),
+                id.into(),
+                SessionOrigin::Web,
+                false,
+            );
+        }
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        hub.submit(
+            "src",
+            "followup".into(),
+            vec![],
+            Some("f-1".into()),
+            &caller,
+        );
+        hub.submit_context("dst", "bootstrap".into(), vec![], "ctx-op".into(), &caller);
+        while store_rx.try_recv().is_ok() {}
+
+        let PendingTransferBegin::Prepared(plan) =
+            hub.begin_transfer_pending_on_replace("src", "dst", None, &caller)
+        else {
+            panic!("expected prepared plan");
+        };
+        // Simulate bootstrap leaving dst.queue during the SQL await window
+        // (e.g. a hypothetical drain/removal) — commit MUST NOT put it back!
+        {
+            let mut sessions = hub.inner.sessions.lock();
+            sessions.get_mut("dst").unwrap().queue.remove(0);
+        }
+        let needs_flush = hub.commit_transfer_pending_memory(*plan);
+        assert!(needs_flush);
+        let (dst_q_after, _) = hub.queue_and_drafts("dst", |_| true).unwrap();
+        assert_eq!(
+            dst_q_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["followup"],
+            "drained bootstrap prompt must never be re-inserted by commit"
+        );
+    }
+
+    #[test]
+    fn cancel_handoff_commit_preserves_concurrent_submits_and_edits_during_sql_await() {
+        let (store_tx, mut store_rx) = crate::core::StoreSink::channel(
+            64,
+            std::sync::Arc::new(crate::core::PersistenceHealth::default()),
+        );
+        let hub = Hub::with_store(Some(store_tx));
+        for id in ["src", "dst"] {
+            hub.create_local_session(
+                id.into(),
+                "claude-code".into(),
+                "/tmp".into(),
+                id.into(),
+                SessionOrigin::Web,
+                false,
+            );
+        }
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        hub.set_continued_from("dst", Some("src".into()));
+        hub.add_draft(
+            "dst",
+            "dst-draft".into(),
+            vec![],
+            Some("dd-1".into()),
+            &caller,
+        );
+        hub.submit_context("dst", "bootstrap".into(), vec![], "ctx-op".into(), &caller);
+        hub.submit(
+            "dst",
+            "carried-q".into(),
+            vec![],
+            Some("cq-1".into()),
+            &caller,
+        );
+        let (dst_q, dst_d) = hub.queue_and_drafts("dst", |_| true).unwrap();
+        let carried_ids = vec![dst_q[1].id.clone()];
+        let dst_draft_id = dst_d[0].id.clone();
+        while store_rx.try_recv().is_ok() {}
+
+        let CancelHandoffBegin::Prepared(plan) =
+            hub.begin_cancel_handoff_with_restore("dst", "src", "ctx-op", &carried_ids, &caller)
+        else {
+            panic!("expected prepared cancel plan");
+        };
+        // Contention during Cancel Switch returns Contended.
+        assert!(matches!(
+            hub.begin_cancel_handoff_with_restore("dst", "src", "ctx-op", &carried_ids, &caller),
+            CancelHandoffBegin::Contended
+        ));
+        assert!(matches!(
+            hub.begin_restore_drafts_on_cancel_replay("dst", "src", &caller),
+            PendingTransferBegin::Contended
+        ));
+
+        // Simulate concurrent mutations during Cancel SQL await:
+        // - Brand-new prompt & draft added on dst
+        // - Concurrent edit to dst-draft
+        // - Brand-new prompt & draft added on src
+        hub.submit(
+            "dst",
+            "new-dst-prompt".into(),
+            vec![],
+            Some("nd-1".into()),
+            &caller,
+        );
+        hub.add_draft(
+            "dst",
+            "new-dst-draft".into(),
+            vec![],
+            Some("ndd-1".into()),
+            &caller,
+        );
+        assert!(hub.edit_draft(
+            "dst",
+            &dst_draft_id,
+            "dst-draft-edited".into(),
+            vec![],
+            &caller
+        ));
+        hub.submit(
+            "src",
+            "new-src-prompt".into(),
+            vec![],
+            Some("ns-1".into()),
+            &caller,
+        );
+        hub.add_draft(
+            "src",
+            "new-src-draft".into(),
+            vec![],
+            Some("nsd-1".into()),
+            &caller,
+        );
+
+        let needs_flush = hub.commit_cancel_handoff_memory_with_restore(
+            *plan,
+            crate::session_context::key("dst"),
+            json!({"revision": 2}),
+        );
+        assert!(needs_flush);
+
+        let (dst_q_after, dst_d_after) = hub.queue_and_drafts("dst", |_| true).unwrap();
+        assert_eq!(
+            dst_q_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-dst-prompt"],
+            "cancel commit must not wipe concurrent submits on dst"
+        );
+        assert_eq!(
+            dst_d_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-dst-draft"]
+        );
+        let (src_q_after, src_d_after) = hub.queue_and_drafts("src", |_| true).unwrap();
+        assert_eq!(
+            src_q_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-src-prompt", "carried-q"]
+        );
+        assert_eq!(
+            src_d_after
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["new-src-draft", "dst-draft-edited"]
         );
     }
 }

@@ -266,6 +266,20 @@ impl Store {
     }
 }
 
+fn sanitized_json<T: serde::Serialize + ?Sized>(
+    value: &T,
+    label: &str,
+) -> Result<serde_json::Value> {
+    let mut json = serde_json::to_value(value).with_context(|| format!("serialize {label}"))?;
+    crate::store::strip_nul(&mut json);
+    Ok(json)
+}
+
+fn sanitized_json_string<T: serde::Serialize + ?Sized>(value: &T, label: &str) -> Result<String> {
+    let json = sanitized_json(value, label)?;
+    serde_json::to_string(&json).with_context(|| format!("encode {label}"))
+}
+
 type PgReceiptRow = (
     String,
     String,
@@ -559,10 +573,10 @@ impl PostgresStorage {
         to_queue: &[crate::model::QueuedMessage],
         to_drafts: &[crate::model::QueuedMessage],
     ) -> Result<()> {
-        let from_q = serde_json::to_value(from_queue).context("serialize PG from queue")?;
-        let from_d = serde_json::to_value(from_drafts).context("serialize PG from drafts")?;
-        let to_q = serde_json::to_value(to_queue).context("serialize PG to queue")?;
-        let to_d = serde_json::to_value(to_drafts).context("serialize PG to drafts")?;
+        let from_q = sanitized_json(from_queue, "PG from queue")?;
+        let from_d = sanitized_json(from_drafts, "PG from drafts")?;
+        let to_q = sanitized_json(to_queue, "PG to queue")?;
+        let to_d = sanitized_json(to_drafts, "PG to drafts")?;
         let mut tx = sql::begin(&self.pool).await?;
         let dst_updated = sql::query(
             "UPDATE sessions SET queue = $2::jsonb, drafts = $3::jsonb, updated_at = now()              WHERE id = $1",
@@ -601,8 +615,8 @@ impl PostgresStorage {
         setting_key: &str,
         setting_value: &serde_json::Value,
     ) -> Result<bool> {
-        let expected_queue_json =
-            serde_json::to_value(expected_queue).context("serialize PG expected queue")?;
+        let expected_queue_json = sanitized_json(expected_queue, "PG expected queue")?;
+        let setting_val = sanitized_json(setting_value, "PG cancelled handoff receipt")?;
         let mut tx = sql::begin(&self.pool).await?;
         let updated = sql::query(
             "UPDATE sessions SET queue = '[]'::jsonb, updated_at = now()              WHERE id = $1 AND queue = $2::jsonb",
@@ -633,7 +647,7 @@ impl PostgresStorage {
             "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
         )
         .bind(setting_key)
-        .bind(setting_value)
+        .bind(&setting_val)
         .execute(&mut *tx)
         .await
         .with_context(|| format!("save PG cancelled handoff receipt {setting_key}"))?;
@@ -670,15 +684,12 @@ impl PostgresStorage {
         setting_key: &str,
         setting_value: &serde_json::Value,
     ) -> Result<bool> {
-        let expected_q =
-            serde_json::to_value(expected_dest_queue).context("serialize PG expected queue")?;
-        let expected_d =
-            serde_json::to_value(expected_dest_drafts).context("serialize PG expected drafts")?;
-        let dest_d =
-            serde_json::to_value(dest_next_drafts).context("serialize PG destination drafts")?;
-        let src_q = serde_json::to_value(source_next_queue).context("serialize PG source queue")?;
-        let src_d =
-            serde_json::to_value(source_next_drafts).context("serialize PG source drafts")?;
+        let expected_q = sanitized_json(expected_dest_queue, "PG expected queue")?;
+        let expected_d = sanitized_json(expected_dest_drafts, "PG expected drafts")?;
+        let dest_d = sanitized_json(dest_next_drafts, "PG destination drafts")?;
+        let src_q = sanitized_json(source_next_queue, "PG source queue")?;
+        let src_d = sanitized_json(source_next_drafts, "PG source drafts")?;
+        let setting_val = sanitized_json(setting_value, "PG cancelled handoff receipt")?;
         let mut tx = sql::begin(&self.pool).await?;
         let updated = sql::query(
             "UPDATE sessions SET queue = '[]'::jsonb, drafts = $4::jsonb, updated_at = now()              WHERE id = $1 AND queue = $2::jsonb AND drafts = $3::jsonb",
@@ -726,7 +737,7 @@ impl PostgresStorage {
             "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
         )
         .bind(setting_key)
-        .bind(setting_value)
+        .bind(&setting_val)
         .execute(&mut *tx)
         .await
         .with_context(|| format!("save PG cancelled handoff receipt {setting_key}"))?;
@@ -1045,10 +1056,10 @@ impl SqliteStorage {
         to_drafts: &[crate::model::QueuedMessage],
     ) -> Result<()> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let from_q = serde_json::to_string(from_queue).context("serialize SQLite from queue")?;
-        let from_d = serde_json::to_string(from_drafts).context("serialize SQLite from drafts")?;
-        let to_q = serde_json::to_string(to_queue).context("serialize SQLite to queue")?;
-        let to_d = serde_json::to_string(to_drafts).context("serialize SQLite to drafts")?;
+        let from_q = sanitized_json_string(from_queue, "SQLite from queue")?;
+        let from_d = sanitized_json_string(from_drafts, "SQLite from drafts")?;
+        let to_q = sanitized_json_string(to_queue, "SQLite to queue")?;
+        let to_d = sanitized_json_string(to_drafts, "SQLite to drafts")?;
         let mut tx = sql::immediate(
             &self.pool,
             "session_lineage::transfer_session_pending_atomic",
@@ -1171,18 +1182,12 @@ impl SqliteStorage {
         setting_value: &serde_json::Value,
     ) -> Result<bool> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let expected_q = serde_json::to_string(expected_dest_queue)
-            .context("serialize SQLite expected queue")?;
-        let expected_d = serde_json::to_string(expected_dest_drafts)
-            .context("serialize SQLite expected drafts")?;
-        let dest_d =
-            serde_json::to_string(dest_next_drafts).context("serialize SQLite dest drafts")?;
-        let src_q =
-            serde_json::to_string(source_next_queue).context("serialize SQLite source queue")?;
-        let src_d =
-            serde_json::to_string(source_next_drafts).context("serialize SQLite source drafts")?;
-        let value_json =
-            serde_json::to_string(setting_value).context("serialize cancelled setting")?;
+        let expected_q = sanitized_json_string(expected_dest_queue, "SQLite expected queue")?;
+        let expected_d = sanitized_json_string(expected_dest_drafts, "SQLite expected drafts")?;
+        let dest_d = sanitized_json_string(dest_next_drafts, "SQLite dest drafts")?;
+        let src_q = sanitized_json_string(source_next_queue, "SQLite source queue")?;
+        let src_d = sanitized_json_string(source_next_drafts, "SQLite source drafts")?;
+        let value_json = sanitized_json_string(setting_value, "SQLite cancelled setting")?;
         let mut tx = sql::immediate(
             &self.pool,
             "session_lineage::commit_handoff_cancellation_with_restore",

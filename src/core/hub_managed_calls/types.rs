@@ -316,9 +316,9 @@ pub enum UndeliveredRequeue {
 #[derive(Default)]
 pub(in crate::core) struct DeferredPendingFlush {
     pub(in crate::core) dirty: bool,
-    pub(super) settled_notices: Vec<(String, String)>,
-    pub(super) released_claims: Vec<NoticeClaimRelease>,
-    pub(super) retired_dispatches: Vec<String>,
+    pub(in crate::core) settled_notices: Vec<(String, String)>,
+    pub(in crate::core) released_claims: Vec<NoticeClaimRelease>,
+    pub(in crate::core) retired_dispatches: Vec<String>,
 }
 
 #[derive(Default)]

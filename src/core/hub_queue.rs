@@ -211,7 +211,7 @@ impl Hub {
             };
             if s.delivery_hold.as_deref() != Some(operation)
                 || s.clear_pending
-                || s.cancel_handoff_pending
+                || s.handoff_fences.blocks_dispatch()
                 || self.native_fork_staging(session_id)
                 || !self.context_allows_dispatch(session_id, Some(operation))
                 || s.meta.status != Status::Running
@@ -318,7 +318,7 @@ impl Hub {
             && s.dispatch_pending.is_none()
             && s.delivery_hold.is_none()
             && !s.clear_pending
-            && !s.cancel_handoff_pending
+            && !s.handoff_fences.blocks_dispatch()
             && !s.native_fork_staging
     }
 
@@ -740,7 +740,7 @@ impl Hub {
             if self.reject_reserved_trash_mutation(s, None) {
                 return false;
             }
-            if s.cancel_handoff_pending {
+            if s.handoff_fences.cancel_pending {
                 return false;
             }
             let settled = submit::extract_notice_settlements(s.queue.iter().filter(|m| m.id == id));
@@ -779,7 +779,7 @@ impl Hub {
             let Some(s) = sessions.get_mut(session_id) else {
                 return false;
             };
-            if s.cancel_handoff_pending {
+            if s.handoff_fences.cancel_pending {
                 return false;
             }
             let before = s.queue.len();
@@ -815,7 +815,7 @@ impl Hub {
             if self.reject_reserved_trash_mutation(s, None) {
                 return false;
             }
-            if s.cancel_handoff_pending {
+            if s.handoff_fences.cancel_pending {
                 return false;
             }
             if s.steer_reservations.values().any(|r| r.row_id == id) {
@@ -862,7 +862,7 @@ impl Hub {
             if self.reject_reserved_trash_mutation(s, None) {
                 return;
             }
-            if s.cancel_handoff_pending {
+            if s.handoff_fences.cancel_pending {
                 return;
             }
             let settled = submit::extract_notice_settlements(
@@ -1280,7 +1280,7 @@ impl Hub {
             if self.reject_reserved_trash_mutation(s, None) {
                 return;
             }
-            if s.cancel_handoff_pending {
+            if s.handoff_fences.cancel_pending {
                 return;
             }
             sort_by_id_order(&mut s.queue, order, |m| &m.id);

@@ -96,34 +96,59 @@ async fn finish_cancelled_draft_restore_if_needed(
     destination: &str,
     source: &str,
 ) -> Result<(), String> {
+    use crate::core::session_continuation::PendingTransferBegin;
     if !state.hub.has_movable_drafts(destination) {
         return Ok(());
     }
     restore_source_if_trashed(state, &auth.principal, source)?;
-    let _locks = lock_pending_pair(&state.hub, source, destination).await;
-    lineage::flush_store_barrier(state).await?;
-    let Some(plan) =
-        state
-            .hub
-            .begin_restore_drafts_on_cancel_replay(destination, source, &auth.caller)
-    else {
+    for attempt in 0..PENDING_TRANSFER_MAX_ATTEMPTS {
+        let _locks = lock_pending_pair(&state.hub, source, destination).await;
+        lineage::flush_store_barrier(state).await?;
+        let plan = match state.hub.begin_restore_drafts_on_cancel_replay(
+            destination,
+            source,
+            &auth.caller,
+        ) {
+            PendingTransferBegin::Prepared(plan) => *plan,
+            PendingTransferBegin::NoChanges => return Ok(()),
+            PendingTransferBegin::Ineligible => {
+                return Err(
+                    "Could not restore drafts on cancel: session is no longer eligible".into(),
+                );
+            }
+            PendingTransferBegin::Contended => {
+                drop(_locks);
+                if attempt + 1 < PENDING_TRANSFER_MAX_ATTEMPTS {
+                    let delay = PENDING_TRANSFER_RETRY_BASE_MS * (attempt as u64 + 1).min(8);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    continue;
+                }
+                return Err(
+                    "Pending draft or queue commit is still in progress; retry cancelling this switch"
+                        .into(),
+                );
+            }
+        };
+        if let Some(store) = state.store.as_ref() {
+            store
+                .transfer_session_pending_atomic(
+                    &plan.from,
+                    &plan.from_durable_queue,
+                    &plan.from_drafts,
+                    &plan.to,
+                    &plan.to_durable_queue,
+                    &plan.to_drafts,
+                )
+                .await
+                .map_err(|error| format!("Could not restore drafts on cancel ({error})"))?;
+        }
+        let needs_flush = state.hub.commit_transfer_pending_memory(plan);
+        if needs_flush {
+            lineage::flush_store_barrier(state).await?;
+        }
         return Ok(());
-    };
-    if let Some(store) = state.store.as_ref() {
-        store
-            .transfer_session_pending_atomic(
-                &plan.from,
-                &plan.from_durable_queue,
-                &plan.from_drafts,
-                &plan.to,
-                &plan.to_durable_queue,
-                &plan.to_drafts,
-            )
-            .await
-            .map_err(|error| format!("Could not restore drafts on cancel ({error})"))?;
     }
-    state.hub.commit_transfer_pending_memory(plan);
-    Ok(())
+    Err("Pending draft or queue commit is still in progress; retry cancelling this switch".into())
 }
 
 async fn replay_cancelled_with_restore(
@@ -181,6 +206,54 @@ async fn finish_cancelled_retire_and_source(
         tracing::warn!(session = %source, %reason, "cancelled handoff source receipt not recorded");
     }
     note
+}
+
+async fn begin_cancel_handoff_durably(
+    state: &Arc<AppState>,
+    destination: &str,
+    source: &str,
+    cmid: &str,
+    carried_queue_ids: &[String],
+    caller: &crate::prompt_origin::RequestCaller,
+    refused: &str,
+) -> Result<
+    (
+        crate::core::session_continuation::HandoffCancelRestorePlan,
+        (
+            tokio::sync::OwnedMutexGuard<()>,
+            tokio::sync::OwnedMutexGuard<()>,
+        ),
+    ),
+    String,
+> {
+    use crate::core::session_continuation::CancelHandoffBegin;
+    for attempt in 0..PENDING_TRANSFER_MAX_ATTEMPTS {
+        let pending_locks = lock_pending_pair(&state.hub, source, destination).await;
+        lineage::flush_store_barrier(state).await?;
+        match state.hub.begin_cancel_handoff_with_restore(
+            destination,
+            source,
+            cmid,
+            carried_queue_ids,
+            caller,
+        ) {
+            CancelHandoffBegin::Prepared(plan) => return Ok((*plan, pending_locks)),
+            CancelHandoffBegin::Refused => return Err(refused.into()),
+            CancelHandoffBegin::Contended => {
+                drop(pending_locks);
+                if attempt + 1 < PENDING_TRANSFER_MAX_ATTEMPTS {
+                    let delay = PENDING_TRANSFER_RETRY_BASE_MS * (attempt as u64 + 1).min(8);
+                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    continue;
+                }
+                return Err(
+                    "Pending draft or queue commit is still in progress; retry cancelling this switch"
+                        .into(),
+                );
+            }
+        }
+    }
+    Err("Pending draft or queue commit is still in progress; retry cancelling this switch".into())
 }
 
 async fn take_back(
@@ -242,24 +315,16 @@ async fn take_back(
         return Err(refused.into());
     }
     restore_source_if_trashed(&state, &auth.principal, &source)?;
-    let _pending_locks = lock_pending_pair(&state.hub, &source, &id).await;
-    // Flush any queued bootstrap UpdatePending to durable storage before
-    // taking the pending-commit fences and CAS-committing cancellation.
-    lineage::flush_store_barrier(&state).await?;
-    // Fence dispatch and write-behind queue flushes on both sessions without
-    // mutating memory yet, then CAS-commit cleared destination queue/drafts,
-    // restored source queue/drafts, cancelled receipt, and lineage edge
-    // deletion in one database transaction.
-    let plan = state
-        .hub
-        .begin_cancel_handoff_with_restore(
-            &id,
-            &source,
-            &cmid,
-            &target.carried_queue_ids,
-            &auth.caller,
-        )
-        .ok_or(refused)?;
+    let (plan, _pending_locks) = begin_cancel_handoff_durably(
+        &state,
+        &id,
+        &source,
+        &cmid,
+        &target.carried_queue_ids,
+        &auth.caller,
+        refused,
+    )
+    .await?;
     let (text, content) = (plan.taken.text.clone(), plan.taken.content.clone());
     if let Some(delivery) = target.delivery.as_mut() {
         delivery.state = CANCELLED.into();
@@ -293,9 +358,13 @@ async fn take_back(
             return Err(refused.into());
         }
     }
-    state
-        .hub
-        .commit_cancel_handoff_memory_with_restore(plan, target_key, target_value);
+    let needs_flush =
+        state
+            .hub
+            .commit_cancel_handoff_memory_with_restore(plan, target_key, target_value);
+    if needs_flush {
+        lineage::flush_store_barrier(&state).await?;
+    }
     drop(_pending_locks);
     let note =
         finish_cancelled_retire_and_source(&state, &auth.principal, &id, &source, &mut context)

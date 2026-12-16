@@ -834,6 +834,96 @@ async fn commit_handoff_cancellation_atomically_clears_queue_writes_receipt_and_
 }
 
 #[tokio::test]
+async fn pending_transfer_and_cancel_restore_strip_embedded_nul_bytes() {
+    let (store, _dir) = test_store().await;
+    store.insert_session(&session("src-nul")).await.unwrap();
+    store.insert_session(&session("dst-nul")).await.unwrap();
+    let edge = make_edge("dst-nul", "src-nul", "replace", 3);
+    store.upsert_lineage_edge(&edge).await.unwrap();
+
+    let boot_q: crate::model::QueuedMessage = serde_json::from_value(serde_json::json!({
+        "id": "q-boot",
+        "text": "boot\0prompt",
+        "cmid": "op-nul",
+        "content": [{"type": "text", "text": "block\0val"}]
+    }))
+    .unwrap();
+    let carried_q: crate::model::QueuedMessage = serde_json::from_value(serde_json::json!({
+        "id": "q-carry",
+        "text": "carry\0next"
+    }))
+    .unwrap();
+    let moved_d: crate::model::QueuedMessage = serde_json::from_value(serde_json::json!({
+        "id": "d-carry",
+        "text": "draft\0body",
+        "content": [{"type": "text", "text": "draft\0block"}]
+    }))
+    .unwrap();
+    store
+        .transfer_session_pending_atomic(
+            "src-nul",
+            &[],
+            &[],
+            "dst-nul",
+            &[boot_q.clone(), carried_q.clone()],
+            std::slice::from_ref(&moved_d),
+        )
+        .await
+        .unwrap();
+
+    let after_transfer = store.load_all().await.unwrap();
+    let dst = after_transfer
+        .iter()
+        .find(|s| s.meta.id == "dst-nul")
+        .unwrap();
+    assert_eq!(dst.queue[0].text, "bootprompt");
+    assert_eq!(dst.queue[0].content[0]["text"], "blockval");
+    assert_eq!(dst.queue[1].text, "carrynext");
+    assert_eq!(dst.drafts[0].text, "draftbody");
+    assert_eq!(dst.drafts[0].content[0]["text"], "draftblock");
+
+    // Cancel restore CAS matches the NUL-stripped expected snapshot even when
+    // callers pass the pre-stripped in-memory rows, and strips NULs from the
+    // returned receipt and restored source rows too.
+    let receipt = serde_json::json!({
+        "delivery": {
+            "state": "cancelled",
+            "returned": {"source_session_id": "src-nul", "text": "boot\0prompt"}
+        }
+    });
+    assert!(
+        store
+            .commit_handoff_cancellation_with_restore(
+                "dst-nul",
+                &[boot_q, carried_q.clone()],
+                std::slice::from_ref(&moved_d),
+                &[],
+                "src-nul",
+                &[carried_q],
+                std::slice::from_ref(&moved_d),
+                "session_context:dst-nul",
+                &receipt,
+            )
+            .await
+            .unwrap()
+    );
+    let after_cancel = store.load_all().await.unwrap();
+    let src = after_cancel
+        .iter()
+        .find(|s| s.meta.id == "src-nul")
+        .unwrap();
+    assert_eq!(src.queue[0].text, "carrynext");
+    assert_eq!(src.drafts[0].text, "draftbody");
+    let settings = store.load_settings().await.unwrap();
+    let saved = settings
+        .iter()
+        .find(|(k, _)| k == "session_context:dst-nul")
+        .map(|(_, v)| v)
+        .unwrap();
+    assert_eq!(saved["delivery"]["returned"]["text"], "bootprompt");
+}
+
+#[tokio::test]
 async fn lineage_question_page_at_stops_at_turn_end_and_preserves_question_root() {
     let (store, _dir) = test_store().await;
     store.insert_session(&session("parent-te")).await.unwrap();

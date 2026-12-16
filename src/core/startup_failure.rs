@@ -57,7 +57,7 @@ impl Session {
             && self.durable_handoff_head.is_none()
             && self.delivery_hold.is_none()
             && !self.clear_pending
-            && !self.cancel_handoff_pending
+            && !self.handoff_fences.blocks_dispatch()
             && !self.native_fork_staging
             && self.editing.is_none()
             && self.steer_reservations.is_empty()

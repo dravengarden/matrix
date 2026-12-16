@@ -564,7 +564,7 @@ struct Session {
     unpersisted_min_seq: Option<u64>,
     /// True while Cancel Switch is atomically committing queue removal, receipt,
     /// and lineage deletion so the dispatcher cannot start the prompt meanwhile.
-    cancel_handoff_pending: bool,
+    handoff_fences: session_continuation::HandoffFences,
     /// True while a native fork destination is still in `ForkState::Staging`.
     native_fork_staging: bool,
     /// Hot event tail when persistence is enabled; the full log in memory-only
@@ -2410,7 +2410,7 @@ impl Hub {
                         active_turn_id: None,
                         lineage_pins: 0,
                         unpersisted_min_seq: None,
-                        cancel_handoff_pending: false,
+                        handoff_fences: Default::default(),
                         native_fork_staging: self.native_fork_staging(&id),
                         log,
                         cold_tail: cold.map(session_residency::ColdTail::new),
@@ -3077,7 +3077,7 @@ impl Hub {
                     active_turn_id: None,
                     lineage_pins: 0,
                     unpersisted_min_seq: None,
-                    cancel_handoff_pending: false,
+                    handoff_fences: Default::default(),
                     native_fork_staging: self.native_fork_staging(&id),
                     log: Vec::new(),
                     cold_tail: None,
