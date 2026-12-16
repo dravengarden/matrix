@@ -155,12 +155,12 @@ function PendingRowActions({
           onClick={() => ctrl.edit(row, "normal")}
         />
       )}
-      {editable && (!queued || !props.nextAgentContext || props.items.length === 1) && (
+      {editable && (
         <RowAction
           id="default"
           title={
             queued && props.nextAgentContext
-              ? "Use in Composer"
+              ? "Send to new agent"
               : queued
                 ? "Steer / Deliver…"
                 : "Deliver draft…"

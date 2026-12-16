@@ -858,10 +858,10 @@ export async function runSessionContextBrowserConformance(
         confirmed: [heldMessage.cmid],
         resync: true,
       });
-      const useQueued = () => container.querySelector<HTMLButtonElement>(
-        '[aria-label="Use queued message in Composer"]',
+      const sendQueuedBtn = () => container.querySelector<HTMLButtonElement>(
+        '[aria-label="Send queued message to new agent"]',
       );
-      await until(() => useQueued()?.disabled === false);
+      await until(() => sendQueuedBtn()?.disabled === false);
       staleQueueView = true;
       try {
         await requestSendQueued(sourceId, heldMessage.id);
@@ -904,18 +904,6 @@ export async function runSessionContextBrowserConformance(
         queueCommands.length === sendsBeforeResync && confirmedPending(sourceId)?.queue[0]?.attachments.length === 1,
         `${mode}: held queue reconciles a legacy send with no refusal receipt or replay`,
       );
-      const queueCommandCount = queueCommands.length;
-      setDraft(sourceId, { text: "Different local draft", attachments: [] });
-      useQueued()!.click();
-      await until(() => Boolean(
-        container.querySelector("[data-context-error]")?.textContent?.includes("current Composer draft"),
-      ) && useQueued()?.disabled === false);
-      check(
-        getDraft(sourceId).text === "Different local draft" &&
-          queueCommands.length === queueCommandCount,
-        `${mode}: recovery leaves an existing Composer draft and the queued message alone`,
-      );
-      setDraft(sourceId, { text: "", attachments: [] });
       expandComposerStackPanel("queued");
       const queueRowAction = () =>
         container.querySelector<HTMLButtonElement>(desktop
@@ -929,60 +917,41 @@ export async function runSessionContextBrowserConformance(
       });
       await until(() => queuePresentation() === JSON.stringify([[heldMessage!.id, extraMessage.id], 0]));
       check(
-        !queueRowAction() && Boolean(container.querySelector('[aria-label="Review queued messages"]')),
-        `${mode}: a held queue with multiple messages offers review and hides direct send`,
+        Boolean(queueRowAction()) && Boolean(sendQueuedBtn()),
+        `${mode}: a held queue with multiple messages offers Send queued and per-row send to new agent`,
       );
-      Socket.active.at(-1)?.publish({
-        type: "sync_patch", state: `queue:${sourceId}`, version: 1,
-        value: { queue: [heldMessage], drafts: [] }, confirmed: [heldMessage.cmid], resync: true,
-      });
       await until(() => queueRowAction()?.disabled === false);
       check(
-        (desktop ? queueRowAction()?.getAttribute("aria-label") : queueRowAction()?.textContent) === "Use in Composer" &&
+        (desktop ? queueRowAction()?.getAttribute("aria-label") : queueRowAction()?.textContent) === "Send to new agent" &&
           !container.querySelector('[aria-label="send now"]'),
-        `${mode}: a held queue row offers Use in Composer in place of Send now`,
+        `${mode}: a held queue row offers Send to new agent in place of Send now`,
       );
-      const useRow = queueRowAction()!;
+      setDraft(sourceId, { text: "Unsent draft carried over", attachments: [] });
+      const sendRow = queueRowAction()!;
       if (desktop) {
         // Desktop row actions are exposed on the focused row, not in the
         // legacy touch action strip.
-        useRow.closest<HTMLElement>("[data-desktop-item]")?.focus();
-        useRow.click();
+        sendRow.closest<HTMLElement>("[data-desktop-item]")?.focus();
+        sendRow.click();
       }
       else {
         // iOS may omit the click when the tap first stops queue-panel scrolling.
         const touch = { bubbles: true, pointerId: 1, pointerType: "touch", isPrimary: true };
-        useRow.dispatchEvent(new PointerEvent("pointerdown", touch));
-        useRow.dispatchEvent(new PointerEvent("pointerup", touch));
-      }
-      await until(() => getDraft(sourceId).text === heldMessage?.text);
-      check(
-        queueCommands.length === queueCommandCount + 1 &&
-          queueCommands.at(-1)?.type === "queued_to_draft" &&
-          confirmedPending(sourceId)?.drafts[0]?.id === heldMessage.id &&
-          getDraft(sourceId).attachments[0]?.block.data === "AQID" &&
-          writes.filter((write) => write.url.endsWith("/send")).length === 1,
-        `${mode}: the queue row loads its prompt and image into the Composer and keeps a saved Draft`,
-      );
-      const composerSend = () => container.querySelector<HTMLButtonElement>(desktop
-        ? '[data-composer-action="send"]'
-        : 'button[aria-label="send"]');
-      await until(() => composerSend()?.disabled === false);
-      composerSend()!.click();
-      if (desktop) {
-        // Desktop's Send chip opens the same delivery picker as Mod+Enter.
-        const next = () => document.querySelector<HTMLElement>('[data-delivery-command="next"]');
-        await until(() => Boolean(next()));
-        next()!.click();
+        sendRow.dispatchEvent(new PointerEvent("pointerdown", touch));
+        sendRow.dispatchEvent(new PointerEvent("pointerup", touch));
       }
       await until(() => writes.filter((write) => write.url.endsWith("/send")).length === 2);
       const contextSend = writes.findLast((write) => write.url.endsWith("/send"));
       check(
         contextSend?.body.text === heldMessage.text &&
+          contextSend?.body.consume_queued_id === heldMessage.id &&
           JSON.stringify(contextSend.body.content).includes("AQID") &&
-          contextSend.targetAccount === "mink",
-        `${mode}: pressing Send in the Composer starts the staged agent with the recovered prompt and image`,
+          contextSend.targetAccount === "mink" &&
+          getDraft("fresh-destination").text === "Unsent draft carried over" &&
+          getDraft(sourceId).text === "",
+        `${mode}: sending a queued row starts the staged agent with consume_queued_id and carries the unsent Composer draft`,
       );
+      setDraft("fresh-destination", { text: "", attachments: [] });
       check(
         writes.some((write) =>
           write.url.endsWith("/send") && Boolean(write.body.operation)

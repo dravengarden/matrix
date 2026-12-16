@@ -93,19 +93,14 @@ export function NewSessionFormLayout({
           Remove a linked session so this one can be linked.
         </ContextNotice>
       )}
-      {!compact && submittedRunning && queued === 0 && !forkOnly && (
+      {!compact && submittedRunning && !forkOnly && (
         <Typography variant="caption" color="text.secondary" data-new-session-wait>
           Replace is available once the submitted message finishes.
         </Typography>
       )}
-      {!compact && queued > 0 && (!forkOnly || (forkMode === "fork" && !selectedTurn)) && (
+      {!compact && queued > 0 && allowFork && forkMode === "fork" && samePlacement && !selectedTurn && (
         <Typography variant="caption" color="text.secondary" data-new-session-wait>
-          {forkOnly
-            ? "Fork is"
-            : allowFork && forkMode === "fork" && samePlacement && !selectedTurn
-              ? "Replace and Fork are"
-              : "Replace is"}{" "}
-          available once{" "}
+          Fork is available once{" "}
           {queued === 1 ? "the queued message is" : `the ${queued} queued messages are`} sent or
           removed.
         </Typography>

@@ -457,10 +457,8 @@ fn editable(info: &SessionInfo, context: &Context, new_agent: bool) -> Result<()
     {
         return Err("A send is unresolved. Check its destination before changing context; do not send it again.".into());
     }
-    if new_agent && (info.queue_count > 0 || submitted_running(context, info.meta.status)) {
-        return Err(
-            "Wait for the submitted message or resolve the queue before changing context".into(),
-        );
+    if new_agent && submitted_running(context, info.meta.status) {
+        return Err("Wait for the submitted message to finish before changing context".into());
     }
     Ok(())
 }
@@ -718,6 +716,8 @@ pub struct Send {
     text: String,
     #[serde(default)]
     content: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    consume_queued_id: Option<String>,
 }
 
 fn fingerprint(request: &Send) -> String {
@@ -967,8 +967,49 @@ async fn preparation_failed(
     save(state, id, context).await
 }
 
-fn continuation_blocked(queue_count: usize, in_flight: bool, status: Status) -> bool {
-    queue_count > 0 || in_flight || matches!(status, Status::Busy | Status::Starting)
+fn continuation_blocked(in_flight: bool, status: Status) -> bool {
+    in_flight || matches!(status, Status::Busy | Status::Starting)
+}
+
+fn resolve_send_payload(
+    state: &AppState,
+    id: &str,
+    context: &Context,
+    request: &Send,
+) -> Result<(String, Vec<serde_json::Value>, Vec<serde_json::Value>), String> {
+    if !crate::managed_calls::valid_id(&request.operation) {
+        return Err("A nonempty message and a stable operation id are required".into());
+    }
+    let (text, content) = if let Some(qid) = request.consume_queued_id.as_deref() {
+        if context.next_agent.is_none() {
+            return Err("Consuming a queued message requires a fresh agent".into());
+        }
+        let row = state
+            .hub
+            .queued_message(id, qid)
+            .ok_or_else(|| "That queued message is no longer in the queue".to_owned())?;
+        if request.text.trim().is_empty() && request.content.is_empty() {
+            (row.text, row.content)
+        } else {
+            (request.text.clone(), request.content.clone())
+        }
+    } else {
+        (request.text.clone(), request.content.clone())
+    };
+    let Some(built_blocks) = build_prompt_blocks(&text, &content) else {
+        return Err("A nonempty message and a stable operation id are required".into());
+    };
+    let json_blocks: Vec<serde_json::Value> = built_blocks
+        .iter()
+        .map(|b| serde_json::to_value(b).unwrap_or_default())
+        .collect();
+    if context.next_agent.is_some() && crate::session_context::is_command_blocks(&json_blocks) {
+        return Err("A command needs a conversation, so it cannot start the new agent. Write its first message, or go Back to run this here.".into());
+    }
+    if crate::wrap_up::is_compaction_prompt_blocks(&json_blocks) {
+        return Err("Compaction cannot carry pending context changes; send a normal message or cancel pending context changes.".into());
+    }
+    Ok((text, content, json_blocks))
 }
 
 async fn deliver(
@@ -985,22 +1026,7 @@ async fn deliver(
     if let Some(previous) = replay(&context, &request)? {
         return Ok(previous);
     }
-    let Some(built_blocks) = build_prompt_blocks(&request.text, &request.content) else {
-        return Err("A nonempty message and a stable operation id are required".into());
-    };
-    if !crate::managed_calls::valid_id(&request.operation) {
-        return Err("A nonempty message and a stable operation id are required".into());
-    }
-    let json_blocks: Vec<serde_json::Value> = built_blocks
-        .iter()
-        .map(|b| serde_json::to_value(b).unwrap_or_default())
-        .collect();
-    if context.next_agent.is_some() && crate::session_context::is_command_blocks(&json_blocks) {
-        return Err("A command needs a conversation, so it cannot start the new agent. Write its first message, or go Back to run this here.".into());
-    }
-    if crate::wrap_up::is_compaction_prompt_blocks(&json_blocks) {
-        return Err("Compaction cannot carry pending context changes; send a normal message or cancel pending context changes.".into());
-    }
+    let (text, content, _json_blocks) = resolve_send_payload(&state, &id, &context, &request)?;
     // Sending names its own carrier, for callers that want a receipt.
     let links_waiting = context.next_agent.is_none() && !context.waiting.is_empty();
     if request.revision != context.revision
@@ -1016,14 +1042,16 @@ async fn deliver(
         context.sources = crate::session_context::pending_links(&context);
         context.waiting.clear();
     }
-    if info.queue_count > 0
-        || (context.next_agent.is_some()
-            && continuation_blocked(
-                info.queue_count,
-                state.hub.session_has_in_flight_prompt(&id),
-                info.meta.status,
-            ))
-    {
+    if context.next_agent.is_some() {
+        if continuation_blocked(
+            state.hub.session_has_in_flight_prompt(&id),
+            info.meta.status,
+        ) {
+            return Err(
+                "Wait for this agent to finish, or stop it before starting the new agent".into(),
+            );
+        }
+    } else if info.queue_count > 0 {
         return Err("Wait for this agent to finish, or stop it and resolve its queue before starting the new context".into());
     }
     let (sources, _pin_guards) = capture_and_freeze(
@@ -1105,7 +1133,9 @@ async fn deliver(
         target_context,
         links,
         delivery,
-        request,
+        text,
+        content,
+        request.consume_queued_id,
         cmid,
     )
     .await
@@ -1122,15 +1152,16 @@ async fn dispatch_prepared_context(
     target_context: Context,
     links: Vec<Link>,
     mut delivery: Delivery,
-    request: Send,
+    text: String,
+    content: Vec<serde_json::Value>,
+    consume_queued_id: Option<String>,
     cmid: String,
 ) -> Result<Delivery, String> {
     // No retry ever reaches this dispatch twice: the durable intent above is
     // observation-only, even if the process dies before recording acceptance.
-    let admission =
-        state
-            .hub
-            .submit_context(target_id, request.text, request.content, cmid, caller);
+    let admission = state
+        .hub
+        .submit_context(target_id, text, content, cmid, caller);
     if !admission.admitted() {
         preparation_failed(
             state,
@@ -1145,12 +1176,14 @@ async fn dispatch_prepared_context(
     finalize_delivery_contexts(
         state,
         principal,
+        caller,
         id,
         target_id,
         context,
         target_context,
         links,
         delivery,
+        consume_queued_id.as_deref(),
     )
     .await
 }
@@ -1159,16 +1192,24 @@ async fn dispatch_prepared_context(
 async fn finalize_delivery_contexts(
     state: &Arc<AppState>,
     principal: &ProductPrincipal,
+    caller: &crate::prompt_origin::RequestCaller,
     id: &str,
     target_id: &str,
     mut context: Context,
     mut target_context: Context,
     links: Vec<Link>,
     mut delivery: Delivery,
+    consume_queued_id: Option<&str>,
 ) -> Result<Delivery, String> {
     delivery.state = "accepted".into();
     target_context.remember_links(links);
     if target_id != id {
+        // Carry over source's drafts and remaining queued rows before `save(id)`
+        // lifts the source's context-dispatch fence and before `retire_source`
+        // moves `id` to Trash.
+        state
+            .hub
+            .transfer_pending_on_replace(id, target_id, consume_queued_id, caller);
         target_context.delivery = Some(delivery.clone());
         save(state, target_id, &target_context).await?;
     }
@@ -1323,6 +1364,7 @@ mod tests {
             operation: "ctx-race".into(),
             text: "keep".into(),
             content: vec![],
+            consume_queued_id: None,
         };
         let delivery = Delivery {
             operation: request.operation.clone(),
@@ -1356,7 +1398,9 @@ mod tests {
             context,
             vec![],
             delivery,
-            request,
+            request.text,
+            request.content,
+            request.consume_queued_id,
             "context-ctx-race".into(),
         )
         .await
@@ -1642,13 +1686,15 @@ mod tests {
     #[test]
     fn account_continuation_waits_only_for_foreground_work() {
         // A finished/cancelled turn may retain background tasks on the old
-        // account. Those are deliberately not an admission input.
-        assert!(!continuation_blocked(0, false, Status::Running));
-        assert!(!continuation_blocked(0, false, Status::Exited));
-        assert!(continuation_blocked(1, false, Status::Running));
-        assert!(continuation_blocked(0, true, Status::Running));
-        assert!(continuation_blocked(0, false, Status::Busy));
-        assert!(continuation_blocked(0, false, Status::Starting));
+        // account, and queued prompts carry over to the new agent. Only
+        // active foreground work blocks Replace.
+        assert!(!continuation_blocked(false, Status::Running));
+        assert!(!continuation_blocked(false, Status::Exited));
+        assert!(!continuation_blocked(false, Status::Crashed));
+        assert!(!continuation_blocked(false, Status::Interrupted));
+        assert!(continuation_blocked(true, Status::Running));
+        assert!(continuation_blocked(false, Status::Busy));
+        assert!(continuation_blocked(false, Status::Starting));
     }
 
     #[tokio::test]
@@ -1936,6 +1982,7 @@ mod tests {
             operation: "send-1".into(),
             text: "continue".into(),
             content: vec![],
+            consume_queued_id: None,
         };
         let context = Context {
             revision: 4,
@@ -1993,5 +2040,384 @@ mod tests {
         nested["config"] = serde_json::json!({"model": {"id": "x"}});
         let target: NextAgent = serde_json::from_value(nested).unwrap();
         assert!(validate_target(&target, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn editable_allows_staging_new_agent_with_queued_messages() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        fixture.add("queued-stage", "codex", false).await;
+        state.hub.submit(
+            "queued-stage",
+            "queued work".into(),
+            vec![],
+            Some("cmid-q".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        for status in [
+            Status::Crashed,
+            Status::Exited,
+            Status::Running,
+            Status::Interrupted,
+        ] {
+            state.hub.set_status("queued-stage", status, None);
+            let info = state.hub.session_info("queued-stage").unwrap();
+            assert_eq!(info.queue_count, 1);
+            assert!(
+                editable(&info, &Context::default(), true).is_ok(),
+                "staging new_agent must succeed when status={status:?} and queue_count=1"
+            );
+        }
+        // Running injection still blocks staging a new agent.
+        state.hub.set_status("queued-stage", Status::Busy, None);
+        let busy_info = state.hub.session_info("queued-stage").unwrap();
+        let injected = Context {
+            injection: Some(Injection {
+                cmid: "context-in-flight".into(),
+                sources: vec![],
+                follows_first_prompt: true,
+            }),
+            ..Context::default()
+        };
+        assert!(editable(&busy_info, &injected, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn replace_carries_drafts_and_queue_and_cancel_restores_drafts() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let (sched_tx, mut sched_rx) = tokio::sync::mpsc::channel(16);
+        state.hub.set_scheduler_tx(sched_tx);
+        let owner = fixture
+            .add("src-replace", "codex", false)
+            .await
+            .owner_user_id
+            .unwrap();
+        fixture.add("dst-replace", "codex", false).await;
+        state.hub.set_status("src-replace", Status::Crashed, None);
+        state.hub.set_status("dst-replace", Status::Starting, None);
+        state
+            .hub
+            .set_continued_from("dst-replace", Some("src-replace".into()));
+
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        let img = vec![serde_json::json!({"type":"image","mimeType":"image/png","data":"AQID"})];
+        state.hub.add_draft(
+            "src-replace",
+            "keep plain draft".into(),
+            img.clone(),
+            Some("d-plain".into()),
+            &caller,
+        );
+        let fire_at = chrono::Utc::now().timestamp_millis() + 120_000;
+        state.hub.schedule_draft(
+            "src-replace",
+            None,
+            Some("d-sched".into()),
+            "keep scheduled draft".into(),
+            img.clone(),
+            fire_at,
+            crate::core::Delivery::Back,
+            &caller,
+        );
+        let _ = sched_rx.try_recv();
+        state.hub.submit(
+            "src-replace",
+            "queued bootstrap".into(),
+            img.clone(),
+            Some("q-1".into()),
+            &caller,
+        );
+        state.hub.submit(
+            "src-replace",
+            "queued followup".into(),
+            vec![],
+            Some("q-2".into()),
+            &caller,
+        );
+        let (src_q, src_d) = state.hub.queue_and_drafts("src-replace", |_| true).unwrap();
+        let q1_id = src_q[0].id.clone();
+        let sched_id = src_d[1].id.clone();
+
+        let next_agent: NextAgent = serde_json::from_value(serde_json::json!({
+            "provider": "codex",
+            "provider_account_id": "default",
+            "machine_id": "hawk",
+            "cwd": "project"
+        }))
+        .unwrap();
+        let staged_ctx = Context {
+            revision: 1,
+            applied_revision: 0,
+            next_agent: Some(next_agent),
+            ..Context::default()
+        };
+        // resolve_send_payload resolves empty text/content from consume_queued_id
+        // and rejects unknown queued IDs or links-only consume_queued_id.
+        let empty_req = Send {
+            revision: 1,
+            operation: "op-replace".into(),
+            text: String::new(),
+            content: vec![],
+            consume_queued_id: Some(q1_id.clone()),
+        };
+        let (resolved_text, resolved_content, _) =
+            resolve_send_payload(state, "src-replace", &staged_ctx, &empty_req).unwrap();
+        assert_eq!(resolved_text, "queued bootstrap");
+        assert_eq!(resolved_content, img);
+
+        let missing_req = Send {
+            revision: 1,
+            operation: "op-replace".into(),
+            text: "hi".into(),
+            content: vec![],
+            consume_queued_id: Some("no-such-qid".into()),
+        };
+        assert!(resolve_send_payload(state, "src-replace", &staged_ctx, &missing_req).is_err());
+        assert!(
+            resolve_send_payload(state, "src-replace", &Context::default(), &empty_req).is_err()
+        );
+
+        let principal = ProductPrincipal {
+            user_id: owner.clone(),
+            username: "owner".into(),
+            role: crate::admin::AdminRole::Owner,
+        };
+        let delivery = Delivery {
+            operation: "op-replace".into(),
+            fingerprint: fingerprint(&empty_req),
+            session_id: "dst-replace".into(),
+            state: "preparing".into(),
+            ..Default::default()
+        };
+        let mut src_ctx = staged_ctx.clone();
+        src_ctx.delivery = Some(delivery.clone());
+        save(state, "src-replace", &src_ctx).await.unwrap();
+        let dst_ctx = Context {
+            revision: 2,
+            applied_revision: 2,
+            delivery: Some(delivery.clone()),
+            injection: Some(Injection {
+                cmid: "context-op-replace".into(),
+                sources: vec![],
+                follows_first_prompt: true,
+            }),
+            ..Default::default()
+        };
+        save(state, "dst-replace", &dst_ctx).await.unwrap();
+        while sched_rx.try_recv().is_ok() {}
+
+        let receipt = dispatch_prepared_context(
+            state,
+            &principal,
+            &caller,
+            "src-replace",
+            "dst-replace",
+            src_ctx,
+            dst_ctx,
+            vec![],
+            delivery,
+            resolved_text,
+            resolved_content,
+            Some(q1_id),
+            "context-op-replace".into(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.state, "accepted");
+        assert!(state.hub.session_is_trashed("src-replace"));
+
+        let (src_q_after, src_d_after) =
+            state.hub.queue_and_drafts("src-replace", |_| true).unwrap();
+        assert!(src_q_after.is_empty());
+        assert!(src_d_after.is_empty());
+
+        let (dst_q_after, dst_d_after) =
+            state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
+        assert_eq!(
+            dst_q_after
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["queued bootstrap", "queued followup"]
+        );
+        assert_eq!(
+            dst_d_after
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["keep plain draft", "keep scheduled draft"]
+        );
+        assert_eq!(dst_d_after[0].content, img);
+        assert_eq!(dst_d_after[1].id, sched_id);
+
+        // Verify draft timer was cancelled on source and armed on destination.
+        let mut draft_cmds = Vec::new();
+        while let Ok(cmd) = sched_rx.try_recv() {
+            if matches!(
+                cmd,
+                crate::scheduler::ScheduleCmd::CancelDraft { .. }
+                    | crate::scheduler::ScheduleCmd::ArmDraft { .. }
+            ) {
+                draft_cmds.push(cmd);
+            }
+        }
+        assert!(matches!(
+            draft_cmds.as_slice(),
+            [
+                crate::scheduler::ScheduleCmd::CancelDraft { session_id: s1, draft_id: d1 },
+                crate::scheduler::ScheduleCmd::ArmDraft { session_id: s2, draft_id: d2, fire_at_ms: f }
+            ] if s1 == "src-replace" && d1 == &sched_id && s2 == "dst-replace" && d2 == &sched_id && *f == fire_at
+        ));
+
+        // Remove the extra queued message so dst-replace has only its bootstrap prompt,
+        // flush its persisted pending row (the unit fixture has no write-behind loop),
+        // then invoke Cancel Switch and verify both drafts restore back to src-replace.
+        assert!(state.hub.remove_queued("dst-replace", &dst_q_after[1].id));
+        let (dst_q_boot, dst_d_boot) = state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .update_pending("dst-replace", &dst_q_boot, &dst_d_boot)
+            .await
+            .unwrap();
+        let auth = AuthenticatedProductRequest {
+            principal: principal.clone(),
+            cookie_session: None,
+            device_identity: None,
+            permissions: state.hub.observe_product_permissions("owner"),
+            caller: caller.clone(),
+        };
+        let cancel_resp = cancel::cancel(
+            State(state.clone()),
+            Extension(auth),
+            Path("dst-replace".into()),
+            Json(cancel::CancelRequest {
+                operation: "op-replace".into(),
+            }),
+        )
+        .await;
+        assert_eq!(cancel_resp.status(), StatusCode::OK);
+        assert!(!state.hub.session_is_trashed("src-replace"));
+        assert!(state.hub.session_is_trashed("dst-replace"));
+        let (_, src_d_restored) = state.hub.queue_and_drafts("src-replace", |_| true).unwrap();
+        let (_, dst_d_restored) = state.hub.queue_and_drafts("dst-replace", |_| true).unwrap();
+        assert!(dst_d_restored.is_empty());
+        assert_eq!(
+            src_d_restored
+                .iter()
+                .map(|m| m.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["keep plain draft", "keep scheduled draft"]
+        );
+        assert_eq!(
+            src_d_restored[1].schedule.as_ref().unwrap().fire_at_ms,
+            fire_at
+        );
+    }
+
+    #[tokio::test]
+    async fn deliver_blocks_busy_starting_in_flight_and_links_only_queue() {
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let owner = fixture
+            .add("deliver-guard", "codex", false)
+            .await
+            .owner_user_id
+            .unwrap();
+        let auth = AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: owner,
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            cookie_session: None,
+            device_identity: None,
+            permissions: state.hub.observe_product_permissions("owner"),
+            caller: crate::prompt_origin::RequestCaller::Person,
+        };
+        state.hub.submit(
+            "deliver-guard",
+            "queued item".into(),
+            vec![],
+            Some("cmid-q".into()),
+            &auth.caller,
+        );
+
+        // 1. Links-only with queued > 0 stays blocked.
+        save(
+            state,
+            "deliver-guard",
+            &Context {
+                revision: 1,
+                applied_revision: 1,
+                waiting: vec![Link {
+                    session_id: "deliver-guard".into(),
+                    before: 1,
+                    title: "Self".into(),
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let err = deliver(
+            state.clone(),
+            auth.clone(),
+            "deliver-guard".into(),
+            Send {
+                revision: 1,
+                operation: "op-links-queued".into(),
+                text: "hello".into(),
+                content: vec![],
+                consume_queued_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("resolve its queue"), "got: {err}");
+
+        // 2. Replace with Busy or Starting stays blocked.
+        let next_agent: NextAgent = serde_json::from_value(serde_json::json!({
+            "provider": "codex",
+            "provider_account_id": "default",
+            "machine_id": "hawk",
+            "cwd": "project"
+        }))
+        .unwrap();
+        save(
+            state,
+            "deliver-guard",
+            &Context {
+                revision: 2,
+                applied_revision: 1,
+                next_agent: Some(next_agent),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        for status in [Status::Busy, Status::Starting] {
+            state.hub.set_status("deliver-guard", status, None);
+            let err = deliver(
+                state.clone(),
+                auth.clone(),
+                "deliver-guard".into(),
+                Send {
+                    revision: 2,
+                    operation: format!("op-{status:?}"),
+                    text: "start".into(),
+                    content: vec![],
+                    consume_queued_id: None,
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.contains("Wait for this agent to finish"),
+                "status={status:?}: {err}"
+            );
+        }
     }
 }

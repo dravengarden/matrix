@@ -95,7 +95,7 @@ export function SessionContextCue(
     : {
       label: "Open",
       run: () => {
-        if (context.delivery) openContextDestination(context.delivery);
+        if (context.delivery) openContextDestination(context.delivery, sessionId);
       },
     };
   const hibernate = (): void => {

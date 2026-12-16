@@ -29,6 +29,7 @@ import {
   useScopedForkOverrides,
 } from "./ForkConfiguration";
 import { NewSessionActions } from "./NewSessionActions";
+import { buildNewSessionActionFeedback } from "./newSessionActionFeedback";
 import { useSwitchSubscription } from "./SessionSubscription";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 import { ConfirmSheet } from "./Sheet";
@@ -441,7 +442,7 @@ function NewSessionForm({
   const samePlacement =
     sameHome && (nextAgent.runtime_machine_id || session.machine_id) === session.machine_id;
   const submittedRunning = observed.injection_pending === true && session.status === "busy";
-  const replaceWaits = queued > 0 || submittedRunning;
+  const replaceWaits = submittedRunning;
   const forkPoints = useSessionForkPoints(session, initialForkPoint);
   const selectedTurn = allowFork && samePlacement ? forkPoints.selectedTurn : null;
   const { forkMode, sourceBusy, waitForTurn, forkWaits, executeFork } =
@@ -497,38 +498,19 @@ function NewSessionForm({
   const forkWork = () => run(executeFork, "Fork failed");
   const canReplace = !forkOnly && !selectedTurn && !locked && ready && !full && !replaceWaits;
   const canFork = allowFork && !locked && ready && samePlacement && !forkWaits;
+  const feedback = buildNewSessionActionFeedback({
+    targetLabel: choice.agent?.name ?? placement.installation?.label ?? provider,
+    queued, forkOnly, allowFork, canReplace, canFork, samePlacement, forkMode, submittedRunning,
+    forkWaits, unresolved, changedElsewhere, busy, selectedTurn: selectedTurn !== null, full,
+    placementReady: placement.ready, legacy: choice.legacy,
+    subscriptionAllowed: subscription.allowed, validPreset, overridesReady: overrideState.ready,
+  });
   const actions = (
     <NewSessionActions
-      desktop={desktop}
-      compact={compact}
-      forkOnly={forkOnly}
-      allowFork={allowFork}
-      canReplace={canReplace}
-      canFork={canFork}
+      {...{ desktop, compact, forkOnly, allowFork, canReplace, canFork, busy, ...feedback }}
       emphasizeFork={selectedTurn !== null}
-      busy={busy}
       onReplace={continueWork}
       onFork={forkWork}
-      replaceDetail={`Replace: new ${choice.agent?.name ?? placement.installation?.label ?? provider} session takes over on next prompt · original → Trash`}
-      forkDetail={
-        samePlacement
-          ? `Fork: ${forkMode === "fork" ? "conversation copy" : "handoff digest"} · original kept`
-          : "Fork needs this project and Machine"
-      }
-      replaceReason={
-        replaceWaits
-          ? queued
-            ? "Wait for queued messages to be sent or removed"
-            : "Wait for the submitted message to finish"
-          : undefined
-      }
-      forkReason={
-        forkWaits
-          ? queued
-            ? "Wait for queued messages to be sent or removed"
-            : "Wait for the current turn"
-          : undefined
-      }
     />
   );
   return (
@@ -619,7 +601,7 @@ function ContextDelivery({
             ? "The message was not submitted. Update these choices or clear them to keep using this agent."
             : "The previous send is being checked. Inspect the destination before doing anything again.")}
         {receipt.session_id !== session.id && (
-          compact ? <Action variant="ghost" onClick={() => openContextDestination(receipt)}>Open destination</Action> : <Button size="small" onClick={() => openContextDestination(receipt)}>Open destination</Button>
+          compact ? <Action variant="ghost" onClick={() => openContextDestination(receipt, session.id)}>Open destination</Action> : <Button size="small" onClick={() => openContextDestination(receipt, session.id)}>Open destination</Button>
         )}
         {unresolved && (
           compact ? <Action variant="ghost" onClick={() => setResolving(true)}>Resolve interrupted send…</Action> : <Button size="small" onClick={() => setResolving(true)}>Resolve interrupted send…</Button>

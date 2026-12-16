@@ -49,7 +49,7 @@ import {
 } from "../../queueEditingHold";
 import type { Status } from "../../protocol";
 import type { SessionContext } from "../../sessionContext";
-import { isOnlyConfirmedQueuedMessage, loadStagedQueuePrompt } from "../../stagedQueuePrompt";
+import { isConfirmedQueuedMessage, sendStagedQueuePrompt } from "../../stagedQueuePrompt";
 import { DESKTOP_PENDING_ROW_EDIT_EVENT } from "../promptBuffer";
 import { useDesktopCommandActions, type DesktopCommand } from "../commands/DesktopCommandProvider";
 import { desktopLeaderSequence } from "../commands/workspaceShortcuts";
@@ -482,8 +482,8 @@ function useListDelivery(
   const primary = (row: QueuedMessage, anchor: HTMLElement): void => {
     if (inFlight.current || !available(row)) return;
     if (queued && props.nextAgentContext) {
-      if (isOnlyConfirmedQueuedMessage(sessionId, row))
-        run(() => loadStagedQueuePrompt(sessionId, props.nextAgentContext!.revision, row));
+      if (isConfirmedQueuedMessage(sessionId, row))
+        run(() => sendStagedQueuePrompt(sessionId, props.nextAgentContext!.revision, row));
       return;
     }
     anchor.scrollIntoView({ block: "nearest", inline: "nearest" });

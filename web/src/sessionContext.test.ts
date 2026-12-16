@@ -1,12 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { derive } from "./derive";
+import { composerDraftIsEmpty, getDraft, setDraft } from "./draftStore";
+import { NextAgentCue } from "./NextAgentCue";
+import { isSessionRemoved } from "./removedSessionFence";
 import {
   announceContext,
   CONTEXT_CHANGED,
   evictSessionContext,
   invalidateReferencingContexts,
   loadSessionContext,
+  openContextDestination,
   requireCurrentAgentContext,
   saveSessionContext,
   subscribeSessionContext,
@@ -14,6 +20,8 @@ import {
   withoutAgentSwitch,
   type SessionContext,
 } from "./sessionContext";
+import { sendStagedQueuePrompt } from "./stagedQueuePrompt";
+import { qClients, rt } from "./store/state";
 import type { Envelope } from "./protocol";
 
 const fetchOriginal = globalThis.fetch;
@@ -412,4 +420,116 @@ test("context subscribers share listeners and receive only relevant announcement
     else Reflect.deleteProperty(globalThis, "window");
   }
   expect(removes).toEqual([CONTEXT_CHANGED, PREFERENCES_CHANGED]);
+});
+
+test("openContextDestination preserves unsent Composer draft on Replace without marking source removed", () => {
+  const src = "draft-carry-src";
+  const dst = "draft-carry-dst";
+  const existingDst = "draft-carry-occupied";
+  const attachment = {
+    id: "att-1",
+    name: "shot.png",
+    mimeType: "image/png",
+    size: 3,
+    block: { type: "image" as const, mimeType: "image/png", data: "AQID" },
+  };
+  setDraft(src, { text: "unsent follow-up", attachments: [attachment] });
+  setDraft(dst, { text: "", attachments: [] });
+  try {
+    openContextDestination(
+      { operation: "op-carry-1", session_id: dst, state: "accepted" },
+      src,
+    );
+    expect(getDraft(dst)).toEqual({ text: "unsent follow-up", attachments: [attachment] });
+    expect(composerDraftIsEmpty(src)).toBe(true);
+    expect(isSessionRemoved(src)).toBe(false);
+
+    // Never overwrite a non-empty draft already on the destination.
+    setDraft(src, { text: "source text", attachments: [] });
+    setDraft(existingDst, { text: "destination text", attachments: [] });
+    openContextDestination(
+      { operation: "op-carry-2", session_id: existingDst, state: "accepted" },
+      src,
+    );
+    expect(getDraft(existingDst).text).toBe("destination text");
+    expect(getDraft(src).text).toBe("source text");
+  } finally {
+    setDraft(src, { text: "", attachments: [] });
+    setDraft(dst, { text: "", attachments: [] });
+    setDraft(existingDst, { text: "", attachments: [] });
+  }
+});
+
+test("sendStagedQueuePrompt and NextAgentCue send queued item with consume_queued_id and carry unsent Composer draft", async () => {
+  const src = "queued-replace-src";
+  const dst = "queued-replace-dst";
+  const queued = [
+    { id: "q1", text: "first queued prompt", attachments: [], cmid: "cmid-q1" },
+    { id: "q2", text: "second queued prompt", attachments: [], cmid: "cmid-q2" },
+  ];
+  const prevQueues = new Map(rt.state.queues);
+  const prevClient = qClients.get(src);
+  const posted: Record<string, unknown>[] = [];
+  const context: SessionContext = {
+    revision: 3,
+    applied_revision: 2,
+    sources: [src],
+    next_agent: {
+      provider: "codex",
+      provider_account_id: "default",
+      machine_id: "hawk",
+      runtime_machine_id: null,
+      cwd: "matrix",
+      preset: null,
+    },
+    source_sessions: [],
+    max_sources: 32,
+    delivery: null,
+  };
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    if (!init?.method) return Promise.resolve(Response.json(context));
+    posted.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+    return Promise.resolve(
+      Response.json({
+        operation: posted.at(-1)?.operation,
+        session_id: dst,
+        state: "accepted",
+      }),
+    );
+  }) as typeof fetch;
+
+  rt.state.queues.set(src, queued);
+  qClients.set(src, {
+    baseValue: () => ({ queue: queued, drafts: [] }),
+  } as unknown as NonNullable<typeof prevClient>);
+  setDraft(src, { text: "unsent composer text", attachments: [] });
+  setDraft(dst, { text: "", attachments: [] });
+
+  try {
+    // NextAgentCue shows "Send queued" for BOTH 1 and multiple queued items.
+    const multiHtml = renderToStaticMarkup(
+      createElement(NextAgentCue, { sessionId: src, revision: 3, label: "Codex" }),
+    );
+    expect(multiHtml).toContain("Send queued");
+    expect(multiHtml).toContain('aria-label="Send queued message to new agent"');
+    expect(multiHtml).toContain("2 queued · Codex");
+
+    await sendStagedQueuePrompt(src, 3, queued[0]!);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({
+      revision: 3,
+      text: "first queued prompt",
+      consume_queued_id: "q1",
+    });
+    expect(getDraft(dst).text).toBe("unsent composer text");
+    expect(composerDraftIsEmpty(src)).toBe(true);
+  } finally {
+    rt.state.queues.clear();
+    for (const [k, v] of prevQueues) rt.state.queues.set(k, v);
+    if (prevClient) qClients.set(src, prevClient);
+    else qClients.delete(src);
+    setDraft(src, { text: "", attachments: [] });
+    setDraft(dst, { text: "", attachments: [] });
+    evictSessionContext(src);
+  }
 });

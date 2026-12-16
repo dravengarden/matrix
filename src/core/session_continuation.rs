@@ -164,6 +164,114 @@ impl Hub {
         Some(taken)
     }
 
+    /// Look up a non-reserved queued message on `session_id` by row `id`.
+    pub fn queued_message(&self, session_id: &str, id: &str) -> Option<QueuedMessage> {
+        let sessions = self.inner.sessions.lock();
+        let s = sessions.get(session_id)?;
+        let reserved = s.steer_reservations.values().any(|r| r.row_id == id);
+        if reserved {
+            return None;
+        }
+        s.queue
+            .iter()
+            .find(|row| {
+                row.id == id
+                    && row
+                        .cmid
+                        .as_deref()
+                        .is_none_or(|cmid| !s.in_flight_dispatch_cmids.contains(cmid))
+            })
+            .cloned()
+    }
+
+    /// Move all non-reserved drafts and remaining non-in-flight queued messages
+    /// from `source` to `destination` when Replace commits.
+    ///
+    /// If `consume_queued_id` is `Some(qid)`, that row was already admitted as
+    /// `destination`'s bootstrap prompt, so it is removed from `source.queue`
+    /// without duplicating it onto `destination.queue`. All remaining queued
+    /// rows append strictly after `destination`'s bootstrap prompt.
+    pub fn transfer_pending_on_replace(
+        &self,
+        source: &str,
+        destination: &str,
+        consume_queued_id: Option<&str>,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) {
+        if source == destination || self.is_managed_child(destination) {
+            return;
+        }
+        let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        let outcome = {
+            let mut sessions = self.inner.sessions.lock();
+            if !sessions_accept_pending_transfer(&sessions, source, destination) {
+                return;
+            }
+            let (moved_drafts, moved_scheduled) =
+                drain_movable_drafts(sessions.get_mut(source).unwrap(), &mover);
+            let (consumed_any, moved_queue) =
+                drain_movable_queue(sessions.get_mut(source).unwrap(), consume_queued_id);
+            let moved_any = !moved_drafts.is_empty() || consumed_any || !moved_queue.is_empty();
+            if let Some(dst) = sessions.get_mut(destination) {
+                dst.drafts.extend(moved_drafts);
+                dst.queue.extend(moved_queue);
+            }
+            (moved_any, moved_scheduled)
+        };
+        let (moved_any, moved_scheduled) = outcome;
+        self.publish_transferred_pending(source, destination, moved_any, &moved_scheduled);
+        self.try_drain(destination);
+    }
+
+    /// Move any remaining non-reserved drafts on a cancelled handoff
+    /// `destination` back to `source` before `destination` moves to Trash.
+    pub fn restore_drafts_on_cancel_handoff(
+        &self,
+        destination: &str,
+        source: &str,
+        caller: &crate::prompt_origin::RequestCaller,
+    ) {
+        if destination == source || self.is_managed_child(source) {
+            return;
+        }
+        let mover = crate::prompt_origin::DeliveryOrigin::from_caller(caller);
+        let (moved_any, moved_scheduled) = {
+            let mut sessions = self.inner.sessions.lock();
+            if !sessions_accept_pending_transfer(&sessions, destination, source) {
+                return;
+            }
+            let (moved_drafts, moved_scheduled) =
+                drain_movable_drafts(sessions.get_mut(destination).unwrap(), &mover);
+            let moved_any = !moved_drafts.is_empty();
+            if let Some(src) = sessions.get_mut(source) {
+                src.drafts.extend(moved_drafts);
+            }
+            (moved_any, moved_scheduled)
+        };
+        self.publish_transferred_pending(destination, source, moved_any, &moved_scheduled);
+    }
+
+    fn publish_transferred_pending(
+        &self,
+        from: &str,
+        to: &str,
+        moved_any: bool,
+        moved_scheduled: &[(String, i64)],
+    ) {
+        for (draft_id, fire_at_ms) in moved_scheduled {
+            self.cancel_draft_timer(from, draft_id);
+            self.arm_draft_timer(to, draft_id, *fire_at_ms);
+        }
+        if moved_any {
+            self.emit_pending(from);
+            self.emit_pending(to);
+        }
+        if !moved_scheduled.is_empty() {
+            self.broadcast_session(from);
+            self.broadcast_session(to);
+        }
+    }
+
     /// Place an admitted fork beside its source, like a continuation, under
     /// the source title marked as a fork.
     pub fn place_fork(
@@ -606,6 +714,109 @@ fn insert_after(
         at += 1;
     }
     order.insert(at, destination.to_owned());
+}
+
+fn sessions_accept_pending_transfer(
+    sessions: &std::collections::HashMap<String, super::Session>,
+    from: &str,
+    to: &str,
+) -> bool {
+    let (Some(src), Some(dst)) = (sessions.get(from), sessions.get(to)) else {
+        return false;
+    };
+    !src.meta.closing
+        && !dst.meta.closing
+        && !src.trash_pending
+        && src.meta.trashed_at_ms.is_none()
+        && !dst.trash_pending
+        && dst.meta.trashed_at_ms.is_none()
+}
+
+fn drain_movable_drafts(
+    src: &mut super::Session,
+    mover: &crate::prompt_origin::DeliveryOrigin,
+) -> (Vec<QueuedMessage>, Vec<(String, i64)>) {
+    let mut kept = Vec::with_capacity(src.drafts.len());
+    let mut moved = Vec::new();
+    let mut scheduled = Vec::new();
+    let mut moved_ids = std::collections::HashSet::new();
+    for mut draft in src.drafts.drain(..) {
+        let reserved = src.activating_recovery_drafts.contains(&draft.id)
+            || src
+                .steer_reservations
+                .values()
+                .any(|r| r.row_id == draft.id);
+        if reserved {
+            kept.push(draft);
+            continue;
+        }
+        moved_ids.insert(draft.id.clone());
+        if !mover.is_owner() {
+            if draft.origin.as_ref() != Some(mover) {
+                draft.cmid = None;
+            }
+            draft.origin = Some(mover.clone());
+        }
+        draft.initiator = None;
+        if let Some(sc) = &draft.schedule {
+            scheduled.push((draft.id.clone(), sc.fire_at_ms));
+        }
+        moved.push(draft);
+    }
+    src.drafts = kept;
+    if !moved_ids.is_empty() {
+        src.deferred_scheduled_drafts
+            .retain(|id| !moved_ids.contains(id));
+        if src
+            .editing
+            .as_deref()
+            .is_some_and(|id| moved_ids.contains(id))
+        {
+            src.editing = None;
+            src.editing_token = None;
+        }
+    }
+    (moved, scheduled)
+}
+
+fn drain_movable_queue(
+    src: &mut super::Session,
+    consume_queued_id: Option<&str>,
+) -> (bool, Vec<QueuedMessage>) {
+    src.end_explicit_intent();
+    let mut kept = Vec::with_capacity(src.queue.len());
+    let mut moved = Vec::new();
+    let mut removed_ids = std::collections::HashSet::new();
+    let mut consumed = false;
+    for mut row in src.queue.drain(..) {
+        let reserved = src.steer_reservations.values().any(|r| r.row_id == row.id)
+            || row
+                .cmid
+                .as_deref()
+                .is_some_and(|cmid| src.in_flight_dispatch_cmids.contains(cmid));
+        if reserved {
+            kept.push(row);
+            continue;
+        }
+        removed_ids.insert(row.id.clone());
+        if consume_queued_id == Some(row.id.as_str()) {
+            consumed = true;
+            continue;
+        }
+        row.explicit = None;
+        moved.push(row);
+    }
+    src.queue = kept;
+    if !removed_ids.is_empty()
+        && src
+            .editing
+            .as_deref()
+            .is_some_and(|id| removed_ids.contains(id))
+    {
+        src.editing = None;
+        src.editing_token = None;
+    }
+    (consumed, moved)
 }
 
 #[cfg(test)]
@@ -1151,6 +1362,193 @@ mod cancel_restore_tests {
         assert!(
             saw_cleared_meta,
             "connected clients must receive a SessionUpdated broadcast with continued_from cleared"
+        );
+    }
+
+    #[test]
+    fn transfer_pending_on_replace_moves_drafts_timers_and_remaining_queue_in_order() {
+        let hub = Hub::new();
+        let (sched_tx, mut sched_rx) = tokio::sync::mpsc::channel(16);
+        hub.set_scheduler_tx(sched_tx);
+        for id in ["src", "dst"] {
+            hub.create_local_session(
+                id.into(),
+                "claude-code".into(),
+                "/tmp".into(),
+                id.into(),
+                SessionOrigin::Web,
+                false,
+            );
+        }
+        let caller = crate::prompt_origin::RequestCaller::Person;
+        let attachment = vec![json!({"type":"image","mimeType":"image/png","data":"AQID"})];
+        // Two drafts on source: one plain with attachment, one scheduled with attachment.
+        hub.add_draft(
+            "src",
+            "plain draft".into(),
+            attachment.clone(),
+            Some("cmid-d1".into()),
+            &caller,
+        );
+        let fire_at_ms = chrono::Utc::now().timestamp_millis() + 60_000;
+        hub.schedule_draft(
+            "src",
+            None,
+            Some("cmid-d2".into()),
+            "scheduled draft".into(),
+            attachment.clone(),
+            fire_at_ms,
+            crate::core::Delivery::Back,
+            &caller,
+        );
+        // Drain initial arm command from schedule_draft.
+        let _ = sched_rx.try_recv();
+        let (_, src_drafts) = hub.queue_and_drafts("src", |_| true).unwrap();
+        let plain_draft_id = src_drafts[0].id.clone();
+        let sched_draft_id = src_drafts[1].id.clone();
+        hub.set_queue_editing("src", Some(plain_draft_id.clone()));
+        hub.inner
+            .sessions
+            .lock()
+            .get_mut("src")
+            .unwrap()
+            .deferred_scheduled_drafts
+            .push(sched_draft_id.clone());
+
+        // Three queued messages on source (q1 will be consumed as bootstrap).
+        hub.submit(
+            "src",
+            "first queued".into(),
+            attachment.clone(),
+            Some("cmid-q1".into()),
+            &caller,
+        );
+        hub.submit(
+            "src",
+            "second queued".into(),
+            attachment.clone(),
+            Some("cmid-q2".into()),
+            &caller,
+        );
+        hub.submit(
+            "src",
+            "third queued".into(),
+            vec![],
+            Some("cmid-q3".into()),
+            &caller,
+        );
+        let (src_queue, _) = hub.queue_and_drafts("src", |_| true).unwrap();
+        assert_eq!(src_queue.len(), 3);
+        let q1_id = src_queue[0].id.clone();
+
+        // Destination already has its bootstrap prompt at index 0.
+        hub.submit_context(
+            "dst",
+            "first queued".into(),
+            attachment.clone(),
+            "context-op1".into(),
+            &caller,
+        );
+
+        // Drain any earlier wakeup/draft scheduler commands emitted during setup.
+        while sched_rx.try_recv().is_ok() {}
+
+        hub.transfer_pending_on_replace("src", "dst", Some(&q1_id), &caller);
+
+        let (src_q_after, src_d_after) = hub.queue_and_drafts("src", |_| true).unwrap();
+        assert!(src_q_after.is_empty(), "source queue must be emptied");
+        assert!(src_d_after.is_empty(), "source drafts must be emptied");
+        {
+            let sessions = hub.inner.sessions.lock();
+            let src = sessions.get("src").unwrap();
+            assert!(src.editing.is_none());
+            assert!(src.deferred_scheduled_drafts.is_empty());
+        }
+
+        let (dst_q_after, dst_d_after) = hub.queue_and_drafts("dst", |_| true).unwrap();
+        let dst_q_texts: Vec<&str> = dst_q_after.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(
+            dst_q_texts,
+            vec!["first queued", "second queued", "third queued"],
+            "consumed row must not duplicate; remaining queue appends strictly after bootstrap"
+        );
+        assert_eq!(dst_q_after[1].cmid.as_deref(), Some("cmid-q2"));
+        assert_eq!(dst_q_after[1].content, attachment);
+        assert_eq!(dst_q_after[2].cmid.as_deref(), Some("cmid-q3"));
+
+        assert_eq!(dst_d_after.len(), 2);
+        assert_eq!(dst_d_after[0].id, plain_draft_id);
+        assert_eq!(dst_d_after[0].text, "plain draft");
+        assert_eq!(dst_d_after[0].content, attachment);
+        assert_eq!(
+            dst_d_after[0].origin,
+            Some(crate::prompt_origin::DeliveryOrigin::Owner)
+        );
+        assert_eq!(dst_d_after[1].id, sched_draft_id);
+        assert_eq!(dst_d_after[1].text, "scheduled draft");
+        assert_eq!(dst_d_after[1].content, attachment);
+        assert_eq!(
+            dst_d_after[1].schedule.as_ref().unwrap().fire_at_ms,
+            fire_at_ms
+        );
+
+        // Scheduled timer was cancelled on source and armed on destination.
+        let mut cmds = Vec::new();
+        while let Ok(cmd) = sched_rx.try_recv() {
+            cmds.push(cmd);
+        }
+        assert!(matches!(
+            cmds.as_slice(),
+            [
+                crate::scheduler::ScheduleCmd::CancelDraft { session_id: s1, draft_id: d1 },
+                crate::scheduler::ScheduleCmd::ArmDraft { session_id: s2, draft_id: d2, fire_at_ms: f }
+            ] if s1 == "src" && d1 == &sched_draft_id && s2 == "dst" && d2 == &sched_draft_id && *f == fire_at_ms
+        ));
+
+        // Now verify restore_drafts_on_cancel_handoff moves drafts & timers back to src.
+        hub.restore_drafts_on_cancel_handoff("dst", "src", &caller);
+        let (_, dst_d_restored) = hub.queue_and_drafts("dst", |_| true).unwrap();
+        let (_, src_d_restored) = hub.queue_and_drafts("src", |_| true).unwrap();
+        assert!(dst_d_restored.is_empty());
+        assert_eq!(src_d_restored.len(), 2);
+        assert_eq!(src_d_restored[0].text, "plain draft");
+        assert_eq!(src_d_restored[1].text, "scheduled draft");
+        let mut restore_cmds = Vec::new();
+        while let Ok(cmd) = sched_rx.try_recv() {
+            restore_cmds.push(cmd);
+        }
+        assert!(matches!(
+            restore_cmds.as_slice(),
+            [
+                crate::scheduler::ScheduleCmd::CancelDraft { session_id: s1, draft_id: d1 },
+                crate::scheduler::ScheduleCmd::ArmDraft { session_id: s2, draft_id: d2, fire_at_ms: f }
+            ] if s1 == "dst" && d1 == &sched_draft_id && s2 == "src" && d2 == &sched_draft_id && *f == fire_at_ms
+        ));
+    }
+
+    #[test]
+    fn begin_context_edit_allows_staging_next_agent_with_queued_messages() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "queued-src".into(),
+            "claude-code".into(),
+            "/tmp".into(),
+            "Queued".into(),
+            SessionOrigin::Web,
+            false,
+        );
+        hub.submit(
+            "queued-src",
+            "waiting".into(),
+            vec![],
+            Some("cmid-1".into()),
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        assert_eq!(hub.session_info("queued-src").unwrap().queue_count, 1);
+        let guard = hub.begin_context_edit("queued-src", false);
+        assert!(
+            guard.is_ok(),
+            "staging next_agent must succeed even when queue is non-empty"
         );
     }
 }

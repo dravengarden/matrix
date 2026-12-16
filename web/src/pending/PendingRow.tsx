@@ -34,7 +34,7 @@ import { ENTER_LABEL, MOD_LABEL } from "../platform";
 import type { AvailableCommand, Status } from "../protocol";
 import { QueuedDeliveryAction } from "../QueuedDeliveryAction";
 import { type SessionContext, stagedNextAgent } from "../sessionContext";
-import { isOnlyConfirmedQueuedMessage, loadStagedQueuePrompt } from "../stagedQueuePrompt";
+import { isConfirmedQueuedMessage, sendStagedQueuePrompt } from "../stagedQueuePrompt";
 import type { QueuedMessage } from "../store/types";
 import {
   editDraft,
@@ -191,10 +191,10 @@ function buildPendingRowPrimaryAndSecondary({
           data-desktop-item-action="default"
           size="small"
           reliableTouch={!desktop}
-          networkAction={() => loadStagedQueuePrompt(sessionId, nextAgentContext.revision, message)}
+          networkAction={() => sendStagedQueuePrompt(sessionId, nextAgentContext.revision, message)}
           sx={{ textTransform: "none", whiteSpace: "nowrap", ...(!desktop && { minHeight: 44 }) }}
         >
-          Use in Composer
+          Send to new agent
         </NetworkButton>
       );
     }
@@ -372,7 +372,7 @@ export function PendingRow(props: PendingRowProps): React.JSX.Element {
   const [hasEditSelection, setHasEditSelection] = useState(false);
   const vim = useVimSetting();
   const mobileToolbarIds = useComposerToolbar();
-  const canLoadForNextAgent = useCanLoadForNextAgent(nextAgentContext, onlyQueuedMessage, () => isOnlyConfirmedQueuedMessage(sessionId, message));
+  const canLoadForNextAgent = useCanLoadForNextAgent(nextAgentContext, onlyQueuedMessage, () => isConfirmedQueuedMessage(sessionId, message));
   const doRemove = (): void => {
     importantHaptic();
     const removal =

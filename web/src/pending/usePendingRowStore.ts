@@ -11,12 +11,10 @@ import type { QueuedMessage } from "../store/types";
 
 export function useCanLoadForNextAgent(
   nextAgentContext: SessionContext | undefined,
-  onlyQueuedMessage: boolean | undefined,
-  isOnlyConfirmed: () => boolean,
+  _onlyQueuedMessage: boolean | undefined,
+  isConfirmed: () => boolean,
 ): boolean {
-  return useStoreSelector(() =>
-    Boolean(nextAgentContext && onlyQueuedMessage && isOnlyConfirmed()),
-  );
+  return useStoreSelector(() => Boolean(nextAgentContext && isConfirmed()));
 }
 
 export type { QueuedMessage };

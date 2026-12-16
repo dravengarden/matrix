@@ -3350,12 +3350,11 @@ impl Hub {
     pub fn begin_context_edit(
         &self,
         id: &str,
-        allow_queued: bool,
+        _allow_queued: bool,
     ) -> Result<ContextEditGuard, String> {
         let sessions = self.inner.sessions.lock();
         let session = sessions.get(id).ok_or("Session unavailable")?;
         if self.agent_advance_reserved(id)
-            || (!allow_queued && !session.queue.is_empty())
             || session.dispatch_pending.is_some()
             || session.delivery_hold.is_some()
         {

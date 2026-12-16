@@ -1,6 +1,7 @@
 import { apiParseJson, apiFetch, apiFetchText } from "./api/httpClient";
 import { useCallback, useEffect, useState } from "react";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
+import { announceDraft, composerDraftIsEmpty, getDraft, setDraft } from "./draftStore";
 import { productSessionSignal } from "./productSessionEnd";
 import { requestPickSession } from "./sessionPickRequest";
 import { newUuid } from "./uuid";
@@ -515,7 +516,13 @@ export function useSessionContext(id: string, active = true, refreshOnFocus = tr
 
 const sends = new Map<
   string,
-  { operation: string; revision: number; text: string; content: unknown[] }
+  {
+    operation: string;
+    revision: number;
+    text: string;
+    content: unknown[];
+    consume_queued_id?: string;
+  }
 >();
 const observedHandoffs = new Set<string>();
 export class ContextNavigationNotice extends Error {
@@ -525,7 +532,24 @@ export class ContextNavigationNotice extends Error {
     );
   }
 }
-export function openContextDestination(receipt: ContextDelivery): void {
+export function openContextDestination(
+  receipt: ContextDelivery,
+  sourceSessionId?: string,
+): void {
+  if (
+    sourceSessionId &&
+    sourceSessionId !== receipt.session_id &&
+    !composerDraftIsEmpty(sourceSessionId) &&
+    composerDraftIsEmpty(receipt.session_id)
+  ) {
+    const sourceDraft = getDraft(sourceSessionId);
+    setDraft(receipt.session_id, {
+      text: sourceDraft.text,
+      attachments: [...sourceDraft.attachments],
+    });
+    announceDraft(receipt.session_id);
+    setDraft(sourceSessionId, { text: "", attachments: [] });
+  }
   observedHandoffs.add(receipt.operation);
   if (typeof globalThis.dispatchEvent === "function") {
     requestPickSession(receipt.session_id, receipt.session);
@@ -586,10 +610,15 @@ function offerHandoffUndo(id: string, receipt: ContextDelivery): void {
   );
 }
 
+export interface SendWithContextOptions {
+  consumeQueuedId?: string;
+}
+
 export async function sendWithContext(
   id: string,
   text: string,
   content: unknown[],
+  options?: SendWithContextOptions,
 ): Promise<boolean> {
   await linkEdits.get(id);
   // Ordinary sessions retain their offline outbox and zero extra fetches. The
@@ -614,15 +643,17 @@ export async function sendWithContext(
     context.delivery.session_id !== id && !context.handoff_resumed &&
     !observedHandoffs.has(context.delivery.operation)
   ) {
-    openContextDestination(context.delivery);
+    openContextDestination(context.delivery, id);
     offerHandoffUndo(id, context.delivery);
     throw new ContextNavigationNotice(context.delivery.session_id);
   }
   if (!request && context.revision === context.applied_revision) return false;
+  const consumeQueuedId = options?.consumeQueuedId;
   if (
     request &&
     (request.text !== text ||
-      JSON.stringify(request.content) !== JSON.stringify(content))
+      JSON.stringify(request.content) !== JSON.stringify(content) ||
+      request.consume_queued_id !== consumeQueuedId)
   ) {
     throw new Error(
       "The previous send is unresolved. Check its destination before submitting another message.",
@@ -633,6 +664,7 @@ export async function sendWithContext(
     revision: context.revision,
     text,
     content,
+    ...(consumeQueuedId ? { consume_queued_id: consumeQueuedId } : {}),
   };
   sends.set(id, request);
   let receipt: ContextDelivery;
@@ -668,7 +700,7 @@ export async function sendWithContext(
   }
   sends.delete(id);
   if (receipt.session_id !== id) {
-    openContextDestination(receipt);
+    openContextDestination(receipt, consumeQueuedId ? id : undefined);
     offerHandoffUndo(id, receipt);
   }
   return true;

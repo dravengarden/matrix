@@ -180,6 +180,16 @@ function CompactSessionActions({
       </Tooltip>
     );
   };
+  const details = [!forkOnly && replaceDetail, allowFork && forkDetail].filter(
+    (item): item is string => Boolean(item),
+  );
+  const blockers = Array.from(
+    new Set(
+      [!forkOnly && !canReplace && replaceReason, allowFork && !canFork && forkReason].filter(
+        (item): item is string => Boolean(item),
+      ),
+    ),
+  );
   return (
     <Stack
       ref={own}
@@ -194,13 +204,20 @@ function CompactSessionActions({
         bgcolor: tokenVar("surface.panel"),
       }}
     >
-      <Box sx={{ minWidth: 0 }} title={[!forkOnly && replaceDetail, allowFork && forkDetail, replaceReason, forkReason].filter(Boolean).join(" · ")}>
-        <Text role="caption" tone="muted" truncate as="div">
-          {[!forkOnly && replaceDetail, allowFork && forkDetail, replaceReason, forkReason]
-            .filter(Boolean)
-            .join(" · ")}
-        </Text>
-      </Box>
+      {details.length > 0 && (
+        <Box sx={{ minWidth: 0 }} title={details.join(" · ")}>
+          <Text role="caption" tone="muted" truncate as="div">
+            {details.join(" · ")}
+          </Text>
+        </Box>
+      )}
+      {blockers.length > 0 && (
+        <Box data-new-session-blocker sx={{ minWidth: 0 }} title={blockers.join(" · ")}>
+          <Text role="caption" tone="warning" as="div">
+            {blockers.join(" · ")}
+          </Text>
+        </Box>
+      )}
       <Stack direction="row" justifyContent="flex-end" alignItems="center" gap={uiSize(8)}>
         {!forkOnly && action(false)}
         {allowFork && action(true)}

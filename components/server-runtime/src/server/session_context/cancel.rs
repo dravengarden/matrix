@@ -184,6 +184,9 @@ async fn take_back(
     state
         .hub
         .commit_cancel_handoff_memory(&id, &cmid, target_key, target_value, cancel_guard);
+    state
+        .hub
+        .restore_drafts_on_cancel_handoff(&id, &source, &auth.caller);
     let note = super::super::session_trash::retire(&state, &auth.principal, &id)
         .await
         .err()

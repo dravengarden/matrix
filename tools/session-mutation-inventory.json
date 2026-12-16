@@ -871,12 +871,14 @@
     "call:set_setting": 1,
     "call:stage_context_at_head": 1,
     "call:submit_context": 1,
+    "call:transfer_pending_on_replace": 1,
     "setting:SESSION_CONTEXT_PAID_CONSENT_PREFIX": 1
   },
   "components/server-runtime/src/server/session_context/cancel.rs": {
     "call:begin_cancel_handoff": 1,
     "call:commit_cancel_handoff_memory": 1,
-    "call:commit_handoff_cancellation": 1
+    "call:commit_handoff_cancellation": 1,
+    "call:restore_drafts_on_cancel_handoff": 1
   },
   "components/server-runtime/src/server/session_context/fork.rs": {
     "call:activate_native_fork": 1,
@@ -2283,9 +2285,12 @@
     "ordering:sessions": 9
   },
   "src/core/session_continuation.rs": {
-    "call:emit_pending": 1,
+    "call:arm_draft_timer": 1,
+    "call:cancel_draft_timer": 1,
+    "call:emit_pending": 3,
     "call:finish_in_flight_pending_commit": 2,
     "call:project_handoff_resumed": 2,
+    "call:publish_transferred_pending": 2,
     "call:remove_auth_parent": 1,
     "call:restore_sidebar_parents": 1,
     "call:set_continued_from": 3,
@@ -2293,7 +2298,7 @@
     "call:sync_apply_as_locked": 4,
     "call:sync_value": 1,
     "ordering:folders": 3,
-    "ordering:sessions": 8,
+    "ordering:sessions": 11,
     "ordering:settings": 1,
     "setting:SESSION_CONTINUED_FROM_PREFIX": 3,
     "setting:SESSION_HANDOFF_RESUMED_PREFIX": 1,

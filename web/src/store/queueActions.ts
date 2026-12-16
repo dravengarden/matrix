@@ -13,7 +13,7 @@ import { type Delivery } from "../protocol";
 import { setQueueEditHold } from "../queueEditingHold";
 import { type QueuedSendArgs, queuedSendTarget } from "../queueMutators.ts";
 import { SessionActionCancelled, type SessionActionOwner, sessionActionSnapshot } from "../sessionActionWait";
-import { ContextNavigationNotice, loadSessionContext, requireCurrentAgentContext, sendWithContext, stagedNextAgent } from "../sessionContext";
+import { ContextNavigationNotice, contextConfigured, loadSessionContext, requireCurrentAgentContext, sendWithContext, type SendWithContextOptions, stagedNextAgent } from "../sessionContext";
 import { bulkActivatableDrafts, postWrapUpQueued, wrapUpQueueAddOptions } from "../wrapUpDelivery";
 import { type QValue, type QueuedMessage, contentOf, newCmid, sameQueuedContent } from "./types";
 import { currentTurnChains, currentTurnRequests, currentTurns, isConnected, notify, qClients, qFailure, qNativeReceipts, qStatus, rt, setInteractiveState, setState, waitForState } from "./state";
@@ -145,9 +145,9 @@ function contextSendError(sessionId: string, error: unknown): never {
   throw error;
 }
 
-async function sendWithContextNotice(sessionId: string, text: string, content: unknown[]): Promise<boolean> {
+async function sendWithContextNotice(sessionId: string, text: string, content: unknown[], options?: SendWithContextOptions): Promise<boolean> {
   try {
-    return await sendWithContext(sessionId, text, content);
+    return await sendWithContext(sessionId, text, content, options);
   } catch (error) {
     contextSendError(sessionId, error);
   }
@@ -302,6 +302,28 @@ async function editPendingRow(
 }
 
 export async function requestSendQueued(sessionId: string, id: string): Promise<void> {
+  if (contextConfigured(sessionId)) {
+    const context = await loadSessionContext(sessionId);
+    if (stagedNextAgent(context)) {
+      await prepareAuthoredSend(sessionId, findQueued(sessionId, id)?.cmid);
+      let row = findQueued(sessionId, id);
+      if (row === undefined) return Promise.resolve();
+      const expanded = expandMatrixSkillCommand(row.text);
+      if (expanded !== row.text) {
+        await editQueued(sessionId, id, expanded, row.attachments);
+        row = findQueued(sessionId, id);
+        if (!row) return;
+      }
+      const target = queuedSendTarget(confirmedPending(sessionId)?.queue ?? [], row);
+      if (target.kind === "local") {
+        throw new Error("Wait for the queued message to finish syncing before sending to the new agent.");
+      }
+      await sendWithContextNotice(sessionId, row.text, contentOf(row.text, row.attachments), {
+        consumeQueuedId: target.id,
+      });
+      return;
+    }
+  }
   await requireCurrentAgentContext(sessionId);
   await prepareAuthoredSend(sessionId, findQueued(sessionId, id)?.cmid);
   let row = findQueued(sessionId, id);
