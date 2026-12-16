@@ -50,7 +50,7 @@ both Clippy configurations, 621 standalone and 1962 all-features tests.
 `WorkerSnapshot` lives in `src/runtime_wire.rs`, one of the files the host-only
 Machine releases compare byte for byte against the retained worker bundle
 (`retained-worker-interface-compatible`). With this change
-`cowboy-machine-writer-host-release` and `cowboy-machine-host-release` refuse to
+`matrix-machine-writer-host-release` and `matrix-machine-host-release` refuse to
 build: confirmed. Shipping it needs the worker pin to advance, which changes the
 worker generation and makes the Machine drain every live worker (replaced through
 native resume). That maintenance was not authorized for this work. On `main` it would

@@ -14,7 +14,7 @@ read-only and startup never retries it.
 Inspect the original Service operation and its affected-session count:
 
 ```sh
-cowboy operator uninstall-operations --machine hawk --plugin claude-code
+matrix operator uninstall-operations --machine hawk --plugin claude-code
 ```
 
 Only a zero-session operation interrupted in `uninstalling` can subsequently
@@ -27,7 +27,7 @@ unrelated detached worker services running.
 Run the immutable Machine release as the state-directory owner. Preview:
 
 ```sh
-cowboy-machine --state-dir /path/to/machine-state \
+matrix-machine --state-dir /path/to/machine-state \
   --service-id SERVICE --machine-id MACHINE \
   --complete-absent-uninstall ORIGINAL_OPERATION_ID
 ```
@@ -67,7 +67,7 @@ copied credentials or installation-pointer writes.
 Restart the resident Machine, then complete the original Service transaction:
 
 ```sh
-cowboy operator reconcile-uninstall --machine MACHINE --plugin PLUGIN \
+matrix operator reconcile-uninstall --machine MACHINE --plugin PLUGIN \
   --operation-id ORIGINAL_OPERATION_ID
 ```
 

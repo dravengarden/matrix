@@ -28,7 +28,7 @@ These placeholders are not executable inputs. Resolve each real release and its
 provenance independently. A bootstrap release is accepted **only** in the cold
 Machine reader position; it remains forbidden as a component activation
 candidate. The active and rollback Machine positions also accept the dedicated
-`cowboy-machine-writer-host-release` declaring schema-one deletion and incarnation
+`matrix-machine-writer-host-release` declaring schema-one deletion and incarnation
 writers (including older deletion-only writer releases). Cold and supplied
 reader roles cannot declare writers; unknown schemas remain invalid. Manifest
 acceptance records capability, not runtime admission. The writer-host native

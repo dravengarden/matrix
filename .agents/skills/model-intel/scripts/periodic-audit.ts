@@ -1,11 +1,11 @@
-// Read-only periodic audit for Cowboy model evidence, review/analysis routing,
+// Read-only periodic audit for Matrix model evidence, review/analysis routing,
 // live ledger costs, quota pressure/burn, DeepSeek gateway telemetry, and
 // Agent Provider harness capabilities & dependencies.
 //
 // Usage (repository root, dev shell or bun):
 //   bun .agents/skills/model-intel/scripts/periodic-audit.ts \
-//     --repo . --database /var/lib/cowboy/cowboy.sqlite3 --days 14 \
-//     --check-upstream --out-dir /var/lib/cowboy/model-intel --logfmt
+//     --repo . --database /var/lib/matrix/matrix.sqlite3 --days 14 \
+//     --check-upstream --out-dir /var/lib/matrix/model-intel --logfmt
 //
 // Strictly read-only on the repository, Controller database and usage snapshot:
 // writes only latest.json, latest.md and anonymized quota-history.jsonl under
@@ -178,7 +178,11 @@ export async function runPeriodicAudit(
   const asOf = options.asOf ?? auditedAt.slice(0, 10);
   const windowDays = options.days ?? 14;
   const state = process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local/state");
-  const localDir = options.localObservations ?? join(state, "cowboy/model-intel/observations");
+  const defaultMatrixLocalDir = join(state, "matrix/model-intel/observations");
+  const defaultLegacyLocalDir = join(state, "cowboy/model-intel/observations");
+  const localDir =
+    options.localObservations ??
+    (existsSync(defaultMatrixLocalDir) ? defaultMatrixLocalDir : defaultLegacyLocalDir);
 
   const methodologyPath = join(modelsRoot, "methodology.toml");
   const targetsPath = join(modelsRoot, "targets.toml");
@@ -412,7 +416,7 @@ export async function runPeriodicAudit(
 
 export function renderMarkdown(report: PeriodicAuditReport): string {
   const lines: string[] = [
-    `# Cowboy model & harness audit (${report.as_of})`,
+    `# Matrix model & harness audit (${report.as_of})`,
     "",
     `- Audited at: ${report.audited_at}`,
     `- Action needed: **${report.action_needed ? "yes" : "no"}**`,
@@ -644,7 +648,10 @@ if (import.meta.main) {
     return index >= 0 ? args[index + 1] : undefined;
   };
   const repoRoot = option("--repo") ?? ".";
-  const database = option("--database") ?? "/var/lib/cowboy/cowboy.sqlite3";
+  const defaultDatabase = existsSync("/var/lib/matrix/matrix.sqlite3")
+    ? "/var/lib/matrix/matrix.sqlite3"
+    : "/var/lib/cowboy/cowboy.sqlite3";
+  const database = option("--database") ?? defaultDatabase;
   const usageFile = option("--usage-file");
   const days = Number(option("--days") ?? "14");
   const asOf = option("--as-of");

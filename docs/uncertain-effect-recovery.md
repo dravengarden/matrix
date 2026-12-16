@@ -435,7 +435,7 @@ the effect to its observer with its sequence. It then refuses mutations,
 extension calls, server starts, `process/write` and `process/signal`, but not
 reads and stops. The sequence assertions are time-based.
 
-Release: worker code, so `.#cowboy-machine-release` with a worker pin advance.
+Release: worker code, so `.#matrix-machine-release` with a worker pin advance.
 
 ## L2 redesign item: stop ownership
 
@@ -608,6 +608,6 @@ post-reconnect check and Check-and-resume follow L2 as designed below.
 | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | L1    | Antigravity Plugin (facade only)                                                                                                                                                                             |
 | L1b   | Antigravity Plugin (facade only)                                                                                                                                                                             |
-| L3    | Machine host release: Hawk uses the writer-preserving `.#cowboy-machine-writer-host-release` (active deletion writer); OVH uses `.#cowboy-machine-host-release`. Both retain the accepted worker pin         |
+| L3    | Machine host release: Hawk uses the writer-preserving `.#matrix-machine-writer-host-release` (active deletion writer); OVH uses `.#matrix-machine-host-release`. Both retain the accepted worker pin         |
 | L4    | Banner wording now needs nothing. `target`, settlement and Check-and-resume follow L2                                                                                                                        |
-| L2    | Controller reader, then the Machine broker codec staged with an accepted compatible worker pin, then `.#cowboy-machine-release` with a worker pin advance (includes the F7 fix), then the Antigravity Plugin |
+| L2    | Controller reader, then the Machine broker codec staged with an accepted compatible worker pin, then `.#matrix-machine-release` with a worker pin advance (includes the F7 fix), then the Antigravity Plugin |

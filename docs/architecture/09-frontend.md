@@ -80,7 +80,7 @@ scales.
 
 ## State: store + sync
 
-Cowboy-owned state components back all frontend state:
+Matrix-owned state components back all frontend state:
 
 - **`components/state/store`** (`persisted()` + `useStore()`) — per-device reactive state that
   reads/writes `localStorage`. Sticky viewport state such as transcript scroll
@@ -151,7 +151,7 @@ swipe cheaper.
 
 The live-turn waiting row above the composer is a compact status line, not a
 brand stamp. `ThinkingIndicator` renders the Provider `loading` activity with
-Cowboy-owned mark size, caption weight, and pulse geometry: the mark stays a
+Matrix-owned mark size, caption weight, and pulse geometry: the mark stays a
 quiet signal, asset pulses breathe opacity only, and the wrapper keeps a tight
 `py` so the row sits with the transcript instead of floating as a padded badge.
 
@@ -287,7 +287,7 @@ neither a personal plugin cache nor an unversioned Mac directory is a dependency
 The versioned `/api/plugins` platform inventory supplies each host's slots,
 data-only renderer selections, immutable generation digest, and required
 native capabilities. `PluginSlot` resolves those selections against a closed
-table of Cowboy-owned renderers; plugins cannot provide React, JavaScript,
+table of Matrix-owned renderers; plugins cannot provide React, JavaScript,
 HTML, CSS, DOM behavior, or a downloadable UI entry. Account panels and login
 methods are enumerated from slot claims rather than a plugin-ID switch.
 Native-only effects use native-host API `1.0.0` through

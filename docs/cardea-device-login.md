@@ -8,7 +8,7 @@ Browser OIDC login remains available through the same provider.
 
 ```bash
 cardea --help
-cowboy login https://cowboy.example --cardea-profile cowboy --device-name hawk
+matrix login https://matrix.example --cardea-profile cowboy --device-name hawk
 ```
 
 Matrix obtains the trusted Cardea issuer and client ID from its own Service,
@@ -21,7 +21,7 @@ For an existing browser-login credential, use a separate `--auth-state-dir`
 (and the same state directory on subsequent client commands), or revoke the
 previous Matrix client first and remove its local credential. A login profile
 cannot silently replace an existing credential of another origin or profile.
-`COWBOY_CARDEA_PROFILE` is an alternative to the explicit login flag.
+`MATRIX_CARDEA_PROFILE` is an alternative to the explicit login flag.
 
 Matrix saves its product key before requesting approval or exchanging evidence.
 Retry the same login after interruption; it keeps that key and Cardea resumes

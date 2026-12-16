@@ -13,7 +13,7 @@ Earlier drafts (Revisions 1–3) placed cross-turn state inside the ephemeral OV
 - **Antigravity Facade (`antigravity-acp`)** stays thin: foreground `RunCommand` stays 100% unchanged on turn-scoped `execution_host` `process/start`; background `RunCommand({ background: true })`, `RunCommand({ command_id: "bg-..." })`, and `StopCommand({ command_id: "bg-..." })` route through the session's existing authenticated `cowboy` MCP (`matrix_execute`) after `proxy.mjs` exact-payload Plan-mode authorization (and `background` is advertised on `RunCommand` only when Controller reports `commands` support).
 - **Lifetime, resource-isolation & process-tree contracts (explicit)**:
   1. **True sibling `cowboy-background.slice` (NOT nested under `cowboy-agents.slice`, NEVER inside `cowboy-machine.service`)**: every background job runs inside its own transient systemd user service (`cowboy-bg-<command_id>.service`) placed in **`cowboy-background.slice`** (a true sibling of `cowboy-agents.slice` under `cowboy.slice`, because systemd derives slice hierarchy from `-`). Following Hawk's established policy (`columbus/machines/hawk/nixos/services/cowboy/default.nix:411-426`), both slice and units set **`MemoryHigh=infinity`** (no `MemoryHigh` reclaim throttling) and hard **`MemoryMax=20G`**, **`MemorySwapMax=2G`**, **`TasksMax=4096`** (slice) / **`2048`** (unit), **`OOMPolicy=kill`**, **`CPUWeight=50`**. Background usage stays completely outside `cowboy-agents.slice` headroom (`machine_cli/host_resources.rs:53-55, 104`), cannot OOM-kill `cowboy-machine`, and **survives `cowboy-machine` upgrades and restarts**.
-  2. **Self-contained per-job supervisor (`cowboy-machine --bg-runner`)**: runs as the transient unit's main process, launches the contained job inside a delegated child **`task/`** sub-cgroup (using core `cgroup.freeze` / `cgroup.kill` without writing `subtree_control` on the unit root), independently enforces hard `deadline_ms` TTL, streams bounded `256 KiB` head+tail output to `output/<id>.out`, and atomically writes `results/<id>.json` (`schema: 1`) on exit.
+  2. **Self-contained per-job supervisor (`matrix-machine --bg-runner`)**: runs as the transient unit's main process, launches the contained job inside a delegated child **`task/`** sub-cgroup (using core `cgroup.freeze` / `cgroup.kill` without writing `subtree_control` on the unit root), independently enforces hard `deadline_ms` TTL, streams bounded `256 KiB` head+tail output to `output/<id>.out`, and atomically writes `results/<id>.json` (`schema: 1`) on exit.
   3. **Top-level shell exit terminates the job tree**: inside the job's PID namespace, a minimal Rust PID-1 init supervises `[shell, "-c", command]` as PID 2; when the top-level shell exits, PID 1 reports the exact exit code over a status pipe and exits, causing the kernel to `SIGKILL` remaining descendants (`cmd &`). Commands meant to stay alive must keep their top-level shell waiting (e.g., `cargo test`, `nix build`, `cmd1 & cmd2 & wait`).
 
 ---
@@ -35,7 +35,7 @@ Earlier drafts (Revisions 1–3) placed cross-turn state inside the ephemeral OV
 ### Non-Goals (Deferred to Subsequent Stages)
 
 - Foreground turn-scoped `RunCommand` (`background !== true`, non-`bg-` command IDs) remains unchanged on `execution_host`.
-- Stage 2 (Complete Subagents), Stage 3 (Cowboy-hosted Swarm), and Stage 4 (Target-hosted `run_workflow`) belong to separate follow-up branches.
+- Stage 2 (Complete Subagents), Stage 3 (Matrix-hosted Swarm), and Stage 4 (Target-hosted `run_workflow`) belong to separate follow-up branches.
 
 ---
 
@@ -43,7 +43,7 @@ Earlier drafts (Revisions 1–3) placed cross-turn state inside the ephemeral OV
 
 ```text
 agy (OVH sandbox)
-  └─ mcp_cowboy_RunCommand({ command, background: true, timeout_seconds })
+  └─ mcp_matrix_RunCommand({ command, background: true, timeout_seconds })
        │  (`background` advertised only when Controller reports `commands` capability)
        ▼
 antigravity-acp/proxy.mjs
@@ -84,7 +84,7 @@ Target Machine (`components/machine/src/background_commands/`, SHA-256 `Namespac
   └─ Write & fsync `manifests/<id>.json` (`schema: 1`, owned exclusively by Manager)
   └─ Launch transient unit `cowboy-bg-<id>.service` in sibling `cowboy-background.slice`
      (`Delegate=yes`, `KillMode=control-group`, `OOMPolicy=kill`, `MemoryHigh=infinity`, `MemoryMax=20G`, `MemorySwapMax=2G`, `TasksMax=2048`, `CPUWeight=50`)
-     running `cowboy-machine --bg-runner`:
+     running `matrix-machine --bg-runner`:
      ├─ Returns `StartResponse::Running` synchronously upon verified pre-exec gate (< 5 s)
      ├─ Enforces independent hard `deadline_ms` TTL & streams bounded 256 KiB output to `output/<id>.out`
      ├─ Bind-mounts per-job disk scratch dir onto `/tmp` (`TMPDIR=/tmp`, NO `XDG_RUNTIME_DIR`!) and bind-mounts
@@ -154,7 +154,7 @@ Target Machine containment provides **cooperative defense-in-depth plus hard cgr
     --property=TasksMax=2048 \
     --property=CPUWeight=50 \
     --unit=cowboy-bg-<command_id> \
-    cowboy-machine --bg-runner --protocol 1 --spec <spec_path>
+    matrix-machine --bg-runner --protocol 1 --spec <spec_path>
   ```
   - **Machine-wide global concurrency cap**: `MAX_CONCURRENT_PER_MACHINE = 8` (default, configurable in Machine config), enforced atomically inside `Manager`.
 - **Delegated child `task/` sub-cgroup without writing `subtree_control` (Fixing R8-#5)**:
@@ -163,7 +163,7 @@ Target Machine containment provides **cooperative defense-in-depth plus hard cgr
 
 ### 4.3 Disk-Backed `/tmp`, Exact `/tmp/cowboy-gate-slots` Parity, & Minimal PID-1 Init
 
-Inside `cowboy-machine --bg-runner` (zero changes to root-owned `/run`, zero `XDG_RUNTIME_DIR`!):
+Inside `matrix-machine --bg-runner` (zero changes to root-owned `/run`, zero `XDG_RUNTIME_DIR`!):
 
 1. **Disk-backed per-job `/tmp` + host `/tmp/cowboy-gate-slots` bind mount**:
    - Ensures host `/tmp/cowboy-gate-slots` exists (`mkdir_p`, mode `0700`, verified owned by current UID and not a symlink!) — the exact directory used by foreground `RunCommand` (`components/store/src/execution_target_environment.rs:6-19` omits `XDG_RUNTIME_DIR`, so `justfile:1323` resolves `${XDG_RUNTIME_DIR:-/tmp}/cowboy-gate-slots` to `/tmp/cowboy-gate-slots`).
@@ -210,7 +210,7 @@ Inside `cowboy-machine --bg-runner` (zero changes to root-owned `/run`, zero `XD
 
 - **Target-authoritative `workspace_root`**: remote-execution sessions are verified against `execution_manager`'s own `(session_id -> binding.workspace)` ledger (`workspace_mismatch` on discrepancy); local-execution sessions are validated against Target Machine's `workspaces` registry and strict leaf session worktrees under `worktree_roots` (`machine_cli.rs:3760-3779`), refusing `/`, `canonical_state_dir`, any `worktree_root` container dir, or any masked path.
 - **`cwd`**: canonicalized on Target Machine; refused (`invalid_cwd`) unless equal to or a descendant of `canonical_workspace_root` and outside masked paths.
-- **Closed positive-allowlist environment**: `crate::execution_target_environment::BASE` + Machine operator `extra_environment` + `worktrees.storage_environment(...)` (`machine_cli/execution.rs:990-1015`), setting `TMPDIR=/tmp`, stripping `XDG_RUNTIME_DIR`, `COWBOY_CALL_CONTEXT`, all `COWBOY_*`, `DBUS_*`, `SYSTEMD_*`, `BASH_ENV`, `ENV`, `NODE_OPTIONS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, capped at `execution_target_environment::MAX`.
+- **Closed positive-allowlist environment**: `crate::execution_target_environment::BASE` + Machine operator `extra_environment` + `worktrees.storage_environment(...)` (`machine_cli/execution.rs:990-1015`), setting `TMPDIR=/tmp`, stripping `XDG_RUNTIME_DIR`, `MATRIX_CALL_CONTEXT`, all `COWBOY_*`, `DBUS_*`, `SYSTEMD_*`, `BASH_ENV`, `ENV`, `NODE_OPTIONS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, capped at `execution_target_environment::MAX`.
 
 ---
 
@@ -322,16 +322,16 @@ Strict rollout order (every step verified before proceeding):
    - Deploy Controller carrying the additive PostgreSQL migration, Machine 57 support, `commands.*` Agent API, revocation serialization, and M2 Controller gates. Mixed-version safety: while Machines remain on `<= 56`, `matrix_status` reports `commands.enabled = false`, `commands.start` returns `machine_upgrade_required`, and foreground `RunCommand` is unaffected.
 4. **Step 4 — `cowboy-workers` Pin Promotion & Hawk Writer-Host Machine Deployment (`flake.nix:19, 983-1263`)**:
    - Adding `Machine 57` edits `components/wire/src` (`retained-worker-interface-files`).
-   - Build and verify `cowboy-machine-release` (`writer = false`, `retainWorkers = false`) solely to validate the build and promote the `cowboy-workers` flake input pin (`flake.nix:19`, separate maintenance & acceptance boundary).
+   - Build and verify `matrix-machine-release` (`writer = false`, `retainWorkers = false`) solely to validate the build and promote the `cowboy-workers` flake input pin (`flake.nix:19`, separate maintenance & acceptance boundary).
    - **Mechanical `executorDigest` verification gate** (using the exact `git+ssh` URL from `flake.nix:19` against BOTH the prior pin rev and the candidate new pin rev):
      ```bash
-     old_digest="$(nix eval --raw "git+ssh://git@github.com/dravengarden/cowboy.git?rev=<old_pin_rev>#cowboy-execution-runtime.executorDigest")"
-     new_digest="$(nix eval --raw "git+ssh://git@github.com/dravengarden/cowboy.git?rev=<new_pin_rev>#cowboy-execution-runtime.executorDigest")"
+     old_digest="$(nix eval --raw "git+ssh://git@github.com/dravengarden/matrix.git?rev=<old_pin_rev>#cowboy-execution-runtime.executorDigest")"
+     new_digest="$(nix eval --raw "git+ssh://git@github.com/dravengarden/matrix.git?rev=<new_pin_rev>#cowboy-execution-runtime.executorDigest")"
      test "$old_digest" = "$new_digest"
      ```
      Proceed ONLY when both digests are byte-identical!
-   - **Never deploy `cowboy-machine-release` (`writer = false`) onto Hawk** (active deletion writer).
-   - After pin promotion is accepted, build and deploy Hawk exclusively with **`cowboy-machine-writer-host-release`** (`retainWorkers = true`, `writer = true`).
+   - **Never deploy `matrix-machine-release` (`writer = false`) onto Hawk** (active deletion writer).
+   - After pin promotion is accepted, build and deploy Hawk exclusively with **`matrix-machine-writer-host-release`** (`retainWorkers = true`, `writer = true`).
 
 ---
 

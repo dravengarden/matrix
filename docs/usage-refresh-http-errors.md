@@ -45,5 +45,5 @@ empty, HTML, failed body reads, cancellation and successful bodies.
 
 Run the Web typecheck, oxlint, tests and production build inside `nix develop`.
 This is a Web-only repair: bump the service-worker version and activate the
-immutable `cowboy-web-release`. Installed Mobile clients adopt it through
+immutable `matrix-web-release`. Installed Mobile clients adopt it through
 Update. No controller or Machine restart is required.

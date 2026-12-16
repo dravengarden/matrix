@@ -4,12 +4,12 @@
 #import <objc/runtime.h>
 
 // This bridge is deliberately ceremony-only. JavaScript obtains the challenge
-// from Cowboy and submits the standard WebAuthn JSON result back to Cowboy;
+// from Matrix and submits the standard WebAuthn JSON result back to Matrix;
 // native code never receives a cookie, password, account role, or plugin state.
 
-typedef void (^CowboyPasskeyReply)(id _Nullable, NSString *_Nullable);
+typedef void (^MatrixPasskeyReply)(id _Nullable, NSString *_Nullable);
 
-static NSString *cowboyBase64Url(NSData *data) {
+static NSString *matrixBase64Url(NSData *data) {
     NSString *encoded = [data base64EncodedStringWithOptions:0];
     encoded = [encoded stringByReplacingOccurrencesOfString:@"+" withString:@"-"];
     encoded = [encoded stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
@@ -17,7 +17,7 @@ static NSString *cowboyBase64Url(NSData *data) {
         [NSCharacterSet characterSetWithCharactersInString:@"="]];
 }
 
-static NSData *cowboyDecodeBase64Url(id value) {
+static NSData *matrixDecodeBase64Url(id value) {
     if (![value isKindOfClass:NSString.class]) return nil;
     NSString *encoded = [(NSString *)value
         stringByReplacingOccurrencesOfString:@"-" withString:@"+"];
@@ -31,7 +31,7 @@ static NSData *cowboyDecodeBase64Url(id value) {
     return [[NSData alloc] initWithBase64EncodedString:encoded options:0];
 }
 
-static NSDictionary *cowboyFailure(NSString *code, NSString *message) {
+static NSDictionary *matrixFailure(NSString *code, NSString *message) {
     return @{
         @"ok": @NO,
         @"error": @{
@@ -41,10 +41,14 @@ static NSDictionary *cowboyFailure(NSString *code, NSString *message) {
     };
 }
 
-static BOOL cowboyConfiguredForRelyingParty(NSString *rpID) {
+static BOOL matrixConfiguredForRelyingParty(NSString *rpID) {
     if (rpID.length == 0) return NO;
     id configured = [NSBundle.mainBundle
-        objectForInfoDictionaryKey:@"CowboyNativePasskeyRelyingPartyIdentifiers"];
+        objectForInfoDictionaryKey:@"MatrixNativePasskeyRelyingPartyIdentifiers"];
+    if (![configured isKindOfClass:NSArray.class]) {
+        configured = [NSBundle.mainBundle
+            objectForInfoDictionaryKey:@"CowboyNativePasskeyRelyingPartyIdentifiers"];
+    }
     if (![configured isKindOfClass:NSArray.class]) return NO;
     for (id candidate in (NSArray *)configured) {
         if ([candidate isKindOfClass:NSString.class] &&
@@ -53,7 +57,7 @@ static BOOL cowboyConfiguredForRelyingParty(NSString *rpID) {
     return NO;
 }
 
-static BOOL cowboyMessageMatchesRelyingParty(
+static BOOL matrixMessageMatchesRelyingParty(
     WKScriptMessage *message,
     NSString *rpID
 ) {
@@ -64,25 +68,25 @@ static BOOL cowboyMessageMatchesRelyingParty(
 }
 
 static ASAuthorizationPublicKeyCredentialUserVerificationPreference
-cowboyUserVerification(id value) API_AVAILABLE(ios(15.0)) {
+matrixUserVerification(id value) API_AVAILABLE(ios(15.0)) {
     if ([value isEqual:@"discouraged"]) {
         return ASAuthorizationPublicKeyCredentialUserVerificationPreferenceDiscouraged;
     }
     if ([value isEqual:@"preferred"]) {
         return ASAuthorizationPublicKeyCredentialUserVerificationPreferencePreferred;
     }
-    // Cowboy sessions require a fresh local user-verification signal. An
+    // Matrix sessions require a fresh local user-verification signal. An
     // omitted or unknown preference therefore fails to the strongest mode.
     return ASAuthorizationPublicKeyCredentialUserVerificationPreferenceRequired;
 }
 
 static NSArray<ASAuthorizationPlatformPublicKeyCredentialDescriptor *> *
-cowboyCredentialDescriptors(id value) API_AVAILABLE(ios(15.0)) {
+matrixCredentialDescriptors(id value) API_AVAILABLE(ios(15.0)) {
     if (![value isKindOfClass:NSArray.class]) return @[];
     NSMutableArray *descriptors = [NSMutableArray array];
     for (id candidate in (NSArray *)value) {
         if (![candidate isKindOfClass:NSDictionary.class]) continue;
-        NSData *credentialID = cowboyDecodeBase64Url(candidate[@"id"]);
+        NSData *credentialID = matrixDecodeBase64Url(candidate[@"id"]);
         if (credentialID.length == 0) continue;
         [descriptors addObject:[[ASAuthorizationPlatformPublicKeyCredentialDescriptor alloc]
             initWithCredentialID:credentialID]];
@@ -90,7 +94,7 @@ cowboyCredentialDescriptors(id value) API_AVAILABLE(ios(15.0)) {
     return descriptors;
 }
 
-static UIWindow *cowboyPasskeyWindow(void) {
+static UIWindow *matrixPasskeyWindow(void) {
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class] ||
             scene.activationState != UISceneActivationStateForegroundActive) continue;
@@ -101,20 +105,20 @@ static UIWindow *cowboyPasskeyWindow(void) {
     return UIApplication.sharedApplication.windows.firstObject;
 }
 
-@class CowboyPasskeyHandler;
+@class MatrixPasskeyHandler;
 
-@interface CowboyPasskeyCoordinator : NSObject
+@interface MatrixPasskeyCoordinator : NSObject
     <ASAuthorizationControllerDelegate,
      ASAuthorizationControllerPresentationContextProviding>
 @property(nonatomic, copy) NSString *action;
-@property(nonatomic, copy) CowboyPasskeyReply reply;
+@property(nonatomic, copy) MatrixPasskeyReply reply;
 @property(nonatomic, strong) ASAuthorizationController *controller;
-@property(nonatomic, weak) CowboyPasskeyHandler *owner;
+@property(nonatomic, weak) MatrixPasskeyHandler *owner;
 @end
 
-@interface CowboyPasskeyHandler : NSObject <WKScriptMessageHandlerWithReply>
-@property(nonatomic, strong) CowboyPasskeyCoordinator *active;
-- (void)finishCoordinator:(CowboyPasskeyCoordinator *)coordinator
+@interface MatrixPasskeyHandler : NSObject <WKScriptMessageHandlerWithReply>
+@property(nonatomic, strong) MatrixPasskeyCoordinator *active;
+- (void)finishCoordinator:(MatrixPasskeyCoordinator *)coordinator
                     reply:(NSDictionary *)reply;
 @end
 
@@ -122,32 +126,32 @@ static UIWindow *cowboyPasskeyWindow(void) {
 // (for example on a private tailnet origin unreachable by Apple's AASA CDN),
 // direct AuthenticationServices Passkeys report as unavailable. The secure
 // fallback still needs a native lifecycle owner:
-// ASWebAuthenticationSession observes a fixed callback from Cowboy's external
+// ASWebAuthenticationSession observes a fixed callback from Matrix's external
 // WebAuthn page and closes itself on success or cancellation, even while the
 // initiating WKWebView is suspended underneath it.
-@class CowboyPasskeyBrowserHandler;
+@class MatrixPasskeyBrowserHandler;
 
-@interface CowboyPasskeyBrowserCoordinator : NSObject
+@interface MatrixPasskeyBrowserCoordinator : NSObject
     <ASWebAuthenticationPresentationContextProviding>
-@property(nonatomic, copy) CowboyPasskeyReply reply;
+@property(nonatomic, copy) MatrixPasskeyReply reply;
 @property(nonatomic, strong) ASWebAuthenticationSession *session;
-@property(nonatomic, weak) CowboyPasskeyBrowserHandler *owner;
+@property(nonatomic, weak) MatrixPasskeyBrowserHandler *owner;
 @end
 
-@interface CowboyPasskeyBrowserHandler : NSObject <WKScriptMessageHandlerWithReply>
-@property(nonatomic, strong) CowboyPasskeyBrowserCoordinator *active;
-- (void)finishCoordinator:(CowboyPasskeyBrowserCoordinator *)coordinator
+@interface MatrixPasskeyBrowserHandler : NSObject <WKScriptMessageHandlerWithReply>
+@property(nonatomic, strong) MatrixPasskeyBrowserCoordinator *active;
+- (void)finishCoordinator:(MatrixPasskeyBrowserCoordinator *)coordinator
                callbackURL:(NSURL *_Nullable)callbackURL
                      error:(NSError *_Nullable)error;
 @end
 
-static NSInteger cowboyDefaultPort(NSString *scheme) {
+static NSInteger matrixDefaultPort(NSString *scheme) {
     if ([scheme caseInsensitiveCompare:@"https"] == NSOrderedSame) return 443;
     if ([scheme caseInsensitiveCompare:@"http"] == NSOrderedSame) return 80;
     return 0;
 }
 
-static BOOL cowboyExternalPasskeyURLAllowed(
+static BOOL matrixExternalPasskeyURLAllowed(
     WKScriptMessage *message,
     NSURL *url
 ) {
@@ -164,10 +168,10 @@ static BOOL cowboyExternalPasskeyURLAllowed(
 
     NSInteger originPort = origin.port > 0
         ? origin.port
-        : cowboyDefaultPort(originScheme);
+        : matrixDefaultPort(originScheme);
     NSInteger urlPort = url.port != nil
         ? url.port.integerValue
-        : cowboyDefaultPort(scheme);
+        : matrixDefaultPort(scheme);
     if (originPort != urlPort) return NO;
 
     NSURLComponents *fragment = [[NSURLComponents alloc] init];
@@ -186,7 +190,7 @@ static BOOL cowboyExternalPasskeyURLAllowed(
     return [transaction rangeOfCharacterFromSet:nonHex].location == NSNotFound;
 }
 
-static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
+static NSString *matrixPasskeyBrowserCallbackStatus(NSURL *url) {
     if (url == nil ||
         ![url.scheme.lowercaseString isEqualToString:@"cowboy-passkey"] ||
         ![url.host.lowercaseString isEqualToString:@"complete"]) return nil;
@@ -201,23 +205,23 @@ static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
     return nil;
 }
 
-@implementation CowboyPasskeyBrowserCoordinator
+@implementation MatrixPasskeyBrowserCoordinator
 
 - (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:
     (__unused ASWebAuthenticationSession *)session {
-    return cowboyPasskeyWindow();
+    return matrixPasskeyWindow();
 }
 
 @end
 
 
-@implementation CowboyPasskeyBrowserHandler
+@implementation MatrixPasskeyBrowserHandler
 
-- (void)finishCoordinator:(CowboyPasskeyBrowserCoordinator *)coordinator
+- (void)finishCoordinator:(MatrixPasskeyBrowserCoordinator *)coordinator
                callbackURL:(NSURL *)callbackURL
                      error:(NSError *)error {
     if (coordinator == nil || coordinator != self.active) return;
-    CowboyPasskeyReply reply = coordinator.reply;
+    MatrixPasskeyReply reply = coordinator.reply;
     coordinator.reply = nil;
     coordinator.session = nil;
     self.active = nil;
@@ -229,15 +233,15 @@ static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
         return;
     }
     if (error != nil) {
-        reply(cowboyFailure(
+        reply(matrixFailure(
             @"browser_failure",
             @"The system Passkey browser could not complete the request."
         ), nil);
         return;
     }
-    NSString *status = cowboyPasskeyBrowserCallbackStatus(callbackURL);
+    NSString *status = matrixPasskeyBrowserCallbackStatus(callbackURL);
     if (status == nil) {
-        reply(cowboyFailure(
+        reply(matrixFailure(
             @"invalid_callback",
             @"The system Passkey browser returned an invalid callback."
         ), nil);
@@ -248,13 +252,13 @@ static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
 
 - (void)userContentController:(__unused WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message
-                  replyHandler:(CowboyPasskeyReply)replyHandler {
+                  replyHandler:(MatrixPasskeyReply)replyHandler {
     // Handlers are reachable from every frame of the page, including the
     // sandboxed subframes (req-n9s002, req-934h0v): only the
     // main frame may drive the Passkey browser, including `close`.
     if (!message.frameInfo.isMainFrame ||
         ![message.body isKindOfClass:NSDictionary.class]) {
-        replyHandler(cowboyFailure(
+        replyHandler(matrixFailure(
             @"invalid_request",
             @"Invalid native Passkey browser request."
         ), nil);
@@ -272,26 +276,26 @@ static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
         ? body[@"url"] : @"";
     NSURL *url = rawURL.length > 0 ? [NSURL URLWithString:rawURL] : nil;
     if (![action isEqualToString:@"open"] ||
-        !cowboyExternalPasskeyURLAllowed(message, url)) {
-        replyHandler(cowboyFailure(
+        !matrixExternalPasskeyURLAllowed(message, url)) {
+        replyHandler(matrixFailure(
             @"invalid_request",
             @"Matrix rejected an invalid Passkey browser URL."
         ), nil);
         return;
     }
     if (self.active != nil) {
-        replyHandler(cowboyFailure(
+        replyHandler(matrixFailure(
             @"busy",
             @"Another Passkey browser request is already active."
         ), nil);
         return;
     }
 
-    CowboyPasskeyBrowserCoordinator *coordinator =
-        [[CowboyPasskeyBrowserCoordinator alloc] init];
+    MatrixPasskeyBrowserCoordinator *coordinator =
+        [[MatrixPasskeyBrowserCoordinator alloc] init];
     coordinator.reply = replyHandler;
     coordinator.owner = self;
-    __weak CowboyPasskeyBrowserHandler *weakSelf = self;
+    __weak MatrixPasskeyBrowserHandler *weakSelf = self;
     coordinator.session = [[ASWebAuthenticationSession alloc]
         initWithURL:url
         callbackURLScheme:@"cowboy-passkey"
@@ -322,18 +326,18 @@ static NSString *cowboyPasskeyBrowserCallbackStatus(NSURL *url) {
 @end
 
 
-static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
-    static CowboyPasskeyBrowserHandler *handler;
+static MatrixPasskeyBrowserHandler *matrixPasskeyBrowserHandler(void) {
+    static MatrixPasskeyBrowserHandler *handler;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ handler = [[CowboyPasskeyBrowserHandler alloc] init]; });
+    dispatch_once(&once, ^{ handler = [[MatrixPasskeyBrowserHandler alloc] init]; });
     return handler;
 }
 
-@implementation CowboyPasskeyCoordinator
+@implementation MatrixPasskeyCoordinator
 
 - (ASPresentationAnchor)presentationAnchorForAuthorizationController:
     (__unused ASAuthorizationController *)controller {
-    return cowboyPasskeyWindow();
+    return matrixPasskeyWindow();
 }
 
 - (void)authorizationController:(__unused ASAuthorizationController *)controller
@@ -349,8 +353,8 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
             if (registration.rawAttestationObject != nil) {
                 credentialID = registration.credentialID;
                 response = @{
-                    @"clientDataJSON": cowboyBase64Url(registration.rawClientDataJSON),
-                    @"attestationObject": cowboyBase64Url(registration.rawAttestationObject),
+                    @"clientDataJSON": matrixBase64Url(registration.rawClientDataJSON),
+                    @"attestationObject": matrixBase64Url(registration.rawAttestationObject),
                 };
             }
         } else if ([self.action isEqualToString:@"assert"] &&
@@ -358,24 +362,24 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
             id<ASAuthorizationPublicKeyCredentialAssertion> assertion = credential;
             credentialID = assertion.credentialID;
             response = @{
-                @"clientDataJSON": cowboyBase64Url(assertion.rawClientDataJSON),
-                @"authenticatorData": cowboyBase64Url(assertion.rawAuthenticatorData),
-                @"signature": cowboyBase64Url(assertion.signature),
+                @"clientDataJSON": matrixBase64Url(assertion.rawClientDataJSON),
+                @"authenticatorData": matrixBase64Url(assertion.rawAuthenticatorData),
+                @"signature": matrixBase64Url(assertion.signature),
                 @"userHandle": assertion.userID.length > 0
-                    ? cowboyBase64Url(assertion.userID)
+                    ? matrixBase64Url(assertion.userID)
                     : NSNull.null,
             };
         }
     }
 
     if (credentialID.length == 0 || response == nil) {
-        [self.owner finishCoordinator:self reply:cowboyFailure(
+        [self.owner finishCoordinator:self reply:matrixFailure(
             @"invalid_response",
             @"The system returned an invalid Passkey credential."
         )];
         return;
     }
-    NSString *identifier = cowboyBase64Url(credentialID);
+    NSString *identifier = matrixBase64Url(credentialID);
     [self.owner finishCoordinator:self reply:@{
         @"ok": @YES,
         @"credential": @{
@@ -408,18 +412,18 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
             message = @"The system returned an invalid Passkey response.";
         }
     }
-    [self.owner finishCoordinator:self reply:cowboyFailure(code, message)];
+    [self.owner finishCoordinator:self reply:matrixFailure(code, message)];
 }
 
 @end
 
 
-@implementation CowboyPasskeyHandler
+@implementation MatrixPasskeyHandler
 
-- (void)finishCoordinator:(CowboyPasskeyCoordinator *)coordinator
+- (void)finishCoordinator:(MatrixPasskeyCoordinator *)coordinator
                     reply:(NSDictionary *)reply {
     if (coordinator == nil || coordinator != self.active) return;
-    CowboyPasskeyReply callback = coordinator.reply;
+    MatrixPasskeyReply callback = coordinator.reply;
     coordinator.reply = nil;
     coordinator.controller = nil;
     self.active = nil;
@@ -428,11 +432,11 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
 
 - (void)userContentController:(__unused WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message
-                  replyHandler:(CowboyPasskeyReply)replyHandler {
+                  replyHandler:(MatrixPasskeyReply)replyHandler {
     // Only the main frame may ask for Passkeys (req-n9s002).
     if (!message.frameInfo.isMainFrame ||
         ![message.body isKindOfClass:NSDictionary.class]) {
-        replyHandler(cowboyFailure(@"invalid_request", @"Invalid native Passkey request."), nil);
+        replyHandler(matrixFailure(@"invalid_request", @"Invalid native Passkey request."), nil);
         return;
     }
     NSDictionary *body = message.body;
@@ -440,8 +444,8 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
         ? body[@"action"] : @"";
     NSString *rpID = [body[@"rp_id"] isKindOfClass:NSString.class]
         ? body[@"rp_id"] : @"";
-    BOOL configured = cowboyConfiguredForRelyingParty(rpID) &&
-        cowboyMessageMatchesRelyingParty(message, rpID);
+    BOOL configured = matrixConfiguredForRelyingParty(rpID) &&
+        matrixMessageMatchesRelyingParty(message, rpID);
 
     if ([action isEqualToString:@"capabilities"]) {
         BOOL available = NO;
@@ -450,7 +454,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
         return;
     }
     if (!configured) {
-        replyHandler(cowboyFailure(
+        replyHandler(matrixFailure(
             @"not_configured",
             @"This app signature is not configured for Matrix Passkeys."
         ), nil);
@@ -458,7 +462,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
     }
     if (@available(iOS 15.0, *)) {
         if (self.active != nil) {
-            replyHandler(cowboyFailure(
+            replyHandler(matrixFailure(
                 @"busy",
                 @"Another Passkey request is already active."
             ), nil);
@@ -466,9 +470,9 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
         }
         NSDictionary *options = [body[@"public_key"] isKindOfClass:NSDictionary.class]
             ? body[@"public_key"] : nil;
-        NSData *challenge = cowboyDecodeBase64Url(options[@"challenge"]);
+        NSData *challenge = matrixDecodeBase64Url(options[@"challenge"]);
         if (options == nil || challenge.length == 0) {
-            replyHandler(cowboyFailure(
+            replyHandler(matrixFailure(
                 @"invalid_request",
                 @"Matrix provided an invalid Passkey challenge."
             ), nil);
@@ -484,9 +488,9 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
                 ? options[@"user"] : nil;
             NSString *name = [user[@"name"] isKindOfClass:NSString.class]
                 ? user[@"name"] : nil;
-            NSData *userID = cowboyDecodeBase64Url(user[@"id"]);
+            NSData *userID = matrixDecodeBase64Url(user[@"id"]);
             if (name.length == 0 || userID.length == 0) {
-                replyHandler(cowboyFailure(
+                replyHandler(matrixFailure(
                     @"invalid_request",
                     @"Matrix provided invalid Passkey user data."
                 ), nil);
@@ -499,13 +503,13 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
             if ([user[@"displayName"] isKindOfClass:NSString.class]) {
                 registration.displayName = user[@"displayName"];
             }
-            registration.userVerificationPreference = cowboyUserVerification(
+            registration.userVerificationPreference = matrixUserVerification(
                 options[@"authenticatorSelection"][@"userVerification"]
             );
             registration.attestationPreference =
                 ASAuthorizationPublicKeyCredentialAttestationKindNone;
             if (@available(iOS 17.4, *)) {
-                registration.excludedCredentials = cowboyCredentialDescriptors(
+                registration.excludedCredentials = matrixCredentialDescriptors(
                     options[@"excludeCredentials"]
                 );
             }
@@ -513,19 +517,19 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
         } else if ([action isEqualToString:@"assert"]) {
             ASAuthorizationPlatformPublicKeyCredentialAssertionRequest *assertion =
                 [provider createCredentialAssertionRequestWithChallenge:challenge];
-            assertion.userVerificationPreference = cowboyUserVerification(
+            assertion.userVerificationPreference = matrixUserVerification(
                 options[@"userVerification"]
             );
-            assertion.allowedCredentials = cowboyCredentialDescriptors(
+            assertion.allowedCredentials = matrixCredentialDescriptors(
                 options[@"allowCredentials"]
             );
             request = assertion;
         } else {
-            replyHandler(cowboyFailure(@"invalid_request", @"Unknown Passkey action."), nil);
+            replyHandler(matrixFailure(@"invalid_request", @"Unknown Passkey action."), nil);
             return;
         }
 
-        CowboyPasskeyCoordinator *coordinator = [[CowboyPasskeyCoordinator alloc] init];
+        MatrixPasskeyCoordinator *coordinator = [[MatrixPasskeyCoordinator alloc] init];
         coordinator.action = action;
         coordinator.reply = replyHandler;
         coordinator.owner = self;
@@ -539,7 +543,7 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
         });
         return;
     }
-    replyHandler(cowboyFailure(
+    replyHandler(matrixFailure(
         @"unsupported_os",
         @"This version of iOS does not support native Passkeys."
     ), nil);
@@ -548,14 +552,14 @@ static CowboyPasskeyBrowserHandler *cowboyPasskeyBrowserHandler(void) {
 @end
 
 
-static CowboyPasskeyHandler *cowboyPasskeyHandler(void) {
-    static CowboyPasskeyHandler *handler;
+static MatrixPasskeyHandler *matrixPasskeyHandler(void) {
+    static MatrixPasskeyHandler *handler;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ handler = [[CowboyPasskeyHandler alloc] init]; });
+    dispatch_once(&once, ^{ handler = [[MatrixPasskeyHandler alloc] init]; });
     return handler;
 }
 
-__attribute__((constructor)) static void cowboyInstallPasskeyBridge(void) {
+__attribute__((constructor)) static void matrixInstallPasskeyBridge(void) {
     @autoreleasepool {
         Class cls = WKWebView.class;
         SEL selector = @selector(initWithFrame:configuration:);
@@ -572,33 +576,45 @@ __attribute__((constructor)) static void cowboyInstallPasskeyBridge(void) {
                         configuration.userContentController = controller;
                     }
                     if (@available(iOS 14.0, *)) {
-                        [controller addScriptMessageHandlerWithReply:cowboyPasskeyHandler()
+                        [controller addScriptMessageHandlerWithReply:matrixPasskeyHandler()
                                                          contentWorld:WKContentWorld.pageWorld
-                                                                 name:@"cowboyPasskey"];
+                                                                 name:@"matrixPasskey"];
                         [controller addScriptMessageHandlerWithReply:
-                            cowboyPasskeyBrowserHandler()
+                            matrixPasskeyBrowserHandler()
                                                          contentWorld:WKContentWorld.pageWorld
-                                                                 name:@"cowboyPasskeyBrowser"];
+                                                                 name:@"matrixPasskeyBrowser"];
                         NSString *source =
-                            @"window.__COWBOY_NATIVE_PLUGIN_HOST=Object.freeze({"
+                            @"(function(){"
+                             @"var host=Object.freeze({"
                              @"version:'1.0.0',capabilities:Object.freeze(['webauthn']),"
                              @"invoke:function(capability,request){try{"
                              @"if(capability!=='webauthn'){return Promise.reject(new Error('Unknown native capability'))}"
-                             @"return window.webkit.messageHandlers.cowboyPasskey.postMessage(request)"
+                             @"return window.webkit.messageHandlers.matrixPasskey.postMessage(request)"
                              @"}catch(error){return Promise.reject(error)}}});"
-                             @"window.__cowboyNativePasskeyBridgeVersion=1;"
-                             @"window.__cowboyNativePasskey=function(request){try{"
-                             @"return window.webkit.messageHandlers.cowboyPasskey.postMessage(request)"
+                             @"var passkey=function(request){try{"
+                             @"return window.webkit.messageHandlers.matrixPasskey.postMessage(request)"
                              @"}catch(error){return Promise.reject(error)}};"
-                             @"window.__cowboyPasskeyBrowserBridgeVersion=1;"
-                             @"window.__cowboyOpenPasskeyBrowser=function(url){try{"
-                             @"return window.webkit.messageHandlers.cowboyPasskeyBrowser."
+                             @"var openBrowser=function(url){try{"
+                             @"return window.webkit.messageHandlers.matrixPasskeyBrowser."
                              @"postMessage({action:'open',url:url})"
                              @"}catch(error){return Promise.reject(error)}};"
-                             @"window.__cowboyClosePasskeyBrowser=function(){try{"
-                             @"return window.webkit.messageHandlers.cowboyPasskeyBrowser."
+                             @"var closeBrowser=function(){try{"
+                             @"return window.webkit.messageHandlers.matrixPasskeyBrowser."
                              @"postMessage({action:'close'})"
-                             @"}catch(error){return Promise.reject(error)}};";
+                             @"}catch(error){return Promise.reject(error)}};"
+                             @"window.__MATRIX_NATIVE_PLUGIN_HOST=host;"
+                             @"window.__COWBOY_NATIVE_PLUGIN_HOST=host;"
+                             @"window.__matrixNativePasskeyBridgeVersion=1;"
+                             @"window.__cowboyNativePasskeyBridgeVersion=1;"
+                             @"window.__matrixNativePasskey=passkey;"
+                             @"window.__cowboyNativePasskey=passkey;"
+                             @"window.__matrixPasskeyBrowserBridgeVersion=1;"
+                             @"window.__cowboyPasskeyBrowserBridgeVersion=1;"
+                             @"window.__matrixOpenPasskeyBrowser=openBrowser;"
+                             @"window.__cowboyOpenPasskeyBrowser=openBrowser;"
+                             @"window.__matrixClosePasskeyBrowser=closeBrowser;"
+                             @"window.__cowboyClosePasskeyBrowser=closeBrowser;"
+                             @"})();";
                         [controller addUserScript:[[WKUserScript alloc]
                             initWithSource:source
                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart

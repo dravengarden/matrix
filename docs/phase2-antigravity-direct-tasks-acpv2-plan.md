@@ -35,7 +35,7 @@ base_commit: 10168fd431a3265aba74e82140b0c18d9ae8fce0
 
 1. **Worktree Isolation**: Stay strictly inside `$FAST0_ROOT/agent/worktrees/cowboy/acp-upgrade-and-native-bg`. Never edit `$COLUMBUS_ROOT` or `$COLUMBUS_ROOT/projects/cowboy`.
 2. **Always Run `just check-compact` in Foreground**: Matrix `background: true` (`bg-*`) commands execute inside `__bg-init` (`components/machine/src/background_commands/init.rs:167`), which masks `/sys/fs/cgroup` with read-only `tmpfs`, causing `cowboy-machine::machine_plugins::account_sandbox::tests::same_boot_direct_usage_unit_recovers_while_daemon_alive_when_containment_exited` to fail with `containment is not cgroup v2`. Always run `nix develop -c just check-compact` in a foreground command session with real `cgroup2fs` and PATH prefix `/run/wrappers/bin:/run/current-system/sw/bin:/etc/profiles/per-user/draven/bin:$PATH`.
-3. **Never Bypass Host Guards**: Respect `columbus-scratch` (>= 214 GiB free on `$FAST0_ROOT`) and `COWBOY_GATE_SLOTS`. Never run destructive host cleanup without user approval.
+3. **Never Bypass Host Guards**: Respect `columbus-scratch` (>= 214 GiB free on `$FAST0_ROOT`) and `MATRIX_GATE_SLOTS`. Never run destructive host cleanup without user approval.
 4. **Release, Migration, & Contract Discipline**:
    - **Compatible-Readers-Before-Writers**: Deploy compatible readers (forward SQL migrations for BOTH PostgreSQL and SQLite, optional wire fields, legacy-scalar fallback, retained-worker capability flags, layout-aware purge) BEFORE enabling new writers.
    - Whenever `Cargo.lock` changes, refresh `cowboy-cargo-deps` in `flake.nix`.

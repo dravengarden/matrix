@@ -1306,7 +1306,7 @@ and incarnation, retained worker `worker-47219ad1e6b9cace9e1a` at `082f4dd0`.
 [`req-4p2k7g`](../../specs/architecture/platform-releases.md#req-4p2k7g-retain-worker-and-writer-boundaries)
 require byte-compatible retained interfaces and forbid a writer variant that
 is not retaining an accepted worker bundle. `nix eval --raw
-.#cowboy-machine-writer-host-release.drvPath` already refuses current main
+.#matrix-machine-writer-host-release.drvPath` already refuses current main
 with `retained-worker-interface-compatible` false: the Cargo dependencies,
 SDK and wire have changed independently of this task. The ordinary full
 Machine release is reader-only, so substituting it would retire Hawk's

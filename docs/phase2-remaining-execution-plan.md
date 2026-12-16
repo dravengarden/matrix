@@ -40,7 +40,7 @@ D2. **Protocol gating.** Each new Machine command/event or reply field gets a na
 
 D3. **Unknown means retained.** Uncertain spawn, exit, commit or transport results retain ownership, reservation or pin and are retried under the same operation/request ID. Nothing converts unknown into success, release or deletion.
 
-D4. **Releases and maintenance boundary.** `components/registry.json` tracks Provider runtime packages and the Rust `plugin-sdk`/`provider-sdk` crates. Only t3 changes a tracked component (`components/provider-runtime/packages/antigravity-acp/**`); it appends exactly one release following parent §0.2.4 and commit `6ad67aaa2`. t1, t2, t4 must not edit `components/plugin-sdk/**`, `components/provider-sdk/**` or `plugins/**`; if one would need to, it stops. Changes under `components/wire/src` (already true since `2abafe832`) make `retained-worker-interface-compatible` false, so any future Machine release needs the full `.#cowboy-machine-release` maintenance boundary; that is owner-gated.
+D4. **Releases and maintenance boundary.** `components/registry.json` tracks Provider runtime packages and the Rust `plugin-sdk`/`provider-sdk` crates. Only t3 changes a tracked component (`components/provider-runtime/packages/antigravity-acp/**`); it appends exactly one release following parent §0.2.4 and commit `6ad67aaa2`. t1, t2, t4 must not edit `components/plugin-sdk/**`, `components/provider-sdk/**` or `plugins/**`; if one would need to, it stops. Changes under `components/wire/src` (already true since `2abafe832`) make `retained-worker-interface-compatible` false, so any future Machine release needs the full `.#matrix-machine-release` maintenance boundary; that is owner-gated.
 
 D5. **Structure ratchet.** Never raise `tools/structure-baseline.json`. Before editing a file or function listed there, check its headroom with `nix develop -c just structure-check`; put new logic in a new submodule and add only call sites; when a capped function (for example `command_login.rs::handle`, `command_provider_auth.rs::handle`, `Broker::spawn_worker`, `handle_core_command`) needs a new branch, extract a helper first. Known capped files on the touched paths include `components/wire/src/machine_protocol.rs` (about 15 lines of headroom, shared by t1 and t2), `components/store/src/store.rs`, `components/store/src/store/sqlite.rs`, `components/machine/src/machine_broker.rs`, `components/machine/src/machine_cli.rs`, `src/core.rs`, `src/acp.rs`, `components/server/src/server.rs`.
 
@@ -285,7 +285,7 @@ decided:
     plan, switching or undefined.
   - Hook evaluation in direct-native (both hook.mjs and the relay) is a fail-closed allowlist, in this order:
     malformed or oversized stdin, or missing toolCall.name → deny; the explicit rules below; otherwise allow only
-    the read-only native set read_file, update_steps, ask_question, search_web and mcp_cowboy_* tools;
+    the read-only native set read_file, update_steps, ask_question, search_web and mcp_matrix_* tools;
     read_url_content and view_content_chunk keep the existing COWBOY_URL_FETCH_CONFINED + webUrlArguments check
     unchanged; every other tool (unknown or future) → deny unknown_tool_denied. proxy.mjs::allows mirrors the same
     set for direct-native.

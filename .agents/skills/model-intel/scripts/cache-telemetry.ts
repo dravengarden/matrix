@@ -777,7 +777,7 @@ export function readCacheTelemetryAudit(
                     AND x.seq > COALESCE(b.cleared_seq, b.prev_seq, -1) AND x.seq < b.seq
                     AND json_extract(x.payload, '$.kind') = 'update'
                     AND json_extract(x.payload, '$.update.sessionUpdate') = 'user_message_chunk'
-                    AND COALESCE(json_extract(x.payload, '$.update._meta.cowboyDelivery'), '') != 'current_turn'
+                    AND COALESCE(json_extract(x.payload, '$.update._meta.matrixDelivery'), json_extract(x.payload, '$.update._meta.cowboyDelivery'), '') != 'current_turn'
                   ORDER BY x.seq ASC LIMIT 1) AS opener_seq
           FROM with_bounds b
         )

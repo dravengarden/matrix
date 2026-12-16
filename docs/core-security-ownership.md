@@ -8,7 +8,7 @@ driver and renderer. This is not completion of P1 or a native ABI change.
 
 ## Explicit core policy
 
-`--core-security-config` / `COWBOY_CORE_SECURITY_CONFIG` accepts an absolute,
+`--core-security-config` / `MATRIX_CORE_SECURITY_CONFIG` accepts an absolute,
 private regular JSON file, no symlink, at most 8 KiB. Unknown fields/variants and
 invalid identities fail closed; private JSON errors never echo values.
 

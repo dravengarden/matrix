@@ -21,7 +21,7 @@ public final class AppModel: ObservableObject {
     private let statusDetector: InstalledStatusDetecting
     private let notifier: InstallerNotifying
     private let machineService: MachineServiceControlling
-    private let serviceClient: CowboyServiceClient
+    private let serviceClient: MatrixServiceClient
     private let credentialStore: ServiceCredentialStoring
     private var installationTask: Task<Void, Never>?
     private var serviceActionTask: Task<Void, Never>?
@@ -43,7 +43,7 @@ public final class AppModel: ObservableObject {
         statusDetector: InstalledStatusDetecting,
         notifier: InstallerNotifying,
         machineService: MachineServiceControlling = LaunchctlMachineServiceController(),
-        serviceClient: CowboyServiceClient = URLSessionCowboyServiceClient(),
+        serviceClient: MatrixServiceClient = URLSessionMatrixServiceClient(),
         credentialStore: ServiceCredentialStoring = KeychainServiceCredentialStore(),
         targetVersion: String
     ) {
@@ -778,7 +778,7 @@ public final class AppModel: ObservableObject {
     }
 
     private static func isCredentialRejection(_ error: Error) -> Bool {
-        guard case let CowboyServiceClientError.requestFailed(status, _) = error else {
+        guard case let MatrixServiceClientError.requestFailed(status, _) = error else {
             return false
         }
         return status == 400 || status == 401 || status == 403
@@ -877,7 +877,7 @@ public final class AppRuntime {
             statusDetector: InstalledStatusDetector(),
             notifier: SystemInstallerNotifier(),
             machineService: LaunchctlMachineServiceController(),
-            serviceClient: URLSessionCowboyServiceClient(),
+            serviceClient: URLSessionMatrixServiceClient(),
             credentialStore: KeychainServiceCredentialStore(),
             targetVersion: version
         )

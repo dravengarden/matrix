@@ -112,9 +112,9 @@ See also [context renewal](context-rollover.md) and
 ## Query and export
 
 ```sh
-cowboy logs --directory "$LOG_DIRECTORY" query --from 7d --event cowboy.provider.request_usage
-cowboy logs --directory "$LOG_DIRECTORY" wait-cache-daily --from 30d
-cowboy logs --directory "$LOG_DIRECTORY" wait-cache-metrics --day 2026-11-19 --writer-state "$WRITER_STATE" > wait-cache.otlp.pb
+matrix logs --directory "$LOG_DIRECTORY" query --from 7d --event cowboy.provider.request_usage
+matrix logs --directory "$LOG_DIRECTORY" wait-cache-daily --from 30d
+matrix logs --directory "$LOG_DIRECTORY" wait-cache-metrics --day 2026-11-19 --writer-state "$WRITER_STATE" > wait-cache.otlp.pb
 ```
 
 For per-delegation attribution, join each request_usage event's
@@ -149,7 +149,7 @@ midnight and within the 45-day retention horizon) across the authoritative
 Machine set while reusing the same `--writer-state` file:
 
 ```sh
-cowboy logs --sources "$SOURCES" wait-cache-metrics --day 2026-11-19 --writer-state "$WRITER_STATE" > wait-cache.otlp.pb
+matrix logs --sources "$SOURCES" wait-cache-metrics --day 2026-11-19 --writer-state "$WRITER_STATE" > wait-cache.otlp.pb
 ```
 
 The CLI aggregates all sources in memory, rejects duplicate `store_id` aliases,
@@ -187,7 +187,7 @@ terminal `managed_agent_calls` CAS transition. Each Call carries one immutable
   reconnect) or by an authorized `matrix.calls.result(...)` read (`matrix_read`)
   after the sandbox write+flush succeeds, which marks `consumed` (`result_read`)
   and withdraws any still-queued notice. Direct Machine gateway `Action::Result`
-  (`cowboy call result`) stays non-consuming without a wire-level post-delivery
+  (`matrix call result`) stays non-consuming without a wire-level post-delivery
   receipt so a transport drop cannot lose an unread notice.
 - `unknown`: delivery or consumption could not be confirmed (`parent_unavailable`,
   `dispatch_unconfirmed` after a post-send Controller restart, `worker_stopped`,
@@ -217,7 +217,7 @@ in-flight native turns):
   `[Matrix]` notice arrives.
 - **Long write work**: route to an independent isolated session in its own
   worktree (`sessions.create` + `queue.submit` with `notify:true`, or
-  `cowboy session prompt --notify`) and end the parent turn.
+  `matrix session prompt --notify`) and end the parent turn.
 - **Short critical-path work**: reserve native subagents (Codex
   `spawn_agent`+`wait_agent`, Claude `Task`) for work that fits inside the
   active turn.
@@ -231,7 +231,7 @@ paired with the shared Columbus harness contract in `conventions/review.md`.
 
 ## Rollout checklist
 
-1. Record the verified main commit. Build `.#cowboy-controller-release` from
+1. Record the verified main commit. Build `.#matrix-controller-release` from
    a clean worktree and rehearse the additive observation migrations on an
    isolated database. Record the current component receipts for recovery.
 2. At the authorized Controller maintenance window, pass the immutable

@@ -66,7 +66,7 @@ stale or manually pinned values. This preserves pool identity across a Web-only
 registry repair without overriding the desired generation or changing rollout
 authority. An internal app-shell consumer closes the exemption.
 
-Resident host fixes use `.#cowboy-machine-host-release`. It builds the current
+Resident host fixes use `.#matrix-machine-host-release`. It builds the current
 Machine/installer/execution host while retaining the worker, app-server proxy,
 Code adapter, Zed pair and JS runtime from the exact `cowboy-workers` flake input.
 That input currently pins Matrix `406471a2`; it supplies the genuine selected
@@ -75,7 +75,7 @@ The artifact includes `retained-worker-source.json` alongside its current host
 source receipt. Exact Cargo dependency, SDK, runtime/execution wire and Machine
 protocol source mismatches refuse this composition before build. This is a
 conservative source guard, not general native resume or ABI acceptance.
-Advancing that pin or using `.#cowboy-machine-release` remains a separate
+Advancing that pin or using `.#matrix-machine-release` remains a separate
 worker/adapter maintenance boundary. A resident fix does not implicitly publish
 or install the incoming Agent Plugin versions on main.
 

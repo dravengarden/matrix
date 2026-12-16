@@ -2,7 +2,7 @@
 
 Release each Plugin as an independent artifact. Keep Agent Provider transports,
 adapters, gateways, model clients, and other implementation dependencies private
-to the payload; Cowboy users install only a named Plugin version on a named
+to the payload; Matrix users install only a named Plugin version on a named
 Machine. Paths and commands are relative to the Matrix repository root.
 
 ## Plugin kinds
@@ -135,7 +135,7 @@ For real database ingestion/query acceptance, additionally run
 `just telemetry-victoria-conformance <matrix.json> <databases.json> <new-receipt.json>`.
 Require every role pair against explicit immutable VictoriaLogs/Metrics/Traces
 executables, actual correlated log/trace identities and cumulative metric
-values, same-store graceful database reopen and no replay after Cowboy restart.
+values, same-store graceful database reopen and no replay after Matrix restart.
 This gate permits only disposable storage and isolated loopback; never add a
 production URL, credential or existing data-directory input. Keep the 45-flow
 protocol/fault gate separate. Bind database versions to the intended target
@@ -155,7 +155,7 @@ private policy/environment or mistake this preflight for full production
 startup or cutover acceptance. See `docs/telemetry-policy-preflight.md`.
 
 The corresponding Machine configuration-only check is
-`cowboy-machine --state-dir <absolute-state-dir> --check-telemetry-writer-policy`,
+`matrix-machine --state-dir <absolute-state-dir> --check-telemetry-writer-policy`,
 using the exact immutable candidate as the actual Machine owner. Require schema
 `dravengarden.cowboy.machine-telemetry-writer-preflight/v1` and the expected
 closed writer state/purpose declarations. It neither opens the resident journal
@@ -184,23 +184,23 @@ Never invent a command that its repository does not own.
   `(machine_id, plugin_id)` as the installation slot. Provider identity exists
   only inside an Agent Plugin payload.
 - Keep ACP and equivalent transport or adapter details inside the Provider.
-  Do not add them to ordinary Cowboy labels, settings, cards, install dialogs,
+  Do not add them to ordinary Matrix labels, settings, cards, install dialogs,
   or version selectors.
 - Pin every executable and protocol implementation used by the Provider to an
   exact immutable version and digest. Reject ranges, moving tags, `latest`, and
   unversioned runtime downloads.
 - Disable dependency-owned auto-updaters. A dependency change always produces
   a new Provider artifact and Provider version.
-- Do not upgrade a Provider dependency through Cowboy core, host NixOS, or a
+- Do not upgrade a Provider dependency through Matrix core, host NixOS, or a
   Machine-wide package. A required core contract change is a separate task.
 - Keep release and installation separate. Publishing makes a version available
   in the Catalog; it never installs or upgrades that version on a Machine.
 - With an authorized Machine upgrade, an agent may use the Controller's
-  explicitly enabled `cowboy operator` host delegation. Follow
+  explicitly enabled `matrix operator` host delegation. Follow
   [`docs/agent-driven-plugin-release.md`](../agent-driven-plugin-release.md)
   for exact release selection, operation identity, durable receipts and
   postflight. This uses the normal installer and requires no browser cookie.
-- Keep Provider authentication owned by Cowboy Service. Plugin release work
+- Keep Provider authentication owned by Matrix Service. Plugin release work
   must not perform login or mutate active credentials. Named subscriptions use
   the [Provider account lifecycle](../../specs/domains/accounts/provider-accounts-and-isolation.md):
   a selected Machine may execute native login for a Service-owned,
@@ -426,7 +426,7 @@ In addition, require all applicable Provider gates below:
   refresh fallback. Staged/history views cannot borrow working-file positions.
   See `docs/plugin-review-owned-diff.md`; this is not old-side snapshot or
   navigation destination ownership.
-- Run the trusted Cowboy UI IR type checker; reject invalid component props,
+- Run the trusted Matrix UI IR type checker; reject invalid component props,
   message payloads, reducers, state transitions, effects, capability use, or
   resource bounds. Require Rust package validation and TypeScript Catalog
   validation to agree on lifecycle-effect surface ownership.
@@ -446,9 +446,9 @@ In addition, require all applicable Provider gates below:
   Provider-ID branch in the authentication renderer.
 - Validate signed `configuration.options` policy. Provider-specific option
   ordering, layout, and lifecycle availability belong in the package; reject
-  a Cowboy Web branch on a Provider-specific configuration option ID.
+  a Matrix Web branch on a Provider-specific configuration option ID.
 - Validate signed `host.tool_presentations` links and their closed renderer
-  IDs. Reject Provider-ID/tool-name dispatch tables in Cowboy Web.
+  IDs. Reject Provider-ID/tool-name dispatch tables in Matrix Web.
 - Validate every package-selected behavior profile and runtime command against
   the closed SDK contract. Exercise the real initialize and session lifecycle
   when the Provider owns a hermetic conformance harness.
@@ -518,7 +518,7 @@ In addition, require all applicable Provider gates below:
 - Build from a clean committed source and verify the package contains the
   expected exact dependency pins, runtime command links, contract fingerprints,
   and no undeclared fields.
-- Run the compatibility check against the minimum supported and current Cowboy
+- Run the compatibility check against the minimum supported and current Matrix
   Web, Controller, and Machine contract inventories. A live ACP handshake is
   behavior evidence, not a substitute for artifact interface validation.
 
@@ -549,10 +549,10 @@ unbound envelopes. Finish those gates first, or prepare the release in a
 separate clean worktree at the exact accepted commit. If a gate rebuilt the
 package, repeat binding, signing and verification before using it as a release.
 
-External publishers can consume the immutable `.#cowboy-plugin-pack` Nix output;
-`cowboy-plugin-pack version` reports the exact SDK tool version. Their own
+External publishers can consume the immutable `.#matrix-plugin-pack` Nix output;
+`matrix-plugin-pack version` reports the exact SDK tool version. Their own
 repository still owns build, sign, verify and publish recipes and release
-authority. A shared tool artifact does not require importing Cowboy source or
+authority. A shared tool artifact does not require importing Matrix source or
 borrowing its working directory.
 
 ## Publish and verify
@@ -646,14 +646,14 @@ do not bump an envelope or add a dummy host merely to make the old reader skip.
    nix develop -c just provider-release-coverage <catalog-directory>
    ```
 
-7. Call the Catalog refresh endpoint and verify that Cowboy advertises that
+7. Call the Catalog refresh endpoint and verify that Matrix advertises that
    exact version and digest, including its supported Machine platforms and
    compatibility report.
 8. Stop. Report that the version is available for UI installation; do not call
    a Machine installation or upgrade endpoint unless the user separately asks
    to install it on a specific Machine.
 
-When the user does ask to converge, use `cowboy operator converge` — the
+When the user does ask to converge, use `matrix operator converge` — the
 repository-owned `tools/upgrades/converge-machine.ts [<machine>...] [--apply]` is a
 wrapper around that same shipped planner, so a release agent and an unattended
 timer converge a fleet to identical bytes. It resolves each target from the
@@ -702,7 +702,7 @@ platform matrix before the release is reported as available. Its `providers`
 field is only the Agent capability projection. An embedded
 `release_state=unbound` entry is not a release receipt.
 
-Do not perform or refresh a Cowboy Service login as release verification. Use
+Do not perform or refresh a Matrix Service login as release verification. Use
 hermetic auth fixtures unless the Provider's repository gate explicitly
 requires an authorized smoke test, and never publish the resulting credential
 state.
@@ -712,7 +712,7 @@ explicitly requested host cutover, follow
 [`Controller host activation`](../plugin-packages.md#controller-host-activation):
 exact-pin every released storage host and the enabled Authentication hosts,
 resolve hostless/legacy OIDC before `catalog_only`, and run the candidate
-`cowboy serve --check-plugin-hosts` with the intended Service environment and
+`matrix serve --check-plugin-hosts` with the intended Service environment and
 arguments. Its configuration-only report does not prove migration, runtime or
 real-login success. Deploy only through the owning component activator after
 release coverage and the required acceptance evidence pass; retain bootstrap
@@ -731,4 +731,4 @@ Service authentication contract, trusted verifier, repository-owned quality
 gate, signing identity, or Catalog publication target, report the missing
 prerequisite. Do not simulate a Plugin release by editing the legacy
 `LaunchSpec` fallback, changing an unpinned runtime launch, adding per-Machine
-login, or publishing a Cowboy Controller or Machine release.
+login, or publishing a Matrix Controller or Machine release.

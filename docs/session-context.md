@@ -214,7 +214,7 @@ in the agent's option order and keeps Back for any value it could not apply.
 Audited against the pinned adapters (`claude-agent-acp` 0.93.0,
 `codex-acp` 2.2.2) and Matrix's execution binding. Live settings use the
 existing session configuration path (`set_config_option`, MCP
-`sessions.configure`, `cowboy api`); a saved value is also replayed on the next
+`sessions.configure`, `matrix api`); a saved value is also replayed on the next
 launch of a dormant agent.
 
 | Setting | Claude | Codex | Path |
@@ -385,9 +385,9 @@ The existing four-tool MCP surface exposes `sessions.context`,
 through `matrix_execute`. The authenticated CLI uses the same HTTP contracts:
 
 ```sh
-cowboy api GET /api/sessions/SESSION/context
-cowboy api PUT /api/sessions/SESSION/context --data - < context.json
-cowboy api POST /api/sessions/SESSION/context/send --data - < message.json
+matrix api GET /api/sessions/SESSION/context
+matrix api PUT /api/sessions/SESSION/context --data - < context.json
+matrix api POST /api/sessions/SESSION/context/send --data - < message.json
 ```
 
 For explicit recovery, `context_set` additionally accepts `resolve_operation`

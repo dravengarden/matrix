@@ -55,7 +55,7 @@ struct SettingsView: View {
                     }
                     if model.controllerURL != nil {
                         Button("Verify or Manage Passkeys in Matrix") {
-                            CowboyOpener.open(controllerURL: model.controllerURL)
+                            MatrixOpener.open(controllerURL: model.controllerURL)
                         }
                     }
                 } else {
@@ -112,7 +112,7 @@ struct SettingsView: View {
                 LabeledContent("Application", value: "Matrix Manager")
                 LabeledContent("Version", value: model.targetVersion)
                 LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "development")
-                Link("Matrix project", destination: URL(string: "https://github.com/dravengarden/cowboy")!)
+                Link("Matrix project", destination: URL(string: "https://github.com/dravengarden/matrix")!)
             }
         }
         .formStyle(.grouped)

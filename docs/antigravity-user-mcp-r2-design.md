@@ -22,7 +22,7 @@ Related documents:
 ### 1.1 Owner-Approved Trust Model (Option 1 — 2026-11-26)
 
 On target hosts such as Hawk and Falcon today, the Controller (`User=draven`),
-Machine, execution keeper (`cowboy-execution-host`), ordinary session
+Machine, execution keeper (`matrix-execution-host`), ordinary session
 `RunCommand` processes, Claude Code's native stdio MCP servers, and
 `~/.config/cowboy/client-auth` all execute under the same OS UID (`1000`,
 [`host-isolation-design.md`](host-isolation-design.md)). Within a single UID, a
@@ -51,7 +51,7 @@ On 2026-11-26 the owner explicitly approved **Option 1**:
 
 1. **Zero secrets or config values cross off the target Machine**:
    `~/.claude.json`, server `env` values, `args`, and executable paths are
-   parsed and held exclusively inside the target `cowboy-execution-host` keeper.
+   parsed and held exclusively inside the target `matrix-execution-host` keeper.
    Only `{ name, scope, fingerprint }` leaves the target to the OVH worker. No
    change is made to `LaunchContract`, `StartSession`, `contract.json`, or the
    OVH account-sandbox unit.
@@ -77,7 +77,7 @@ On 2026-11-26 the owner explicitly approved **Option 1**:
    - Native `process/start` is sent with `envPolicy: { inherit: "none",
      ignoreDefaultExcludes: true, exclude: [], set: <clean map>, includeOnly: [] }`
      (empirically verified on pinned `codex 0.159.3`: yields *exclusively* the
-     keys in `set`, guaranteeing zero leakage of `COWBOY_CALL_CONTEXT`,
+     keys in `set`, guaranteeing zero leakage of `MATRIX_CALL_CONTEXT`,
      `COWBOY_EXECUTION_FILE_HELPER`, or keeper-private
      `CODEX_HOME=<keeper_state_dir>/executor-home`).
    - `set` is constructed from `contract.environment` minus all `COWBOY_*` keys
@@ -180,7 +180,7 @@ In `src/config.rs` and `src/config/schema.rs`:
      valid stdio servers from `~/.claude.json`), `Reload::Live`.
 3. **Matrix MCP policy exception (`docs/agent-api.md:1820-1826`)**: Both fields
    are host security switches controlling what target processes Antigravity may
-   launch. They are **discoverable in the Device config schema** (`cowboy config
+   launch. They are **discoverable in the Device config schema** (`matrix config
    schema` / JSON Schema), and **intentionally expose NO AI-callable Matrix MCP
    write action** — only the host owner editing `device.toml` may change them.
    This exception is also recorded in [`agent-api.md`](agent-api.md).
@@ -735,7 +735,7 @@ registers a `PendingAck` entry holding `{ call_id, connection_id, ledger, guard:
 2. **Device config & `Kind::McpServerNames` tests**:
    - Accepts uppercase/underscore/dot/hyphen names (`ios_sim`, `GitHub`,
      `chrome-devtools-draven`); rejects invalid chars and `>32` items.
-   - Example config (`cowboy config init --print`) and JSON Schema snapshots
+   - Example config (`matrix config init --print`) and JSON Schema snapshots
      stay synchronized.
 3. **Keeper parser & validation tests (`execution_host/user_mcp.rs`)**:
    - Merges user + local `projects` (via git toplevel & symlinked alias
@@ -751,7 +751,7 @@ registers a `PendingAck` entry holding `{ call_id, connection_id, ledger, guard:
      `./`/`../` args, args referencing `source_path` OR `cwd`, and `COWBOY_*`
      env keys; allows `LD_LIBRARY_PATH`/`NODE_OPTIONS`/`PYTHONPATH`.
    - Allowlist applied **before** 16-server truncation.
-   - `envPolicy.inherit = "none"` yields clean env (no `COWBOY_CALL_CONTEXT`,
+   - `envPolicy.inherit = "none"` yields clean env (no `MATRIX_CALL_CONTEXT`,
      no `COWBOY_EXECUTION_FILE_HELPER`, no keeper `CODEX_HOME`); neutral cwd
      `/tmp/cowboy-user-mcp-<uid>/<incarnation>` is mode `0500` outside keeper
      state.

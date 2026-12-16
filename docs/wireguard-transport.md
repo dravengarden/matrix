@@ -132,7 +132,7 @@ server_public_key = "<operator-supplied pinned WireGuard public key>"
 private_key_file = "<device-owned private key file>"
 tunnel_address = "10.77.0.10/32"
 allowed_ips = ["10.77.0.1/32"]
-service_origin = "https://cowboy.example.com"
+service_origin = "https://matrix.example.com"
 ```
 
 `endpoint` locates the LAN UDP listener; it can be a host or IP. The pinned

@@ -150,7 +150,7 @@ or changing host routes. The browser experiment now establishes that carrier/eng
 UDP service. Bridging the real Matrix application is still outstanding.
 
 A proposed browser profile would identify a carrier such as
-`wss://cowboy.example.com/api/transport/wireguard`, the pinned server public key,
+`wss://matrix.example.com/api/transport/wireguard`, the pinned server public key,
 the browser-owned private key and static inner addresses. A hostname or IP is
 possible, subject to the browser's TLS certificate validation. `host:51820`
 alone describes a native UDP endpoint and is insufficient for an ordinary PWA.

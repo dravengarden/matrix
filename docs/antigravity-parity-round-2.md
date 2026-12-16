@@ -180,7 +180,7 @@ dedicated free-tier account and are outside this round.
   prompt still offers them is a live probe; the note is harmless if it does not and
   needed if it does, so it ships unconditionally.
 - The alternative is stated **only for a recipient that has the tool**. The owner's
-  session is told to use `mcp_cowboy_Subagent` where it would have used swarm or
+  session is told to use `mcp_matrix_Subagent` where it would have used swarm or
   run-workflow. A subagent lists `Subagent` but cannot start one, so its
   projection is the parent's without that paragraph (`childProjection`), its
   guidance says swarm and run-workflow are unavailable to it too and that it does
@@ -304,7 +304,7 @@ Requirements enforced by R2:
   (`/tmp/cowboy-user-mcp-<uid>/<incarnation>`), reject relative `/` commands,
   executables/args inside `source_path` or worktree `cwd`, and `COWBOY_*` env
   keys, and launch with `envPolicy.inherit = "none"` (explicit clean `set`, no
-  `COWBOY_CALL_CONTEXT`, no keeper-private `CODEX_HOME`). Target Device config
+  `MATRIX_CALL_CONTEXT`, no keeper-private `CODEX_HOME`). Target Device config
   provides live-reloadable `execution.user_mcp` and `execution.user_mcp_allowlist`
   enforced fail-closed via Manager-injected `managerGate`.
 - **Correlated proxy acknowledgement & bounded settlement.** Pending user-MCP
@@ -552,7 +552,7 @@ no keeper change. The implementation records that with a diff check.
   regenerated. If origin/main gains another Plugin or component change first, the
   release commit conflicts in the Plugin manifests and registry: drop it and
   regenerate it on the new tip (the code commits do not touch those files). Signing,
-  publication and `cowboy operator converge` (canary Hawk, then OVH; Antigravity on
+  publication and `matrix operator converge` (canary Hawk, then OVH; Antigravity on
   OVH is installed by exact release) are the release owner's steps and are not done
   here.
 - **agy pin:** unchanged.
@@ -562,7 +562,7 @@ no keeper change. The implementation records that with a diff check.
 
 ### 2. Web release
 
-`.#cowboy-web-release` from the gated commit carries A4. It restarts nothing and
+`.#matrix-web-release` from the gated commit carries A4. It restarts nothing and
 moves only `/run/cowboy-web`. Reload the PWA hard, since a WS reconnect keeps stale
 JS.
 

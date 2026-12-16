@@ -99,7 +99,7 @@ The Controller resolves, per session, the enabled memory backend (an installed
 effective tools/recall switches, and the enabled call profiles. It sends the
 result with the worker launch. The Machine writes it as a private session
 descriptor and exposes its path to the Provider launcher as
-`COWBOY_SESSION_EXTENSIONS`:
+`MATRIX_SESSION_EXTENSIONS`:
 
 ```json
 {
@@ -127,7 +127,7 @@ without a local binding uses it; see
 Provider launchers read only this descriptor and the private binding it names.
 No descriptor means no Zion memory; the release's built-in call guidance
 remains available. A Machine that cannot resolve or write the descriptor sets
-`COWBOY_SESSION_EXTENSIONS=disabled`, so the session runs without memory
+`MATRIX_SESSION_EXTENSIONS=disabled`, so the session runs without memory
 instead of falling back to an enrollment that ignores its switches. A
 descriptor that later disappears or is unsafe or malformed is treated the
 same way by the Provider. The Machine carries at most eight call profiles and

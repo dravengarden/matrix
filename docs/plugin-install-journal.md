@@ -83,7 +83,7 @@ a terminal outcome or repeats a command whose COMMIT response was lost.
 A freshly delegated host Operator can close the specific lost-reply case with:
 
 ```bash
-cowboy operator reconcile-install \
+matrix operator reconcile-install \
   --machine <machine> --plugin <plugin> --operation-id <operation>
 ```
 

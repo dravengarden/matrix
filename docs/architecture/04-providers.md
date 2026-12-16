@@ -93,7 +93,7 @@ session-owned gateway sidecar, for chat and for its server-side web search
 re-labels only tool updates with the standard ACP kind, title, locations and
 applied diff, and mirrors `todo_write` as an ACP plan; requests, results and
 every other message pass through unchanged. The launcher also selects the
-current Flash model through a Cowboy-owned dsh profile patch in the isolated
+current Flash model through a Matrix-owned dsh profile patch in the isolated
 `DSH_HOME`. dsh's local `web_fetch` backend refuses hosts whose DNS answer is
 not a public address, which includes proxy fake-IP resolvers, so the same patch
 selects DeepSeek's Fetch API behind the gateway (`DEEPSEEK_WEB_BASE_URL`). The
@@ -156,7 +156,7 @@ release URL, the vendor-published SHA-512 and the SHA-256 every Machine checks;
 the signed release binds that vendor URL, so each Machine downloads and
 verifies the archive itself and publication never copies it into the Catalog
 (`tools/vendor-runtime-artifacts.ts` accepts only an exact lock match). A
-Cowboy-owned `owned_archive` recipe ships the `agy-launch` shell launcher with
+Matrix-owned `owned_archive` recipe ships the `agy-launch` shell launcher with
 Matrix's `hooks.json`. The launcher disables `agy`'s self-rewriting
 auto-update (`AGY_CLI_DISABLE_AUTO_UPDATE=true`), points D-Bus at a socket that
 cannot exist so the token stays a 0600 file in the account home, installs the

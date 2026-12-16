@@ -100,7 +100,7 @@ struct DashboardView: View {
                 HStack {
                     Button("Refresh") { model.refreshAll() }
                     if model.controllerURL != nil {
-                        Button("Open Matrix") { CowboyOpener.open(controllerURL: model.controllerURL) }
+                        Button("Open Matrix") { MatrixOpener.open(controllerURL: model.controllerURL) }
                             .keyboardShortcut("o")
                     }
                     Spacer()

@@ -158,7 +158,7 @@ are retained. For example, changing `sessions` need not resend `sources` or
 `source_catalog` metadata instead, keeping Markdown out of routine settings
 traffic. The library editor retains the complete editable snapshot; session
 Tools requests a compact snapshot and writes only changed fields.
-Large library imports use Settings or the authenticated `cowboy api` HTTP route.
+Large library imports use Settings or the authenticated `matrix api` HTTP route.
 MCP action arguments are limited to 32 KiB, within the outer 256 KiB request
 envelope; that envelope is not the usable import size. Routine project/session
 edits do not need to carry the library. The HTTP preferences route accepts up to
@@ -167,7 +167,7 @@ edits do not need to carry the library. The HTTP preferences route accepts up to
 For CLI import, first read `GET /api/preferences/superagent`. Preserve its
 revision and dataset ID, and submit `PUT /api/preferences?compact=true` with
 `{operation,dataset,scope:"superagent",expected_revision,changes:{configuration:{sources}}}`
-using `cowboy api PUT '/api/preferences?compact=true' --data - < request.json`.
+using `matrix api PUT '/api/preferences?compact=true' --data - < request.json`.
 Use a private request file, a stable operation ID and the exact observed dataset;
 do not replace projects or sessions when only importing a library. After an
 uncertain response, inspect current state and reuse the identical request if

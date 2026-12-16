@@ -1,6 +1,6 @@
 # Zed ACP integration
 
-Zed starts `cowboy serve-acp` as a stdio External Agent. The bridge connects to
+Zed starts `matrix serve-acp` as a stdio External Agent. The bridge connects to
 the already-running cowboy daemon (`http://127.0.0.1:3333` by default); it does
 not start another Hub or another copy of a provider session.
 
@@ -52,15 +52,15 @@ Controller then advertises `COWBOY_PUBLIC_ORIGIN` as the HTTPS browser approval
 page, so the link opens on another device without exposing the API port. A
 non-loopback API connection accepts only its own HTTPS origin.
 
-`cowboy login https://cowboy.example` may be run ahead of Zed to complete the
+`matrix login https://matrix.example` may be run ahead of Zed to complete the
 same flow. If product login is explicitly disabled, the bridge verifies that
 policy through `/api/auth/status` and preserves local-owner access without
 creating a credential. Network errors, unsupported controllers, and malformed
-status responses never downgrade to anonymous access. `COWBOY_USER_TOKEN` and
+status responses never downgrade to anonymous access. `MATRIX_USER_TOKEN` and
 `--token` remain hidden, migration-only compatibility inputs for existing
 deployments; new configurations must not use them.
 
-Use `cowboy serve-acp --provider grok --machine ovh --workspace matrix` to
+Use `matrix serve-acp --provider grok --machine ovh --workspace matrix` to
 create sessions on an explicit registered Machine and workspace ID. For remote
 creation, `--workspace` is required and replaces ACP's client-local `cwd` in
 the Controller request. The Controller resolves the ID through the Machine's
@@ -82,7 +82,7 @@ icon field, so the independent Matrix entries use its generic sparkle icon.
 Distinct provider icons require separate published ACP Registry entries.
 
 When Zed is attached to a remote project, the command must resolve on that
-remote host. Set `COWBOY_DAEMON_URL` or add `--daemon-url` when the daemon is not
+remote host. Set `MATRIX_DAEMON_URL` or add `--daemon-url` when the daemon is not
 on the default loopback address. Non-loopback device authorization requires
 HTTPS.
 
@@ -154,7 +154,7 @@ it does not create a replacement session.
 For native Remote execution, select both enrolled Machines explicitly:
 
 ```bash
-cowboy serve-acp --provider codex --runtime-machine ovh \
+matrix serve-acp --provider codex --runtime-machine ovh \
   --machine hawk --workspace columbus \
   --daemon-url https://matrix.stormbird.xyz
 ```

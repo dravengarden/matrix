@@ -48,7 +48,7 @@ kind of difference before accepting the candidate:
 Do not forward unknown tools to `next` or broaden capabilities just to pass an
 upgrade gate. If the docs/types are unavailable or conflict with observations,
 retain the accepted version and report the unverified contract; do not mark the
-candidate compatible. Review the surfaces Cowboy consumes rather than reverse
+candidate compatible. Review the surfaces Matrix consumes rather than reverse
 engineering unrelated upstream internals.
 
 The maintained routing list is `NATIVE_TOOLS` in
@@ -323,7 +323,7 @@ assumptions. The Claude-specific contract review is in
 | Non-inert keys of a Plugin manifest | that Plugin's unit gate and worker suite; Codex also `session`, whose fixture is built from it |
 | Execution transport, keeper, protocol or wire modules | `execution-rust-tests`, both worker suites, `session`; keeper modules add `keeper` and `claude-task-stop` |
 | Worker binary, `worker.rs` or `acp_bridge.rs` | `execution-rust-tests`, both worker suites, `session` |
-| Keeper binary (`cowboy-execution-host`) | as the keeper modules |
+| Keeper binary (`matrix-execution-host`) | as the keeper modules |
 | Machine control modules (`src/machine_*`) or Machine binaries | `execution-rust-tests`, `session` |
 | Server execution-session API (`components/server/src/server/execution*`) | `execution-rust-tests`, `session` |
 | Shared `components/memory-client` | `claude-remote-check`, both worker suites |

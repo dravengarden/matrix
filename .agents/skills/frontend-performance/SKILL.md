@@ -1,11 +1,11 @@
 ---
 name: frontend-performance
-description: Continuously audit, reproduce, optimize, and guard Matrix/Cowboy frontend performance using Hawk's auto-rotated Clio aggregate reports and UI anomalies, isolated Lab profiling, and deterministic CI count gates.
+description: Continuously audit, reproduce, optimize, and guard Matrix frontend performance using Hawk's auto-rotated Clio aggregate reports and UI anomalies, isolated Lab profiling, and deterministic CI count gates.
 ---
 
 # Matrix continuous frontend performance optimization
 
-Keep this skill canonical in the Cowboy repository at
+Keep this skill canonical in the Matrix repository at
 `.agents/skills/frontend-performance`. Follow the ratified normative specs:
 
 - App budgets, verification tracks, and Clio auto-rotation contract:
@@ -89,7 +89,7 @@ executing a scheduled performance review:
 
 ### 5. Ship, observe, and ratchet
 - Ship following the repo's release procedure (web-only fixes activate
-  `cowboy-web-release` without restarting Controller; new `PerformanceMonitor`
+  `matrix-web-release` without restarting Controller; new `PerformanceMonitor`
   operations must ship Controller admission before Web emission).
 - Verify matching post-deploy field cohorts in the Clio diagnostics and daily reports
   over the following 1–7 days.

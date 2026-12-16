@@ -325,7 +325,7 @@ Known limits:
 (default `true`, applies live) stops unit queries and sampling. Gap records
 stay. Agents discover it through Matrix MCP `configuration.schema("device")`
 once the Controller runs a release carrying the setting. Until then the
-schema comes from the Machine itself (`cowboy config schema --scope device`
+schema comes from the Machine itself (`matrix config schema --scope device`
 with the Machine's binary). Writing Device configuration stays an operator
 action.
 
@@ -344,8 +344,8 @@ event_name:"cowboy.machine.heartbeat_gap" OR event_name:"cowboy.machine.heartbea
 | Step | What | Deploys via | Rollback | Flags |
 |---|---|---|---|---|
 | L0-0 | **Pin compatibility preflight.** On the exact integrated commit, `retained-worker-interface-compatible` must hold. As of `789e64c24`, `Cargo.toml` and `Cargo.lock` already differ from the pinned worker source `1da02869a`, so no host release builds from `main` | Build check only | n/a | If incompatible, L0 waits for, or rides on, a **separately approved worker pin advance** (`docs/machine-worker-pin-advance-runbook.md`). That replaces every live Hawk worker generation |
-| L0-a | The broker gap record and the sampler | `.#cowboy-machine-writer-host-release` on Hawk (active deletion writer). OVH and Falcon use the resident-fix output their runbooks select. **Never `.#cowboy-machine-release` on Hawk while the writer is active** | See the next row | Machine component activation: restarts only the resident Machine and retains workers |
-| L0-a′ | Rollback | The previous admitted resident release that keeps both writers and the accepted worker generation | 1. Remove the whole `[diagnostics]` section (an empty table is still an unknown section to an older Machine) from the Device configuration, or restore a configuration the rollback binary accepts (older Machines reject unknown keys: `docs/configuration.md:45-69`, `machine_cli.rs:513-521`). 2. Validate with that binary's `cowboy config check`. 3. Activate, then verify worker and keeper identities are retained | Machine component activation |
+| L0-a | The broker gap record and the sampler | `.#matrix-machine-writer-host-release` on Hawk (active deletion writer). OVH and Falcon use the resident-fix output their runbooks select. **Never `.#matrix-machine-release` on Hawk while the writer is active** | See the next row | Machine component activation: restarts only the resident Machine and retains workers |
+| L0-a′ | Rollback | The previous admitted resident release that keeps both writers and the accepted worker generation | 1. Remove the whole `[diagnostics]` section (an empty table is still an unknown section to an older Machine) from the Device configuration, or restore a configuration the rollback binary accepts (older Machines reject unknown keys: `docs/configuration.md:45-69`, `machine_cli.rs:513-521`). 2. Validate with that binary's `matrix config check`. 3. Activate, then verify worker and keeper identities are retained | Machine component activation |
 | L0-b | VM reproduction | No host | n/a | None |
 
 L0 needs no Columbus change and no network change. It needs a worker pin
@@ -502,7 +502,7 @@ identity, including a prompt-injected one.
 - **sudo.**
   - Implement the allowlist as administrator-owned wrappers. Each wrapper
     fixes its verbs, targets, arguments, environment and pager behavior.
-  - Never allow an unrestricted `cowboy operator`. It can enable its own
+  - Never allow an unrestricted `matrix operator`. It can enable its own
     grant, freeze convergence and force session updates
     (`src/local_operator.rs:183,209,385`).
   - The admin login's startup files must be outside the agent UID's control.

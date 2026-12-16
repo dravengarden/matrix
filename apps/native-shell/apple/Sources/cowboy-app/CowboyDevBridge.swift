@@ -17,7 +17,8 @@ import WebKit
   private var simulatorID = ""
 
   @objc public static func installOnWebView(_ webView: WKWebView) {
-    guard ProcessInfo.processInfo.environment["COWBOY_SIM_BRIDGE"] == "1" else { return }
+    let environment = ProcessInfo.processInfo.environment
+    guard environment["MATRIX_SIM_BRIDGE"] == "1" || environment["COWBOY_SIM_BRIDGE"] == "1" else { return }
     if shared == nil { shared = CowboyDevBridge() }
     shared?.webView = webView
     shared?.startIfNeeded()
@@ -28,7 +29,7 @@ import WebKit
     do {
       let environment = ProcessInfo.processInfo.environment
       guard let identity = environment["SIMULATOR_UDID"], !identity.isEmpty,
-        let port = UInt16(environment["COWBOY_SIM_DEVPORT"] ?? "4171"),
+        let port = UInt16(environment["MATRIX_SIM_DEVPORT"] ?? environment["COWBOY_SIM_DEVPORT"] ?? "4171"),
         port > 1023
       else { return }
       simulatorID = identity
@@ -87,7 +88,7 @@ import WebKit
       // A caller must name this exact Simulator. Browser-origin requests,
       // preflights and chunked/ambiguous requests cannot execute JavaScript.
       guard fields["origin"] == nil, fields["transfer-encoding"] == nil,
-        fields["x-cowboy-simulator"] == self.simulatorID,
+        fields["x-matrix-simulator"] == self.simulatorID || fields["x-cowboy-simulator"] == self.simulatorID,
         let length = Int(fields["content-length"] ?? "0"), length >= 0, length <= 1 << 20,
         parts.first == (path == "/ping" ? "GET" : "POST")
       else { self.respond(connection, "forbidden", status: "403 Forbidden"); return }

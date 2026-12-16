@@ -82,7 +82,7 @@ To satisfy `tools/frontend-performance-contract_test.ts` (`PERF-ST-04`) within W
 
 1. **Shared machine-readable thresholds (`contracts/frontend-performance-budgets.json`)**:
    - Single JSON file holding production §4.2 Desktop Blink thresholds (`pass_p95_ms`, `warn_p95_ms`, `breach_p95_ms` per `(operation, milestone, source)`) and Lab §3.2 thresholds, embedded into Rust via `include_str!` and imported directly by TS tools/tests.
-   - **Nix packaging (`flake.nix` `cowboy-src`)**: explicitly include `contracts/frontend-performance-budgets.json` (and any golden parity fixture under `contracts/` or `src/`) in `cowboy-src` in `flake.nix` so `nix build .#cowboy-controller-release` and `checks.cowboy-tests` always find the embedded files! Declare `pub mod observability_overview;` in `src/lib.rs`.
+   - **Nix packaging (`flake.nix` `cowboy-src`)**: explicitly include `contracts/frontend-performance-budgets.json` (and any golden parity fixture under `contracts/` or `src/`) in `cowboy-src` in `flake.nix` so `nix build .#matrix-controller-release` and `checks.cowboy-tests` always find the embedded files! Declare `pub mod observability_overview;` in `src/lib.rs`.
 2. **Controller OTLP admission (`src/otlp.rs` + `src/otlp/controller/frontend_performance.rs`)**:
    - Register `pub const MAIN_THREAD_STALL_DURATION: &str = "cowboy.client.performance.main_thread_stall.duration";` inside `performance_milestones(...)` with milestones **`&["boot", "active", "end"]`** (satisfying `PerformanceMonitor`'s invariant that every completed sample emits `"end"` AND `frontend-performance-contract_test.ts:143`!).
    - Automatically inherits `Request::local_only() == Ok(true)`, strict `frontend_performance::sanitize()`, `BOUNDS`, monotonic delivery counters, hashed `page`, and `allows_desktop_performance` (single metric, non-empty data points, required closed `engine`, `count <= 16`).
@@ -251,13 +251,13 @@ Every file below belongs to **at most one task in Wave 1** (verified disjoint).
 
 1. Integrate Wave 2 onto fresh `origin/main`, run full `nix develop -c env RUST_TEST_THREADS=4 just check-compact` (exit 0) + `just build-web`, and push `origin/main`.
 2. Confirm zero active delegated sessions or managed reviews before restarting Controller.
-3. Build `nix build .#cowboy-controller-release`, run `cowboy serve --check-startup-admission` against live `/var/lib/matrix/matrix.sqlite3` and rollback target.
-4. Activate `cowboy-controller-release`; verify `matrix.service` `active/running`, `http://127.0.0.1:3333/healthz == ok`, receipt `outcome == succeeded`, and smoke-check:
+3. Build `nix build .#matrix-controller-release`, run `matrix serve --check-startup-admission` against live `/var/lib/matrix/matrix.sqlite3` and rollback target.
+4. Activate `matrix-controller-release`; verify `matrix.service` `active/running`, `http://127.0.0.1:3333/healthz == ok`, receipt `outcome == succeeded`, and smoke-check:
    - `GET /api/observability/overview?window=24h` (authenticated Operator) returns valid Clio-native JSON; unauthenticated / non-operator returns `401`/`403`.
    - `matrix.skills.load("perf")` returns `/matrix:perf` with valid digest and read-only config.
    - `matrix.control.read("diagnostics.observability_overview", { query: { window: "24h" } })` returns matching aggregate JSON (`<= 16 KiB`).
-5. Build and activate `cowboy-web-release`; verify `/var/lib/hawk-component-deployments/cowboy-web/current.json` (`outcome: succeeded`, `published: true`), `/version` hash update, `/sw.js`, and live Desktop + Mobile Observability & Performance UI in Light & Dark themes.
-6. **Hawk pilot scope stays on already-approved `desktop-blink`**: zero `service.toml` mutation and 100% safe rollback. Any future expansion (`desktop-webkit`, `mobile-webkit`) requires its own device/A/B overhead receipt and explicit pre-rollback `cowboy config check --scope service` verification.
+5. Build and activate `matrix-web-release`; verify `/var/lib/hawk-component-deployments/cowboy-web/current.json` (`outcome: succeeded`, `published: true`), `/version` hash update, `/sw.js`, and live Desktop + Mobile Observability & Performance UI in Light & Dark themes.
+6. **Hawk pilot scope stays on already-approved `desktop-blink`**: zero `service.toml` mutation and 100% safe rollback. Any future expansion (`desktop-webkit`, `mobile-webkit`) requires its own device/A/B overhead receipt and explicit pre-rollback `matrix config check --scope service` verification.
 7. **Machine-side MCP discovery note**: Controller + Web rollout immediately activates `/matrix:perf` via Composer slash expansion, `matrix.skills.load("perf")`, `matrix.skills.config("perf")`, and `Settings → Matrix Integration`. Native Machine-side `skills/list` / `prompts/list` / `resources/read skill://perf/...` discovery updates automatically on the next `cowboy-workers` / Machine component rollout.
 
 ---

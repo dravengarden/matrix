@@ -65,7 +65,7 @@ place across the cutover.
 ## Artifacts
 
 Durable history externalizes large ACP image blocks into the content-addressed
-`$COWBOY_DATA_DIR/artifacts` directory. Live prompts remain inline ACP blocks,
+`$MATRIX_DATA_DIR/artifacts` directory. Live prompts remain inline ACP blocks,
 so providers see the original protocol. History stores immutable HTTP URLs.
 Back up this directory together with the selected database; database-only restores retain
 the transcript but cannot render externalized images.

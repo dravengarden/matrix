@@ -22,7 +22,7 @@ passing startup probe does not establish compatibility.
 
 Recommended cards are already configuration: edit the selected
 `plugins/<id>/provider.json` → `configuration_presets`, not a model list in
-Cowboy Web. A configuration-only change still needs a new signed Plugin release
+Matrix Web. A configuration-only change still needs a new signed Plugin release
 and Catalog verification. Use the reference to decide whether runtime pins or
 new-session defaults also need changing. Base the order and default on the
 evidence audit of the `model-intel` skill rather than on model strength alone. A request to design this workflow does
@@ -63,7 +63,7 @@ guessing from a moving branch.
    lock data. Preserve unrelated changes.
 2. Regenerate derived locks or bindings using the Provider repository's
    commands. If that repository owns SBOM or provenance generation, regenerate
-   those too; do not claim Cowboy schema v2 requires metadata it does not parse.
+   those too; do not claim Matrix schema v2 requires metadata it does not parse.
 3. Verify that the built package uses the requested exact pins and performs no
    runtime dependency resolution or self-update.
 4. Inspect all ordinary user-facing surfaces. Present the Provider name and
@@ -80,9 +80,9 @@ guessing from a moving branch.
 
 ## Detailed Agent upgrade and Recommended configuration workflow
 
-Use this workflow for Claude, Codex, DeepSeek and other Cowboy Agent upgrades,
+Use this workflow for Claude, Codex, DeepSeek and other Matrix Agent upgrades,
 including changes only to the Recommended cards. Paths below are relative to
-the Cowboy repository root. Run commands there in `nix develop -c …`.
+the Matrix repository root. Run commands there in `nix develop -c …`.
 
 ## Resolve the request
 
@@ -90,7 +90,7 @@ Distinguish four independent facts before proposing changes:
 
 | Fact | Authority | Meaning |
 | --- | --- | --- |
-| Plugin release version | `plugins/<id>/provider.json` → `version`, signed Catalog | Cowboy's independently released package |
+| Plugin release version | `plugins/<id>/provider.json` → `version`, signed Catalog | Matrix's independently released package |
 | CLI, adapter, gateway versions | `runtime.dependencies`, runtime lock and npm locks | Executable bytes used by that Plugin |
 | Model and reasoning selection | Provider's live configuration options and verified upstream model documentation | Hosted model IDs/aliases and allowed options; a CLI version is not a model version |
 | Installed generation | Machine inventory and session's exact Plugin identity | What actually runs; a new Catalog entry does not prove installation |
@@ -142,7 +142,7 @@ DeepSeek candidate work. Credentials and model requests are not audit inputs.
 ## Upgrade source-built third-party packages
 
 A dependency listed under `third_party/` (for example `codex-acp`) is built
-from its pinned upstream source plus Cowboy's delta series. Upgrade it with
+from its pinned upstream source plus Matrix's delta series. Upgrade it with
 the workflow in `docs/third-party.md`, never by editing patch files:
 
 ```bash
@@ -154,7 +154,7 @@ nix develop -c bun tools/third-party.ts export codex-acp
 ```
 
 Upstream first: drop every delta upstream now implements or covers, adapting
-Cowboy to upstream's behavior; keep only deltas Cowboy still needs, each with
+Matrix to upstream's behavior; keep only deltas Matrix still needs, each with
 its drop condition. Record each delta's decision (dropped, adapted, kept,
 added) in the Provider's dependency audit. Then pin the new version in every
 declared consumer (`bun tools/third-party.ts check` enforces this) and run the
@@ -193,7 +193,7 @@ never grants runtime capability):
      `cached_input_tokens`, `cache_write_tokens`, `uncached_input_tokens`,
      `reasoning_tokens`, `_meta.quota.model_usage`, OTLP/request observation
      events, and gateway cache headers/ledgers).
-   - Preserve Cowboy's disjoint token accounting invariant:
+   - Preserve Matrix's disjoint token accounting invariant:
      `uncached_input_tokens` equals `input_tokens - cached_input_tokens` and
      already includes `cache_write_tokens`. Unknown counters stay `null`, never
      coerced to `0`.

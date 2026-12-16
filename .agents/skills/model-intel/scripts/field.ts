@@ -2,7 +2,7 @@
 //
 // Usage (repository root, dev shell):
 //   bun .agents/skills/model-intel/scripts/field.ts \
-//     --database /var/lib/cowboy/cowboy.sqlite3 --days 14 --out models/field/2026-11-23.json
+//     --database /var/lib/matrix/matrix.sqlite3 --days 14 --out models/field/2026-11-23.json
 //
 // Read-only: the database and usage snapshot files open read-only. Only
 // aggregates per (Provider, purpose, resolved model, effort) or anonymized
@@ -379,7 +379,7 @@ const USAGE_PROVIDER_TO_CALL_PROVIDER: Record<string, string> = {
   deepseek: "deepseek",
 };
 
-// Read anonymized quota windows from Cowboy's persisted named-account usage
+// Read anonymized quota windows from Matrix's persisted named-account usage
 // snapshot (`usage-named.json`). No owner IDs, account UUIDs, or credentials
 // are retained; when multiple accounts share one (provider, limit_id), keep the
 // freshest reading so pressure checks see current state.
@@ -524,7 +524,10 @@ if (import.meta.main) {
     const index = args.indexOf(name);
     return index >= 0 ? args[index + 1] : undefined;
   };
-  const database = option("--database") ?? "/var/lib/cowboy/cowboy.sqlite3";
+  const defaultDatabase = existsSync("/var/lib/matrix/matrix.sqlite3")
+    ? "/var/lib/matrix/matrix.sqlite3"
+    : "/var/lib/cowboy/cowboy.sqlite3";
+  const database = option("--database") ?? defaultDatabase;
   const days = Number(option("--days") ?? "14");
   const out = option("--out");
   if (!Number.isFinite(days) || days <= 0) throw new Error("--days must be a positive number");

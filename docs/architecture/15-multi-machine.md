@@ -47,7 +47,7 @@ flowchart LR
 Remote agents initiate the connection. A machine opens no public listener and
 does not need a per-machine public domain. The configured endpoint is the
 Matrix control-plane domain, for example
-`wss://cowboy.example/api/machine/connect`. This works through NAT and avoids
+`wss://matrix.example/api/machine/connect`. This works through NAT and avoids
 turning every development host into an Internet-facing service.
 
 SOCKS is not a runtime transport. It can carry arbitrary TCP, but it provides
@@ -108,7 +108,7 @@ state/zed/<adapter-abi>/<worktree-id>/...
 ```
 
 The Machine Agent never mutates Zed's user-owned `~/.zed_server` directory.
-Zed's native SSH client may continue to own that location. Cowboy-managed Zed
+Zed's native SSH client may continue to own that location. Matrix-managed Zed
 state stays under the Machine Agent root and is selected by an explicit
 generation lease. This preserves the existing ownership boundary and keeps the
 GPL adapter/process isolated from the MIT Matrix daemon.
@@ -172,7 +172,7 @@ See [Service-scoped authentication](../plugin-packages.md#service-scoped-authent
 
 ### Provider usage ledger
 
-Provider-owned account facts and Cowboy-observed activity are separate data
+Provider-owned account facts and Matrix-observed activity are separate data
 planes. DeepSeek gateways expose only official balance fields through
 `/provider-info`. After a completed inference response, a gateway submits a
 content-free usage event to the local Machine Unix socket. Machine commits it
@@ -302,7 +302,7 @@ Rollback is intentionally asymmetric and uses those descendant releases:
 
 1. Activate the reverted Codex and Claude gateway releases on every Machine so
    no process can append another v3 event.
-2. On every Machine, run the active `cowboy-machine
+2. On every Machine, run the active `matrix-machine
    --provider-usage-status` command documented in `docs/machine-operations.md`.
    Record all producers and wait until `pendingV3Events` is zero and
    `v3Drained` is true. The schema rows expose pending sequence ranges and the
@@ -325,7 +325,7 @@ lane. `claude-deepseek` and `codex-deepseek` therefore have separate Service aut
 records and generation lineages even if their upstream account happens to match.
 The provider adapter may collapse duplicate official balances only when both
 gateways report the same irreversible account fingerprint; distinct accounts
-stay separate. Cowboy-measured usage spans credential rotation because it
+stay separate. Matrix-measured usage spans credential rotation because it
 describes calls made through Matrix, not one current account balance.
 
 Cache tuning starts only after each lane has at least seven days and 100

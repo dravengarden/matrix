@@ -278,7 +278,7 @@ pipes; install probes use the `probe` mode.
 `ReadFile`, `ListDirectory`, `SearchFiles`, `WriteFile`, `EditFile`,
 `RunCommand`, `StopCommand` (and, since 2026-11-20, `UpdatePlan`, which never
 reaches the target; see "Feature inventory and Matrix adaptation"). The hook allows exactly
-`mcp_cowboy_ReadFile` … `mcp_cowboy_UpdatePlan` plus `ask_question` (and,
+`mcp_matrix_ReadFile` … `mcp_matrix_UpdatePlan` plus `ask_question` (and,
 since 2026-11-20, the web built-ins; see "Web search and URL reading"), and
 denies everything else, including unknown names. Startup verifies `agy`'s
 tool listing does not contain any other MCP tool. `agy`'s user and workspace
@@ -316,7 +316,7 @@ remains required:
   it cannot parse, as explicit JSON on exit 0, so ordinary denials do not
   depend on failure handling. A real authenticated turn on the pinned `agy`
   must show an ordinary built-in (`read_file`) still denied.
-- The proxy keeps refusing `initialize` unless `hooks.json` has Cowboy's gate
+- The proxy keeps refusing `initialize` unless `hooks.json` has Matrix's gate
   shape, and every `session/request_permission` for a non-facade tool.
 - agy 1.5.26+ also loads client MCP tools lazily through `call_mcp_tool`
   (`{ServerName, ToolName, Arguments}`); a session `_meta` opt-in proved
@@ -743,11 +743,11 @@ environment, and the pinned Codex exec-server 0.159.3 serving a temporary
 target directory as a `unix:` execution endpoint.
 
 - Proxy and facade (1 prompt): `read_file` was attempted and denied by the
-  hook (`failed`), `mcp_cowboy_ReadFile` returned the target-only sentinel,
+  hook (`failed`), `mcp_matrix_ReadFile` returned the target-only sentinel,
   `session/prompt` carried `antigravity_backend.class = ok` (4 success
   records, barrier seen; one retried `UNAVAILABLE (code 503)` attempt counted
   as transient), `authenticate` was refused, and the endpoint saw one
-  connection. The hook saw the facade tool as `mcp_cowboy_ReadFile`.
+  connection. The hook saw the facade tool as `mcp_matrix_ReadFile`.
 - Hook failures (direct `agy`, prompt: read a probe file with `read_file`):
 
 | Hook | `settings.json` deny | Result |
@@ -823,7 +823,7 @@ not the confined proxy, runs and admits all of it (first review: call
 - **One namespace.** `agy` still has exactly one MCP server, `cowboy`; the
   facade lists every extension tool beside its own (a name a facade tool or
   an earlier server holds takes its server's name as a prefix), so the
-  PreToolUse gate allows `mcp_cowboy_<tool>` and `ask_question` and nothing
+  PreToolUse gate allows `mcp_matrix_<tool>` and `ask_question` and nothing
   else.
 - **Memory.** Recall (`POST /v1/context`) and learning (`POST /v1/observe`)
   run in the proxy's `@cowboy/memory-client` over the worker's
@@ -1547,7 +1547,7 @@ touches the runtime Machine's files or starts a process there.
 
 ### Tools and their presentation
 
-`agy` 1.5.9 reports an MCP call as kind `other`, titled "Run mcp_cowboy_<tool>",
+`agy` 1.5.9 reports an MCP call as kind `other`, titled "Run mcp_matrix_<tool>",
 with its arguments (plus its own `toolSummary`) and **no result**: neither
 `content` nor `rawOutput` (every completed facade call of
 `sess-1795107755038`). Built-ins report their output (`run_command`:
@@ -1571,7 +1571,7 @@ now counts as it does for Claude and Codex.
 | `EditFile` | `edit_file` (denied) | diff | a refused edit still showed its diff | diff + result on success, the error alone on failure |
 | `RunCommand` | `run_command` (denied) | command title, `toolSummary` as heading | no output, no exit code; a multi-line command titled by a fragment ("node -e '") | output so far while it runs (last 16 KiB, at most every 2 s, only when changed, from the reads the command needs anyway), then `Exit code: N` and the retained 256 KiB; title = first non-empty line + " …" |
 | `StopCommand` | `manage_task kill` (denied) | Stop title | no output | final output |
-| Extensions (Matrix MCP, folder MCP, memory) | MCP | `mcp__<server>__<tool>`, title "Run mcp_cowboy_…", `toolSummary` among the arguments | no result | title `<server> · <tool>`, `toolSummary` dropped, result blocks (text, image, resource) as content, at most 1 MiB |
+| Extensions (Matrix MCP, folder MCP, memory) | MCP | `mcp__<server>__<tool>`, title "Run mcp_matrix_…", `toolSummary` among the arguments | no result | title `<server> · <tool>`, `toolSummary` dropped, result blocks (text, image, resource) as content, at most 1 MiB |
 | `search_web` | built-in, allowed | WebSearch, query title | `agy` reports no result | unchanged (the result never reaches ACP; the model's reply summarizes it) |
 | `read_url_content`, `view_content_chunk` | built-in, allowed for http(s) | WebFetch, URL title | `agy` reports no result | unchanged |
 | `ask_question` | built-in, allowed | live ACP form elicitation (`elicitation/create`, `mode: "form"`) when `clientCapabilities.elicitation.form` is advertised; chat fallback otherwise | none | proxy advertises form-only `elicitation` in ordinary sessions and forwards `elicitation/create` (`mode: "form"`) under a proxy worker ID; non-form, managed, or malformed requests cancel cleanly (`{ action: "cancel" }`) |
@@ -1623,7 +1623,7 @@ link to `.agents/skills` is read once). Only the frontmatter `name` and
 `description` are read (at most 64 skills, 600 characters per description,
 a 24 KiB section); the deepest definition of a name wins. The projection
 lists them, fenced as repository content, with each `SKILL.md` path and the
-rule to read the file with `mcp_cowboy_ReadFile` before using a skill. Each
+rule to read the file with `mcp_matrix_ReadFile` before using a skill. Each
 skill is also offered as a slash command after `agy`'s own (a skill never
 shadows an `agy` command): a prompt whose first text block is `/<skill>
 [request]` reaches `agy` as the instruction to read that `SKILL.md` and
@@ -1635,7 +1635,7 @@ words. Workflows (`.agents/workflows/*.md`) are not projected.
 | Tool(s) | Reason | Alternative named in the hook's denial |
 | --- | --- | --- |
 | `read_file`, `write_file`, `edit_file`, `run_command` (and `list_dir`, `grep_search`, `find_by_name`, `command_status`, …) | they act on the runtime Machine | the facade tools |
-| `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `swarm` (`post_message`, `read_board`, `swarm_wait`, `claim_next`), `run_workflow` | see "Subagents" | `mcp_cowboy_Subagent` (a proxy-hosted subagent); Matrix managed calls (`mcp_cowboy_cowboy_execute`, action `calls.start`) for work of another session |
+| `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `swarm` (`post_message`, `read_board`, `swarm_wait`, `claim_next`), `run_workflow` | see "Subagents" | `mcp_matrix_Subagent` (a proxy-hosted subagent); Matrix managed calls (`mcp_matrix_matrix_execute`, action `calls.start`) for work of another session |
 | `schedule`, `manage_task` | timers and background tasks live in the `agy` process, which Matrix stops when the session idles; a fired timer would start a turn no client prompted | `RunCommand` with `wait_seconds`; a scheduled message in Matrix; for work handed to another session, `notify:true` and ending the turn after the admission is confirmed ([session completion notices](agent-api.md#session-completion-notices)) |
 | `execute_url`, browser and computer-use tools (`bind_app`, `ax_*`, `focus_app`) | no browser or desktop in the account unit | `search_web`, `read_url_content`, a browser MCP tool of the folder |
 | `generate_image` | writes the image to the account's artifact directory on the runtime Machine, which the session cannot see | none yet |

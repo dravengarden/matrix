@@ -2,16 +2,16 @@ import CowboyInstallerCore
 import Foundation
 import Testing
 
-struct CowboyServiceClientTests {
+struct MatrixServiceClientTests {
     @Test
     func mapsAuthOffLocalOwnerAndAdminSession() async throws {
         let transport = SequenceHTTPTransport(responses: [
             jsonResponse(#"{"setup_required":false,"me":{"account":"local","role":"owner","auth_enabled":false}}"#),
             jsonResponse(#"{"authenticated":true,"role":"owner"}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
-        let status = try await client.accountStatus(controllerURL: "https://cowboy.example")
+        let status = try await client.accountStatus(controllerURL: "https://matrix.example")
 
         #expect(status.phase == .localOwner)
         #expect(status.account == "local")
@@ -25,9 +25,9 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"setup_required":false,"me":{"account":"local","role":"owner","auth_enabled":false}}"#),
             jsonResponse(#"{"authenticated":false,"role":null}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
-        let status = try await client.accountStatus(controllerURL: "https://cowboy.example")
+        let status = try await client.accountStatus(controllerURL: "https://matrix.example")
 
         #expect(status.phase == .localOwner)
         #expect(status.authenticationIsOptional)
@@ -45,10 +45,10 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"setup_required":false,"me":{"account":"owner","role":"owner"}}"#),
             jsonResponse(#"{"authenticated":true,"role":"owner"}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
         let status = try await client.signIn(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             account: "owner",
             password: "correct horse battery staple"
         )
@@ -63,8 +63,8 @@ struct CowboyServiceClientTests {
             "/api/auth/status",
             "/api/admin/auth",
         ])
-        #expect(requests[1].value(forHTTPHeaderField: "Origin") == "https://cowboy.example")
-        #expect(requests[2].value(forHTTPHeaderField: "Origin") == "https://cowboy.example")
+        #expect(requests[1].value(forHTTPHeaderField: "Origin") == "https://matrix.example")
+        #expect(requests[2].value(forHTTPHeaderField: "Origin") == "https://matrix.example")
     }
 
     @Test
@@ -73,13 +73,13 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"setup_required":false,"password_enabled":false,"providers":[{"id":"cardea","display_name":"Cardea","start_url":"/api/auth/oidc/start"}]}"#),
             jsonResponse(#"{"authenticated":false,"role":null}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
-        let status = try await client.accountStatus(controllerURL: "https://cowboy.example")
+        let client = URLSessionMatrixServiceClient(transport: transport)
+        let status = try await client.accountStatus(controllerURL: "https://matrix.example")
         let provider = try #require(status.signInProviders.first)
         #expect(!status.passwordEnabled)
 
         let authorization = try client.oidcAuthorizationRequest(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             provider: provider
         )
         let components = try #require(URLComponents(
@@ -91,7 +91,7 @@ struct CowboyServiceClientTests {
         })
 
         #expect(authorization.launchURL.scheme == "https")
-        #expect(authorization.launchURL.host == "cowboy.example")
+        #expect(authorization.launchURL.host == "matrix.example")
         #expect(authorization.providerID == "cardea")
         #expect(authorization.launchURL.path == "/api/auth/oidc/start")
         #expect(authorization.usesLegacyRoutes)
@@ -104,7 +104,7 @@ struct CowboyServiceClientTests {
 
     @Test
     func scopedProviderAuthorizationCannotEscapeItsProviderPath() throws {
-        let client = URLSessionCowboyServiceClient(
+        let client = URLSessionMatrixServiceClient(
             transport: SequenceHTTPTransport(responses: [])
         )
         let google = AccountSignInProvider(
@@ -113,7 +113,7 @@ struct CowboyServiceClientTests {
             startPath: "/api/auth/providers/google/start"
         )
         let authorization = try client.oidcAuthorizationRequest(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             provider: google
         )
         #expect(authorization.providerID == "google")
@@ -125,9 +125,9 @@ struct CowboyServiceClientTests {
             displayName: "Google",
             startPath: "/api/auth/providers/cardea/start"
         )
-        #expect(throws: CowboyServiceClientError.invalidResponse) {
+        #expect(throws: MatrixServiceClientError.invalidResponse) {
             try client.oidcAuthorizationRequest(
-                controllerURL: "https://cowboy.example",
+                controllerURL: "https://matrix.example",
                 provider: forged
             )
         }
@@ -140,11 +140,11 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"setup_required":false,"providers":[{"id":"cardea","display_name":"Cardea","start_url":"/api/auth/oidc/start"}],"me":{"account":"owner","role":"owner","passkey_count":0,"passkey_reauth_enabled":false,"passkey_reauth_after_ms":604800000}}"#),
             jsonResponse(#"{"authenticated":true,"role":"owner"}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
         let callback = URL(string: "xyz.stormbird.matrix.manager://auth/callback?code=\(String(repeating: "a", count: 64))")!
 
         let status = try await client.completeOidcAuthorization(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             callbackURL: callback,
             providerID: "cardea",
             usesLegacyRoutes: true,
@@ -165,7 +165,7 @@ struct CowboyServiceClientTests {
             "/api/admin/auth",
         ])
         #expect(requests[0].httpMethod == "POST")
-        #expect(requests[0].value(forHTTPHeaderField: "Origin") == "https://cowboy.example")
+        #expect(requests[0].value(forHTTPHeaderField: "Origin") == "https://matrix.example")
         #expect(exchange["code"] as? String == String(repeating: "a", count: 64))
         #expect(exchange["code_verifier"] as? String == String(repeating: "b", count: 43))
     }
@@ -173,11 +173,11 @@ struct CowboyServiceClientTests {
     @Test
     func nativeHandoffRejectsForeignCallbackSchemesWithoutNetwork() async {
         let transport = SequenceHTTPTransport(responses: [])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
-        await #expect(throws: CowboyServiceClientError.invalidAuthenticationCallback) {
+        await #expect(throws: MatrixServiceClientError.invalidAuthenticationCallback) {
             _ = try await client.completeOidcAuthorization(
-                controllerURL: "https://cowboy.example",
+                controllerURL: "https://matrix.example",
                 callbackURL: URL(string: "https://attacker.example/?code=abc")!,
                 providerID: "cardea",
                 usesLegacyRoutes: true,
@@ -194,7 +194,7 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"setup_required":false,"me":{"account":"owner","role":"owner"}}"#),
             jsonResponse(#"{"authenticated":true,"role":"owner"}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
         let callback = URL(string: "xyz.stormbird.cowboy.manager://auth/callback?code=\(String(repeating: "c", count: 64))")!
 
         let status = try await client.completeOidcAuthorization(
@@ -215,10 +215,10 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"setup_required":false,"me":{"account":"owner","role":"owner","passkey_count":1,"passkey_reauth_enabled":true,"passkey_reauth_after_ms":86400000}}"#),
             jsonResponse(#"{"authenticated":true,"role":"owner"}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
         let status = try await client.setPasskeySessionRefresh(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             enabled: true,
             intervalMilliseconds: 86_400_000
         )
@@ -251,10 +251,10 @@ struct CowboyServiceClientTests {
           }
         ]
         """#)])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
         let machine = try await client.machine(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             machineID: "macbook-air"
         )
 
@@ -302,10 +302,10 @@ struct CowboyServiceClientTests {
           }
         ]
         """#)])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
         let plan = try await client.dependencyUpdatePlan(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             machineID: "macbook-air",
             refresh: false
         )
@@ -324,10 +324,10 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"request_id":"refresh-1"}"#),
             jsonResponse(#"[{"id":"macbook-air","display_name":"MacBook Air","status":"online","connected":true,"active_sessions":0,"pending_updates":[],"components":[]}]"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
 
         let plan = try await client.dependencyUpdatePlan(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             machineID: "macbook-air",
             refresh: true
         )
@@ -348,7 +348,7 @@ struct CowboyServiceClientTests {
         let transport = SequenceHTTPTransport(responses: [
             jsonResponse(#"{"request_id":"update-npm-1"}"#),
         ])
-        let client = URLSessionCowboyServiceClient(transport: transport)
+        let client = URLSessionMatrixServiceClient(transport: transport)
         let item = DependencyUpdateItem(
             component: MachineComponentIdentifier(kind: "provider_cli", slot: "codex"),
             displayName: "Codex CLI",
@@ -359,7 +359,7 @@ struct CowboyServiceClientTests {
         )
 
         try await client.applyDependencyUpdate(
-            controllerURL: "https://cowboy.example",
+            controllerURL: "https://matrix.example",
             machineID: "macbook-air",
             item: item
         )
@@ -378,10 +378,10 @@ struct CowboyServiceClientTests {
 
     @Test
     func rejectsRemotePlaintextControllerURLs() async {
-        let client = URLSessionCowboyServiceClient(transport: SequenceHTTPTransport(responses: []))
+        let client = URLSessionMatrixServiceClient(transport: SequenceHTTPTransport(responses: []))
 
-        await #expect(throws: CowboyServiceClientError.invalidControllerURL) {
-            _ = try await client.accountStatus(controllerURL: "http://cowboy.example")
+        await #expect(throws: MatrixServiceClientError.invalidControllerURL) {
+            _ = try await client.accountStatus(controllerURL: "http://matrix.example")
         }
     }
 }

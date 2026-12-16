@@ -36,17 +36,17 @@ Machine's user. Matrix never delivers credentials to the server.
 
 ## Build, sign and publish
 
-With the packaged `cowboy-plugin-pack` and the publisher's Ed25519 key (keep
+With the packaged `matrix-plugin-pack` and the publisher's Ed25519 key (keep
 the private key outside every repository):
 
 ```sh
-cowboy-plugin-pack build SRC OUT/ID.cowboy-plugin
+matrix-plugin-pack build SRC OUT/ID.cowboy-plugin
 digest=$(jq -r .package_digest OUT/ID.release.json | cut -d: -f2)
-cowboy-plugin-pack set-artifact-url OUT/ID.cowboy-plugin OUT/ID.release.json \
+matrix-plugin-pack set-artifact-url OUT/ID.cowboy-plugin OUT/ID.release.json \
   "https://<controller>/plugin-artifacts/$digest/ID.cowboy-plugin"
-cowboy-plugin-pack bind-runtime OUT/ID.cowboy-plugin OUT/ID.release.json SRC/runtime-artifacts.json
-cowboy-plugin-pack sign OUT/ID.cowboy-plugin OUT/ID.release.json PRIVATE_KEY
-cowboy-plugin-pack verify OUT/ID.cowboy-plugin OUT/ID.release.json PUBLIC_KEY
+matrix-plugin-pack bind-runtime OUT/ID.cowboy-plugin OUT/ID.release.json SRC/runtime-artifacts.json
+matrix-plugin-pack sign OUT/ID.cowboy-plugin OUT/ID.release.json PRIVATE_KEY
+matrix-plugin-pack verify OUT/ID.cowboy-plugin OUT/ID.release.json PUBLIC_KEY
 ```
 
 Place each runtime artifact at `OUT/runtime/<os>-<arch>/<command>[.tar.gz]`.
@@ -63,8 +63,8 @@ is immutable: a version names one release forever.
 ## Install and grant
 
 ```sh
-cowboy operator refresh-catalog
-cowboy operator install --machine hawk --plugin ID --version V \
+matrix operator refresh-catalog
+matrix operator install --machine hawk --plugin ID --version V \
   --digest sha256:<artifact digest> --operation-id <stable id>
 ```
 

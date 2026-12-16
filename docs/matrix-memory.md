@@ -158,7 +158,7 @@ returns typed short memory IDs (`mem-xxxxxxxx`) and resource URIs under
 `zion://`; Matrix treats these as backend-owned identifiers. Follow resource
 links with `resources/read`. Zion's own environment uses `ZION_*`, including
 `ZION_SESSION_BINDING`; Matrix's private session-extension descriptor remains
-`COWBOY_SESSION_EXTENSIONS`.
+`MATRIX_SESSION_EXTENSIONS`.
 
 ## Upgrading to Zion-only memory
 

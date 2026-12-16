@@ -168,7 +168,7 @@ Remaining Phase 1 items need the dedicated test account.
   never called `fs/*` or `terminal/*`.
 - Facade: a global `~/.gemini/config/hooks.json` `PreToolUse` hook denied
   built-in tools; an MCP server passed in ACP `session/new.mcpServers` exposed
-  `ReadFile` and `RunCommand` (seen as `mcp_cowboy_*`); the model fell back to
+  `ReadFile` and `RunCommand` (seen as `mcp_matrix_*`); the model fell back to
   them and returned target-only content. The model first tries a built-in
   tool each time; steering via `systemPrompt.append` is untested.
 - Context: asked without tools, the model reported the ACP session `cwd`, OS
@@ -177,7 +177,7 @@ Remaining Phase 1 items need the dedicated test account.
 
 - Steering: `session/new._meta.antigravity.systemPrompt.append` (string)
   telling the model to use only the facade removed the built-in attempt; the
-  only tool call was `mcp_cowboy_ReadFile`.
+  only tool call was `mcp_matrix_ReadFile`.
 - Guidance: `agy` loaded `AGENTS.md` and `GEMINI.md` from the runtime `cwd`
   and obeyed them. On OVH the same-path mirror directory stays empty, so target
   guidance must be injected as a bounded snapshot through `systemPrompt.append`.
@@ -210,7 +210,7 @@ Remaining Phase 1 items need the dedicated test account.
   and runtime) in a unit with
   `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` forces IPv4; the same
   account then completed prompts on OVH and the full facade path returned
-  `TARGET_SENTINEL` through `mcp_cowboy_ReadFile` and `mcp_cowboy_RunCommand`
+  `TARGET_SENTINEL` through `mcp_matrix_ReadFile` and `mcp_matrix_RunCommand`
   with no built-in tool attempt. The restriction is per Provider process only;
   no other OVH traffic changes. (Hawk's earlier success used a Stormbird exit
   that Google sees as `GL=FR`, not the OVH address.)
@@ -248,7 +248,7 @@ Remaining Phase 1: suspension and 429 shapes
   [`cowboy-antigravity-acp`](../components/provider-runtime/packages/antigravity-acp/README.md)
   matches the lines above and settles anything else `unknown_refusal`.
 - Hooks: the `PreToolUse` input carries `toolCall.name`; MCP facade tools are
-  named `mcp_cowboy_<Tool>`. A missing, timed-out, malformed-output or
+  named `mcp_matrix_<Tool>`. A missing, timed-out, malformed-output or
   non-zero hook denies the tool; an unparseable `hooks.json` disables every
   hook. `settings.json` `permissions.deny` (either the tool-name or the
   documented `read_file(*)` syntax) did not deny `read_file` in `agy acp`.
@@ -428,7 +428,7 @@ continuations and Auto remain unavailable.
   without asking anyone, and a tool outside the list that still runs ends
   the turn as `antigravity_policy_violation`.
 - Each turn must carry the Machine-written round as prompt
-  `_meta["cowboy.dev/managedCall"]`; the proxy strips it before `agy`. A
+  `_meta["matrix.dev/managedCall"]`; the proxy strips it before `agy`. A
   prompt without it, a prompt that is not a nonempty list of text blocks
   (images, resources or mixed content), a round whose `outputSchema` uses a
   keyword the proxy cannot check exactly (anything beyond the keywords
@@ -458,7 +458,7 @@ continuations and Auto remain unavailable.
   delayed message of the failed attempt (produced before the nonce
   existed) can become its answer. Tool events
   after the validated answer are forwarded with
-  `_meta["cowboy.dev/afterAnswer"]`, which `Hub::managed_turn` honors only
+  `_meta["matrix.dev/afterAnswer"]`, which `Hub::managed_turn` honors only
   for Antigravity sessions. Known limits: the Hub reconstructs the answer
   from its bounded in-memory transcript, so an extreme burst of late events
   could evict it (`structured_output_invalid`, never a wrong verdict); and a

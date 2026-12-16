@@ -26,7 +26,7 @@ hand; edit the expanded Git work tree and export it.
   there are no merges. Each delta stays one squashed commit, so it can be
   judged and dropped on its own; follow-up edits are `fixup!` commits that
   export squashes into their delta.
-- **Keep deltas thin.** Put behavior in Cowboy-owned files (launchers,
+- **Keep deltas thin.** Put behavior in Matrix-owned files (launchers,
   bridges, wrappers, configuration) whenever upstream offers an extension
   point. Patch upstream source only where it is unavoidable, and consider
   proposing the change upstream. A package that needs large, long-lived

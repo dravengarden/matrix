@@ -86,7 +86,7 @@ moving references are invalid.
 Component release 3.255.0 records `cowboy.provider-runtime` 1.3.113:
 `deepseek-harness` 1.0.140 adds OVH remote / split-execution mode
 (`provider.execution-jsonrpc.v1` + `runtime.behavior.execution` pinned to the
-accepted `0.159.3` executor digest) backed by Cowboy-owned Cordis remote
+accepted `0.159.3` executor digest) backed by Matrix-owned Cordis remote
 filesystem and subprocess plugins (`execution-descriptor.mjs`,
 `remote-execution.mjs`, `remote-fs.mjs`, `remote-subprocess.mjs`, and shared
 `execution-connection.mjs`) that route workspace files, search (`rg`), shell,
@@ -171,7 +171,7 @@ Component release 3.234.0 records `cowboy.provider-runtime` 1.3.98: native
 Claude Code 2.1.346 and Claude Agent ACP 0.117.1 (Agent SDK 0.3.341, ACP SDK
 2.14.0) for Claude Code 3.20.153 and Claude DeepSeek 3.1.166. The
 `cowboy-v2-hooks` delta is rebased onto upstream's `next` steering default; a
-Cowboy steer that asks for `now` still interrupts. The other three deltas are
+Matrix steer that asks for `now` still interrupts. The other three deltas are
 unchanged. The remote Claude facade follows the re-measured native wording of
 the NUL-byte and moved-command texts, turns `failglob` off with `extglob`, and
 carries the hook input's new `model` and `context_window`. Every other Plugin
@@ -234,7 +234,7 @@ Antigravity ACP 1.0.66). Exact peer pins advance state-sync to 1.5.3,
 state-sync-idb to 1.8.7 and provider-authoring to 1.0.22. The seven
 Provider Plugins that consume the changed runtime/UI closure and the Review
 Plugin advance to new source versions. Other Plugin versions, the historical
-component registry, the Cowboy component and publisher identities, and the
+component registry, the Matrix component and publisher identities, and the
 Cardea/Zion signing contracts are unchanged. This is source integration
 metadata; no signed release has been published here.
 
@@ -352,7 +352,7 @@ Component release 3.178.0 records `cowboy.provider-runtime` 1.3.54
 continuation for transient non-refusal Antigravity backend step failures (HTTP
 404 `NOT_FOUND` and terminal 5xx), non-recoverable stale local model-catalog
 handling (`MODEL_NOT_FOUND`), and negotiated clean turn-boundary worker
-recycling (`cowboy.dev/cleanRecycle` v1): (1) `evidence.mjs` detects bisected
+recycling (`matrix.dev/cleanRecycle` v1): (1) `evidence.mjs` detects bisected
 lines and multiline `REQUEST_FAILURE` JSON payloads (rewinding cursor and
 marking incomplete), treats every anchored `errorreport.go` executor error as
 superseding earlier failures, tracks native `CANCELLED`/499 outcomes, and
@@ -378,7 +378,7 @@ bytes (`claude-code` 3.20.102, `claude-deepseek` 3.1.119, `codex` 3.6.60,
 
 Component release 3.177.0 records `cowboy.provider-runtime` 1.3.53
 (`cowboy-antigravity-acp` 1.0.45), delivering Stage 3 of Antigravity
-orchestration (Cowboy-Hosted Swarm): `swarm-durable.mjs`, `facade-tools.mjs`,
+orchestration (Matrix-Hosted Swarm): `swarm-durable.mjs`, `facade-tools.mjs`,
 `facade.mjs`, `extensions.mjs`, `launch.mjs`, `proxy.mjs`, `presentation.mjs`,
 and `plan-gate.mjs` add the compact `Swarm` and `SwarmBoard` facade tools over
 Matrix MCP (`matrix_read`/`matrix_execute` with deterministic operation IDs),
@@ -398,7 +398,7 @@ during Antigravity M3 acceptance: (1) `extensions.mjs`, `facade.mjs`, and
 `orchestrator_accepted`, `subagents.enabled`/`worktrees`) from `matrix_status`
 when the first turn opens (and on-demand before Tier B / background calls) and
 emit `notifications/tools/list_changed` (`capabilities.tools.listChanged: true`),
-preventing new or reloaded sessions whose startup `cowboy mcp initialize` raced
+preventing new or reloaded sessions whose startup `matrix mcp initialize` raced
 ahead of call-gateway reconciliation from freezing capabilities at `false`; and
 (2) `facade-tools.mjs` (`applyAgyToolBudget`) and `facade.mjs` enforce a
 priority-preserving 52 KiB / 90-tool budget across root and subagent MCP tool
@@ -460,7 +460,7 @@ parking the account or triggering spurious schema-correction prompts; and
 bytes (`claude-code` 3.20.97, `claude-deepseek` 3.1.114, `codex` 3.6.55,
 `codex-deepseek` 3.1.113, `deepseek-harness` 1.0.70, `grok` 3.2.55).
 
-Component release 3.172.0 records `cowboy.plugin-sdk` 1.21.0 and `cowboy.provider-runtime` 1.3.48 (`cowboy-antigravity-acp` 1.0.40), delivering the remaining Antigravity <-> Claude convergence phases: `plugin-sdk` adds the first-class `named-native` usage collector contract (`UsageCollectorKind::NamedNative`, `named_native_command`, `named_native_args`) adopted by `plugins/antigravity/host.json`, while `cowboy-plugin-pack` retires `account_sandbox_v1` for new packages; `provider-runtime` shares `diagnostics-client.mjs` and `post-edit-notes.mjs` across `antigravity` (async non-blocking post-edit delivery + conservative `suspension` classifier in `evidence.mjs`) and `claude-code` (shared `/diagnostics` WS post-edit bridge with diagnostics-only attempt nonce stripped before vendor). All 12 first-party plugins advance by one patch version (`antigravity` 0.2.52, `claude-code` 3.20.96, `claude-deepseek` 3.1.113, `codex` 3.6.54, `codex-deepseek` 3.1.112, `deepseek-harness` 1.0.69, `github` 0.2.17, `grok` 3.2.54, `machine-browser` 1.0.14, `matrix` 1.0.15, `review` 1.0.18, `zed` 1.39.13).
+Component release 3.172.0 records `cowboy.plugin-sdk` 1.21.0 and `cowboy.provider-runtime` 1.3.48 (`cowboy-antigravity-acp` 1.0.40), delivering the remaining Antigravity <-> Claude convergence phases: `plugin-sdk` adds the first-class `named-native` usage collector contract (`UsageCollectorKind::NamedNative`, `named_native_command`, `named_native_args`) adopted by `plugins/antigravity/host.json`, while `matrix-plugin-pack` retires `account_sandbox_v1` for new packages; `provider-runtime` shares `diagnostics-client.mjs` and `post-edit-notes.mjs` across `antigravity` (async non-blocking post-edit delivery + conservative `suspension` classifier in `evidence.mjs`) and `claude-code` (shared `/diagnostics` WS post-edit bridge with diagnostics-only attempt nonce stripped before vendor). All 12 first-party plugins advance by one patch version (`antigravity` 0.2.52, `claude-code` 3.20.96, `claude-deepseek` 3.1.113, `codex` 3.6.54, `codex-deepseek` 3.1.112, `deepseek-harness` 1.0.69, `github` 0.2.17, `grok` 3.2.54, `machine-browser` 1.0.14, `matrix` 1.0.15, `review` 1.0.18, `zed` 1.39.13).
 
 Component release 3.171.0 records provider-runtime 1.3.47, delivering Phase 2A and Phase 2B
 Antigravity <-> Claude convergence upgrades in `cowboy-antigravity-acp` 1.0.39 and
@@ -647,7 +647,7 @@ Component release 3.149.0 records provider-runtime 1.3.32, whose
 
 - the Antigravity R1 wrap-up steering proxy half
   ([design](antigravity-steering-r1-design.md)): dual `initialize._meta`
-  sanitization and `cowboy.dev/wrapUpSteering` advertisement for unmanaged
+  sanitization and `matrix.dev/wrapUpSteering` advertisement for unmanaged
   sessions, synchronous `cowboy/wrapUpHint` handling and `attemptNonce`
   stripping across `reservedTurns` and active turns, relay-scoped
   `ambiguousRelays` protection cleared only on verified socket close,
@@ -700,7 +700,7 @@ provider-runtime advance one patch version.
 
 Component release 3.145.0 records provider-runtime 1.3.28, whose test-only
 `antigravity-acp/test-endpoint.mjs` drops lost-reply requests before running
-their handler so `facade.test.mjs` does not race against `cowboy-execution-host`
+their handler so `facade.test.mjs` does not race against `matrix-execution-host`
 startup. No shipped `cowboy-antigravity-acp` artifact or digest changes; the
 seven Providers pinning provider-runtime advance one patch version.
 
@@ -947,7 +947,7 @@ the development Machine, following the owner decision in
 Every other Plugin keeps its 3.116.0 version and closure.
 
 Component release 3.116.0 (unpublished) records provider-runtime 1.3.3, whose
-lock moves the Cowboy-owned `cowboy-antigravity-acp` to 1.0.1: `agy-proxy`
+lock moves the Matrix-owned `cowboy-antigravity-acp` to 1.0.1: `agy-proxy`
 reads the plan `agy` reports in `_meta.antigravity.tier` of a session result
 and carries it as `_meta.cowboy.account_plan` (`{id, name}`, never the tier's
 `upgradeUri`) on every `usage_update`, which the Controller shows on the
@@ -977,7 +977,7 @@ built-in tool denial list and runs from the daemon's runtime archive. The
 shared `execution-connection.mjs` of provider-runtime 1.3.2 also connects to
 `unix:` execution endpoints (the socket a sandboxed unit reaches its worker
 through); `ws://` endpoints are unchanged, so the Claude and Codex runtimes
-that bundle it keep their behavior. Its lock adds the Cowboy-owned `node_npm`
+that bundle it keep their behavior. Its lock adds the Matrix-owned `node_npm`
 package `cowboy-antigravity-acp` 1.0.0 (a `cowboy:` source whose integrity
 binds its own files and the shared modules it bundles; no primary registry
 package): Antigravity's `agy-proxy` ACP proxy, tool facade and `PreToolUse`
@@ -1012,7 +1012,7 @@ unknown capability instead of treating the logins as portable. The runtime
 lock gains two
 recipe kinds: `vendor_archive`, a vendor-hosted native archive the Machine
 downloads from the vendor's pinned URL and that publication never copies into
-the Catalog, and `owned_archive`, a deterministic archive of a Cowboy-owned
+the Catalog, and `owned_archive`, a deterministic archive of a Matrix-owned
 launcher and data files. Every Provider that pins provider-runtime advances one
 patch version without behavior changes: claude-code 3.20.45, claude-deepseek
 3.1.63, codex 3.6.2, codex-deepseek 3.1.63, deepseek-harness 1.0.21, grok
@@ -1328,14 +1328,14 @@ the call with `Invalid tool limit`. Native pins and its component release
 Scoped release 3.63.0 records app-shell 1.1.33 for the already-committed
 `9daa4cdb`; no Plugin depends on that component.
 
-`cowboy-plugin-pack build` reads the Plugin manifest's `component_release`; it
+`matrix-plugin-pack build` reads the Plugin manifest's `component_release`; it
 does not read Matrix's component registry or assume a Matrix checkout as its
 working directory. `just plugin-isolation-check <id>` copies the Plugin source
 into an unrelated temporary directory and builds there. `provider-check`
 exercises every first-party Plugin. This is the acceptance proof for moving
 a Plugin to its own repository and release pipeline.
 
-External publishers can use `nix build .#cowboy-plugin-pack` to obtain a
+External publishers can use `nix build .#matrix-plugin-pack` to obtain a
 closure-pinned SDK CLI, including its signature tool. The `version` command
 reports the exact SDK version; no Matrix working directory is needed to build an
 external package. Cardea's repository owns its own release recipes using this

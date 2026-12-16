@@ -12,13 +12,13 @@ nothing about them belongs in Columbus host configuration or the database.
 
 | Scope | File | Read by |
 | --- | --- | --- |
-| Service | `<data-dir>/config/cowboy-service.toml` (Hawk: `/var/lib/cowboy/config/`) | `cowboy serve` |
-| Device | `<state-dir>/config/cowboy-device.toml` (OVH: `…/services/svc-…/config/`) | `cowboy-machine` |
+| Service | `<data-dir>/config/matrix-service.toml` (legacy `cowboy-service.toml`; Hawk: `/var/lib/cowboy/config/`) | `matrix serve` |
+| Device | `<state-dir>/config/matrix-device.toml` (legacy `cowboy-device.toml`; OVH: `…/services/svc-…/config/`) | `matrix-machine` |
 
 The files live in Matrix's own writable state, not in a Nix store or a host
 repository, so an agent can change them without a deployment. A missing file
 means "all defaults"; existing deployments need no change. `config/history/`
-keeps the previous 50 files written by `cowboy config apply`.
+keeps the previous 50 files written by `matrix config apply`.
 
 Commented templates listing every setting are generated from the schema:
 [`config/cowboy-service.example.toml`](../config/cowboy-service.example.toml) and
@@ -50,23 +50,23 @@ to store them on another Device.
 
 ## Commands
 
-`cowboy config` exists in every Matrix build, including Device releases.
+`matrix config` exists in every Matrix build, including Device releases.
 Every subcommand accepts `--format json` with stable fields.
 
 | Command | Purpose |
 | --- | --- |
-| `cowboy config check --scope S [--file F]` | Validate without changing anything; exit 1 on errors |
-| `cowboy config show --scope S` | Effective values and whether each came from the file or the default |
-| `cowboy config explain --scope S [KEY]` | Meaning, accepted values, default and reload class |
-| `cowboy config schema --scope S` | Machine-readable schema of every setting |
-| `cowboy config diff --scope S --candidate F` | What a candidate changes and which changes need a restart |
-| `cowboy config apply --scope S --candidate F` | Validate, keep history, atomically install |
-| `cowboy config init --scope S [--print]` | Write or print the commented template |
-| `cowboy config path --scope S` | The file that would be used |
+| `matrix config check --scope S [--file F]` | Validate without changing anything; exit 1 on errors |
+| `matrix config show --scope S` | Effective values and whether each came from the file or the default |
+| `matrix config explain --scope S [KEY]` | Meaning, accepted values, default and reload class |
+| `matrix config schema --scope S` | Machine-readable schema of every setting |
+| `matrix config diff --scope S --candidate F` | What a candidate changes and which changes need a restart |
+| `matrix config apply --scope S --candidate F` | Validate, keep history, atomically install |
+| `matrix config init --scope S [--print]` | Write or print the commented template |
+| `matrix config path --scope S` | The file that would be used |
 
 The Service file is located with `--data-dir` (default `/var/lib/cowboy`,
-env `COWBOY_DATA_DIR`), the Device file with `--state-dir`
-(env `COWBOY_MACHINE_STATE_DIR`), or either with `--file`.
+env `MATRIX_DATA_DIR`), the Device file with `--state-dir`
+(env `MATRIX_MACHINE_STATE_DIR`), or either with `--file`.
 
 Diagnostics name the dotted key, line and column, what was expected and found,
 and a concrete fix: unknown keys get a "did you mean" suggestion, and every
@@ -90,7 +90,7 @@ Each setting declares when it takes effect:
 Startup refuses an invalid file and prints the full report, before any state
 is created. Together with `check` this gives the rolling-update rule: a release
 or configuration change that replaces a running instance first runs the
-candidate binary's `cowboy config check` against the configuration it will
+candidate binary's `matrix config check` against the configuration it will
 read, and replaces the old instance only when it passes. A new release must
 also accept the current file; a schema change ships an explicit migration.
 
@@ -100,7 +100,7 @@ Unknown keys are refused (`unknown-key`) by design, so a Service file that
 sets a key a release introduced is not accepted by the release before it:
 rolling the Controller back to a predecessor binary also requires a
 predecessor-compatible Service file. Validate against the exact binary you
-are rolling back to, since `cowboy config check` is part of every build:
+are rolling back to, since `matrix config check` is part of every build:
 
 ```bash
 <predecessor-release>/bin/cowboy config check --scope service \
@@ -108,8 +108,8 @@ are rolling back to, since `cowboy config check` is part of every build:
 ```
 
 If it reports `unknown-key`, restore the file the predecessor ran with from
-`config/history/` (kept by `cowboy config apply`), or remove the new keys
-with `cowboy config apply --candidate` using the current binary, and check
+`config/history/` (kept by `matrix config apply`), or remove the new keys
+with `matrix config apply --candidate` using the current binary, and check
 again with the predecessor before switching. Removing a key restores its
 default in the newer binary too, so this is safe to do first. The same holds
 for a Device file and the Machine binary. The standalone browser gate
@@ -194,7 +194,7 @@ worktrees or rewrite admitted environments. Commands outside Matrix keep their
 host defaults unless the caller supplies these variables.
 
 This is operator-owned host path wiring, so it deliberately uses CLI discovery
-(`cowboy-machine --help`) rather than a UI/MCP setting. Applying a change needs
+(`matrix-machine --help`) rather than a UI/MCP setting. Applying a change needs
 the host's Machine maintenance boundary.
 
 ### Behaviour settings
@@ -206,7 +206,7 @@ the host's Machine maintenance boundary.
    or `Handle::get` (live). Re-read live values where they are used rather than
    caching them.
 3. Regenerate the template:
-   `cowboy config init --scope <scope> --print > config/cowboy-<scope>.example.toml`.
+   `matrix config init --scope <scope> --print > config/cowboy-<scope>.example.toml`.
 4. Add the key to the typed-key test in `src/config/tests.rs`.
 
 Never add a new behavioural environment variable or a separate JSON policy
@@ -293,7 +293,7 @@ remains available to remove an admission. See the
 | Device | `browser.ipv4_only` | `false` | restart |
 | Device | `browser.ipv4_per_unit` | `false` | restart |
 
-`cowboy config explain --scope <scope>` is authoritative; this table is a
+`matrix config explain --scope <scope>` is authoritative; this table is a
 convenience. The `browser.*` keys govern Machine browser instances
 ([`machine-browser.md`](machine-browser.md)); a changed value applies to the
 next open, and running units keep the properties they were started with
@@ -336,7 +336,7 @@ and start at revision 0. Existing background commands, subagents, Swarm
 and Workflow records remain readable and stoppable when their capability
 is turned off. Before rolling back to a Controller that predates these keys,
 remove any explicit `[capabilities]` settings and validate the configuration
-with the predecessor's `cowboy config check`.
+with the predecessor's `matrix config check`.
 
 ### Legacy Sol delegation transition
 
@@ -402,7 +402,7 @@ unsupported shares will be unavailable until their Machine qualifies.
 2. Follow [OVH Machine maintenance](ovh-machine-maintenance.md) on Hawk.
    With the original file still forcing IPv4, run
    `tools/ovh-machine-host-release.sh "$release"` using the immutable
-   `.#cowboy-machine-release` path accepted by the OVH driver. Omit
+   `.#matrix-machine-release` path accepted by the OVH driver. Omit
    `--workers`. Check the committed receipt, worker identities, worker
    command, desired generation and force-all report. This makes the
    rollback binary understand both settings.
@@ -410,7 +410,7 @@ unsupported shares will be unavailable until their Machine qualifies.
    (`config/matrix-device.toml` or existing `config/cowboy-device.toml`).
    In its `[browser]` table set `ipv4_only = false` and `ipv4_per_unit = true`.
    Validate with the new release's
-   `cowboy config check --scope device --file "$candidate"`. Install
+   `matrix config check --scope device --file "$candidate"`. Install
    atomically as `ubuntu` with mode `0600`. Apply through the same guarded
    host-only command, never a plain restart.
 4. Check the second receipt and workers, reconnect, per-unit support

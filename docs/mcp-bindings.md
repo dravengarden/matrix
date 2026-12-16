@@ -94,7 +94,7 @@ bounded by pending-receipt expiry. The caller must supply a keeper-verified CLI,
 recheck live policy/placement at delivery, and retain the owner for the worker's
 lifetime. Preparation is not readiness and does not authorize a grant.
 
-`cowboy mcp --binding-capabilities` reports this exact CLI's closed
+`matrix mcp --binding-capabilities` reports this exact CLI's closed
 `NativeBridgeCapabilities` contract without reading gateway wiring or stdin.
 It is mutually exclusive with `--binding`. Compatibility requires descriptor
 schema 1, relay schema 1, support for the MCP grant field and
@@ -171,7 +171,7 @@ unchanged. Connection establishment/start and cleanup have their own bounded RPC
 ten seconds is the collection budget, not a whole-launch latency promise.
 
 The native config carries `environment_id`, target cwd, the probed absolute
-command, descriptor argv and an empty `COWBOY_CALL_CONTEXT` placeholder. Binding
+command, descriptor argv and an empty `MATRIX_CALL_CONTEXT` placeholder. Binding
 names join native's awaited-server set. Local fallback is refused. Both runtime
 builders package the shared modules and record their provenance digests.
 
@@ -182,8 +182,8 @@ Codex conversation or authenticated Controller grant admission.
 
 ## Native stdio bridge
 
-`cowboy mcp --binding <private-descriptor>` selects the generic binding bridge;
-plain `cowboy mcp` retains its existing tools. `PreparedMcpBinding::native_descriptor`
+`matrix mcp --binding <private-descriptor>` selects the generic binding bridge;
+plain `matrix mcp` retains its existing tools. `PreparedMcpBinding::native_descriptor`
 produces the closed schema-one descriptor from verified generation metadata,
 binding selection and epoch. The bridge requires an absolute, private regular
 file owned by its effective user, refuses a final symlink, bounds reads to 64 KiB
@@ -599,7 +599,7 @@ signing acceptance.
 
 The opt-in `signed_codeact_native_bridge_*` tests also require an absolute
 `COWBOY_MCP_CONFORMANCE_CLI` pointing to a freshly built `cowboy` executable.
-They launch `cowboy mcp --binding` with a confirmed Machine descriptor and an
+They launch `matrix mcp --binding` with a confirmed Machine descriptor and an
 isolated Unix socket gateway. The gateway checks fixture capability, binding and
 epoch before forwarding to real Machine transport; it does not implement the
 Controller's policy or parent-grant admission.

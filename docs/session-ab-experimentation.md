@@ -111,11 +111,11 @@ and the `cowboy-experiments` agent skill.
      and only canonical discovery answers enter its cache.
 
 3. **Operator-owned host floors (`OperatorHostOnly`)**:
-   - All `experiments.*` keys in `cowboy-service.toml` (`src/config/schema.rs`,
+   - All `experiments.*` keys in `matrix-service.toml` (`src/config/schema.rs`,
      `src/config/experiments_spec.rs`) are classified as `OperatorHostOnly`.
    - Agent/MCP calls via `configuration.service_set` (including `null` resets)
      fail closed with `operator_only_setting`. Only host-side
-     `cowboy config apply --scope service` can change them.
+     `matrix config apply --scope service` can change them.
 
    ```toml
    [experiments]

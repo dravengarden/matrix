@@ -360,10 +360,10 @@ through the host transaction, then use the owned generation handoff or scoped
 Session recovery to replace them. Never change a Session's workspace or native
 conversation to hide a worker-version mismatch.
 
-Host-delegated `cowboy operator execution-sessions` lists bound sessions.
-`cowboy operator recover-execution --session ID` returns a plan and exact request.
+Host-delegated `matrix operator execution-sessions` lists bound sessions.
+`matrix operator recover-execution --session ID` returns a plan and exact request.
 Save its `data.request` object, then apply it with
-`cowboy operator recover-execution --session ID --request FILE`. Only the local
+`matrix operator recover-execution --session ID --request FILE`. Only the local
 Operator socket exposes this maintenance API; runtime and target Machine protocol 27 is
 required. Active turns/background work refuse unless the saved request explicitly
 sets `interrupt_active_turn: true`. Interruption stops commands; uncertain effects
@@ -446,7 +446,7 @@ change.
 The [release and recovery receipt](experiments/claude-hook-frame-recovery-2026-10-09.json)
 separates package acceptance, OVH installation and the affected session's adoption.
 
-### Cowboy-owned target file utilities
+### Matrix-owned target file utilities
 
 The 3.19.6 adapter removes its Python programs. The execution keeper's own Rust
 binary implements bounded snapshot assembly, whole-file-stamped range reads

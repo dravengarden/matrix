@@ -874,7 +874,7 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   Implemented (Claude Plugin 3.20.30, component release 3.99.0): after the
   main agent's successful Edit, Write or NotebookEdit of a file inside the
   target workspace, the Mod returns the write result unchanged and schedules
-  one observation. It runs the session's own `cowboy mcp` on the target
+  one observation. It runs the session's own `matrix mcp` on the target
   through the existing hook route (the keeper injects the gateway context; no
   credential reaches the Provider runtime) with one `matrix_execute` call of
   the read-only action `code.post_edit`. That action is the explicit
@@ -912,7 +912,7 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   so delivery is next-request, not synchronous. The session was trashed.
 - **Codex.** Existing research proves app-server-owned command hooks only, not
   project-hook exclusion (`docs/experiments/codex-native-hooks-research-2026-10-05.json`).
-  A hook is accepted only if conformance proves exact Cowboy-owned hook hashes
+  A hook is accepted only if conformance proves exact Matrix-owned hook hashes
   are trusted while project hooks are refused under the session's
   `trust_level: "trusted"`, and that it reaches the original execution binding
   without credentials in the runtime. Otherwise Codex push is delivered from the

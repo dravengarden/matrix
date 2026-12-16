@@ -17,8 +17,8 @@ import org.json.JSONObject
 
 // Provider authentication browser for the Android shell. It implements the
 // same page contract as the iOS shell (web/src/openExternal.ts, bridge v2):
-// `__cowboyOpenAuthenticationBrowser(url)`, `__cowboyCloseAuthenticationBrowser()`
-// and the opened / open-failed / closed window events.
+// `__matrixOpenAuthenticationBrowser(url)`, `__matrixCloseAuthenticationBrowser()`
+// (plus legacy aliases) and the opened / open-failed / closed window events.
 //
 // Without it the remote UI treats Android as a plain browser and navigates the
 // shell's only WebView to the Provider. That path has no busy state, so a
@@ -29,18 +29,18 @@ import org.json.JSONObject
 //
 // The Custom Tab is launched with the raw protocol extras rather than
 // androidx.browser, whose dependency the generated Gradle project does not
-// carry. It opens in Cowboy's task, above MainActivity (launchMode singleTask),
+// carry. It opens in Matrix's task, above MainActivity (launchMode singleTask),
 // so relaunching MainActivity dismisses it.
 //
 // The page must keep running while the tab is open, or it never receives the
 // ready handoff event and cannot dismiss the tab. Two things stop it:
-// - Behind a full-screen tab Cowboy's process is cached, and Android's
+// - Behind a full-screen tab Matrix's process is cached, and Android's
 //   cached-app freezer stops the app and its WebView renderer. The tab is
-//   therefore a partial (bottom sheet) Custom Tab, which keeps Cowboy visible.
+//   therefore a partial (bottom sheet) Custom Tab, which keeps Matrix visible.
 //   Chrome honours the partial height only for tabs started for a result,
 //   which also reports when the tab actually finishes.
 // - WryActivity pauses the WebView whenever MainActivity pauses; the hidden
-//   page is frozen about a minute later. While the sheet is open and Cowboy is
+//   page is frozen about a minute later. While the sheet is open and Matrix is
 //   still visible, the WebView is resumed again.
 // Resuming MainActivity alone is not a close: Chrome can minimize a tab into
 // picture-in-picture.
@@ -95,13 +95,13 @@ internal class AuthenticationBrowser(
     webView?.onResume()
   }
 
-  // Cowboy is visible again behind the sheet, for example after the user
+  // Matrix is visible again behind the sheet, for example after the user
   // switched to an authenticator app and back.
   fun onStart() {
     if (open && !resumed) webView?.onResume()
   }
 
-  // Cowboy is no longer visible; let the WebView pause as it normally would.
+  // Matrix is no longer visible; let the WebView pause as it normally would.
   fun onStop() {
     if (open) webView?.onPause()
   }
@@ -144,7 +144,7 @@ internal class AuthenticationBrowser(
   }
 
   // A programmatic close belongs to a completed or abandoned web flow. When the
-  // browser still covers Cowboy, bring MainActivity back; singleTask finishes
+  // browser still covers Matrix, bring MainActivity back; singleTask finishes
   // the Custom Tab above it.
   private fun close() {
     if (!open) return
@@ -176,11 +176,15 @@ internal class AuthenticationBrowser(
   }
 
   private companion object {
-    const val BRIDGE = "cowboyAndroidAuthenticationBrowser"
-    const val OPENED_EVENT = "cowboy:native-authentication-browser-opened"
-    const val OPEN_FAILED_EVENT = "cowboy:native-authentication-browser-open-failed"
-    const val CLOSED_EVENT = "cowboy:native-authentication-browser-closed"
-    const val RESUMED_EVENT = "cowboy:native-resume"
+    const val BRIDGE = "matrixAndroidAuthenticationBrowser"
+    const val OPENED_EVENT = "matrix:native-authentication-browser-opened"
+    const val OPEN_FAILED_EVENT = "matrix:native-authentication-browser-open-failed"
+    const val CLOSED_EVENT = "matrix:native-authentication-browser-closed"
+    const val RESUMED_EVENT = "matrix:native-resume"
+    const val LEGACY_OPENED_EVENT = "cowboy:native-authentication-browser-opened"
+    const val LEGACY_OPEN_FAILED_EVENT = "cowboy:native-authentication-browser-open-failed"
+    const val LEGACY_CLOSED_EVENT = "cowboy:native-authentication-browser-closed"
+    const val LEGACY_RESUMED_EVENT = "cowboy:native-resume"
     const val CLOSE_GRACE_MS = 1_500L
     const val SHEET_HEIGHT_FRACTION = 0.9
     const val EXTRA_SESSION = "android.support.customtabs.extra.SESSION"
@@ -197,14 +201,19 @@ internal class AuthenticationBrowser(
       (() => {
         const bridge = globalThis.$BRIDGE;
         if (!bridge) return;
-        const events = new Set([
-          "$OPENED_EVENT", "$OPEN_FAILED_EVENT", "$CLOSED_EVENT", "$RESUMED_EVENT",
+        const eventAliases = new Map([
+          ["$OPENED_EVENT", "$LEGACY_OPENED_EVENT"],
+          ["$OPEN_FAILED_EVENT", "$LEGACY_OPEN_FAILED_EVENT"],
+          ["$CLOSED_EVENT", "$LEGACY_CLOSED_EVENT"],
+          ["$RESUMED_EVENT", "$LEGACY_RESUMED_EVENT"],
         ]);
         bridge.addEventListener("message", (event) => {
-          if (events.has(event.data)) globalThis.dispatchEvent(new Event(event.data));
+          const legacy = eventAliases.get(event.data);
+          if (!legacy) return;
+          globalThis.dispatchEvent(new Event(event.data));
+          globalThis.dispatchEvent(new Event(legacy));
         });
-        globalThis.__cowboyAuthenticationBrowserBridgeVersion = 2;
-        globalThis.__cowboyOpenAuthenticationBrowser = (url) => {
+        const openBrowser = (url) => {
           try {
             bridge.postMessage(JSON.stringify({ action: "open", url: String(url) }));
             return true;
@@ -212,11 +221,17 @@ internal class AuthenticationBrowser(
             return false;
           }
         };
-        globalThis.__cowboyCloseAuthenticationBrowser = () => {
+        const closeBrowser = () => {
           try {
             bridge.postMessage(JSON.stringify({ action: "close" }));
           } catch {}
         };
+        globalThis.__matrixAuthenticationBrowserBridgeVersion = 2;
+        globalThis.__cowboyAuthenticationBrowserBridgeVersion = 2;
+        globalThis.__matrixOpenAuthenticationBrowser = openBrowser;
+        globalThis.__cowboyOpenAuthenticationBrowser = openBrowser;
+        globalThis.__matrixCloseAuthenticationBrowser = closeBrowser;
+        globalThis.__cowboyCloseAuthenticationBrowser = closeBrowser;
       })();
     """.trimIndent()
   }

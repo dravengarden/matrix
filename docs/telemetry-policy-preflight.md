@@ -1,6 +1,6 @@
 # Telemetry startup policy preflight
 
-`cowboy serve --check-plugin-hosts` now also validates explicitly supplied
+`matrix serve --check-plugin-hosts` now also validates explicitly supplied
 Controller telemetry writer and managed-background policies. Previously this
 command returned before their startup validators, so a successful host check
 could hide malformed, foreign or unsafe telemetry configuration.

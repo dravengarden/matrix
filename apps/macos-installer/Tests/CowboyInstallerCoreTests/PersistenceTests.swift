@@ -5,7 +5,7 @@ import Testing
 struct PersistenceTests {
     @Test
     func settingsPersistAcrossStoreInstances() {
-        let suite = "CowboyInstallerTests.\(UUID().uuidString)"
+        let suite = "MatrixInstallerTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let first = UserDefaultsInstallerPersistence(defaults: defaults)

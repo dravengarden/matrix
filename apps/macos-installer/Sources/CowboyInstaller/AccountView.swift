@@ -17,7 +17,7 @@ struct AccountView: View {
                 HStack {
                     Button("Refresh Status") { model.refreshAll() }
                     if model.controllerURL != nil {
-                        Button("Open Matrix") { CowboyOpener.open(controllerURL: model.controllerURL) }
+                        Button("Open Matrix") { MatrixOpener.open(controllerURL: model.controllerURL) }
                     }
                 }
             }

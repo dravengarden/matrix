@@ -583,7 +583,7 @@ export function buildCatalog(
 
 export type Catalog = ReturnType<typeof buildCatalog>;
 
-// Agent-facing summary read on demand through Cowboy MCP (`help:"models"`).
+// Agent-facing summary read on demand through Matrix MCP (`help:"models"`).
 // Keep it within 2 KiB; absent role/class bindings are not recommendations.
 export function summary(c: Catalog, routing?: RoutingTable): string {
   const lines = [
@@ -1072,7 +1072,11 @@ function main(argv: string[]) {
   const pluginsDir = arg("--plugins") ?? "plugins";
   const asOf = arg("--as-of") ?? new Date().toISOString().slice(0, 10);
   const state = process.env.XDG_STATE_HOME ?? join(process.env.HOME ?? "", ".local/state");
-  const localDir = arg("--local-observations") ?? join(state, "cowboy/model-intel/observations");
+  const defaultMatrixLocalDir = join(state, "matrix/model-intel/observations");
+  const defaultLegacyLocalDir = join(state, "cowboy/model-intel/observations");
+  const localDir =
+    arg("--local-observations") ??
+    (existsSync(defaultMatrixLocalDir) ? defaultMatrixLocalDir : defaultLegacyLocalDir);
   const methodologyText = readFileSync(join(root, "methodology.toml"), "utf8");
   const targetsText = readFileSync(join(root, "targets.toml"), "utf8");
   const config = { methodology: digest(methodologyText), targets: digest(targetsText) };
@@ -1106,6 +1110,8 @@ function main(argv: string[]) {
     const factsPath = join(root, "models.json");
     const latest = fieldSnapshotFiles(root).at(-1);
     const cardDir = join(root, "agents");
+    const matrixSkillsDir = "src/matrix_skills_catalog";
+    const legacySkillsDir = "src/cowboy_skills_catalog";
     const result = auditFacts(
       JSON.parse(readFileSync(factsPath, "utf8")),
       agentManifests(pluginsDir),
@@ -1116,7 +1122,11 @@ function main(argv: string[]) {
       ),
       routingCheck?.routing,
       readFileSync("components/store/src/store/preferences/skills.rs", "utf8"),
-      { ...readSkillBodies(".agents/skills"), ...readSkillBodies("src/cowboy_skills_catalog") },
+      {
+        ...readSkillBodies(".agents/skills"),
+        ...(existsSync(matrixSkillsDir) ? readSkillBodies(matrixSkillsDir) : {}),
+        ...(existsSync(legacySkillsDir) ? readSkillBodies(legacySkillsDir) : {}),
+      },
       latest ? JSON.parse(readFileSync(join(root, "field", latest), "utf8")).groups : [],
     );
     // Evidence freshness and benchmark coverage are refresh signals, not

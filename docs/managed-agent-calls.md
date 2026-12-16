@@ -35,7 +35,7 @@ analysis retain their existing snapshot and read-only contracts.
 - **Ingress.** `cowboy-machine` hosts one private Unix-socket gateway per
   grant. A stable per-session context file
   (`<state>/calls/sessions/<session>.json`) is atomically replaced when a grant
-  changes. Local parent workers receive `COWBOY_CALL_CONTEXT` from the broker;
+  changes. Local parent workers receive `MATRIX_CALL_CONTEXT` from the broker;
   Remote parents receive it from their target execution keeper, which adds it to
   `process/start` only on the outbound native frame, so ledger replay still
   compares the original parameters. Operator target environment policy is
@@ -56,7 +56,7 @@ analysis retain their existing snapshot and read-only contracts.
   `managed_child` execution binding on the target Machine. Client prompt entry
   points refuse it; the runner submits its single prompt with a reserved
   message id. The worker forwards the Machine-written round as ACP prompt
-  `_meta["cowboy.dev/managedCall"]`; a turn without it is refused.
+  `_meta["matrix.dev/managedCall"]`; a turn without it is refused.
 - **Native profile.** Only Providers whose signed package declares
   `provider.managed-profiles.v1` with `read_only_v1` arguments can run a child.
   Codex 3.4.0's adapter forces `approval never` and a read-only, network-less
@@ -126,7 +126,7 @@ analysis retain their existing snapshot and read-only contracts.
 ## Product contract
 
 A parent agent can delegate bounded work to another installed Provider through
-`cowboy codex` or `cowboy claude`. Matrix owns dispatch, placement evidence,
+`matrix codex` or `matrix claude`. Matrix owns dispatch, placement evidence,
 observation, cancellation and the parent/child relationship. The Provider owns
 the native conversation and model/tool execution. The originating project's
 workflow owns the task, prompts, rounds, findings, acceptance and durable project
@@ -137,7 +137,7 @@ placement discovery), the Controller tries the parent's eligible runtime
 first, even for a different Provider, then Provider-specific preferred
 runtimes in host declaration order
 (`--provider-preferred-runtime-machine` or
-`COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`, see
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES`, see
 [runtime policy](native-projects.md#runtime-policy)). It then tries the parent's
 execution Machine and other enrolled Machines in
 ID order. All split candidates must satisfy `--provider-runtime-machine`,
@@ -217,7 +217,7 @@ a target-only implementation is not accepted as coverage of both.
 The CLI capability query works without submitting a task:
 
 ```sh
-cowboy call capabilities
+matrix call capabilities
 ```
 
 It returns supported Providers, purposes, access modes, conversation modes,
@@ -269,8 +269,8 @@ the exact generation's presets set (the managed worker refuses others).
 
 The effective policy is the override applied to the defaults. A target names an
 agent kind and optionally a preset from that Provider's signed configuration
-presets (model and reasoning). `cowboy codex`/`cowboy claude` request one kind;
-`cowboy call start --provider auto` lets the policy pick: the configured default
+presets (model and reasoning). `matrix codex`/`matrix claude` request one kind;
+`matrix call start --provider auto` lets the policy pick: the configured default
 when it is a kind, otherwise the allowed targets with a kind different from the
 caller first, falling back to the next ready target. `continue` keeps the
 child's original kind. The selection (`explicit`/`auto`) and preset are part of
@@ -285,7 +285,7 @@ maximum running calls (safe to resubmit the same request later) and
 `limit`, `used`, `resets_on: "owner_prompt"`, `retryable: false`, a `message`
 and a `hint` naming how the budget comes back and who may raise it, so an agent
 reports the skipped call accurately instead of guessing). The limits are a soft
-admission budget; concurrent submissions may pass them together. `cowboy call
+admission budget; concurrent submissions may pass them together. `matrix call
 capabilities` reports `enabled`, `default`, the limits (`max_concurrent`,
 `max_per_turn`, the session's effective values) and a per-Provider reason.
 
@@ -523,8 +523,8 @@ An ordinary Claude or Codex session is told about managed calls once, in its
 system prompt (Claude `--append-system-prompt`; Codex `developer_instructions`
 through the launcher's `-c` options, never replacing a user's or Matrix's own
 `developer_instructions`). The paragraph rides every turn, so it is a pointer
-rather than a manual (about 820 characters): it names `cowboy review`, when to
-use it, and `cowboy codex|claude --help` for any other delegation, whose help
+rather than a manual (about 820 characters): it names `matrix review`, when to
+use it, and `matrix codex|claude --help` for any other delegation, whose help
 carries the request contract. It says not to start `codex exec`, `codex review`
 or `claude -p` directly: those run hidden from the user, outside the session's
 policy and model choice. Managed children do not get it.
@@ -534,12 +534,12 @@ default. It reviews at most once per task, before reporting, and only when a
 missed bug would be costly and its own checks cannot rule it out: security or
 permissions, concurrency, persistence or migrations, data deletion, money, or a
 large cross-cutting refactor. Small, mechanical, docs-only, test-only and
-exploratory edits never get one. `cowboy review` answers one `skipped:` line
+exploratory edits never get one. `matrix review` answers one `skipped:` line
 at once when the session's policy refuses
 it, and the agent then carries on without mentioning it. An explicit user
-request uses `cowboy review --ask`, which goes through the approval prompt.
+request uses `matrix review --ask`, which goes through the approval prompt.
 
-Before a review, the calling model reads `cowboy call capabilities`. The same
+Before a review, the calling model reads `matrix call capabilities`. The same
 projection is available through MCP's calls capabilities API. It includes
 signed presets, session choices, the Provider's quota account, cached account
 and model limit windows, reset times and observation freshness. Missing or stale
@@ -559,7 +559,7 @@ Each kind also has a routine effort, `claude_effort` / `gpt_effort`: `max`
 (built-in, the historical strongest-first order: max, xhigh, high, default,
 medium) or `standard` (medium, default, high, xhigh, max). It reorders presets
 only inside a family; the family order above still wins. A review declares
-its risk with MCP `review.start` `risk` or `cowboy review --risk`, carried as
+its risk with MCP `review.start` `risk` or `matrix review --risk`, carried as
 the reserved label `review_risk` (`routine` or `high`) so older gateways
 transport it unchanged. `high` always uses the strongest-first order;
 `routine` or an omitted risk follows the configured effort. Risk orders the
@@ -623,7 +623,7 @@ remain inputs to ordinary calls; they do not override Review preferences.
 Quota assessment remains the calling agent's responsibility, with no fixed
 percentage router or automatic retry. Explicit preset choices must
 also remain in the allowed model list. It passes `--agent`,
-`--preset`, a short `--title` and `--reason` to `cowboy review`. The controller
+`--preset`, a short `--title` and `--reason` to `matrix review`. The controller
 still enforces session authorization and signed presets. Generic managed-call
 clients may put the same display metadata in `labels.title` and
 `labels.selection_reason`; MCP `review.start` and `calls.start` accept `title`
@@ -665,7 +665,7 @@ review. Reaching a budget never approves unresolved work.
 `calls.capabilities().review_input_reuse` advertises opt-in automatic reuse.
 Supply `task`, `base` (an immutable commit SHA) and the actual repository `root`
 to MCP `review.start`. CLI:
-`cowboy review --task <stable-id> --base <ref>
+`matrix review --task <stable-id> --base <ref>
 --root <worktree>` resolves the
 merge-base with HEAD before submission. `fresh:true` / `--fresh` deliberately
 requests a new independent opinion. Use this contract only when the instruction
@@ -740,12 +740,12 @@ Clear ended calls supports individual selection, bulk selection and Undo.
 them. This authenticated, parent-scoped operation hides only terminal calls.
 It preserves results, child ownership, budget counts and admission receipts,
 so cleanup cannot cause a duplicate launch. It is also available to product
-CLI clients through `cowboy api` and MCP `control.apply` with
+CLI clients through `matrix api` and MCP `control.apply` with
 `sessions.calls_dismiss`; it does not cancel active work or delete code.
 Suger's Codex reviewer adapter applies its own rule to its review rounds (it
 skips without prompting when off).
 
-`cowboy review` is shaped for the agent that runs it, since every byte it
+`matrix review` is shaped for the agent that runs it, since every byte it
 prints is read back into that agent's context. Optional focus text comes on
 stdin (otherwise it reviews the worktree's change); it builds the request,
 submits it with Auto selection, waits in one blocking command (`--timeout-min`,
@@ -758,10 +758,10 @@ substantive change, then start, wait and result, each printing a JSON
 envelope), a task that needs no review now costs nothing beyond the paragraph,
 and one that does costs one command and its findings.
 
-`--preset ID` on `cowboy codex|claude|call start` selects one of that explicit
+`--preset ID` on `matrix codex|claude|call start` selects one of that explicit
 Provider's signed presets for this call (refused with Auto, with `continue`,
 and as `preset_unavailable` when the exact Provider has no such preset); it is
-part of the replay identity. `cowboy call capabilities` lists each Provider's
+part of the replay identity. `matrix call capabilities` lists each Provider's
 `presets`. Without it the session's Tools choice applies.
 
 ### Context asks over recorded history
@@ -866,7 +866,7 @@ command's minimum protocol, checked on the dispatching connection); on an
 older Machine the call fails with `machine_upgrade_required` rather than
 capturing a worktree instead, and a disconnected Machine is retried. A
 repeated round of the same call observes its first prepared documents.
-Context asks are MCP-only: a Machine gateway refuses a raw `cowboy call`
+Context asks are MCP-only: a Machine gateway refuses a raw `matrix call`
 request carrying `sessions`, so a newer Machine never sends an older
 Controller a request it cannot decode.
 
@@ -882,7 +882,7 @@ A policy refusal is a question, not a dead end. The coordinator records each
 `calls_disabled`/`policy_denied` request in an in-memory registry per parent
 and pushes `call_approval` (gated by session visibility) with one aggregated
 prompt: the caller, the requested agents and a short label per request. The
-refusal carries `"approval": "pending"`, and `cowboy codex|claude|call start`
+refusal carries `"approval": "pending"`, and `matrix codex|claude|call start`
 resubmits the same request every 3 seconds for `--approval-wait-ms` (default
 100 seconds, up to an hour) while printing one waiting notice on stderr. Each
 resubmission refreshes the prompt; a request nobody resubmits drops out after
@@ -922,7 +922,7 @@ observed configuration, and continuation/recovery retains the original preset
 even after the parent's Tools defaults change.
 
 A signed Provider may annotate a native option with
-`_meta["cowboy.dev/configuration-equivalence"]`:
+`_meta["matrix.dev/configuration-equivalence"]`:
 `{schema: 1, value,
 equivalent_values: string[]}` (at most eight values).
 `value` must equal the actual `currentValue`. Only a connected worker's
@@ -947,17 +947,17 @@ fixed by the managed profile.
 
 Both Provider aliases use one parser and one wire schema. `claude` resolves to
 the exact installed `claude-code` Provider; it never resolves a random executable
-on PATH. Future Providers can use `cowboy call start --provider <id>` without new
+on PATH. Future Providers can use `matrix call start --provider <id>` without new
 protocol fields or mandatory root subcommands.
 
 ```sh
-cowboy codex --request-file review.json
-cowboy claude --request-file review.json
-cowboy codex --request-file - < review.json
-cowboy call inspect call_123
-cowboy call wait call_123 --timeout-ms 900000   # alias: --wait-ms
-cowboy call result call_123
-cowboy call cancel call_123
+matrix codex --request-file review.json
+matrix claude --request-file review.json
+matrix codex --request-file - < review.json
+matrix call inspect call_123
+matrix call wait call_123 --timeout-ms 900000   # alias: --wait-ms
+matrix call result call_123
+matrix call cancel call_123
 ```
 
 There is no interactive question on stdin and no shell prompt interpolation.
@@ -1026,7 +1026,7 @@ terminal, needs input, or is refused, so callers need no polling loop.
 Cancellation is explicit and idempotent. When a start response is lost, the CLI
 itself observes the same request id (observing never submits) and returns the
 accepted call; only an outcome it still cannot resolve tells the caller to
-`cowboy call observe` that id. It must never return an instruction to mint a
+`matrix call observe` that id. It must never return an instruction to mint a
 replacement id and retry blindly.
 
 Requests may additionally carry
@@ -1175,7 +1175,7 @@ The handler remains responsible for fixes, verification and task/artifact update
 Matrix never marks a Suger task complete because a child command exited zero.
 
 The canonical command currently invokes an explicit cached `codex-companion.mjs`
-path. Adding `cowboy codex` to PATH cannot intercept that invocation. The outer
+path. Adding `matrix codex` to PATH cannot intercept that invocation. The outer
 integration must explicitly map that execution step to the managed call adapter
 in a Matrix context while retaining its full prompt, fresh-thread semantics,
 concurrency and output contract. Do not shadow `node`, replace cached Plugin code,

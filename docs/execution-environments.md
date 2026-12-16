@@ -179,13 +179,13 @@ reaches into an installed target Agent's private generation.
 
 The executor's environment is closed: the Machine copies only a fixed base set
 (`HOME`, `PATH`, locale, `TMPDIR`, `SHELL` and the XDG directories) plus the
-names its operator lists in `--execution-env` / `COWBOY_MACHINE_EXECUTION_ENV`,
+names its operator lists in `--execution-env` / `MATRIX_MACHINE_EXECUTION_ENV`,
 typically host tool locations such as a worktree or cache root. Matrix, Codex
 and Provider namespaces, credential-shaped names (`*_KEY`, `*_TOKEN`, ...) and
 loader or shell startup hooks are refused on both the Machine and the keeper.
 
 Session worktrees live under `--worktree-root` /
-`COWBOY_MACHINE_WORKTREE_ROOT`, by default `<state-dir>/worktrees`. Moving the
+`MATRIX_MACHINE_WORKTREE_ROOT`, by default `<state-dir>/worktrees`. Moving the
 root affects new sessions only: a session whose checkout already exists under
 the default stays there and remains trusted until it is deleted. Deleted-session
 Cargo cleanup covers the configured root, so such a session keeps its build
@@ -240,7 +240,7 @@ replay and native event projection. Recognized bindings additionally require the
 session's exact signed Provider generation to accept the executor digest and
 protocol. A bound worker requires runtime wire 2; old worker fallback is
 refused. New-session placement follows Matrix’s native Machine policy.
-`COWBOY_EXECUTION_RUNTIME_MACHINE` supplies only the bootstrap preference; the
+`MATRIX_EXECUTION_RUNTIME_MACHINE` supplies only the bootstrap preference; the
 saved policy becomes authoritative. Active/recovery/cold execution readers
 remain a prerequisite for compatible deployment.
 

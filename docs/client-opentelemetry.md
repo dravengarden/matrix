@@ -77,7 +77,7 @@ Event Timing and is separate by engine.
 Disable the master switch in the Service configuration to stop new
 admission without a restart. If reverting to a release that predates a key,
 remove that key with the current Controller's configuration writer, then
-run the exact predecessor's `cowboy config check --scope service` before
+run the exact predecessor's `matrix config check --scope service` before
 component activation. Keep the master switch off when rolling back to a
 Controller that predates scoped admission. Before reverting to a Controller that only knows Desktop Blink, restore scope `desktop-blink` or `off` and validate with its config checker. See [binary rollback](configuration.md#rolling-back-a-binary).
 
@@ -132,7 +132,7 @@ histograms in its dedicated `frontend-performance` SQLite log directory
 and keeps them out of Plugin/OTLP export. A request mixing the two families
 is rejected. The separate store defaults to 30 days, 1 MiB segments and
 16 MiB, so its rotation cannot evict core incident evidence. Use
-`cowboy logs --directory /var/lib/cowboy/frontend-performance configure`
+`matrix logs --directory /var/lib/cowboy/frontend-performance configure`
 to set the retention and byte budget, with 128 MiB as the host ceiling
 for this pilot.
 

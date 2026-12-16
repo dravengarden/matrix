@@ -119,10 +119,10 @@ struct AppModelTests {
     @Test
     func failedDependencyCheckDoesNotOverrideRunningMachineMenuBarStatus() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
+        persistence.settings.controllerURL = "https://matrix.example"
         let detector = StubStatusDetector()
         detector.status = installedStatus(running: true)
-        let client = MockCowboyServiceClient()
+        let client = MockMatrixServiceClient()
         let model = makeModel(
             backend: MockInstallerBackend(),
             persistence: persistence,
@@ -148,10 +148,10 @@ struct AppModelTests {
     @Test
     func serverRuntimeHealthOverridesLocalLaunchAgentPresence() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
+        persistence.settings.controllerURL = "https://matrix.example"
         let detector = StubStatusDetector()
         detector.status = installedStatus(running: true)
-        let client = MockCowboyServiceClient()
+        let client = MockMatrixServiceClient()
         client.machineSummary = ManagedMachineSummary(
             id: "macbook-air",
             displayName: "MacBook Air",
@@ -187,10 +187,10 @@ struct AppModelTests {
     @Test
     func serverReadyHealthOverridesMissingLocalLaunchAgentProcess() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
+        persistence.settings.controllerURL = "https://matrix.example"
         let detector = StubStatusDetector()
         detector.status = installedStatus(running: false)
-        let client = MockCowboyServiceClient()
+        let client = MockMatrixServiceClient()
         let model = makeModel(
             backend: MockInstallerBackend(),
             persistence: persistence,
@@ -211,10 +211,10 @@ struct AppModelTests {
     @Test
     func controllerOutageDoesNotGuessMachineHealthFromLocalProcess() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
+        persistence.settings.controllerURL = "https://matrix.example"
         let detector = StubStatusDetector()
         detector.status = installedStatus(running: true)
-        let client = MockCowboyServiceClient()
+        let client = MockMatrixServiceClient()
         client.error = TestFailure(errorDescription: "service unavailable")
         let model = makeModel(
             backend: MockInstallerBackend(),
@@ -236,10 +236,10 @@ struct AppModelTests {
     @Test
     func signsInThenAppliesDependencyPlan() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
+        persistence.settings.controllerURL = "https://matrix.example"
         let detector = StubStatusDetector()
         detector.status = installedStatus(running: true)
-        let client = MockCowboyServiceClient()
+        let client = MockMatrixServiceClient()
         let update = DependencyUpdateItem(
             component: .init(kind: "provider_cli", slot: "codex"),
             displayName: "Codex CLI",
@@ -278,8 +278,8 @@ struct AppModelTests {
     @Test
     func successfulSignInStoresOneServiceScopedAutomaticCredential() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
-        let client = MockCowboyServiceClient()
+        persistence.settings.controllerURL = "https://matrix.example"
+        let client = MockMatrixServiceClient()
         let credentialStore = MemoryServiceCredentialStore()
         let model = makeModel(
             backend: MockInstallerBackend(),
@@ -291,7 +291,7 @@ struct AppModelTests {
         #expect(model.signIn(account: "owner", password: "password", remember: true))
         await model.waitForAccountAction()
 
-        #expect(credentialStore.credentials["https://cowboy.example"] == .init(
+        #expect(credentialStore.credentials["https://matrix.example"] == .init(
             account: "owner",
             password: "password"
         ))
@@ -301,8 +301,8 @@ struct AppModelTests {
     @Test
     func cardeaCallbackCompletesOneFederatedSignInWithoutSavingAPassword() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
-        let client = MockCowboyServiceClient()
+        persistence.settings.controllerURL = "https://matrix.example"
+        let client = MockMatrixServiceClient()
         client.signInStatus = AccountStatus(
             phase: .signedIn,
             account: "owner",
@@ -338,8 +338,8 @@ struct AppModelTests {
     @Test
     func passkeyRefreshSettingIsOptInAndServerBacked() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
-        let client = MockCowboyServiceClient()
+        persistence.settings.controllerURL = "https://matrix.example"
+        let client = MockMatrixServiceClient()
         client.status = AccountStatus(
             phase: .signedIn,
             account: "owner",
@@ -385,8 +385,8 @@ struct AppModelTests {
     @Test
     func automaticSignInRestoresAdministratorWithoutLosingLocalOwner() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
-        let client = MockCowboyServiceClient()
+        persistence.settings.controllerURL = "https://matrix.example"
+        let client = MockMatrixServiceClient()
         client.status = AccountStatus(
             phase: .localOwner,
             account: "local",
@@ -402,7 +402,7 @@ struct AppModelTests {
             message: "all accounts ready"
         )
         let credentialStore = MemoryServiceCredentialStore()
-        credentialStore.credentials["https://cowboy.example"] = .init(
+        credentialStore.credentials["https://matrix.example"] = .init(
             account: "owner",
             password: "password"
         )
@@ -425,8 +425,8 @@ struct AppModelTests {
     @Test
     func rejectedAdministratorSignInPreservesLocalProductAccess() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
-        let client = MockCowboyServiceClient()
+        persistence.settings.controllerURL = "https://matrix.example"
+        let client = MockMatrixServiceClient()
         client.status = AccountStatus(
             phase: .localOwner,
             account: "local",
@@ -441,7 +441,7 @@ struct AppModelTests {
         )
 
         await model.refreshAllAndWait()
-        client.error = CowboyServiceClientError.requestFailed(401, "invalid credentials")
+        client.error = MatrixServiceClientError.requestFailed(401, "invalid credentials")
 
         #expect(model.signIn(account: "owner", password: "wrong", remember: true))
         await model.waitForAccountAction()
@@ -455,9 +455,9 @@ struct AppModelTests {
     @Test
     func signOutForgetsAutomaticCredentialBeforeCallingService() async {
         let persistence = MemoryPersistence()
-        persistence.settings.controllerURL = "https://cowboy.example"
+        persistence.settings.controllerURL = "https://matrix.example"
         let credentialStore = MemoryServiceCredentialStore()
-        credentialStore.credentials["https://cowboy.example"] = .init(
+        credentialStore.credentials["https://matrix.example"] = .init(
             account: "owner",
             password: "password"
         )
@@ -470,7 +470,7 @@ struct AppModelTests {
         #expect(model.signOut())
         await model.waitForAccountAction()
 
-        #expect(credentialStore.credentials["https://cowboy.example"] == nil)
+        #expect(credentialStore.credentials["https://matrix.example"] == nil)
         #expect(!model.savedLoginAvailable)
     }
 }
@@ -480,7 +480,7 @@ private func installedStatus(running: Bool) -> InstalledStatus {
         isInstalled: true,
         version: "1.2.3",
         location: "/state",
-        serviceOrigin: "https://cowboy.example",
+        serviceOrigin: "https://matrix.example",
         machineID: "macbook-air",
         launchAgentLabel: "xyz.stormbird.matrix-machine",
         launchAgentPath: "/Users/test/Library/LaunchAgents/xyz.stormbird.matrix-machine.plist",

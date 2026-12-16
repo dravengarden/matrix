@@ -26,7 +26,7 @@ One JSON object per line in `models/observations/<yyyy-mm>.jsonl`:
 - `lineage` identifies the underlying run. The publisher's page, its API, its
   mirror and a news article about it share one lineage.
 - `provenance`: `independent` (publisher ran it), `third_party` (reproduction),
-  `vendor` (self-reported), `internal` (Cowboy pilot).
+  `vendor` (self-reported), `internal` (Matrix pilot).
 - `axis`: `capability` and `cost` feed scores; `preference` (arena Elo) and
   `adoption` (usage share) are recorded for the report only.
 - Cost observations use `axis = "cost"` and a metric that says what is

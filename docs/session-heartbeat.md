@@ -17,7 +17,7 @@ A wake after the cache expired re-writes the whole context: with 1-hour
 retention a cache write is priced at about 2x base input against 0.1x for a
 read, so one miss on a 650k context costs about as much as 20 warm reads.
 Idle rollover (`docs/context-rollover.md`) does not help here: it only runs
-on an owner-authored prompt, while a notice wake is Cowboy-authored.
+on an owner-authored prompt, while a notice wake is Matrix-authored.
 
 Measured on the planner session that motivated this design: 44 turns,
 98.2M cached-read tokens, 0.56M cache-write tokens, 0.25M output. A turn that
@@ -60,7 +60,7 @@ detected by section 3.5).
 
 ## 3. Mechanism
 
-A **heartbeat** is a Cowboy-authored prompt into an idle planner, sent just
+A **heartbeat** is a Matrix-authored prompt into an idle planner, sent just
 before its prompt cache would expire, that the planner answers with `ok`.
 It refreshes the cache (Anthropic cache entries are refreshed when read) and
 carries a compact status digest of the planner's open watches, so the same
@@ -233,7 +233,7 @@ planner chains run with heartbeats disabled (shadow-recorded only), so the
 cold wake rate without heartbeats is measured rather than assumed. The arm is
 removed once two consecutive weekly reports agree.
 
-**Recurring check.** A Cowboy-owned skill `cache-heartbeat-audit` reads
+**Recurring check.** A Matrix-owned skill `cache-heartbeat-audit` reads
 `cache.heartbeat_report` and the events, computes the table above for the
 last 7 days, lists anomalies (missed heartbeats with reasons, extra-request
 heartbeats, wasted chains, learned-ttl drops) and recommends parameter
@@ -361,7 +361,7 @@ heartbeat until every gate below holds for a Provider and account.
    invalidation causes weekly.
 7. **Adapter feasibility spike (Claude).** With disposable fixtures and a
    scripted model API, determine whether the Claude runtime can issue a
-   Cowboy-owned refresh that is exactly one provider attempt, with no tool
+   Matrix-owned refresh that is exactly one provider attempt, with no tool
    execution, hooks, retries, compaction or transcript mutation, on the
    native conversation's current prefix, and report the rendered-prefix
    comparison it can perform. Outcome: a documented yes with the mechanism,

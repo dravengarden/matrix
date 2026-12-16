@@ -1171,7 +1171,7 @@ closed gate without a per-account read. Matrix MCP exposes the state read (`acco
 open, navigate, snapshot and hibernate through `control.apply` with the same receipts as other
 account operations, per the MCP discovery rule in `AGENTS.md`.
 
-Device settings (Machine-enforced, `cowboy config`, reload class `Live`:
+Device settings (Machine-enforced, `matrix config`, reload class `Live`:
 a changed value applies to the next `open`; running units keep the
 properties they were started with; bounds enforced by the schema):
 

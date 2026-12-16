@@ -13,7 +13,7 @@ assistant messages.
 The transcript's loading row and the session status spinner both correctly
 consume `busy`. The missing signal was in the ACP client: it forwarded ordinary
 `session/update` notifications, but tracked execution only through the lifetime
-of a Cowboy-issued `session/prompt` request. Those lifetimes differ when the
+of a Matrix-issued `session/prompt` request. Those lifetimes differ when the
 Claude SDK autonomously resumes after a background task completes.
 
 ## State ownership
@@ -45,7 +45,7 @@ one prompt and one turn completion. Further tests cover late idle, permission
 waits, failure preservation, replay suppression, and session/provider isolation.
 
 This is a Machine/worker change using the existing runtime status protocol.
-Deploy `cowboy-machine-release` through the machine maintenance transaction;
+Deploy `matrix-machine-release` through the machine maintenance transaction;
 new or safely replaced workers subscribe when establishing their ACP session.
 Existing clients consume the corrected status without a Web release.
 
@@ -72,7 +72,7 @@ ambient and count as activity.
   counts non-ambient tasks for the bound native session, and reports changes
   through `AgentSink::set_background_tasks`. Attaching a native session resets
   the level because the SDK sends none at startup.
-- The count crosses the runtime wire as the Cowboy-owned update
+- The count crosses the runtime wire as the Matrix-owned update
   `cowboy_background_tasks` (not a new `RuntimeEvent` variant, which an older
   peer could not decode) and as the optional `WorkerSnapshot.background_tasks`
   so a Controller reconnect restores it.

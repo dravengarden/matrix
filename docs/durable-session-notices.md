@@ -37,7 +37,7 @@ first, plus design fixes. Open before revision 2:
 The goal is a reliable "plan with one agent, execute with another" loop across
 Providers, for example a Claude planner handing a plan to a Codex
 `sol-6-2-medium` session and answering its questions. A full *Supervised
-Delegation* protocol (delegation records, child report actions, Cowboy-authored
+Delegation* protocol (delegation records, child report actions, Matrix-authored
 child prompts, turn ledgers) went through five high-risk design reviews without
 converging: every revision had to reach deeper into Matrix internals (turn
 identity, delivery paths, Clear, deletion writers). On 2026-12-04 the owner
@@ -56,7 +56,7 @@ watched session.
 
 ## 1. Current behavior (unchanged semantics)
 
-`control.apply queue.submit` with `notify:true` (or `cowboy session prompt
+`control.apply queue.submit` with `notify:true` (or `matrix session prompt
 --notify`) watches the prompt's own turn: the first `TurnEnd` after its echoed
 user message. When it ends, Matrix queues one `[Matrix] Session … finished the
 turn for your message …` prompt into the sender with the stop reason and the
@@ -297,7 +297,7 @@ click, preserving the existing `#task=` navigation for ordinary alerts.
 1. **Mechanism:** migrations (Postgres and SQLite), watch admission and
    replay, `sessions.create notify`, committed-evidence settlement, `TurnEnd`
    hook and reconcile pass, notice kind and recovery, reminders, docs
-   (`agent-api.md`, help text, CLI `--notify` on `cowboy session create`).
+   (`agent-api.md`, help text, CLI `--notify` on `matrix session create`).
    Tests: restart before and after the watch row; replay reporting the watch
    state; old-generation receipts; long turn whose echo left the hot window;
    interrupted, withdrawn, not delivered, cleared, gone and expired; `Crashed`

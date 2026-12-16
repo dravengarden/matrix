@@ -33,7 +33,7 @@ rather than evicting prior deletion decisions.
 
 Ordinary and bootstrap builds stay read-only. No request, CLI flag or runtime
 environment variable can enable their writer. The dedicated
-`cowboy-machine-writer-host-release` compiles the writer capability and exact
+`matrix-machine-writer-host-release` compiles the writer capability and exact
 clean Git revision into its native executable. On Hawk it also requires the
 administrator-owned component profile to select that exact native executable
 and matching schema-1 writer source, plus a valid existing root reader floor

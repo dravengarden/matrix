@@ -65,7 +65,7 @@ The redesign must move ownership, not add more `surface === "desktop"` branches.
 
 ## Interaction model
 
-The user should be fast with basic Vim knowledge and no Cowboy-specific memory.
+The user should be fast with basic Vim knowledge and no Matrix-specific memory.
 
 ### Universal motions
 

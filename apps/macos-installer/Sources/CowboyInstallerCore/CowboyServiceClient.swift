@@ -45,12 +45,13 @@ public final class URLSessionHTTPTransport: ServiceHTTPTransport, @unchecked Sen
         var (data, response) = try await session.data(for: signed)
         if let rejection = response as? HTTPURLResponse,
            rejection.statusCode == 401,
-           rejection.value(forHTTPHeaderField: "x-cowboy-device-proof") == "required" {
+           (rejection.value(forHTTPHeaderField: "x-matrix-device-proof") == "required"
+               || rejection.value(forHTTPHeaderField: "x-cowboy-device-proof") == "required") {
             let refreshed = try await deviceProof.sign(request, session: session, refresh: true)
             (data, response) = try await session.data(for: refreshed)
         }
         guard let response = response as? HTTPURLResponse else {
-            throw CowboyServiceClientError.invalidResponse
+            throw MatrixServiceClientError.invalidResponse
         }
         return ServiceHTTPResponse(statusCode: response.statusCode, data: data)
     }
@@ -77,7 +78,7 @@ public final class URLSessionHTTPTransport: ServiceHTTPTransport, @unchecked Sen
     }
 }
 
-public protocol CowboyServiceClient: Sendable {
+public protocol MatrixServiceClient: Sendable {
     func accountStatus(controllerURL: String) async throws -> AccountStatus
     func signIn(controllerURL: String, account: String, password: String) async throws -> AccountStatus
     func oidcAuthorizationRequest(
@@ -110,7 +111,7 @@ public protocol CowboyServiceClient: Sendable {
     ) async throws
 }
 
-public enum CowboyServiceClientError: LocalizedError, Equatable {
+public enum MatrixServiceClientError: LocalizedError, Equatable {
     case invalidControllerURL
     case invalidResponse
     case invalidAuthenticationCallback
@@ -151,7 +152,7 @@ public enum CowboyServiceClientError: LocalizedError, Equatable {
     }
 }
 
-public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecked Sendable {
+public final class URLSessionMatrixServiceClient: MatrixServiceClient, @unchecked Sendable {
     public static let nativeCallbackScheme = "xyz.stormbird.matrix.manager"
     private static let acceptedCallbackSchemes: Set<String> = [
         "xyz.stormbird.matrix.manager",
@@ -179,10 +180,10 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
     ) async throws -> AccountStatus {
         let account = account.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !account.isEmpty, !password.isEmpty else {
-            throw CowboyServiceClientError.credentialsRequired
+            throw MatrixServiceClientError.credentialsRequired
         }
         let product: ProductAuthStatusDTO = try await get(controllerURL, path: "/api/auth/status")
-        guard !product.setupRequired else { throw CowboyServiceClientError.setupRequired }
+        guard !product.setupRequired else { throw MatrixServiceClientError.setupRequired }
         let credentials = CredentialsDTO(account: account, password: password)
         if product.me?.authEnabled != false {
             let _: ProductMeDTO = try await post(
@@ -208,7 +209,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
         guard Self.validProviderID(provider.id),
               provider.startPath == Self.providerStartPath(provider.id) || usesLegacyRoutes
         else {
-            throw CowboyServiceClientError.invalidResponse
+            throw MatrixServiceClientError.invalidResponse
         }
         let verifier = try Self.pkceVerifier()
         let digest = SHA256.hash(data: Data(verifier.utf8))
@@ -218,7 +219,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
             url: serviceEndpoint.url,
             resolvingAgainstBaseURL: false
         ) else {
-            throw CowboyServiceClientError.invalidControllerURL
+            throw MatrixServiceClientError.invalidControllerURL
         }
         components.queryItems = [
             URLQueryItem(name: "client", value: "macos-manager"),
@@ -226,7 +227,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
             URLQueryItem(name: "callback_scheme", value: Self.nativeCallbackScheme),
         ]
         guard let launchURL = components.url else {
-            throw CowboyServiceClientError.invalidControllerURL
+            throw MatrixServiceClientError.invalidControllerURL
         }
         return OidcAuthorizationRequest(
             providerID: provider.id,
@@ -244,7 +245,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
         codeVerifier: String
     ) async throws -> AccountStatus {
         guard Self.validProviderID(providerID), !usesLegacyRoutes || providerID == "cardea" else {
-            throw CowboyServiceClientError.invalidAuthenticationCallback
+            throw MatrixServiceClientError.invalidAuthenticationCallback
         }
         guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
               let scheme = components.scheme,
@@ -255,14 +256,14 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
               components.password == nil,
               components.fragment == nil
         else {
-            throw CowboyServiceClientError.invalidAuthenticationCallback
+            throw MatrixServiceClientError.invalidAuthenticationCallback
         }
         let queryItems = components.queryItems ?? []
         guard queryItems.allSatisfy({ ["code", "error"].contains($0.name) }) else {
-            throw CowboyServiceClientError.invalidAuthenticationCallback
+            throw MatrixServiceClientError.invalidAuthenticationCallback
         }
         if queryItems.contains(where: { $0.name == "error" }) {
-            throw CowboyServiceClientError.authenticationCancelled
+            throw MatrixServiceClientError.authenticationCancelled
         }
         let codes = queryItems.filter { $0.name == "code" }.compactMap(\.value)
         guard codes.count == 1,
@@ -276,7 +277,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
                       || byte == 46
               })
         else {
-            throw CowboyServiceClientError.invalidAuthenticationCallback
+            throw MatrixServiceClientError.invalidAuthenticationCallback
         }
         let _: ProductMeDTO = try await post(
             controllerURL,
@@ -322,7 +323,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
     public func machine(controllerURL: String, machineID: String) async throws -> ManagedMachineSummary {
         let machines: [ManagedMachineSummary] = try await get(controllerURL, path: "/api/machines")
         guard let machine = machines.first(where: { $0.id == machineID }) else {
-            throw CowboyServiceClientError.machineNotFound(machineID)
+            throw MatrixServiceClientError.machineNotFound(machineID)
         }
         return machine
     }
@@ -438,7 +439,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
         guard (200..<300).contains(response.statusCode) else {
             let message = String(data: response.data, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw CowboyServiceClientError.requestFailed(
+            throw MatrixServiceClientError.requestFailed(
                 response.statusCode,
                 String(message.suffix(2_000))
             )
@@ -449,7 +450,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
         do {
             return try decoder.decode(Response.self, from: response.data)
         } catch {
-            throw CowboyServiceClientError.invalidResponse
+            throw MatrixServiceClientError.invalidResponse
         }
     }
 
@@ -464,10 +465,10 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
               components.fragment == nil,
               scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1", "::1"].contains(host))
         else {
-            throw CowboyServiceClientError.invalidControllerURL
+            throw MatrixServiceClientError.invalidControllerURL
         }
         components.path = path
-        guard let url = components.url else { throw CowboyServiceClientError.invalidControllerURL }
+        guard let url = components.url else { throw MatrixServiceClientError.invalidControllerURL }
         var origin = "\(scheme)://\(host.contains(":") ? "[\(host)]" : host)"
         if let port = components.port {
             origin += ":\(port)"
@@ -482,7 +483,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
     private static func pkceVerifier() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
-            throw CowboyServiceClientError.secureRandomnessUnavailable
+            throw MatrixServiceClientError.secureRandomnessUnavailable
         }
         return base64URL(Data(bytes))
     }

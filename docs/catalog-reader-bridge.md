@@ -107,7 +107,7 @@ block is independent of this narrow backport.
 Read-only inspection uses the same Catalog reader:
 
 ```sh
-cowboy serve --check-plugin-catalog \
+matrix serve --check-plugin-catalog \
   --data-dir /absolute/service-data \
   --plugin-catalog-dir /absolute/catalog
 ```
@@ -170,7 +170,7 @@ From the repository root in its pinned shell:
 ```sh
 nix develop -c env -u COWBOY_PROVIDER_PACKAGE_PATH cargo test --lib --locked plugin_catalog::tests
 nix develop -c env -u COWBOY_PROVIDER_PACKAGE_PATH cargo test --lib --locked
-nix build .#cowboy-controller-release --no-link
+nix build .#matrix-controller-release --no-link
 ```
 
 The Nix artifact must come from a clean committed worktree. Building, signing

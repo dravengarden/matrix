@@ -10,7 +10,7 @@ CLI remains supported for people, unavailable capabilities and host operations.
 Matrix owns live session state; [Zion](https://github.com/dravengarden/zion) owns durable historical evidence. Native
 agents own execution and conversation state. The MCP surface gives an agent
 bounded access to Matrix's sessions, queue, usage, documents and managed calls.
-The `cowboy review` CLI remains a single-command shortcut to the same review
+The `matrix review` CLI remains a single-command shortcut to the same review
 contract. Neither surface creates a second review engine or memory store.
 
 The goal is the smallest resident surface that still lets one tool call do a
@@ -78,11 +78,11 @@ additive scope works through the existing Machine action gate; it does not
 require a worker generation change.
 
 ```text
-agent ── stdio MCP ──> cowboy mcp ── COWBOY_CALL_CONTEXT socket ──> Machine gateway
+agent ── stdio MCP ──> matrix mcp ── MATRIX_CALL_CONTEXT socket ──> Machine gateway
       ── authenticated Machine channel ──> Controller: authorize, then act
 ```
 
-`cowboy mcp` reuses the managed-call gateway every ordinary session already has.
+`matrix mcp` reuses the managed-call gateway every ordinary session already has.
 It adds no credential: the Controller accepts an action only on the grant
 installed for that Machine connection and after re-deriving authority from the
 live parent worker. Each `tools/call` is one gateway exchange; the server holds
@@ -114,7 +114,7 @@ closed managed-call `Action` enum. Compatibility is explicit:
 - Discovery reports that authenticated grant's capabilities. A remote session's
   runtime Machine may have a different protocol from its execution Machine;
   querying the runtime's connection would advertise the wrong surface.
-- `cowboy mcp` probes `agent_status` once at startup. Outside a Matrix session,
+- `matrix mcp` probes `agent_status` once at startup. Outside a Matrix session,
   with invalid wiring or an explicitly unsupported peer, it advertises no tools
   or resources. A bound parent whose gateway is starting or reconnecting retains
   the four compact tool definitions: worker readiness can depend on MCP
@@ -198,8 +198,8 @@ dispatch path before launching work:
 
 | Expected work | Dispatch path | Parent turn behavior |
 | --- | --- | --- |
-| Long (>3–5 min heuristic) **read-only** work (reviews, design reviews, broad history/code analyses) | `calls.start` / `review.start` with `notify:true` (CLI: `--notify`) | End the turn cleanly instead of polling `calls.wait`; read `calls.result` when the durable `[Cowboy]` notice arrives. |
-| Long **write** work (edits, builds, multi-step fixes in another scope) | Independent isolated session in its own worktree (`sessions.create` + `queue.submit` with `notify:true`, or `cowboy session prompt --notify`) | End the turn cleanly and act when the peer `[Cowboy]` completion notice arrives. |
+| Long (>3–5 min heuristic) **read-only** work (reviews, design reviews, broad history/code analyses) | `calls.start` / `review.start` with `notify:true` (CLI: `--notify`) | End the turn cleanly instead of polling `calls.wait`; read `calls.result` when the durable `[Matrix]` notice arrives. |
+| Long **write** work (edits, builds, multi-step fixes in another scope) | Independent isolated session in its own worktree (`sessions.create` + `queue.submit` with `notify:true`, or `matrix session prompt --notify`) | End the turn cleanly and act when the peer `[Matrix]` completion notice arrives. |
 | Short critical-path work (<3–5 min) that belongs inside the active turn | Native subagents (Codex `spawn_agent`+`wait_agent`, Claude `Task`) | Wait inline inside the active turn. |
 
 Never abort, reset, or force-compact an in-flight native turn to avoid cache
@@ -228,15 +228,15 @@ already being claimed or handed off to the worker before its echo lands,
 `notice_dispatching` — wait for the incoming notice turn or retry
 `calls.result` once the notice echoes. `calls.inspect` remains the authority. The option is opt-in: an agent that
 already polls would otherwise spend an extra turn. The CLI takes the same choice
-as `--notify` on `cowboy review` (which then returns right after admission) and
-on `cowboy codex`/`cowboy claude`; Review 1.0.6 guidance starts reviews this way
+as `--notify` on `matrix review` (which then returns right after admission) and
+on `matrix codex`/`matrix claude`; Review 1.0.6 guidance starts reviews this way
 because a shell command cannot outlive its tool timeout.
 
 ### Session completion notices
 
 A session that hands work to another of its owner's sessions (not a managed
 call: the peer edits, tests and commits in its own worktree and context) uses
-`control.apply` `queue.submit` with `notify:true`, or `cowboy session prompt
+`control.apply` `queue.submit` with `notify:true`, or `matrix session prompt
 --notify` from inside a session (it calls the same action through the session's
 Agent API grant, so the Controller knows the sender and no product login is
 needed). Only a non-empty next-turn prompt to another ordinary session is
@@ -339,7 +339,7 @@ non-negative integer in milliseconds.
 Creation still requires `body.initial_prompt`. The receipt reports the
 effective window as `waited_ms` and the caller's cap as `wait_limit_ms`.
 Codex, Claude Code and Antigravity can wait up to 60,000 ms on a negotiated
-Machine protocol 63 connection with an updated `cowboy mcp`. Other Providers
+Machine protocol 63 connection with an updated `matrix mcp`. Other Providers
 and older paths use an asynchronous watch (both values are zero). Claude
 Code's own MCP timeout has yet to be measured. Dispatch time can shorten the
 inline window so the Controller has time to save its receipt. A zero request
@@ -410,7 +410,7 @@ history still counts against the watch's reminder limit.
 `stopped`, or `unknown` (removed, moved to drafts, or evidence that left the
 bounded hot window), and 404 for a deleted session. `?wait_ms=N` (at most
 50,000) answers as soon as the prompt is no longer queued or running, so any
-installed CLI can wait with `cowboy api GET`. `cowboy session wait <session>
+installed CLI can wait with `matrix api GET`. `matrix session wait <session>
 <prompt>` loops over it (default 540 s) and prints one JSON line.
 
 `GET /api/sessions/{id}/watches` lists the sender session's active watches.
@@ -687,8 +687,8 @@ restrictions.
 `GET /api/provider-accounts/{account_id}/usage`. Explicit
 `control.apply("usage.refresh",{account:account_id})` or `POST` to that URL
 waits for the bounded, coalesced refresh. CLI equivalents are
-`cowboy account usage ACCOUNT_ID` and
-`cowboy account usage ACCOUNT_ID --refresh`. Missing quota stays unknown.
+`matrix account usage ACCOUNT_ID` and
+`matrix account usage ACCOUNT_ID --refresh`. Missing quota stays unknown.
 Unsupported Providers can still show a matching session's signed
 `session_rate_limits` projection; context tokens and cost are not quota.
 `usage.read("anthropic")` continues to mean the Service account, even when an
@@ -798,7 +798,7 @@ default field, an enrolled, non-system session tries the authenticated
 parent's eligible runtime (if any), then the Controller's Provider-specific
 preferred runtime order
 (`--provider-preferred-runtime-machine` or
-`COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then a sole permitted runtime
+`MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then a sole permitted runtime
 from `--provider-runtime-machine` if project policy permits it, before the
 ordinary Service default/local placement. Explicit selections still win; preferences never
 override hard Provider restrictions or `project-placement.json`.
@@ -880,7 +880,7 @@ interrupt the operation it is trying to observe.
 
 A parent's reach also depends on where it executes, read from its execution
 binding rather than its runtime Machine. A parent executing on a Machine named
-in `COWBOY_COLOCATED_MACHINES` is already inside the Controller host's trust
+in `MATRIX_COLOCATED_MACHINES` is already inside the Controller host's trust
 boundary and is unaffected, including a Claude runtime on OVH executing on Hawk.
 Any other parent gets `machine_scope_denied` from `control.apply` when it
 targets a session executing elsewhere, creates or stages a session on another
@@ -925,7 +925,7 @@ cache.
 `configuration.service` returns the stored file revision and overrides.
 `configuration.service_set` accepts that revision plus declared dotted keys;
 null removes an override. It uses the same interprocess lock, validation,
-history, atomic rename and fsync as `cowboy config install`. A stale revision is
+history, atomic rename and fsync as `matrix config install`. A stale revision is
 refused; unrelated overrides remain, while TOML formatting/comments may be
 normalized. The existing Service watcher owns live activation; restart fields
 wait for restart. Use `configuration.read("service")` to observe effective
@@ -1217,7 +1217,7 @@ native generations. The native home and existing session bindings are
 untouched. No login, code, credential input or credential output is exposed.
 
 ```sh
-cowboy account promote-native-login ACCOUNT_ID --machine MACHINE_ID --operation OPERATION_ID
+matrix account promote-native-login ACCOUNT_ID --machine MACHINE_ID --operation OPERATION_ID
 ```
 
 HTTP: `POST /api/provider-accounts/{account_id}/promote-native-login` with
@@ -1324,8 +1324,8 @@ HTTP equivalents are `GET` /
 `POST /api/provider-accounts/{account_id}/revocation` and
 `POST /api/provider-accounts/{account_id}/revocation/reconcile`. Start requires
 `{operation, dataset, expected_revision}`; reconcile requires `{dataset}` from
-the current registry read. CLI equivalents are `cowboy account revoke`,
-`cowboy account revocation` and `cowboy account reconcile`; their `--help` lists
+the current registry read. CLI equivalents are `matrix account revoke`,
+`matrix account revocation` and `matrix account reconcile`; their `--help` lists
 required flags. The UI retains uncertain revocation metadata, offers status and
 retry after remount, and lists offline/unconfirmed targets. Only confirmed
 completion clears the pending status. The account remains permanently disabled;
@@ -1380,7 +1380,7 @@ quota rotation, account fallback or automated native-login retry is performed.
 `accounts.login_options(account_id,machine_id)` discovers native-login readiness
 through the existing read tool. HTTP and CLI clients use
 `GET /api/provider-accounts/{account_id}/login?machine_id=...` (including
-`cowboy api` with that path). The response contains the installed version and
+`matrix api` with that path). The response contains the installed version and
 digest, method IDs, availability and stable blocking reason codes. Ownership is
 checked before Machine lookup. It uses only local registry, enrollment, signed
 catalog and connection state: no vendor probes, vault creation or native
@@ -1683,15 +1683,15 @@ keep the existing not-found behavior.
 The authenticated CLI exposes the same native login flow:
 
 ```sh
-cowboy account list
-cowboy account update --operation CHANGE_ID --dataset DATASET --expected-revision REVISION < metadata-change.json
-cowboy account login-options ACCOUNT_ID --machine MACHINE_ID
-cowboy account login ACCOUNT_ID --machine MACHINE_ID \
+matrix account list
+matrix account update --operation CHANGE_ID --dataset DATASET --expected-revision REVISION < metadata-change.json
+matrix account login-options ACCOUNT_ID --machine MACHINE_ID
+matrix account login ACCOUNT_ID --machine MACHINE_ID \
   --provider-version VERSION --generation-digest DIGEST --method METHOD --operation OPERATION_ID
-cowboy account receipt OPERATION_ID
-cowboy account events PROVIDER_ID REQUEST_ID
-cowboy account submit-code PROVIDER_ID REQUEST_ID < private-code-file
-cowboy account cancel OPERATION_ID
+matrix account receipt OPERATION_ID
+matrix account events PROVIDER_ID REQUEST_ID
+matrix account submit-code PROVIDER_ID REQUEST_ID < private-code-file
+matrix account cancel OPERATION_ID
 ```
 
 Use the exact installed version, digest and method returned by discovery.
@@ -1705,7 +1705,7 @@ Named HTTP starts without `operation` are rejected before dispatch.
 cancellation before attempting Machine cleanup. CLI cancellation uses this same
 route, including after an uncertain start. Cancellation intent is not proof of
 process exit or revocation of a previously committed subscription. Commands
-reuse `cowboy login` credentials and accept `--origin` for multiple Services.
+reuse `matrix login` credentials and accept `--origin` for multiple Services.
 Code submission reads one bounded value from stdin and has no code argument.
 Events may contain private sign-in links; they should not be published as logs.
 Metadata input uses the same `AccountChange` union as MCP (`create`, `rename`,
@@ -1740,14 +1740,14 @@ and arguments `{account_id,request_id}`; this resolves and cancels the original
 operation, even when it originated in another parent session. Observe the
 original reference with `login_status` after uncertainty; no new login is
 dispatched. CLI equivalents are
-`cowboy account logins ACCOUNT [--after-machine ID] [--limit N]`,
-`cowboy account login-status ACCOUNT REQUEST` and
-`cowboy account cancel-request ACCOUNT REQUEST`. Existing metadata, preferences,
+`matrix account logins ACCOUNT [--after-machine ID] [--limit N]`,
+`matrix account login-status ACCOUNT REQUEST` and
+`matrix account cancel-request ACCOUNT REQUEST`. Existing metadata, preferences,
 login-start, revocation and reconciliation commands remain the write surfaces.
 OAuth challenges and secret submission continue through the authenticated UI or
 bounded CLI stdin; raw secrets are not added to MCP arguments or receipts.
 Service-scoped Provider authentication keeps its signed Provider UI and
-authenticated `cowboy api` routes for Providers without a retired legacy card;
+authenticated `matrix api` routes for Providers without a retired legacy card;
 the named-account MCP commands do not change those shared credentials. These are
 on-demand account helpers within the existing four tools.
 
@@ -2082,7 +2082,7 @@ request/account/Provider/Machine scope. It does not change the live executor
 `status`, prove worker exit, or authorize a session. A failed journal read
 returns an error rather than silently reporting no grant.
 
-`cowboy session new PROVIDER --subscription ACCOUNT_ID` explicitly selects a
+`matrix session new PROVIDER --subscription ACCOUNT_ID` explicitly selects a
 subscription independently of `--machine` and `--runtime-machine`. Omitting it
 uses the server's defaults; `--subscription default` explicitly selects legacy
 authentication. Server admission remains authoritative and refuses named
@@ -2229,7 +2229,7 @@ its original receipt. Agents still cannot write this scope
 legacy state in a new context. Only a native fork can inherit surviving
 legacy state. Continuations, linked copies and other new sessions do not.
 
-The authenticated CLI can use `cowboy api` against `GET /api/preferences/about`
+The authenticated CLI can use `matrix api` against `GET /api/preferences/about`
 and `PUT /api/preferences`, supplying the returned dataset ID as the body field
 `dataset` (or HTTP header `x-cowboy-dataset`) and an `operation` alongside the
 update fields. UI, CLI and MCP reach the same typed domain writer. Display
@@ -2276,7 +2276,7 @@ Review remains optional and normally skipped. The reply contract asks for
 actionable findings with location, trigger, impact and fix, with no fixed count
 or one-line cap. An incomplete, failed or truncated review is not a clean
 review. The CLI resolves its current Git root (or explicit `--root`), and an
-unresolved admission prints the original request id for `cowboy call observe`.
+unresolved admission prints the original request id for `matrix call observe`.
 
 ## Contained runtime
 
@@ -2315,7 +2315,7 @@ dispatcher.
 ## Stages
 
 0. **Read-only (implemented).** Protocol 30, `matrix_status`, `matrix_read`, the
-   operations above, `cowboy mcp`. Activation needs a Controller release and a
+   operations above, `matrix mcp`. Activation needs a Controller release and a
    Machine maintenance release with an accepted worker pin for the wire floor.
 1. **Explicit writes (implemented).** Protocol 31, four tools, calls and
    documents with their own receipts. Matrix's in-memory staged batch is not
@@ -2323,7 +2323,7 @@ dispatcher.
    durable admission ledger with explicit uncertain outcomes (stage 3).
 2. **Automatic delivery (implemented).** Ordinary Codex and Claude sessions
    register the session Matrix MCP without changing user configuration or
-   copying gateway credentials. Local sessions inherit `COWBOY_CALL_CONTEXT`;
+   copying gateway credentials. Local sessions inherit `MATRIX_CALL_CONTEXT`;
    Codex Remote uses native MCP `environment_id`, and Claude Remote uses its
    existing target MCP relay. Codex asks native for configured server names once
    and uses `cowboy`, or a free `cowboy_session` suffix when that name exists;
@@ -2374,11 +2374,11 @@ receipt, never a new operation or an automatic queue/interrupt fallback.
 Self-steering through MCP is refused because it can preempt the caller's tool.
 
 The CLI exposes
-`cowboy session prompt SESSION TEXT --delivery current_turn
+`matrix session prompt SESSION TEXT --delivery current_turn
 --operation ID`
 (also `next_turn` and `interrupt`, plus independent `--front`). It prints the
 operation before submission and reports the actual response.
-`cowboy session delivery SESSION ID` reads that original receipt. HTTP accepts
+`matrix session delivery SESSION ID` reads that original receipt. HTTP accepts
 the same fields at `POST /api/sessions/{id}/prompt`; current-turn delivery
 requires an operation ID. Its receipt is available at
 `GET /api/sessions/{id}/delivery/{operation}` or MCP `queue.delivery_receipt`.
@@ -2413,7 +2413,7 @@ completion. Uncertain cancellation or settlement leaves a durable queue hold.
 After inspecting the transcript and original receipt, `queue.release_hold`
 accepts the matching operation on an idle worker. It never resends the message.
 Legacy `force` keeps its old semantics. CLI captures the exact target for native
-delivery; `cowboy session queue-policy SESSION` reads options and accepts
+delivery; `matrix session queue-policy SESSION` reads options and accepts
 `--mode MODE --revision N` to update them. `release-delivery-hold` is the same
 explicit recovery action.
 

@@ -1,12 +1,12 @@
 schema = 1
 slug = "cowboy-architecture"
-title = "Cowboy Architecture"
+title = "Matrix Architecture"
 cover = "liveview-cover-portrait.webp"
 backdrop = "liveview-cover.webp"
 source = "architecture"
-description = "Architecture, protocols, storage, deployment, and operations for Cowboy."
+description = "Architecture, protocols, storage, deployment, and operations for Matrix."
 collection = "Project Docs"
-author = "Cowboy maintainers"
+author = "Matrix maintainers"
 tags = ["agent-systems", "architecture", "rust", "distributed-systems"]
 
 [layout]

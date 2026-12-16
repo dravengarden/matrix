@@ -8,7 +8,7 @@ struct InstallerBackendTests {
     func enrollmentTokenUsesAnonymousPipeInsteadOfArguments() async throws {
         let fileManager = FileManager.default
         let directory = fileManager.temporaryDirectory
-            .appendingPathComponent("CowboyInstallerBackendTests.\(UUID().uuidString)")
+            .appendingPathComponent("MatrixInstallerBackendTests.\(UUID().uuidString)")
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: directory) }
         let argumentsURL = directory.appendingPathComponent("arguments")

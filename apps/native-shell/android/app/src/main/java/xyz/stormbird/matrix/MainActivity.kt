@@ -58,7 +58,7 @@ class MainActivity : TauriActivity() {
   }
 
   // Android 15+ always draws apps edge-to-edge, so the WebView would sit under
-  // the status bar, navigation bar, display cutout and IME. The remote Cowboy
+  // the status bar, navigation bar, display cutout and IME. The remote Matrix
   // UI lays out against its own viewport (`interactive-widget=resizes-content`)
   // and has no Android safe-area contract, so shrink the WebView's container to
   // the visible area instead. The IME inset makes the viewport resize when the
@@ -127,7 +127,7 @@ class MainActivity : TauriActivity() {
     const val MATRIX_ORIGIN = "https://matrix.stormbird.xyz"
     const val LEGACY_COWBOY_ORIGIN = "https://cowboy.stormbird.xyz"
     val TRUSTED_ORIGINS = setOf(MATRIX_ORIGIN, LEGACY_COWBOY_ORIGIN)
-    const val THEME_BRIDGE = "cowboyAndroidThemeColor"
+    const val THEME_BRIDGE = "matrixAndroidThemeColor"
     // Matches web/index.html's initial theme-color metas.
     val LIGHT_SURFACE = Color.parseColor("#f7fdff")
     val DARK_SURFACE = Color.parseColor("#101014")

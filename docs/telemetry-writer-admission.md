@@ -12,7 +12,7 @@ continuity. Production configuration remains unchanged.
 ## Independent host policy
 
 The Controller accepts `--telemetry-writer-policy /absolute/private/writer.json`
-or `COWBOY_TELEMETRY_WRITER_POLICY`. It requires the exact Service identity and
+or `MATRIX_TELEMETRY_WRITER_POLICY`. It requires the exact Service identity and
 durable Service store before starting. The Machine independently reads optional
 `<state-dir>/telemetry-writer-policy.json` when opening its Plugin journal. The
 file is outside `plugin-operations`; it is configuration, not recovery evidence.

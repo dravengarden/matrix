@@ -8,7 +8,7 @@ import { formatLogfmt, renderMarkdown, runPeriodicAudit } from "./periodic-audit
 import { buildCatalog, digest, readObservations } from "./score.ts";
 
 test("periodic audit aggregates catalog, routing, live ledger drift and harness upgrades", async () => {
-  const root = mkdtempSync(join(tmpdir(), "cowboy-periodic-audit-"));
+  const root = mkdtempSync(join(tmpdir(), "matrix-periodic-audit-"));
   try {
     mkdirSync(join(root, "models/observations"), { recursive: true });
     mkdirSync(join(root, "models/field"), { recursive: true });
@@ -131,7 +131,7 @@ values = { model = "gpt-6.2-sol", reasoning_effort = "max" }
     writeFileSync(join(root, "models/catalog.json"), JSON.stringify(cat, null, 2));
 
     // Create a minimal Controller SQLite ledger with 5 reviews showing +60% token drift.
-    const dbPath = join(root, "cowboy.sqlite3");
+    const dbPath = join(root, "matrix.sqlite3");
     const db = new Database(dbPath);
     db.exec(`CREATE TABLE managed_agent_calls (
       state TEXT,
@@ -227,7 +227,7 @@ values = { model = "gpt-6.2-sol", reasoning_effort = "max" }
 });
 
 test("periodic audit reports quota pressure alerts and burn rates", async () => {
-  const root = mkdtempSync(join(tmpdir(), "cowboy-periodic-quota-"));
+  const root = mkdtempSync(join(tmpdir(), "matrix-periodic-quota-"));
   try {
     mkdirSync(join(root, "models/observations"), { recursive: true });
     mkdirSync(join(root, "models/field"), { recursive: true });
@@ -361,7 +361,7 @@ values = { model = "gpt-6.2-sol", reasoning_effort = "max" }
 });
 
 test("periodic audit surfaces telemetry-coverage-drop regressions in reasons, markdown and logfmt", async () => {
-  const root = mkdtempSync(join(tmpdir(), "cowboy-periodic-cache-drop-"));
+  const root = mkdtempSync(join(tmpdir(), "matrix-periodic-cache-drop-"));
   try {
     mkdirSync(join(root, "models/observations"), { recursive: true });
     mkdirSync(join(root, "models/field"), { recursive: true });
@@ -431,7 +431,7 @@ values = { model = "gpt-6.2-sol", reasoning_effort = "max" }
       }),
     );
 
-    const dbPath = join(root, "cowboy.sqlite3");
+    const dbPath = join(root, "matrix.sqlite3");
     const db = new Database(dbPath);
     db.exec(`CREATE TABLE managed_agent_calls (state TEXT, document TEXT, request_document TEXT);
       CREATE TABLE turn_cache_facts (
@@ -479,7 +479,7 @@ values = { model = "gpt-6.2-sol", reasoning_effort = "max" }
 });
 
 test("periodic audit keeps incomplete backfill coverage drops provisional and out of action_needed", async () => {
-  const root = mkdtempSync(join(tmpdir(), "cowboy-periodic-cache-incomplete-"));
+  const root = mkdtempSync(join(tmpdir(), "matrix-periodic-cache-incomplete-"));
   try {
     mkdirSync(join(root, "models/observations"), { recursive: true });
     mkdirSync(join(root, "models/field"), { recursive: true });
@@ -549,7 +549,7 @@ values = { model = "gpt-6.2-sol", reasoning_effort = "max" }
       }),
     );
 
-    const dbPath = join(root, "cowboy.sqlite3");
+    const dbPath = join(root, "matrix.sqlite3");
     const db = new Database(dbPath);
     db.exec(`CREATE TABLE managed_agent_calls (state TEXT, document TEXT, request_document TEXT);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, provider_version TEXT, last_usage TEXT, config_preferences TEXT);
