@@ -43,6 +43,8 @@ pub struct EgressConnection {
     token: Arc<RetirementFence>,
     key: String,
     pending: Option<(String, Instant)>,
+    cap_announced: bool,
+    google_refresh_requested: bool,
     boot: Option<String>,
     refresh: tokio::time::Interval,
 }
@@ -56,8 +58,21 @@ impl EgressConnection {
             token,
             key,
             pending: None,
+            cap_announced: false,
+            google_refresh_requested: false,
             boot: None,
             refresh,
+        }
+    }
+    /// One-shot capability ping advertising [`GOOGLE_REFRESH_CAP`] so upgraded
+    /// Machines know they may send [`GOOGLE_REFRESH`] without breaking older
+    /// Controllers; older Machines ignore non-nonce pings.
+    pub fn take_capability_ping(&mut self) -> Option<Vec<u8>> {
+        if self.cap_announced {
+            None
+        } else {
+            self.cap_announced = true;
+            Some(GOOGLE_REFRESH_CAP.as_bytes().to_vec())
         }
     }
     pub async fn challenge(&mut self) -> Vec<u8> {
@@ -66,6 +81,7 @@ impl EgressConnection {
     }
     pub fn issue_now(&mut self) -> Vec<u8> {
         self.refresh.reset();
+        self.google_refresh_requested = false;
         let nonce = format!("{:032x}", rand::random::<u128>());
         self.pending = Some((nonce.clone(), Instant::now()));
         format!("{PREFIX}{nonce}").into_bytes()
@@ -77,7 +93,19 @@ impl EgressConnection {
         // A hint can only accelerate a challenge, never grant or extend evidence.
         if text == GOOGLE_REFRESH {
             if self.boot.is_some() && !self.token.is_retired() {
-                self.refresh.reset_after(RECHECK);
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(_, issued)| issued.elapsed() < REFRESH)
+                {
+                    // Defer recheck until the in-flight challenge completes so a
+                    // crossing refresh hint never causes a nonce mismatch that
+                    // drops Anthropic evidence.
+                    self.google_refresh_requested = true;
+                } else {
+                    self.google_refresh_requested = false;
+                    self.refresh.reset_after(RECHECK);
+                }
             }
             return true;
         }
@@ -87,7 +115,8 @@ impl EgressConnection {
         // The resident sends an empty frame when its route monitor fires.
         // Only accelerate recovery on a connection that proved its identity.
         // Malformed replies and legacy residents keep the normal cadence.
-        if raw.is_empty() && self.boot.is_some() && !self.token.is_retired() {
+        let deferred_refresh = std::mem::take(&mut self.google_refresh_requested);
+        if (raw.is_empty() || deferred_refresh) && self.boot.is_some() && !self.token.is_retired() {
             self.refresh.reset_after(RECHECK);
         }
         true
@@ -360,6 +389,26 @@ mod tests {
         assert!(allowed());
         assert!(link.consume(GOOGLE_REFRESH, 1000));
         assert!(allowed());
+        let n1 = String::from_utf8(
+            tokio::time::timeout(Duration::from_secs(2), link.challenge())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(allowed());
+        // A GOOGLE_REFRESH arriving while N1 is still pending must NOT issue N2
+        // early and clobber N1; it must defer recheck until after N1 is consumed.
+        assert!(link.consume(GOOGLE_REFRESH, 1000));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(400), link.challenge())
+                .await
+                .is_err(),
+            "crossing GOOGLE_REFRESH must not replace pending challenge N1"
+        );
+        let n1_reply = sign(facts.clone(), "epoch", n1[PREFIX.len()..].into());
+        assert!(link.consume(&n1_reply, 1000));
+        assert!(allowed());
+        // Deferred recheck now fires promptly after N1 is consumed.
         tokio::time::timeout(Duration::from_secs(2), link.challenge())
             .await
             .unwrap();

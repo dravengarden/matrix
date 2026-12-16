@@ -46,6 +46,7 @@ impl Profile {
         let checked = match (h.checked_at_ms, h.checked_at) {
             (Some(ms), None) => Duration::from_millis(ms),
             (None, Some(s)) => Duration::from_secs(s),
+            (Some(ms), Some(s)) if (ms / 1000).abs_diff(s) <= 1 => Duration::from_millis(ms),
             _ => anyhow::bail!("invalid health timestamp"),
         };
         let now = SystemTime::now();
@@ -230,6 +231,14 @@ max_health_age_secs = 180
             fs::write(&health, bad.to_string()).unwrap();
             check(false);
         }
+        let mut both = good.clone();
+        both["checked_at"] = (now / 1000).into();
+        fs::write(&health, both.to_string()).unwrap();
+        check(true);
+        let mut mismatched = good.clone();
+        mismatched["checked_at"] = ((now / 1000) - 5).into();
+        fs::write(&health, mismatched.to_string()).unwrap();
+        check(false);
         let mut seconds = good;
         seconds.as_object_mut().unwrap().remove("checked_at_ms");
         seconds["checked_at"] = (now / 1000).into();

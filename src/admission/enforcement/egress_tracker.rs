@@ -692,6 +692,13 @@ impl EgressBridge {
         }
     }
 
+    pub async fn next_ping(&mut self) -> Vec<u8> {
+        if let Some(cap) = self.inner.take_capability_ping() {
+            return cap;
+        }
+        self.challenge().await
+    }
+
     pub async fn challenge(&mut self) -> Vec<u8> {
         let payload = if let Some(wake) = &self.wake {
             tokio::select! {

@@ -848,7 +848,7 @@ pub async fn handle_machine_ws(
     loop {
         let message = tokio::select! {
             biased;
-            nonce = egress.challenge() => {
+            nonce = egress.next_ping() => {
                 if queue_machine_message(&machine_write_tx, Message::Ping(nonce.into())).is_err() { break; }
                 continue;
             }

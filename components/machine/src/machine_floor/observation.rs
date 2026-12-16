@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 use std::net::Ipv4Addr;
 
 pub const GOOGLE_REFRESH: &str = "matrix.egress_facts.v1:refresh-google";
+/// Capability Ping sent by Controllers that accept [`GOOGLE_REFRESH`] without
+/// revoking Anthropic egress evidence. Older Machines ignore non-nonce Pings.
+pub const GOOGLE_REFRESH_CAP: &str = "matrix.egress_facts.v1:cap-google-refresh";
 pub const PREFIX: &str = "matrix.egress_facts.v1:";
 // Both sides validate the route observation even when a LAN address is not pinned.
 pub fn valid_address(ip: Ipv4Addr) -> bool {

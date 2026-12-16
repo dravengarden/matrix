@@ -4,7 +4,10 @@ use parking_lot::Mutex;
 use std::{
     fs,
     net::UdpSocket,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::UnboundedSender;
@@ -112,10 +115,16 @@ fn send(tx: &Writer, raw: &str) {
 }
 // Serialize challenges per socket. Neither a failed probe nor a late reply
 // from a retired writer can refresh the next connection.
-pub(crate) struct Witness(Option<(tokio::sync::mpsc::Sender<String>, Arc<Permit>)>);
+pub(crate) struct Witness(
+    Option<(
+        tokio::sync::mpsc::Sender<String>,
+        Arc<Permit>,
+        Arc<AtomicBool>,
+    )>,
+);
 impl Drop for Witness {
     fn drop(&mut self) {
-        if let Some((_, permit)) = &self.0 {
+        if let Some((_, permit, _)) = &self.0 {
             let mut active = ACTIVE.lock();
             if active.ptr_eq(&Arc::downgrade(permit)) {
                 *active = Weak::new();
@@ -133,6 +142,7 @@ impl Witness {
             writer: writer.clone(),
             observed: Mutex::new(None),
         });
+        let allow_google_refresh = Arc::new(AtomicBool::new(false));
         let weak = Arc::downgrade(&permit);
         *ACTIVE.lock() = weak.clone();
         super::p10_runtime::ensure_resident_watchdog_started();
@@ -142,16 +152,22 @@ impl Witness {
             writer.clone(),
             rx,
             Monitor(weak),
+            Arc::clone(&allow_google_refresh),
         ));
-        Self(Some((tx, permit)))
+        Self(Some((tx, permit, allow_google_refresh)))
     }
     pub(crate) fn respond(&self, value: &[u8]) {
-        if let Some((tx, _)) = &self.0
-            && let Some(nonce) = value.strip_prefix(PREFIX.as_bytes())
-            && nonce.len() == 32
-            && nonce.iter().all(u8::is_ascii_hexdigit)
-        {
-            let _ = tx.try_send(String::from_utf8_lossy(nonce).into_owned());
+        if let Some((tx, _, allow_google_refresh)) = &self.0 {
+            if value == GOOGLE_REFRESH_CAP.as_bytes() {
+                allow_google_refresh.store(true, Ordering::Relaxed);
+                return;
+            }
+            if let Some(nonce) = value.strip_prefix(PREFIX.as_bytes())
+                && nonce.len() == 32
+                && nonce.iter().all(u8::is_ascii_hexdigit)
+            {
+                let _ = tx.try_send(String::from_utf8_lossy(nonce).into_owned());
+            }
         }
     }
 }
@@ -194,6 +210,7 @@ async fn serve(
     tx: Writer,
     mut challenges: tokio::sync::mpsc::Receiver<String>,
     lifetime: Monitor,
+    allow_google_refresh: Arc<AtomicBool>,
 ) {
     use tokio::io::{AsyncBufReadExt, BufReader};
     // A legacy Controller never requests this extension. Do not send it
@@ -260,12 +277,18 @@ async fn serve(
                             );
                             break None;
                         }
-                        if !pending && let Some((ip,_,_))=current.as_ref()
-                            && let Some(authorized)=egress::google_authorized(*ip)
-                            && google!=authorized {
-                            google=authorized;
+                        if allow_google_refresh.load(Ordering::Relaxed)
+                            && !pending
+                            && let Some((ip, _, _)) = current.as_ref()
+                            && let Some(authorized) = egress::google_authorized(*ip)
+                            && google != authorized
+                        {
+                            google = authorized;
                             // A health transition never revokes the shared route permit.
-                            if tx.send(Message::Text(GOOGLE_REFRESH.into())).is_err() { return; }
+                            // Only emit after the Controller advertised GOOGLE_REFRESH_CAP.
+                            if tx.send(Message::Text(GOOGLE_REFRESH.into())).is_err() {
+                                return;
+                            }
                         }
                     }
                     value = &mut response, if pending => {
@@ -328,7 +351,11 @@ fn witness_lifetime_and_monitor_fence_dispatch() {
     drop(rx);
     assert!(!permit.valid());
     let (tx, _rx) = tokio::sync::mpsc::channel(1);
-    let witness = Witness(Some((tx, permit.clone())));
+    let allow = Arc::new(AtomicBool::new(false));
+    let witness = Witness(Some((tx, permit.clone(), Arc::clone(&allow))));
+    assert!(!allow.load(Ordering::Relaxed));
+    witness.respond(GOOGLE_REFRESH_CAP.as_bytes());
+    assert!(allow.load(Ordering::Relaxed));
     *ACTIVE.lock() = Arc::downgrade(&permit);
     drop(witness);
     assert!(ACTIVE.lock().upgrade().is_none());
