@@ -1076,7 +1076,7 @@ impl Broker {
         snapshot.agent_no = agent_no;
         if let Some(launch) = snapshot.launch.as_mut() {
             launch.agent_no = agent_no;
-            if self.verify_agent_declaration(launch).is_err() {
+            if !self.verify_reported_launch(launch) {
                 return false;
             }
         }
@@ -5754,6 +5754,95 @@ mod tests {
                 assert!(rx.try_recv().is_err() && acks.try_recv().is_err());
             });
         }
+    }
+
+    /// A surviving worker reports its launch once, before the restarted
+    /// Machine has its first egress witness. That report must still be adopted,
+    /// or every later Ensure refuses the worker's unchanged subscription.
+    #[tokio::test]
+    async fn surviving_protected_worker_is_adopted_before_the_first_witness() {
+        let prompt = |id: &str| WorkerCommand::Prompt {
+            command_id: id.into(),
+            turn_id: id.into(),
+            content: vec![],
+            cmid: None,
+            trace: None,
+            echo_artifacts: false,
+            observe_subagents: false,
+            expected_worker_epoch: None,
+            acknowledged_uncertain_sequence: None,
+        };
+        let (mut broker, mut launch, _) = reconnecting_worker_fixture();
+        let dir = tempfile::tempdir().unwrap();
+        broker.args.provider_store = Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                dir.path(),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".into(),
+            )
+            .unwrap(),
+        );
+        let store = Arc::clone(&broker.args.provider_store);
+        store.install_floor_worker_fixture(&mut launch);
+        launch.provider_account_id = uuid::Uuid::new_v4().to_string().parse().unwrap();
+        launch.provider_auth_generation = Some(7);
+        store.begin_bound_account_worker(&launch).unwrap();
+        let id = "sess-1";
+        let mut snapshot = broker.workers.lock().remove(id).unwrap().snapshot;
+        snapshot.launch = Some(launch.clone());
+        snapshot.state = WorkerState::Running;
+        snapshot.current_turn_id = None;
+        broker.sessions.lock().clear();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (ctrl, mut acks) = mpsc::unbounded_channel();
+        broker.install_controller(ctrl);
+        let mut peer =
+            account_unit::new_registered_peer(id, "epoch-1", "gen-1", None, 2, tx, false, false);
+        peer.floor_confined = true;
+        broker.workers.lock().insert(id.into(), peer);
+        broker.mark_worker_welcomed(id, 2);
+
+        crate::machine_floor::MISSING_POLICY.sync_scope((), || {
+            assert!(
+                broker
+                    .verify_agent_declaration(&mut launch.clone())
+                    .is_err()
+            );
+            let mut unsigned = snapshot.clone();
+            unsigned
+                .launch
+                .as_mut()
+                .unwrap()
+                .provider_generation_digest
+                .clear();
+            assert!(!broker.update_snapshot(unsigned, 2));
+            assert!(broker.update_snapshot(snapshot.clone(), 2));
+            // Adoption is not admission: without a live floor nothing is sent.
+            broker.route_prompt_guarded(id, prompt("early"));
+            assert!(rx.try_recv().is_err());
+            assert!(matches!(
+                acks.try_recv(),
+                Ok(Frame::CommandAck { accepted: false, reason: Some(reason), .. })
+                    if reason == "unhanded: machine floor refused"
+            ));
+        });
+
+        crate::machine_floor::TEST_ADMITTED_VENDOR
+            .scope("antigravity", async {
+                assert!(
+                    broker
+                        .account_binding_matches(&launch, false)
+                        .await
+                        .unwrap()
+                );
+                broker.route_prompt_guarded(id, prompt("after"));
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(Frame::WorkerCommand { command: WorkerCommand::Prompt { command_id, .. }, .. })
+                        if command_id == "after"
+                ));
+            })
+            .await;
     }
 
     #[tokio::test]

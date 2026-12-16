@@ -90,6 +90,30 @@ impl Broker {
                 .require_custody(&session.provider)?;
         }
         crate::machine_floor::p10_runtime::check_session_agent_declaration(session)?;
+        self.verify_agent_identity(session)
+    }
+
+    /// Verify the launch a connected worker reports about itself. Surviving
+    /// workers report once, right after a Machine restart and before the
+    /// Controller can issue the first egress witness, so a live floor must not
+    /// be required here: dropping that report leaves the worker without a
+    /// launch and every later Ensure refuses it. Adoption grants no vendor
+    /// work; `floor_prompt_allowed` still checks the live floor per delivery.
+    pub(super) fn verify_reported_launch(&self, launch: &mut StartSession) -> bool {
+        let verified = if crate::machine_floor::required(&launch.provider)
+            && launch.provider_generation_digest.is_empty()
+        {
+            Err(anyhow::anyhow!("machine_floor_missing_generation"))
+        } else {
+            self.verify_agent_identity(launch)
+        };
+        if let Err(error) = &verified {
+            tracing::warn!(session = %launch.session_id, %error, "refused a worker's reported launch");
+        }
+        verified.is_ok()
+    }
+
+    fn verify_agent_identity(&self, session: &mut StartSession) -> Result<()> {
         let journal = self
             .args
             .provider_store
