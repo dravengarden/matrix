@@ -413,11 +413,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         if (!names[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants4);
+          this.rhs = optimizeExpr(this.rhs, names, constants5);
         return this;
       }
       get names() {
@@ -434,10 +434,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants4);
+        this.rhs = optimizeExpr(this.rhs, names, constants5);
         return this;
       }
       get names() {
@@ -498,8 +498,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants4) {
-        this.code = optimizeExpr(this.code, names, constants4);
+      optimizeNames(names, constants5) {
+        this.code = optimizeExpr(this.code, names, constants5);
         return this;
       }
       get names() {
@@ -528,12 +528,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants4))
+          if (n.optimizeNames(names, constants5))
             continue;
           subtractNames(names, n.names);
           nodes.splice(i, 1);
@@ -586,12 +586,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         var _a3;
-        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants4);
-        if (!(super.optimizeNames(names, constants4) || this.else))
+        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants5);
+        if (!(super.optimizeNames(names, constants5) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants4);
+        this.condition = optimizeExpr(this.condition, names, constants5);
         return this;
       }
       get names() {
@@ -614,10 +614,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants4) {
-        if (!super.optimizeNames(names, constants4))
+      optimizeNames(names, constants5) {
+        if (!super.optimizeNames(names, constants5))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants4);
+        this.iteration = optimizeExpr(this.iteration, names, constants5);
         return this;
       }
       get names() {
@@ -653,10 +653,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants4) {
-        if (!super.optimizeNames(names, constants4))
+      optimizeNames(names, constants5) {
+        if (!super.optimizeNames(names, constants5))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants4);
+        this.iterable = optimizeExpr(this.iterable, names, constants5);
         return this;
       }
       get names() {
@@ -698,11 +698,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants4) {
+      optimizeNames(names, constants5) {
         var _a3, _b;
-        super.optimizeNames(names, constants4);
-        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants4);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants4);
+        super.optimizeNames(names, constants5);
+        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants5);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants5);
         return this;
       }
       get names() {
@@ -1003,7 +1003,7 @@ var require_codegen = __commonJS({
     function addExprNames(names, from) {
       return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
     }
-    function optimizeExpr(expr, names, constants4) {
+    function optimizeExpr(expr, names, constants5) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1018,14 +1018,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n) {
-        const c = constants4[n.str];
+        const c = constants5[n.str];
         if (c === void 0 || names[n.str] !== 1)
           return n;
         delete names[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants4[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants5[c.str] !== void 0);
       }
     }
     function subtractNames(names, from) {
@@ -11640,7 +11640,8 @@ var AjvJsonSchemaValidator = class {
 };
 
 // packages/acp-adapter/src/managed.ts
-var MANAGED_CALL_META_KEY = "cowboy.dev/managedCall";
+var MANAGED_CALL_META_KEY = "matrix.dev/managedCall";
+var LEGACY_MANAGED_CALL_META_KEY = "cowboy.dev/managedCall";
 function record(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -11695,10 +11696,29 @@ function checkSchema(schema, depth = 0) {
 function invalid(message) {
   return RequestError.invalidParams(void 0, message);
 }
+function canonicalJson(value) {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (record(value)) {
+    return Object.fromEntries(
+      Object.keys(value).toSorted().map((key) => [key, canonicalJson(value[key])])
+    );
+  }
+  return value;
+}
 function managedContract(meta2, readOnly) {
-  if (!record(meta2) || !Object.hasOwn(meta2, MANAGED_CALL_META_KEY)) return void 0;
-  const round = meta2[MANAGED_CALL_META_KEY];
+  if (!record(meta2)) return void 0;
+  const hasCanonical = Object.hasOwn(meta2, MANAGED_CALL_META_KEY);
+  const hasLegacy = Object.hasOwn(meta2, LEGACY_MANAGED_CALL_META_KEY);
+  if (!hasCanonical && !hasLegacy) return void 0;
   if (!readOnly) throw invalid("matrix-pi: managed calls require the read-only profile");
+  if (hasCanonical && hasLegacy) {
+    const canonical = JSON.stringify(canonicalJson(meta2[MANAGED_CALL_META_KEY]));
+    const legacy = JSON.stringify(canonicalJson(meta2[LEGACY_MANAGED_CALL_META_KEY]));
+    if (canonical !== legacy) {
+      throw invalid("matrix-pi: conflicting managed-call round metadata");
+    }
+  }
+  const round = hasCanonical ? meta2[MANAGED_CALL_META_KEY] : meta2[LEGACY_MANAGED_CALL_META_KEY];
   if (!record(round) || typeof round.callId !== "string" || !round.callId || typeof round.inputRevision !== "string" || Object.keys(round).some((key) => !["callId", "inputRevision", "outputSchema"].includes(key))) {
     throw invalid("matrix-pi: unsupported managed-call round metadata");
   }
@@ -11783,6 +11803,8 @@ import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 var REMOTE_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 var EXECUTION_REQUEST_MS = 185e3;
+var BASH_TIMEOUT_SECONDS = 120;
+var MAX_BASH_TIMEOUT_SECONDS = 1800;
 var EXECUTION_FRAME_BYTES = 14 * 1024 * 1024;
 var MAX_EXECUTION_BYTES = 8 * 1024 * 1024;
 var UNKNOWN_EFFECT = "matrix-pi: target operation outcome is unknown and was not retried";
@@ -12412,7 +12434,7 @@ function prepareAgentDir(agentDir, inputs) {
 }
 
 // packages/acp-adapter/src/session.ts
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 import { mkdirSync as mkdirSync4, mkdtempSync, rmSync as rmSync4 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join10, resolve as resolvePath } from "node:path";
@@ -12588,6 +12610,8 @@ var TurnUsage = class {
 };
 
 // packages/acp-adapter/src/mcp.ts
+import { accessSync, constants as constants2, statSync } from "node:fs";
+import { delimiter, join as join5 } from "node:path";
 import { RequestError as RequestError2 } from "@agentclientprotocol/sdk";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/core/util.js
@@ -24292,6 +24316,13 @@ var ExecutionError = class extends Error {
 function isMissing(error2) {
   return error2 instanceof ExecutionError && error2.code === "missing";
 }
+var KEEPER_LIFETIME_LOST_METHODS = /* @__PURE__ */ new Set([
+  "matrix/keeperLifetimeLost",
+  "cowboy/keeperLifetimeLost"
+]);
+var UNCERTAIN_EFFECT_METHODS = /* @__PURE__ */ new Set(["matrix/uncertainEffect", "cowboy/uncertainEffect"]);
+var CONTROL_METHODS = /* @__PURE__ */ new Set(["matrix/drained", "cowboy/drained", ...UNCERTAIN_EFFECT_METHODS]);
+var AGENT_CLI_PATTERN = /^\/nix\/store\/[^/:\0]+\/bin\/(?:matrix|cowboy)$/;
 function unknownOutcome(value) {
   if (typeof value !== "string") return false;
   return /^(unknown|result_?expired)$/i.test(value);
@@ -24369,11 +24400,22 @@ var ExecutionConnection = class {
         },
         15e3
       );
-      const info = initialized.environmentInfo;
-      if (info?.executorVersion !== "0.159.3" || info.platformOs !== "linux" || typeof info.cwd !== "string" || fileURLToPath2(info.cwd) !== this.#descriptor.cwd || typeof info.shell?.path !== "string" || !posix2.isAbsolute(info.shell.path) || typeof initialized.sessionId !== "string" || initialized.sessionId === "" || this.#sessionId !== void 0 && this.#sessionId !== initialized.sessionId || this.#descriptor.managed !== (initialized.cowboyManaged?.profile === "read_only_v1"))
+      const hasMatrixManaged = Object.hasOwn(initialized, "matrixManaged") && initialized.matrixManaged != null;
+      const hasCowboyManaged = Object.hasOwn(initialized, "cowboyManaged") && initialized.cowboyManaged != null;
+      if (hasMatrixManaged && hasCowboyManaged && initialized.matrixManaged?.profile !== initialized.cowboyManaged?.profile) {
         throw new ExecutionError("binding");
-      const agentCli = initialized.cowboyAgentCli?.command;
-      if (agentCli !== void 0 && !/^\/nix\/store\/[^/:\0]+\/bin\/cowboy$/.test(agentCli)) {
+      }
+      const managedProfile = hasMatrixManaged ? initialized.matrixManaged?.profile : initialized.cowboyManaged?.profile;
+      const info = initialized.environmentInfo;
+      if (info?.executorVersion !== "0.159.3" || info.platformOs !== "linux" || typeof info.cwd !== "string" || fileURLToPath2(info.cwd) !== this.#descriptor.cwd || typeof info.shell?.path !== "string" || !posix2.isAbsolute(info.shell.path) || typeof initialized.sessionId !== "string" || initialized.sessionId === "" || this.#sessionId !== void 0 && this.#sessionId !== initialized.sessionId || this.#descriptor.managed !== (managedProfile === "read_only_v1"))
+        throw new ExecutionError("binding");
+      const hasMatrixCli = Object.hasOwn(initialized, "matrixAgentCli") && initialized.matrixAgentCli != null;
+      const hasCowboyCli = Object.hasOwn(initialized, "cowboyAgentCli") && initialized.cowboyAgentCli != null;
+      if (hasMatrixCli && hasCowboyCli && initialized.matrixAgentCli?.command !== initialized.cowboyAgentCli?.command) {
+        throw new ExecutionError("binding");
+      }
+      const agentCli = hasMatrixCli ? initialized.matrixAgentCli?.command : initialized.cowboyAgentCli?.command;
+      if ((hasMatrixCli || hasCowboyCli) && (typeof agentCli !== "string" || !AGENT_CLI_PATTERN.test(agentCli))) {
         throw new ExecutionError("binding");
       }
       const environment = {
@@ -24398,11 +24440,11 @@ var ExecutionConnection = class {
   }
   #receive(frame) {
     if (frame.id === void 0) {
-      if (frame.method === "cowboy/keeperLifetimeLost" && frame.params?.incarnation === this.#descriptor.incarnation) {
+      if (frame.method !== void 0 && KEEPER_LIFETIME_LOST_METHODS.has(frame.method) && frame.params?.incarnation === this.#descriptor.incarnation) {
         this.#lost = true;
         this.#disconnect(new ExecutionError("keeper_lost"));
         for (const listener of this.#lossListeners) listener();
-      } else if (frame.method === "cowboy/uncertainEffect") {
+      } else if (frame.method !== void 0 && UNCERTAIN_EFFECT_METHODS.has(frame.method)) {
         this.#disconnect(new ExecutionError("unknown"));
       }
       return;
@@ -24436,7 +24478,7 @@ var ExecutionConnection = class {
     const id2 = randomUUID2();
     const data = JSON.stringify({ id: id2, method, params });
     const bytes = Buffer.byteLength(data);
-    const control = method === "cowboy/drained" || method === "cowboy/uncertainEffect";
+    const control = CONTROL_METHODS.has(method);
     const pending = [...this.#pending.values()];
     const lane = pending.filter((entry2) => entry2.control === control).length;
     if (bytes > EXECUTION_FRAME_BYTES || lane >= (control ? 4 : method === "process/terminate" ? 16 : 14) || pending.reduce((sum, entry2) => sum + entry2.bytes, bytes) > 16 * 1024 * 1024)
@@ -24517,8 +24559,9 @@ function targetSandbox(cwd, writeRoot, protectedRoots = [], privateRoots = []) {
   };
 }
 var MAX_COMMAND_BYTES = 2 * 1024 * 1024;
+var READ_BYTES = 512 * 1024;
 var CLEANUP_MS = 5e3;
-var PRIVATE_SHELL_VARS = ["COWBOY_CALL_CONTEXT", "MATRIX_CALL_CONTEXT", "BASH_ENV", "ENV"];
+var PRIVATE_SHELL_VARS = ["MATRIX_CALL_CONTEXT", "COWBOY_CALL_CONTEXT", "BASH_ENV", "ENV"];
 var TargetProcess = class {
   #connection;
   id = randomUUID3();
@@ -24571,6 +24614,7 @@ var TargetProcess = class {
       throw error2;
     }
   }
+  /** `closed` describes the process: keep reading until a closed read has no chunks. */
   async read(waitMs, signal) {
     const reading = this.#read(waitMs, signal);
     this.#reading = reading;
@@ -24583,24 +24627,25 @@ var TargetProcess = class {
   async #read(waitMs, signal) {
     const result = await this.#connection.call(
       "process/read",
-      { processId: this.id, afterSeq: this.#afterSeq, maxBytes: 32768, waitMs },
+      { processId: this.id, afterSeq: this.#afterSeq, maxBytes: READ_BYTES, waitMs },
       signal
     );
     if (!Array.isArray(result?.chunks) || typeof result.closed !== "boolean") {
       throw new ExecutionError("unknown");
     }
-    for (const chunk of result.chunks) {
+    let lost = false;
+    for (const [index, chunk] of result.chunks.entries()) {
       if (!Number.isSafeInteger(chunk.seq) || chunk.seq <= (this.#afterSeq ?? 0) || chunk.stream !== "stdout" && chunk.stream !== "stderr" || typeof chunk.chunk !== "string")
         throw new ExecutionError("unknown");
       if (chunk.seq > (this.#afterSeq ?? 0) + 1 && !(result.exited && chunk.seq === (this.#afterSeq ?? 0) + 2)) {
-        throw new ExecutionError("unknown");
+        if (index !== 0) throw new ExecutionError("unknown");
+        lost = true;
       }
       this.#afterSeq = chunk.seq;
     }
     this.#closed = result.closed;
-    if (result.sandboxDenied) throw new Error("matrix-pi: target sandbox denied the command");
     if (result.failure) throw new ExecutionError("failed");
-    return result;
+    return { ...result, lost };
   }
   async write(data) {
     const result = await this.#connection.call("process/write", {
@@ -24625,7 +24670,7 @@ var TargetProcess = class {
           {
             processId: this.id,
             afterSeq: this.#afterSeq,
-            maxBytes: 32768,
+            maxBytes: READ_BYTES,
             waitMs: 100
           },
           void 0,
@@ -24651,12 +24696,14 @@ var TargetProcess = class {
     };
     stop.addEventListener("abort", cancel, { once: true });
     const chunks = [];
+    const output = () => Buffer.concat(chunks).toString("utf8");
     const streams = { stdout: [], stderr: [] };
     let size = 0;
     let outputLimited = false;
     try {
       while (!stop.aborted) {
         const result = await this.read(500, stop);
+        outputLimited ||= result.lost;
         for (const chunk of result.chunks) {
           const bytes = Buffer.from(chunk.chunk, "base64");
           if (!tail && (outputLimited || size + bytes.length > MAX_COMMAND_BYTES)) {
@@ -24671,11 +24718,11 @@ var TargetProcess = class {
             outputLimited = true;
           }
         }
-        if (result.closed && !stop.aborted) {
+        if (result.closed && result.chunks.length === 0 && !stop.aborted) {
           return {
             stdout: Buffer.concat(streams.stdout).toString("utf8"),
             stderr: Buffer.concat(streams.stderr).toString("utf8"),
-            output: tail ? Buffer.concat(chunks).toString("utf8") : "",
+            output: tail ? output() : "",
             exitCode: result.exitCode,
             outputLimited
           };
@@ -24689,6 +24736,16 @@ var TargetProcess = class {
         throw new ExecutionError("unknown");
       }
       if (stop.aborted && !(error2 instanceof ExecutionError)) {
+        if (tail && !signal?.aborted) {
+          return {
+            stdout: "",
+            stderr: "",
+            output: output(),
+            exitCode: null,
+            outputLimited,
+            timedOutSeconds: timeoutMs / 1e3
+          };
+        }
         throw new Error(signal?.aborted ? "Command aborted" : "Command timed out", {
           cause: error2
         });
@@ -24763,6 +24820,7 @@ var TargetMcpTransport = class {
     let buffered = "";
     while (!this.#abort.signal.aborted) {
       const result = await this.#process.read(1e3, this.#abort.signal);
+      if (result.lost) throw new Error("matrix-pi: target MCP output was lost");
       for (const chunk of result.chunks) {
         if (chunk.stream !== "stdout") continue;
         buffered += decoder.decode(Buffer.from(chunk.chunk, "base64"), { stream: true });
@@ -24775,7 +24833,7 @@ var TargetMcpTransport = class {
           throw new Error("matrix-pi: target MCP message exceeds the size limit");
         }
       }
-      if (result.closed) return;
+      if (result.closed && result.chunks.length === 0) return;
     }
   }
   close() {
@@ -24805,12 +24863,12 @@ var READ_ONLY_TOOLS2 = {
 function compareNames(a, b) {
   return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 }
-function canonicalJson(value) {
-  if (Array.isArray(value)) return value.map(canonicalJson);
+function canonicalJson2(value) {
+  if (Array.isArray(value)) return value.map(canonicalJson2);
   if (typeof value === "object" && value !== null) {
     const record4 = value;
     return Object.fromEntries(
-      Object.keys(record4).toSorted().map((key) => [key, canonicalJson(record4[key])])
+      Object.keys(record4).toSorted().map((key) => [key, canonicalJson2(record4[key])])
     );
   }
   return value;
@@ -24892,7 +24950,7 @@ async function listTools(client) {
       tools.push({
         name: tool.name,
         description: tool.description ?? `MCP tool ${tool.name}`,
-        inputSchema: canonicalJson(tool.inputSchema)
+        inputSchema: canonicalJson2(tool.inputSchema)
       });
     }
     cursor = page.nextCursor;
@@ -24902,6 +24960,20 @@ async function listTools(client) {
     }
   } while (cursor !== void 0);
   return tools.toSorted(compareNames);
+}
+function resolveNativeMcpCommand(pathEnv = process.env.PATH) {
+  for (const dir of (pathEnv ?? "").split(delimiter)) {
+    const base = dir === "" ? "." : dir;
+    for (const name of ["matrix", "cowboy"]) {
+      const candidate = join5(base, name);
+      try {
+        accessSync(candidate, constants2.X_OK);
+        if (statSync(candidate).isFile()) return name;
+      } catch {
+      }
+    }
+  }
+  return "matrix";
 }
 function toolError(callId, text) {
   return { kind: "tool_result", callId, isError: true, content: [{ type: "text", text }] };
@@ -24942,7 +25014,7 @@ var McpRelay = class _McpRelay {
       matrixEnabled ? this.#discover(
         "matrix",
         () => split !== void 0 && cli !== void 0 ? new TargetMcpTransport(split, cli) : new StdioClientTransport({
-          command: "cowboy",
+          command: resolveNativeMcpCommand(process.env.PATH),
           args: ["mcp"],
           cwd,
           env: this.#settings.callEnv,
@@ -25080,11 +25152,11 @@ var McpRelay = class _McpRelay {
 
 // packages/acp-adapter/src/node-shim.ts
 import { mkdirSync as mkdirSync3, readlinkSync, rmSync as rmSync2, symlinkSync } from "node:fs";
-import { delimiter, join as join5 } from "node:path";
+import { delimiter as delimiter2, join as join6 } from "node:path";
 function nodeShimDir(stateDir, execPath = process.execPath) {
-  const dir = join5(stateDir, "node-bin");
+  const dir = join6(stateDir, "node-bin");
   mkdirSync3(dir, { recursive: true, mode: 448 });
-  const link = join5(dir, "node");
+  const link = join6(dir, "node");
   let current;
   try {
     current = readlinkSync(link);
@@ -25098,7 +25170,7 @@ function nodeShimDir(stateDir, execPath = process.execPath) {
   return dir;
 }
 function piPath(stateDir, inherited = process.env.PATH) {
-  return [nodeShimDir(stateDir), inherited ?? ""].filter(Boolean).join(delimiter);
+  return [nodeShimDir(stateDir), inherited ?? ""].filter(Boolean).join(delimiter2);
 }
 
 // packages/acp-adapter/src/observability.ts
@@ -25259,26 +25331,37 @@ function parseRecallBlock(text) {
 }
 
 // packages/acp-adapter/src/settings.ts
-import { closeSync as closeSync2, constants as constants3, fstatSync as fstatSync2, openSync as openSync2, readFileSync as readFileSync2 } from "node:fs";
+import { closeSync as closeSync2, constants as constants4, fstatSync as fstatSync2, openSync as openSync2, readFileSync as readFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname2, isAbsolute as isAbsolute3, join as join6 } from "node:path";
+import { dirname as dirname2, isAbsolute as isAbsolute3, join as join7 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // packages/acp-adapter/src/execution-descriptor.ts
-import { constants as constants2 } from "node:fs";
+import { constants as constants3 } from "node:fs";
 import { open as open2 } from "node:fs/promises";
 import { isAbsolute as isAbsolute2, posix as posix3 } from "node:path";
 var EXECUTION_DESCRIPTOR_ENV = [
-  "COWBOY_EXECUTION_DESCRIPTOR",
-  "MATRIX_EXECUTION_DESCRIPTOR"
+  "MATRIX_EXECUTION_DESCRIPTOR",
+  "COWBOY_EXECUTION_DESCRIPTOR"
 ];
+function executionDescriptorFromEnv(env) {
+  const canonical = env.MATRIX_EXECUTION_DESCRIPTOR;
+  const legacy = env.COWBOY_EXECUTION_DESCRIPTOR;
+  if (canonical !== void 0) {
+    if (canonical !== "" && legacy !== void 0 && legacy !== "" && canonical !== legacy) {
+      throw new Error("matrix-pi: conflicting execution descriptor environment variables");
+    }
+    return canonical;
+  }
+  return legacy;
+}
 function validTargetPath(value) {
   return typeof value === "string" && posix3.isAbsolute(value) && value.length <= 4096 && !/[\p{Cc}]/u.test(value) && !value.split("/").some((part) => part === "." || part === "..");
 }
 async function readExecutionDescriptor(path) {
   try {
     if (!isAbsolute2(path)) throw new Error();
-    const fd = await open2(path, constants2.O_RDONLY | constants2.O_NOFOLLOW | constants2.O_NONBLOCK);
+    const fd = await open2(path, constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK);
     let raw;
     try {
       const stat = await fd.stat();
@@ -25311,6 +25394,12 @@ async function readExecutionDescriptor(path) {
 // packages/acp-adapter/src/settings.ts
 var CALL_CONTEXT_ENV = ["MATRIX_CALL_CONTEXT", "COWBOY_CALL_CONTEXT"];
 var SESSION_EXTENSIONS_ENV = ["MATRIX_SESSION_EXTENSIONS", "COWBOY_SESSION_EXTENSIONS"];
+var PRIVATE_MANAGED_PROFILE_ENV = [
+  "MATRIX_PRIVATE_MANAGED_PROFILE",
+  "COWBOY_PRIVATE_MANAGED_PROFILE"
+];
+var MANAGED_PROFILE_ENV = ["MATRIX_MANAGED_PROFILE", "COWBOY_MANAGED_PROFILE"];
+var SESSION_ID_ENV = ["MATRIX_SESSION_ID", "COWBOY_SESSION_ID"];
 var SECRET_ENV = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_OAUTH_TOKEN",
@@ -25323,6 +25412,7 @@ var SECRET_ENV = [
   ...CALL_CONTEXT_ENV,
   ...SESSION_EXTENSIONS_ENV,
   ...EXECUTION_DESCRIPTOR_ENV,
+  "MATRIX_EXECUTION_LEDGER",
   "COWBOY_EXECUTION_LEDGER"
 ];
 function scrubSecrets(env = process.env) {
@@ -25334,7 +25424,7 @@ function scrubSecrets(env = process.env) {
 function zionVersion(path) {
   if (!path || !isAbsolute3(path)) return void 0;
   try {
-    const fd = openSync2(path, constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK);
+    const fd = openSync2(path, constants4.O_RDONLY | constants4.O_NOFOLLOW | constants4.O_NONBLOCK);
     try {
       const stat = fstatSync2(fd);
       if (!stat.isFile() || stat.mode & 63 || stat.uid !== process.getuid?.() || stat.size > 65536) {
@@ -25353,16 +25443,68 @@ function zionVersion(path) {
   }
   return void 0;
 }
-function aliasValue(env, names) {
-  return names.map((name) => env[name]).find((value) => value !== void 0 && value !== "");
+function resolveDualEnv(env, [canonicalName, legacyName], label) {
+  const canonical = env[canonicalName];
+  const legacy = env[legacyName];
+  if (canonical !== void 0) {
+    if (canonical !== "" && legacy !== void 0 && legacy !== "" && canonical !== legacy) {
+      throw new Error(`matrix-pi: conflicting ${label} environment variables`);
+    }
+    return canonical;
+  }
+  return legacy;
+}
+function managedProfilePair(env, [canonicalName, legacyName]) {
+  const canonical = env[canonicalName];
+  const legacy = env[legacyName];
+  if (canonical !== void 0) {
+    if (legacy !== void 0 && canonical !== legacy) {
+      throw new Error("matrix-pi: conflicting managed profile environment variables");
+    }
+    return canonical;
+  }
+  return legacy;
+}
+function sessionIdFromEnv(env) {
+  const value = resolveDualEnv(env, SESSION_ID_ENV, "session ID");
+  return value === "" ? void 0 : value;
+}
+function validateGatewayHeaders(raw) {
+  if (!raw) return;
+  const sessionIds = /* @__PURE__ */ new Set();
+  const cachePolicies = /* @__PURE__ */ new Set();
+  for (const line of raw.split("\n")) {
+    const colon = line.indexOf(":");
+    if (colon <= 0) continue;
+    const name = line.slice(0, colon).trim().toLowerCase();
+    const value = line.slice(colon + 1).trim();
+    if (value === "") continue;
+    if (name === "x-matrix-session-id" || name === "x-cowboy-session-id") {
+      sessionIds.add(value);
+    } else if (name === "x-matrix-cache-protection" || name === "x-cowboy-cache-protection") {
+      cachePolicies.add(value);
+    }
+  }
+  if (sessionIds.size > 1) {
+    throw new Error("matrix-pi: conflicting session ID headers in ANTHROPIC_CUSTOM_HEADERS");
+  }
+  if (cachePolicies.size > 1) {
+    throw new Error("matrix-pi: conflicting cache protection headers in ANTHROPIC_CUSTOM_HEADERS");
+  }
 }
 function mcpSettingsFromEnv(env, args = []) {
   const profiles = args.filter((arg) => arg.startsWith("--matrix-pi-profile"));
   if (profiles.some((arg) => arg !== "--matrix-pi-profile=read-only-v1")) {
     throw new Error("matrix-pi: unsupported launch profile");
   }
-  const split = EXECUTION_DESCRIPTOR_ENV.some((name) => env[name] !== void 0);
-  const context = aliasValue(env, CALL_CONTEXT_ENV);
+  const split = executionDescriptorFromEnv(env) !== void 0;
+  const privateProfile = managedProfilePair(env, PRIVATE_MANAGED_PROFILE_ENV);
+  const publicProfile = managedProfilePair(env, MANAGED_PROFILE_ENV);
+  if (privateProfile !== void 0 && publicProfile !== void 0 && privateProfile !== publicProfile) {
+    throw new Error("matrix-pi: conflicting managed profile environment variables");
+  }
+  const context = resolveDualEnv(env, CALL_CONTEXT_ENV, "call context");
+  const sessionExtensions = resolveDualEnv(env, SESSION_EXTENSIONS_ENV, "session extensions");
   const callEnv = {};
   if (!split && context) {
     for (const name of CALL_CONTEXT_ENV) {
@@ -25373,8 +25515,8 @@ function mcpSettingsFromEnv(env, args = []) {
   return {
     split,
     callEnv,
-    readOnly: profiles.length > 0 || env.COWBOY_PRIVATE_MANAGED_PROFILE === "read-only-v1" || env.COWBOY_MANAGED_PROFILE === "read-only-v1",
-    zionVersion: zionVersion(aliasValue(env, SESSION_EXTENSIONS_ENV))
+    readOnly: profiles.length > 0 || privateProfile === "read-only-v1" || publicProfile === "read-only-v1",
+    zionVersion: zionVersion(sessionExtensions || void 0)
   };
 }
 function openaiAccess(env) {
@@ -25418,24 +25560,27 @@ function checkAnthropicProviders(providers, ...endpoints) {
 function settingsFromEnv(env = process.env, args = []) {
   const piPackage = fileURLToPath3(import.meta.resolve("@earendil-works/pi-coding-agent"));
   const extension2 = env.MATRIX_PI_EXTENSION ?? locateExtension();
-  const stateHome = env.XDG_STATE_HOME ?? join6(homedir2(), ".local", "state");
+  const stateHome = env.XDG_STATE_HOME ?? join7(homedir2(), ".local", "state");
   const providers = list(env.MATRIX_PI_PROVIDERS, ",");
   const protectedRoots = list(env.MATRIX_PI_PROTECTED_ROOTS, ":");
   if (protectedRoots.some((root) => !root.startsWith("/"))) {
     throw new Error("MATRIX_PI_PROTECTED_ROOTS entries must be absolute paths");
   }
-  const stateDir = env.MATRIX_PI_STATE_DIR ?? join6(stateHome, "matrix-pi");
+  const stateDir = env.MATRIX_PI_STATE_DIR ?? join7(stateHome, "matrix-pi");
   const deepseekBaseUrl = env.MATRIX_PI_DEEPSEEK_BASE_URL ?? env.DEEPSEEK_BASE_URL;
   checkAnthropicProviders(providers, deepseekBaseUrl, env.MATRIX_PI_OPENAI_BASE_URL);
+  validateGatewayHeaders(env.ANTHROPIC_CUSTOM_HEADERS);
+  const executionDescriptor = executionDescriptorFromEnv(env);
+  const sessionId = sessionIdFromEnv(env);
   const openai = openaiAccess(env);
   const needsPrivateDir = deepseekBaseUrl !== void 0 || openai !== void 0;
   return {
-    piCli: join6(dirname2(piPackage), "bundle", "cli.js"),
+    piCli: join7(dirname2(piPackage), "bundle", "cli.js"),
     extension: extension2,
-    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join6(stateDir, "agent") : (
+    agentDir: env.MATRIX_PI_AGENT_DIR ?? (needsPrivateDir ? join7(stateDir, "agent") : (
       // Pi's own sign-in (Google AI Ultra) lives in Pi's default agent dir under the account
       // HOME that Matrix projects; name it so it becomes a protected root.
-      (providers.length === 0 ? ["google-ai-ultra"] : providers).includes("google-ai-ultra") ? join6(env.HOME ?? homedir2(), ".pi", "agent") : void 0
+      (providers.length === 0 ? ["google-ai-ultra"] : providers).includes("google-ai-ultra") ? join7(env.HOME ?? homedir2(), ".pi", "agent") : void 0
     )),
     stateDir,
     requireExecution: requiresExecution(env),
@@ -25447,7 +25592,8 @@ function settingsFromEnv(env = process.env, args = []) {
     model: env.MATRIX_PI_MODEL ?? (providers[0] === "anthropic" ? "anthropic/claude-opus-5-5" : "google-ai-ultra/gemini-4-neon"),
     protectedRoots,
     mcp: mcpSettingsFromEnv(env, args),
-    executionDescriptor: env.COWBOY_EXECUTION_DESCRIPTOR ?? env.MATRIX_EXECUTION_DESCRIPTOR,
+    executionDescriptor,
+    sessionId,
     env: {}
   };
 }
@@ -25618,7 +25764,6 @@ var SideChannelServer = class _SideChannelServer {
 };
 
 // packages/acp-adapter/src/split-session.ts
-import { randomUUID as randomUUID4 } from "node:crypto";
 import { posix as posix6 } from "node:path";
 import { RequestError as RequestError3 } from "@agentclientprotocol/sdk";
 import { truncateTail } from "@earendil-works/pi-coding-agent";
@@ -25629,7 +25774,7 @@ import { posix as posix5 } from "node:path";
 // packages/acp-adapter/src/target-files.ts
 import { posix as posix4 } from "node:path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL2 } from "node:url";
-var { basename: basename2, dirname: dirname4, join: join7, relative } = posix4;
+var { basename: basename2, dirname: dirname4, join: join8, relative } = posix4;
 function inside(root, path) {
   const rel = relative(root, path);
   return rel === "" || !rel.startsWith("../") && rel !== ".." && !posix4.isAbsolute(rel);
@@ -25656,7 +25801,7 @@ var TargetFiles = class {
       });
       if (metadata !== void 0)
         throw new Error("matrix-pi: cannot resolve target path", { cause: error2 });
-      return join7(await this.canonical(parent, true, signal), basename2(path));
+      return join8(await this.canonical(parent, true, signal), basename2(path));
     }
   }
   metadata(path, followSymlinks = true, signal) {
@@ -25695,22 +25840,22 @@ var WorkspaceFiles = class extends TargetFiles {
   #protectedRoots;
   #privateRoots;
   readOnly;
-  constructor(connection2, cwd, protectedRoots, readOnly, callRoot) {
+  constructor(connection2, cwd, protectedRoots, readOnly, callRoots = []) {
     super(connection2);
     this.cwd = cwd;
     this.#protectedRoots = protectedRoots;
     this.#privateRoots = [
       ...connection2.info.home === void 0 ? [] : [
-        join7(connection2.info.home, ".pi", "agent", "auth.json"),
-        join7(connection2.info.home, ".pi", "agent", "models.json"),
-        join7(connection2.info.home, ".pi", "agent", "sessions")
+        join8(connection2.info.home, ".pi", "agent", "auth.json"),
+        join8(connection2.info.home, ".pi", "agent", "models.json"),
+        join8(connection2.info.home, ".pi", "agent", "sessions")
       ],
-      ...callRoot === void 0 ? [] : [callRoot]
+      ...callRoots
     ];
     this.readOnly = readOnly;
   }
   #private(path) {
-    return this.#privateRoots.some((root) => inside(root, path)) || /(?:^|\/)cowboy-calls-[^/]+(?:\/|$)/.test(path);
+    return this.#privateRoots.some((root) => inside(root, path)) || /(?:^|\/)(?:matrix|cowboy)-calls-[^/]+(?:\/|$)/.test(path);
   }
   async readPath(path, signal) {
     if (this.#private(path)) throw new Error("matrix-pi: path intersects private target state");
@@ -25724,9 +25869,13 @@ var WorkspaceFiles = class extends TargetFiles {
     return target;
   }
   async write(path, content, signal) {
+    await this.writeIn(this.cwd, path, content, signal);
+  }
+  /** Writes only beneath `writeRoot`, with the same protected and private roots as the workspace. */
+  async writeIn(writeRoot, path, content, signal) {
     if (this.readOnly) throw new Error("matrix-pi: writes forbidden in read-only profile");
     const target = await this.canonical(path, true, signal);
-    const root = await this.canonical(this.cwd, false, signal);
+    const root = await this.canonical(writeRoot, false, signal);
     if (!inside(root, target) || root === target) {
       throw new Error("matrix-pi: target path is outside the session write roots");
     }
@@ -25769,6 +25918,7 @@ var WorkspaceFiles = class extends TargetFiles {
       },
       signal
     );
+    return target;
   }
   async sandbox(writeRoot, signal) {
     const protectedRoots = await this.#canonicalRoots(this.#protectedRoots, signal);
@@ -25796,7 +25946,7 @@ var WorkspaceFiles = class extends TargetFiles {
 };
 
 // packages/acp-adapter/src/target-context.ts
-var { basename: basename3, dirname: dirname5, join: join8, resolve: resolve5 } = posix5;
+var { basename: basename3, dirname: dirname5, join: join9, resolve: resolve5 } = posix5;
 var GUIDANCE_NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];
 var MAX_CONTEXT_FILE = 256 * 1024;
 var MAX_CONTEXT = 1024 * 1024;
@@ -25811,11 +25961,15 @@ function ancestors(path) {
 }
 async function guidanceFile(text, dir) {
   for (const name of GUIDANCE_NAMES) {
-    const path = join8(dir, name);
+    const path = join9(dir, name);
     const content = await text(path);
     if (content !== void 0) return { path, content };
   }
   return void 0;
+}
+function parseProbedEnv(line) {
+  if (line === void 0 || !line.startsWith("1:")) return void 0;
+  return line.slice(2);
 }
 async function snapshot(files, cwd) {
   const process3 = new TargetProcess(files.connection);
@@ -25825,7 +25979,17 @@ async function snapshot(files, cwd) {
       "-c",
       `uname -sr
 hostname
-printf '%s\\n' "\${COWBOY_CALL_CONTEXT:-}"
+printf '%s\\n' "\${MATRIX_CALL_CONTEXT+1}:\${MATRIX_CALL_CONTEXT-}"
+printf '%s\\n' "\${COWBOY_CALL_CONTEXT+1}:\${COWBOY_CALL_CONTEXT-}"
+cli=""
+old_ifs=$IFS; IFS=:; set -f
+for d in $PATH; do
+  [ -n "$d" ] || d=.
+  if [ -x "$d/matrix" ] && [ -f "$d/matrix" ]; then cli=matrix; break; fi
+  if [ -x "$d/cowboy" ] && [ -f "$d/cowboy" ]; then cli=cowboy; break; fi
+done
+set +f; IFS=$old_ifs
+printf '%s\\n' "$cli"
 git rev-parse --show-toplevel 2>/dev/null || printf '\\n'
 git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || printf '\\n'
 git --no-optional-locks -c core.fsmonitor=false -c core.quotePath=true status --short --branch 2>/dev/null || true
@@ -25837,7 +26001,34 @@ git --no-optional-locks -c core.fsmonitor=false -c core.quotePath=true status --
   if (result.exitCode !== 0 || result.outputLimited) {
     throw new Error("matrix-pi: target environment probe failed");
   }
-  const [osVersion, hostname2, callContext, root, common, ...status] = result.stdout.trimEnd().split("\n");
+  const [
+    osVersion,
+    hostname2,
+    matrixCallContextLine,
+    cowboyCallContextLine,
+    targetCli,
+    root,
+    common,
+    ...status
+  ] = result.stdout.trimEnd().split("\n");
+  const matrixCallContext = parseProbedEnv(matrixCallContextLine);
+  const cowboyCallContext = parseProbedEnv(cowboyCallContextLine);
+  let callContext;
+  if (matrixCallContext !== void 0) {
+    if (matrixCallContext !== "" && cowboyCallContext !== void 0 && cowboyCallContext !== "" && matrixCallContext !== cowboyCallContext) {
+      throw new Error("matrix-pi: conflicting target call context environment variables");
+    }
+    callContext = matrixCallContext;
+  } else {
+    callContext = cowboyCallContext;
+  }
+  const callContextPaths = [
+    ...new Set(
+      [matrixCallContext, cowboyCallContext].filter(
+        (value) => value !== void 0 && value.startsWith("/")
+      )
+    )
+  ];
   const workspace = root?.startsWith("/") ? root : cwd;
   return {
     workspace,
@@ -25845,7 +26036,9 @@ git --no-optional-locks -c core.fsmonitor=false -c core.quotePath=true status --
     gitStatus: root?.startsWith("/") ? status.join("\n") : "Not a git repository",
     ...osVersion ? { osVersion } : {},
     ...hostname2 ? { hostname: hostname2 } : {},
-    ...callContext?.startsWith("/") ? { callContext } : {}
+    ...callContext?.startsWith("/") ? { callContext } : {},
+    callContextPaths,
+    ...targetCli === "matrix" || targetCli === "cowboy" ? { targetCli } : {}
   };
 }
 function defaultTools(settings2) {
@@ -25859,16 +26052,23 @@ function defaultTools(settings2) {
 }
 async function loadTargetContext(files, cwd, readOnly, managed) {
   const info = files.connection.info;
-  const git = managed ? { workspace: cwd, commonDir: cwd, gitStatus: "Git status unavailable in managed target" } : await snapshot(files, cwd);
-  const callContext = "callContext" in git ? git.callContext : void 0;
-  const callRoot = callContext === void 0 ? void 0 : dirname5(dirname5(callContext));
+  const git = managed ? {
+    workspace: cwd,
+    commonDir: cwd,
+    gitStatus: "Git status unavailable in managed target",
+    callContextPaths: []
+  } : await snapshot(files, cwd);
+  const callContext = git.callContext;
+  const callContextPaths = git.callContextPaths;
+  const targetCli = git.targetCli;
+  const callRoots = [...new Set(callContextPaths.map((path) => dirname5(dirname5(path))))];
   let total = 0;
   const text = async (path) => {
     try {
       const metadata = await files.metadata(path);
       if (!metadata.isFile) return void 0;
       const canonical = await files.canonical(path);
-      if (basename3(canonical) === "auth.json" || /\/calls\/sessions\//.test(canonical) || callRoot !== void 0 && inside(callRoot, canonical)) {
+      if (basename3(canonical) === "auth.json" || /\/calls\/sessions\//.test(canonical) || callRoots.some((root) => inside(root, canonical))) {
         throw new Error("matrix-pi: target resource resolves to private state");
       }
       const bytes = await files.bytes(canonical, MAX_CONTEXT_FILE);
@@ -25883,7 +26083,7 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
   const osVersion = info.osVersion ?? git.osVersion;
   const hostname2 = info.hostname ?? git.hostname;
   const contextFiles = [];
-  const agent2 = !managed && info.home !== void 0 ? join8(info.home, ".pi", "agent") : void 0;
+  const agent2 = !managed && info.home !== void 0 ? join9(info.home, ".pi", "agent") : void 0;
   const global2 = agent2 === void 0 ? void 0 : await guidanceFile(text, agent2);
   if (global2 !== void 0) contextFiles.push(global2);
   const dirs = ancestors(cwd);
@@ -25894,7 +26094,7 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
   }
   const main = dirname5(git.commonDir);
   const own2 = project.find((file) => dirname5(file.path) === git.workspace);
-  const shadow = own2 && git.commonDir === join8(main, ".git") && main !== git.workspace && inside(main, git.workspace) ? join8(main, basename3(own2.path)) : void 0;
+  const shadow = own2 && git.commonDir === join9(main, ".git") && main !== git.workspace && inside(main, git.workspace) ? join9(main, basename3(own2.path)) : void 0;
   contextFiles.push(...project.toReversed().filter((file) => file.path !== shadow));
   const skillFiles = [];
   const visited = /* @__PURE__ */ new Set();
@@ -25907,15 +26107,15 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
     if (visited.size >= 256)
       throw new Error("matrix-pi: target skill discovery exceeds the directory limit");
     visited.add(canonical);
-    const declared = await text(join8(dir, "SKILL.md"));
+    const declared = await text(join9(dir, "SKILL.md"));
     if (declared !== void 0) {
-      skillFiles.push({ path: join8(dir, "SKILL.md"), content: declared });
+      skillFiles.push({ path: join9(dir, "SKILL.md"), content: declared });
       return;
     }
     for (const entry2 of await files.entries(canonical)) {
       const name = entry2.fileName;
       if (name.startsWith(".") || name === "node_modules") continue;
-      const path = join8(dir, name);
+      const path = join9(dir, name);
       const stat = entry2.isFile || entry2.isDirectory ? entry2 : await files.metadata(path);
       if (stat.isDirectory) await skills(path, style, false);
       else if (stat.isFile && name.endsWith(".md") && (style === "pi" ? root : !root)) {
@@ -25924,20 +26124,20 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
       }
     }
   };
-  const projectConfig = join8(cwd, ".pi");
-  const resource = async (name) => await text(join8(projectConfig, name)) ?? (agent2 === void 0 ? void 0 : text(join8(agent2, name)));
+  const projectConfig = join9(cwd, ".pi");
+  const resource = async (name) => await text(join9(projectConfig, name)) ?? (agent2 === void 0 ? void 0 : text(join9(agent2, name)));
   const customPrompt = await resource("SYSTEM.md");
   const appendSystemPrompt = await resource("APPEND_SYSTEM.md");
   if (!readOnly) {
-    if (agent2 !== void 0) await skills(join8(agent2, "skills"), "pi");
-    await skills(join8(projectConfig, "skills"), "pi");
+    if (agent2 !== void 0) await skills(join9(agent2, "skills"), "pi");
+    await skills(join9(projectConfig, "skills"), "pi");
     for (const dir of dirs) {
-      await skills(join8(dir, ".agents", "skills"), "agents");
+      await skills(join9(dir, ".agents", "skills"), "agents");
       if (dir === git.workspace) break;
     }
-    if (info.home !== void 0) await skills(join8(info.home, ".agents", "skills"), "agents");
+    if (info.home !== void 0) await skills(join9(info.home, ".agents", "skills"), "agents");
   }
-  const configured = readOnly ? [...READ_ONLY_BUILTINS] : defaultTools(await text(join8(projectConfig, "settings.json"))) ?? defaultTools(agent2 === void 0 ? void 0 : await text(join8(agent2, "settings.json"))) ?? DEFAULT_TOOLS;
+  const configured = readOnly ? [...READ_ONLY_BUILTINS] : defaultTools(await text(join9(projectConfig, "settings.json"))) ?? defaultTools(agent2 === void 0 ? void 0 : await text(join9(agent2, "settings.json"))) ?? DEFAULT_TOOLS;
   return {
     context: {
       cwd,
@@ -25955,13 +26155,14 @@ async function loadTargetContext(files, cwd, readOnly, managed) {
     },
     cacheWorkspace: resolve5(git.commonDir),
     tools: configured,
-    ...callRoot === void 0 ? {} : { callRoot },
-    ...callContext === void 0 ? {} : { callContext }
+    callRoots,
+    ...callContext === void 0 ? {} : { callContext },
+    ...targetCli === void 0 ? {} : { targetCli }
   };
 }
 
 // packages/acp-adapter/src/split-session.ts
-var { basename: basename4, join: join9 } = posix6;
+var { basename: basename4 } = posix6;
 var SplitSession = class _SplitSession {
   connection;
   #descriptor;
@@ -25970,19 +26171,21 @@ var SplitSession = class _SplitSession {
   tools;
   cacheWorkspace;
   callContext;
+  #targetCli;
   constructor(descriptor, connection2, snapshot2, protectedRoots, readOnly) {
     this.#descriptor = descriptor;
     this.connection = connection2;
     this.context = snapshot2.context;
     this.cacheWorkspace = snapshot2.cacheWorkspace;
     this.callContext = snapshot2.callContext;
+    this.#targetCli = snapshot2.targetCli;
     this.tools = snapshot2.tools;
     this.#files = new WorkspaceFiles(
       connection2,
       descriptor.cwd,
       protectedRoots,
       readOnly,
-      snapshot2.callRoot
+      snapshot2.callRoots
     );
   }
   static async open(descriptorPath, requestedCwd, protectedRoots, readOnly) {
@@ -26015,7 +26218,7 @@ var SplitSession = class _SplitSession {
     return this.#descriptor.machineId;
   }
   get matrixCli() {
-    return this.#descriptor.managed || this.callContext === void 0 ? void 0 : this.connection.info.agentCli ?? "cowboy";
+    return this.#descriptor.managed || this.callContext === void 0 ? void 0 : this.connection.info.agentCli ?? this.#targetCli ?? "matrix";
   }
   /** RpcClient merges process.env into its overrides. Node's spawn omits undefined values. */
   piEnvironment(env, descriptorPath) {
@@ -26026,7 +26229,7 @@ var SplitSession = class _SplitSession {
       descriptorPath
     ].filter((value) => value !== "");
     for (const [name, value] of Object.entries(values)) {
-      if (/^(COWBOY_|MATRIX_)/.test(name) || ["HOSTNAME", "HOST", "PWD", "OLDPWD", "INIT_CWD"].includes(name) || value !== void 0 && privateValues.some((secret) => value.includes(secret)))
+      if (/^(MATRIX_|COWBOY_)/.test(name) || ["HOSTNAME", "HOST", "PWD", "OLDPWD", "INIT_CWD"].includes(name) || value !== void 0 && privateValues.some((secret) => value.includes(secret)))
         values[name] = void 0;
     }
     return values;
@@ -26047,16 +26250,34 @@ var SplitSession = class _SplitSession {
       };
     }
   }
+  /** Keep full output out of the workspace, where it would dirty the project's worktree. */
+  async #spool(shell, output, signal) {
+    const files = this.#files;
+    const made = await new TargetProcess(this.connection).run(
+      shellArgv(shell, 'mktemp -d "${TMPDIR:-/tmp}/matrix-pi-bash-XXXXXXXXXX"'),
+      files.cwd,
+      1e4,
+      signal
+    );
+    const dir = made.stdout.trimEnd();
+    if (made.exitCode !== 0 || !dir.startsWith("/")) {
+      throw new Error("matrix-pi: target temporary directory is unavailable");
+    }
+    return files.writeIn(dir, `${dir}/output.log`, output, signal);
+  }
   async #run(operation, signal) {
     const files = this.#files;
     const cwd = files.cwd;
     if (operation.method === "process/bash") {
       if (files.readOnly) throw new Error("matrix-pi: shell forbidden in read-only profile");
-      const root = await files.canonical(cwd, false, signal);
-      const timeout = Math.min(120, Math.max(1e-3, operation.timeout || 120));
-      const shell = this.connection.info.shell;
+      const timeout = Math.min(
+        MAX_BASH_TIMEOUT_SECONDS,
+        Math.max(1e-3, operation.timeout || BASH_TIMEOUT_SECONDS)
+      );
+      const { shell: configured } = this.connection.info;
+      const shell = basename4(configured) === "bash" ? configured : "bash";
       const result = await new TargetProcess(this.connection).run(
-        shellArgv(basename4(shell) === "bash" ? shell : "bash", operation.command),
+        shellArgv(shell, operation.command),
         cwd,
         timeout * 1e3,
         signal,
@@ -26066,10 +26287,8 @@ var SplitSession = class _SplitSession {
       if (result.outputLimited) {
         result.fullOutputError = "target output exceeded the capture limit";
       } else if (large) {
-        const path2 = join9(root, `.matrix-pi-bash-${randomUUID4()}.log`);
         try {
-          await files.write(path2, result.output, signal);
-          result.fullOutputPath = path2;
+          result.fullOutputPath = await this.#spool(shell, result.output, signal);
         } catch (error2) {
           if (error2 instanceof ExecutionError && error2.code === "unknown") throw error2;
           result.fullOutputError = "the target could not save the full output";
@@ -26186,9 +26405,13 @@ var PiSession = class _PiSession {
       settings2.deepseekBaseUrl,
       settings2.openai?.baseUrl
     );
+    validateGatewayHeaders(
+      settings2.env.ANTHROPIC_CUSTOM_HEADERS ?? process.env.ANTHROPIC_CUSTOM_HEADERS
+    );
+    const matrixSessionId = SESSION_ID_ENV.some((name) => settings2.env[name] !== void 0) ? sessionIdFromEnv(settings2.env) : settings2.sessionId ?? sessionIdFromEnv(process.env);
     if (settings2.allowedProviders.includes("anthropic") && !settings2.anthropic)
       throw new Error("anthropic_subscription_token_refused");
-    const launchId = randomUUID5();
+    const launchId = randomUUID4();
     const sessionsDir = join10(settings2.stateDir, "sessions");
     mkdirSync4(sessionsDir, { recursive: true, mode: 448 });
     const descriptor = settings2.executionDescriptor;
@@ -26330,10 +26553,7 @@ var PiSession = class _PiSession {
       session.#readState(state);
       session.#nativeSessionId = state.sessionId;
       relay.pin(state.sessionId);
-      session.#log = new SessionLog(
-        state.sessionId,
-        settings2.env.COWBOY_SESSION_ID ?? settings2.env.MATRIX_SESSION_ID ?? process.env.COWBOY_SESSION_ID ?? process.env.MATRIX_SESSION_ID
-      );
+      session.#log = new SessionLog(state.sessionId, matrixSessionId);
       if (split?.connection.lost) throw new Error("matrix-pi: target execution keeper was lost");
       session.#log.write("session_start");
       for (const reason of relay.invalidations) session.#log.write("invalidation", { reason });
@@ -26634,7 +26854,7 @@ ${contract.instruction}`,
   async #deliverContext(input) {
     await this.#checkInput(input);
     if (input.text.trimStart().startsWith("/")) return;
-    const deliveryId = randomUUID5();
+    const deliveryId = randomUUID4();
     this.#channel.sendContext(deliveryId, input.items);
     await this.#channel.waitFor(
       (f) => f.body.kind === "delivery_state" && f.body.deliveryId === deliveryId,
@@ -26943,7 +27163,7 @@ function createAgent(settings2, start = PiSession.start) {
 
 // packages/acp-adapter/src/login.ts
 import { spawn as spawn2 } from "node:child_process";
-import { delimiter as delimiter2, dirname as dirname6 } from "node:path";
+import { delimiter as delimiter3, dirname as dirname6 } from "node:path";
 var LOGIN_PROVIDERS = /* @__PURE__ */ new Set(["google-ai-ultra"]);
 var LOGIN_FLAG = "--matrix-pi-login";
 function loginArguments(piCli, provider) {
@@ -26953,14 +27173,14 @@ function loginArguments(piCli, provider) {
   return [piCli, "auth", "login", provider, "--no-browser"];
 }
 async function loginEnvironment(env) {
+  const descriptor = executionDescriptorFromEnv(env);
   if (requiresExecution(env)) {
-    const descriptor = env.COWBOY_EXECUTION_DESCRIPTOR ?? env.MATRIX_EXECUTION_DESCRIPTOR;
-    if (!descriptor) throw new Error("matrix-pi: execution descriptor required");
+    if (descriptor === void 0) throw new Error("matrix-pi: execution descriptor required");
     await readExecutionDescriptor(descriptor);
   }
   const childEnv = { ...env };
   scrubSecrets(childEnv);
-  childEnv.PATH = [dirname6(process.execPath), env.PATH ?? ""].filter(Boolean).join(delimiter2);
+  childEnv.PATH = [dirname6(process.execPath), env.PATH ?? ""].filter(Boolean).join(delimiter3);
   return childEnv;
 }
 async function runLogin(piCli, provider) {

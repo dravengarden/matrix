@@ -38,6 +38,8 @@ import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 var REMOTE_BUILTINS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 var EXECUTION_REQUEST_MS = 185e3;
+var BASH_TIMEOUT_SECONDS = 120;
+var MAX_BASH_TIMEOUT_SECONDS = 1800;
 var EXECUTION_FRAME_BYTES = 14 * 1024 * 1024;
 var MAX_EXECUTION_BYTES = 8 * 1024 * 1024;
 var UNKNOWN_EFFECT = "matrix-pi: target operation outcome is unknown and was not retried";
@@ -546,7 +548,7 @@ var ExtensionChannel = class _ExtensionChannel {
           cancel();
           finish({ kind: "exec_response", id, error: UNKNOWN_EFFECT });
         },
-        2 * EXECUTION_REQUEST_MS + 15e3
+        2 * EXECUTION_REQUEST_MS + 15e3 + (operation.method === "process/bash" ? MAX_BASH_TIMEOUT_SECONDS * 1e3 : 0)
       );
       const finish = (response) => {
         if (!this.#execCalls.delete(id)) return;
@@ -1319,6 +1321,13 @@ ${dimension}`);
         text += `
 
 [${range}. ${fullOutput}]`;
+      }
+      if (result.timedOutSeconds !== void 0) {
+        throw new Error(
+          `${text}
+
+Command timed out after ${result.timedOutSeconds} seconds and was stopped. Set timeout for longer commands (default ${BASH_TIMEOUT_SECONDS}, maximum ${MAX_BASH_TIMEOUT_SECONDS} seconds).`
+        );
       }
       if (result.exitCode === null)
         throw new Error(`${text}

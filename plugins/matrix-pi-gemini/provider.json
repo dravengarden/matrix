@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "matrix-pi-gemini",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.11.0",
   "display": {
@@ -206,9 +206,9 @@
     "dependencies": [
       {
         "id": "matrix-pi",
-        "version": "0.6.4",
+        "version": "0.6.5",
         "source": "cowboy:components/provider-runtime/packages/matrix-pi",
-        "integrity": "sha256:c284565bd072a59ffadc8af8f73928779f50db1e83eb0e66b142a702e11a518d",
+        "integrity": "sha256:ca76e77fc8502997036e6fe3d73cd5095c36422b1a2c0e2ecf8a9aab65664393",
         "private": true
       },
       {
