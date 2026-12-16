@@ -28,6 +28,7 @@ pub(super) async fn update_worker_snapshots(
         .pending_inventory
         .lock()
         .retain(|id, _| ids.contains(id));
+    native_admission::retain_awaiting_evidence(shared, &ids);
     snapshot::observe_reset_welcome_termination(shared, &workers);
     merge_worker_snapshots_with_protocol(shared, workers, runtime_protocol).await;
     shared.workers.lock().retain(|id, _| ids.contains(id));
@@ -326,6 +327,7 @@ pub(super) async fn drain_ready_ingress<W: tokio::io::AsyncWrite + Unpin + Send>
     shared: &Arc<Shared>,
     writer: &mut W,
 ) -> anyhow::Result<()> {
+    native_admission::retry_awaiting_evidence(shared);
     drain_admitted_inventory(shared).await?;
     let ids: Vec<_> = shared
         .pending_worker_events

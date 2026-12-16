@@ -137,6 +137,46 @@ impl Drop for EgressConnection {
     }
 }
 
+/// A floor that enrolls `machine`, and the step that proves its egress. The
+/// evidence lasts as long as the returned connection.
+#[cfg(test)]
+pub(crate) fn test_host(machine: &str) -> (String, impl FnOnce() -> EgressConnection + use<>) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = crate::machine_auth::MachineIdentity::load_or_create(dir.path()).unwrap();
+    let key = id.public_key().to_owned();
+    let text = super::tests::multi_host().replace(&"a".repeat(64), &enrollment(&key).unwrap());
+    let machine = machine.to_owned();
+    let prove = move || {
+        // Signing reads the key files.
+        let _dir = dir;
+        let mut link = EgressConnection::new(&machine, "epoch", RetirementFence::new(), key);
+        let nonce = String::from_utf8(link.issue_now()).unwrap();
+        let challenge = nonce.strip_prefix(PREFIX).unwrap().to_owned();
+        let facts = Facts {
+            authorized: Authorization {
+                anthropic: true,
+                google: true,
+            },
+            ipv4_egress: "40.160.141.233".parse().unwrap(),
+            global_ipv6_route: true,
+            confinement_capable: true,
+            floor_file_digest: "b".repeat(64),
+            boot_id: uuid::Uuid::new_v4().to_string(),
+            observed_at_ms: 1000,
+        };
+        let signature = id.sign(&facts.proof("epoch", &challenge).unwrap()).unwrap();
+        let reply = serde_json::to_string(&Reply {
+            facts,
+            challenge,
+            signature,
+        })
+        .unwrap();
+        assert!(link.consume(&format!("{PREFIX}{reply}"), 1000));
+        link
+    };
+    (text, prove)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,9 +14,19 @@ impl RemoteRuntime {
     }
 }
 
+mod awaiting_evidence;
 mod portable;
+mod snapshot_epochs;
 mod survivor;
+pub(super) use awaiting_evidence::{
+    retain as retain_awaiting_evidence, retry as retry_awaiting_evidence,
+};
 use portable::{admit_portable_snapshot, portable_vault};
+pub(super) use snapshot_epochs::SnapshotAdmission;
+use snapshot_epochs::{
+    clear_rejected_worker_epoch, clear_transient_snapshot_failure, is_rejected_worker_epoch,
+    is_transient_snapshot_failure, mark_rejected_worker_epoch, mark_transient_snapshot_failure,
+};
 
 /// How a persisted named session is bound. Vault generations are issued
 /// above every native generation of the account, so a session names a
@@ -245,52 +255,6 @@ pub(super) async fn event(
     }
 }
 
-const MAX_REJECTED_WORKER_EPOCHS: usize = 4096;
-
-fn is_rejected_worker_epoch(shared: &Shared, session_id: &str, worker_epoch: &str) -> bool {
-    shared
-        .rejected_worker_epochs
-        .lock()
-        .contains(&(session_id.to_owned(), worker_epoch.to_owned()))
-}
-
-fn mark_rejected_worker_epoch(shared: &Shared, session_id: &str, worker_epoch: &str) {
-    let mut rejected = shared.rejected_worker_epochs.lock();
-    if rejected.len() >= MAX_REJECTED_WORKER_EPOCHS {
-        rejected.clear();
-    }
-    rejected.insert((session_id.to_owned(), worker_epoch.to_owned()));
-}
-
-fn clear_rejected_worker_epoch(shared: &Shared, session_id: &str, worker_epoch: &str) {
-    shared
-        .rejected_worker_epochs
-        .lock()
-        .remove(&(session_id.to_owned(), worker_epoch.to_owned()));
-}
-
-fn is_transient_snapshot_failure(shared: &Shared, session_id: &str, worker_epoch: &str) -> bool {
-    shared
-        .transient_snapshot_failures
-        .lock()
-        .contains(&(session_id.to_owned(), worker_epoch.to_owned()))
-}
-
-fn mark_transient_snapshot_failure(shared: &Shared, session_id: &str, worker_epoch: &str) {
-    let mut failed = shared.transient_snapshot_failures.lock();
-    if failed.len() >= MAX_REJECTED_WORKER_EPOCHS {
-        failed.clear();
-    }
-    failed.insert((session_id.to_owned(), worker_epoch.to_owned()));
-}
-
-fn clear_transient_snapshot_failure(shared: &Shared, session_id: &str, worker_epoch: &str) {
-    shared
-        .transient_snapshot_failures
-        .lock()
-        .remove(&(session_id.to_owned(), worker_epoch.to_owned()));
-}
-
 /// Project a snapshot only while its current native binding is admitted.
 /// The callback includes cache/declaration updates, not just Hub projection.
 pub(super) async fn snapshot(
@@ -298,7 +262,11 @@ pub(super) async fn snapshot(
     worker: &WorkerSnapshot,
     project: impl FnOnce() + Send,
 ) -> bool {
+    let awaiting_evidence = awaiting_evidence::begin(shared, worker);
     let outcome = snapshot_admission(shared, worker, PortableCall::WorkerSnapshot, project).await;
+    if awaiting_evidence {
+        awaiting_evidence::hold(shared, worker);
+    }
     match outcome {
         EventAdmission::Admitted => {
             clear_transient_snapshot_failure(shared, &worker.session_id, &worker.worker_epoch);

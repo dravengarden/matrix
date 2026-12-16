@@ -661,6 +661,14 @@ impl Hub {
             .allows_vendor_request(&meta.provider, &meta.machine_id)
     }
 
+    /// Placement is refused only until the Machine proves its egress.
+    pub(crate) fn runtime_placement_awaits_evidence(&self, meta: &SessionMeta) -> bool {
+        self.inner
+            .runtime_restrictions
+            .lock()
+            .awaits_live_evidence(&meta.provider, &meta.machine_id)
+    }
+
     /// Settle an interrupted Provider reload against the surviving native
     /// worker. The reset and write-behind persistence travel independently;
     /// after reconnect the actual owner, not an unacknowledged intent, defines

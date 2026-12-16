@@ -4,6 +4,8 @@ use super::{immutable::immutable_target, observation::valid_address};
 use anyhow::{Result, ensure};
 use cowboy_provider_sdk as sdk;
 pub use egress::EgressConnection;
+#[cfg(test)]
+pub(crate) use egress::test_host;
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,

@@ -1316,7 +1316,8 @@ fn finalize_cancelled_reset(
                     .insert(session_id.to_owned(), decl);
             }
             shared
-                .rejected_worker_epochs
+                .snapshot_admission
+                .rejected_epochs
                 .lock()
                 .remove(&(session_id.to_owned(), worker.worker_epoch.clone()));
             startups.remove(session_id);
@@ -1800,7 +1801,8 @@ mod tests {
         // Simulate a stale rejected epoch recorded during the 3.6.58 mismatch window.
         runtime
             .shared
-            .rejected_worker_epochs
+            .snapshot_admission
+            .rejected_epochs
             .lock()
             .insert(("named-reload".into(), worker.worker_epoch.clone()));
 
@@ -1893,7 +1895,8 @@ mod tests {
         assert!(
             !runtime
                 .shared
-                .rejected_worker_epochs
+                .snapshot_admission
+                .rejected_epochs
                 .lock()
                 .contains(&("named-reload".into(), worker.worker_epoch))
         );

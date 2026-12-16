@@ -9,6 +9,8 @@ mod immutable;
 mod observation;
 use anyhow::ensure;
 pub use floor::EgressConnection;
+#[cfg(test)]
+pub(crate) use floor::test_host;
 pub(crate) use floor::{Operation, validate_signed_floor};
 use floor::{PlacementFloor, Refusal, Vendor};
 use serde::{Deserialize, Serialize};
@@ -182,6 +184,14 @@ impl RuntimeRestrictions {
             && unmapped.is_none()
             && vendor != Vendor::Other
             && matches!(&self.1, HostFloor::Enforced(floor) if floor.enrolled(vendor, key))
+    }
+
+    /// Every static guard admits this vendor request and only the Machine's
+    /// live egress evidence is missing, as right after it connects. Not an
+    /// admission decision, so it is not recorded as a refusal.
+    pub(crate) fn awaits_live_evidence(&self, provider: &str, machine: &str) -> bool {
+        let (vendor, pinned, unmapped) = self.static_guards(provider, machine, Operation::Request);
+        pinned && unmapped.is_none() && self.guard_b(vendor, machine).is_err()
     }
 
     fn static_guards(
