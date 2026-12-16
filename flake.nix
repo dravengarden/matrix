@@ -17,6 +17,11 @@
   # Machine host fixes retain the separately accepted detached-worker bundle.
   # Advance this exact source only with worker/adapter maintenance acceptance.
   inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/matrix.git?rev=a2f2eda127ac731cf1d52a3f06bf74bb62eef30b";
+  # Prevent recursive nesting of older matrix revisions in flake.lock. Safe
+  # because the consumed outputs of this pin (machine release, CLI, execution
+  # runtime, rev, outPath) never evaluate its nested worker input; keep this
+  # line so future worker pin advances do not re-introduce recursive lock growth.
+  inputs.cowboy-workers.inputs.cowboy-workers.follows = "";
 
   # Pinned Blitz MCP v2 protocol libraries, also used for Cargo vendoring.
   inputs.blitz-mcp = {
