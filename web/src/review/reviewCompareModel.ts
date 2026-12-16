@@ -9,6 +9,17 @@ export interface ReviewCompareScenario {
 }
 
 const COMMITTED = "committed:";
+const SESSION_BASE_REF_RE = /^refs\/(?:matrix|cowboy)\/session-bases\//;
+
+/** Whether a Git ref names a session-start base ref (canonical or legacy). */
+export function isSessionBaseReference(reference: string): boolean {
+  return SESSION_BASE_REF_RE.test(reference);
+}
+
+/** Human-readable label for a session-start base ref, leaving other refs unchanged. */
+export function formatSessionBaseReference(reference: string): string {
+  return isSessionBaseReference(reference) ? "session start" : reference;
+}
 
 /** The Git reference a comparison starts from. */
 export function comparisonReference(comparison: string): string {
@@ -35,7 +46,7 @@ export function reviewCompareScenarios(
     comparison: null,
   }];
   const sessionBase = comparisons.find((item) =>
-    item.reference.startsWith("refs/cowboy/session-bases/")
+    isSessionBaseReference(item.reference)
   );
   if (sessionBase) {
     scenarios.push({

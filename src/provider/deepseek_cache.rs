@@ -194,6 +194,54 @@ pub fn normalize_session_gateway_path<'a>(
     Ok((Some(session_id), rest))
 }
 
+/// Strip only the four reserved session and cache-protection headers from
+/// `existing_claude_headers`, keeping all unrelated custom headers intact, and
+/// emit the authoritative session ID and cache-protection policy.
+pub fn format_anthropic_custom_headers_override_reserved(
+    existing_claude_headers: Option<&str>,
+    opaque_session_id: &str,
+    cache_policy: Option<&str>,
+    legacy_cache_header: &str,
+) -> anyhow::Result<String> {
+    validate_opaque_session_id(opaque_session_id)?;
+    let mut retained = Vec::new();
+    for raw_line in existing_claude_headers.unwrap_or_default().lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((name, _)) = line.split_once(':') {
+            let name = name.trim();
+            if name.eq_ignore_ascii_case(CANONICAL_SESSION_HEADER)
+                || name.eq_ignore_ascii_case(LEGACY_SESSION_HEADER)
+                || name.eq_ignore_ascii_case(CANONICAL_CACHE_PROTECTION_HEADER)
+                || name.eq_ignore_ascii_case(legacy_cache_header)
+            {
+                continue;
+            }
+        }
+        retained.push(line);
+    }
+    let effective_policy = match cache_policy {
+        Some(policy @ ("auto" | "off")) => Some(policy),
+        _ => None,
+    };
+    let mut headers = retained.join("\n");
+    if !headers.is_empty() {
+        headers.push('\n');
+    }
+    headers.push_str(LEGACY_SESSION_HEADER);
+    headers.push_str(": ");
+    headers.push_str(opaque_session_id);
+    if let Some(policy) = effective_policy {
+        headers.push('\n');
+        headers.push_str(legacy_cache_header);
+        headers.push_str(": ");
+        headers.push_str(policy);
+    }
+    Ok(headers)
+}
+
 /// Parse, normalize, and rebuild `ANTHROPIC_CUSTOM_HEADERS` for the local
 /// Anthropic-compatible gateway, accepting both canonical and legacy aliases
 /// while continuing to emit legacy headers for unnegotiated gateway peers.

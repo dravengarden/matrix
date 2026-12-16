@@ -934,20 +934,14 @@ fn deepseek_session_environment(
     existing_claude_headers: Option<&str>,
     cache_policy: Option<&str>,
 ) -> Option<(&'static str, String)> {
-    match try_deepseek_session_environment(
-        provider_id,
-        session_id,
-        existing_claude_headers,
-        cache_policy,
-    ) {
-        Ok(env) => env,
-        Err(error) => {
-            tracing::warn!(%error, "ignoring conflicting DeepSeek headers in ANTHROPIC_CUSTOM_HEADERS");
-            try_deepseek_session_environment(provider_id, session_id, None, cache_policy)
-                .ok()
-                .flatten()
-        }
-    }
+    try_deepseek_session_environment(provider_id, session_id, existing_claude_headers, cache_policy)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "overriding conflicting DeepSeek headers in ANTHROPIC_CUSTOM_HEADERS");
+            let id = crate::deepseek_cache::opaque_session_id(session_id);
+            crate::deepseek_cache::format_anthropic_custom_headers_override_reserved(
+                existing_claude_headers, &id, cache_policy, legacy_cache_protection_header(),
+            ).ok().map(|h| ("ANTHROPIC_CUSTOM_HEADERS", h))
+        })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2006,6 +2000,29 @@ mod startup_mode_tests {
                 Some("auto"),
             )
             .is_err()
+        );
+
+        // Production wrapper strips only conflicting reserved headers while
+        // preserving unrelated custom headers such as X-Existing.
+        let conflict_with_unrelated = format!(
+            "X-Existing: retained\n{}: off\nX-Another: kept",
+            super::legacy_cache_protection_header(),
+        );
+        let (fallback_key, fallback_value) = deepseek_session_environment(
+            "claude-deepseek",
+            "sess-private-value",
+            Some(&conflict_with_unrelated),
+            Some("auto"),
+        )
+        .expect("fallback environment");
+        assert_eq!(fallback_key, "ANTHROPIC_CUSTOM_HEADERS");
+        assert_eq!(
+            fallback_value,
+            format!(
+                "X-Existing: retained\nX-Another: kept\n{}: {codex_value}\n{}: auto",
+                crate::deepseek_cache::LEGACY_SESSION_HEADER,
+                super::legacy_cache_protection_header(),
+            )
         );
     }
 

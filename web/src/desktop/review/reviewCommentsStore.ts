@@ -14,6 +14,7 @@ import { useSyncExternalStore } from "react";
 import { appendDraftTextDurable } from "../../draftStore";
 import { isSessionRemoved, onSessionRemoved } from "../../removedSessionFence";
 import type { CodeDiffScope } from "../../review/codeApi";
+import { formatSessionBaseReference } from "../../review/reviewCompareModel";
 import { notify } from "../../store";
 
 export type ReviewCommentSide = "new" | "old" | "patch";
@@ -333,8 +334,7 @@ export function formatCommentLocation(comment: Pick<StagedReviewComment, "path" 
 }
 
 function formatComparisonLabel(comparison: string): string {
-  return comparison
-    .replace(/^refs\/cowboy\/session-bases\/.*/, "session start")
+  return formatSessionBaseReference(comparison)
     .replace(/^(committed:)?refs\/(heads|remotes)\//, "");
 }
 

@@ -646,3 +646,197 @@ async fn close_child_target_binding_parts(
     }
     closed
 }
+
+fn branch_from_repository_snapshot(
+    snapshot: crate::code_review::GitRepositorySnapshot,
+) -> Option<String> {
+    snapshot
+        .target
+        .and_then(|target| target.branch)
+        .or_else(|| {
+            snapshot
+                .worktrees
+                .into_iter()
+                .find(|wt| wt.current)
+                .and_then(|wt| wt.branch)
+        })
+        .filter(|branch| !branch.trim().is_empty())
+}
+
+/// Observe the actual checked-out Git branch of a prepared workflow child
+/// worktree through its session code scope rather than guessing a prefix.
+/// Falls back to any already-recorded `existing_branch` (never fabricating an
+/// unverified branch across mixed Controller/Machine generations).
+pub(crate) async fn resolve_prepared_agent_branch(
+    state: &Arc<AppState>,
+    mode: WorkflowAgentWorkspaceMode,
+    session_id: &str,
+    cwd: &str,
+    existing_branch: Option<&str>,
+) -> Option<String> {
+    if mode == WorkflowAgentWorkspaceMode::Inherit {
+        return None;
+    }
+    let observed = observe_session_worktree_branch(state, session_id, cwd).await;
+    if observed.is_some() {
+        return observed;
+    }
+    existing_branch
+        .map(str::trim)
+        .filter(|branch| !branch.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+async fn observe_session_worktree_branch(
+    state: &Arc<AppState>,
+    session_id: &str,
+    cwd: &str,
+) -> Option<String> {
+    let scope = state
+        .hub
+        .session_code_scope(session_id)
+        .and_then(|session| {
+            state
+                .machine_control
+                .session_read_scope(&state.service_id, session)
+        });
+    if let Some(scope) = scope {
+        match state
+            .machine_control
+            .code_request_in_session(
+                &scope,
+                crate::code_adapter::CodeOperation::Repository { after: None },
+            )
+            .await
+        {
+            Ok(Some(value)) => {
+                if let Ok(crate::code_adapter::CodeAdapterResponse::Repository(snapshot)) =
+                    serde_json::from_value(value)
+                {
+                    return branch_from_repository_snapshot(snapshot);
+                }
+                return None;
+            }
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+    }
+    let cwd = cwd.to_owned();
+    tokio::task::spawn_blocking(move || {
+        use crate::code_review::CodeProvider as _;
+        crate::code_review::LocalCodeProvider::new(cwd)
+            .repository(None)
+            .ok()
+            .and_then(branch_from_repository_snapshot)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[cfg(test)]
+mod branch_resolution_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_prepared_agent_branch_reads_actual_legacy_and_canonical_head_branches() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let repo = tempfile::TempDir::new().unwrap();
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.path().join("README.md"), "hi\n").unwrap();
+        git(repo.path(), &["add", "README.md"]);
+        git(repo.path(), &["commit", "-q", "-m", "init"]);
+
+        // Legacy Machine created legacy-prefixed branch: must record actual branch, never guessed canonical.
+        let legacy_branch = format!(
+            "{}sess-legacy",
+            crate::session_workspace::LEGACY_SESSION_BRANCH_PREFIX
+        );
+        git(repo.path(), &["checkout", "-qb", &legacy_branch]);
+        let cwd = repo.path().to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_prepared_agent_branch(
+                state,
+                WorkflowAgentWorkspaceMode::Branch,
+                "sess-legacy",
+                &cwd,
+                None,
+            )
+            .await,
+            Some(legacy_branch.clone())
+        );
+
+        // Inherit mode always returns None.
+        assert_eq!(
+            resolve_prepared_agent_branch(
+                state,
+                WorkflowAgentWorkspaceMode::Inherit,
+                "sess-legacy",
+                &cwd,
+                Some(&legacy_branch),
+            )
+            .await,
+            None
+        );
+
+        // Upgraded Machine created canonical matrix/ branch.
+        git(repo.path(), &["checkout", "-qb", "matrix/sess-canon"]);
+        assert_eq!(
+            resolve_prepared_agent_branch(
+                state,
+                WorkflowAgentWorkspaceMode::Share,
+                "sess-canon",
+                &cwd,
+                None,
+            )
+            .await,
+            Some("matrix/sess-canon".to_owned())
+        );
+
+        // Unreadable / non-git directory never guesses a branch; preserves recorded branch only.
+        let non_git = tempfile::TempDir::new().unwrap();
+        let non_git_cwd = non_git.path().to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_prepared_agent_branch(
+                state,
+                WorkflowAgentWorkspaceMode::Branch,
+                "sess-missing",
+                &non_git_cwd,
+                None,
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            resolve_prepared_agent_branch(
+                state,
+                WorkflowAgentWorkspaceMode::Branch,
+                "sess-missing",
+                &non_git_cwd,
+                Some(&legacy_branch),
+            )
+            .await,
+            Some(legacy_branch)
+        );
+    }
+}

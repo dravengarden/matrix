@@ -111,19 +111,24 @@ test("fetch age stays short and only remote branches fetch", () => {
   assertEquals(comparisonFetchable(null), false);
 });
 
-test("a recorded session start is offered as a scenario, not a branch", () => {
-  const start = {
-    reference: "refs/cowboy/session-bases/sess-1",
-    label: "session start",
-  };
-  const all = [...comparisons, start];
-  const scenarios = reviewCompareScenarios(target, all, main.reference);
-  assertEquals(scenarios.map((item) => item.key), [
-    "uncommitted",
-    "session",
-    "merge",
-    "unpushed",
-  ]);
-  assertEquals(reviewCompareLabel(start.reference, scenarios, all), "This session");
-  assertEquals(reviewCompareBranches(all, scenarios, ""), [other]);
+test("a recorded session start is offered as a scenario, not a branch (canonical and legacy)", () => {
+  for (const reference of [
+    "refs/matrix/session-bases/sess-1",
+    "refs/cowboy/session-bases/sess-1",
+  ]) {
+    const start = {
+      reference,
+      label: "session start",
+    };
+    const all = [...comparisons, start];
+    const scenarios = reviewCompareScenarios(target, all, main.reference);
+    assertEquals(scenarios.map((item) => item.key), [
+      "uncommitted",
+      "session",
+      "merge",
+      "unpushed",
+    ]);
+    assertEquals(reviewCompareLabel(start.reference, scenarios, all), "This session");
+    assertEquals(reviewCompareBranches(all, scenarios, ""), [other]);
+  }
 });

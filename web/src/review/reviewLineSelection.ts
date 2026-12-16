@@ -1,3 +1,5 @@
+import { formatSessionBaseReference } from "./reviewCompareModel.ts";
+
 /** What a reader asks a fork of the Agent about selected lines. */
 export type ReviewQuestion = "explain" | "review";
 
@@ -106,7 +108,7 @@ export function reviewSelectionMessage(
   const marker = fence(snippet);
   const language = kind === "diff" ? "diff" : "";
   const against = comparison
-    ? ` (compared with ${comparison.replace(/^refs\/cowboy\/session-bases\/.*/, "session start")
+    ? ` (compared with ${formatSessionBaseReference(comparison)
       .replace(/^(committed:)?refs\/(heads|remotes)\//, "")})`
     : "";
   return `\`${selectionLocation(path, text, kind, selection)}\`${against}\n` +

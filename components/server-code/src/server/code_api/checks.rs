@@ -95,30 +95,109 @@ fn record_locked(all: &mut HashMap<String, BTreeMap<String, Run>>, session_id: &
         .insert(run.check.clone(), run);
 }
 
+fn is_not_found_error(error: &str) -> bool {
+    let trimmed = error.trim();
+    trimmed == "file not found"
+        || trimmed.ends_with(": file not found")
+        || trimmed.contains("No such file or directory")
+}
+
+fn checked_document_text(
+    path: &'static str,
+    document: crate::code_review::FileDocument,
+) -> Result<String, String> {
+    if document.truncated || document.next_cursor.is_some() {
+        return Err(format!("{path} is too large"));
+    }
+    Ok(document.text)
+}
+
+async fn read_declared_configs_with<F, Fut>(mut read_file: F) -> Result<Vec<Check>, String>
+where
+    F: FnMut(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<crate::code_review::FileDocument>, String>>,
+{
+    let mut texts: [Option<String>; 2] = [None, None];
+    for (slot, path) in texts.iter_mut().zip(checks::CONFIG_PATHS) {
+        if let Some(document) = read_file(path).await? {
+            *slot = Some(checked_document_text(path, document)?);
+        }
+    }
+    let [canonical, legacy] = texts;
+    let (_, config) = checks::select_config(
+        canonical.as_deref().map(str::as_bytes),
+        legacy.as_deref().map(str::as_bytes),
+    )?;
+    Ok(config.checks)
+}
+
+async fn read_remote_check_file(
+    state: &AppState,
+    scope: &CodeReadScope,
+    path: &'static str,
+) -> Result<Option<Option<crate::code_review::FileDocument>>, String> {
+    let operation = CodeOperation::File {
+        path: path.to_owned(),
+        cursor: None,
+    };
+    match remote_code_request(state, scope, operation).await {
+        Ok(Some(crate::code_adapter::CodeAdapterResponse::File(document))) => {
+            Ok(Some(Some(document)))
+        }
+        Ok(Some(_)) => Err("checks are unavailable on this Machine".into()),
+        Ok(None) => Ok(None),
+        Err(error) if is_not_found_error(&error.to_string()) => Ok(Some(None)),
+        Err(_) => Err("checks are unavailable on this Machine".into()),
+    }
+}
+
+fn read_local_check_configs(cwd: String) -> Result<Vec<Check>, String> {
+    let provider = crate::code_review::LocalCodeProvider::new(cwd);
+    let mut texts: [Option<String>; 2] = [None, None];
+    for (slot, path) in texts.iter_mut().zip(checks::CONFIG_PATHS) {
+        match provider.file_page(path, None) {
+            Ok(document) => {
+                *slot = Some(checked_document_text(path, document)?);
+            }
+            Err(error) if is_not_found_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let [canonical, legacy] = texts;
+    let (_, config) = checks::select_config(
+        canonical.as_deref().map(str::as_bytes),
+        legacy.as_deref().map(str::as_bytes),
+    )?;
+    Ok(config.checks)
+}
+
 /// The session's declared checks, read like any other worktree file.
 pub async fn declared(
     state: &AppState,
     scope: &CodeReadScope,
     cwd: String,
 ) -> Result<Vec<Check>, String> {
-    let operation = CodeOperation::File {
-        path: checks::CONFIG_PATH.to_owned(),
-        cursor: None,
+    let Some(first) = read_remote_check_file(state, scope, checks::CONFIG_PATH).await? else {
+        return tokio::task::spawn_blocking(move || read_local_check_configs(cwd))
+            .await
+            .map_err(|_| "reading checks failed".to_owned())?;
     };
-    let document = match remote_code_request(state, scope, operation).await {
-        Ok(Some(crate::code_adapter::CodeAdapterResponse::File(document))) => document,
-        Ok(Some(_)) | Err(_) => return Err("checks are unavailable on this Machine".into()),
-        Ok(None) => tokio::task::spawn_blocking(move || {
-            crate::code_review::LocalCodeProvider::new(cwd).file_page(checks::CONFIG_PATH, None)
-        })
-        .await
-        .map_err(|_| "reading checks failed".to_owned())?
-        .map_err(|_| format!("this worktree declares no checks ({})", checks::CONFIG_PATH))?,
-    };
-    if document.truncated || document.next_cursor.is_some() {
-        return Err(format!("{} is too large", checks::CONFIG_PATH));
-    }
-    Ok(checks::parse_config(document.text.as_bytes())?.checks)
+    let mut first = Some(first);
+    read_declared_configs_with(|path| {
+        let prefetched = (path == checks::CONFIG_PATH)
+            .then(|| first.take())
+            .flatten();
+        async move {
+            if let Some(doc) = prefetched {
+                return Ok(doc);
+            }
+            match read_remote_check_file(state, scope, path).await? {
+                Some(doc) => Ok(doc),
+                None => Err("checks are unavailable on this Machine".into()),
+            }
+        }
+    })
+    .await
 }
 
 pub fn routes() -> Router<Arc<AppState>> {
@@ -500,5 +579,146 @@ async fn drive(
             let exit = read.get("exitCode").and_then(Value::as_i64);
             return Ok((exit, stdout, stderr, truncated, false));
         }
+    }
+}
+
+#[cfg(test)]
+mod declared_tests {
+    use super::*;
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn sample_checks_json(id: &str) -> String {
+        format!(
+            r#"{{"schemaVersion":1,"checks":[{{"id":"{id}","argv":["cargo","test"],"format":"lines"}}]}}"#
+        )
+    }
+
+    fn write_rel(root: &std::path::Path, rel: &str, text: &str) {
+        let path = root.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn doc(path: &str, text: &str, truncated: bool) -> crate::code_review::FileDocument {
+        crate::code_review::FileDocument {
+            path: path.to_owned(),
+            revision: "rev-1".to_owned(),
+            text: text.to_owned(),
+            size: text.len() as u64,
+            truncated,
+            next_cursor: truncated.then(|| "rev-1:10".to_owned()),
+            limited: false,
+        }
+    }
+
+    #[test]
+    fn local_declared_supports_legacy_canonical_matching_and_rejects_conflict() {
+        let legacy_only = TempDir::new().unwrap();
+        write_rel(
+            legacy_only.path(),
+            checks::LEGACY_CONFIG_PATH,
+            &sample_checks_json("legacy"),
+        );
+        let list =
+            read_local_check_configs(legacy_only.path().to_string_lossy().into_owned()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "legacy");
+
+        let matching = TempDir::new().unwrap();
+        let body = sample_checks_json("shared");
+        write_rel(matching.path(), checks::CONFIG_PATH, &body);
+        write_rel(matching.path(), checks::LEGACY_CONFIG_PATH, &body);
+        let list =
+            read_local_check_configs(matching.path().to_string_lossy().into_owned()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "shared");
+
+        let conflicting = TempDir::new().unwrap();
+        write_rel(
+            conflicting.path(),
+            checks::CONFIG_PATH,
+            &sample_checks_json("canonical"),
+        );
+        write_rel(
+            conflicting.path(),
+            checks::LEGACY_CONFIG_PATH,
+            &sample_checks_json("legacy"),
+        );
+        let err = read_local_check_configs(conflicting.path().to_string_lossy().into_owned())
+            .unwrap_err();
+        assert!(err.contains("conflicting check declarations"), "{err}");
+
+        let empty = TempDir::new().unwrap();
+        let err =
+            read_local_check_configs(empty.path().to_string_lossy().into_owned()).unwrap_err();
+        assert!(err.contains("declares no checks"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn remote_declared_helper_handles_legacy_matching_conflict_truncation_and_transport_error()
+     {
+        // Legacy only (canonical absent).
+        let legacy_json = sample_checks_json("legacy");
+        let list = read_declared_configs_with(|path| {
+            let legacy_json = legacy_json.clone();
+            async move {
+                if path == checks::LEGACY_CONFIG_PATH {
+                    Ok(Some(doc(path, &legacy_json, false)))
+                } else {
+                    Ok(None)
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "legacy");
+
+        // Matching pair succeeds.
+        let shared = sample_checks_json("same");
+        let list = read_declared_configs_with(|path| {
+            let shared = shared.clone();
+            async move { Ok(Some(doc(path, &shared, false))) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(list[0].id, "same");
+
+        // Conflicting pair fails closed.
+        let err = read_declared_configs_with(|path| async move {
+            let body = if path == checks::CONFIG_PATH {
+                sample_checks_json("canon")
+            } else {
+                sample_checks_json("legacy")
+            };
+            Ok(Some(doc(path, &body, false)))
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("conflicting check declarations"), "{err}");
+
+        // Truncated legacy file is rejected rather than silently parsed or ignored.
+        let err = read_declared_configs_with(|path| async move {
+            if path == checks::LEGACY_CONFIG_PATH {
+                Ok(Some(doc(path, &sample_checks_json("legacy"), true)))
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        .unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+
+        // Transport error must propagate and never be treated as absence.
+        let err = read_declared_configs_with(|_path| async move {
+            Err("checks are unavailable on this Machine".to_owned())
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err, "checks are unavailable on this Machine");
+        assert!(!is_not_found_error("connection reset by peer"));
+        assert!(is_not_found_error("file not found"));
+        assert!(is_not_found_error("No such file or directory (os error 2)"));
     }
 }
