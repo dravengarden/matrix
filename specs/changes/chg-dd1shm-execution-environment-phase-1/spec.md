@@ -20,8 +20,8 @@ secret mediation, then Cloudflare or microVM backends. Each needs its own spec.
   not block a session indefinitely.
 - A project shell exports 73 to 107 variables, most of them build internals.
   The launch contract allows 32. About half the shells also run a `shellHook`.
-- Execution units share one 24 GiB cap. Of 20 units, 5 reached it and several
-  peaked below 0.5 GiB.
+- Every execution unit has the same cap: 24 GiB on Hawk and 20 GiB on Falcon.
+  Of 20 Hawk units, 5 reached it and several peaked below 0.5 GiB.
 - In 14 days, 561 sessions used an execution keeper, including every Claude
   session, and 506 ran colocated without one.
 - `admission.profile_plan` and `admission.profile_apply` are live for P10
@@ -64,8 +64,8 @@ secret mediation, then Cloudflare or microVM backends. Each needs its own spec.
    The schema is closed. There are no templates or includes, and no inheritance
    beyond the named profile. `project` holds the exact project identity, because
    a slug cannot represent every valid ID. One project has at most one document.
-5. **Two profiles.** `standard` keeps today's 24 GiB. `heavy-build` allows
-   40 GiB. Both use CPU weight rather than a fixed quota, so an idle host stays
+5. **Two profiles.** `standard` requests 24 GiB, today's Hawk cap. `heavy-build`
+   requests 40 GiB. Both use CPU weight rather than a fixed quota, so an idle host stays
    fully usable. A `host-admin` profile waits for the isolation phase, because
    before that it would not differ from `standard`.
 6. **Existing wire records stay unchanged.** They reject unknown fields, and
@@ -103,8 +103,8 @@ know. Step 2 therefore ships its reader first. The Controller refuses to write
 the new kind until the recorded rollback release can read it, and deployment
 refuses a rollback to a release that cannot.
 
-The 24 GiB drop-in on Hawk and Falcon execution units becomes the host ceiling.
-Raise it to 41 GiB only after the workload limit in req-ev1a03 is active.
+The existing unit limits become the host ceilings. Raise Hawk's to 41 GiB only
+after the workload limit in req-ev1a03 is active. Keep Falcon's at 20 GiB.
 
 ## Delta
 
@@ -175,9 +175,9 @@ from inside.
 
 Always keep the workload limit plus 1024 MiB at or below the unit's own memory
 limit, so the workload reaches its limit first. Read the unit limit from the
-kernel at start and lower the workload limit when needed. Until the host raises
-its 24 GiB unit limit, `standard` therefore resolves to 23 GiB and `heavy-build`
-to the same value. The Card shows the effective value.
+kernel at start and lower the workload limit when needed. With
+today's unit limits both profiles resolve to 23 GiB on Hawk and 19 GiB on
+Falcon. The Card shows the effective value.
 
 Clamp each value to the Machine ceiling and to a minimum that still runs basic
 commands: 1024 MiB, weight 10 and 128 tasks. Refuse lower values. An
