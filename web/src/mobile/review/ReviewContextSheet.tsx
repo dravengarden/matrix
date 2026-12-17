@@ -533,7 +533,7 @@ export function ReviewContextSheet(props: ReviewContextSheetProps): React.JSX.El
                 aria-label="Context views"
                 value={contextTab}
                 onChange={onContextTabChange}
-                sx={{ px: 0.75, boxSizing: "border-box" }}
+                sx={{ mx: 0.75, width: "auto" }}
                 options={[
                   { value: "sessions", label: "Sessions" },
                   { value: "projects", label: "Projects" },

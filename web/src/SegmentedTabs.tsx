@@ -4,12 +4,15 @@ import type { SxProps, Theme } from "@mui/material";
 import { COARSE_POINTER_ROOT_CLASS } from "./platform";
 import { desktopKeyIntent } from "./desktop/commands/keyIntent";
 import { DESKTOP_TAB_SELECT_EVENT } from "./desktop/commands/modalNavigation";
+import { uiFocusControlChromeSx } from "./ui/primitives/focusStyles";
+import { tokenVar } from "./ui/themes/variables";
+import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
 
-// The one Matrix segmented switcher: equal pill
-// segments with no track, the selected one filled with `action.selected` and
-// labelled in the brand colour, optional leading icons. Every view switcher
-// (Create, sign-in, Repository, Settings sections, …) renders through this so
-// they look and behave the same.
+// The one Matrix segmented switcher: equal segments in one hairline control
+// frame, the selected one in the accent tint, border and label colour, optional
+// leading icons. Same chrome as the Run Config choices (design-system-spec §3).
+// Every view switcher (Create, sign-in, Settings sections, …) renders through
+// this so they look and behave the same.
 //
 // The selected fill is paint-only on the segment itself: no sliding thumb, no
 // transform and no shadow, because several hosts sit inside the Mobile peek
@@ -138,17 +141,7 @@ export function SegmentedTabs<T extends string>({
       aria-label={ariaLabel}
       data-segmented-tabs
       sx={[
-        {
-          display: fullWidth ? "grid" : "inline-grid",
-          gridAutoFlow: "column",
-          // Equal segments while they fit; a long label widens its segment
-          // instead of truncating.
-          gridAutoColumns: fullWidth ? "minmax(max-content, 1fr)" : "1fr",
-          gap: 0.5,
-          width: fullWidth ? "100%" : "fit-content",
-          maxWidth: "100%",
-          WebkitTapHighlightColor: "transparent",
-        },
+        frameSx(fullWidth),
         ...(Array.isArray(sx) ? sx : [sx]),
       ]}
     >
@@ -213,10 +206,29 @@ export function SegmentedTabs<T extends string>({
   );
 }
 
+const frameSx = (fullWidth: boolean) => ({
+  display: fullWidth ? "grid" : "inline-grid",
+  gridAutoFlow: "column",
+  // Equal segments while they fit; a long label widens its segment
+  // instead of truncating.
+  gridAutoColumns: fullWidth ? "minmax(max-content, 1fr)" : "1fr",
+  gap: uiSize(2),
+  p: uiSize(2),
+  boxSizing: "border-box",
+  width: fullWidth ? "100%" : "fit-content",
+  // The frame grows with its segments inside a scrolling host.
+  minWidth: fullWidth ? "min-content" : undefined,
+  maxWidth: "100%",
+  borderRadius: `${UI_RADIUS.control}px`,
+  border: `1px solid ${tokenVar("border.subtle")}`,
+  bgcolor: tokenVar("surface.inset"),
+  WebkitTapHighlightColor: "transparent",
+}) as const;
+
 const selectedSegment = {
-  bgcolor: (theme: Theme) => `var(--segmented-selected-fill, ${theme.palette.action.selected})`,
-  color: "primary.main",
-  fontWeight: 700,
+  bgcolor: tokenVar("accent.bg"),
+  color: tokenVar("accent.fg"),
+  borderColor: tokenVar("accent.border"),
 };
 
 const segmentSx: SxProps<Theme> = {
@@ -224,17 +236,18 @@ const segmentSx: SxProps<Theme> = {
   minHeight: 40,
   px: 1.25,
   gap: 0.75,
-  borderRadius: 999,
+  borderRadius: `${UI_RADIUS.inset}px`,
+  border: "1px solid transparent",
   bgcolor: "transparent",
-  color: "text.secondary",
+  color: tokenVar("text.secondary"),
   fontFamily: "inherit",
   fontSize: "0.875rem",
-  fontWeight: 500,
+  fontWeight: UI_WEIGHT.strong,
   lineHeight: 1.25,
-  letterSpacing: "0.01em",
   textTransform: "none",
   transform: "none",
-  transition: "background-color 160ms ease, color 160ms ease",
+  // Inset focus ring: the segments are packed, so an outer halo would clip.
+  ...uiFocusControlChromeSx(true),
   "@media (prefers-reduced-motion: reduce)": { transition: "none" },
   "& .segmented-tab-icon": {
     display: "inline-flex",
@@ -248,21 +261,16 @@ const segmentSx: SxProps<Theme> = {
     whiteSpace: "nowrap",
   },
   "@media (hover: hover) and (pointer: fine)": {
-    minHeight: 34,
-    fontSize: "0.8125rem",
-    "&:hover": { bgcolor: "action.hover", color: "text.primary" },
+    minHeight: uiSize(28),
+    fontSize: UI_TYPE.base,
+    "&:hover": { bgcolor: tokenVar("element.hover"), color: tokenVar("text.primary") },
   },
-  "&.Mui-focusVisible": {
-    outline: "2px solid",
-    outlineColor: "primary.main",
-    outlineOffset: -2,
-  },
-  "&.Mui-disabled": { color: "text.disabled" },
+  "&.Mui-disabled": { color: tokenVar("text.disabled") },
   "&&[data-selected='true']": selectedSegment,
   "&&[data-selected='true']:hover": selectedSegment,
   [`html.${COARSE_POINTER_ROOT_CLASS} &&[data-selected='true'], html.${COARSE_POINTER_ROOT_CLASS} &&[data-selected='true']:hover, html.${COARSE_POINTER_ROOT_CLASS} &&[data-selected='true'].Mui-focusVisible`]:
     selectedSegment,
   "&[data-touch-activated='true'][data-selected='false']:hover, &[data-touch-activated='true'][data-selected='false'].Mui-focusVisible":
-    { bgcolor: "transparent", color: "text.secondary" },
-  "&[data-touch-activated='true']:active": { bgcolor: "action.selected" },
+    { bgcolor: "transparent", color: tokenVar("text.secondary") },
+  "&[data-touch-activated='true']:active": { bgcolor: tokenVar("element.active") },
 };

@@ -137,10 +137,12 @@ function LoginBrandHeader({
   needsCode,
   creating,
   hasCardeaProvider,
+  passwordEnabled,
 }: {
   needsCode: boolean;
   creating: boolean;
   hasCardeaProvider: boolean;
+  passwordEnabled: boolean;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   return (
@@ -187,7 +189,9 @@ function LoginBrandHeader({
             : creating
             ? "Create the only user on this Matrix instance."
             : hasCardeaProvider
-            ? "Verify with Cardea passkey or workspace credentials."
+            ? (passwordEnabled
+              ? "Verify with Cardea passkey or workspace credentials."
+              : "Verify with your Cardea passkey.")
             : "Verify with your workspace credentials."}
         </Typography>
       </Box>
@@ -499,6 +503,7 @@ export function ProductLoginPage({
             needsCode={needsCode}
             creating={creating}
             hasCardeaProvider={hasCardeaProvider}
+            passwordEnabled={passwordEnabled}
           />
           {creating && (
             <>

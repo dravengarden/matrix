@@ -8,7 +8,7 @@ const source = await readFile(
 
 // Every view switcher renders through SegmentedTabs; these pin the iOS lessons
 // each hand-rolled copy used to carry (appSettings / reviewCommitLayout tests).
-test("segmented tabs keep the selected pill after an iOS touch", () => {
+test("segmented tabs keep the selected fill after an iOS touch", () => {
   assert(source.includes("disableRipple"));
   assert(
     source.includes('event.currentTarget.dataset.touchActivated = "true"'),
@@ -21,7 +21,15 @@ test("segmented tabs keep the selected pill after an iOS touch", () => {
       "[data-touch-activated='true'][data-selected='false']:hover",
     ),
   );
-  assert(source.includes('bgcolor: "action.selected"'));
+  assert(source.includes('bgcolor: tokenVar("accent.bg")'));
+});
+
+test("segmented tabs use the control frame, not pills", () => {
+  assert(source.includes("borderRadius: `${UI_RADIUS.control}px`"));
+  assert(source.includes("borderRadius: `${UI_RADIUS.inset}px`"));
+  assert(source.includes("uiFocusControlChromeSx(true)"));
+  assertEquals(source.includes("999"), false);
+  assertEquals(source.includes("action.selected"), false);
 });
 
 test("segmented tabs stay paint-only inside the Mobile peek", () => {

@@ -134,7 +134,7 @@ function SessionsAndWorkbenchDemo() {
 
       <DesktopPanel
         label="SessionCacheSparkline & SegmentedTabs"
-        description="Chronological turn-by-turn prompt cache hit sparkline + touch/desktop segmented pill switcher"
+        description="Chronological turn-by-turn prompt cache hit sparkline + touch/desktop segmented switcher"
       >
         <Stack spacing={1.5} sx={{ px: 1.5, pt: 1.25 }}>
           <SessionCacheSparkline turns={DEMO_CACHE_TURNS} />

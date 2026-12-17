@@ -3,9 +3,8 @@ import { ChatBubbleOutline, FolderOutlined, PublicOutlined } from "@mui/icons-ma
 import { type SegmentedTabChangeSource, SegmentedTabs } from "./SegmentedTabs";
 import { Kbd } from "./Kbd";
 import { Keycap } from "./ui/primitives/Keycap";
-import { uiFocusControlChromeSx } from "./ui/primitives/focusStyles";
 import { tokenVar } from "./ui/themes/variables";
-import { UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
+import { UI_ICON, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
 
 export type CreateVariant = "session" | "folder" | "browser";
 
@@ -88,25 +87,11 @@ export function CreateVariantPicker({
 }
 
 const cockpitSegmentsSx = {
-  p: uiSize(2),
-  gap: uiSize(4),
-  bgcolor: tokenVar("surface.inset"),
-  borderRadius: uiSize(UI_RADIUS.control),
   "&& [data-segmented-tab]": {
-    minHeight: uiSize(28),
     px: uiSize(8),
     gap: uiSize(6),
-    borderRadius: uiSize(UI_RADIUS.control),
     fontSize: UI_TYPE.md,
-    fontWeight: UI_WEIGHT.medium,
-    color: tokenVar("text.secondary"),
     "& .segmented-tab-icon .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
-    ...uiFocusControlChromeSx(true),
-  },
-  "&& [data-segmented-tab][data-selected='true']": {
-    bgcolor: tokenVar("accent.bg"),
-    color: tokenVar("accent.fg"),
-    fontWeight: UI_WEIGHT.strong,
   },
   "&& [data-segmented-tab].Mui-disabled": { color: tokenVar("text.muted") },
 } as const;
